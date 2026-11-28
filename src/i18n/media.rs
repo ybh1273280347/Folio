@@ -187,20 +187,6 @@ pub fn pdf_ann_count(count: usize) -> String {
         Locale::En => format!("PDF Annotations ({count})"),
     }
 }
-pub fn pdf_ann_page_region(page_1: usize) -> String {
-    match locale() {
-        Locale::ZhCn => format!("第 {page_1} 页 · 框选区域批注"),
-        Locale::En => format!("Page {page_1} · Region annotation"),
-    }
-}
-pub fn pdf_ann_page_quote(page_1: usize, quote: &str, truncated: bool) -> String {
-    match (locale(), truncated) {
-        (Locale::ZhCn, true) => format!("第 {page_1} 页 · “{quote}…”"),
-        (Locale::ZhCn, false) => format!("第 {page_1} 页 · “{quote}”"),
-        (Locale::En, true) => format!("Page {page_1} · \"{quote}…\""),
-        (Locale::En, false) => format!("Page {page_1} · \"{quote}\""),
-    }
-}
 
 // HTML WebView2 preview (src/html.rs)
 pub const HTML_ERR_NO_HWND: BiText = BiText::new("无法获取父窗口句柄", "Failed to get parent window handle");

@@ -71,7 +71,7 @@ package = "gpui-pre"
 [dependencies.gpui-kit]
 version = "0.9.1"
 default-features = false
-features = ["component"]
+features = ["component", "assets"]
 
 [dependencies.hayro]
 version = "0.8"
