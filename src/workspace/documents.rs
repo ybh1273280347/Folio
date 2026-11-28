@@ -1259,6 +1259,9 @@ impl Workspace {
                 MarkdownEvent::Change(text) => {
                     app.edit_document(&file, text.clone());
                 }
+                MarkdownEvent::PickTags => {
+                    app.pick_markdown_tags(file, window, cx);
+                }
                 MarkdownEvent::DeleteAnnotation(id) => {
                     let result = dunce::canonicalize(&full).map_err(Failure::from)
                         .and_then(|path| app.delete_document_annotation(&path, *id, window, cx));

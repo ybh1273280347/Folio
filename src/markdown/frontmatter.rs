@@ -372,6 +372,8 @@ pub(crate) fn toggle_bool_in_yaml(yaml: &str, target_key: &str, next: bool) -> S
 
 pub(crate) type TagColorLookup =
     Arc<dyn Fn(&str, &gpui_kit::App) -> Option<(u32, u32)> + Send + Sync>;
+pub(crate) type TagPicker =
+    Arc<dyn Fn(&mut gpui_kit::Window, &mut gpui_kit::App) + Send + Sync>;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum FieldType {
@@ -676,6 +678,7 @@ struct FrontMatterInlineState {
     parsed_yaml: Option<(SharedString, Arc<[FrontMatterEntry]>)>,
     block: markdown_editor::BlockId,
     editor: gpui_kit::WeakEntity<markdown_editor::BlockEditorState>,
+    pick_tags: TagPicker,
     _sub: gpui_kit::Subscription,
 }
 
@@ -683,6 +686,7 @@ impl FrontMatterInlineState {
     fn new(
         block: markdown_editor::BlockId,
         editor: gpui_kit::WeakEntity<markdown_editor::BlockEditorState>,
+        pick_tags: TagPicker,
         window: &mut gpui_kit::Window,
         cx: &mut gpui_kit::Context<Self>,
     ) -> Self {
@@ -712,6 +716,7 @@ impl FrontMatterInlineState {
             parsed_yaml: None,
             block,
             editor,
+            pick_tags,
             _sub: sub,
         }
     }
@@ -809,8 +814,8 @@ impl FrontMatterInlineState {
             InlineTarget::NewRowKey => {
                 let key = raw.trim().to_owned();
                 if !key.is_empty() {
-                    let as_list = key.eq_ignore_ascii_case("tags")
-                        || key.eq_ignore_ascii_case("aliases");
+                    let is_tags = key.eq_ignore_ascii_case("tags");
+                    let as_list = is_tags || key.eq_ignore_ascii_case("aliases");
                     let next_yaml = append_key_in_yaml(&yaml, &key, as_list);
                     self.yaml_snapshot = next_yaml.clone().into();
                     let block = self.block;
@@ -818,7 +823,12 @@ impl FrontMatterInlineState {
                         ed.replace_plain_block_text(block, next_yaml, cx);
                     });
                     if from_enter {
-                        if as_list {
+                        if is_tags {
+                            // Let the new property reach the shared draft before opening the picker.
+                            let pick_tags = self.pick_tags.clone();
+                            window.defer(cx, move |window, cx| pick_tags(window, cx));
+                            cx.notify();
+                        } else if as_list {
                             self.start(
                                 InlineTarget::AddListItem(key),
                                 String::new(),
@@ -853,6 +863,7 @@ pub(crate) fn render_preview(
     editor: gpui_kit::WeakEntity<markdown_editor::BlockEditorState>,
     editor_font: &str,
     tag_colors: Option<TagColorLookup>,
+    pick_tags: TagPicker,
     window: &mut gpui_kit::Window,
     cx: &mut gpui_kit::App,
 ) -> gpui_kit::AnyElement {
@@ -866,7 +877,7 @@ pub(crate) fn render_preview(
     let inline_state = window.use_keyed_state(
         ("fm-inline-state", block.as_u64() as usize),
         cx,
-        |window, cx| FrontMatterInlineState::new(block, editor.clone(), window, cx),
+        |window, cx| FrontMatterInlineState::new(block, editor.clone(), pick_tags.clone(), window, cx),
     );
     let entries = inline_state.update(cx, |state, _| {
         state.yaml_snapshot = yaml.clone();
@@ -1144,6 +1155,7 @@ pub(crate) fn render_preview(
                 } else {
                     let add_state = inline_state.clone();
                     let add_key = key_name.clone();
+                    let pick_tags = pick_tags.clone();
                     list_row = list_row.child(
                         div()
                             .id(("fm-list-add", (block.as_u64() as usize).wrapping_mul(17).wrapping_add(ix)))
@@ -1160,6 +1172,10 @@ pub(crate) fn render_preview(
                             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                             .on_click(move |_, window, cx| {
                                 cx.stop_propagation();
+                                if is_tags_field {
+                                    pick_tags(window, cx);
+                                    return;
+                                }
                                 add_state.update(cx, |s, cx| {
                                     s.start(
                                         InlineTarget::AddListItem(add_key.clone()),
@@ -1518,13 +1534,27 @@ fn format_yaml_tag_item(tag: &str) -> String {
     }
 }
 
-/// Apply a tag operation to an existing YAML header, keeping other draft tags.
+/// Apply a tag operation to the YAML header, keeping other draft tags.
+/// Bootstrap a missing header from the full current assignment.
 pub(crate) fn update_tags_in_markdown(
     source: &str,
     before: &[String],
     after: &[String],
 ) -> Option<String> {
-    let header = split_frontmatter(source)?;
+    let tags_line = |names: &[String]| {
+        let items: Vec<_> = names.iter().map(|tag| format_yaml_tag_item(tag)).collect();
+        format!("tags: [{}]", items.join(", "))
+    };
+    let Some(header) = split_frontmatter(source) else {
+        if after.is_empty() {
+            return None;
+        }
+        let body = source.strip_prefix('\u{feff}').unwrap_or(source);
+        let bom = &source[..source.len() - body.len()];
+        let newline = yaml_line_ending(body);
+        let line = tags_line(after);
+        return Some(format!("{bom}---{newline}{line}{newline}---{newline}{newline}{body}"));
+    };
     let entries = parse_entries(header.yaml);
     let mut matching = entries.iter().filter(|entry| entry.key.eq_ignore_ascii_case("tags"));
     let existing = matching.next();
@@ -1565,8 +1595,7 @@ pub(crate) fn update_tags_in_markdown(
     let yaml = if let Some(entry) = existing {
         set_list_in_yaml(header.yaml, &entry.key, &desired)
     } else {
-        let items: Vec<_> = desired.iter().map(|tag| format_yaml_tag_item(tag)).collect();
-        let line = format!("tags: [{}]", items.join(", "));
+        let line = tags_line(&desired);
         if header.yaml.is_empty() {
             line
         } else {
@@ -1640,11 +1669,21 @@ mod tests {
     }
 
     #[test]
-    fn bidirectional_yaml_tags_conservative_sync() {
-        // Plain note without frontmatter is never mutated in conservative mode.
-        let plain = "# Just a note\n\nBody\n";
+    fn bidirectional_yaml_tags_sync() {
+        let plain = "\u{feff}# Just a note\r\n\r\nBody\r\n";
         assert_eq!(extract_tags(plain), None);
-        assert_eq!(update_tags_in_markdown(plain, &[], &["Rust".into()]), None);
+        let updated =
+            update_tags_in_markdown(plain, &["Rust".into()], &["Rust".into(), "Work, notes".into()])
+                .unwrap();
+        assert_eq!(
+            updated,
+            "\u{feff}---\r\ntags: [Rust, \"Work, notes\"]\r\n---\r\n\r\n# Just a note\r\n\r\nBody\r\n",
+        );
+        assert_eq!(
+            extract_tags(&updated),
+            Some(vec!["Rust".into(), "Work, notes".into()]),
+        );
+        assert_eq!(update_tags_in_markdown(plain, &["Rust".into()], &[]), None);
 
         // Flow-style tags update in place and no-op when set matches.
         let flow = "---\nname: demo\ntags: [Rust, GPUI]\n---\n\n# Body\n";
