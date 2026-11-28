@@ -1808,8 +1808,12 @@ impl Render for Workspace {
             );
         }
         app.children(self.render_project_menu_popover(cx))
-            .children(self.render_dialog(cx))
-            .children(self.render_canvas_target_picker(cx))
+            .when_some(self.render_dialog(cx), |app, dialog| {
+                app.child(deferred(dialog).with_priority(10))
+            })
+            .when_some(self.render_canvas_target_picker(cx), |app, picker| {
+                app.child(deferred(picker).with_priority(10))
+            })
             .when_some(self.svg_lightbox.as_ref(), |app, (lightbox, _)| {
                 app.child(deferred(lightbox.clone()).with_priority(20))
             })

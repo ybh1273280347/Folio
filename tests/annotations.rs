@@ -143,12 +143,14 @@ fn pdf_note_can_share_a_highlight_without_owning_its_color() {
     params.page = Some(1);
     params.occurrence = Some(2);
     let note = prepare_pdf(bytes.to_vec(), &params).unwrap();
-    assert!(note.item.color.is_empty());
+    assert_eq!(note.item.color, "yellow");
+    assert!(note.item.has_note());
 
     let mut highlight = note.item.clone();
     highlight.id = 1;
     highlight.color = "green".into();
     highlight.comment.clear();
+    highlight.is_note = false;
     let mut items = vec![highlight.clone()];
     assert!(annotations::existing(&items, &note, &path).unwrap().is_none());
     let index = annotations::pdf_mark_index(&items, &note.item).unwrap();

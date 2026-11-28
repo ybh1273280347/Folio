@@ -1257,6 +1257,47 @@ impl BlockEditorState {
         }
     }
 
+    /// Window-space end-caret bounds for every `<mark>` highlight span currently
+    /// laid out in the visible viewport, returning `(quote, end_bounds)`.
+    pub fn visible_highlight_end_bounds(&self) -> Vec<(String, Bounds<Pixels>)> {
+        let frame = self.frame.borrow();
+        let width = self.style.caret_width();
+        let mut out = Vec::new();
+        for leaf in &frame.leaves {
+            let block = leaf.info.block;
+            let Some(inline) = self.model.doc.inline(block) else {
+                continue;
+            };
+            let pieces: Vec<_> = inline
+                .pieces()
+                .map(|(range, marks, _)| (range, marks.highlight.is_some()))
+                .collect();
+            let mut ix = 0;
+            while ix < pieces.len() {
+                if !pieces[ix].1 {
+                    ix += 1;
+                    continue;
+                }
+                let lo = ix;
+                while ix + 1 < pieces.len() && pieces[ix + 1].1 {
+                    ix += 1;
+                }
+                let range = pieces[lo].0.start..pieces[ix].0.end;
+                let (expanded, _, _) =
+                    BlockEditorModel::expand_inline_plain(&inline.slice(range.clone()));
+                let quote = expanded.trim().to_string();
+                if !quote.is_empty()
+                    && let Some(bounds) =
+                        frame.caret_bounds(BlockPosition::new(block, range.end), width)
+                {
+                    out.push((quote, bounds));
+                }
+                ix += 1;
+            }
+        }
+        out
+    }
+
 }
 
 impl BlockEditorModel {

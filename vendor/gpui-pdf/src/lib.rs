@@ -35,11 +35,12 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use gpui::{
-    AnyView, App, AppContext, Context, Entity, EventEmitter, FocusHandle, Hsla, InteractiveElement,
-    IntoElement, KeyDownEvent, MouseButton, MouseDownEvent, ParentElement, Render, RenderImage,
-    ScrollHandle, SharedString, StatefulInteractiveElement, Styled, Subscription, Window, div,
-    hsla, img, point, prelude::FluentBuilder, px,
+    AnyView, App, AppContext, BoxShadow, Context, Entity, EventEmitter, FocusHandle, FontWeight,
+    Hsla, InteractiveElement, IntoElement, KeyDownEvent, MouseButton, MouseDownEvent,
+    ParentElement, Render, RenderImage, ScrollHandle, SharedString, StatefulInteractiveElement,
+    Styled, Subscription, Window, div, hsla, img, point, prelude::FluentBuilder, px,
 };
+use gpui_kit::{assets::IconName, component::Icon};
 #[cfg(feature = "search")]
 use gpui_kit::component::{
     Sizable,
@@ -404,7 +405,7 @@ pub struct PdfStyle {
     pub bg: Hsla,
     /// Page-slot border and the header divider.
     pub border: Hsla,
-    /// Background of an unrendered page slot (placeholder) and control hover.
+    /// Background of an unrendered page slot (placeholder).
     pub placeholder_bg: Hsla,
     /// "Page N" / "Loading…" placeholder text.
     pub placeholder_fg: Hsla,
@@ -412,6 +413,18 @@ pub struct PdfStyle {
     pub header_fg: Hsla,
     /// Header "· N pages" / page counter text.
     pub header_muted: Hsla,
+    /// Elevated paper surface for floating bars, popovers and tooltips.
+    pub surface: Hsla,
+    /// Crisp border for floating cards and popovers.
+    pub card_border: Hsla,
+    /// Neutral hover surface for controls.
+    pub hover: Hsla,
+    /// Neutral pressed surface for controls.
+    pub pressed: Hsla,
+    /// Brand accent color for active toggles and focus rings.
+    pub accent: Hsla,
+    /// Whether the active palette is dark.
+    pub is_dark: bool,
 }
 
 impl Default for PdfStyle {
@@ -423,6 +436,39 @@ impl Default for PdfStyle {
             placeholder_fg: hsla(0.0, 0.0, 1.0, 0.40),
             header_fg: hsla(0.0, 0.0, 1.0, 0.70),
             header_muted: hsla(0.0, 0.0, 1.0, 0.40),
+            surface: hsla(0.0, 0.0, 0.16, 1.0),
+            card_border: hsla(0.0, 0.0, 1.0, 0.14),
+            hover: hsla(0.0, 0.0, 1.0, 0.08),
+            pressed: hsla(0.0, 0.0, 1.0, 0.14),
+            accent: hsla(0.61, 0.90, 0.62, 1.0),
+            is_dark: true,
+        }
+    }
+}
+
+impl PdfStyle {
+    fn popover_shadow(self) -> Vec<BoxShadow> {
+        vec![
+            BoxShadow::new(
+                px(0.),
+                px(8.),
+                hsla(0., 0., 0., if self.is_dark { 0.42 } else { 0.10 }),
+            )
+            .blur_radius(px(20.))
+            .spread_radius(px(-4.)),
+            BoxShadow::new(
+                px(0.),
+                px(2.),
+                hsla(0., 0., 0., if self.is_dark { 0.24 } else { 0.04 }),
+            )
+            .blur_radius(px(5.)),
+        ]
+    }
+
+    fn accent_tint(self) -> Hsla {
+        Hsla {
+            a: if self.is_dark { 0.22 } else { 0.14 },
+            ..self.accent
         }
     }
 }
@@ -508,6 +554,25 @@ pub type CreateAreaFn = Rc<dyn Fn(usize, NormRect, SharedString, &mut Window, &m
 /// Invoked when the user clicks the translate action on the selection pill. (`markup` feature.)
 #[cfg(feature = "markup")]
 pub type TranslateSelectionFn = Rc<dyn Fn(String, &mut Window, &mut gpui::App)>;
+
+/// Invoked when the user clears highlights over the current selection:
+/// `(page, erase_rects, box_rect, window, cx)`. (`markup` feature.)
+#[cfg(feature = "markup")]
+pub type ClearHighlightFn =
+    Rc<dyn Fn(usize, Vec<NormRect>, Option<NormRect>, &mut Window, &mut gpui::App)>;
+
+/// Invoked when the user sends the current selection directly to a canvas without creating
+/// a highlight or annotation: `(page, quote, rects, region, window, cx)`. (`markup` feature.)
+#[cfg(feature = "markup")]
+pub type SendToCanvasFn =
+    Rc<dyn Fn(usize, String, Vec<NormRect>, Option<NormRect>, &mut Window, &mut gpui::App)>;
+
+#[cfg(feature = "markup")]
+fn rects_overlap(a: NormRect, b: NormRect) -> bool {
+    let ox = a.right().min(b.right()) - a.x.max(b.x);
+    let oy = a.bottom().min(b.bottom()) - a.y.max(b.y);
+    ox > 0.0005 && oy > 0.0005
+}
 
 /// The normalized rect spanned by two drag endpoints, in either direction.
 /// (`markup` feature.)
@@ -703,6 +768,10 @@ pub struct PdfView {
     on_translate: Option<TranslateSelectionFn>,
     #[cfg(feature = "markup")]
     on_ask_ai: Option<TranslateSelectionFn>,
+    #[cfg(feature = "markup")]
+    on_clear_highlight: Option<ClearHighlightFn>,
+    #[cfg(feature = "markup")]
+    on_send_to_canvas: Option<SendToCanvasFn>,
     /// Host-supplied highlight colors `(label, fill)`; the picker shows these and the
     /// label is echoed back on create. Empty → a single default yellow.
     #[cfg(feature = "markup")]
@@ -879,6 +948,10 @@ impl PdfView {
             on_translate: None,
             #[cfg(feature = "markup")]
             on_ask_ai: None,
+            #[cfg(feature = "markup")]
+            on_clear_highlight: None,
+            #[cfg(feature = "markup")]
+            on_send_to_canvas: None,
             #[cfg(feature = "markup")]
             palette: Vec::new(),
             #[cfg(feature = "markup")]
@@ -1166,6 +1239,89 @@ impl PdfView {
     #[cfg(feature = "markup")]
     pub fn set_on_ask_ai(&mut self, handler: TranslateSelectionFn) {
         self.on_ask_ai = Some(handler);
+    }
+
+    /// Invoked when the user clears highlights over the current selection.
+    #[cfg(feature = "markup")]
+    pub fn set_on_clear_highlight(&mut self, handler: ClearHighlightFn) {
+        self.on_clear_highlight = Some(handler);
+    }
+
+    /// Invoked when the user sends the current selection directly to a canvas.
+    #[cfg(feature = "markup")]
+    pub fn set_on_send_to_canvas(&mut self, handler: SendToCanvasFn) {
+        self.on_send_to_canvas = Some(handler);
+    }
+
+    /// Subtract `erase_rects` from a stored highlight on `page` using the page's text runs.
+    #[cfg(feature = "markup")]
+    pub fn subtract_highlight_range(
+        &self,
+        page: usize,
+        quote: &str,
+        occurrence: usize,
+        rects: &[NormRect],
+        erase_rects: &[NormRect],
+    ) -> Option<Vec<Selection>> {
+        match self.page_text.get(&page) {
+            Some(TextSlot::Ready(text)) => {
+                text.subtract_selection(quote, occurrence, rects, erase_rects)
+            }
+            _ => None,
+        }
+    }
+
+    /// Toggle highlight on the active drag/box selection (Ctrl+Shift+H):
+    /// clears overlapping highlights if any exist, otherwise applies the active color.
+    #[cfg(feature = "markup")]
+    pub fn toggle_highlight_selection(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let Some((pg, a, b)) = self.text_sel else {
+            return false;
+        };
+        let is_box = self.text_sel_is_box;
+        let box_rect = norm_rect_between(a, b);
+        let selection = match self.page_text.get(&pg) {
+            Some(TextSlot::Ready(text)) if is_box => text.select_in_rect(box_rect),
+            Some(TextSlot::Ready(text)) => text.select(a, b),
+            _ => None,
+        };
+        let erase_rects = selection.map_or_else(
+            || if is_box { vec![box_rect] } else { Vec::new() },
+            |s| s.rects,
+        );
+        if erase_rects.is_empty() {
+            return false;
+        }
+        let overlaps_existing = self.highlights.iter().any(|h| {
+            if h.page != pg || h.color.a <= 0.0 {
+                return false;
+            }
+            let target_rects: Vec<NormRect> = if let Some(reg) = h.region {
+                vec![reg]
+            } else if !h.rects.is_empty() {
+                h.rects.clone()
+            } else if let Some(TextSlot::Ready(text)) = self.page_text.get(&pg) {
+                text.locate(&h.quote, h.occurrence)
+            } else {
+                Vec::new()
+            };
+            target_rects
+                .iter()
+                .any(|tr| erase_rects.iter().any(|er| rects_overlap(*tr, *er)))
+        });
+
+        self.text_sel = None;
+        self.palette_open = false;
+        if overlaps_existing {
+            if let Some(clear) = self.on_clear_highlight.clone() {
+                clear(pg, erase_rects, is_box.then_some(box_rect), window, cx);
+            }
+            cx.notify();
+        } else {
+            let color = self.active_color_name();
+            self.create_from_drag(pg, a, b, is_box, color, false, window, cx);
+        }
+        true
     }
 
     #[cfg(feature = "markup")]
@@ -2172,7 +2328,7 @@ impl PdfView {
         }
     }
 
-    /// One header control button (clickable, hover-highlighted).
+    /// One header text control button (clickable, hover/pressed feedback).
     fn control(
         &self,
         id: &'static str,
@@ -2185,20 +2341,51 @@ impl PdfView {
             .flex_shrink_0()
             .items_center()
             .justify_center()
-            .min_w(px(20.0))
+            .h(px(26.0))
+            .min_w(px(26.0))
             .px(px(6.0))
-            .py(px(1.0))
-            .rounded(px(4.0))
+            .rounded(px(6.0))
             .cursor_pointer()
-            .text_color(style.header_fg)
-            .hover(|s| s.bg(style.placeholder_bg))
+            .text_size(px(12.0))
+            .text_color(style.header_muted)
+            .hover(move |s| s.bg(style.hover).text_color(style.header_fg))
+            .active(move |s| s.bg(style.pressed).text_color(style.header_fg))
             .child(label.into())
     }
 
-    /// Build a `.tooltip(..)` closure for a header control. gpui core has the tooltip
-    /// *hook* but no tooltip *view* (those live in higher-level UI crates we don't
-    /// depend on), so we render a small themed one ([`Tip`]), reading colors through
-    /// the same style closure at show time.
+    /// Compact Lucide icon button matching Folio's toolbar controls.
+    fn icon_control(
+        &self,
+        id: &'static str,
+        icon: IconName,
+        active: bool,
+    ) -> gpui::Stateful<gpui::Div> {
+        let style = (self.style)();
+        let accent_tint = style.accent_tint();
+        div()
+            .id(id)
+            .size(px(26.0))
+            .flex()
+            .flex_shrink_0()
+            .items_center()
+            .justify_center()
+            .rounded(px(6.0))
+            .cursor_pointer()
+            .when(active, move |s| {
+                s.bg(accent_tint)
+                    .text_color(style.accent)
+                    .hover(move |h| h.bg(accent_tint))
+                    .active(move |a| a.bg(style.pressed))
+            })
+            .when(!active, move |s| {
+                s.text_color(style.header_muted)
+                    .hover(move |h| h.bg(style.hover).text_color(style.header_fg))
+                    .active(move |a| a.bg(style.pressed).text_color(style.header_fg))
+            })
+            .child(Icon::new(icon).size(px(14.0)))
+    }
+
+    /// Build a `.tooltip(..)` closure for a header control.
     fn tip(
         &self,
         text: impl Into<SharedString>,
@@ -2211,8 +2398,9 @@ impl PdfView {
             cx.new(move |_| Tip {
                 text,
                 fg: s.header_fg,
-                bg: s.placeholder_bg,
-                border: s.border,
+                bg: s.surface,
+                border: s.card_border,
+                shadow: s.popover_shadow(),
             })
             .into()
         }
@@ -2315,6 +2503,7 @@ impl Render for PdfView {
                             _ => Vec::new(),
                         }
                     };
+                    let rect_count = rects.len();
                     for (ri, r) in rects.into_iter().enumerate() {
                         let id = h.id;
                         let mut hl = div()
@@ -2327,8 +2516,19 @@ impl Render for PdfView {
                             .top(px(r.y * disp_h))
                             .w(px(r.w * page_width))
                             .h(px(r.h * disp_h))
-                            .rounded(px(1.0))
-                            .bg(fill)
+                            .rounded(px(2.0))
+                            .bg(if flashing || h.selected {
+                                if h.color.a > 0.0 {
+                                    Hsla {
+                                        a: (fill.a + 0.14).min(0.58),
+                                        ..fill
+                                    }
+                                } else {
+                                    style.accent_tint()
+                                }
+                            } else {
+                                fill
+                            })
                             .cursor_pointer()
                             .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
                                 if let Some(cb) = this.on_highlight.clone() {
@@ -2336,23 +2536,38 @@ impl Render for PdfView {
                                 }
                             }));
                         if flashing || h.selected {
-                            hl = hl.border_1().border_color(style.header_fg);
+                            let ring = if h.color.a > 0.0 {
+                                Hsla { a: 0.78, ..h.color }
+                            } else {
+                                Hsla { a: 0.65, ..style.accent }
+                            };
+                            hl = hl.border_1().border_color(ring);
                         }
                         slot = slot.child(hl);
-                        if ri == 0 && h.has_note {
+                        if ri + 1 == rect_count && h.has_note {
+                            let base_color = if h.color.a > 0.0 {
+                                h.color
+                            } else {
+                                style.accent
+                            };
+                            let subtle_color = Hsla {
+                                a: if h.selected { 0.95 } else { 0.68 },
+                                ..base_color
+                            };
+                            let hover_color = Hsla { a: 1.0, ..base_color };
                             slot = slot.child(
                                 div()
                                     .id(("pdf-note", id as usize))
                                     .absolute()
-                                    .left(px(((r.x + r.w) * page_width + 3.).min(page_width - 20.)))
-                                    .top(px(r.y * disp_h))
-                                    .px(px(3.))
-                                    .rounded(px(4.))
-                                    .bg(style.bg)
-                                    .border_1()
-                                    .border_color(style.border)
-                                    .text_size(px(11.))
-                                    .child("💬")
+                                    .left(px(((r.x + r.w) * page_width + 2.).min(page_width - 16.)))
+                                    .top(px(((r.y + r.h) * disp_h - 12.).max(2.)))
+                                    .size(px(14.))
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .text_color(subtle_color)
+                                    .hover(move |s| s.text_color(hover_color))
+                                    .child(Icon::new(IconName::MessageSquareText).size(px(12.)))
                                     .cursor_pointer()
                                     .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
                                         if let Some(cb) = this.on_highlight.clone() {
@@ -2415,107 +2630,107 @@ impl Render for PdfView {
                     if !is_dragging && !rects.is_empty() {
                         let min_x = rects.iter().map(|r| r.x).fold(1.0_f32, f32::min);
                         let min_y = rects.iter().map(|r| r.y).fold(1.0_f32, f32::min);
-                        let pill_left = (min_x * page_width).clamp(8.0, (page_width - 310.0).max(8.0));
-                        let pill_top = if min_y * disp_h > 42.0 {
-                            min_y * disp_h - 38.0
+                        let est_pill_w = if has_text { 210.0 } else { 100.0 };
+                        let pill_left =
+                            (min_x * page_width).clamp(8.0, (page_width - est_pill_w).max(8.0));
+                        let pill_top = if min_y * disp_h > 46.0 {
+                            min_y * disp_h - 42.0
                         } else {
-                            (min_y * disp_h + 24.0).min((disp_h - 38.0).max(8.0))
+                            (min_y * disp_h + 24.0).min((disp_h - 44.0).max(8.0))
                         };
+                        let accent_tint = style.accent_tint();
+                        let pill_btn = |id: SharedString, active: bool| {
+                            div()
+                                .id(id)
+                                .w(px(28.0))
+                                .h(px(28.0))
+                                .rounded(px(6.0))
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .cursor_pointer()
+                                .when(active, move |s| {
+                                    s.bg(accent_tint)
+                                        .text_color(style.accent)
+                                        .hover(move |h| h.bg(accent_tint))
+                                        .active(move |a| a.bg(style.pressed))
+                                })
+                                .when(!active, move |s| {
+                                    s.text_color(style.header_fg)
+                                        .hover(move |h| h.bg(style.hover))
+                                        .active(move |a| a.bg(style.pressed))
+                                })
+                                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                        };
+                        let active_hl_color = self.active_color_hsla();
                         let mut pill = div()
                             .id(SharedString::from(format!("pdf-sel-pill-{i}")))
-                            .absolute()
-                            .left(px(pill_left))
-                            .top(px(pill_top))
-                            .h(px(32.0))
-                            .px(px(8.0))
-                            .rounded(px(16.0))
-                            .bg(hsla(0.0, 0.0, 1.0, 0.98))
+                            .h(px(36.0))
+                            .px(px(6.0))
+                            .rounded(px(18.0))
+                            .bg(style.surface)
                             .border_1()
-                            .border_color(style.border)
-                            .shadow_md()
+                            .border_color(style.card_border)
+                            .shadow(style.popover_shadow())
                             .flex()
                             .flex_row()
                             .items_center()
-                            .gap(px(5.0))
+                            .gap(px(2.0))
                             .on_mouse_down(MouseButton::Left, |_, _, cx| {
                                 cx.stop_propagation();
                             });
 
-                        pill = pill.child(
-                            self.control("pdf-selection-highlight", "荧光")
+                        pill = pill
+                            .child(
+                                pill_btn(
+                                    SharedString::from(format!("pdf-sel-hl-{i}")),
+                                    self.palette_open,
+                                )
+                                .flex_col()
+                                .gap(px(1.5))
+                                .child(Icon::new(IconName::Highlighter).size(px(13.0)))
+                                .child(
+                                    div()
+                                        .w(px(14.0))
+                                        .h(px(2.5))
+                                        .rounded(px(1.5))
+                                        .bg(active_hl_color),
+                                )
+                                .tooltip(self.tip("荧光高亮"))
                                 .on_click(cx.listener(|this, _, _, cx| {
                                     this.palette_open = !this.palette_open;
                                     cx.notify();
                                 })),
-                        );
-                        for (ci, (cname, cfill)) in self.palette.iter().enumerate().filter(|_| self.palette_open) {
-                            let cname = cname.clone();
-                            let cfill = *cfill;
-                            pill = pill.child(
-                                div()
-                                    .id(SharedString::from(format!("pdf-sel-color-{i}-{ci}")))
-                                    .size(px(16.0))
-                                    .rounded(px(8.0))
-                                    .bg(cfill)
-                                    .border_1()
-                                    .border_color(hsla(0.0, 0.0, 0.0, 0.15))
-                                    .cursor_pointer()
+                            )
+                            .child(div().w(px(1.0)).h(px(16.0)).mx(px(2.0)).bg(style.border))
+                            .child(
+                                pill_btn(SharedString::from(format!("pdf-sel-comment-{i}")), false)
+                                    .child(Icon::new(IconName::MessageSquarePlus).size(px(14.0)))
+                                    .tooltip(self.tip("添加批注"))
                                     .on_click(cx.listener(move |this, _, window, cx| {
-                                        this.active_color = ci;
                                         this.text_sel = None;
                                         this.palette_open = false;
+                                        let color = this.active_color_name();
                                         this.create_from_drag(
                                             pg,
                                             a,
                                             b,
                                             is_box,
-                                            cname.clone(),
-                                            false,
-                                            window,
-                                            cx,
-                                        );
-                                    })),
-                            );
-                        }
-
-                        pill = pill
-                            .child(div().w(px(1.0)).h(px(14.0)).mx(px(2.0)).bg(style.border))
-                            .child(
-                                div()
-                                    .id(SharedString::from(format!("pdf-sel-comment-{i}")))
-                                    .px(px(6.0))
-                                    .py(px(2.0))
-                                    .rounded(px(4.0))
-                                    .text_size(px(11.0))
-                                    .text_color(style.header_fg)
-                                    .cursor_pointer()
-                                    .hover(|s| s.bg(style.placeholder_bg))
-                                    .child("💬 批注")
-                                    .on_click(cx.listener(move |this, _, window, cx| {
-                                        this.text_sel = None;
-                                        this.create_from_drag(
-                                            pg,
-                                            a,
-                                            b,
-                                            is_box,
-                                            SharedString::default(),
+                                            color,
                                             true,
                                             window,
                                             cx,
                                         );
                                     })),
                             )
-                            .when(has_text, |pill| pill.child(
-                                div()
-                                    .id(SharedString::from(format!("pdf-sel-copy-{i}")))
-                                    .px(px(6.0))
-                                    .py(px(2.0))
-                                    .rounded(px(4.0))
-                                    .text_size(px(11.0))
-                                    .text_color(style.header_fg)
-                                    .cursor_pointer()
-                                    .hover(|s| s.bg(style.placeholder_bg))
-                                    .child("复制")
+                            .when(has_text, |pill| {
+                                pill.child(
+                                    pill_btn(
+                                        SharedString::from(format!("pdf-sel-copy-{i}")),
+                                        false,
+                                    )
+                                    .child(Icon::new(IconName::Copy).size(px(14.0)))
+                                    .tooltip(self.tip("复制"))
                                     .on_click(cx.listener(move |this, _, _window, cx| {
                                         if let Some(text) =
                                             this.extract_selected_text(pg, a, b, is_box)
@@ -2525,58 +2740,209 @@ impl Render for PdfView {
                                             ));
                                         }
                                         this.text_sel = None;
+                                        this.palette_open = false;
                                         cx.notify();
                                     })),
-                            ));
+                                )
+                            });
                         if has_text && let Some(translate) = self.on_translate.clone() {
                             pill = pill.child(
-                                div()
-                                    .id(SharedString::from(format!("pdf-sel-translate-{i}")))
-                                    .px(px(6.0))
-                                    .py(px(2.0))
-                                    .rounded(px(4.0))
-                                    .text_size(px(11.0))
-                                    .text_color(style.header_fg)
-                                    .cursor_pointer()
-                                    .hover(|s| s.bg(style.placeholder_bg))
-                                    .child("翻译")
-                                    .on_click(cx.listener(move |this, _, window, cx| {
-                                        if let Some(text) =
-                                            this.extract_selected_text(pg, a, b, is_box)
-                                            && !text.trim().is_empty()
-                                        {
-                                            translate(text, window, cx);
-                                        }
-                                        this.text_sel = None;
-                                        cx.notify();
-                                    })),
+                                pill_btn(
+                                    SharedString::from(format!("pdf-sel-translate-{i}")),
+                                    false,
+                                )
+                                .child(
+                                    div()
+                                        .text_size(px(12.0))
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .child("译"),
+                                )
+                                .tooltip(self.tip("翻译"))
+                                .on_click(cx.listener(move |this, _, window, cx| {
+                                    if let Some(text) =
+                                        this.extract_selected_text(pg, a, b, is_box)
+                                        && !text.trim().is_empty()
+                                    {
+                                        translate(text, window, cx);
+                                    }
+                                    this.text_sel = None;
+                                    this.palette_open = false;
+                                    cx.notify();
+                                })),
                             );
                         }
                         if has_text && let Some(ask_ai) = self.on_ask_ai.clone() {
                             pill = pill.child(
-                                div()
-                                    .id(SharedString::from(format!("pdf-sel-ask-ai-{i}")))
-                                    .px(px(6.0))
-                                    .py(px(2.0))
-                                    .rounded(px(4.0))
-                                    .text_size(px(11.0))
-                                    .text_color(style.header_fg)
-                                    .cursor_pointer()
-                                    .hover(|s| s.bg(style.placeholder_bg))
-                                    .child("问 AI")
-                                    .on_click(cx.listener(move |this, _, window, cx| {
-                                        if let Some(text) =
-                                            this.extract_selected_text(pg, a, b, is_box)
-                                            && !text.trim().is_empty()
-                                        {
-                                            ask_ai(text, window, cx);
-                                        }
-                                        this.text_sel = None;
-                                        cx.notify();
-                                    })),
+                                pill_btn(
+                                    SharedString::from(format!("pdf-sel-ask-ai-{i}")),
+                                    false,
+                                )
+                                .child(Icon::new(IconName::Sparkles).size(px(14.0)))
+                                .tooltip(self.tip("问 AI"))
+                                .on_click(cx.listener(move |this, _, window, cx| {
+                                    if let Some(text) =
+                                        this.extract_selected_text(pg, a, b, is_box)
+                                        && !text.trim().is_empty()
+                                    {
+                                        ask_ai(text, window, cx);
+                                    }
+                                    this.text_sel = None;
+                                    this.palette_open = false;
+                                    cx.notify();
+                                })),
                             );
                         }
-                        slot = slot.child(pill);
+
+                        if let Some(send_canvas) = self.on_send_to_canvas.clone() {
+                            let canvas_rects = rects.clone();
+                            let canvas_region = is_box.then_some(box_rect);
+                            pill = pill.child(
+                                pill_btn(
+                                    SharedString::from(format!("pdf-sel-canvas-{i}")),
+                                    false,
+                                )
+                                .child(Icon::new(IconName::LayoutGrid).size(px(14.0)))
+                                .tooltip(self.tip("添加到画布"))
+                                .on_click(cx.listener(move |this, _, window, cx| {
+                                    let quote = this
+                                        .extract_selected_text(pg, a, b, is_box)
+                                        .unwrap_or_default();
+                                    send_canvas(
+                                        pg,
+                                        quote,
+                                        canvas_rects.clone(),
+                                        canvas_region,
+                                        window,
+                                        cx,
+                                    );
+                                    this.text_sel = None;
+                                    this.palette_open = false;
+                                    cx.notify();
+                                })),
+                            );
+                        }
+
+                        let mut stack = div()
+                            .absolute()
+                            .left(px(pill_left))
+                            .top(px(pill_top))
+                            .flex()
+                            .flex_col()
+                            .items_start()
+                            .gap(px(6.0))
+                            .child(pill);
+
+                        if self.palette_open {
+                            let erase_rects = rects.clone();
+                            let erase_box = is_box.then_some(box_rect);
+                            let mut swatches_row = div()
+                                .flex()
+                                .flex_row()
+                                .items_center()
+                                .gap(px(6.0));
+                            for (ci, (cname, cfill)) in self.palette.iter().enumerate() {
+                                let cname = cname.clone();
+                                let cfill = *cfill;
+                                let selected = ci == self.active_color;
+                                swatches_row = swatches_row.child(
+                                    div()
+                                        .id(SharedString::from(format!("pdf-sel-color-{i}-{ci}")))
+                                        .size(px(18.0))
+                                        .rounded(px(9.0))
+                                        .bg(cfill)
+                                        .border_2()
+                                        .border_color(if selected {
+                                            style.header_fg
+                                        } else {
+                                            style.surface
+                                        })
+                                        .hover(move |s| s.border_color(style.header_fg))
+                                        .cursor_pointer()
+                                        .on_click(cx.listener(move |this, _, window, cx| {
+                                            this.active_color = ci;
+                                            this.text_sel = None;
+                                            this.palette_open = false;
+                                            this.create_from_drag(
+                                                pg,
+                                                a,
+                                                b,
+                                                is_box,
+                                                cname.clone(),
+                                                false,
+                                                window,
+                                                cx,
+                                            );
+                                        })),
+                                );
+                            }
+                            let clear_handler = self.on_clear_highlight.clone();
+                            let tray = div()
+                                .id(SharedString::from(format!("pdf-sel-palette-{i}")))
+                                .px(px(9.0))
+                                .pt(px(4.0))
+                                .pb(px(7.0))
+                                .rounded(px(9.0))
+                                .bg(style.surface)
+                                .border_1()
+                                .border_color(style.card_border)
+                                .shadow(style.popover_shadow())
+                                .flex()
+                                .flex_col()
+                                .gap(px(5.0))
+                                .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                                    cx.stop_propagation();
+                                })
+                                .child(
+                                    div()
+                                        .flex()
+                                        .items_center()
+                                        .justify_between()
+                                        .child(
+                                            div()
+                                                .text_size(px(11.0))
+                                                .line_height(px(14.0))
+                                                .font_weight(FontWeight::MEDIUM)
+                                                .text_color(style.header_muted)
+                                                .child("荧光笔"),
+                                        )
+                                        .when_some(clear_handler, |row, clear| {
+                                            row.child(
+                                                div()
+                                                    .id(SharedString::from(format!(
+                                                        "pdf-sel-clear-{i}"
+                                                    )))
+                                                    .px(px(4.0))
+                                                    .py(px(1.0))
+                                                    .rounded(px(4.0))
+                                                    .hover(move |s| s.bg(style.hover))
+                                                    .active(move |s| s.bg(style.pressed))
+                                                    .text_size(px(11.0))
+                                                    .line_height(px(14.0))
+                                                    .text_color(style.header_muted)
+                                                    .cursor_pointer()
+                                                    .child("清除")
+                                                    .on_click(cx.listener(
+                                                        move |this, _, window, cx| {
+                                                            this.text_sel = None;
+                                                            this.palette_open = false;
+                                                            clear(
+                                                                pg,
+                                                                erase_rects.clone(),
+                                                                erase_box,
+                                                                window,
+                                                                cx,
+                                                            );
+                                                            cx.notify();
+                                                        },
+                                                    )),
+                                            )
+                                        }),
+                                )
+                                .child(swatches_row);
+                            stack = stack.child(tray);
+                        }
+
+                        slot = slot.child(stack);
                     }
                 }
                 // Find-in-PDF: box every match on this page; emphasize the focused one.
@@ -2693,31 +3059,32 @@ impl Render for PdfView {
         let editing = self.page_input.is_some();
         let counter = div()
             .id("pdf-page-counter")
-            .min_w(px(78.0))
+            .h(px(24.0))
+            .min_w(px(72.0))
             .flex()
             .items_center()
             .justify_center()
             .px(px(8.0))
-            .py(px(1.0))
-            .rounded(px(4.0))
+            .rounded(px(6.0))
             .border_1()
             .border_color(if editing {
-                style.header_fg
+                style.accent
             } else {
                 style.border
             })
             .bg(if editing {
-                style.placeholder_bg
+                style.surface
             } else {
                 Hsla { a: 0.0, ..style.bg }
             })
+            .text_size(px(12.0))
             .text_color(if editing {
                 style.header_fg
             } else {
                 style.header_muted
             })
             .cursor_pointer()
-            .hover(|s| s.bg(style.placeholder_bg))
+            .hover(move |s| s.bg(style.hover).text_color(style.header_fg))
             .child(counter_label)
             .on_mouse_down(
                 MouseButton::Left,
@@ -2732,37 +3099,22 @@ impl Render for PdfView {
             }))
             .tooltip(self.tip("点击输入页码跳转 (Enter 确认，Esc 取消)"));
 
-        // The table-of-contents toggle sits at the left, next to the title, since the
-        // panel opens on that side. Only shown when the PDF has an outline.
         let toc_toggle = self.has_outline().then(|| {
-            let toc_bg = if self.toc_open {
-                style.placeholder_bg
-            } else {
-                Hsla { a: 0.0, ..style.bg }
-            };
-            self.control("pdf-toc", "≡")
-                .bg(toc_bg)
+            self.icon_control("pdf-toc", IconName::ListTree, self.toc_open)
                 .on_click(cx.listener(|this, _, _window, cx| this.toggle_toc(cx)))
                 .tooltip(self.tip("Table of contents"))
         });
-        let thumbnail_toggle = {
-            let bg = if self.thumbnails_open {
-                style.placeholder_bg
-            } else {
-                Hsla { a: 0.0, ..style.bg }
-            };
-            self.control("pdf-thumbnails", "▦")
-                .bg(bg)
-                .on_click(cx.listener(|this, _, _window, cx| this.toggle_thumbnails(cx)))
-                .tooltip(self.tip("Page thumbnails"))
-        };
+        let thumbnail_toggle = self
+            .icon_control("pdf-thumbnails", IconName::Images, self.thumbnails_open)
+            .on_click(cx.listener(|this, _, _window, cx| this.toggle_thumbnails(cx)))
+            .tooltip(self.tip("Page thumbnails"));
 
-        // Header: [▦] [≡] … (spacer) … page nav · zoom · fit · markup · search.
-        // The host tab/split bar already displays the document filename, and the
-        // page counter ("N / total") already displays the total page count.
+        let sep = || div().w(px(1.0)).h(px(14.0)).mx(px(3.0)).bg(style.border);
+
+        // Header: [thumbnails] [toc] … (spacer) … page nav · zoom · fit · markup · search.
         let header = div()
             .id("pdf-toolbar")
-            .h(px(30.0))
+            .h(px(36.0))
             .flex_shrink_0()
             .min_w_0()
             .overflow_x_scroll()
@@ -2772,26 +3124,26 @@ impl Render for PdfView {
             .flex()
             .flex_row()
             .items_center()
-            .gap_1p5()
+            .gap(px(4.0))
             .text_size(px(12.0))
             .text_color(style.header_fg)
             .child(thumbnail_toggle)
             .children(toc_toggle)
             .child(div().flex_1().min_w(px(4.0)))
             .child(
-                self.control("pdf-prev", "‹")
+                self.icon_control("pdf-prev", IconName::ChevronLeft, false)
                     .on_click(cx.listener(|this, _, _window, cx| this.prev_page(cx)))
                     .tooltip(self.tip("Previous page (PageUp)")),
             )
             .child(counter)
             .child(
-                self.control("pdf-next", "›")
+                self.icon_control("pdf-next", IconName::ChevronRight, false)
                     .on_click(cx.listener(|this, _, _window, cx| this.next_page(cx)))
                     .tooltip(self.tip("Next page (PageDown)")),
             )
-            .child(div().w(px(1.0)).h(px(14.0)).mx(px(4.0)).bg(style.border))
+            .child(sep())
             .child(
-                self.control("pdf-zoom-out", "−")
+                self.icon_control("pdf-zoom-out", IconName::Minus, false)
                     .on_click(cx.listener(|this, _, _window, cx| this.zoom_out(cx)))
                     .tooltip(self.tip("Zoom out (⌘−)")),
             )
@@ -2804,7 +3156,7 @@ impl Render for PdfView {
                 .tooltip(self.tip("Reset zoom (⌘0)")),
             )
             .child(
-                self.control("pdf-zoom-in", "+")
+                self.icon_control("pdf-zoom-in", IconName::Plus, false)
                     .on_click(cx.listener(|this, _, _window, cx| this.zoom_in(cx)))
                     .tooltip(self.tip(if cfg!(target_os = "macos") {
                         "Zoom in (⌘+)"
@@ -2812,32 +3164,29 @@ impl Render for PdfView {
                         "Zoom in (Ctrl+=)"
                     })),
             )
-            .child(div().w(px(1.0)).h(px(14.0)).mx(px(4.0)).bg(style.border))
-            .child({
-                let mut c = self
-                    .control("pdf-fit-width", "↔")
-                    .on_click(cx.listener(|this, _, _window, cx| this.fit_width(cx)))
-                    .tooltip(self.tip("Fit width"));
-                if self.fit == Some(FitMode::Width) {
-                    c = c.bg(style.placeholder_bg);
-                }
-                c
-            })
-            .child({
-                let mut c = self
-                    .control("pdf-fit-page", "⤢")
-                    .on_click(cx.listener(|this, _, _window, cx| this.fit_page(cx)))
-                    .tooltip(self.tip("Fit page"));
-                if self.fit == Some(FitMode::Page) {
-                    c = c.bg(style.placeholder_bg);
-                }
-                c
-            });
+            .child(sep())
+            .child(
+                self.icon_control(
+                    "pdf-fit-width",
+                    IconName::Columns2,
+                    self.fit == Some(FitMode::Width),
+                )
+                .on_click(cx.listener(|this, _, _window, cx| this.fit_width(cx)))
+                .tooltip(self.tip("Fit width")),
+            )
+            .child(
+                self.icon_control(
+                    "pdf-fit-page",
+                    IconName::Maximize2,
+                    self.fit == Some(FitMode::Page),
+                )
+                .on_click(cx.listener(|this, _, _window, cx| this.fit_page(cx)))
+                .tooltip(self.tip("Fit page")),
+            );
 
         #[cfg(feature = "markup")]
-        let header = header.child(
-            self.control("pdf-area", "⬚")
-                .when(self.area_mode, |area| area.bg(style.placeholder_bg))
+        let header = header.child(sep()).child(
+            self.icon_control("pdf-area", IconName::SquareDashed, self.area_mode)
                 .on_click(cx.listener(|this, _, _window, cx| this.toggle_area_mode(cx)))
                 .tooltip(self.tip("框选区域 (Alt + 拖拽)")),
         );
@@ -2845,9 +3194,36 @@ impl Render for PdfView {
         // The host action is part of the same layout as markup and search controls.
         #[cfg(feature = "markup")]
         let header = if let Some(handler) = self.on_toggle_annotations.clone() {
-            let count = self.highlights.iter().filter(|highlight| highlight.has_note).count();
+            let count = self
+                .highlights
+                .iter()
+                .filter(|highlight| highlight.has_note)
+                .count();
             header.child(
-                self.control("pdf-annotations", if count == 0 { "💬".to_owned() } else { format!("💬 {count}") })
+                div()
+                    .id("pdf-annotations")
+                    .h(px(26.0))
+                    .min_w(px(26.0))
+                    .px(px(if count == 0 { 0.0 } else { 7.0 }))
+                    .flex()
+                    .flex_shrink_0()
+                    .items_center()
+                    .justify_center()
+                    .gap(px(4.0))
+                    .rounded(px(6.0))
+                    .cursor_pointer()
+                    .text_color(style.header_muted)
+                    .hover(move |s| s.bg(style.hover).text_color(style.header_fg))
+                    .active(move |s| s.bg(style.pressed).text_color(style.header_fg))
+                    .child(Icon::new(IconName::MessageSquareText).size(px(14.0)))
+                    .when(count > 0, |el| {
+                        el.child(
+                            div()
+                                .text_size(px(11.0))
+                                .font_weight(FontWeight::MEDIUM)
+                                .child(count.to_string()),
+                        )
+                    })
                     .on_click(move |_, window, cx| handler(window, cx))
                     .tooltip(self.tip("PDF 批注")),
             )
@@ -2857,19 +3233,11 @@ impl Render for PdfView {
 
         // Find toggle (search): a magnifier that opens the find bar.
         #[cfg(feature = "search")]
-        let header = {
-            let bg = if self.search_open {
-                style.placeholder_bg
-            } else {
-                Hsla { a: 0.0, ..style.bg }
-            };
-            header.child(
-                self.control("pdf-find", "🔍")
-                    .bg(bg)
-                    .on_click(cx.listener(|this, _, window, cx| this.toggle_search(window, cx)))
-                    .tooltip(self.tip("Find (⌘F)")),
-            )
-        };
+        let header = header.child(
+            self.icon_control("pdf-find", IconName::Search, self.search_open)
+                .on_click(cx.listener(|this, _, window, cx| this.toggle_search(window, cx)))
+                .tooltip(self.tip("Find (⌘F)")),
+        );
 
         let root = div()
             .track_focus(&self.focus)
@@ -3103,18 +3471,20 @@ impl Render for PdfView {
                 div()
                     .absolute()
                     .top(px(44.0))
-                    .right(px(12.0))
+                    .right(px(14.0))
                     .flex()
                     .flex_row()
                     .items_center()
-                    .gap_1p5()
-                    .px(px(6.0))
-                    .py(px(3.0))
-                    .rounded(px(6.0))
+                    .gap(px(6.0))
+                    .px(px(8.0))
+                    .py(px(5.0))
+                    .rounded(px(10.0))
                     .border_1()
-                    .border_color(style.border)
-                    .bg(style.bg)
+                    .border_color(style.card_border)
+                    .bg(style.surface)
+                    .shadow(style.popover_shadow())
                     .text_size(px(12.0))
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                     .child(field)
                     .on_key_down(cx.listener(|this, ev: &KeyDownEvent, window, cx| {
                         if ev.keystroke.key == "escape" {
@@ -3122,19 +3492,29 @@ impl Render for PdfView {
                             cx.stop_propagation();
                         }
                     }))
-                    .child(div().text_color(style.header_muted).child(count))
                     .child(
-                        self.control("pdf-find-prev", "‹")
+                        div()
+                            .px(px(2.0))
+                            .text_size(px(11.0))
+                            .text_color(style.header_muted)
+                            .child(count),
+                    )
+                    .child(div().w(px(1.0)).h(px(14.0)).bg(style.border))
+                    .child(
+                        self.icon_control("pdf-find-prev", IconName::ChevronLeft, false)
+                            .size(px(22.0))
                             .on_click(cx.listener(|this, _, _w, cx| this.prev_match(cx)))
                             .tooltip(self.tip("Previous match (⇧⏎ / ⌘⇧G)")),
                     )
                     .child(
-                        self.control("pdf-find-next", "›")
+                        self.icon_control("pdf-find-next", IconName::ChevronRight, false)
+                            .size(px(22.0))
                             .on_click(cx.listener(|this, _, _w, cx| this.next_match(cx)))
                             .tooltip(self.tip("Next match (⏎ / ⌘G)")),
                     )
                     .child(
-                        self.control("pdf-find-close", "✕")
+                        self.icon_control("pdf-find-close", IconName::Close, false)
+                            .size(px(22.0))
                             .on_click(
                                 cx.listener(|this, _, window, cx| this.close_search(window, cx)),
                             )
@@ -3571,24 +3951,22 @@ struct Tip {
     fg: Hsla,
     bg: Hsla,
     border: Hsla,
+    shadow: Vec<BoxShadow>,
 }
 
 impl Render for Tip {
     fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
-        // gpui anchors the tooltip's top-left at the mouse position (+1px), i.e. *inside*
-        // the hovered control. A transparent top padding on the root shifts the visible
-        // box down to clear the control + its bar/header padding. (Padding is applied to
-        // a `layout_as_root` element; a top *margin* on the root is ignored.)
         div().pt(px(22.0)).child(
             div()
-                .px(px(6.0))
-                .py(px(2.0))
-                .rounded(px(4.0))
+                .px(px(8.0))
+                .py(px(3.0))
+                .rounded(px(6.0))
                 .border_1()
                 .border_color(self.border)
                 .bg(self.bg)
+                .shadow(self.shadow.clone())
                 .text_color(self.fg)
-                .text_size(px(11.0))
+                .text_size(px(11.5))
                 .child(self.text.clone()),
         )
     }

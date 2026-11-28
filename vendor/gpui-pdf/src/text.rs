@@ -31,10 +31,10 @@ pub struct NormRect {
 }
 
 impl NormRect {
-    fn right(&self) -> f32 {
+    pub fn right(&self) -> f32 {
         self.x + self.w
     }
-    fn bottom(&self) -> f32 {
+    pub fn bottom(&self) -> f32 {
         self.y + self.h
     }
     fn center_y(&self) -> f32 {
@@ -556,6 +556,91 @@ impl PageText {
             .join("\n");
         (!text.trim().is_empty()).then_some(text)
     }
+
+    /// Subtract `erase_rects` from a stored highlight's runs and return the remaining
+    /// contiguous segments (0 = fully erased, 1 = trimmed, 2+ = split).
+    /// Returns `None` if `erase_rects` does not overlap the target highlight.
+    pub fn subtract_selection(
+        &self,
+        target_quote: &str,
+        target_occurrence: usize,
+        target_rects: &[NormRect],
+        erase_rects: &[NormRect],
+    ) -> Option<Vec<Selection>> {
+        if erase_rects.is_empty() {
+            return None;
+        }
+        let source_rects: Vec<NormRect> = if !target_rects.is_empty() {
+            target_rects.to_vec()
+        } else {
+            self.locate(target_quote, target_occurrence)
+        };
+        if source_rects.is_empty() {
+            return None;
+        }
+        let mut target_ids: Vec<usize> = Vec::new();
+        for &r in &source_rects {
+            target_ids.extend(self.runs_in_rect(r));
+        }
+        target_ids.sort_unstable();
+        target_ids.dedup();
+        if target_ids.is_empty() {
+            return None;
+        }
+
+        let mut erased: std::collections::HashSet<usize> = std::collections::HashSet::new();
+        for &er in erase_rects {
+            for id in self.runs_in_rect(er) {
+                erased.insert(id);
+            }
+        }
+        if !target_ids.iter().any(|id| erased.contains(id)) {
+            return None;
+        }
+
+        let mut segments: Vec<Vec<usize>> = Vec::new();
+        let mut current: Vec<usize> = Vec::new();
+        for id in target_ids {
+            if erased.contains(&id) {
+                if !current.is_empty() {
+                    segments.push(std::mem::take(&mut current));
+                }
+            } else {
+                current.push(id);
+            }
+        }
+        if !current.is_empty() {
+            segments.push(current);
+        }
+
+        let mut remaining = Vec::new();
+        for seg in segments {
+            let picked: Vec<Run> = seg
+                .iter()
+                .map(|&i| Run {
+                    text: self.runs[i].text.clone(),
+                    rect: self.runs[i].rect,
+                })
+                .collect();
+            let quote = Self::join_runs(&picked, false)
+                .split_whitespace()
+                .collect::<Vec<_>>()
+                .join(" ");
+            if quote.trim().is_empty() {
+                continue;
+            }
+            let occurrence = self.occurrence_at(seg[0], &quote);
+            let rects = self.group_lines(&seg);
+            if !rects.is_empty() {
+                remaining.push(Selection {
+                    quote,
+                    occurrence,
+                    rects,
+                });
+            }
+        }
+        Some(remaining)
+    }
 }
 
 #[cfg(test)]
@@ -712,5 +797,60 @@ mod tests {
         assert_eq!(ms[0][0].y, 0.1); // first occurrence, top
         assert_eq!(ms[1][0].y, 0.3); // second, lower
         assert!(pt.find_matches("zebra").is_empty());
+    }
+
+    #[test]
+    fn subtract_selection_trims_splits_and_clears_highlights() {
+        let pt = PageText::new(vec![
+            run("alpha", 0.10, 0.10, 0.12, 0.03),
+            run("beta", 0.25, 0.10, 0.10, 0.03),
+            run("gamma", 0.38, 0.10, 0.12, 0.03),
+        ]);
+        let full = pt
+            .select(NormPoint { x: 0.10, y: 0.11 }, NormPoint { x: 0.49, y: 0.11 })
+            .unwrap();
+        assert_eq!(full.quote, "alpha beta gamma");
+
+        // No overlap returns None.
+        assert!(
+            pt.subtract_selection(
+                &full.quote,
+                full.occurrence,
+                &full.rects,
+                &[NormRect { x: 0.70, y: 0.50, w: 0.10, h: 0.03 }],
+            )
+            .is_none()
+        );
+
+        // Erasing the middle word splits into two segments.
+        let split = pt
+            .subtract_selection(
+                &full.quote,
+                full.occurrence,
+                &full.rects,
+                &[NormRect { x: 0.25, y: 0.10, w: 0.10, h: 0.03 }],
+            )
+            .unwrap();
+        assert_eq!(split.len(), 2);
+        assert_eq!(split[0].quote, "alpha");
+        assert_eq!(split[1].quote, "gamma");
+
+        // Erasing the tail trims to the remaining prefix.
+        let trimmed = pt
+            .subtract_selection(
+                &full.quote,
+                full.occurrence,
+                &full.rects,
+                &[NormRect { x: 0.38, y: 0.10, w: 0.12, h: 0.03 }],
+            )
+            .unwrap();
+        assert_eq!(trimmed.len(), 1);
+        assert_eq!(trimmed[0].quote, "alpha beta");
+
+        // Covering the whole range yields empty remaining list.
+        let cleared = pt
+            .subtract_selection(&full.quote, full.occurrence, &full.rects, &full.rects)
+            .unwrap();
+        assert!(cleared.is_empty());
     }
 }

@@ -207,15 +207,6 @@ impl Palette {
         }
     }
 
-    /// Soft tinted border for subtle danger controls.
-    pub fn danger_border(self) -> Rgba {
-        if self.is_dark() {
-            mix(self.surface, self.danger, 0.36)
-        } else {
-            mix(self.surface, self.danger, 0.28)
-        }
-    }
-
     /// Crisp border for cards, popovers and inputs (Claude `--card-border`).
     pub fn card_border(self) -> Rgba {
         mix(self.border, self.text, if self.is_dark() { 0.06 } else { 0.05 })
