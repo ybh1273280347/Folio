@@ -40,7 +40,7 @@ pub struct PdfPane {
     view: Option<Entity<PdfView>>,
     visible: bool,
     annotations: Vec<AnnotationItem>,
-    active_annotation_id: Option<u64>,
+    active_annotation: Option<(u64, Point<Pixels>)>,
     selected_annotation_id: Option<u64>,
     editing_drawer_annotation_id: Option<u64>,
     annotation_list_focus: FocusHandle,
@@ -70,7 +70,7 @@ impl PdfPane {
         // Close inputs whose record changed so stale text cannot overwrite a tool edit.
         let unchanged = |id: &u64| items.iter().find(|item| item.id == *id)
             .is_some_and(|item| self.annotations.iter().any(|old| old == item));
-        self.active_annotation_id = self.active_annotation_id.filter(unchanged);
+        self.active_annotation = self.active_annotation.filter(|(id, _)| unchanged(id));
         self.editing_drawer_annotation_id = self.editing_drawer_annotation_id.filter(unchanged);
         self.selected_annotation_id = self.selected_annotation_id.filter(|id| items.iter().any(|item| item.id == *id));
         self.annotations = items.to_vec();
@@ -94,7 +94,7 @@ impl PdfPane {
                 }
                 InputEvent::PressEnter { .. } => {
                     this.save_active_annotation_comment(cx);
-                    this.active_annotation_id = None;
+                    this.active_annotation = None;
                     cx.notify();
                 }
                 _ => {}
@@ -128,7 +128,7 @@ impl PdfPane {
             view: None,
             visible: true,
             annotations,
-            active_annotation_id: None,
+            active_annotation: None,
             selected_annotation_id: None,
             editing_drawer_annotation_id: None,
             annotation_list_focus: cx.focus_handle(),
@@ -224,6 +224,8 @@ impl PdfPane {
                 move |page, quote, occurrence, rects, is_box, color, open_comment, window, cx| {
                     let weak = weak.clone();
                     let color = color.to_string();
+                    // Keep the action's window position across the deferred pane update.
+                    let comment_anchor = open_comment.then(|| window.mouse_position());
                     window.defer(cx, move |window, cx| {
                         if let Some(pane) = weak.upgrade() {
                             pane.update(cx, |this, cx| {
@@ -234,7 +236,7 @@ impl PdfPane {
                                     rects,
                                     is_box,
                                     color,
-                                    open_comment,
+                                    comment_anchor,
                                     window,
                                     cx,
                                 );
@@ -243,13 +245,20 @@ impl PdfPane {
                     });
                 },
             ));
-            v.set_on_highlight(Rc::new(move |id, window, cx| {
+            v.set_on_highlight(Rc::new(move |id, double_click, window, cx| {
                 let weak_click = weak_click.clone();
+                let anchor = window.mouse_position();
                 window.defer(cx, move |window, cx| {
                     if let Some(pane) = weak_click.upgrade() {
                         pane.update(cx, |this, cx| {
                             this.selected_annotation_id = Some(id);
-                            this.open_annotation_card(id, false, window, cx);
+                            if double_click {
+                                this.open_annotation_card(id, anchor, window, cx);
+                            } else {
+                                this.active_annotation = None;
+                                this.annotation_list_focus.focus(window, cx);
+                                cx.notify();
+                            }
                         });
                     }
                 });
@@ -267,13 +276,14 @@ impl PdfPane {
             }));
             v.set_on_translate(Rc::new(move |text, window, cx| {
                 let weak_translate = weak_translate.clone();
+                let anchor = window.mouse_position();
                 window.defer(cx, move |_, cx| {
                     if let Some(pane) = weak_translate.upgrade() {
                         pane.update(cx, |pane, cx| {
                             crate::translate::TranslatePopover::open_and_translate(
                                 pane,
-                                text.clone(),
-                                None,
+                                text,
+                                Some(anchor),
                                 cx,
                                 |this| &mut this.translate,
                             );
@@ -308,7 +318,7 @@ impl PdfPane {
         rects: Vec<NormRect>,
         is_box: bool,
         color: String,
-        open_comment: bool,
+        comment_anchor: Option<Point<Pixels>>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -344,32 +354,36 @@ impl PdfPane {
         self.annotations.push(item);
         let _ = annotations::save_annotations(&self.path, &self.annotations);
         self.sync_highlights(cx);
-        if open_comment {
-            self.open_annotation_card(id, true, window, cx);
+        if let Some(anchor) = comment_anchor {
+            self.open_annotation_card(id, anchor, window, cx);
         } else {
             cx.notify();
         }
     }
 
-    fn open_annotation_card(&mut self, id: u64, focus_comment: bool, window: &mut Window, cx: &mut Context<Self>) {
+    fn open_annotation_card(
+        &mut self,
+        id: u64,
+        anchor: Point<Pixels>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if let Some(item) = self.annotations.iter().find(|a| a.id == id) {
             let comment = item.comment.clone();
-            self.active_annotation_id = Some(id);
+            self.active_annotation = Some((id, anchor));
             let input = self.annotation_comment_input.clone();
-            let list_focus = self.annotation_list_focus.clone();
             window.defer(cx, move |window, cx| {
                 input.update(cx, |input, cx| {
                     input.set_value(comment, window, cx);
-                    if focus_comment { input.focus(window, cx); }
+                    input.focus(window, cx);
                 });
-                if !focus_comment { list_focus.focus(window, cx); }
             });
             cx.notify();
         }
     }
 
     fn save_active_annotation_comment(&mut self, cx: &mut Context<Self>) {
-        let Some(id) = self.active_annotation_id else {
+        let Some((id, _)) = self.active_annotation else {
             return;
         };
         let comment = self.annotation_comment_input.read(cx).value().to_string();
@@ -391,8 +405,8 @@ impl PdfPane {
 
     fn delete_annotation(&mut self, id: u64, cx: &mut Context<Self>) {
         self.annotations.retain(|a| a.id != id);
-        if self.active_annotation_id == Some(id) {
-            self.active_annotation_id = None;
+        if self.active_annotation.is_some_and(|(active_id, _)| active_id == id) {
+            self.active_annotation = None;
         }
         if self.selected_annotation_id == Some(id) { self.selected_annotation_id = None; }
         if self.editing_drawer_annotation_id == Some(id) {
@@ -432,7 +446,7 @@ impl PdfPane {
     }
 
     fn render_active_annotation_popover(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let active_id = self.active_annotation_id?;
+        let (active_id, anchor) = self.active_annotation?;
         let item = self.annotations.iter().find(|a| a.id == active_id)?;
         let quote_preview = if item.quote.is_empty() {
             crate::i18n::media::pdf_ann_page_region(item.page + 1)
@@ -456,6 +470,7 @@ impl PdfPane {
             .flex()
             .flex_col()
             .gap(px(8.))
+            .occlude()
             .on_mouse_down(MouseButton::Left, |_, _, cx| {
                 cx.stop_propagation();
             })
@@ -521,7 +536,7 @@ impl PdfPane {
                             .child(
                                 ui::button("pdf-ann-close", "×")
                                     .on_click(cx.listener(|this, _, _window, cx| {
-                                        this.active_annotation_id = None;
+                                        this.active_annotation = None;
                                         cx.notify();
                                     })),
                             ),
@@ -540,16 +555,17 @@ impl PdfPane {
             );
 
         Some(
-            div()
-                .absolute()
-                .top(px(44.))
-                .right(px(20.))
-                .child(ui::popover_enter(
-                    card,
-                    ("pdf-ann-pop", active_id as usize),
-                    ui::PopoverDirection::Down,
-                ))
-                .into_any_element(),
+            deferred(
+                anchored()
+                    .position(anchor + point(px(8.), px(8.)))
+                    .child(ui::popover_enter(
+                        card,
+                        ("pdf-ann-pop", active_id as usize),
+                        ui::PopoverDirection::Down,
+                    )),
+            )
+            .with_priority(2)
+            .into_any_element(),
         )
     }
 
@@ -679,22 +695,26 @@ impl PdfPane {
                                 .active(|s| s.border_color(Hsla::from(rgb(color_hex)).alpha(0.85)))
                                 .on_click(cx.listener({
                                     let comment_for_click = comment.clone();
-                                    move |this, _, window, cx| {
+                                    move |this, event: &ClickEvent, window, cx| {
                                         if let Some(view) = &this.view {
-                                            view.update(cx, |v, cx| v.reveal_highlight(page, cx));
+                                            view.update(cx, |v, cx| v.reveal_highlight(page, id, cx));
                                         }
-                                        let comment_cl = comment_for_click.clone();
-                                    let input = this.drawer_comment_input.clone();
-                                    this.active_annotation_id = None;
-                                    this.selected_annotation_id = Some(id);
-                                    this.editing_drawer_annotation_id = Some(id);
-                                    window.defer(cx, move |window, cx| {
-                                        input.update(cx, |input, cx| {
-                                            input.set_value(comment_cl, window, cx);
-                                            input.focus(window, cx);
-                                        });
-                                    });
-                                    cx.notify();
+                                        this.active_annotation = None;
+                                        this.selected_annotation_id = Some(id);
+                                        if event.click_count() >= 2 {
+                                            this.editing_drawer_annotation_id = Some(id);
+                                            let comment = comment_for_click.clone();
+                                            let input = this.drawer_comment_input.clone();
+                                            window.defer(cx, move |window, cx| {
+                                                input.update(cx, |input, cx| {
+                                                    input.set_value(comment, window, cx);
+                                                    input.focus(window, cx);
+                                                });
+                                            });
+                                        } else if this.editing_drawer_annotation_id != Some(id) {
+                                            this.annotation_list_focus.focus(window, cx);
+                                        }
+                                        cx.notify();
                                     }
                                 }))
                                 .child(

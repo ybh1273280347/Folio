@@ -999,10 +999,14 @@ pub fn populate_editor_context_menu(
     editor: &Entity<gpui_kit::component::input::EditorState>,
     ask_ai_shortcut: Option<SharedString>,
     on_ask_ai: impl Fn(&mut Window, &mut App) + 'static,
-    cx: &App,
+    cx: &mut Context<FolioMenu>,
 ) -> FolioMenu {
     let has_selection = !editor.read(cx).selected_range().is_empty();
     let editor_focus = editor.read(cx).focus_handle(cx);
+    // The menu owns keyboard focus while the editor still owns the selection.
+    editor.update(cx, |editor, cx| {
+        editor.set_selection_focus(Some(menu.focus_handle.clone()), cx);
+    });
 
     let dispatch_to_editor = |focus: FocusHandle, action: fn() -> Box<dyn Action>| {
         move |_: &ClickEvent, window: &mut Window, cx: &mut App| {

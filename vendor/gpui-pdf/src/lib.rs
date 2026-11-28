@@ -53,7 +53,7 @@ use hayro::hayro_syntax::{DecryptionError, LoadPdfError, Pdf};
 use image::{Frame, RgbaImage};
 
 #[cfg(feature = "markup")]
-use gpui::{MouseMoveEvent, deferred};
+use gpui::{ClickEvent, MouseMoveEvent, deferred};
 
 #[cfg(feature = "markup")]
 mod text;
@@ -465,9 +465,9 @@ pub struct Highlight {
     pub rects: Vec<NormRect>,
 }
 
-/// Invoked with a [`Highlight`]'s `id` when the user clicks it. (`markup` feature.)
+/// Invoked with the highlight ID and whether the click completes a double-click.
 #[cfg(feature = "markup")]
-pub type HighlightClickFn = Rc<dyn Fn(u64, &mut Window, &mut gpui::App)>;
+pub type HighlightClickFn = Rc<dyn Fn(u64, bool, &mut Window, &mut gpui::App)>;
 
 /// Invoked when the user finishes a drag-selection in "highlight mode": the page
 /// (0-based), the selected one-line quote, which occurrence of it on the page, and the
@@ -1355,11 +1355,11 @@ impl PdfView {
             .unwrap_or_default()
     }
 
-    /// Jump to a highlight from its note: scroll `page` into view (bringing its first
-    /// highlight near the top when that page's text is already extracted) and briefly
-    /// flash the page's highlights so the eye finds them. (`markup` feature.)
+    /// Bring the requested highlight near the top of the viewport and briefly
+    /// flash the page's highlights. Legacy highlights can resolve through the
+    /// text layer once it is ready. (`markup` feature.)
     #[cfg(feature = "markup")]
-    pub fn reveal_highlight(&mut self, page: usize, cx: &mut Context<Self>) {
+    pub fn reveal_highlight(&mut self, page: usize, id: u64, cx: &mut Context<Self>) {
         if self.dims.is_empty() {
             // The document is still loading; apply the jump once it's measured.
             self.pending_reveal = Some(page);
@@ -1367,20 +1367,27 @@ impl PdfView {
         }
         let page = page.min(self.dims.len() - 1);
         let pw = self.page_width();
-        // Default to the page top (like `go_to_page`); if the text is ready, scroll so
-        // the first highlight on the page sits just below the viewport top.
-        let mut y = if page == 0 {
+        let page_top = if page == 0 {
             0.0
         } else {
             page_top_y(&self.dims, pw, page)
         };
-        if let Some(TextSlot::Ready(pt)) = self.page_text.get(&page)
-            && let Some(h) = self.highlights.iter().find(|h| h.page == page)
-            && let Some(r) = pt.locate(&h.quote, h.occurrence).first()
-        {
-            let disp_h = display_height(self.dims[page], pw);
-            y = (page_top_y(&self.dims, pw, page) + r.y * disp_h - 48.0).max(0.0);
-        }
+        let rect = self
+            .highlights
+            .iter()
+            .find(|h| h.id == id && h.page == page)
+            .and_then(|h| {
+                h.rects.first().copied().or(h.region).or_else(|| {
+                    let TextSlot::Ready(text) = self.page_text.get(&page)? else {
+                        return None;
+                    };
+                    text.locate(&h.quote, h.occurrence).first().copied()
+                })
+            });
+        let y = rect.map_or(page_top, |rect| {
+            let height = display_height(self.dims[page], pw);
+            (page_top_y(&self.dims, pw, page) + rect.y * height - 48.0).max(0.0)
+        });
         self.scroll.set_offset(point(px(0.0), px(-y)));
         // Flash, then clear after a beat (unless a newer reveal supersedes this one).
         self.flash = Some(page);
@@ -2344,9 +2351,9 @@ impl Render for PdfView {
                             .rounded(px(1.0))
                             .bg(fill)
                             .cursor_pointer()
-                            .on_click(cx.listener(move |this, _, window, cx| {
+                            .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
                                 if let Some(cb) = this.on_highlight.clone() {
-                                    cb(id, window, cx);
+                                    cb(id, event.click_count() >= 2, window, cx);
                                 }
                             }));
                         if flashing {
