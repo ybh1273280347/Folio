@@ -175,7 +175,7 @@ impl PdfPane {
                     h: r.h,
                 });
                 Highlight {
-                    has_note: !a.comment.is_empty(),
+                    has_note: a.has_note(),
                     selected: self.selected_annotation_id == Some(a.id),
                     id: a.id,
                     page: a.page,
@@ -258,7 +258,7 @@ impl PdfPane {
                     });
                 },
             ));
-            v.set_on_highlight(Rc::new(move |id, double_click, window, cx| {
+            v.set_on_highlight(Rc::new(move |id, _double_click, window, cx| {
                 let weak_click = weak_click.clone();
                 let anchor = window.mouse_position();
                 window.defer(cx, move |window, cx| {
@@ -266,7 +266,9 @@ impl PdfPane {
                         pane.update(cx, |this, cx| {
                             this.selected_annotation_id = Some(id);
                             this.new_note = None;
-                            if double_click && this.annotations.iter().any(|item| item.id == id && !item.comment.is_empty()) {
+                            // Match Markdown: clicking a note opens the editor directly;
+                            // clicking a pure highlight opens the lightweight highlight card.
+                            if this.annotations.iter().any(|item| item.id == id && item.has_note()) {
                                 this.open_annotation_card(id, anchor, window, cx);
                             } else {
                                 this.active_annotation = Some((id, anchor));
@@ -391,6 +393,7 @@ impl PdfPane {
             occurrence,
             color,
             comment: String::new(),
+            is_note: comment_anchor.is_some(),
             region,
             rects: mapped_rects,
         };
@@ -442,15 +445,13 @@ impl PdfPane {
             return;
         };
         let comment = self.annotation_comment_input.read(cx).value().trim().to_string();
-        if comment.is_empty() && id == 0 {
-            self.close_inline_mark(cx);
-            return;
-        }
         let draft = self.new_note.clone().filter(|_| id == 0);
         if self.save_marks(move |items| {
             if let Some(mut draft) = draft {
+                draft.is_note = true;
                 if let Some(index) = annotations::pdf_mark_index(items, &draft) {
                     items[index].comment = comment;
+                    items[index].is_note = true;
                     if items[index].color.is_empty() && !draft.color.is_empty() {
                         items[index].color = draft.color;
                     }
@@ -461,6 +462,7 @@ impl PdfPane {
                 }
             } else if let Some(item) = items.iter_mut().find(|item| item.id == id) {
                 item.comment = comment;
+                item.is_note = true;
             }
             Ok(())
         }, cx) {
@@ -469,12 +471,10 @@ impl PdfPane {
     }
 
     fn save_drawer_comment(&mut self, id: u64, comment: String, cx: &mut Context<Self>) {
-        if comment.is_empty() {
-            return;
-        }
         if self.save_marks(move |items| {
             if let Some(item) = items.iter_mut().find(|item| item.id == id) {
                 item.comment = comment;
+                item.is_note = true;
             }
             Ok(())
         }, cx) {
@@ -491,7 +491,7 @@ impl PdfPane {
         let result = (|| -> Result<_, annotations::Failure> {
             let mut items = annotations::try_load_annotations(&self.path)?;
             edit(&mut items)?;
-            items.retain(|item| !item.color.is_empty() || !item.comment.is_empty());
+            items.retain(|item| !item.color.is_empty() || item.has_note());
             annotations::save_annotations(&self.path, &items)?;
             Ok(items)
         })();
@@ -638,6 +638,7 @@ impl PdfPane {
                                 occurrence: seg.occurrence,
                                 color: color.clone(),
                                 comment: String::new(),
+                                is_note: false,
                                 region: None,
                                 rects: seg
                                     .rects
@@ -663,21 +664,6 @@ impl PdfPane {
         self.active_annotation = None;
         self.new_note = None;
         self.selected_annotation_id = None;
-        self.sync_highlights(cx);
-        cx.notify();
-    }
-
-    fn delete_annotation(&mut self, id: u64, cx: &mut Context<Self>) {
-        if !self.save_marks(|items| annotations::delete_pdf_note(items, id), cx) {
-            return;
-        }
-        if self.active_annotation.is_some_and(|(active_id, _)| active_id == id) {
-            self.active_annotation = None;
-        }
-        if self.selected_annotation_id == Some(id) { self.selected_annotation_id = None; }
-        if self.editing_drawer_annotation_id == Some(id) {
-            self.editing_drawer_annotation_id = None;
-        }
         self.sync_highlights(cx);
         cx.notify();
     }
@@ -724,18 +710,10 @@ impl PdfPane {
             self.annotations.iter().find(|item| item.id == id)
         }?;
         let palette = crate::theme::palette();
-        let has_note = !item.comment.is_empty();
-        let has_highlight = !item.color.is_empty();
-        let page_badge = format!("P{}", item.page + 1);
         let quote_preview = if item.quote.trim().is_empty() {
             crate::i18n::media::PDF_ANN_REGION_LABEL.get().to_string()
         } else {
             format!("“{}”", item.quote.trim())
-        };
-        let accent_bar_color: Hsla = if has_highlight {
-            Self::color_hsla(&item.color)
-        } else {
-            gpui_kit::rgb(palette.accent).into()
         };
 
         let swatches = HIGHLIGHT_COLORS.iter().enumerate().map(|(index, (color, _, hex))| {
@@ -830,35 +808,6 @@ impl PdfPane {
                     ),
             );
 
-        let quote_row = div()
-            .flex()
-            .items_center()
-            .gap_1p5()
-            .min_w_0()
-            .child(
-                div()
-                    .px_1p5()
-                    .py(px(1.))
-                    .rounded(px(4.))
-                    .bg(gpui_kit::rgb(palette.code_background))
-                    .border_1()
-                    .border_color(palette.subtle_border())
-                    .text_size(px(11.))
-                    .font_medium()
-                    .text_color(gpui_kit::rgb(palette.muted))
-                    .flex_shrink_0()
-                    .child(page_badge),
-            )
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .text_size(px(12.))
-                    .text_color(gpui_kit::rgb(palette.muted))
-                    .truncate()
-                    .child(quote_preview),
-            );
-
         let mut card = ui::popover_card("pdf-mark-card")
             .w(px(308.))
             .p_3()
@@ -866,7 +815,13 @@ impl PdfPane {
             .flex_col()
             .gap_2()
             .child(top_bar)
-            .child(quote_row);
+            .child(
+                div()
+                    .text_size(px(12.))
+                    .text_color(gpui_kit::rgb(palette.muted))
+                    .truncate()
+                    .child(quote_preview),
+            );
 
         if self.editing_note {
             card = card
@@ -878,113 +833,47 @@ impl PdfPane {
                 .child(
                     div()
                         .flex()
-                        .items_center()
                         .justify_end()
-                        .gap_1p5()
                         .child(
-                            ui::button("pdf-note-cancel", crate::i18n::common::CANCEL.get())
-                                .text_size(px(12.))
-                                .min_h(px(26.))
-                                .px(px(10.))
-                                .py(px(3.))
-                                .on_click(cx.listener(|this, _, window, cx| {
-                                    this.close_inline_mark(cx);
+                            ui::button_primary(
+                                "pdf-note-save",
+                                crate::i18n::markdown::SAVE_ANNOTATION.get(),
+                            )
+                            .text_size(px(12.))
+                            .min_h(px(26.))
+                            .px(px(10.))
+                            .py(px(3.))
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.save_active_annotation_comment(cx);
+                                if this.active_annotation.is_none() {
                                     this.annotation_list_focus.focus(window, cx);
-                                })),
-                        )
-                        .child(
-                            ui::button_primary("pdf-note-save", crate::i18n::common::SAVE.get())
-                                .text_size(px(12.))
-                                .min_h(px(26.))
-                                .px(px(10.))
-                                .py(px(3.))
-                                .on_click(cx.listener(|this, _, window, cx| {
-                                    this.save_active_annotation_comment(cx);
-                                    if this.active_annotation.is_none() {
-                                        this.annotation_list_focus.focus(window, cx);
-                                    }
-                                })),
+                                }
+                            })),
                         ),
                 );
         } else {
-            card = card
-                .when(has_note, |card| {
-                    card.child(
-                        div()
-                            .id("pdf-note-body-preview")
-                            .w_full()
-                            .pl_2p5()
-                            .py_0p5()
-                            .border_l_2()
-                            .border_color(accent_bar_color)
-                            .max_h(px(120.))
-                            .overflow_hidden()
-                            .text_size(px(12.5))
-                            .text_color(gpui_kit::rgb(palette.text))
-                            .cursor_pointer()
-                            .child(item.comment.clone())
-                            .on_click(cx.listener(move |this, ev: &ClickEvent, window, cx| {
-                                if ev.click_count() >= 2 {
-                                    this.open_annotation_card(id, anchor, window, cx);
-                                }
+            card = card.child(
+                div()
+                    .pt_1p5()
+                    .border_t_1()
+                    .border_color(palette.divider())
+                    .flex()
+                    .items_center()
+                    .justify_end()
+                    .child(
+                        ui::button("pdf-note-edit", "")
+                            .gap_1()
+                            .text_size(px(12.))
+                            .min_h(px(26.))
+                            .px(px(8.))
+                            .py(px(3.))
+                            .child(ui::icon(IconName::MessageSquarePlus).size(px(13.)))
+                            .child(crate::i18n::media::PDF_ADD_NOTE.get())
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                this.open_annotation_card(id, anchor, window, cx);
                             })),
-                    )
-                })
-                .child(
-                    div()
-                        .pt_1p5()
-                        .border_t_1()
-                        .border_color(palette.divider())
-                        .flex()
-                        .items_center()
-                        .justify_between()
-                        .child(
-                            div().when(id != 0 && has_note, |el| {
-                                el.child(
-                                    ui::button(
-                                        "pdf-note-delete",
-                                        crate::i18n::media::PDF_DELETE_NOTE.get(),
-                                    )
-                                    .text_size(px(12.))
-                                    .min_h(px(26.))
-                                    .px(px(8.))
-                                    .py(px(3.))
-                                    .text_color(gpui_kit::rgb(palette.muted))
-                                    .hover(move |s| {
-                                        s.bg(palette.danger_surface())
-                                            .text_color(gpui_kit::rgb(palette.danger))
-                                    })
-                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                        this.delete_annotation(id, cx);
-                                    })),
-                                )
-                            }),
-                        )
-                        .child(
-                            ui::button("pdf-note-edit", "")
-                                .gap_1()
-                                .text_size(px(12.))
-                                .min_h(px(26.))
-                                .px(px(8.))
-                                .py(px(3.))
-                                .child(
-                                    ui::icon(if has_note {
-                                        IconName::PencilLine
-                                    } else {
-                                        IconName::MessageSquarePlus
-                                    })
-                                    .size(px(13.)),
-                                )
-                                .child(if has_note {
-                                    crate::i18n::media::PDF_EDIT_NOTE.get()
-                                } else {
-                                    crate::i18n::media::PDF_ADD_NOTE.get()
-                                })
-                                .on_click(cx.listener(move |this, _, window, cx| {
-                                    this.open_annotation_card(id, anchor, window, cx);
-                                })),
-                        ),
-                );
+                    ),
+            );
         }
 
         Some(
@@ -1007,7 +896,7 @@ impl PdfPane {
         let pdf_annotations: Vec<&AnnotationItem> = self
             .annotations
             .iter()
-            .filter(|item| !item.comment.is_empty())
+            .filter(|item| item.has_note())
             .collect();
 
         let cards = pdf_annotations.iter().enumerate().map(|(idx, item)| {
@@ -1175,7 +1064,7 @@ impl PdfPane {
                                 })
                                 .on_click(cx.listener(move |this, _, _window, cx| {
                                     cx.stop_propagation();
-                                    this.delete_annotation(id, cx);
+                                    this.remove_mark(id, cx);
                                 })),
                         ),
                 )
@@ -1514,11 +1403,7 @@ impl Render for PdfPane {
                     && this.annotation_list_focus.is_focused(window)
                 {
                     if let Some(id) = this.selected_annotation_id {
-                        if this.active_annotation.is_some() {
-                            this.remove_mark(id, cx);
-                        } else {
-                            this.delete_annotation(id, cx);
-                        }
+                        this.remove_mark(id, cx);
                         cx.stop_propagation();
                     }
                 }

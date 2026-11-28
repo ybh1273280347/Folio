@@ -28,12 +28,21 @@ pub struct AnnotationItem {
     pub page: usize,
     pub quote: String,
     pub occurrence: usize,
-    pub color: String, // Empty for a PDF note without a fluorescent fill.
-    pub comment: String, // Empty for a PDF highlight without a note.
+    pub color: String, // Empty for legacy PDF notes without a fluorescent fill.
+    pub comment: String, // Empty for pure highlights or empty bookmark notes.
+    #[serde(default)]
+    pub is_note: bool, // True when explicitly created as a note (empty comment allowed).
     #[serde(default)]
     pub region: Option<AnnotationRect>,
     #[serde(default)]
     pub rects: Vec<AnnotationRect>,
+}
+
+impl AnnotationItem {
+    /// True if this mark is a note (either explicitly created as a note or carrying comment text).
+    pub fn has_note(&self) -> bool {
+        self.is_note || !self.comment.is_empty()
+    }
 }
 
 /// 5 fluorescent highlight colors (name, hex string for Markdown `<mark>`, RGB hex for UI).
@@ -158,7 +167,7 @@ pub fn prepare_markdown(source: &str, params: &Params, extensions: MarkdownExten
     model.run(EditorCommand::ApplyMark(MarkChange::new().with_highlight(gpui_kit::rgb(highlight_mark_rgb("yellow")).into())))
         .map_err(|e| Failure::new("placement_error", format!("{e:?}")))?;
     Ok(Prepared { item: AnnotationItem { id: 0, file: String::new(), page: 0,
-        quote: quote.into(), occurrence: index, color: "yellow".into(), comment: comment.into(), region: None, rects: vec![] },
+        quote: quote.into(), occurrence: index, color: "yellow".into(), comment: comment.into(), is_note: true, region: None, rects: vec![] },
         markdown: Some(model.source()) })
 }
 
@@ -177,7 +186,7 @@ pub fn prepare_pdf(bytes: Vec<u8>, params: &Params) -> Result<Prepared, Failure>
         json!({"page":page, "occurrence":i+1, "vertical_position":rects.first().map(|r| r.y)})).collect())?;
     let rects = matches[index].iter().map(|r| AnnotationRect { x:r.x, y:r.y, w:r.w, h:r.h }).collect();
     Ok(Prepared { item: AnnotationItem { id:0, file:String::new(), page:page-1, quote:quote.into(),
-        occurrence:index, color:String::new(), comment:comment.into(), region:None, rects }, markdown:None })
+        occurrence:index, color:"yellow".into(), comment:comment.into(), is_note: true, region:None, rects }, markdown:None })
 }
 
 pub fn item_json(item: &AnnotationItem, path: &Path) -> Value {

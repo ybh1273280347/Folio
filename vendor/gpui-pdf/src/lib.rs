@@ -2503,6 +2503,7 @@ impl Render for PdfView {
                             _ => Vec::new(),
                         }
                     };
+                    let rect_count = rects.len();
                     for (ri, r) in rects.into_iter().enumerate() {
                         let id = h.id;
                         let mut hl = div()
@@ -2543,40 +2544,30 @@ impl Render for PdfView {
                             hl = hl.border_1().border_color(ring);
                         }
                         slot = slot.child(hl);
-                        if ri == 0 && h.has_note {
-                            let note_color = if h.color.a > 0.0 {
+                        if ri + 1 == rect_count && h.has_note {
+                            let base_color = if h.color.a > 0.0 {
                                 h.color
                             } else {
                                 style.accent
                             };
-                            let badge_shadow = vec![BoxShadow::new(
-                                px(0.),
-                                px(1.),
-                                hsla(0., 0., 0., if style.is_dark { 0.30 } else { 0.08 }),
-                            )
-                            .blur_radius(px(3.))];
+                            let subtle_color = Hsla {
+                                a: if h.selected { 0.95 } else { 0.68 },
+                                ..base_color
+                            };
+                            let hover_color = Hsla { a: 1.0, ..base_color };
                             slot = slot.child(
                                 div()
                                     .id(("pdf-note", id as usize))
                                     .absolute()
-                                    .left(px(((r.x + r.w) * page_width + 4.).min(page_width - 22.)))
-                                    .top(px((r.y * disp_h - 1.).max(2.)))
-                                    .size(px(18.))
-                                    .rounded(px(5.))
-                                    .bg(style.surface)
-                                    .border_1()
-                                    .border_color(if h.selected {
-                                        note_color
-                                    } else {
-                                        style.card_border
-                                    })
-                                    .shadow(badge_shadow)
+                                    .left(px(((r.x + r.w) * page_width + 2.).min(page_width - 16.)))
+                                    .top(px(((r.y + r.h) * disp_h - 12.).max(2.)))
+                                    .size(px(14.))
                                     .flex()
                                     .items_center()
                                     .justify_center()
-                                    .text_color(note_color)
-                                    .hover(move |s| s.border_color(note_color))
-                                    .child(Icon::new(IconName::MessageSquareText).size(px(11.)))
+                                    .text_color(subtle_color)
+                                    .hover(move |s| s.text_color(hover_color))
+                                    .child(Icon::new(IconName::MessageSquareText).size(px(12.)))
                                     .cursor_pointer()
                                     .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
                                         if let Some(cb) = this.on_highlight.clone() {
@@ -2887,8 +2878,8 @@ impl Render for PdfView {
                             let clear_handler = self.on_clear_highlight.clone();
                             let tray = div()
                                 .id(SharedString::from(format!("pdf-sel-palette-{i}")))
-                                .px(px(10.0))
-                                .py(px(8.0))
+                                .w(px(216.0))
+                                .p(px(10.0))
                                 .rounded(px(10.0))
                                 .bg(style.surface)
                                 .border_1()
@@ -2905,10 +2896,10 @@ impl Render for PdfView {
                                         .flex()
                                         .items_center()
                                         .justify_between()
-                                        .gap(px(12.0))
                                         .child(
                                             div()
-                                                .text_size(px(11.5))
+                                                .text_size(px(12.0))
+                                                .font_weight(FontWeight::MEDIUM)
                                                 .text_color(style.header_muted)
                                                 .child("荧光笔"),
                                         )
@@ -2918,14 +2909,13 @@ impl Render for PdfView {
                                                     .id(SharedString::from(format!(
                                                         "pdf-sel-clear-{i}"
                                                     )))
-                                                    .px(px(7.0))
+                                                    .px(px(6.0))
                                                     .py(px(2.0))
-                                                    .rounded(px(5.0))
-                                                    .bg(style.hover)
-                                                    .hover(move |s| s.bg(style.pressed))
+                                                    .rounded(px(4.0))
+                                                    .hover(move |s| s.bg(style.hover))
                                                     .active(move |s| s.bg(style.pressed))
-                                                    .text_size(px(11.5))
-                                                    .text_color(style.header_fg)
+                                                    .text_size(px(12.0))
+                                                    .text_color(style.header_muted)
                                                     .cursor_pointer()
                                                     .child("清除")
                                                     .on_click(cx.listener(

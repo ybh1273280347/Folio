@@ -2748,6 +2748,7 @@ impl MarkdownPane {
                 occurrence,
                 color,
                 comment: String::new(),
+                is_note: true,
                 region: None,
                 rects: Vec::new(),
             });

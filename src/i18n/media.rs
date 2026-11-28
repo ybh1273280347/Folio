@@ -173,7 +173,6 @@ pub fn err_baidu_code(code: &str, msg: &str) -> String {
 pub const PDF_ANN_PLACEHOLDER: BiText = BiText::new("输入 PDF 批注内容（回车保存）…", "Enter PDF annotation (Enter to save)…");
 pub const PDF_CLEAR_HIGHLIGHT: BiText = BiText::new("清除荧光", "Clear highlight");
 pub const PDF_ADD_NOTE: BiText = BiText::new("添加批注", "Add note");
-pub const PDF_EDIT_NOTE: BiText = BiText::new("编辑批注", "Edit note");
 pub const PDF_DELETE_NOTE: BiText = BiText::new("删除批注", "Delete note");
 pub const PDF_ANN_EMPTY: BiText = BiText::new(
     "暂无批注。选中文字或框选区域后，点击「批注」。",
