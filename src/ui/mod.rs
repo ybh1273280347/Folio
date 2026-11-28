@@ -974,31 +974,6 @@ pub fn button_danger(id: impl Into<ElementId>, text: impl Into<SharedString>) ->
         .active(move |s| s.bg(active).border_color(active).shadow(inset_press(0.22)))
 }
 
-/// Tinted red button for inline destructive actions in toolbars.
-pub fn button_danger_soft(id: impl Into<ElementId>, text: impl Into<SharedString>) -> Stateful<Div> {
-    let palette = crate::theme::palette();
-    let bg = palette.danger_surface();
-    let border = palette.danger_border();
-    let hover_bg = if palette.is_dark() {
-        gpui_kit::Rgba { a: 1., ..palette.danger_border() }
-    } else {
-        palette.danger_border()
-    };
-    button_base(id, text.into())
-        .text_color(gpui_kit::rgb(palette.danger))
-        .bg(bg)
-        .border_1()
-        .border_color(border)
-        .shadow(raised(if palette.is_dark() { 0.14 } else { 0.05 }, 0.0))
-        .hover(move |s| s.bg(hover_bg).border_color(gpui_kit::rgb(palette.danger)))
-        .active(move |s| {
-            s.bg(hover_bg)
-                .border_color(gpui_kit::rgb(palette.danger))
-                .text_color(palette.danger_active())
-                .shadow(inset_press(0.10))
-        })
-}
-
 pub const MAIN_TEX_COLOR: u32 = 0x5c7f9f;
 
 /// Tag surfaces and their matching text colors in picker order.
