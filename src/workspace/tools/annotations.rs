@@ -139,7 +139,14 @@ impl Workspace {
         {
             return Err(Failure::new("document_changed", crate::i18n::tags::ERR_ANN_DISK_CHANGED.get()));
         }
-        items.push(prepared.item.clone());
+        if prepared.markdown.is_none()
+            && let Some(index) = annotations::pdf_mark_index(&items, &prepared.item)
+        {
+            items[index].comment.clone_from(&prepared.item.comment);
+            prepared.item = items[index].clone();
+        } else {
+            items.push(prepared.item.clone());
+        }
         if let Err(error) = annotations::save_annotations(path, &items) {
             cx.notify();
             let prefix = if prepared.markdown.is_some() {
@@ -167,9 +174,17 @@ impl Workspace {
         };
         let path = self.annotation_path(request, &path)?;
         let mut items = annotations::try_load_annotations(&path)?;
-        let index = items.iter().position(|item| item.id == id)
+        let pdf = path.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("pdf"));
+        let index = items.iter().position(|item| item.id == id && (!pdf || !item.comment.is_empty()))
             .ok_or_else(|| Failure::new("annotation_not_found", crate::i18n::tags::ERR_ANN_ID_NOT_FOUND.get()))?;
-        items[index].comment = comment;
+        let mut updated = items[index].clone();
+        if pdf && comment.trim().is_empty() {
+            annotations::delete_pdf_note(&mut items, id)?;
+            updated.comment.clear();
+        } else {
+            items[index].comment = comment;
+            updated = items[index].clone();
+        }
         annotations::save_annotations(&path, &items).map_err(|error| {
             let prefix = crate::i18n::tags::ERR_ANN_SAVE_RECORD.get();
             Failure::new("save_failed", format!("{prefix}: {error}"))
@@ -177,6 +192,6 @@ impl Workspace {
         self.sync_document_annotations(&path, &items, cx);
         self.schedule_rag_sync();
         cx.notify();
-        Ok(json!({"status":"ok", "annotation":annotations::item_json(&items[index], &path)}))
+        Ok(json!({"status":"ok", "annotation":annotations::item_json(&updated, &path)}))
     }
 }

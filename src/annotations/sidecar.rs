@@ -4,12 +4,19 @@ use super::AnnotationItem;
 use crate::storage::{read_json, write_json};
 use std::{io, path::{Path, PathBuf}};
 
-fn annotations_store_path(target_file: &Path) -> PathBuf {
+pub fn annotations_store_path(target_file: &Path) -> PathBuf {
+    // PDF marks have independent color and note lifecycles. Old PDF records
+    // stay in the original sidecar, which Markdown continues to use.
+    let filename = if target_file.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("pdf")) {
+        "pdf-marks.json"
+    } else {
+        "annotations.json"
+    };
     target_file
         .parent()
         .unwrap_or_else(|| Path::new("."))
         .join(".folio")
-        .join("annotations.json")
+        .join(filename)
 }
 
 pub fn load_annotations(target_file: &Path) -> Vec<AnnotationItem> {

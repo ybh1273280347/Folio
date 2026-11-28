@@ -2,7 +2,7 @@
 
 mod sidecar;
 
-pub use sidecar::{load_annotations, relocate_annotations, save_annotations, try_load_annotations};
+pub use sidecar::{annotations_store_path, load_annotations, relocate_annotations, save_annotations, try_load_annotations};
 
 use crate::files;
 use gpui_kit::base::text::MarkdownExtensions;
@@ -28,8 +28,8 @@ pub struct AnnotationItem {
     pub page: usize,
     pub quote: String,
     pub occurrence: usize,
-    pub color: String,
-    pub comment: String,
+    pub color: String, // Empty for a PDF note without a fluorescent fill.
+    pub comment: String, // Empty for a PDF highlight without a note.
     #[serde(default)]
     pub region: Option<AnnotationRect>,
     #[serde(default)]
@@ -177,7 +177,7 @@ pub fn prepare_pdf(bytes: Vec<u8>, params: &Params) -> Result<Prepared, Failure>
         json!({"page":page, "occurrence":i+1, "vertical_position":rects.first().map(|r| r.y)})).collect())?;
     let rects = matches[index].iter().map(|r| AnnotationRect { x:r.x, y:r.y, w:r.w, h:r.h }).collect();
     Ok(Prepared { item: AnnotationItem { id:0, file:String::new(), page:page-1, quote:quote.into(),
-        occurrence:index, color:"yellow".into(), comment:comment.into(), region:None, rects }, markdown:None })
+        occurrence:index, color:String::new(), comment:comment.into(), region:None, rects }, markdown:None })
 }
 
 pub fn item_json(item: &AnnotationItem, path: &Path) -> Value {
@@ -204,10 +204,12 @@ pub fn remove_markdown_highlight(
 /// Runs on the UI thread: callers merge a fresh store and refresh all panes before the next request commits.
 pub fn existing(items: &[AnnotationItem], prepared: &Prepared, path: &Path) -> Result<Option<Value>, Failure> {
     let pdf = prepared.markdown.is_none();
-    let normalize = |s: &str| s.chars().filter(|c| !c.is_whitespace()).flat_map(char::to_lowercase).collect::<String>();
-    if let Some(item) = items.iter().find(|item| item.page == prepared.item.page
-        && item.occurrence == prepared.item.occurrence
-        && if pdf { normalize(&item.quote) == normalize(&prepared.item.quote) } else { item.quote == prepared.item.quote })
+    let existing = if pdf {
+        pdf_mark_index(items, &prepared.item).map(|index| &items[index]).filter(|item| !item.comment.is_empty())
+    } else {
+        items.iter().find(|item| item.occurrence == prepared.item.occurrence && item.quote == prepared.item.quote)
+    };
+    if let Some(item) = existing
     {
         if item.comment == prepared.item.comment {
             return Ok(Some(json!({"status":"ok", "created":false, "annotation":item_json(item, path)})));
@@ -219,7 +221,33 @@ pub fn existing(items: &[AnnotationItem], prepared: &Prepared, path: &Path) -> R
     Ok(None)
 }
 
+/// Resolve one PDF anchor, including repeated text and text-free region marks.
+pub fn pdf_mark_index(items: &[AnnotationItem], mark: &AnnotationItem) -> Option<usize> {
+    let normalize = |s: &str| s.chars().filter(|c| !c.is_whitespace()).flat_map(char::to_lowercase).collect::<String>();
+    let quote = normalize(&mark.quote);
+    items.iter().position(|item| {
+        item.page == mark.page && match (item.region, mark.region) {
+            (Some(a), Some(b)) => a == b,
+            (None, None) => item.occurrence == mark.occurrence && normalize(&item.quote) == quote,
+            _ => false,
+        }
+    })
+}
+
+/// Delete the note while retaining any fluorescent fill at the same anchor.
+pub fn delete_pdf_note(items: &mut Vec<AnnotationItem>, id: u64) -> Result<(), Failure> {
+    let index = items.iter().position(|item| item.id == id && !item.comment.is_empty())
+        .ok_or_else(|| Failure::new("annotation_not_found", crate::i18n::tags::ERR_ANN_ID_NOT_FOUND.get()))?;
+    if items[index].color.is_empty() {
+        items.remove(index);
+    } else {
+        items[index].comment.clear();
+    }
+    Ok(())
+}
+
 pub fn list(path: &Path) -> Result<Value, Failure> {
     let items = try_load_annotations(path)?;
-    Ok(json!({"status":"ok", "annotations":items.iter().map(|a| item_json(a, path)).collect::<Vec<_>>()}))
+    let pdf = path.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("pdf"));
+    Ok(json!({"status":"ok", "annotations":items.iter().filter(|item| !pdf || !item.comment.is_empty()).map(|a| item_json(a, path)).collect::<Vec<_>>()}))
 }

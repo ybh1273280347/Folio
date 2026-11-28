@@ -56,7 +56,7 @@ pub(super) struct Build {
     logs: String,
     source_version: u64,
     // A failed or cancelled job leaves the last successful artifact visible.
-    preview: Option<Entity<PdfPane>>,
+    pub(super) preview: Option<Entity<PdfPane>>,
     pub(super) panels: BuildPanelVisibility,
 }
 
