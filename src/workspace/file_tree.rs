@@ -674,13 +674,6 @@ impl Workspace {
         self.invalidate_document_tree();
     }
 
-    fn focused_folder_prefix(&self) -> String {
-        self.tree.focused_folder
-            .as_deref()
-            .filter(|folder| !folder.is_empty())
-            .map_or_else(String::new, |folder| format!("{folder}/"))
-    }
-
     pub(super) fn expand_ancestors(&mut self, relative: &str) {
         let mut prefix = String::new();
         let parts: Vec<_> = relative.split('/').collect();
@@ -816,6 +809,59 @@ impl Workspace {
         Ok(())
     }
 
+    /// Both menus use the directory chosen by their trigger. No folder means the root,
+    /// even when a child folder still has focus.
+    fn populate_new_menu(
+        menu: crate::ui::FolioMenu,
+        app: Entity<Self>,
+        folder: Option<String>,
+        can_create_folder: bool,
+    ) -> crate::ui::FolioMenu {
+        let mut menu = menu.min_w(px(156.));
+        if can_create_folder {
+            let folder_app = app.clone();
+            let prefix = folder.as_ref().map_or_else(String::new, |folder| format!("{folder}/"));
+            menu = menu.item(
+                FolioMenuItem::new(crate::i18n::workspace::MENU_NEW_FOLDER.get())
+                    .icon(IconName::FolderPlus)
+                    .on_click(move |_, window, cx| {
+                        folder_app.update(cx, |app, cx| {
+                            app.start_name(NameAction::CreateFolder, &prefix, window, cx)
+                        });
+                    }),
+            );
+        }
+        for preset in CREATABLE_PRESETS {
+            let preset_app = app.clone();
+            let folder = folder.clone();
+            let ext = preset.ext;
+            let sample_path = preset.sample_path;
+            menu = menu.item(
+                new_file_menu_item(preset.menu_label, move || {
+                    crate::ui::file_icon(sample_path, ext == "drawio", false)
+                })
+                .on_click(move |_, window, cx| {
+                    preset_app.update(cx, |app, cx| {
+                        if let Err(error) = app.new_preset_in(ext, folder.as_deref(), window, cx) {
+                            app.report(error, cx);
+                        }
+                    });
+                }),
+            );
+        }
+        menu.separator().item(
+            FolioMenuItem::new(crate::i18n::workspace::MENU_NEW_OTHER.get())
+                .icon(IconName::Plus)
+                .on_click(move |_, window, cx| {
+                    app.update(cx, |app, cx| {
+                        if let Err(error) = app.start_create_other(folder.as_deref(), window, cx) {
+                            app.report(error, cx);
+                        }
+                    });
+                }),
+        )
+    }
+
     fn render_new_file_split_button(&self, cx: &Context<Self>) -> AnyElement {
         let md_app = cx.entity();
         let menu_app = cx.entity();
@@ -855,49 +901,13 @@ impl Workspace {
                     .rounded_l_none()
                     .icon(crate::ui::icon(IconName::ChevronDown).size(px(12.)))
                     .tooltip(crate::i18n::workspace::TOOLTIP_NEW_FILE_MENU.get())
-                    .folio_dropdown_menu(move |menu, _, _| {
-                        let menu = CREATABLE_PRESETS
-                            .iter()
-                            .fold(menu.min_w(px(148.)), |menu, preset| {
-                                let preset_app = menu_app.clone();
-                                let ext = preset.ext;
-                                let sample_path = preset.sample_path;
-                                let menu_label = preset.menu_label;
-                                menu.item(
-                                    new_file_menu_item(menu_label, move || {
-                                        crate::ui::file_icon(sample_path, ext == "drawio", false)
-                                    })
-                                    .on_click(move |_, window, cx| {
-                                        preset_app.update(cx, |app, cx| {
-                                            let folder = app.tree.focused_folder.clone();
-                                            if let Err(error) = app.new_preset_in(
-                                                ext,
-                                                folder.as_deref(),
-                                                window,
-                                                cx,
-                                            ) {
-                                                app.report(error, cx);
-                                            }
-                                        });
-                                    }),
-                                )
-                            });
-                        let other_app = menu_app.clone();
-                        menu.separator().item(
-                            FolioMenuItem::new(crate::i18n::workspace::MENU_NEW_OTHER.get())
-                                .icon(IconName::Plus)
-                                .on_click(move |_, window, cx| {
-                                    other_app.update(cx, |app, cx| {
-                                        let folder = app.tree.focused_folder.clone();
-                                        if let Err(error) = app.start_create_other(
-                                            folder.as_deref(),
-                                            window,
-                                            cx,
-                                        ) {
-                                            app.report(error, cx);
-                                        }
-                                    });
-                                }),
+                    .folio_dropdown_menu(move |menu, _, cx| {
+                        let app = menu_app.read(cx);
+                        Self::populate_new_menu(
+                            menu,
+                            menu_app.clone(),
+                            app.tree.focused_folder.clone(),
+                            app.projects.directory().is_some(),
                         )
                     }),
             )
@@ -2550,31 +2560,22 @@ impl Workspace {
                             )))
                             .when(self.projects.directory().is_some(), |header| {
                                 header.child(
-                                    div()
-                                        .flex()
-                                        .gap_0p5()
-                                        .child(crate::ui::control("refresh-files", IconName::RotateCcw)
-                                            .tooltip(|window, cx| {
-                                                gpui_kit::component::tooltip::Tooltip::new(crate::i18n::workspace::REFRESH_FILES_TOOLTIP.get())
-                                                    .build(window, cx)
-                                            })
-                                            .on_click(cx.listener(|app, _, window, cx| {
-                                                match app.refresh_all_files(window, cx) {
-                                                    Ok(()) => {
-                                                        app.tree.selected_files.retain(|path| {
-                                                            app.tree.files.iter().any(|file| &file.path == path)
-                                                        });
-                                                        app.report(crate::i18n::workspace::FILES_REFRESHED.get(), cx);
-                                                    }
-                                                    Err(error) => app.report(error, cx),
+                                    crate::ui::control("refresh-files", IconName::RotateCcw)
+                                        .tooltip(|window, cx| {
+                                            gpui_kit::component::tooltip::Tooltip::new(crate::i18n::workspace::REFRESH_FILES_TOOLTIP.get())
+                                                .build(window, cx)
+                                        })
+                                        .on_click(cx.listener(|app, _, window, cx| {
+                                            match app.refresh_all_files(window, cx) {
+                                                Ok(()) => {
+                                                    app.tree.selected_files.retain(|path| {
+                                                        app.tree.files.iter().any(|file| &file.path == path)
+                                                    });
+                                                    app.report(crate::i18n::workspace::FILES_REFRESHED.get(), cx);
                                                 }
-                                            })))
-                                        .child(button("new-folder", "📁+").on_click(cx.listener(
-                                            |app, _, window, cx| {
-                                                let prefix = app.focused_folder_prefix();
-                                                app.start_name(NameAction::CreateFolder, &prefix, window, cx)
-                                            },
-                                        ))),
+                                                Err(error) => app.report(error, cx),
+                                            }
+                                        })),
                                 )
                             })
                             .child(button("find-file", "⌕").on_click(cx.listener(
@@ -2830,7 +2831,7 @@ impl Workspace {
                     })
                     .when(self.projects.directory().is_some(), |tree| {
                         let bounds = self.tree.tree_row_bounds.clone();
-                        let paste_root_app = cx.entity();
+                        let root_menu_app = cx.entity();
                         // Empty space belongs to the root; folder rows retain their own drop targets.
                         let root_target = self.tree_drop_target(div().id("project-root-drop"), "", false, drag_palette, cx);
                         tree.child(root_target.relative()
@@ -2847,16 +2848,18 @@ impl Workspace {
                                 cx.notify();
                             }))
                             .folio_context_menu(move |menu, _, _| {
-                                let app = paste_root_app.clone();
-                                menu.min_w(px(156.)).item(
-                                    FolioMenuItem::new(crate::i18n::workspace::MENU_PASTE_IMAGE.get())
-                                        .icon(IconName::Image)
-                                        .on_click(move |_, window, cx| {
-                                            app.update(cx, |app, cx| {
-                                                app.paste_into_folder("", false, window, cx)
-                                            })
-                                        }),
-                                )
+                                let paste_app = root_menu_app.clone();
+                                Self::populate_new_menu(menu, root_menu_app.clone(), None, true)
+                                    .separator()
+                                    .item(
+                                        FolioMenuItem::new(crate::i18n::workspace::MENU_PASTE_IMAGE.get())
+                                            .icon(IconName::Image)
+                                            .on_click(move |_, window, cx| {
+                                                paste_app.update(cx, |app, cx| {
+                                                    app.paste_into_folder("", false, window, cx)
+                                                })
+                                            }),
+                                    )
                             }))
                     })
                     .when(self.projects.directory().is_none(), |tree| tree.child(div().h(px(48.)).flex_shrink_0())))
