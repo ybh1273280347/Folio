@@ -9,6 +9,7 @@ use crate::rag::{
     pipeline::{KbSearchSnapshots, clean_heading_text},
 };
 use gpui_kit::base::Disableable;
+use gpui_kit::component::button::ButtonCustomVariant;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
 use std::time::Duration;
@@ -874,11 +875,24 @@ impl Workspace {
                 Some(rp::KB_ENABLE_DESC.get()),
                 Some(
                     Button::new("kb-enable-btn")
-                        .primary()
+                        .custom(
+                            ButtonCustomVariant::new(cx)
+                                .color(palette.elevated_surface().into())
+                                .foreground(gpui_kit::rgb(palette.text).into())
+                                .hover(gpui_kit::rgb(palette.hover).into())
+                                .active(gpui_kit::rgb(palette.pressed).into()),
+                        )
+                        .outline()
+                        .border_color(palette.card_border())
                         .compact()
                         .h(px(30.))
                         .px_4()
-                        .icon(crate::ui::icon(IconName::Sparkles).w(px(13.)).h(px(13.)))
+                        .icon(
+                            crate::ui::icon(IconName::Sparkles)
+                                .w(px(13.))
+                                .h(px(13.))
+                                .text_color(gpui_kit::rgb(palette.accent)),
+                        )
                         .label(rp::KB_ENABLE_BTN.get())
                         .on_click(cx.listener(|app, _, _, cx| {
                             app.run_kb_sync(false, None, Vec::new(), cx);
