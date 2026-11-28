@@ -44,6 +44,7 @@ const PREVIEW_BYTES: usize = 8 * 1024;
 pub enum MarkdownEvent {
     RenameTitle(String),
     Change(String),
+    PickTags,
     DeleteAnnotation(u64),
     Focus,
     Zoom(u8),
@@ -656,6 +657,10 @@ impl MarkdownPane {
         let tag_color_lookup: Arc<
             std::sync::RwLock<Option<crate::markdown::frontmatter::TagColorLookup>>,
         > = Arc::new(std::sync::RwLock::new(None));
+        let tag_pane = cx.weak_entity();
+        let pick_tags: crate::markdown::frontmatter::TagPicker = Arc::new(move |_, cx| {
+            let _ = tag_pane.update(cx, |_, cx| cx.emit(MarkdownEvent::PickTags));
+        });
         let visual_editor = cx.new(|cx| {
             let mut editor = BlockEditorState::new(window, cx)
                 .with_content_folding()
@@ -699,6 +704,7 @@ impl MarkdownPane {
                         editor_weak.clone(),
                         &editor_font,
                         lookup,
+                        pick_tags.clone(),
                         window,
                         cx,
                     )

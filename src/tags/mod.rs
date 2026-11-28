@@ -61,6 +61,7 @@ pub enum Change<'a> {
     Create {
         name: &'a str,
         paths: &'a [String],
+        color: u8,
     },
     Assign {
         tag: &'a str,
@@ -270,11 +271,12 @@ impl Store {
     /// Both the sidebar and an approved AI batch use these same write rules.
     fn apply_change(&self, db: &Connection, change: Change<'_>) -> Result<()> {
         match change {
-            Change::Create { name, paths } => {
+            Change::Create { name, paths, color } => {
                 let name = label(name)?;
                 let key = name_key(name);
-                db.execute("INSERT INTO tags (id, name, name_key) VALUES (?1, ?2, ?3) ON CONFLICT(name_key) DO NOTHING",
-                    params![Uuid::new_v4().to_string(), name, key])?;
+                // A tag found by name keeps its existing color when assigned to more files.
+                db.execute("INSERT INTO tags (id, name, name_key, color) VALUES (?1, ?2, ?3, ?4) ON CONFLICT(name_key) DO NOTHING",
+                    params![Uuid::new_v4().to_string(), name, key, color])?;
                 let id: String =
                     db.query_row("SELECT id FROM tags WHERE name_key = ?1", [key], |row| {
                         row.get(0)
@@ -816,6 +818,7 @@ mod tests {
         let initial = store.change(Change::Create {
             name: "待复习",
             paths: &paths,
+            color: 4,
         })?;
         let tag = &initial.tags[0].id;
         let invalid = ["讲义.md".to_owned(), "找不到.pdf".to_owned()];
@@ -823,13 +826,15 @@ mod tests {
             store
                 .change(Change::Create {
                     name: "重点",
-                    paths: &invalid
+                    paths: &invalid,
+                    color: 0,
                 })
                 .is_err()
         );
 
         let reopened = Store::project(root.path()).snapshot()?;
         assert_eq!(reopened.tags.len(), 1);
+        assert_eq!(reopened.tags[0].color, 4);
         assert!(reopened.has("讲义.md", tag));
         assert!(reopened.has("习题.pdf", tag));
         assert_eq!(fs::read_to_string(root.path().join("讲义.md"))?, "笔记");
@@ -846,6 +851,7 @@ mod tests {
         let initial = store.change(Change::Create {
             name: "重点",
             paths: &["旧.md".into()],
+            color: 0,
         })?;
         let tag = &initial.tags[0].id;
         let file = store.tracked_id("旧.md")?.expect("tagged file has a UUID");
@@ -883,6 +889,7 @@ mod tests {
         let initial = source.change(Change::Create {
             name: "待复习",
             paths: &["研读.md".into()],
+            color: 0,
         })?;
         let tag = &initial.tags[0].id;
         let destination = Store::project(copy.path());
@@ -907,6 +914,7 @@ mod tests {
         let original = store.change(Change::Create {
             name: "待复习",
             paths: &["课后题.md".into()],
+            color: 0,
         })?;
         let tag = &original.tags[0].id;
         let file = store

@@ -16,6 +16,7 @@ pub(super) struct TagPanel {
     creating: bool,
     renaming: Option<String>,
     coloring: Option<String>,
+    create_color: u8,
     edit_index: usize,
     scan: Option<Task<()>>,
 }
@@ -26,9 +27,15 @@ enum Mode {
     Browse,
     Edit {
         paths: Vec<String>,
-        folder: Option<String>,
+        origin: EditOrigin,
     },
     Recover(String),
+}
+
+enum EditOrigin {
+    FileTree,
+    Folder(String),
+    Markdown(Option<FocusHandle>),
 }
 
 enum EditCandidate {
@@ -76,6 +83,7 @@ impl TagPanel {
             creating: false,
             renaming: None,
             coloring: None,
+            create_color: 0,
             edit_index: 0,
             scan: None,
         }
@@ -285,8 +293,7 @@ impl Workspace {
         }
     }
 
-    /// Sync Folio's SQLite tags back to YAML Front Matter for Markdown files (conservative mode:
-    /// only updates files that already have a Front Matter block).
+    /// Write tag changes to Markdown front matter through the shared draft or versioned disk save.
     pub(super) fn sync_markdown_frontmatter_tags(
         &mut self,
         paths: &[String],
@@ -407,6 +414,7 @@ impl Workspace {
         self.tags.creating = false;
         self.tags.renaming = None;
         self.tags.coloring = None;
+        self.tags.create_color = 0;
         self.tags.edit_index = 0;
         self.tags.input.update(cx, |input, cx| {
             input.set_placeholder(placeholder, window, cx);
@@ -434,7 +442,7 @@ impl Workspace {
             self.show_tag_panel(
                 Mode::Edit {
                     paths,
-                    folder: None,
+                    origin: EditOrigin::FileTree,
                 },
                 "",
                 window,
@@ -462,7 +470,7 @@ impl Workspace {
         self.show_tag_panel(
             Mode::Edit {
                 paths,
-                folder: Some(folder.to_owned()),
+                origin: EditOrigin::Folder(folder.to_owned()),
             },
             "",
             window,
@@ -488,7 +496,11 @@ impl Workspace {
     }
 
     pub(super) fn close_tag_panel(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.tags.is_editing() {
+        if let Mode::Edit { origin: EditOrigin::Markdown(focus), .. } = &self.tags.mode {
+            if let Some(focus) = focus {
+                focus.focus(window, cx);
+            }
+        } else if self.tags.is_editing() {
             self.tree.focus(window, cx);
         }
         self.tags.open = false;
@@ -497,6 +509,26 @@ impl Workspace {
         self.tags.coloring = None;
         self.tags.edit_index = 0;
         cx.notify();
+    }
+
+    pub(super) fn pick_markdown_tags(
+        &mut self,
+        path: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let draft = self.documents.open_buffer(&path).expect("tag picker owns an open Markdown document");
+        if crate::markdown::frontmatter::extract_tags(&draft.text).is_some() {
+            self.show_tag_panel(
+                Mode::Edit {
+                    paths: vec![path],
+                    origin: EditOrigin::Markdown(window.focused(cx)),
+                },
+                "",
+                window,
+                cx,
+            );
+        }
     }
 
     pub(super) fn handle_tag_keys(
@@ -575,16 +607,29 @@ impl Workspace {
         input: &str,
     ) -> Vec<EditCandidate> {
         let query = tags::name_key(input);
+        // In Properties, only offer tags absent from the current draft, including unsaved edits.
+        let draft_tags = if let Mode::Edit { paths, origin: EditOrigin::Markdown(_), .. } = &self.tags.mode {
+            let draft = self.documents.open_buffer(&paths[0]).expect("tag picker owns an open Markdown document");
+            crate::markdown::frontmatter::extract_tags(&draft.text).map(|names| {
+                names.into_iter().map(|name| tags::name_key(&name)).collect::<std::collections::HashSet<_>>()
+            })
+        } else {
+            None
+        };
         let mut out = Vec::new();
         let mut assigned = Vec::new();
-        let mut exact = false;
+        let mut exact = draft_tags.as_ref().is_some_and(|tags| tags.contains(&query));
         for tag in &self.tags.snapshot.tags {
             let name = tags::name_key(&tag.name);
             exact |= name == query;
-            if !name.contains(&query) {
+            if !name.contains(&query) || draft_tags.as_ref().is_some_and(|tags| tags.contains(&name)) {
                 continue;
             }
-            let count = counts.get(tag.id.as_str()).copied().unwrap_or(0);
+            let count = if draft_tags.is_some() {
+                0
+            } else {
+                counts.get(tag.id.as_str()).copied().unwrap_or(0)
+            };
             let candidate = EditCandidate::Tag {
                 id: tag.id.clone(),
                 name: tag.name.clone(),
@@ -612,13 +657,37 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Mode::Edit { paths, .. } = &self.tags.mode else {
+        let Mode::Edit { paths, origin } = &self.tags.mode else {
             return;
         };
+        let from_markdown = matches!(origin, EditOrigin::Markdown(_));
         let paths = paths.clone();
         let ok = match candidate {
-            EditCandidate::CreateAndAdd(name) => {
-                self.change_tags(Change::Create { name, paths: &paths }, cx)
+            EditCandidate::CreateAndAdd(name) => self.change_tags(
+                Change::Create {
+                    name,
+                    paths: &paths,
+                    color: self.tags.create_color,
+                },
+                cx,
+            ),
+            EditCandidate::Tag {
+                id,
+                name,
+                ..
+            } if from_markdown && self.tags.snapshot.has(&paths[0], id) => {
+                // An unsaved YAML removal leaves SQLite membership intact until save.
+                let path = &paths[0];
+                let draft = self.documents.open_buffer(path).expect("tag picker owns an open Markdown document");
+                if let Some(text) = crate::markdown::frontmatter::update_tags_in_markdown(
+                    &draft.text,
+                    &[],
+                    std::slice::from_ref(name),
+                ) {
+                    self.edit_document(path, text);
+                    cx.notify();
+                }
+                true
             }
             EditCandidate::Tag {
                 id,
@@ -635,6 +704,7 @@ impl Workspace {
             ),
         };
         if ok && (clear_input || matches!(candidate, EditCandidate::CreateAndAdd(_))) {
+            self.tags.create_color = 0;
             self.tags.edit_index = 0;
             self.tags
                 .input
@@ -675,6 +745,7 @@ impl Workspace {
             Change::Create {
                 name: &name,
                 paths: &[],
+                color: 0,
             },
             cx,
         ) {
@@ -1016,8 +1087,8 @@ impl Workspace {
             Mode::Browse => crate::i18n::tags::TAGS_TITLE.get().to_owned(),
             Mode::Edit {
                 paths,
-                folder: None,
-            } if paths.len() == 1 => Path::new(&paths[0])
+                origin,
+            } if paths.len() == 1 && !matches!(origin, EditOrigin::Folder(_)) => Path::new(&paths[0])
                 .file_name()
                 .expect("file has name")
                 .to_string_lossy()
@@ -1027,7 +1098,7 @@ impl Workspace {
         };
         let in_detail = matches!(self.tags.mode, Mode::Recover(_));
         let folder = match &self.tags.mode {
-            Mode::Edit { folder, .. } => folder.as_deref(),
+            Mode::Edit { origin: EditOrigin::Folder(folder), .. } => Some(folder.as_str()),
             _ => None,
         };
         let palette = crate::theme::palette();
@@ -1364,6 +1435,16 @@ impl Workspace {
                                 .font_medium()
                                 .child(crate::i18n::tags::create_and_add_tag(name)),
                         )
+                        .child(Self::render_tag_swatches(
+                            "new",
+                            self.tags.create_color,
+                            |app, color, cx| {
+                                app.tags.create_color = color;
+                                app.tags.edit_index = 0;
+                                cx.notify();
+                            },
+                            cx,
+                        ))
                     }
                     EditCandidate::Tag {
                         name,
@@ -1409,7 +1490,7 @@ impl Workspace {
             }));
 
         panel
-            .child(chips_box)
+            .children((!matches!(self.tags.mode, Mode::Edit { origin: EditOrigin::Markdown(_), .. })).then_some(chips_box))
             .child(crate::ui::TextField::new(&self.tags.input).compact())
             .child(list)
     }
@@ -1746,14 +1827,45 @@ impl Workspace {
             return row.into_any_element();
         }
 
-        let swatches = div()
+        let swatches = Self::render_tag_swatches(
+            &id,
+            tag.color,
+            {
+                let id = id.clone();
+                move |app, color, cx| {
+                    if app.change_tags(Change::Color { tag: &id, color }, cx) {
+                        app.tags.coloring = None;
+                        cx.notify();
+                    }
+                }
+            },
+            cx,
+        )
+        .px_2()
+        .py_1();
+
+        div()
+            .flex()
+            .flex_col()
+            .gap_0p5()
+            .child(row)
+            .child(swatches)
+            .into_any_element()
+    }
+
+    fn render_tag_swatches(
+        id: &str,
+        selected: u8,
+        on_select: impl Fn(&mut Self, u8, &mut Context<Self>) + Clone + 'static,
+        cx: &Context<Self>,
+    ) -> Div {
+        div()
             .flex()
             .items_center()
+            .flex_shrink_0()
             .gap_1p5()
-            .px_2()
-            .py_1()
             .children(COLORS.iter().enumerate().map(|(color, &(title, swatch_bg, swatch_fg))| {
-                let swatch_id = id.clone();
+                let on_select = on_select.clone();
                 let color = color as u8;
                 div()
                     .id(SharedString::from(format!("tag-color-{id}-{color}")))
@@ -1766,31 +1878,16 @@ impl Workspace {
                     .text_color(rgb(swatch_fg))
                     .cursor_pointer()
                     .hover(|style| style.border_1().border_color(rgb(swatch_fg)))
-                    .when(tag.color == color, |swatch| {
+                    .when(selected == color, |swatch| {
                         swatch.child(crate::ui::icon(IconName::Check).size(px(11.)))
                     })
                     .tooltip(move |window, cx| Tooltip::new(title.get()).build(window, cx))
                     .on_click(cx.listener(move |app, _, _, cx| {
-                        if app.change_tags(
-                            Change::Color {
-                                tag: &swatch_id,
-                                color,
-                            },
-                            cx,
-                        ) {
-                            app.tags.coloring = None;
-                            cx.notify();
-                        }
+                        // A swatch inside the create row only picks a color.
+                        cx.stop_propagation();
+                        on_select(app, color, cx);
                     }))
-            }));
-
-        div()
-            .flex()
-            .flex_col()
-            .gap_0p5()
-            .child(row)
-            .child(swatches)
-            .into_any_element()
+            }))
     }
 
     fn assign_tag(&mut self, tag: &str, add: bool, cx: &mut Context<Self>) {

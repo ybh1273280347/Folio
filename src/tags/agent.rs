@@ -296,7 +296,7 @@ impl TagConfirmation {
                     if let Some(id) = tag_id(state, &name) {
                         apply(state, Change::Assign { tag: &id, paths: &paths, add: true });
                     } else {
-                        apply(state, Change::Create { name: &name, paths: &paths });
+                        apply(state, Change::Create { name: &name, paths: &paths, color: 0 });
                     }
                 }
                 for change in color_changes {
@@ -873,7 +873,7 @@ impl Store {
                     changed.push(&file.path);
                 }
                 for (name, paths) in &create {
-                    self.apply_change(db, Change::Create { name, paths })?;
+                    self.apply_change(db, Change::Create { name, paths, color: 0 })?;
                 }
                 for (tag, paths) in add {
                     self.apply_change(
@@ -1115,10 +1115,12 @@ mod tests {
         store.change(Change::Create {
             name: "Only first",
             paths: &["first.md".into()],
+            color: 0,
         }).unwrap();
         let mut snapshot = store.change(Change::Create {
             name: "Shared",
             paths: &["first.md".into(), "second.md".into()],
+            color: 0,
         }).unwrap();
         let shared_id = tag_named(&snapshot, "Shared").unwrap().id.clone();
         let receipt = TagConfirmation::Files {
@@ -1242,6 +1244,7 @@ mod tests {
             .change(Change::Create {
                 name: "重点",
                 paths: &["outside.md".into()],
+                color: 0,
             })
             .unwrap();
         let id = &original.tags[0].id;
@@ -1278,12 +1281,14 @@ mod tests {
             .change(Change::Create {
                 name: "重点",
                 paths: &["讲义/a.pdf".into(), "b.pdf".into()],
+                color: 0,
             })
             .unwrap();
         store
             .change(Change::Create {
                 name: "待复习",
                 paths: &["讲义/a.pdf".into()],
+                color: 0,
             })
             .unwrap();
         let inventory = list_files(root.path()).unwrap();
@@ -1321,6 +1326,7 @@ mod tests {
             .change(Change::Create {
                 name: "待复习",
                 paths: &["a.md".into(), "b.pdf".into(), "other.md".into()],
+                color: 0,
             })
             .unwrap();
         let old_id = &initial.tags[0].id;
@@ -1328,6 +1334,7 @@ mod tests {
             .change(Change::Create {
                 name: "重点",
                 paths: &["a.md".into()],
+                color: 0,
             })
             .unwrap();
         let keep_id = &tag_named(&state, "重点").unwrap().id;
@@ -1392,6 +1399,7 @@ mod tests {
             .change(Change::Create {
                 name: "待复习",
                 paths: &["a.md".into()],
+                color: 0,
             })
             .unwrap();
         let tag = &data.tags[0].id;
@@ -1436,6 +1444,7 @@ mod tests {
             .change(Change::Create {
                 name: "Review",
                 paths: &["live.md".into()],
+                color: 0,
             })
             .unwrap();
         let tag = &data.tags[0].id;
@@ -1443,6 +1452,7 @@ mod tests {
             .change(Change::Create {
                 name: "Keep",
                 paths: &["trashed.md".into()],
+                color: 0,
             })
             .unwrap();
         let edit = || {
