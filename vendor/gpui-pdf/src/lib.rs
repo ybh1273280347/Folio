@@ -2878,16 +2878,17 @@ impl Render for PdfView {
                             let clear_handler = self.on_clear_highlight.clone();
                             let tray = div()
                                 .id(SharedString::from(format!("pdf-sel-palette-{i}")))
-                                .px(px(10.0))
-                                .py(px(7.0))
-                                .rounded(px(10.0))
+                                .px(px(9.0))
+                                .pt(px(4.0))
+                                .pb(px(7.0))
+                                .rounded(px(9.0))
                                 .bg(style.surface)
                                 .border_1()
                                 .border_color(style.card_border)
                                 .shadow(style.popover_shadow())
                                 .flex()
                                 .flex_col()
-                                .gap(px(6.0))
+                                .gap(px(5.0))
                                 .on_mouse_down(MouseButton::Left, |_, _, cx| {
                                     cx.stop_propagation();
                                 })
@@ -2898,7 +2899,8 @@ impl Render for PdfView {
                                         .justify_between()
                                         .child(
                                             div()
-                                                .text_size(px(11.5))
+                                                .text_size(px(11.0))
+                                                .line_height(px(14.0))
                                                 .font_weight(FontWeight::MEDIUM)
                                                 .text_color(style.header_muted)
                                                 .child("荧光笔"),
@@ -2909,12 +2911,13 @@ impl Render for PdfView {
                                                     .id(SharedString::from(format!(
                                                         "pdf-sel-clear-{i}"
                                                     )))
-                                                    .px(px(5.0))
-                                                    .py(px(1.5))
+                                                    .px(px(4.0))
+                                                    .py(px(1.0))
                                                     .rounded(px(4.0))
                                                     .hover(move |s| s.bg(style.hover))
                                                     .active(move |s| s.bg(style.pressed))
-                                                    .text_size(px(11.5))
+                                                    .text_size(px(11.0))
+                                                    .line_height(px(14.0))
                                                     .text_color(style.header_muted)
                                                     .cursor_pointer()
                                                     .child("清除")
