@@ -44,7 +44,7 @@ flowchart LR
 | 文档与草稿 | 文档保存于原路径，未保存内容由打开的文档缓冲维护。编辑保存与 AI 批注正文写入复用磁盘版本校验。外部修改冲突或文件删除时保留草稿并走冲突流程。编辑面板和阅读面板是同一文档的不同视图。 |
 | 知识画布与反链 | 打开的画布以共享文档缓冲为准，关闭的画布以磁盘上的 `.canvas` 文件为准。文件采用 JSON Canvas 格式，Folio 扩展保存 `parentId`、视图模式、自由视图坐标和文档锚点等状态。SQLite 的 `canvas_links` 与 `markdown_links` 分别从已保存的画布和 Markdown 链接派生，Workspace 在打开项目、保存、重命名/移动、监测到外部改动和删除时同步反链并自动重构 Markdown 引用路径。项目及默认空间使用 `.folio/metadata.sqlite3`，独立文件使用应用数据目录的 `loose-metadata.sqlite3`。 |
 | 空间、标签页和设置 | 默认空间 `~/.Folio`、已登记项目和独立文件分别保存导航状态。`projects.json`、`workspace-sessions.json` 与 `preferences.json` 在 Folio 数据目录，默认 `%APPDATA%\folio-gpui`，可通过 `FOLIO_USER_DATA` 指定。打开的面板和文件树可从配置与磁盘重建。 |
-| 文件标签与批注 | 标签以 SQLite 数据库为准，项目及默认空间使用 `.folio/metadata.sqlite3`，独立文件使用应用数据目录的 `loose-metadata.sqlite3`。批注记录保存在文件旁的 `.folio/annotations.json`，Markdown 内联高亮还写入正文。手动与 AI 操作共用数据和写入规则。 |
+| 文件标签与批注 | 标签以 SQLite 数据库为准，项目及默认空间使用 `.folio/metadata.sqlite3`，独立文件使用应用数据目录的 `loose-metadata.sqlite3`。Markdown 批注保存在文件旁的 `.folio/annotations.json`，内联高亮写入正文。PDF 的荧光与批注保存在同目录的 `.folio/pdf-marks.json`，可独立修改和删除。 |
 | AI 会话 | Pi JSONL 保存对话和会话名称。Folio 的 `ai-tabs.json` 与 `ai-session-metadata.json` 保存标签、置顶和标题来源等应用状态。面板切换只改变交互视图，运行中任务仍由原会话承接。 |
 | 构建产物、预览和缓存 | 成功的编译或导出发布 PDF，前台预览跟随成功结果。失败时保留上一份有效预览。PDF 页图、图表光栅图、导出布局和文件树索引可从源内容重建。 |
 | 导出产物来源 | [export_provenance.rs](src/export_provenance.rs) 管理项目内的 PDF 和 Markdown 来源指纹。导出方登记生成时的内容，知识库索引读取登记以识别派生副本。PDF 可按指纹识别改名后的副本，Markdown 导出被编辑后可以独立索引。 |

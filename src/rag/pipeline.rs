@@ -368,18 +368,16 @@ fn sync_annotations(
     live_set: &mut HashSet<String>,
     existing: &HashMap<String, super::store::DocumentMeta>,
 ) -> Result<usize, RagError> {
-    let mut dirs: BTreeSet<String> = BTreeSet::new();
+    let mut sidecars = BTreeSet::new();
     for path in eligible_paths {
-        let dir = path
-            .rsplit_once('/')
-            .map_or("", |(parent, _)| parent)
-            .to_owned();
-        dirs.insert(dir);
+        let dir = path.rsplit_once('/').map_or("", |(parent, _)| parent);
+        let pdf = Path::new(path).extension().is_some_and(|ext| ext.eq_ignore_ascii_case("pdf"));
+        let sidecar = crate::annotations::annotations_store_path(&root.join(path));
+        sidecars.insert((dir, sidecar, pdf));
     }
 
     let mut updated = 0usize;
-    for dir in dirs {
-        let sidecar = root.join(&dir).join(".folio").join("annotations.json");
+    for (dir, sidecar, pdf) in sidecars {
         let meta = match fs::metadata(&sidecar) {
             Ok(meta) => meta,
             Err(err) if err.kind() == ErrorKind::NotFound => continue,
@@ -403,6 +401,10 @@ fn sync_annotations(
 
         let mut grouped: BTreeMap<String, Vec<AnnotationItem>> = BTreeMap::new();
         for item in items {
+            let item_is_pdf = Path::new(&item.file).extension().is_some_and(|ext| ext.eq_ignore_ascii_case("pdf"));
+            if item_is_pdf != pdf || pdf && item.comment.is_empty() {
+                continue;
+            }
             let target_rel = if dir.is_empty() {
                 item.file.clone()
             } else {
@@ -1676,7 +1678,7 @@ mod tests {
         )
         .unwrap();
         fs::write(
-            root.join("papers/.folio/annotations.json"),
+            root.join("papers/.folio/pdf-marks.json"),
             r#"[{"id":1,"file":"sample.pdf","page":2,"quote":"Proximal gradient","occurrence":0,"color":"yellow","comment":"Key step in proof"}]"#,
         )
         .unwrap();
@@ -1709,7 +1711,7 @@ mod tests {
         assert_eq!(ann_hits[0].page_num, Some(3));
 
         fs::write(
-            root.join("papers/.folio/annotations.json"),
+            root.join("papers/.folio/pdf-marks.json"),
             r#"[{"id":1,"file":"sample.pdf","page":3,"quote":"Proximal gradient","occurrence":0,"color":"yellow","comment":"Key step in proof"}]"#,
         )
         .unwrap();

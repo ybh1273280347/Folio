@@ -493,17 +493,29 @@ impl TranslatePopover {
             SharedString::from(format!("{id_prefix}-pop")),
             crate::ui::PopoverDirection::Down,
         );
-        let mut host = div().absolute().child(animated);
-
-        if let (Some(anchor), Some(size)) = (self.anchor, pane_size) {
-            let max_x = (size.width - px(POPOVER_WIDTH + 16.0)).max(px(16.0));
-            let max_y = (size.height - px(280.0)).max(px(16.0));
-            let left = anchor.x.clamp(px(16.0), max_x);
-            let top = anchor.y.clamp(px(16.0), max_y);
-            host = host.left(left).top(top);
-        } else {
-            host = host.top(px(44.)).right(px(20.));
-        }
+        let host = match (self.anchor, pane_size) {
+            (Some(anchor), Some(size)) => {
+                let max_x = (size.width - px(POPOVER_WIDTH + 16.0)).max(px(16.0));
+                let max_y = (size.height - px(280.0)).max(px(16.0));
+                div()
+                    .absolute()
+                    .left(anchor.x.clamp(px(16.0), max_x))
+                    .top(anchor.y.clamp(px(16.0), max_y))
+                    .child(animated)
+                    .into_any_element()
+            }
+            // Without pane geometry, the caller supplies a window-space anchor.
+            (Some(anchor), None) => anchored()
+                .position(anchor + point(px(8.), px(8.)))
+                .child(animated)
+                .into_any_element(),
+            (None, _) => div()
+                .absolute()
+                .top(px(44.))
+                .right(px(20.))
+                .child(animated)
+                .into_any_element(),
+        };
 
         Some(deferred(host).with_priority(2).into_any_element())
     }

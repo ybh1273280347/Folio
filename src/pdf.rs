@@ -16,6 +16,8 @@ use std::{path::PathBuf, rc::Rc};
 
 pub enum PdfPaneEvent {
     AskAi { path: PathBuf, text: String },
+    MarksSaved { path: PathBuf, items: Vec<AnnotationItem> },
+    SaveFailed(String),
     SendToCanvas {
         path: PathBuf,
         annotation_id: u64,
@@ -40,7 +42,9 @@ pub struct PdfPane {
     view: Option<Entity<PdfView>>,
     visible: bool,
     annotations: Vec<AnnotationItem>,
-    active_annotation_id: Option<u64>,
+    active_annotation: Option<(u64, Point<Pixels>)>,
+    editing_note: bool,
+    new_note: Option<AnnotationItem>,
     selected_annotation_id: Option<u64>,
     editing_drawer_annotation_id: Option<u64>,
     annotation_list_focus: FocusHandle,
@@ -70,7 +74,7 @@ impl PdfPane {
         // Close inputs whose record changed so stale text cannot overwrite a tool edit.
         let unchanged = |id: &u64| items.iter().find(|item| item.id == *id)
             .is_some_and(|item| self.annotations.iter().any(|old| old == item));
-        self.active_annotation_id = self.active_annotation_id.filter(unchanged);
+        self.active_annotation = self.active_annotation.filter(|(id, _)| *id == 0 || unchanged(id));
         self.editing_drawer_annotation_id = self.editing_drawer_annotation_id.filter(unchanged);
         self.selected_annotation_id = self.selected_annotation_id.filter(|id| items.iter().any(|item| item.id == *id));
         self.annotations = items.to_vec();
@@ -88,16 +92,13 @@ impl PdfPane {
         let sub = cx.subscribe_in(
             &annotation_comment_input,
             window,
-            |this, _, event: &InputEvent, _window, cx| match event {
-                InputEvent::Change => {
+            |this, _, event: &InputEvent, window, cx| {
+                if matches!(event, InputEvent::PressEnter { .. }) {
                     this.save_active_annotation_comment(cx);
+                    if this.active_annotation.is_none() {
+                        this.annotation_list_focus.focus(window, cx);
+                    }
                 }
-                InputEvent::PressEnter { .. } => {
-                    this.save_active_annotation_comment(cx);
-                    this.active_annotation_id = None;
-                    cx.notify();
-                }
-                _ => {}
             },
         );
         let drawer_comment_input = cx.new(|cx| {
@@ -113,12 +114,7 @@ impl PdfPane {
                 if matches!(event, InputEvent::PressEnter { .. }) {
                     if let Some(id) = this.editing_drawer_annotation_id {
                         let comment = state.read(cx).value().trim().to_string();
-                        if let Some(item) = this.annotations.iter_mut().find(|a| a.id == id) {
-                            item.comment = comment;
-                        }
-                        let _ = annotations::save_annotations(&this.path, &this.annotations);
-                        this.editing_drawer_annotation_id = None;
-                        cx.notify();
+                        this.save_drawer_comment(id, comment, cx);
                     }
                 }
             },
@@ -128,7 +124,9 @@ impl PdfPane {
             view: None,
             visible: true,
             annotations,
-            active_annotation_id: None,
+            active_annotation: None,
+            editing_note: false,
+            new_note: None,
             selected_annotation_id: None,
             editing_drawer_annotation_id: None,
             annotation_list_focus: cx.focus_handle(),
@@ -175,11 +173,13 @@ impl PdfPane {
                     h: r.h,
                 });
                 Highlight {
+                    has_note: !a.comment.is_empty(),
+                    selected: self.selected_annotation_id == Some(a.id),
                     id: a.id,
                     page: a.page,
                     quote: a.quote.clone(),
                     occurrence: a.occurrence,
-                    color: Self::color_hsla(&a.color),
+                    color: Self::color_hsla(&a.color).alpha(if a.color.is_empty() { 0. } else { 1. }),
                     region,
                     rects,
                 }
@@ -221,9 +221,11 @@ impl PdfPane {
             v.fit_width(cx);
             v.set_highlight_palette(palette, cx);
             v.set_on_create_annotation(Rc::new(
-                move |page, quote, occurrence, rects, is_box, color, open_comment, window, cx| {
+                move |page, quote, occurrence, rects, region, color, open_comment, window, cx| {
                     let weak = weak.clone();
                     let color = color.to_string();
+                    // Keep the action's window position across the deferred pane update.
+                    let comment_anchor = open_comment.then(|| window.mouse_position());
                     window.defer(cx, move |window, cx| {
                         if let Some(pane) = weak.upgrade() {
                             pane.update(cx, |this, cx| {
@@ -232,9 +234,9 @@ impl PdfPane {
                                     quote,
                                     occurrence,
                                     rects,
-                                    is_box,
+                                    region,
                                     color,
-                                    open_comment,
+                                    comment_anchor,
                                     window,
                                     cx,
                                 );
@@ -243,13 +245,24 @@ impl PdfPane {
                     });
                 },
             ));
-            v.set_on_highlight(Rc::new(move |id, window, cx| {
+            v.set_on_highlight(Rc::new(move |id, double_click, window, cx| {
                 let weak_click = weak_click.clone();
+                let anchor = window.mouse_position();
                 window.defer(cx, move |window, cx| {
                     if let Some(pane) = weak_click.upgrade() {
                         pane.update(cx, |this, cx| {
                             this.selected_annotation_id = Some(id);
-                            this.open_annotation_card(id, false, window, cx);
+                            this.new_note = None;
+                            if double_click && this.annotations.iter().any(|item| item.id == id && !item.comment.is_empty()) {
+                                this.open_annotation_card(id, anchor, window, cx);
+                            } else {
+                                this.active_annotation = Some((id, anchor));
+                                this.editing_note = false;
+                                this.editing_drawer_annotation_id = None;
+                                this.annotation_list_focus.focus(window, cx);
+                                cx.notify();
+                            }
+                            this.sync_highlights(cx);
                         });
                     }
                 });
@@ -267,13 +280,14 @@ impl PdfPane {
             }));
             v.set_on_translate(Rc::new(move |text, window, cx| {
                 let weak_translate = weak_translate.clone();
+                let anchor = window.mouse_position();
                 window.defer(cx, move |_, cx| {
                     if let Some(pane) = weak_translate.upgrade() {
                         pane.update(cx, |pane, cx| {
                             crate::translate::TranslatePopover::open_and_translate(
                                 pane,
-                                text.clone(),
-                                None,
+                                text,
+                                Some(anchor),
                                 cx,
                                 |this| &mut this.translate,
                             );
@@ -306,16 +320,12 @@ impl PdfPane {
         quote: String,
         occurrence: usize,
         rects: Vec<NormRect>,
-        is_box: bool,
+        region: Option<NormRect>,
         color: String,
-        open_comment: bool,
+        comment_anchor: Option<Point<Pixels>>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let id = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map(|d| d.as_millis() as u64)
-            .unwrap_or(1);
         let mapped_rects: Vec<AnnotationRect> = rects
             .into_iter()
             .map(|r| AnnotationRect {
@@ -325,80 +335,163 @@ impl PdfPane {
                 h: r.h,
             })
             .collect();
-        let region = (is_box && mapped_rects.len() == 1).then(|| mapped_rects[0]);
-        let item = AnnotationItem {
-            id,
+        let region = region.map(|r| AnnotationRect { x: r.x, y: r.y, w: r.w, h: r.h });
+        let mut item = AnnotationItem {
+            id: 0,
             file: String::new(),
             page,
             quote,
             occurrence,
-            color: if color.is_empty() {
-                "yellow".to_string()
-            } else {
-                color
-            },
+            color,
             comment: String::new(),
             region,
             rects: mapped_rects,
         };
-        self.annotations.push(item);
-        let _ = annotations::save_annotations(&self.path, &self.annotations);
-        self.sync_highlights(cx);
-        if open_comment {
-            self.open_annotation_card(id, true, window, cx);
+        if let Some(anchor) = comment_anchor {
+            if let Some(index) = annotations::pdf_mark_index(&self.annotations, &item) {
+                self.open_annotation_card(self.annotations[index].id, anchor, window, cx);
+            } else {
+                self.new_note = Some(item);
+                self.open_annotation_card(0, anchor, window, cx);
+            }
         } else {
-            cx.notify();
+            self.save_marks(move |items| {
+                if let Some(index) = annotations::pdf_mark_index(items, &item) {
+                    items[index].color = item.color;
+                } else {
+                    item.id = items.iter().map(|mark| mark.id).max().unwrap_or(0) + 1;
+                    items.push(item);
+                }
+                Ok(())
+            }, cx);
         }
     }
 
-    fn open_annotation_card(&mut self, id: u64, focus_comment: bool, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(item) = self.annotations.iter().find(|a| a.id == id) {
+    fn open_annotation_card(
+        &mut self,
+        id: u64,
+        anchor: Point<Pixels>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(item) = if id == 0 { self.new_note.as_ref() } else { self.annotations.iter().find(|a| a.id == id) } {
             let comment = item.comment.clone();
-            self.active_annotation_id = Some(id);
+            self.active_annotation = Some((id, anchor));
+            self.editing_note = true;
+            self.editing_drawer_annotation_id = None;
             let input = self.annotation_comment_input.clone();
-            let list_focus = self.annotation_list_focus.clone();
             window.defer(cx, move |window, cx| {
                 input.update(cx, |input, cx| {
                     input.set_value(comment, window, cx);
-                    if focus_comment { input.focus(window, cx); }
+                    input.focus(window, cx);
                 });
-                if !focus_comment { list_focus.focus(window, cx); }
             });
             cx.notify();
         }
     }
 
     fn save_active_annotation_comment(&mut self, cx: &mut Context<Self>) {
-        let Some(id) = self.active_annotation_id else {
+        let Some((id, _)) = self.active_annotation else {
             return;
         };
-        let comment = self.annotation_comment_input.read(cx).value().to_string();
-        if let Some(item) = self.annotations.iter_mut().find(|a| a.id == id) {
-            item.comment = comment;
-        let _ = annotations::save_annotations(&self.path, &self.annotations);
-            cx.notify();
+        let comment = self.annotation_comment_input.read(cx).value().trim().to_string();
+        if comment.is_empty() {
+            return;
+        }
+        let draft = self.new_note.clone().filter(|_| id == 0);
+        if self.save_marks(move |items| {
+            if let Some(mut draft) = draft {
+                if let Some(index) = annotations::pdf_mark_index(items, &draft) {
+                    items[index].comment = comment;
+                } else {
+                    draft.id = items.iter().map(|mark| mark.id).max().unwrap_or(0) + 1;
+                    draft.comment = comment;
+                    items.push(draft);
+                }
+            } else if let Some(item) = items.iter_mut().find(|item| item.id == id) {
+                item.comment = comment;
+            }
+            Ok(())
+        }, cx) {
+            self.close_inline_mark(cx);
+        }
+    }
+
+    fn save_drawer_comment(&mut self, id: u64, comment: String, cx: &mut Context<Self>) {
+        if comment.is_empty() {
+            return;
+        }
+        if self.save_marks(move |items| {
+            if let Some(item) = items.iter_mut().find(|item| item.id == id) {
+                item.comment = comment;
+            }
+            Ok(())
+        }, cx) {
+            self.editing_drawer_annotation_id = None;
+        }
+    }
+
+    /// Apply one edit to the latest persisted records before updating any panes.
+    fn save_marks(
+        &mut self,
+        edit: impl FnOnce(&mut Vec<AnnotationItem>) -> Result<(), annotations::Failure>,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let result = (|| -> Result<_, annotations::Failure> {
+            let mut items = annotations::try_load_annotations(&self.path)?;
+            edit(&mut items)?;
+            items.retain(|item| !item.color.is_empty() || !item.comment.is_empty());
+            annotations::save_annotations(&self.path, &items)?;
+            Ok(items)
+        })();
+        match result {
+            Ok(items) => {
+                self.annotations = items;
+                self.selected_annotation_id = self.selected_annotation_id.filter(|id| self.annotations.iter().any(|item| item.id == *id));
+                self.sync_highlights(cx);
+                cx.emit(PdfPaneEvent::MarksSaved { path: self.path.clone(), items: self.annotations.clone() });
+                cx.notify();
+                true
+            }
+            Err(error) => {
+                let message = error.0["error"]["message"].as_str().expect("annotation failure has a message");
+                cx.emit(PdfPaneEvent::SaveFailed(message.to_owned()));
+                false
+            }
         }
     }
 
     fn set_annotation_color(&mut self, id: u64, color: &str, cx: &mut Context<Self>) {
-        if let Some(item) = self.annotations.iter_mut().find(|a| a.id == id) {
-            item.color = color.to_string();
-        let _ = annotations::save_annotations(&self.path, &self.annotations);
-            self.sync_highlights(cx);
-            cx.notify();
+        self.save_marks(|items| {
+            if let Some(item) = items.iter_mut().find(|item| item.id == id) {
+                item.color = color.to_string();
+            }
+            Ok(())
+        }, cx);
+        if !self.annotations.iter().any(|item| item.id == id) {
+            self.close_inline_mark(cx);
         }
     }
 
+    fn close_inline_mark(&mut self, cx: &mut Context<Self>) {
+        self.active_annotation = None;
+        self.new_note = None;
+        self.selected_annotation_id = None;
+        self.sync_highlights(cx);
+        cx.notify();
+    }
+
     fn delete_annotation(&mut self, id: u64, cx: &mut Context<Self>) {
-        self.annotations.retain(|a| a.id != id);
-        if self.active_annotation_id == Some(id) {
-            self.active_annotation_id = None;
+        if !self.save_marks(|items| annotations::delete_pdf_note(items, id), cx) {
+            return;
+        }
+        if self.active_annotation.is_some_and(|(active_id, _)| active_id == id) {
+            self.active_annotation = None;
         }
         if self.selected_annotation_id == Some(id) { self.selected_annotation_id = None; }
         if self.editing_drawer_annotation_id == Some(id) {
             self.editing_drawer_annotation_id = None;
         }
-        annotations::save_annotations(&self.path, &self.annotations).expect("failed to save annotation deletion");
         self.sync_highlights(cx);
         cx.notify();
     }
@@ -411,8 +504,14 @@ impl PdfPane {
         if visible {
             self.annotations = annotations::load_annotations(&self.path);
             self.view = Some(self.open_view(window, cx));
-        } else if let Some(view) = self.view.take() {
-            view.update(cx, |view, cx| view.release(window, cx));
+        } else {
+            self.active_annotation = None;
+            self.new_note = None;
+            self.editing_drawer_annotation_id = None;
+            self.translate.dismiss();
+            if let Some(view) = self.view.take() {
+                view.update(cx, |view, cx| view.release(window, cx));
+            }
         }
     }
 
@@ -432,20 +531,17 @@ impl PdfPane {
     }
 
     fn render_active_annotation_popover(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let active_id = self.active_annotation_id?;
-        let item = self.annotations.iter().find(|a| a.id == active_id)?;
-        let quote_preview = if item.quote.is_empty() {
+        let (id, anchor) = self.active_annotation?;
+        let item = if id == 0 { self.new_note.as_ref() } else { self.annotations.iter().find(|item| item.id == id) }?;
+        let quote = item.quote.chars().take(60).collect::<String>();
+        let preview = if quote.is_empty() {
             crate::i18n::media::pdf_ann_page_region(item.page + 1)
-        } else if item.quote.chars().count() > 60 {
-            let s: String = item.quote.chars().take(60).collect();
-            crate::i18n::media::pdf_ann_page_quote(item.page + 1, &s, true)
         } else {
-            crate::i18n::media::pdf_ann_page_quote(item.page + 1, &item.quote, false)
+            crate::i18n::media::pdf_ann_page_quote(item.page + 1, &quote, quote.len() < item.quote.len())
         };
-        let active_color = item.color.clone();
-
-        let card = div()
-            .id("pdf-active-annotation-card")
+        let has_note = !item.comment.is_empty();
+        let mut card = div()
+            .id("pdf-mark-card")
             .w(px(310.))
             .p(px(12.))
             .rounded(px(10.))
@@ -455,106 +551,78 @@ impl PdfPane {
             .shadow_lg()
             .flex()
             .flex_col()
-            .gap(px(8.))
-            .on_mouse_down(MouseButton::Left, |_, _, cx| {
-                cx.stop_propagation();
-            })
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .child(
-                        div()
-                            .flex()
-                            .gap(px(5.))
-                            .items_center()
-                            .children(HIGHLIGHT_COLORS.iter().enumerate().map(
-                                |(idx, (color_id, _label, hex))| {
-                                    let is_current = active_color == *color_id;
-                                    let cid = (*color_id).to_string();
-                                    div()
-                                        .id(("pdf-ann-color", idx))
-                                        .size(px(16.))
-                                        .rounded(px(8.))
-                                        .bg(gpui_kit::rgb(*hex))
-                                        .border_1()
-                                        .border_color(if is_current {
-                                            rgb(0x37352f)
-                                        } else {
-                                            rgb(0xd8d6d0)
-                                        })
-                                        .cursor_pointer()
-                                        .on_click(cx.listener(move |this, _, _window, cx| {
-                                            this.set_annotation_color(active_id, &cid, cx);
-                                        }))
-                                },
-                            )),
-                    )
-                    .child(
-                        div()
-                            .flex()
-                            .gap(px(4.))
-                            .child(
-                                ui::button("pdf-ann-canvas", "画布").on_click(cx.listener(
-                                    move |this, _, _window, cx| {
-                                        if let Some(item) =
-                                            this.annotations.iter().find(|a| a.id == active_id)
-                                        {
-                                            cx.emit(PdfPaneEvent::SendToCanvas {
-                                                path: this.path.clone(),
-                                                annotation_id: item.id,
-                                                page_1based: item.page + 1,
-                                                quote: item.quote.clone(),
-                                                rects: item.rects.clone(),
-                                            });
-                                        }
-                                    },
-                                )),
-                            )
-                            .child(
-                                ui::button_danger_soft("pdf-ann-delete", crate::i18n::common::DELETE.get())
-                                    .on_click(cx.listener(move |this, _, _window, cx| {
-                                        this.delete_annotation(active_id, cx);
-                                    })),
-                            )
-                            .child(
-                                ui::button("pdf-ann-close", "×")
-                                    .on_click(cx.listener(|this, _, _window, cx| {
-                                        this.active_annotation_id = None;
-                                        cx.notify();
-                                    })),
-                            ),
-                    ),
-            )
-            .child(
-                div()
-                    .text_size(px(11.5))
-                    .text_color(rgb(0x787774))
-                    .child(quote_preview),
-            )
-            .child(
-                ui::TextAreaField::new(&self.annotation_comment_input)
-                    .h(px(72.))
-                    .text_size(px(12.0)),
-            );
-
-        Some(
-            div()
-                .absolute()
-                .top(px(44.))
-                .right(px(20.))
-                .child(ui::popover_enter(
-                    card,
-                    ("pdf-ann-pop", active_id as usize),
-                    ui::PopoverDirection::Down,
-                ))
-                .into_any_element(),
-        )
+            .gap_2()
+            .occlude()
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .on_scroll(|_, _, cx| cx.stop_propagation())
+            .child(div().text_xs().text_color(rgb(0x787774)).child(preview));
+        if self.editing_note {
+            card = card
+                .child(ui::TextAreaField::new(&self.annotation_comment_input).h(px(72.)).text_size(px(12.)))
+                .child(div().flex().justify_end().gap_1()
+                    .child(ui::button("pdf-note-cancel", crate::i18n::common::CANCEL.get())
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.close_inline_mark(cx);
+                            this.annotation_list_focus.focus(window, cx);
+                        })))
+                    .child(ui::button_primary("pdf-note-save", crate::i18n::common::SAVE.get())
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.save_active_annotation_comment(cx);
+                            if this.active_annotation.is_none() {
+                                this.annotation_list_focus.focus(window, cx);
+                            }
+                        }))));
+        } else {
+            let swatches = HIGHLIGHT_COLORS.iter().enumerate().map(|(index, (color, _, hex))| {
+                div().id(("pdf-mark-color", index))
+                    .size(px(16.))
+                    .rounded_full()
+                    .bg(gpui_kit::rgb(*hex))
+                    .border_1()
+                    .border_color(rgb(if item.color == *color { 0x37352f } else { 0xd8d6d0 }))
+                    .cursor_pointer()
+                    .on_click(cx.listener(move |this, _, _, cx| this.set_annotation_color(id, color, cx)))
+            });
+            card = card
+                .child(div().flex().items_center().gap_2().children(swatches)
+                    .when(!item.color.is_empty(), |row| row.child(
+                        ui::button("pdf-mark-clear", crate::i18n::media::PDF_CLEAR_HIGHLIGHT.get())
+                            .on_click(cx.listener(move |this, _, _, cx| this.set_annotation_color(id, "", cx))),
+                    )))
+                .when(has_note, |card| card.child(div().max_h(px(100.)).overflow_hidden().text_sm().child(item.comment.clone())))
+                .child(div().flex().flex_wrap().gap_1()
+                    .child(ui::button("pdf-note-edit", if has_note {
+                        crate::i18n::media::PDF_EDIT_NOTE.get()
+                    } else {
+                        crate::i18n::media::PDF_ADD_NOTE.get()
+                    }).on_click(cx.listener(move |this, _, window, cx| {
+                        this.open_annotation_card(id, anchor, window, cx);
+                    })))
+                    .when(has_note, |actions| actions.child(
+                        ui::button_danger_soft("pdf-note-delete", crate::i18n::media::PDF_DELETE_NOTE.get())
+                            .on_click(cx.listener(move |this, _, _, cx| this.delete_annotation(id, cx))),
+                    ))
+                    .child(ui::button("pdf-mark-canvas", "画布").on_click(cx.listener(
+                        move |this, _, _, cx| {
+                            if let Some(item) = this.annotations.iter().find(|item| item.id == id) {
+                                cx.emit(PdfPaneEvent::SendToCanvas {
+                                    path: this.path.clone(),
+                                    annotation_id: id,
+                                    page_1based: item.page + 1,
+                                    quote: item.quote.clone(),
+                                    rects: item.region.map_or_else(|| item.rects.clone(), |region| vec![region]),
+                                });
+                            }
+                        },
+                    ))));
+        }
+        Some(deferred(anchored().position(anchor + point(px(8.), px(8.))).child(
+            ui::popover_enter(card, ("pdf-ann-pop", id as usize), ui::PopoverDirection::Down),
+        )).with_priority(2).into_any_element())
     }
 
     fn render_annotations_drawer(&self, cx: &mut Context<Self>) -> AnyElement {
-        let pdf_annotations: Vec<&AnnotationItem> = self.annotations.iter().collect();
+        let pdf_annotations: Vec<&AnnotationItem> = self.annotations.iter().filter(|item| !item.comment.is_empty()).collect();
         div()
                 .id("pdf-annotations-drawer")
                 .flex()
@@ -622,13 +690,12 @@ impl PdfPane {
                                 item.quote.clone()
                             };
                             let comment = item.comment.clone();
-                            let active_color = item.color.clone();
                             let is_editing = self.editing_drawer_annotation_id == Some(id);
                             let color_hex = HIGHLIGHT_COLORS
                                 .iter()
                                 .find(|(cid, _, _)| *cid == item.color)
                                 .map(|(_, _, hex)| *hex)
-                                .unwrap_or(0xfde047);
+                                .unwrap_or(0x94a3b8);
                             let card_bg = Hsla::from(rgb(color_hex)).alpha(
                                 if self.selected_annotation_id == Some(id) || is_editing {
                                     0.14
@@ -641,27 +708,6 @@ impl PdfPane {
                                     0.65
                                 } else {
                                     0.32
-                                },
-                            );
-                            let drawer_swatches = HIGHLIGHT_COLORS.iter().enumerate().map(
-                                |(cidx, (color_id, _label, hex))| {
-                                    let is_current = active_color == *color_id;
-                                    let cid = (*color_id).to_string();
-                                    div()
-                                        .id(("pdf-drawer-ann-color", idx * 10 + cidx))
-                                        .size(px(14.))
-                                        .rounded(px(7.))
-                                        .bg(gpui_kit::rgb(*hex))
-                                        .border_1()
-                                        .border_color(if is_current {
-                                            rgb(0x37352f)
-                                        } else {
-                                            rgb(0xd8d6d0)
-                                        })
-                                        .cursor_pointer()
-                                        .on_click(cx.listener(move |this, _, _window, cx| {
-                                            this.set_annotation_color(id, &cid, cx);
-                                        }))
                                 },
                             );
                             div()
@@ -679,22 +725,29 @@ impl PdfPane {
                                 .active(|s| s.border_color(Hsla::from(rgb(color_hex)).alpha(0.85)))
                                 .on_click(cx.listener({
                                     let comment_for_click = comment.clone();
-                                    move |this, _, window, cx| {
+                                    move |this, event: &ClickEvent, window, cx| {
                                         if let Some(view) = &this.view {
-                                            view.update(cx, |v, cx| v.reveal_highlight(page, cx));
+                                            view.update(cx, |v, cx| v.reveal_highlight(page, id, cx));
                                         }
-                                        let comment_cl = comment_for_click.clone();
-                                    let input = this.drawer_comment_input.clone();
-                                    this.active_annotation_id = None;
-                                    this.selected_annotation_id = Some(id);
-                                    this.editing_drawer_annotation_id = Some(id);
-                                    window.defer(cx, move |window, cx| {
-                                        input.update(cx, |input, cx| {
-                                            input.set_value(comment_cl, window, cx);
-                                            input.focus(window, cx);
-                                        });
-                                    });
-                                    cx.notify();
+                                        this.active_annotation = None;
+                                        this.new_note = None;
+                                        this.selected_annotation_id = Some(id);
+                                        this.sync_highlights(cx);
+                                        if event.click_count() >= 2 {
+                                            this.editing_drawer_annotation_id = Some(id);
+                                            let comment = comment_for_click.clone();
+                                            let input = this.drawer_comment_input.clone();
+                                            window.defer(cx, move |window, cx| {
+                                                input.update(cx, |input, cx| {
+                                                    input.set_value(comment, window, cx);
+                                                    input.focus(window, cx);
+                                                });
+                                            });
+                                        } else if this.editing_drawer_annotation_id != Some(id) {
+                                            this.editing_drawer_annotation_id = None;
+                                            this.annotation_list_focus.focus(window, cx);
+                                        }
+                                        cx.notify();
                                     }
                                 }))
                                 .child(
@@ -763,13 +816,6 @@ impl PdfPane {
                                                 },
                                             ))
                                             .child(
-                                                div()
-                                                    .flex()
-                                                    .items_center()
-                                                    .gap(px(5.))
-                                                    .children(drawer_swatches),
-                                            )
-                                            .child(
                                                 ui::TextAreaField::new(&self.drawer_comment_input)
                                                     .h(px(72.))
                                                     .text_size(px(12.0)),
@@ -805,22 +851,10 @@ impl PdfPane {
                                                                     .value()
                                                                     .trim()
                                                                     .to_string();
-                                                                if let Some(a) = this
-                                                                    .annotations
-                                                                    .iter_mut()
-                                                                    .find(|a| a.id == id)
-                                                                {
-                                                                    a.comment = next_comment;
+                                                                this.save_drawer_comment(id, next_comment, cx);
+                                                                if this.editing_drawer_annotation_id.is_none() {
+                                                                    this.annotation_list_focus.focus(window, cx);
                                                                 }
-                                                                let _ = annotations::save_annotations(
-                                                                    &this.path,
-                                                                    &this.annotations,
-                                                                );
-                                                                this.editing_drawer_annotation_id =
-                                                                    None;
-                                                                this.annotation_list_focus
-                                                                    .focus(window, cx);
-                                                                cx.notify();
                                                             },
                                                         )),
                                                     ),
@@ -927,17 +961,37 @@ impl Render for PdfPane {
             .children(drawer);
         div().size_full().track_focus(&self.annotation_list_focus)
             .on_mouse_down(MouseButton::Left, cx.listener(|this, _, _, cx| {
+                if this.active_annotation.is_some() {
+                    this.close_inline_mark(cx);
+                }
+                if this.translate.is_open() {
+                    this.translate.dismiss();
+                    cx.notify();
+                }
+            }))
+            .on_scroll(cx.listener(|this, _, _, cx| {
+                if this.active_annotation.is_some() && !this.editing_note {
+                    this.close_inline_mark(cx);
+                }
                 if this.translate.is_open() {
                     this.translate.dismiss();
                     cx.notify();
                 }
             }))
             .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
-                if event.keystroke.key == "escape" && this.translate.is_open() {
-                    this.translate.dismiss();
-                    cx.stop_propagation();
-                    cx.notify();
-                    return;
+                if event.keystroke.key == "escape" {
+                    if this.active_annotation.is_some() {
+                        this.close_inline_mark(cx);
+                        this.annotation_list_focus.focus(window, cx);
+                        cx.stop_propagation();
+                        return;
+                    }
+                    if this.translate.is_open() {
+                        this.translate.dismiss();
+                        cx.stop_propagation();
+                        cx.notify();
+                        return;
+                    }
                 }
                 // The comment input has its own focus, so deletion keys there still edit text.
                 if matches!(event.keystroke.key.as_str(), "delete" | "backspace")
@@ -945,7 +999,11 @@ impl Render for PdfPane {
                     && this.annotation_list_focus.is_focused(window)
                 {
                     if let Some(id) = this.selected_annotation_id {
-                        this.delete_annotation(id, cx);
+                        if this.active_annotation.is_some() {
+                            this.set_annotation_color(id, "", cx);
+                        } else {
+                            this.delete_annotation(id, cx);
+                        }
                         cx.stop_propagation();
                     }
                 }

@@ -135,6 +135,35 @@ fn annotation_pdf_uses_actual_page_text_and_rejects_scans() {
 }
 
 #[test]
+fn pdf_note_can_share_a_highlight_without_owning_its_color() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("paper.pdf");
+    let bytes = include_bytes!("fixtures/annotations.pdf");
+    let mut params = request("TARGET phrase");
+    params.page = Some(1);
+    params.occurrence = Some(2);
+    let note = prepare_pdf(bytes.to_vec(), &params).unwrap();
+    assert!(note.item.color.is_empty());
+
+    let mut highlight = note.item.clone();
+    highlight.id = 1;
+    highlight.color = "green".into();
+    highlight.comment.clear();
+    let mut items = vec![highlight.clone()];
+    assert!(annotations::existing(&items, &note, &path).unwrap().is_none());
+    let index = annotations::pdf_mark_index(&items, &note.item).unwrap();
+    items[index].comment = note.item.comment;
+    annotations::save_annotations(&path, &items).unwrap();
+    assert_eq!(annotations::list(&path).unwrap()["annotations"][0]["id"], 1);
+
+    let mut items = annotations::try_load_annotations(&path).unwrap();
+    annotations::delete_pdf_note(&mut items, 1).unwrap();
+    annotations::save_annotations(&path, &items).unwrap();
+    assert_eq!(annotations::try_load_annotations(&path).unwrap()[0].color, highlight.color);
+    assert_eq!(annotations::list(&path).unwrap()["annotations"], serde_json::json!([]));
+}
+
+#[test]
 fn annotation_paths_cannot_escape_the_project() {
     let dir = tempfile::tempdir().unwrap();
     let project = dir.path().join("project");

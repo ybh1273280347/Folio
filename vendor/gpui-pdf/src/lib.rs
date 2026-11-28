@@ -53,7 +53,7 @@ use hayro::hayro_syntax::{DecryptionError, LoadPdfError, Pdf};
 use image::{Frame, RgbaImage};
 
 #[cfg(feature = "markup")]
-use gpui::{MouseMoveEvent, deferred};
+use gpui::{ClickEvent, MouseMoveEvent, deferred};
 
 #[cfg(feature = "markup")]
 mod text;
@@ -446,6 +446,9 @@ pub type PdfQualityFn = Rc<dyn Fn() -> f32>;
 #[cfg(feature = "markup")]
 #[derive(Clone)]
 pub struct Highlight {
+    /// A note can share this anchor with an independently removable fill.
+    pub has_note: bool,
+    pub selected: bool,
     /// Host identifier, echoed back on click (e.g. to jump to the source note).
     pub id: u64,
     /// 0-based page the quote is on.
@@ -465,9 +468,9 @@ pub struct Highlight {
     pub rects: Vec<NormRect>,
 }
 
-/// Invoked with a [`Highlight`]'s `id` when the user clicks it. (`markup` feature.)
+/// Invoked with the highlight ID and whether the click completes a double-click.
 #[cfg(feature = "markup")]
-pub type HighlightClickFn = Rc<dyn Fn(u64, &mut Window, &mut gpui::App)>;
+pub type HighlightClickFn = Rc<dyn Fn(u64, bool, &mut Window, &mut gpui::App)>;
 
 /// Invoked when the user finishes a drag-selection in "highlight mode": the page
 /// (0-based), the selected one-line quote, which occurrence of it on the page, and the
@@ -479,7 +482,7 @@ pub type CreateHighlightFn =
 
 /// Invoked when a highlight or annotation is created (from text selection, box-content
 /// selection, or the Chrome-style floating selection pill): `(page, quote, occurrence,
-/// rects, is_box, color_name, open_comment, window, cx)`.
+/// rects, region, color_name, open_comment, window, cx)`.
 #[cfg(feature = "markup")]
 pub type CreateAnnotationFn = Rc<
     dyn Fn(
@@ -487,7 +490,7 @@ pub type CreateAnnotationFn = Rc<
         String,
         usize,
         Vec<NormRect>,
-        bool,
+        Option<NormRect>,
         SharedString,
         bool,
         &mut Window,
@@ -668,23 +671,19 @@ pub struct PdfView {
     /// Click handler for a highlight (markup).
     #[cfg(feature = "markup")]
     on_highlight: Option<HighlightClickFn>,
-    /// "Area mode" (only meaningful while `selecting`): a drag marks a page
-    /// region instead of selecting text (markup).
+    /// The next page drag selects a rectangular region.
     #[cfg(feature = "markup")]
     area_mode: bool,
     /// Called when an area drag finishes, so the host stores it (markup).
     #[cfg(feature = "markup")]
     on_create_area: Option<CreateAreaFn>,
-    /// "Highlight mode": dragging over text selects + creates a highlight (markup).
-    #[cfg(feature = "markup")]
-    selecting: bool,
     /// In-progress drag selection: (page, start, current) in normalized coords.
     #[cfg(feature = "markup")]
     sel_drag: Option<(usize, NormPoint, NormPoint)>,
     /// Whether the current drag (`sel_drag`) is a rectangular box selection (`⬚` or `Alt`+drag).
     #[cfg(feature = "markup")]
     box_drag: bool,
-    /// A finished drag outside highlight mode: text selected for ⌘C or Chrome-style floating popup.
+    /// A completed selection, available until dismissed or acted on.
     #[cfg(feature = "markup")]
     text_sel: Option<(usize, NormPoint, NormPoint)>,
     /// Whether `text_sel` was created via rectangular box selection (`⬚` or `Alt`+drag).
@@ -858,7 +857,6 @@ impl PdfView {
             #[cfg(feature = "markup")]
             on_highlight: None,
             #[cfg(feature = "markup")]
-            selecting: false,
             #[cfg(feature = "markup")]
             text_sel: None,
             #[cfg(feature = "markup")]
@@ -1227,7 +1225,7 @@ impl PdfView {
                     quote,
                     occurrence,
                     rects,
-                    true,
+                    Some(region),
                     color_name,
                     open_comment,
                     window,
@@ -1237,6 +1235,8 @@ impl PdfView {
                 cb(pg, region, color_name, window, cx);
             } else {
                 self.highlights.push(Highlight {
+                    has_note: false,
+                    selected: false,
                     id: self.highlights.len() as u64 + 1,
                     page: pg,
                     quote,
@@ -1261,7 +1261,7 @@ impl PdfView {
                     sel.quote,
                     sel.occurrence,
                     sel.rects,
-                    false,
+                    None,
                     color_name,
                     open_comment,
                     window,
@@ -1271,6 +1271,8 @@ impl PdfView {
                 cb(pg, sel.quote, sel.occurrence, color_name, window, cx);
             } else {
                 self.highlights.push(Highlight {
+                    has_note: false,
+                    selected: false,
                     id: self.highlights.len() as u64 + 1,
                     page: pg,
                     quote: sel.quote,
@@ -1284,34 +1286,11 @@ impl PdfView {
         cx.notify();
     }
 
-    /// Toggle "highlight mode": when on, dragging over text selects it and fires the
-    /// create handler instead of doing nothing. (`markup` feature.)
-    #[cfg(feature = "markup")]
-    pub fn toggle_select_mode(&mut self, cx: &mut Context<Self>) {
-        self.selecting = !self.selecting;
-        self.area_mode = false;
-        self.sel_drag = None;
-        // Turning highlight mode on pops the color picker down; off hides it.
-        self.palette_open = self.selecting && !self.palette.is_empty();
-        cx.notify();
-    }
-
-    /// Toggle "area mode": like highlight mode, but a drag marks a page *region*
-    /// (an image/figure box) instead of selecting text, firing [`CreateAreaFn`]
-    /// on release. Turning it on turns text-highlight mode's selection off (they
-    /// share the pen state); turning either mode off clears the other.
-    /// (`markup` feature.)
+    /// Arm or cancel rectangular selection for the next page drag.
     #[cfg(feature = "markup")]
     pub fn toggle_area_mode(&mut self, cx: &mut Context<Self>) {
-        if self.selecting && self.area_mode {
-            self.selecting = false;
-            self.area_mode = false;
-        } else {
-            self.selecting = true;
-            self.area_mode = true;
-        }
+        self.area_mode = !self.area_mode;
         self.sel_drag = None;
-        self.palette_open = self.selecting && !self.palette.is_empty();
         cx.notify();
     }
 
@@ -1355,11 +1334,11 @@ impl PdfView {
             .unwrap_or_default()
     }
 
-    /// Jump to a highlight from its note: scroll `page` into view (bringing its first
-    /// highlight near the top when that page's text is already extracted) and briefly
-    /// flash the page's highlights so the eye finds them. (`markup` feature.)
+    /// Bring the requested highlight near the top of the viewport and briefly
+    /// flash the page's highlights. Legacy highlights can resolve through the
+    /// text layer once it is ready. (`markup` feature.)
     #[cfg(feature = "markup")]
-    pub fn reveal_highlight(&mut self, page: usize, cx: &mut Context<Self>) {
+    pub fn reveal_highlight(&mut self, page: usize, id: u64, cx: &mut Context<Self>) {
         if self.dims.is_empty() {
             // The document is still loading; apply the jump once it's measured.
             self.pending_reveal = Some(page);
@@ -1367,20 +1346,27 @@ impl PdfView {
         }
         let page = page.min(self.dims.len() - 1);
         let pw = self.page_width();
-        // Default to the page top (like `go_to_page`); if the text is ready, scroll so
-        // the first highlight on the page sits just below the viewport top.
-        let mut y = if page == 0 {
+        let page_top = if page == 0 {
             0.0
         } else {
             page_top_y(&self.dims, pw, page)
         };
-        if let Some(TextSlot::Ready(pt)) = self.page_text.get(&page)
-            && let Some(h) = self.highlights.iter().find(|h| h.page == page)
-            && let Some(r) = pt.locate(&h.quote, h.occurrence).first()
-        {
-            let disp_h = display_height(self.dims[page], pw);
-            y = (page_top_y(&self.dims, pw, page) + r.y * disp_h - 48.0).max(0.0);
-        }
+        let rect = self
+            .highlights
+            .iter()
+            .find(|h| h.id == id && h.page == page)
+            .and_then(|h| {
+                h.region.or_else(|| h.rects.first().copied()).or_else(|| {
+                    let TextSlot::Ready(text) = self.page_text.get(&page)? else {
+                        return None;
+                    };
+                    text.locate(&h.quote, h.occurrence).first().copied()
+                })
+            });
+        let y = rect.map_or(page_top, |rect| {
+            let height = display_height(self.dims[page], pw);
+            (page_top_y(&self.dims, pw, page) + rect.y * height - 48.0).max(0.0)
+        });
         self.scroll.set_offset(point(px(0.0), px(-y)));
         // Flash, then clear after a beat (unless a newer reveal supersedes this one).
         self.flash = Some(page);
@@ -2314,15 +2300,15 @@ impl Render for PdfView {
                 let flashing = self.flash == Some(i);
                 for h in self.highlights.iter().filter(|h| h.page == i) {
                     let fill = Hsla {
-                        a: if flashing { 0.6 } else { 0.35 },
+                        a: h.color.a * if flashing { 0.6 } else { 0.35 },
                         ..h.color
                     };
                     // Pre-computed line rects (e.g. from box-content extraction) take
                     // precedence; otherwise fall back to `region` or locating `quote`.
-                    let rects: Vec<NormRect> = if !h.rects.is_empty() {
-                        h.rects.clone()
-                    } else if let Some(r) = h.region {
+                    let rects: Vec<NormRect> = if let Some(r) = h.region {
                         vec![r]
+                    } else if !h.rects.is_empty() {
+                        h.rects.clone()
                     } else {
                         match self.page_text.get(&i) {
                             Some(TextSlot::Ready(pt)) => pt.locate(&h.quote, h.occurrence),
@@ -2344,15 +2330,37 @@ impl Render for PdfView {
                             .rounded(px(1.0))
                             .bg(fill)
                             .cursor_pointer()
-                            .on_click(cx.listener(move |this, _, window, cx| {
+                            .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
                                 if let Some(cb) = this.on_highlight.clone() {
-                                    cb(id, window, cx);
+                                    cb(id, event.click_count() >= 2, window, cx);
                                 }
                             }));
-                        if flashing {
-                            hl = hl.border_1().border_color(Hsla { a: 0.95, ..h.color });
+                        if flashing || h.selected {
+                            hl = hl.border_1().border_color(style.header_fg);
                         }
                         slot = slot.child(hl);
+                        if ri == 0 && h.has_note {
+                            slot = slot.child(
+                                div()
+                                    .id(("pdf-note", id as usize))
+                                    .absolute()
+                                    .left(px(((r.x + r.w) * page_width + 3.).min(page_width - 20.)))
+                                    .top(px(r.y * disp_h))
+                                    .px(px(3.))
+                                    .rounded(px(4.))
+                                    .bg(style.bg)
+                                    .border_1()
+                                    .border_color(style.border)
+                                    .text_size(px(11.))
+                                    .child("💬")
+                                    .cursor_pointer()
+                                    .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
+                                        if let Some(cb) = this.on_highlight.clone() {
+                                            cb(id, event.click_count() >= 2, window, cx);
+                                        }
+                                    })),
+                            );
+                        }
                     }
                 }
                 // Live drag feedback + finished selection + Chrome-style floating action bar.
@@ -2367,21 +2375,16 @@ impl Render for PdfView {
                     && pg == i
                 {
                     let box_rect = norm_rect_between(a, b);
-                    let rects: Vec<NormRect> = if is_box {
-                        if let Some(TextSlot::Ready(pt)) = self.page_text.get(&i)
-                            && let Some(sel) = pt.select_in_rect(box_rect)
-                        {
-                            sel.rects
-                        } else {
-                            vec![box_rect]
-                        }
-                    } else if let Some(TextSlot::Ready(pt)) = self.page_text.get(&i)
-                        && let Some(sel) = pt.select(a, b)
-                    {
-                        sel.rects
-                    } else {
-                        Vec::new()
+                    let selection = match self.page_text.get(&i) {
+                        Some(TextSlot::Ready(text)) if is_box => text.select_in_rect(box_rect),
+                        Some(TextSlot::Ready(text)) => text.select(a, b),
+                        _ => None,
                     };
+                    let has_text = selection.as_ref().is_some_and(|selected| !selected.quote.trim().is_empty());
+                    let rects = selection.map_or_else(
+                        || if is_box { vec![box_rect] } else { Vec::new() },
+                        |selected| selected.rects,
+                    );
                     if is_box {
                         slot = slot.child(
                             div()
@@ -2408,7 +2411,7 @@ impl Render for PdfView {
                                 .bg(hsla(0.58, 0.9, 0.55, 0.32)),
                         );
                     }
-                    // Chrome-style floating selection pill when drag finishes outside sticky mode
+                    // A completed selection offers explicit actions without writing anything.
                     if !is_dragging && !rects.is_empty() {
                         let min_x = rects.iter().map(|r| r.x).fold(1.0_f32, f32::min);
                         let min_y = rects.iter().map(|r| r.y).fold(1.0_f32, f32::min);
@@ -2438,7 +2441,14 @@ impl Render for PdfView {
                                 cx.stop_propagation();
                             });
 
-                        for (ci, (cname, cfill)) in self.palette.iter().enumerate() {
+                        pill = pill.child(
+                            self.control("pdf-selection-highlight", "荧光")
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.palette_open = !this.palette_open;
+                                    cx.notify();
+                                })),
+                        );
+                        for (ci, (cname, cfill)) in self.palette.iter().enumerate().filter(|_| self.palette_open) {
                             let cname = cname.clone();
                             let cfill = *cfill;
                             pill = pill.child(
@@ -2453,6 +2463,7 @@ impl Render for PdfView {
                                     .on_click(cx.listener(move |this, _, window, cx| {
                                         this.active_color = ci;
                                         this.text_sel = None;
+                                        this.palette_open = false;
                                         this.create_from_drag(
                                             pg,
                                             a,
@@ -2481,21 +2492,20 @@ impl Render for PdfView {
                                     .hover(|s| s.bg(style.placeholder_bg))
                                     .child("💬 批注")
                                     .on_click(cx.listener(move |this, _, window, cx| {
-                                        let cname = this.active_color_name();
                                         this.text_sel = None;
                                         this.create_from_drag(
                                             pg,
                                             a,
                                             b,
                                             is_box,
-                                            cname,
+                                            SharedString::default(),
                                             true,
                                             window,
                                             cx,
                                         );
                                     })),
                             )
-                            .child(
+                            .when(has_text, |pill| pill.child(
                                 div()
                                     .id(SharedString::from(format!("pdf-sel-copy-{i}")))
                                     .px(px(6.0))
@@ -2517,8 +2527,8 @@ impl Render for PdfView {
                                         this.text_sel = None;
                                         cx.notify();
                                     })),
-                            );
-                        if let Some(translate) = self.on_translate.clone() {
+                            ));
+                        if has_text && let Some(translate) = self.on_translate.clone() {
                             pill = pill.child(
                                 div()
                                     .id(SharedString::from(format!("pdf-sel-translate-{i}")))
@@ -2542,7 +2552,7 @@ impl Render for PdfView {
                                     })),
                             );
                         }
-                        if let Some(ask_ai) = self.on_ask_ai.clone() {
+                        if has_text && let Some(ask_ai) = self.on_ask_ai.clone() {
                             pill = pill.child(
                                 div()
                                     .id(SharedString::from(format!("pdf-sel-ask-ai-{i}")))
@@ -2824,124 +2834,18 @@ impl Render for PdfView {
                 c
             });
 
-        // Highlight-mode toggle + color picker (markup): the pen turns drag-to-select
-        // on and pops a palette down; the active color shows as a chip beneath it.
         #[cfg(feature = "markup")]
-        let header = {
-            let mark_bg = if self.selecting {
-                style.placeholder_bg
-            } else {
-                Hsla { a: 0.0, ..style.bg }
-            };
-            let active = self.active_color_hsla();
-            let pen = div()
-                .id("pdf-mark")
-                .flex()
-                .flex_col()
-                .items_center()
-                .justify_center()
-                .gap(px(1.0))
-                .min_w(px(20.0))
-                .px(px(6.0))
-                .py(px(1.0))
-                .rounded(px(4.0))
-                .cursor_pointer()
-                .text_color(style.header_fg)
-                .bg(mark_bg)
-                .hover(|s| s.bg(style.placeholder_bg))
-                .child("✎")
-                .child(div().w(px(12.0)).h(px(2.0)).rounded(px(1.0)).bg(active))
-                .on_click(cx.listener(|this, _, _window, cx| this.toggle_select_mode(cx)))
-                .tooltip(self.tip("荧光画笔高亮 (⌘⇧H)"));
-            // The area (box) tool: same pen state + palette, but a drag marks a
-            // page region and extracts the effective content inside the box.
-            let area_bg = if self.selecting && self.area_mode {
-                style.placeholder_bg
-            } else {
-                Hsla { a: 0.0, ..style.bg }
-            };
-            let area = div()
-                .id("pdf-area")
-                .flex()
-                .flex_col()
-                .items_center()
-                .justify_center()
-                .gap(px(1.0))
-                .min_w(px(20.0))
-                .px(px(6.0))
-                .py(px(1.0))
-                .rounded(px(4.0))
-                .cursor_pointer()
-                .text_color(style.header_fg)
-                .bg(area_bg)
-                .hover(|s| s.bg(style.placeholder_bg))
-                .child("⬚")
-                .child(div().w(px(12.0)).h(px(2.0)).rounded(px(1.0)).bg(active))
+        let header = header.child(
+            self.control("pdf-area", "⬚")
+                .when(self.area_mode, |area| area.bg(style.placeholder_bg))
                 .on_click(cx.listener(|this, _, _window, cx| this.toggle_area_mode(cx)))
-                .tooltip(self.tip("框选有效内容批注 (也可按住 Alt 拖拽框选)"));
-
-            // Color-picker dropdown, deferred so it paints over the page area below.
-            let dropdown = if self.palette_open && !self.palette.is_empty() {
-                let mut row = div()
-                    .absolute()
-                    .top(px(30.0))
-                    .right(px(0.0))
-                    .flex()
-                    .flex_row()
-                    .gap_1()
-                    .p(px(5.0))
-                    .rounded(px(6.0))
-                    .border_1()
-                    .border_color(style.border)
-                    .bg(style.bg);
-                for (i, (name, color)) in self.palette.iter().enumerate() {
-                    let selected = i == self.active_color;
-                    let color = *color;
-                    row = row.child(
-                        div()
-                            .id(SharedString::from(format!("pdf-swatch-{i}")))
-                            .w(px(16.0))
-                            .h(px(16.0))
-                            .rounded(px(8.0))
-                            .bg(color)
-                            .border_2()
-                            .border_color(if selected {
-                                style.header_fg
-                            } else {
-                                Hsla { a: 0.0, ..style.bg }
-                            })
-                            .cursor_pointer()
-                            .tooltip(self.tip(name.clone()))
-                            .on_click(cx.listener(move |this, _, _window, cx| {
-                                this.active_color = i;
-                                this.selecting = true;
-                                this.palette_open = false;
-                                cx.notify();
-                            })),
-                    );
-                }
-                Some(deferred(row))
-            } else {
-                None
-            };
-
-            header.child(
-                div()
-                    .relative()
-                    .flex()
-                    .flex_shrink_0()
-                    .flex_row()
-                    .gap(px(2.0))
-                    .child(pen)
-                    .child(area)
-                    .children(dropdown),
-            )
-        };
+                .tooltip(self.tip("框选区域 (Alt + 拖拽)")),
+        );
 
         // The host action is part of the same layout as markup and search controls.
         #[cfg(feature = "markup")]
         let header = if let Some(handler) = self.on_toggle_annotations.clone() {
-            let count = self.highlights.len();
+            let count = self.highlights.iter().filter(|highlight| highlight.has_note).count();
             header.child(
                 self.control("pdf-annotations", if count == 0 { "💬".to_owned() } else { format!("💬 {count}") })
                     .on_click(move |_, window, cx| handler(window, cx))
@@ -2986,8 +2890,9 @@ impl Render for PdfView {
                     #[cfg(feature = "markup")]
                     {
                         this.text_sel = None;
-                        this.box_drag = (this.selecting && this.area_mode) || _ev.modifiers.alt;
+                        this.palette_open = false;
                         if let Some((pg, n)) = this.point_to_page(_ev.position) {
+                            this.box_drag = this.area_mode || _ev.modifiers.alt;
                             window.focus(&this.focus, cx);
                             this.ensure_page_text(pg, cx);
                             this.sel_drag = Some((pg, n, n));
@@ -3076,7 +2981,20 @@ impl Render for PdfView {
                 // ⌘⇧H: toggle highlight mode.
                 #[cfg(feature = "markup")]
                 if secondary && ev.keystroke.modifiers.shift && key == "h" {
-                    this.toggle_select_mode(cx);
+                    if let Some((pg, a, b)) = this.text_sel.take() {
+                        this.palette_open = false;
+                        let color = this.active_color_name();
+                        this.create_from_drag(pg, a, b, this.text_sel_is_box, color, false, window, cx);
+                    }
+                    return;
+                }
+                #[cfg(feature = "markup")]
+                if key == "escape" && (this.area_mode || this.text_sel.is_some() || this.sel_drag.is_some()) {
+                    this.area_mode = false;
+                    this.text_sel = None;
+                    this.sel_drag = None;
+                    this.palette_open = false;
+                    cx.notify();
                     return;
                 }
                 // ⌘C: copy the selected text (or box-extracted text).
@@ -3128,7 +3046,7 @@ impl Render for PdfView {
             }))
             .on_mouse_up(
                 MouseButton::Left,
-                cx.listener(|this, _ev, window, cx| {
+                cx.listener(|this, _ev, _window, cx| {
                     this.scrollbar_drag = None;
                     this.thumbnail_scrollbar_drag = None;
                     this.toc_scrollbar_drag = None;
@@ -3142,16 +3060,10 @@ impl Render for PdfView {
                         cx.notify();
                         return;
                     }
-                    // Outside sticky highlight mode, the drag keeps `text_sel` and shows
-                    // the Chrome-style floating selection pill right above the selection.
-                    if !this.selecting {
-                        this.text_sel = Some((pg, a, b));
-                        this.text_sel_is_box = this.box_drag;
-                        cx.notify();
-                        return;
-                    }
-                    let color = this.active_color_name();
-                    this.create_from_drag(pg, a, b, this.box_drag, color, false, window, cx);
+                    this.area_mode = false;
+                    this.text_sel = Some((pg, a, b));
+                    this.text_sel_is_box = this.box_drag;
+                    cx.notify();
                 }),
             );
 

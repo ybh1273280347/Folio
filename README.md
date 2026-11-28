@@ -74,7 +74,7 @@
 
 - 连续滚动、页面跳转、多级缩放、目录树与侧边缩略图；每个分屏独立维护视图与滚动状态。
 - 文本选择与复制、全文搜索、5 色荧光高亮与本地批注管理、划词翻译。
-- **批注管理**：选中文字或 `Alt` 拖拽框选即可高亮并写评论；批注集中在右侧栏的卡片中就地查看、编辑、改色与删除。卡片采用与高亮色一致的淡色底与描边（选中 / 编辑时加深），评论可多行自动换行、卡片高度自适应，点击卡片会在原文中定位到对应高亮。AI 助手也能为 PDF 添加同类批注，见第 10 节。
+- **荧光与批注**：拖选文字后，在选区工具条选择「荧光」或「批注」。顶部框选按钮仅作用于下一次拖动，也可用 `Alt` 拖拽选取图表或扫描页区域。正文单击荧光可改色、清除或加批注。批注侧栏单击定位、双击编辑，删除批注保留同一处的荧光。
 
 ### 5\. HTML 交互预览
 
@@ -115,7 +115,7 @@
 - **工作区工具**：AI 可查看 / 按标签查找当前项目或默认空间内的文件，为文件增删标签、给新标签指定颜色，以及全局重命名标签 / 改色（`folio_tags_list` / `folio_files_query` / `folio_file_tags_update` / `folio_tags_manage`）；`run_python` 将多行 Python 源码直接经 stdin 交给 `python -X utf8 -u` 执行（不经过 shell，避免转义问题，返回合并输出与退出码）。标签改动不经审批，直接在会话时间线生成带「撤销」按钮的回执；仅项目与默认空间可用，独立文件空间不开放。
 - **知识库工具**：AI 可用 `folio_kb_search` 做关键词、向量或混合检索（可指定意图、标签、目录、扩展名和结果数），用 `folio_kb_status` 查询索引与服务状态，用 `folio_kb_reindex` 做增量/全量重建或指定 PDF 精确解析，并用 `folio_pdf_read` 按页读取 PDF Markdown、优先复用精确解析缓存。搜索包含未保存草稿。
 - **图谱工具**：`folio_graph_neighbors` 查单篇文档的入链、出链、悬空目标与可选二跳邻域（带 Markdown 行号或画布节点 ID），`folio_graph_overview` 汇总节点 / 连线统计、枢纽、孤立笔记与悬空清单，`folio_graph_path` 查找两篇文档间的最短引用路径。三者均为只读、无需审批，由内置 `folio-graph` 技能指导。
-- **文档批注**：可直接让 AI 为当前项目的 Markdown 或有文字层的 PDF 写批注（`folio_annotations_list` / `folio_annotation_create`）。AI 选取少量有价值位置添加高亮与评论，PDF 页码从 1 起、重复原文可用 occurrence 定位，已有不同评论不会被覆盖；首版不支持扫描页 / OCR、公式与图片区域、跨块锚点及原生 PDF / Word 批注导出。批注写入文档旁的 `.folio/annotations.json`（与手动批注共用），Markdown 高亮写回正文；正文保存成功而 sidecar 失败时明确提示。工作流由内置的 `folio-annotations` 技能指导。
+- **文档批注**：可直接让 AI 为当前项目的 Markdown 或有文字层的 PDF 写批注（`folio_annotations_list` / `folio_annotation_create`）。PDF 页码从 1 起、重复原文可用 occurrence 定位，已有不同评论不会被覆盖。Markdown 批注写入 `.folio/annotations.json` 并同步正文高亮，PDF 批注写入 `.folio/pdf-marks.json` 并保留该位置已有的荧光。AI 批注通过文字定位，扫描页和图表可在 PDF 查看器中手动框选批注。工作流由内置的 `folio-annotations` 技能指导。
 - **上下文与权限**：会话顶部显示上下文窗口用量；思考级别可调（关闭 / 最低 / 低 / 中 / 高 / 极高 / 最高，模型不支持时提示“当前模型不支持调节”）。命令与脚本执行前弹出审批卡片（“允许” / “运行命令”，支持“此会话始终允许”与“拒绝”），顶栏盾牌图标切换“需确认” ↔ “完全访问”；扩展的 confirm / select / input / editor 提示也以卡片呈现。工具时间线的详略由“设置 → 视图 → 工具执行视图”（极简 / 标准 / 详细）控制。
 - **文档选页预览**：可读取 Word / PowerPoint / PDF 的指定页，页码从 1 开始；先用 `scripts/install-document-renderers.ps1` 把渲染脚本装入本机 Magpie 的 `pdf`/`docx`/`pptx` 技能，Office 格式依赖本机 Microsoft Office，结果以 PNG 供模型查看。
 - **隐私**：输入、附件与选区会发送到配置的网关和所选联网服务；每次运行还会追加一条隐藏的本地日期/时间与时区上下文到 Pi JSONL。工具结果区分 `ok` / `empty` / `error` / `cancelled`，凭证不出现在参数或结果里。
@@ -184,7 +184,7 @@
 | `Ctrl + B` / `I` / `U` | 加粗 / 斜体 / 下划线 |
 | `Ctrl + Shift + S` | 删除线 |
 | `Ctrl + E` | 行内代码 |
-| `Ctrl + Shift + H` | 荧光笔高亮 |
+| `Ctrl + Shift + H` | 给当前选区应用荧光色 |
 | `Ctrl + K` | 插入 / 编辑链接 |
 | `Ctrl + 滚轮` | 调整编辑器字号 / Markdown 缩放 / PDF 缩放 / 画布缩放 |
 | 图片查看器内 `Ctrl+滚轮` / 拖拽 / `Ctrl+0` / `Ctrl+1` | 缩放 / 平移 / 适应窗口 / 实际大小（100%） |
@@ -246,7 +246,7 @@ Rust 集成测试覆盖折叠标注的 Markdown 往返与输入规则、主题/�
 ## 📌 说明
 
 - **自用分享**：按个人写作与排版习惯搭建，主要满足日常 LaTeX 编译与 Markdown 记笔记需求。
-- **数据存储**：配置保存在 `%APPDATA%\folio-gpui`（可用 `FOLIO_USER_DATA` 覆盖），含 `preferences.json`、`projects.json`、`workspace-sessions.json`、`ai-tabs.json`、`ai-session-metadata.json`、废纸篓与 WebView2 缓存；AI 对话原文由 Pi JSONL 管理，项目文件树永久忽略 `.pi/`；PDF 批注在目标目录下的 `.folio/annotations.json`；标签库为项目下的 `.folio/metadata.sqlite3`（默认空间在 `~/.Folio/.folio/`，独立文件在应用数据目录 `loose-metadata.sqlite3`），Markdown 链接与画布反链索引（`markdown_links` / `canvas_links`）也在该库，知识图谱直接读取这两张表与文件树，不额外保存图谱数据；项目知识库索引在 `.folio/rag.sqlite3`，OCR 产物在 `.folio/pdf-cache/<sha256>/`，派生清单在 `.folio/derived-pdfs.json` 与 `.folio/derived-markdowns.json`；粘贴图片保存在文档目录 `images/<文档名>/`；文档源文件与编译 PDF 均留在项目本地目录，不改动用户文件结构。
+- **数据存储**：配置保存在 `%APPDATA%\folio-gpui`（可用 `FOLIO_USER_DATA` 覆盖），含 `preferences.json`、`projects.json`、`workspace-sessions.json`、`ai-tabs.json`、`ai-session-metadata.json`、废纸篓与 WebView2 缓存；AI 对话原文由 Pi JSONL 管理，项目文件树永久忽略 `.pi/`；PDF 荧光与批注在目标目录下的 `.folio/pdf-marks.json`；标签库为项目下的 `.folio/metadata.sqlite3`（默认空间在 `~/.Folio/.folio/`，独立文件在应用数据目录 `loose-metadata.sqlite3`），Markdown 链接与画布反链索引（`markdown_links` / `canvas_links`）也在该库，知识图谱直接读取这两张表与文件树，不额外保存图谱数据；项目知识库索引在 `.folio/rag.sqlite3`，OCR 产物在 `.folio/pdf-cache/<sha256>/`，派生清单在 `.folio/derived-pdfs.json` 与 `.folio/derived-markdowns.json`；粘贴图片保存在文档目录 `images/<文档名>/`；文档源文件与编译 PDF 均留在项目本地目录，不改动用户文件结构。
 - **隐私**：划词翻译会把选中文本发送给 Google（或其百度回退）服务；AI 助手会把输入、附件与选区发送到所配置的网关及启用的联网搜索服务，Exa/千帆凭证只经私有环境变量传给宿主。知识库的扫描 PDF 精确解析会在显式触发后把文档内容发送到配置的 PaddleOCR 服务；本地向量模型路径由用户配置，按需启动。启用前请确认这符合你对相关内容的处理要求。
 - **参考文档**：Markdown 写作提示见 [FOLIO_MARKDOWN.md](FOLIO_MARKDOWN.md)，数学公式支持范围见 [LATEX_SUPPORT_BOUNDARIES.md](LATEX_SUPPORT_BOUNDARIES.md) 与 [LATEX_EXTENSION_GUIDE.md](LATEX_EXTENSION_GUIDE.md)。开发从 [ARCHITECTURE.md](ARCHITECTURE.md) 开始，前端布局与动效经验见 [FrontExperience.md](FrontExperience.md)，仓库协作约定见 [AGENTS.md](AGENTS.md)。
 

@@ -613,6 +613,11 @@ impl Workspace {
                     cx,
                 );
             }
+            PdfPaneEvent::MarksSaved { path, items } => {
+                app.sync_document_annotations(path, items, cx);
+                app.schedule_rag_sync();
+            }
+            PdfPaneEvent::SaveFailed(error) => app.report(error, cx),
         })
         .detach();
         pane
@@ -1436,12 +1441,20 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) -> Result<(), Failure> {
         let mut items = annotations::try_load_annotations(path)?;
-        let index = items.iter().position(|item| item.id == id).ok_or_else(|| {
-            Failure::new("annotation_not_found", crate::i18n::tags::ERR_ANN_ID_NOT_FOUND.get())
-        })?;
-        let item = items.remove(index);
+        let pdf = path.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("pdf"));
+        let item = if pdf {
+            annotations::delete_pdf_note(&mut items, id)?;
+            None
+        } else {
+            let index = items.iter().position(|item| item.id == id).ok_or_else(|| {
+                Failure::new("annotation_not_found", crate::i18n::tags::ERR_ANN_ID_NOT_FOUND.get())
+            })?;
+            Some(items.remove(index))
+        };
         let mut markdown_saved = false;
-        if path.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("md")) {
+        if let Some(item) = item
+            && path.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("md"))
+        {
             let disk;
             let (open_key, source, revision) = if let Some((key, buffer)) = self.documents.open_buffer_at(path) {
                 if buffer.conflict.is_some() || buffer.deleted {
@@ -1486,13 +1499,17 @@ impl Workspace {
         items: &[AnnotationItem],
         cx: &mut Context<Self>,
     ) {
+        let canonical_path = dunce::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+        let matches = |pane_path: &Path| {
+            pane_path == path || dunce::canonicalize(pane_path).ok().as_ref() == Some(&canonical_path)
+        };
         for pane in self.documents.markdown_panes.values() {
-            if dunce::canonicalize(pane.read(cx).path()).ok().as_deref() == Some(path) {
+            if matches(pane.read(cx).path()) {
                 pane.update(cx, |pane, cx| pane.sync_annotations(items, cx));
             }
         }
-        for pane in self.documents.pdf_panes.values() {
-            if dunce::canonicalize(pane.read(cx).path()).ok().as_deref() == Some(path) {
+        for pane in self.documents.pdf_panes.values().chain(self.build.preview.iter()) {
+            if matches(pane.read(cx).path()) {
                 pane.update(cx, |pane, cx| pane.sync_annotations(items, cx));
             }
         }
