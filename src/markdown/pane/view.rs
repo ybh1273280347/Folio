@@ -1168,6 +1168,7 @@ impl Render for MarkdownPane {
                         || pane.link_editing
                         || pane.block_menu_for.is_some()
                         || pane.active_annotation_id.is_some()
+                        || pane.active_highlight_span.is_some()
                         || pane.search_open
                         || pane.translate.is_open()
                     {
@@ -1177,6 +1178,7 @@ impl Render for MarkdownPane {
                         pane.link_editing = false;
                         pane.block_menu_for = None;
                         pane.active_annotation_id = None;
+                        pane.active_highlight_span = None;
                         pane.search_open = false;
                         pane.search_replace_open = false;
                         pane.translate.dismiss();

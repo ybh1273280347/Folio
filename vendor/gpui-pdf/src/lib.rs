@@ -555,6 +555,25 @@ pub type CreateAreaFn = Rc<dyn Fn(usize, NormRect, SharedString, &mut Window, &m
 #[cfg(feature = "markup")]
 pub type TranslateSelectionFn = Rc<dyn Fn(String, &mut Window, &mut gpui::App)>;
 
+/// Invoked when the user clears highlights over the current selection:
+/// `(page, erase_rects, box_rect, window, cx)`. (`markup` feature.)
+#[cfg(feature = "markup")]
+pub type ClearHighlightFn =
+    Rc<dyn Fn(usize, Vec<NormRect>, Option<NormRect>, &mut Window, &mut gpui::App)>;
+
+/// Invoked when the user sends the current selection directly to a canvas without creating
+/// a highlight or annotation: `(page, quote, rects, region, window, cx)`. (`markup` feature.)
+#[cfg(feature = "markup")]
+pub type SendToCanvasFn =
+    Rc<dyn Fn(usize, String, Vec<NormRect>, Option<NormRect>, &mut Window, &mut gpui::App)>;
+
+#[cfg(feature = "markup")]
+fn rects_overlap(a: NormRect, b: NormRect) -> bool {
+    let ox = a.right().min(b.right()) - a.x.max(b.x);
+    let oy = a.bottom().min(b.bottom()) - a.y.max(b.y);
+    ox > 0.0005 && oy > 0.0005
+}
+
 /// The normalized rect spanned by two drag endpoints, in either direction.
 /// (`markup` feature.)
 #[cfg(feature = "markup")]
@@ -749,6 +768,10 @@ pub struct PdfView {
     on_translate: Option<TranslateSelectionFn>,
     #[cfg(feature = "markup")]
     on_ask_ai: Option<TranslateSelectionFn>,
+    #[cfg(feature = "markup")]
+    on_clear_highlight: Option<ClearHighlightFn>,
+    #[cfg(feature = "markup")]
+    on_send_to_canvas: Option<SendToCanvasFn>,
     /// Host-supplied highlight colors `(label, fill)`; the picker shows these and the
     /// label is echoed back on create. Empty → a single default yellow.
     #[cfg(feature = "markup")]
@@ -925,6 +948,10 @@ impl PdfView {
             on_translate: None,
             #[cfg(feature = "markup")]
             on_ask_ai: None,
+            #[cfg(feature = "markup")]
+            on_clear_highlight: None,
+            #[cfg(feature = "markup")]
+            on_send_to_canvas: None,
             #[cfg(feature = "markup")]
             palette: Vec::new(),
             #[cfg(feature = "markup")]
@@ -1212,6 +1239,89 @@ impl PdfView {
     #[cfg(feature = "markup")]
     pub fn set_on_ask_ai(&mut self, handler: TranslateSelectionFn) {
         self.on_ask_ai = Some(handler);
+    }
+
+    /// Invoked when the user clears highlights over the current selection.
+    #[cfg(feature = "markup")]
+    pub fn set_on_clear_highlight(&mut self, handler: ClearHighlightFn) {
+        self.on_clear_highlight = Some(handler);
+    }
+
+    /// Invoked when the user sends the current selection directly to a canvas.
+    #[cfg(feature = "markup")]
+    pub fn set_on_send_to_canvas(&mut self, handler: SendToCanvasFn) {
+        self.on_send_to_canvas = Some(handler);
+    }
+
+    /// Subtract `erase_rects` from a stored highlight on `page` using the page's text runs.
+    #[cfg(feature = "markup")]
+    pub fn subtract_highlight_range(
+        &self,
+        page: usize,
+        quote: &str,
+        occurrence: usize,
+        rects: &[NormRect],
+        erase_rects: &[NormRect],
+    ) -> Option<Vec<Selection>> {
+        match self.page_text.get(&page) {
+            Some(TextSlot::Ready(text)) => {
+                text.subtract_selection(quote, occurrence, rects, erase_rects)
+            }
+            _ => None,
+        }
+    }
+
+    /// Toggle highlight on the active drag/box selection (Ctrl+Shift+H):
+    /// clears overlapping highlights if any exist, otherwise applies the active color.
+    #[cfg(feature = "markup")]
+    pub fn toggle_highlight_selection(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let Some((pg, a, b)) = self.text_sel else {
+            return false;
+        };
+        let is_box = self.text_sel_is_box;
+        let box_rect = norm_rect_between(a, b);
+        let selection = match self.page_text.get(&pg) {
+            Some(TextSlot::Ready(text)) if is_box => text.select_in_rect(box_rect),
+            Some(TextSlot::Ready(text)) => text.select(a, b),
+            _ => None,
+        };
+        let erase_rects = selection.map_or_else(
+            || if is_box { vec![box_rect] } else { Vec::new() },
+            |s| s.rects,
+        );
+        if erase_rects.is_empty() {
+            return false;
+        }
+        let overlaps_existing = self.highlights.iter().any(|h| {
+            if h.page != pg || h.color.a <= 0.0 {
+                return false;
+            }
+            let target_rects: Vec<NormRect> = if let Some(reg) = h.region {
+                vec![reg]
+            } else if !h.rects.is_empty() {
+                h.rects.clone()
+            } else if let Some(TextSlot::Ready(text)) = self.page_text.get(&pg) {
+                text.locate(&h.quote, h.occurrence)
+            } else {
+                Vec::new()
+            };
+            target_rects
+                .iter()
+                .any(|tr| erase_rects.iter().any(|er| rects_overlap(*tr, *er)))
+        });
+
+        self.text_sel = None;
+        self.palette_open = false;
+        if overlaps_existing {
+            if let Some(clear) = self.on_clear_highlight.clone() {
+                clear(pg, erase_rects, is_box.then_some(box_rect), window, cx);
+            }
+            cx.notify();
+        } else {
+            let color = self.active_color_name();
+            self.create_from_drag(pg, a, b, is_box, color, false, window, cx);
+        }
+        true
     }
 
     #[cfg(feature = "markup")]
@@ -2609,12 +2719,13 @@ impl Render for PdfView {
                                     .on_click(cx.listener(move |this, _, window, cx| {
                                         this.text_sel = None;
                                         this.palette_open = false;
+                                        let color = this.active_color_name();
                                         this.create_from_drag(
                                             pg,
                                             a,
                                             b,
                                             is_box,
-                                            SharedString::default(),
+                                            color,
                                             true,
                                             window,
                                             cx,
@@ -2691,6 +2802,35 @@ impl Render for PdfView {
                             );
                         }
 
+                        if let Some(send_canvas) = self.on_send_to_canvas.clone() {
+                            let canvas_rects = rects.clone();
+                            let canvas_region = is_box.then_some(box_rect);
+                            pill = pill.child(
+                                pill_btn(
+                                    SharedString::from(format!("pdf-sel-canvas-{i}")),
+                                    false,
+                                )
+                                .child(Icon::new(IconName::LayoutGrid).size(px(14.0)))
+                                .tooltip(self.tip("添加到画布"))
+                                .on_click(cx.listener(move |this, _, window, cx| {
+                                    let quote = this
+                                        .extract_selected_text(pg, a, b, is_box)
+                                        .unwrap_or_default();
+                                    send_canvas(
+                                        pg,
+                                        quote,
+                                        canvas_rects.clone(),
+                                        canvas_region,
+                                        window,
+                                        cx,
+                                    );
+                                    this.text_sel = None;
+                                    this.palette_open = false;
+                                    cx.notify();
+                                })),
+                            );
+                        }
+
                         let mut stack = div()
                             .absolute()
                             .left(px(pill_left))
@@ -2702,31 +2842,22 @@ impl Render for PdfView {
                             .child(pill);
 
                         if self.palette_open {
-                            let mut tray = div()
-                                .id(SharedString::from(format!("pdf-sel-palette-{i}")))
-                                .px(px(8.0))
-                                .py(px(6.0))
-                                .rounded(px(10.0))
-                                .bg(style.surface)
-                                .border_1()
-                                .border_color(style.card_border)
-                                .shadow(style.popover_shadow())
+                            let erase_rects = rects.clone();
+                            let erase_box = is_box.then_some(box_rect);
+                            let mut swatches_row = div()
                                 .flex()
                                 .flex_row()
                                 .items_center()
-                                .gap(px(6.0))
-                                .on_mouse_down(MouseButton::Left, |_, _, cx| {
-                                    cx.stop_propagation();
-                                });
+                                .gap(px(6.0));
                             for (ci, (cname, cfill)) in self.palette.iter().enumerate() {
                                 let cname = cname.clone();
                                 let cfill = *cfill;
                                 let selected = ci == self.active_color;
-                                tray = tray.child(
+                                swatches_row = swatches_row.child(
                                     div()
                                         .id(SharedString::from(format!("pdf-sel-color-{i}-{ci}")))
-                                        .size(px(20.0))
-                                        .rounded(px(10.0))
+                                        .size(px(22.0))
+                                        .rounded(px(11.0))
                                         .bg(cfill)
                                         .border_2()
                                         .border_color(if selected {
@@ -2753,6 +2884,68 @@ impl Render for PdfView {
                                         })),
                                 );
                             }
+                            let clear_handler = self.on_clear_highlight.clone();
+                            let tray = div()
+                                .id(SharedString::from(format!("pdf-sel-palette-{i}")))
+                                .px(px(10.0))
+                                .py(px(8.0))
+                                .rounded(px(10.0))
+                                .bg(style.surface)
+                                .border_1()
+                                .border_color(style.card_border)
+                                .shadow(style.popover_shadow())
+                                .flex()
+                                .flex_col()
+                                .gap(px(8.0))
+                                .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                                    cx.stop_propagation();
+                                })
+                                .child(
+                                    div()
+                                        .flex()
+                                        .items_center()
+                                        .justify_between()
+                                        .gap(px(12.0))
+                                        .child(
+                                            div()
+                                                .text_size(px(11.5))
+                                                .text_color(style.header_muted)
+                                                .child("荧光笔"),
+                                        )
+                                        .when_some(clear_handler, |row, clear| {
+                                            row.child(
+                                                div()
+                                                    .id(SharedString::from(format!(
+                                                        "pdf-sel-clear-{i}"
+                                                    )))
+                                                    .px(px(7.0))
+                                                    .py(px(2.0))
+                                                    .rounded(px(5.0))
+                                                    .bg(style.hover)
+                                                    .hover(move |s| s.bg(style.pressed))
+                                                    .active(move |s| s.bg(style.pressed))
+                                                    .text_size(px(11.5))
+                                                    .text_color(style.header_fg)
+                                                    .cursor_pointer()
+                                                    .child("清除")
+                                                    .on_click(cx.listener(
+                                                        move |this, _, window, cx| {
+                                                            this.text_sel = None;
+                                                            this.palette_open = false;
+                                                            clear(
+                                                                pg,
+                                                                erase_rects.clone(),
+                                                                erase_box,
+                                                                window,
+                                                                cx,
+                                                            );
+                                                            cx.notify();
+                                                        },
+                                                    )),
+                                            )
+                                        }),
+                                )
+                                .child(swatches_row);
                             stack = stack.child(tray);
                         }
 

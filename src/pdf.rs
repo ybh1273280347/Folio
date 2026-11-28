@@ -226,6 +226,8 @@ impl PdfPane {
         let weak_drawer = weak.clone();
         let weak_translate = weak.clone();
         let weak_ask_ai = weak.clone();
+        let weak_clear = weak.clone();
+        let weak_canvas = weak.clone();
         let pending_jump = self.pending_jump_page;
         let highlights = self.build_highlights();
         view.update(cx, |v, cx| {
@@ -313,6 +315,40 @@ impl PdfPane {
                         pane.update(cx, |pane, cx| {
                             let path = pane.path.clone();
                             cx.emit(PdfPaneEvent::AskAi { path, text });
+                        });
+                    }
+                });
+            }));
+            v.set_on_clear_highlight(Rc::new(move |page, erase_rects, box_rect, window, cx| {
+                let weak_clear = weak_clear.clone();
+                window.defer(cx, move |_, cx| {
+                    if let Some(pane) = weak_clear.upgrade() {
+                        pane.update(cx, |pane, cx| {
+                            pane.clear_highlights_in_range(page, erase_rects, box_rect, cx);
+                        });
+                    }
+                });
+            }));
+            v.set_on_send_to_canvas(Rc::new(move |page, quote, rects, region, window, cx| {
+                let weak_canvas = weak_canvas.clone();
+                window.defer(cx, move |_, cx| {
+                    if let Some(pane) = weak_canvas.upgrade() {
+                        pane.update(cx, |pane, cx| {
+                            let mapped: Vec<AnnotationRect> = region
+                                .map(|r| vec![AnnotationRect { x: r.x, y: r.y, w: r.w, h: r.h }])
+                                .unwrap_or_else(|| {
+                                    rects
+                                        .into_iter()
+                                        .map(|r| AnnotationRect { x: r.x, y: r.y, w: r.w, h: r.h })
+                                        .collect()
+                                });
+                            cx.emit(PdfPaneEvent::SendToCanvas {
+                                path: pane.path.clone(),
+                                annotation_id: 0,
+                                page_1based: page + 1,
+                                quote,
+                                rects: mapped,
+                            });
                         });
                     }
                 });
@@ -406,7 +442,8 @@ impl PdfPane {
             return;
         };
         let comment = self.annotation_comment_input.read(cx).value().trim().to_string();
-        if comment.is_empty() {
+        if comment.is_empty() && id == 0 {
+            self.close_inline_mark(cx);
             return;
         }
         let draft = self.new_note.clone().filter(|_| id == 0);
@@ -414,6 +451,9 @@ impl PdfPane {
             if let Some(mut draft) = draft {
                 if let Some(index) = annotations::pdf_mark_index(items, &draft) {
                     items[index].comment = comment;
+                    if items[index].color.is_empty() && !draft.color.is_empty() {
+                        items[index].color = draft.color;
+                    }
                 } else {
                     draft.id = items.iter().map(|mark| mark.id).max().unwrap_or(0) + 1;
                     draft.comment = comment;
@@ -480,6 +520,141 @@ impl PdfPane {
             Ok(())
         }, cx);
         if !self.annotations.iter().any(|item| item.id == id) {
+            self.close_inline_mark(cx);
+        }
+    }
+
+    /// Remove a highlight mark completely (including any attached note so no
+    /// invisible highlight-less note is left behind).
+    fn remove_mark(&mut self, id: u64, cx: &mut Context<Self>) {
+        if !self.save_marks(
+            |items| {
+                items.retain(|item| item.id != id);
+                Ok(())
+            },
+            cx,
+        ) {
+            return;
+        }
+        if self.active_annotation.is_some_and(|(active_id, _)| active_id == id) {
+            self.active_annotation = None;
+        }
+        if self.selected_annotation_id == Some(id) {
+            self.selected_annotation_id = None;
+        }
+        if self.editing_drawer_annotation_id == Some(id) {
+            self.editing_drawer_annotation_id = None;
+        }
+        self.sync_highlights(cx);
+        cx.notify();
+    }
+
+    /// Partially trim, split, or remove highlights overlapping `erase_rects` on `page`.
+    fn clear_highlights_in_range(
+        &mut self,
+        page: usize,
+        erase_rects: Vec<NormRect>,
+        box_rect: Option<NormRect>,
+        cx: &mut Context<Self>,
+    ) {
+        if erase_rects.is_empty() && box_rect.is_none() {
+            return;
+        }
+        let overlaps_rect = |a: AnnotationRect, b: NormRect| -> bool {
+            let ox = (a.x + a.w).min(b.right()) - a.x.max(b.x);
+            let oy = (a.y + a.h).min(b.bottom()) - a.y.max(b.y);
+            ox > 0.0005 && oy > 0.0005
+        };
+
+        // Precompute text-run subtraction using the active PdfView's page text.
+        let mut updates: Vec<(u64, Vec<gpui_pdf::Selection>)> = Vec::new();
+        let mut remove_ids: Vec<u64> = Vec::new();
+        if let Some(view) = self.view.clone() {
+            let view_ref = view.read(cx);
+            for item in self.annotations.iter().filter(|a| a.page == page) {
+                if let Some(reg) = item.region
+                    && item.quote.trim().is_empty()
+                {
+                    let hit = box_rect.is_some_and(|b| overlaps_rect(reg, b))
+                        || erase_rects.iter().any(|&er| overlaps_rect(reg, er));
+                    if hit {
+                        remove_ids.push(item.id);
+                    }
+                    continue;
+                }
+                let item_rects: Vec<NormRect> = item
+                    .rects
+                    .iter()
+                    .map(|r| NormRect { x: r.x, y: r.y, w: r.w, h: r.h })
+                    .collect();
+                if let Some(remaining) = view_ref.subtract_highlight_range(
+                    page,
+                    &item.quote,
+                    item.occurrence,
+                    &item_rects,
+                    &erase_rects,
+                ) {
+                    if remaining.is_empty() {
+                        remove_ids.push(item.id);
+                    } else {
+                        updates.push((item.id, remaining));
+                    }
+                }
+            }
+        }
+        if remove_ids.is_empty() && updates.is_empty() {
+            return;
+        }
+
+        let active_removed = self
+            .active_annotation
+            .is_some_and(|(aid, _)| remove_ids.contains(&aid));
+        if self.save_marks(
+            move |items| {
+                items.retain(|item| !remove_ids.contains(&item.id));
+                let mut next_id = items.iter().map(|m| m.id).max().unwrap_or(0) + 1;
+                let mut extras: Vec<AnnotationItem> = Vec::new();
+                for (id, segments) in updates {
+                    if let Some(existing) = items.iter_mut().find(|item| item.id == id) {
+                        let mut iter = segments.into_iter();
+                        if let Some(first) = iter.next() {
+                            existing.quote = first.quote;
+                            existing.occurrence = first.occurrence;
+                            existing.region = None;
+                            existing.rects = first
+                                .rects
+                                .into_iter()
+                                .map(|r| AnnotationRect { x: r.x, y: r.y, w: r.w, h: r.h })
+                                .collect();
+                        }
+                        let file = existing.file.clone();
+                        let color = existing.color.clone();
+                        for seg in iter {
+                            extras.push(AnnotationItem {
+                                id: next_id,
+                                file: file.clone(),
+                                page,
+                                quote: seg.quote,
+                                occurrence: seg.occurrence,
+                                color: color.clone(),
+                                comment: String::new(),
+                                region: None,
+                                rects: seg
+                                    .rects
+                                    .into_iter()
+                                    .map(|r| AnnotationRect { x: r.x, y: r.y, w: r.w, h: r.h })
+                                    .collect(),
+                            });
+                            next_id += 1;
+                        }
+                    }
+                }
+                items.extend(extras);
+                Ok(())
+            },
+            cx,
+        ) && active_removed
+        {
             self.close_inline_mark(cx);
         }
     }
@@ -595,85 +770,56 @@ impl PdfPane {
             .items_center()
             .justify_between()
             .gap_2()
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap_1p5()
-                    .children(swatches)
-                    .when(has_highlight, |row| {
-                        row.child(
-                            ui::control_sized("pdf-mark-clear", IconName::RotateCcw, 22., 12.5)
-                                .tooltip(|window, cx| {
-                                    ui::tooltip(
-                                        crate::i18n::media::PDF_CLEAR_HIGHLIGHT.get(),
-                                        window,
-                                        cx,
-                                    )
-                                })
-                                .on_click(cx.listener(move |this, _, _, cx| {
-                                    if id == 0 {
-                                        if let Some(draft) = &mut this.new_note {
-                                            draft.color.clear();
-                                            cx.notify();
-                                        }
-                                    } else {
-                                        this.set_annotation_color(id, "", cx);
-                                    }
-                                })),
-                        )
-                    }),
-            )
+            .child(div().flex().items_center().gap_1p5().children(swatches))
             .child(
                 div()
                     .flex()
                     .items_center()
                     .gap_0p5()
                     .when(id != 0, |actions| {
-                        actions.child(
-                            ui::control_sized("pdf-mark-canvas", IconName::LayoutGrid, 24., 13.5)
-                                .tooltip(|window, cx| ui::tooltip("发送到画布", window, cx))
-                                .on_click(cx.listener(move |this, _, _, cx| {
-                                    let payload = this.annotations.iter().find(|item| item.id == id).map(|item| {
-                                        (
-                                            this.path.clone(),
-                                            item.page + 1,
-                                            item.quote.clone(),
-                                            item.region
-                                                .map_or_else(|| item.rects.clone(), |region| vec![region]),
-                                        )
-                                    });
-                                    this.close_inline_mark(cx);
-                                    if let Some((path, page_1based, quote, rects)) = payload {
-                                        cx.emit(PdfPaneEvent::SendToCanvas {
-                                            path,
-                                            annotation_id: id,
-                                            page_1based,
-                                            quote,
-                                            rects,
+                        actions
+                            .child(
+                                ui::control_sized("pdf-mark-canvas", IconName::LayoutGrid, 24., 13.5)
+                                    .tooltip(|window, cx| ui::tooltip("发送到画布", window, cx))
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        let payload = this.annotations.iter().find(|item| item.id == id).map(|item| {
+                                            (
+                                                this.path.clone(),
+                                                item.page + 1,
+                                                item.quote.clone(),
+                                                item.region
+                                                    .map_or_else(|| item.rects.clone(), |region| vec![region]),
+                                            )
                                         });
-                                    }
-                                })),
-                        )
-                    })
-                    .when(id != 0 && has_note, |actions| {
-                        actions.child(
-                            ui::control_sized("pdf-note-delete", IconName::Trash, 24., 13.5)
-                                .hover(move |s| {
-                                    s.bg(palette.danger_surface())
-                                        .text_color(gpui_kit::rgb(palette.danger))
-                                })
-                                .tooltip(|window, cx| {
-                                    ui::tooltip(
-                                        crate::i18n::media::PDF_DELETE_NOTE.get(),
-                                        window,
-                                        cx,
-                                    )
-                                })
-                                .on_click(cx.listener(move |this, _, _, cx| {
-                                    this.delete_annotation(id, cx);
-                                })),
-                        )
+                                        this.close_inline_mark(cx);
+                                        if let Some((path, page_1based, quote, rects)) = payload {
+                                            cx.emit(PdfPaneEvent::SendToCanvas {
+                                                path,
+                                                annotation_id: id,
+                                                page_1based,
+                                                quote,
+                                                rects,
+                                            });
+                                        }
+                                    })),
+                            )
+                            .child(
+                                ui::control_sized("pdf-mark-clear", IconName::Trash, 24., 13.5)
+                                    .hover(move |s| {
+                                        s.bg(palette.danger_surface())
+                                            .text_color(gpui_kit::rgb(palette.danger))
+                                    })
+                                    .tooltip(|window, cx| {
+                                        ui::tooltip(
+                                            crate::i18n::media::PDF_CLEAR_HIGHLIGHT.get(),
+                                            window,
+                                            cx,
+                                        )
+                                    })
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        this.remove_mark(id, cx);
+                                    })),
+                            )
                     })
                     .child(
                         ui::control_sized("pdf-mark-close", IconName::Close, 24., 13.5)
@@ -791,7 +937,29 @@ impl PdfPane {
                         .border_color(palette.divider())
                         .flex()
                         .items_center()
-                        .justify_end()
+                        .justify_between()
+                        .child(
+                            div().when(id != 0 && has_note, |el| {
+                                el.child(
+                                    ui::button(
+                                        "pdf-note-delete",
+                                        crate::i18n::media::PDF_DELETE_NOTE.get(),
+                                    )
+                                    .text_size(px(12.))
+                                    .min_h(px(26.))
+                                    .px(px(8.))
+                                    .py(px(3.))
+                                    .text_color(gpui_kit::rgb(palette.muted))
+                                    .hover(move |s| {
+                                        s.bg(palette.danger_surface())
+                                            .text_color(gpui_kit::rgb(palette.danger))
+                                    })
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        this.delete_annotation(id, cx);
+                                    })),
+                                )
+                            }),
+                        )
                         .child(
                             ui::button("pdf-note-edit", "")
                                 .gap_1()
@@ -852,7 +1020,6 @@ impl PdfPane {
             };
             let comment = item.comment.clone();
             let color = item.color.clone();
-            let has_highlight = !color.is_empty();
             let is_selected = self.selected_annotation_id == Some(id);
             let is_editing = self.editing_drawer_annotation_id == Some(id);
             let color_hex = HIGHLIGHT_COLORS
@@ -1035,27 +1202,7 @@ impl PdfPane {
                                     .flex()
                                     .items_center()
                                     .gap_1p5()
-                                    .children(drawer_swatches)
-                                    .when(has_highlight, |row| {
-                                        row.child(
-                                            ui::control_sized(
-                                                ("pdf-drawer-ann-clear", id as usize),
-                                                IconName::RotateCcw,
-                                                20.,
-                                                11.5,
-                                            )
-                                            .tooltip(|window, cx| {
-                                                ui::tooltip(
-                                                    crate::i18n::media::PDF_CLEAR_HIGHLIGHT.get(),
-                                                    window,
-                                                    cx,
-                                                )
-                                            })
-                                            .on_click(cx.listener(move |this, _, _, cx| {
-                                                this.set_annotation_color(id, "", cx);
-                                            })),
-                                        )
-                                    }),
+                                    .children(drawer_swatches),
                             )
                             .child(
                                 ui::TextAreaField::new(&self.drawer_comment_input)
@@ -1334,6 +1481,33 @@ impl Render for PdfPane {
                         return;
                     }
                 }
+                let primary_mod = if cfg!(target_os = "macos") {
+                    event.keystroke.modifiers.platform
+                } else {
+                    event.keystroke.modifiers.control
+                };
+                if primary_mod
+                    && event.keystroke.modifiers.shift
+                    && event.keystroke.key.eq_ignore_ascii_case("h")
+                    && !this.editing_note
+                    && this.editing_drawer_annotation_id.is_none()
+                {
+                    if let Some((id, _)) = this.active_annotation
+                        && id != 0
+                    {
+                        this.remove_mark(id, cx);
+                        cx.stop_propagation();
+                        return;
+                    }
+                    if let Some(view) = this.view.clone() {
+                        let handled =
+                            view.update(cx, |v, cx| v.toggle_highlight_selection(window, cx));
+                        if handled {
+                            cx.stop_propagation();
+                            return;
+                        }
+                    }
+                }
                 // The comment input has its own focus, so deletion keys there still edit text.
                 if matches!(event.keystroke.key.as_str(), "delete" | "backspace")
                     && this.editing_drawer_annotation_id.is_none()
@@ -1341,7 +1515,7 @@ impl Render for PdfPane {
                 {
                     if let Some(id) = this.selected_annotation_id {
                         if this.active_annotation.is_some() {
-                            this.set_annotation_color(id, "", cx);
+                            this.remove_mark(id, cx);
                         } else {
                             this.delete_annotation(id, cx);
                         }
