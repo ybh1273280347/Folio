@@ -604,7 +604,7 @@ impl MarkdownPane {
         cx: &mut Context<Self>,
     ) {
         if self.source {
-            self.load_visual(cx);
+            self.load_visual(false, cx);
         }
         *self.export.borrow_mut() = Some(request);
         self.export_width = if self.settings.line_width_limited {
@@ -1188,33 +1188,39 @@ impl MarkdownPane {
             _math_subscription: math_subscription,
             _mermaid_subscription: mermaid_subscription,
         };
-        pane.load_visual(cx);
+        pane.load_visual(false, cx);
         pane
     }
 
-    fn load_visual(&mut self, cx: &mut Context<Self>) {
+    fn load_visual(&mut self, preserve_viewport: bool, cx: &mut Context<Self>) {
         self.loading = None;
         self.visual_needs_sync = false;
         let long = self.text.len() > PREVIEW_BYTES;
-        let preview_end = if long {
-            let end = self.text.floor_char_boundary(PREVIEW_BYTES);
-            self.text[..end].rfind('\n').unwrap_or(end)
-        } else {
-            self.text.len()
-        };
-        self.visual_editor.update(cx, |editor, cx| {
-            editor.set_readonly(long, cx);
-            editor
-                .set_source(&self.text[..preview_end], cx)
-                .expect("Markdown preview parses with the configured GPUI extensions");
-        });
-        self.retain_mermaid_blocks(cx);
+        self.visual_editor.update(cx, |editor, cx| editor.set_readonly(long, cx));
+        // A short preview is useful on first open. Reinstalling it during
+        // a refresh would clamp a deep scroll offset to the preview height.
+        if !long || !preserve_viewport {
+            let preview_end = if long {
+                let end = self.text.floor_char_boundary(PREVIEW_BYTES);
+                self.text[..end].rfind('\n').unwrap_or(end)
+            } else {
+                self.text.len()
+            };
+            self.visual_editor.update(cx, |editor, cx| {
+                editor
+                    .set_source(&self.text[..preview_end], cx)
+                    .expect("Markdown preview parses with the configured GPUI extensions");
+            });
+            self.retain_mermaid_blocks(cx);
+        }
         if !long {
             self.parse_outline();
             self.apply_pending_visual_jump(cx);
             return;
         }
-        self.set_outline_headings(Vec::new());
+        if !preserve_viewport {
+            self.set_outline_headings(Vec::new());
+        }
         let text = self.text.clone();
         let extensions = self.extensions.clone();
         let prepared = cx.background_executor().spawn(async move {
@@ -2284,17 +2290,36 @@ impl MarkdownPane {
         cx.notify();
     }
 
-    pub fn sync(&mut self, text: &str, window: &mut Window, cx: &mut Context<Self>) {
+    pub fn sync(
+        &mut self,
+        text: &str,
+        removed_annotation: Option<&AnnotationItem>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if self.text == text {
             return;
         }
+        // A fully loaded visual model can absorb this mark edit in place. A
+        // preview or a model stale from source edits needs the saved snapshot.
+        let applied_in_place = removed_annotation.is_some_and(|item| {
+            self.loading.is_none()
+                && !self.visual_needs_sync
+                && self.visual_editor.update(cx, |editor, cx| {
+                    editor.sync_cleared_highlight(&item.quote, item.occurrence, text, cx)
+                })
+        });
         self.text = text.to_owned();
         self.char_count = crate::model::nonspace_char_count(text);
         self.source_needs_sync = true;
         self.pending_source_jump = None;
-        self.load_visual(cx);
+        if applied_in_place {
+            self.parse_outline();
+        } else {
+            self.load_visual(true, cx);
+        }
         if self.source {
-            self.load_source(window, cx);
+            self.load_source(true, window, cx);
         }
         cx.notify();
     }
@@ -2537,12 +2562,16 @@ impl MarkdownPane {
         cx.notify();
     }
 
-    fn load_source(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    fn load_source(&mut self, preserve_viewport: bool, window: &mut Window, cx: &mut Context<Self>) {
         self.source_editor.update(cx, |editor, cx| {
             if self.text.len() > PREVIEW_BYTES {
-                editor.set_value_wrapped_in_background(self.text.clone(), window, cx);
+                editor.set_value_wrapped_in_background(self.text.clone(), preserve_viewport, window, cx);
             } else {
+                let offset = editor.scroll_offset();
                 editor.set_value(self.text.clone(), window, cx);
+                if preserve_viewport {
+                    editor.set_scroll_offset(offset, cx);
+                }
             }
         });
         self.source_needs_sync = false;
@@ -2554,14 +2583,14 @@ impl MarkdownPane {
         if self.source {
             self.hovered_link = None;
             if self.source_needs_sync {
-                self.load_source(window, cx);
+                self.load_source(false, window, cx);
             }
             self.source_editor.update(cx, |editor, cx| editor.focus(window, cx));
         } else {
             self.source_editor.update(cx, |editor, _| editor.cancel_background_wrap());
             self.pending_source_jump = None;
             if self.visual_needs_sync {
-                self.load_visual(cx);
+                self.load_visual(false, cx);
             }
             self.defer_focus_visual(window, cx);
         }

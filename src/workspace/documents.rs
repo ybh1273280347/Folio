@@ -377,7 +377,7 @@ impl Workspace {
             for role in [PaneRole::Tab, PaneRole::Reading] {
                 if let Some(pane) = self.documents.markdown_panes.get(&PaneKey::new(path, role)) {
                     pane.update(cx, |pane, cx| {
-                        pane.sync(&document.buffer.text, window, cx);
+                        pane.sync(&document.buffer.text, None, window, cx);
                     });
                 }
             }
@@ -1403,6 +1403,7 @@ impl Workspace {
         open_key: Option<&str>,
         text: &str,
         expected_revision: &str,
+        removed_annotation: Option<&AnnotationItem>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> io::Result<bool> {
@@ -1415,7 +1416,7 @@ impl Workspace {
         }
         for pane in self.documents.markdown_panes.values() {
             if dunce::canonicalize(pane.read(cx).path()).ok().as_deref() == Some(path) {
-                pane.update(cx, |pane, cx| pane.sync(text, window, cx));
+                pane.update(cx, |pane, cx| pane.sync(text, removed_annotation, window, cx));
             }
         }
         if let Some(key) = open_key {
@@ -1471,7 +1472,7 @@ impl Workspace {
             // Save the inline mark removal before deleting its anchor from the sidecar.
             if let Some(text) = annotations::remove_markdown_highlight(source, &item, extensions)? {
                 let revision = revision.clone();
-                if !self.save_markdown_snapshot(path, open_key.as_deref(), &text, &revision, window, cx)? {
+                if !self.save_markdown_snapshot(path, open_key.as_deref(), &text, &revision, Some(&item), window, cx)? {
                     return Err(Failure::new("document_changed", crate::i18n::tags::ERR_ANN_DISK_CHANGED.get()));
                 }
                 markdown_saved = true;

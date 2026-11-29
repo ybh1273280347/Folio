@@ -130,6 +130,7 @@ pub const FIND_CLOSE: BiText = BiText::new("关闭 (Esc)", "Close (Esc)");
 pub const REPLACE_ONE: BiText = BiText::new("替换当前 (Enter)", "Replace (Enter)");
 pub const REPLACE_ALL: BiText = BiText::new("全部替换", "Replace All");
 pub const DOC_ANNOTATIONS: BiText = BiText::new("文档批注", "Document Annotations");
+pub const DOC_ANNOTATIONS_EMPTY: BiText = BiText::new("暂无批注", "No annotations");
 
 // Context menu
 pub const CTX_BOLD: BiText = BiText::new("加粗", "Bold");

@@ -952,6 +952,10 @@ impl BlockEditorState {
     /// Replace the content. No `Changed` event; clears history.
     pub fn set_source(&mut self, source: &str, cx: &mut Context<Self>) -> Result<(), SharedString> {
         self.model.set_source(source)?;
+        // A pending reveal belongs to the old selection. The replacement
+        // model puts its caret at the start and must not scroll there.
+        self.reveal.set(false);
+        self.navigation_jump.set(None);
         self.image_resize = None;
         self.reset_code_preview_selection();
         self.fold_open.clear();
@@ -966,6 +970,30 @@ impl BlockEditorState {
         Ok(())
     }
 
+    /// Project a saved highlight removal onto the live blocks without a caret reveal
+    /// or a Changed event. A different result requires the host's full snapshot.
+    pub fn sync_cleared_highlight(
+        &mut self,
+        quote: &str,
+        occurrence: usize,
+        saved_source: &str,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let changed = self.model.clear_saved_highlight(quote, occurrence)
+            .expect("a resolved quote is valid in the current model");
+        if self.source_snapshot().text().as_str() != saved_source {
+            return false;
+        }
+        if changed == Some(true) {
+            // The sidecar was changed outside the editor's undo history.
+            self.model.history.clear();
+        }
+        self.reveal.set(false);
+        self.navigation_jump.set(None);
+        cx.notify();
+        true
+    }
+
     /// The document as canonical Markdown.
     pub fn source(&self) -> String {
         self.model.source()
@@ -977,6 +1005,8 @@ impl BlockEditorState {
         model.doc.revision = self.model.revision() + 1;
         model.callout_names = std::mem::take(&mut self.model.callout_names);
         self.model = model;
+        self.reveal.set(false);
+        self.navigation_jump.set(None);
         self.image_resize = None;
         self.reset_code_preview_selection();
         self.fold_open.clear();

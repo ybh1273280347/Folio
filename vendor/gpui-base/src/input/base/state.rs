@@ -615,10 +615,11 @@ pub struct InputBaseState<M: InputModeKind> {
     pub(super) auto_scroll: AutoScroll,
 }
 
-/// The input stays empty and read-only until this document has a usable wrap index.
+/// The input stays read-only until the replacement has a usable wrap index.
 struct PendingWrappedValue {
     value: SharedString,
     line_count: usize,
+    preserve_scroll: bool,
 }
 
 #[derive(Clone)]
@@ -863,8 +864,12 @@ impl<M: InputModeKind> InputBaseState<M> {
                     if pending.value.as_ptr() == value.as_ptr()
                         && pending.value.len() == value.len() =>
                 {
+                    let offset = pending.preserve_scroll.then(|| self.scroll_offset());
                     self.display_map.prepare_replacement(prepared);
                     self.set_value(value.clone(), window, cx);
+                    if let Some(offset) = offset {
+                        self.set_scroll_offset(offset, cx);
+                    }
                     return settings.width;
                 }
                 (None, WrapInput::Current(snapshot))
@@ -13120,10 +13125,11 @@ impl InputBaseState<crate::input::EditorMode> {
     }
 
     /// Load a whole source buffer using the first layout's real font and width.
-    /// The editor stays empty until the matching background wrap result is ready.
+    /// A refresh can keep the old layout and scroll offset until the replacement is ready.
     pub fn set_value_wrapped_in_background(
         &mut self,
         value: impl Into<SharedString>,
+        preserve_scroll: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -13131,10 +13137,13 @@ impl InputBaseState<crate::input::EditorMode> {
         // The gutter only needs the number of LF-delimited lines. The worker
         // builds the Rope and the full line index.
         let line_count = value.as_bytes().iter().filter(|&&byte| byte == b'\n').count() + 1;
-        self.set_value("", window, cx);
+        if !preserve_scroll {
+            self.set_value("", window, cx);
+        }
         self.pending_wrapped_value = Some(PendingWrappedValue {
             value,
             line_count,
+            preserve_scroll,
         });
         cx.notify();
     }
