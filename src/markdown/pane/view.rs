@@ -9,6 +9,9 @@ impl Render for MarkdownPane {
         let pane_size = pane_bounds.size;
         // Keep room below the last line without letting the canvas scroll indefinitely.
         let trailing_space = (pane_size.height * 0.4).clamp(px(160.), px(480.));
+        // Keep the writing line above the viewport edge, using the existing
+        // trailing space when the caret reaches the end of the document.
+        let caret_bottom_margin = (pane_size.height * 0.18).clamp(px(64.), px(160.));
 
         let mut content = div()
             .relative()
@@ -389,9 +392,11 @@ impl Render for MarkdownPane {
                             .pb(trailing_space)
                             .child(document_title)
                             .children(template_pills)
-                            .child(BlockEditor::new(&self.visual_editor).when(self.backdrop_visible, |editor| {
-                                editor.with_content_background_opacity(0.35)
-                            }))
+                            .child(BlockEditor::new(&self.visual_editor)
+                                .with_caret_bottom_margin(caret_bottom_margin)
+                                .when(self.backdrop_visible, |editor| {
+                                    editor.with_content_background_opacity(0.35)
+                                }))
                             .children(template_ghost_preview)
                             .when(self.loading.is_some(), |content| {
                                 content.child(
