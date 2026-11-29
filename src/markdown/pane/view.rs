@@ -769,7 +769,8 @@ impl Render for MarkdownPane {
                 content = content.child(outline::render_overlay(self, window, cx));
             }
 
-            let ann_open = self.show_annotations_drawer && !self.annotations.is_empty();
+            // Keep the document width stable when deleting the last annotation.
+            let ann_open = self.show_annotations_drawer;
             let ann_progress = crate::ui::sample_drawer(
                 ("md-annotations-drawer-motion", cx.entity_id().as_u64() as usize),
                 ann_open,
@@ -1103,6 +1104,11 @@ impl Render for MarkdownPane {
                                     .flex()
                                     .flex_col()
                                     .gap_2()
+                                    .when(self.annotations.is_empty(), |list| {
+                                        list.child(div().py_8().text_center().text_sm()
+                                            .text_color(rgb(0x787774))
+                                            .child(crate::i18n::markdown::DOC_ANNOTATIONS_EMPTY.get()))
+                                    })
                                     .children(cards),
                             )
                             .child(div().absolute().inset_0().child(

@@ -135,7 +135,7 @@ impl Workspace {
         if let Some(existing) = annotations::existing(&items, &prepared, path)? { return Ok(existing); }
         prepared.item.id = items.iter().map(|item| item.id).max().unwrap_or(0) + 1;
         if let Some(text) = &prepared.markdown
-            && !self.save_markdown_snapshot(path, open_key.as_deref(), text, &expected_revision, window, cx)?
+            && !self.save_markdown_snapshot(path, open_key.as_deref(), text, &expected_revision, None, window, cx)?
         {
             return Err(Failure::new("document_changed", crate::i18n::tags::ERR_ANN_DISK_CHANGED.get()));
         }

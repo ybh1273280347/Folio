@@ -1646,6 +1646,29 @@ impl BlockEditorModel {
                 .collect(),
             None => self.text_ranges(range),
         };
+        self.apply_mark_ranges(ranges, change)
+    }
+
+    /// Clear the mark at its saved ordinal without changing the active selection.
+    /// `None` means the saved quote no longer resolves in this document.
+    pub fn clear_saved_highlight(
+        &mut self,
+        quote: &str,
+        occurrence: usize,
+    ) -> Result<Option<bool>, CommandError> {
+        let Some(selection) = self.quote_selection(quote, occurrence, false) else {
+            return Ok(None);
+        };
+        let range = self.doc.resolve_selection(&selection)?;
+        self.apply_mark_ranges(self.text_ranges(range), MarkChange::new().clear(MarkKind::Highlight))
+            .map(Some)
+    }
+
+    fn apply_mark_ranges(
+        &mut self,
+        ranges: Vec<(BlockId, usize, usize)>,
+        change: MarkChange,
+    ) -> Result<bool, CommandError> {
         let selection = self.selection.clone();
         self.transact(EditOrigin::Command("toggle_mark"), |tx| {
             for (block, lo, hi) in ranges {

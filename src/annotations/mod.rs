@@ -6,7 +6,7 @@ pub use sidecar::{annotations_store_path, load_annotations, relocate_annotations
 
 use crate::files;
 use gpui_kit::base::text::MarkdownExtensions;
-use markdown_editor::{BlockEditorModel, BlockKind, BlockPosition, BlockSelection, EditorCommand, MarkChange, MarkKind};
+use markdown_editor::{BlockEditorModel, BlockKind, BlockPosition, BlockSelection, EditorCommand, MarkChange};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{io, path::Path, sync::Arc};
@@ -201,12 +201,9 @@ pub fn remove_markdown_highlight(
 ) -> Result<Option<String>, Failure> {
     let mut model = BlockEditorModel::from_markdown(source, extensions)
         .map_err(|e| Failure::new("parse_error", e.to_string()))?;
-    let selection = model.quote_selection(&item.quote, item.occurrence, false)
+    let changed = model.clear_saved_highlight(&item.quote, item.occurrence)
+        .map_err(|e| Failure::new("placement_error", format!("{e:?}")))?
         .ok_or_else(|| Failure::new("quote_not_found", crate::i18n::tags::ERR_ANN_QUOTE_NOT_FOUND.get()))?;
-    model.set_selection(selection)
-        .map_err(|e| Failure::new("placement_error", format!("{e:?}")))?;
-    let changed = model.run(EditorCommand::ApplyMark(MarkChange::new().clear(MarkKind::Highlight)))
-        .map_err(|e| Failure::new("placement_error", format!("{e:?}")))?;
     Ok(changed.then(|| model.source()))
 }
 
