@@ -1274,6 +1274,21 @@ impl Workspace {
                         app.report(error.0["error"]["message"].as_str().expect("annotation error message"), cx);
                     }
                 }
+                MarkdownEvent::SetAnnotationPinned { id, pinned } => {
+                    let result = (|| -> Result<(), Failure> {
+                        let mut items = annotations::try_load_annotations(&full)?;
+                        let item = items.iter_mut().find(|item| item.id == *id).ok_or_else(|| {
+                            Failure::new("annotation_not_found", crate::i18n::tags::ERR_ANN_ID_NOT_FOUND.get())
+                        })?;
+                        item.pinned = *pinned;
+                        annotations::save_annotations(&full, &items)?;
+                        app.sync_document_annotations(&full, &items, cx);
+                        Ok(())
+                    })();
+                    if let Err(error) = result {
+                        app.report(error.0["error"]["message"].as_str().expect("annotation error message"), cx);
+                    }
+                }
                 MarkdownEvent::Focus => {
                     app.documents.focused_reading_editor = None;
                     app.documents.focused_markdown = reading.then(|| file.clone());

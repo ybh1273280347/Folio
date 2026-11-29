@@ -790,8 +790,35 @@ impl Render for MarkdownPane {
                 let title_font_size = 13.0;
                 let drawer_width = self.annotations_drawer_width.clamp(200., 800.);
 
-                let cards = self.annotations.iter().map(|item| {
+                let editor = self.visual_editor.read(cx);
+                let revision = editor.model().revision();
+                let mut order = self.annotation_order.borrow_mut();
+                // Quote lookup can scan the document. Reuse the order while the
+                // text and records are unchanged, including during drawer animation.
+                if order.as_ref().is_none_or(|(cached, _)| *cached != revision) {
+                    let source_model = self.visual_needs_sync.then(|| {
+                        BlockEditorModel::from_markdown(&self.text, self.extensions.clone())
+                            .expect("Markdown source parses with the configured extensions")
+                    });
+                    let model = source_model.as_ref().unwrap_or_else(|| editor.model());
+                    let mut indices: Vec<_> = (0..self.annotations.len()).collect();
+                    indices.sort_by_cached_key(|&index| {
+                        let item = &self.annotations[index];
+                        let position = model.quote_order_key(&item.quote, item.occurrence);
+                        // Use the saved ID to break ties and keep unresolved items stable.
+                        (!item.pinned, position.is_none(), position, item.id)
+                    });
+                    *order = Some((revision, indices));
+                }
+                let cards = order.as_ref().expect("annotation order is populated").1.iter().map(|&index| {
+                    let item = &self.annotations[index];
                     let id = item.id;
+                    let pinned = item.pinned;
+                    let pin_tip = if pinned {
+                        crate::i18n::markdown::UNPIN_ANNOTATION.get()
+                    } else {
+                        crate::i18n::markdown::PIN_ANNOTATION.get()
+                    };
                     let quote = item.quote.clone();
                     let comment = item.comment.clone();
                     let color = item.color.clone();
@@ -898,6 +925,24 @@ impl Render for MarkdownPane {
                                                 .text_ellipsis()
                                                 .child(quote.clone()),
                                         ),
+                                )
+                                .child(
+                                    crate::ui::control_sized(
+                                        SharedString::from(format!("pin-ann-{id}")),
+                                        IconName::Pin,
+                                        22.,
+                                        12.5,
+                                    )
+                                    .when(pinned, |button| {
+                                        let palette = crate::theme::palette();
+                                        button.text_color(rgb(palette.accent)).bg(palette.accent_alpha(0.12))
+                                    })
+                                    .tooltip(move |window, cx| crate::ui::tooltip(pin_tip, window, cx))
+                                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                                    .on_click(cx.listener(move |_, _, _, cx| {
+                                        cx.stop_propagation();
+                                        cx.emit(MarkdownEvent::SetAnnotationPinned { id, pinned: !pinned });
+                                    })),
                                 )
                                 .child(
                                     crate::ui::control(
