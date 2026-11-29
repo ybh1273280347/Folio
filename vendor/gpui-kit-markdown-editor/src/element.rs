@@ -646,6 +646,7 @@ pub struct BlockEditor {
     state: Entity<BlockEditorState>,
     style: StyleRefinement,
     content_background_opacity: f32,
+    caret_bottom_margin: Pixels,
 }
 
 impl BlockEditor {
@@ -735,12 +736,20 @@ impl BlockEditor {
             state: state.clone(),
             style: StyleRefinement::default(),
             content_background_opacity: 1.,
+            caret_bottom_margin: px(0.),
         }
     }
 
     /// Modulates the table and code block fills of this view. Document export uses its own style.
     pub fn with_content_background_opacity(mut self, opacity: f32) -> Self {
         self.content_background_opacity = opacity;
+        self
+    }
+
+    /// Reserve space below the caret during automatic scrolling. The host
+    /// supplies the scrollable space past the final line.
+    pub fn with_caret_bottom_margin(mut self, margin: Pixels) -> Self {
+        self.caret_bottom_margin = margin;
         self
     }
 }
@@ -1393,6 +1402,7 @@ impl RenderOnce for BlockEditor {
                 html_tables,
                 code_preview_bounds,
                 padding: root_style.padding,
+                caret_bottom_margin: self.caret_bottom_margin,
                 typography,
                 caret_was_visible,
                 backgrounds: Some(backgrounds),
@@ -1418,6 +1428,7 @@ struct EditorRoot {
     style: BlockEditorStyle,
     content_bounds: Rc<Cell<Bounds<Pixels>>>,
     padding: Edges<DefiniteLength>,
+    caret_bottom_margin: Pixels,
     typography: TextStyle,
     caret_was_visible: bool,
 }
@@ -1464,13 +1475,17 @@ impl EditorRoot {
         let mut view = handle.bounds();
         view.origin.y += padding.top;
         view.size.height = (view.size.height - padding.top - padding.bottom).max(Pixels::ZERO);
+        // Keep the entire caret visible even in a shallow split. Explicit jumps
+        // still position the target relative to the full visible viewport.
+        let caret_bottom_limit = view.bottom() - self.caret_bottom_margin
+            .min((view.size.height - caret.size.height).max(Pixels::ZERO));
         let mut offset = handle.offset();
         let correction = if state.navigation_jump.get() == Some(pos.block) {
             view.top() + view.size.height * 0.25 - caret.top()
         } else if caret.top() < view.top() {
             view.top() - caret.top()
-        } else if caret.bottom() > view.bottom() {
-            view.bottom() - caret.bottom()
+        } else if caret.bottom() > caret_bottom_limit {
+            caret_bottom_limit - caret.bottom()
         } else {
             px(0.)
         };
