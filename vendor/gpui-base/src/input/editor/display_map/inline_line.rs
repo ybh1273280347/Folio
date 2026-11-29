@@ -87,6 +87,19 @@ impl InputLine {
             }
         }
     }
+    /// The first text fragment provides the baseline for the row's line number.
+    pub(crate) fn baseline_offset_from_center(&self) -> Option<Pixels> {
+        let line = match &self.content {
+            Content::Text(line) if !line.text.is_empty() => line,
+            Content::Text(_) => return None,
+            Content::Inline(fragments) => fragments
+                .iter()
+                .filter_map(|fragment| fragment.text.as_ref())
+                .find(|line| !line.text.is_empty())?,
+        };
+        Some((line.ascent - line.descent) / 2.)
+    }
+
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn paint(
         &self,

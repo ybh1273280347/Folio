@@ -662,7 +662,7 @@ fn apply(palette: Palette, cx: &mut App) {
         let syntax = &mut std::sync::Arc::make_mut(&mut theme.highlight_theme).style;
         syntax.editor_background = Some(rgb(palette.code_background).into());
         syntax.editor_foreground = Some(rgb(palette.text).into());
-        syntax.editor_gutter_background = Some(rgb(palette.code_background).into());
+        syntax.editor_gutter_background = None;
         syntax.editor_line_number = Some(rgb(palette.muted).into());
         syntax.editor_active_line_number = Some(rgb(palette.text).into());
     });
