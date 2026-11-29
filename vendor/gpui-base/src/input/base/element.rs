@@ -3869,6 +3869,18 @@ impl<M: InputModeKind> Element for TextElement<M> {
             window.paint_quad(background);
         }
 
+        if let Some(gutter_bg) = editor_style.editor_gutter_background
+            && prepaint.line_numbers.is_some()
+        {
+            let gutter_bounds = editor_gutter_bounds(
+                input_bounds,
+                prepaint.last_layout.line_number_width,
+                prepaint.ghost_lines_height,
+                editor_paddings,
+            );
+            window.paint_quad(fill(gutter_bounds, gutter_bg));
+        }
+
         // Paint active line
         let mut offset_y = px(0.);
         if prepaint.line_numbers.is_some() {
@@ -3895,224 +3907,245 @@ impl<M: InputModeKind> Element for TextElement<M> {
             }
         }
 
-        // Keep scrollbar offset always be positive，Start from the left position
-        let scroll_offset = if text_align == TextAlign::Right {
-            (prepaint.scroll_size.width - prepaint.bounds.size.width).max(px(0.))
-        } else if text_align == TextAlign::Center {
-            (prepaint.scroll_size.width - prepaint.bounds.size.width)
-                .half()
-                .max(px(0.))
-        } else {
-            px(0.)
-        };
-
-        // Paint glyph backgrounds
-        //
-        // gpui's `paint` only draws glyphs, underlines, and strikethroughs, so decoration
-        // backgrounds need their own pass. It runs ahead of the indent guides, selections,
-        // and text so a highlighted range sits under them instead of covering them.
-        let mut offset_y = invisible_top_padding;
-        for (line, &buffer_line) in prepaint
-            .last_layout
-            .lines
-            .iter()
-            .zip(prepaint.last_layout.visible_buffer_lines.iter())
-        {
-            let p = point(
-                origin.x + prepaint.last_layout.line_number_width + scroll_offset,
-                origin.y + offset_y,
-            );
-
-            line.paint_background(
-                p,
-                line_height,
-                text_align,
-                Some(prepaint.last_layout.content_width),
-                window,
-                cx,
-            );
-
-            offset_y += line.row_count * line_height;
-
-            // Ghost lines shift every later line down.
-            if Some(buffer_line) == prepaint.current_row {
-                offset_y += prepaint.ghost_lines_height;
-            }
-        }
-
-        // Paint indent guides
-        if let Some(path) = prepaint.indent_guides_path.take() {
-            window.paint_path(path, editor_style.border.opacity(0.85));
-        }
-
-        // Application decorations sit below the user's selection.
-        for (path, color) in &prepaint.range_decoration_fills {
-            window.paint_path(path.clone(), *color);
-        }
-        for (path, color) in &prepaint.range_decoration_frames {
-            window.paint_path(path.clone(), *color);
-        }
-
-        // Paint selections
-        if window.is_window_active() {
-            let secondary_selection = Hsla {
-                s: 0.1,
-                ..editor_style.selection
+        // Clip the scrolling text area at the fixed gutter edge so a transparent
+        // gutter can reveal the editor backdrop without showing scrolled text.
+        let text_mask = prepaint.line_numbers.as_ref().map(|_| {
+            let mut mask = window.content_mask();
+            let left = mask
+                .bounds
+                .left()
+                .max(input_bounds.left() + prepaint.last_layout.line_number_width);
+            mask.bounds.size.width = (mask.bounds.right() - left).max(px(0.));
+            mask.bounds.origin.x = left;
+            mask
+        });
+        window.with_content_mask(text_mask, |window| {
+            // Keep scrollbar offset always be positive，Start from the left position
+            let scroll_offset = if text_align == TextAlign::Right {
+                (prepaint.scroll_size.width - prepaint.bounds.size.width).max(px(0.))
+            } else if text_align == TextAlign::Center {
+                (prepaint.scroll_size.width - prepaint.bounds.size.width)
+                    .half()
+                    .max(px(0.))
+            } else {
+                px(0.)
             };
-            for (path, is_active) in prepaint.search_match_paths.iter() {
-                window.paint_path(path.clone(), secondary_selection);
 
-                if *is_active {
-                    window.paint_path(path.clone(), editor_style.selection);
+            // Paint glyph backgrounds
+            //
+            // gpui's `paint` only draws glyphs, underlines, and strikethroughs, so decoration
+            // backgrounds need their own pass. It runs ahead of the indent guides, selections,
+            // and text so a highlighted range sits under them instead of covering them.
+            let mut offset_y = invisible_top_padding;
+            for (line, &buffer_line) in prepaint
+                .last_layout
+                .lines
+                .iter()
+                .zip(prepaint.last_layout.visible_buffer_lines.iter())
+            {
+                let p = point(
+                    origin.x + prepaint.last_layout.line_number_width + scroll_offset,
+                    origin.y + offset_y,
+                );
+
+                line.paint_background(
+                    p,
+                    line_height,
+                    text_align,
+                    Some(prepaint.last_layout.content_width),
+                    window,
+                    cx,
+                );
+
+                offset_y += line.row_count * line_height;
+
+                // Ghost lines shift every later line down.
+                if Some(buffer_line) == prepaint.current_row {
+                    offset_y += prepaint.ghost_lines_height;
                 }
             }
 
-            for path in prepaint.selection_paths.drain(..) {
-                window.paint_path(path, editor_style.selection);
+            // Paint indent guides
+            if let Some(path) = prepaint.indent_guides_path.take() {
+                window.paint_path(path, editor_style.border.opacity(0.85));
             }
 
-            // Paint hover highlight
-            if let Some(path) = prepaint.hover_highlight_path.take() {
-                window.paint_path(path, secondary_selection);
+            // Application decorations sit below the user's selection.
+            for (path, color) in &prepaint.range_decoration_fills {
+                window.paint_path(path.clone(), *color);
             }
-        }
-
-        // Paint document colors
-        for (path, color) in prepaint.document_color_paths.iter() {
-            let color = if disabled { color.opacity(0.5) } else { *color };
-            window.paint_path(path.clone(), color);
-        }
-
-        // Paint text with inline completion ghost line support
-        let mut offset_y = invisible_top_padding;
-        let ghost_lines = &prepaint.ghost_lines;
-        let has_ghost_lines = !ghost_lines.is_empty();
-
-        // Track the y-position of the cursor row for positioning the first line suffix
-        let mut cursor_row_y = None;
-
-        for (line, &buffer_line) in prepaint
-            .last_layout
-            .lines
-            .iter()
-            .zip(prepaint.last_layout.visible_buffer_lines.iter())
-        {
-            let row = buffer_line;
-            let line_y = origin.y + offset_y;
-            let p = point(
-                origin.x + prepaint.last_layout.line_number_width + (scroll_offset),
-                line_y,
-            );
-
-            // Paint the actual line
-            _ = line.paint(
-                p,
-                line_height,
-                text_align,
-                Some(prepaint.last_layout.content_width),
-                window,
-                cx,
-            );
-            offset_y += line.row_count * line_height;
-
-            if Some(row) == prepaint.current_row {
-                cursor_row_y = Some(line_y);
+            for (path, color) in &prepaint.range_decoration_frames {
+                window.paint_path(path.clone(), *color);
             }
 
-            // After the cursor row, paint ghost lines (which shifts subsequent content down)
-            if has_ghost_lines && Some(row) == prepaint.current_row {
-                let ghost_x = origin.x + prepaint.last_layout.line_number_width;
+            // Paint selections
+            if window.is_window_active() {
+                let secondary_selection = Hsla {
+                    s: 0.1,
+                    ..editor_style.selection
+                };
+                for (path, is_active) in prepaint.search_match_paths.iter() {
+                    window.paint_path(path.clone(), secondary_selection);
 
-                for ghost_line in ghost_lines {
-                    let ghost_p = point(ghost_x, origin.y + offset_y);
+                    if *is_active {
+                        window.paint_path(path.clone(), editor_style.selection);
+                    }
+                }
 
-                    // Paint semi-transparent background for ghost line
-                    let ghost_bounds = Bounds::new(
-                        ghost_p,
-                        size(
-                            bounds.size.width - prepaint.last_layout.line_number_width,
+                for path in prepaint.selection_paths.drain(..) {
+                    window.paint_path(path, editor_style.selection);
+                }
+
+                // Paint hover highlight
+                if let Some(path) = prepaint.hover_highlight_path.take() {
+                    window.paint_path(path, secondary_selection);
+                }
+            }
+
+            // Paint document colors
+            for (path, color) in prepaint.document_color_paths.iter() {
+                let color = if disabled { color.opacity(0.5) } else { *color };
+                window.paint_path(path.clone(), color);
+            }
+
+            // Paint text with inline completion ghost line support
+            let mut offset_y = invisible_top_padding;
+            let ghost_lines = &prepaint.ghost_lines;
+            let has_ghost_lines = !ghost_lines.is_empty();
+
+            // Track the y-position of the cursor row for positioning the first line suffix
+            let mut cursor_row_y = None;
+
+            for (line, &buffer_line) in prepaint
+                .last_layout
+                .lines
+                .iter()
+                .zip(prepaint.last_layout.visible_buffer_lines.iter())
+            {
+                let row = buffer_line;
+                let line_y = origin.y + offset_y;
+                let p = point(
+                    origin.x + prepaint.last_layout.line_number_width + (scroll_offset),
+                    line_y,
+                );
+
+                // Paint the actual line
+                _ = line.paint(
+                    p,
+                    line_height,
+                    text_align,
+                    Some(prepaint.last_layout.content_width),
+                    window,
+                    cx,
+                );
+                offset_y += line.row_count * line_height;
+
+                if Some(row) == prepaint.current_row {
+                    cursor_row_y = Some(line_y);
+                }
+
+                // After the cursor row, paint ghost lines (which shifts subsequent content down)
+                if has_ghost_lines && Some(row) == prepaint.current_row {
+                    let ghost_x = origin.x + prepaint.last_layout.line_number_width;
+
+                    for ghost_line in ghost_lines {
+                        let ghost_p = point(ghost_x, origin.y + offset_y);
+
+                        // Paint semi-transparent background for ghost line
+                        let ghost_bounds = Bounds::new(
+                            ghost_p,
+                            size(
+                                bounds.size.width - prepaint.last_layout.line_number_width,
+                                line_height,
+                            ),
+                        );
+                        window.paint_quad(fill(ghost_bounds, editor_background));
+
+                        // Paint ghost line text
+                        _ = ghost_line.paint(
+                            ghost_p,
                             line_height,
-                        ),
-                    );
-                    window.paint_quad(fill(ghost_bounds, editor_background));
-
-                    // Paint ghost line text
-                    _ = ghost_line.paint(
-                        ghost_p,
-                        line_height,
-                        text_align,
-                        Some(prepaint.last_layout.content_width),
-                        window,
-                        cx,
-                    );
-                    offset_y += line_height;
+                            text_align,
+                            Some(prepaint.last_layout.content_width),
+                            window,
+                            cx,
+                        );
+                        offset_y += line_height;
+                    }
                 }
             }
-        }
 
-        for element in &mut prepaint.token_elements {
-            element.paint(window, cx);
-        }
-        for placeholder in &mut prepaint.folded_lines.placeholders {
-            placeholder.paint(window, cx);
-        }
+            for element in &mut prepaint.token_elements {
+                element.paint(window, cx);
+            }
+            for placeholder in &mut prepaint.folded_lines.placeholders {
+                placeholder.paint(window, cx);
+            }
 
-        // Paint blinking cursors (shared blink state for all carets)
-        let smooth_cfg = crate::input::blink_cursor::smooth_caret_settings(cx);
-        if !focused {
-            self.state.update(cx, |state, _| state.smooth_caret.reset());
-        } else if show_cursor {
-            let anchor = input_bounds.origin + prepaint.cursor_scroll_offset;
-            let animate = smooth_cfg.enabled && !cx.reduce_motion();
-            let mut needs_frame = false;
-            for cursor_info in prepaint.cursor_infos_with_scroll() {
-                if smooth_cfg.enabled {
-                    let bounds = if cursor_info.is_active {
-                        let (b, anim) = self.state.update(cx, |state, _| {
-                            state.smooth_caret.step(cursor_info.bounds, anchor, line_height, animate)
-                        });
-                        needs_frame |= anim;
-                        b
+            // Paint blinking cursors (shared blink state for all carets)
+            let smooth_cfg = crate::input::blink_cursor::smooth_caret_settings(cx);
+            if !focused {
+                self.state.update(cx, |state, _| state.smooth_caret.reset());
+            } else if show_cursor {
+                let anchor = input_bounds.origin + prepaint.cursor_scroll_offset;
+                let animate = smooth_cfg.enabled && !cx.reduce_motion();
+                let mut needs_frame = false;
+                for cursor_info in prepaint.cursor_infos_with_scroll() {
+                    if smooth_cfg.enabled {
+                        let bounds = if cursor_info.is_active {
+                            let (b, anim) = self.state.update(cx, |state, _| {
+                                state.smooth_caret.step(cursor_info.bounds, anchor, line_height, animate)
+                            });
+                            needs_frame |= anim;
+                            b
+                        } else {
+                            cursor_info.bounds
+                        };
+                        crate::input::blink_cursor::paint_smooth_caret(
+                            window,
+                            bounds,
+                            editor_style.caret,
+                            smooth_cfg.accent,
+                        );
                     } else {
-                        cursor_info.bounds
-                    };
-                    crate::input::blink_cursor::paint_smooth_caret(
-                        window,
-                        bounds,
-                        editor_style.caret,
-                        smooth_cfg.accent,
-                    );
-                } else {
-                    window.paint_quad(fill(
-                        snap_caret_to_device_pixels(cursor_info.bounds, window.scale_factor()),
-                        editor_style.caret,
-                    ));
+                        window.paint_quad(fill(
+                            snap_caret_to_device_pixels(cursor_info.bounds, window.scale_factor()),
+                            editor_style.caret,
+                        ));
+                    }
+                }
+                if needs_frame {
+                    window.request_animation_frame();
                 }
             }
-            if needs_frame {
-                window.request_animation_frame();
+
+            // Paint inline completion first line suffix (after cursor on same line)
+            if focused {
+                if let Some(first_line) = &prepaint.ghost_first_line {
+                    let active_cursor = prepaint
+                        .cursor_infos_with_scroll()
+                        .into_iter()
+                        .find(|info| info.is_active);
+                    if let (Some(cursor_info), Some(cursor_row_y)) = (active_cursor, cursor_row_y) {
+                        let cursor_bounds = cursor_info.bounds;
+                        let first_line_x = cursor_bounds.origin.x + cursor_bounds.size.width;
+                        let p = point(first_line_x, cursor_row_y);
+
+                        // Paint background to cover any existing text
+                        let bg_bounds = Bounds::new(p, size(first_line.width + px(4.), line_height));
+                        window.paint_quad(fill(bg_bounds, editor_background));
+
+                        // Paint first line completion text
+                        _ = first_line.paint(p, line_height, text_align, None, window, cx);
+                    }
+                }
             }
-        }
+        });
 
         // Paint line numbers
         let mut offset_y = px(0.);
         if let Some(line_numbers) = prepaint.line_numbers.as_ref() {
             offset_y += invisible_top_padding;
-
-            // The gutter is a fixed overlay above horizontally scrolling text.
-            // Always give it an opaque editor background when the theme does not
-            // provide a dedicated gutter color, and cover the complete gutter so
-            // text cannot show through its right-side spacing/fold-icon area.
-            let gutter_bg = editor_style
-                .editor_gutter_background
-                .unwrap_or(editor_background);
-            let gutter_bounds = editor_gutter_bounds(
-                input_bounds,
-                prepaint.last_layout.line_number_width,
-                prepaint.ghost_lines_height,
-                editor_paddings,
-            );
-            window.paint_quad(fill(gutter_bounds, gutter_bg));
 
             // Each item is the normal lines.
             for ((number, line), &buffer_line) in line_numbers
@@ -4120,28 +4153,21 @@ impl<M: InputModeKind> Element for TextElement<M> {
                 .zip(prepaint.last_layout.lines.iter())
                 .zip(prepaint.last_layout.visible_buffer_lines.iter())
             {
-                let p = point(input_bounds.origin.x, origin.y + offset_y);
-                let is_active = prepaint.current_row == Some(buffer_line);
-
-                let height = line_height * line.row_count;
-                // paint active line number background
-                if is_active {
-                    if let Some(bg_color) = active_line_color {
-                        window.paint_quad(fill(
-                            Bounds::new(
-                                point(gutter_bounds.origin.x, p.y),
-                                size(gutter_bounds.size.width, height),
-                            ),
-                            bg_color,
-                        ));
-                    }
-                }
-
-                let p = point(p.x + prepaint.line_number_offset, p.y);
                 if let Some(number) = number {
+                    // GPUI centers each shaped line using its own font metrics.
+                    // Match the first body row's baseline even when it uses fallback glyphs.
+                    let baseline_shift = line
+                        .wrapped_lines
+                        .first()
+                        .and_then(|row| row.baseline_offset_from_center())
+                        .map_or(px(0.), |baseline| baseline - (number.ascent - number.descent) / 2.);
+                    let p = point(
+                        input_bounds.origin.x + prepaint.line_number_offset,
+                        origin.y + offset_y + baseline_shift,
+                    );
                     _ = number.paint(p, line_height, TextAlign::Left, None, window, cx);
                 }
-                offset_y += height;
+                offset_y += line_height * line.row_count;
 
                 // Add ghost line height after cursor row for line numbers alignment
                 if !prepaint.ghost_lines.is_empty() && prepaint.current_row == Some(buffer_line) {
@@ -4166,28 +4192,6 @@ impl<M: InputModeKind> Element for TextElement<M> {
             && !window.modifiers().alt
         {
             window.set_cursor_style(gpui::CursorStyle::PointingHand, &hitbox);
-        }
-
-        // Paint inline completion first line suffix (after cursor on same line)
-        if focused {
-            if let Some(first_line) = &prepaint.ghost_first_line {
-                let active_cursor = prepaint
-                    .cursor_infos_with_scroll()
-                    .into_iter()
-                    .find(|info| info.is_active);
-                if let (Some(cursor_info), Some(cursor_row_y)) = (active_cursor, cursor_row_y) {
-                    let cursor_bounds = cursor_info.bounds;
-                    let first_line_x = cursor_bounds.origin.x + cursor_bounds.size.width;
-                    let p = point(first_line_x, cursor_row_y);
-
-                    // Paint background to cover any existing text
-                    let bg_bounds = Bounds::new(p, size(first_line.width + px(4.), line_height));
-                    window.paint_quad(fill(bg_bounds, editor_background));
-
-                    // Paint first line completion text
-                    _ = first_line.paint(p, line_height, text_align, None, window, cx);
-                }
-            }
         }
 
         self.paint_mouse_listeners(&prepaint.hitbox, window, cx);
