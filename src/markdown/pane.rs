@@ -3259,11 +3259,11 @@ impl MarkdownPane {
                     pane.create_or_focus_annotation(window, cx);
                 })),
             ))
-            // 9. Translate selection (译)
+            // 9. Translate selection
             .child(tool_btn(
                 "ft-translate",
                 self.translate.is_open(),
-                div().text_xs().font_semibold().child(crate::i18n::markdown::TRANSLATE_SHORT_ICON.get()).into_any_element(),
+                crate::ui::icon(IconName::Languages).into_any_element(),
                 Box::new(cx.listener(move |pane, _, window, cx| {
                     if let Some(text) = pane.visual_editor.read(cx).selected_plain_text() {
                         let anchor = point(rel_x, rel_y + px(44.));

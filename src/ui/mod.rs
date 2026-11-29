@@ -375,6 +375,7 @@ icon_assets!(
         SquareDashed,
         Check,
         Globe,
+        Languages,
         ExternalLink,
         ChevronLeft,
         ChevronRight,

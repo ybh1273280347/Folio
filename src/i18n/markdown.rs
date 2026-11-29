@@ -40,7 +40,6 @@ pub fn image_markdown_insertion(filename: &str) -> String {
 }
 
 // Toolbar & menus
-pub const TRANSLATE_SHORT_ICON: BiText = BiText::new("译", "Tr");
 pub const BLOCK_TEXT: BiText = BiText::new("正文", "Text");
 pub const BLOCK_H1: BiText = BiText::new("一级标题 H1", "Heading 1");
 pub const BLOCK_H2: BiText = BiText::new("二级标题 H2", "Heading 2");

@@ -2751,12 +2751,7 @@ impl Render for PdfView {
                                     SharedString::from(format!("pdf-sel-translate-{i}")),
                                     false,
                                 )
-                                .child(
-                                    div()
-                                        .text_size(px(12.0))
-                                        .font_weight(FontWeight::SEMIBOLD)
-                                        .child("译"),
-                                )
+                                .child(Icon::new(IconName::Languages).size(px(14.0)))
                                 .tooltip(self.tip("翻译"))
                                 .on_click(cx.listener(move |this, _, window, cx| {
                                     if let Some(text) =
