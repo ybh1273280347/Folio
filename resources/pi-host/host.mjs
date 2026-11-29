@@ -126,15 +126,16 @@ const metadataPath = path.join(root, 'ai-session-metadata.json');
 const metadata = fs.existsSync(metadataPath) ? JSON.parse(fs.readFileSync(metadataPath, 'utf8')) : {};
 const projectKey = cwd => fs.realpathSync.native(cwd).replaceAll('/', '\\').replace(/\\+$/, '').toLowerCase();
 const sessions = new SessionRegistry();
+const listedSessionFiles = new Map();
 const key = (project, id) => sessions.identity(project, id);
 const workspaceToolBridges = workspaceToolChannels.map(({ bridge }) => bridge);
 const disposeSession = (record, targetSessionFile) => sessions.dispose(record, workspaceToolBridges, targetSessionFile);
 let settings = JSON.parse(process.env.FOLIO_AI_SETTINGS ?? '{}');
 let exiting = false;
 
-function saveMetadata() {
+function saveMetadata(snapshot = metadata) {
   const temporary = `${metadataPath}.tmp`;
-  fs.writeFileSync(temporary, JSON.stringify(metadata, null, 2));
+  fs.writeFileSync(temporary, JSON.stringify(snapshot, null, 2));
   fs.renameSync(temporary, metadataPath);
 }
 
@@ -350,6 +351,7 @@ async function createRecord(cwd, manager, replacement) {
 async function list(cwd) {
   const project = projectKey(cwd);
   const entries = (await SessionManager.listAll()).filter(entry => entry.cwd && fs.existsSync(entry.cwd) && projectKey(entry.cwd) === project);
+  listedSessionFiles.set(project, new Map(entries.map(entry => [entry.id, entry.path])));
   // SessionInfo also contains allMessagesText; never send full transcripts in a history listing.
   const result = new Map(entries.map(entry => [entry.id, { id: entry.id, path: entry.path,
     name: entry.name, firstMessage: entry.firstMessage, messageCount: entry.messageCount,
@@ -435,12 +437,20 @@ async function dispatch(command) {
     return response({ sessionId: id });
   }
   if (command.type === 'set_pinned') {
-    const entries = await list(command.cwd);
-    if (!entries.some(entry => entry.id === command.sessionId)) throw new Error('找不到当前项目的会话');
     const identity = key(command.projectKey, command.sessionId);
-    metadata[identity] = { ...metadata[identity], pinned: command.pinned };
-    saveMetadata();
-    return response();
+    const listedFile = listedSessionFiles.get(command.projectKey)?.get(command.sessionId);
+    // The drawer already received a project-checked listing. Reuse it while
+    // the transcript exists, or resolve an unlisted/stale identity normally.
+    const known = sessions.get(command.projectKey, command.sessionId)
+      || sessions.preparedFor(command.projectKey).some(([id]) => id === identity)
+      || (listedFile && fs.existsSync(listedFile));
+    if (!known && !(await list(command.cwd)).some(entry => entry.id === command.sessionId)) {
+      throw new Error('找不到当前项目的会话');
+    }
+    const next = { ...metadata[identity], pinned: command.pinned };
+    saveMetadata({ ...metadata, [identity]: next });
+    metadata[identity] = next;
+    return response({ sessionId: command.sessionId, pinned: command.pinned });
   }
   if (command.type === 'release') {
     await sessions.release(command.projectKey, command.sessionId, workspaceToolBridges);

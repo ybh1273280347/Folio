@@ -1479,6 +1479,14 @@ impl BlockEditorState {
 }
 
 impl BlockEditorModel {
+    /// Return a saved quote's document-order key using the same anchor as navigation.
+    pub fn quote_order_key(&self, quote: &str, occurrence: usize) -> Option<(u32, usize)> {
+        let BlockSelection::Text { anchor, .. } = self.quote_selection(quote, occurrence, true)? else {
+            unreachable!("quote selection always returns a text range");
+        };
+        Some((self.doc.order.rank(anchor.block)?, anchor.offset))
+    }
+
     /// Resolve a saved quote. Navigation may recover a moved highlight, while a
     /// write uses the saved ordinal so retrying cannot jump to another mark.
     pub fn quote_selection(&self, quote: &str, occurrence: usize, recover_moved: bool) -> Option<BlockSelection> {

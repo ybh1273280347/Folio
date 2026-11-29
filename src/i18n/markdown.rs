@@ -131,6 +131,8 @@ pub const REPLACE_ONE: BiText = BiText::new("替换当前 (Enter)", "Replace (En
 pub const REPLACE_ALL: BiText = BiText::new("全部替换", "Replace All");
 pub const DOC_ANNOTATIONS: BiText = BiText::new("文档批注", "Document Annotations");
 pub const DOC_ANNOTATIONS_EMPTY: BiText = BiText::new("暂无批注", "No annotations");
+pub const PIN_ANNOTATION: BiText = BiText::new("置顶批注", "Pin annotation");
+pub const UNPIN_ANNOTATION: BiText = BiText::new("取消置顶", "Unpin annotation");
 
 // Context menu
 pub const CTX_BOLD: BiText = BiText::new("加粗", "Bold");

@@ -435,7 +435,16 @@ impl AiPane {
                                 let _ = client.send(json!({"type":"list_sessions"}));
                             }
                         }
-                        "set_pinned" | "set_session_name" => {
+                        "set_pinned" => {
+                            let id = data["sessionId"].as_str().expect("pinned session id");
+                            let pinned = data["pinned"].as_bool().expect("saved pin state");
+                            if let Some(entry) = self.histories.get_mut(&project)
+                                .and_then(|history| history.iter_mut().find(|entry| entry.id == id))
+                            {
+                                entry.pinned = pinned;
+                            }
+                        }
+                        "set_session_name" => {
                             if let Some(client) = self.controls.get(&project) {
                                 let _ = client.send(json!({"type":"list_sessions"}));
                             }
@@ -739,7 +748,12 @@ impl AiPane {
                 fuzzy_rank(&entry.title(), &query).map(|rank| (rank, entry.clone()))
             })
             .collect();
-        rows.sort_by_key(|(rank, _)| *rank);
+        // Apply the saved pin response locally, using the same grouping as the host list.
+        rows.sort_by(|(left_rank, left), (right_rank, right)| {
+            left_rank.cmp(right_rank)
+                .then_with(|| right.pinned.cmp(&left.pinned))
+                .then_with(|| right.modified.cmp(&left.modified))
+        });
 
         let text_color = gpui_kit::rgb(palette.text);
         let muted_color = gpui_kit::rgb(palette.muted);

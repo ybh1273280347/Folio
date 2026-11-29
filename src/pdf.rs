@@ -394,6 +394,7 @@ impl PdfPane {
             color,
             comment: String::new(),
             is_note: comment_anchor.is_some(),
+            pinned: false,
             region,
             rects: mapped_rects,
         };
@@ -639,6 +640,7 @@ impl PdfPane {
                                 color: color.clone(),
                                 comment: String::new(),
                                 is_note: false,
+                                pinned: false,
                                 region: None,
                                 rects: seg
                                     .rects

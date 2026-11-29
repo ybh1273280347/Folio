@@ -356,6 +356,7 @@ test('independent SDK sessions keep running across snapshots, closing tabs, and 
   assert.equal((await approvalA).success, true);
   const pinned = await client.request({ ...a, sessionId, type: 'set_pinned', pinned: true });
   assert.equal(pinned.success, true);
+  assert.deepEqual(pinned.data, { sessionId, pinned: true });
   const listed = await client.request({ ...a, type: 'list_sessions' });
   assert.equal(listed.data.sessions[0].pinned, true);
   assert.equal(listed.data.sessions[0].id, sessionId);

@@ -46,6 +46,7 @@ pub enum MarkdownEvent {
     Change(String),
     PickTags,
     DeleteAnnotation(u64),
+    SetAnnotationPinned { id: u64, pinned: bool },
     Focus,
     Zoom(u8),
     OpenLink(String),
@@ -471,6 +472,7 @@ pub struct MarkdownPane {
     block_menu_for: Option<(BlockId, Point<Pixels>)>,
     // Annotations (Chrome-style highlights & comments)
     annotations: Vec<AnnotationItem>,
+    annotation_order: RefCell<Option<(u64, Vec<usize>)>>,
     active_annotation_id: Option<u64>,
     active_highlight_span: Option<(BlockId, std::ops::Range<usize>, String)>,
     selected_annotation_id: Option<u64>,
@@ -937,6 +939,7 @@ impl MarkdownPane {
                     pane.text = state.read(cx).value().to_string();
                     pane.char_count = crate::model::nonspace_char_count(&pane.text);
                     pane.visual_needs_sync = true;
+                    pane.annotation_order.get_mut().take();
                     pane.parse_outline();
                     cx.emit(MarkdownEvent::Change(pane.text.clone()));
                     cx.notify();
@@ -1170,6 +1173,7 @@ impl MarkdownPane {
             hovered_block_id: None,
             block_menu_for: None,
             annotations,
+            annotation_order: RefCell::default(),
             active_annotation_id: None,
             active_highlight_span: None,
             selected_annotation_id: None,
@@ -2356,6 +2360,7 @@ impl MarkdownPane {
         self.editing_drawer_annotation_id = self.editing_drawer_annotation_id.filter(unchanged);
         self.selected_annotation_id = self.selected_annotation_id.filter(|id| items.iter().any(|item| item.id == *id));
         self.annotations = items.to_vec();
+        self.annotation_order.get_mut().take();
         cx.notify();
     }
 
@@ -2778,9 +2783,11 @@ impl MarkdownPane {
                 color,
                 comment: String::new(),
                 is_note: true,
+                pinned: false,
                 region: None,
                 rects: Vec::new(),
             });
+            self.annotation_order.get_mut().take();
             let _ = annotations::save_annotations(&self.path, &self.annotations);
             next_id
         };
