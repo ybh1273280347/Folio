@@ -9,6 +9,7 @@
 - **Textarea 对齐扩展**：放开非代码编辑器多行输入框（`Textarea`）的 `set_text_align` 限制，并在空文本状态下按 `alignment_offset` 对齐光标水平位置，供知识画布居中编辑使用。
 - **行内对象自适应与可滚动表格下限**：为 `InlineElement` 增加 `with_fit_to_width` 钩子，允许自定义行内对象（如超宽行内公式）按可用行宽重新排版并等比缩放；在 `horizontal_scroll_area` 中补充横向 `Scrollbar`，并在 `measure_table_columns_with_floors` 中将单个不可折行自定义行内对象的宽度计入可滚动表格的列宽下限。
 - **已勾选任务列表删除线**：在 `BlockNode::ListItem` 渲染（`render_list_item_row` 及同项续行块）中，对 `checked == Some(true)` 的任务项在既有柔化前景色基础上叠加 `line_through()` 删除线样式；编辑区、AI 渲染与 PDF 导出共用同一渲染路径，不改动源 Markdown。
+- **待办框点击保留视口**：鼠标切换勾选状态后取消编辑事务请求的光标跟随滚动，避免视口跳回原光标所在位置。
 - **关闭 vendored crate 编译警告**：在 vendored crate 的 Cargo 清单中关闭该 crate 的编译警告。
 - **与 `gpui-kit-markdown-editor` 协同项**（详见下节协同说明）：列表分组与容器留白、行内代码与标记底色淡化、行内图片选区与等比缩放、全局平滑光标 `SmoothCaretSettings` / `SmoothCaretMotion`。
 

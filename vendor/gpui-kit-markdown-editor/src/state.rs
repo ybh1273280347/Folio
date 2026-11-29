@@ -3202,14 +3202,15 @@ impl BlockEditorState {
 
     /// The task checkbox drawn left of a task item's first line under
     /// `at`: the item's text leaf and whether it is checked.
-    /// Mouse-down on a task checkbox: toggle it, leaving the caret and
-    /// selection alone. Returns whether it was one.
+    /// Mouse-down on a task checkbox: toggle it while preserving the selection
+    /// and viewport, even when the caret is offscreen. Returns whether it was one.
     pub(crate) fn click_checkbox(&mut self, at: Point<Pixels>, cx: &mut Context<Self>) -> bool {
         match self.task_checkbox_at(at) {
             Some((leaf, checked)) if !self.readonly => {
                 self.end_composition();
                 self.dragging = false;
                 self.set_task_checked(leaf, !checked, cx);
+                self.reveal.set(false);
                 true
             }
             _ => false,
