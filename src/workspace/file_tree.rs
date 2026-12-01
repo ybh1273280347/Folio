@@ -2525,7 +2525,6 @@ impl Workspace {
             .flex_col()
             .min_h_0()
             .overflow_hidden()
-            .bg(gpui_kit::rgb(self.settings.theme.palette.surface))
             .font_family(crate::ui::sans_font(&self.settings.interface_font))
             .text_size(px(self.settings.interface_font_size as f32))
             .child(

@@ -271,6 +271,7 @@ pub struct Workspace {
     sidebar_collapse_from_w: Option<f32>,
     sidebar_peek_open: bool,
     sidebar_peek_trigger_hovered: bool,
+    sidebar_peek_bridge_hovered: bool,
     sidebar_peek_panel_hovered: bool,
     sidebar_peek_close_scheduled: bool,
     sidebar_peek_locked_cached: bool,
@@ -431,6 +432,7 @@ impl Workspace {
             sidebar_collapse_from_w: None,
             sidebar_peek_open: false,
             sidebar_peek_trigger_hovered: false,
+            sidebar_peek_bridge_hovered: false,
             sidebar_peek_panel_hovered: false,
             sidebar_peek_close_scheduled: false,
             sidebar_peek_locked_cached: false,
@@ -498,10 +500,17 @@ impl Workspace {
         crate::ui::has_open_context_menu() || self.tree.is_peek_locked(window, cx)
     }
 
+    fn is_sidebar_peek_hovered(&self) -> bool {
+        self.sidebar_peek_trigger_hovered
+            || self.sidebar_peek_bridge_hovered
+            || self.sidebar_peek_panel_hovered
+    }
+
     pub(super) fn dismiss_sidebar_peek(&mut self, cx: &mut Context<Self>) {
         let was_open = self.sidebar_peek_open;
         self.sidebar_peek_open = false;
         self.sidebar_peek_trigger_hovered = false;
+        self.sidebar_peek_bridge_hovered = false;
         self.sidebar_peek_panel_hovered = false;
         self.sidebar_peek_close_scheduled = false;
         self.sidebar_peek_timer = Task::ready(());
@@ -533,9 +542,21 @@ impl Workspace {
                 });
             });
         } else if self.sidebar_peek_open {
-            self.schedule_sidebar_peek_close(cx);
+            if !self.is_sidebar_peek_hovered() {
+                self.schedule_sidebar_peek_close(cx);
+            }
         } else {
             self.sidebar_peek_timer = Task::ready(());
+        }
+    }
+
+    fn on_sidebar_peek_bridge_hover(&mut self, hovered: bool, cx: &mut Context<Self>) {
+        self.sidebar_peek_bridge_hovered = hovered;
+        if hovered {
+            self.sidebar_peek_close_scheduled = false;
+            self.sidebar_peek_timer = Task::ready(());
+        } else if self.sidebar_peek_open && !self.is_sidebar_peek_hovered() {
+            self.schedule_sidebar_peek_close(cx);
         }
     }
 
@@ -544,7 +565,7 @@ impl Workspace {
         if hovered {
             self.sidebar_peek_close_scheduled = false;
             self.sidebar_peek_timer = Task::ready(());
-        } else if self.sidebar_peek_open {
+        } else if self.sidebar_peek_open && !self.is_sidebar_peek_hovered() {
             self.schedule_sidebar_peek_close(cx);
         }
     }
@@ -557,10 +578,7 @@ impl Workspace {
                 .await;
             let _ = this.update(cx, |app, cx| {
                 app.sidebar_peek_close_scheduled = false;
-                if !app.sidebar_peek_open
-                    || app.sidebar_peek_trigger_hovered
-                    || app.sidebar_peek_panel_hovered
-                {
+                if !app.sidebar_peek_open || app.is_sidebar_peek_hovered() {
                     return;
                 }
                 if app.sidebar_peek_locked_cached || crate::ui::has_open_context_menu() {
@@ -923,8 +941,7 @@ impl Render for Workspace {
         if self.sidebar_peek_open {
             if !self.can_peek_sidebar() {
                 self.dismiss_sidebar_peek(cx);
-            } else if !self.sidebar_peek_trigger_hovered
-                && !self.sidebar_peek_panel_hovered
+            } else if !self.is_sidebar_peek_hovered()
                 && !peek_locked
                 && !self.sidebar_peek_close_scheduled
             {
@@ -1897,10 +1914,10 @@ impl Render for Workspace {
                             let mut peek_bg: Hsla = gpui_kit::rgb(palette.surface).into();
                             if palette.is_dark() {
                                 peek_bg.l = (peek_bg.l + 0.04).min(1.0);
-                                peek_bg.a = 0.78;
+                                peek_bg.a = 0.91;
                             } else {
                                 peek_bg.l = (peek_bg.l + 0.03).min(1.0);
-                                peek_bg.a = 0.80;
+                                peek_bg.a = 0.93;
                             }
                             let peek_border = if palette.is_dark() {
                                 hsla(0., 0., 1., 0.12)
@@ -1912,26 +1929,40 @@ impl Render for Workspace {
                                 div()
                                     .id("sidebar-peek-overlay")
                                     .absolute()
-                                    .top(px(4.))
-                                    .bottom(px(CANVAS_GUTTER + 4.))
+                                    .top_0()
+                                    .bottom(px(CANVAS_GUTTER))
                                     .left(px(RAIL_WIDTH - 6. + slide))
                                     .w(px(sidebar_target_w + 6.))
                                     .pl(px(6.))
                                     .opacity(peek_progress)
                                     .on_hover(cx.listener(|app, hovered, _, cx| {
-                                        app.on_sidebar_peek_panel_hover(*hovered, cx);
+                                        app.on_sidebar_peek_bridge_hover(*hovered, cx);
                                     }))
                                     .child(
                                         div()
+                                            .id("sidebar-peek-card")
                                             .relative()
                                             .size_full()
                                             .min_w_0()
                                             .min_h_0()
                                             .bg(peek_bg)
-                                            .rounded(px(CANVAS_RADIUS + 2.))
+                                            .rounded(px(CANVAS_RADIUS))
                                             .border_1()
                                             .border_color(peek_border)
                                             .overflow_hidden()
+                                            .occlude()
+                                            .on_hover(cx.listener(|app, hovered, _, cx| {
+                                                app.on_sidebar_peek_panel_hover(*hovered, cx);
+                                            }))
+                                            .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                                                cx.stop_propagation();
+                                            })
+                                            .on_mouse_down(MouseButton::Right, |_, _, cx| {
+                                                cx.stop_propagation();
+                                            })
+                                            .on_scroll(|_, _, cx| {
+                                                cx.stop_propagation();
+                                            })
                                             .shadow(vec![
                                                 BoxShadow::new(
                                                     px(0.),
