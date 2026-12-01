@@ -6,7 +6,14 @@
 use std::{
     cell::{Cell, RefCell},
     rc::Rc,
+    sync::atomic::{AtomicUsize, Ordering},
 };
+
+static OPEN_CONTEXT_MENUS: AtomicUsize = AtomicUsize::new(0);
+
+pub fn has_open_context_menu() -> bool {
+    OPEN_CONTEXT_MENUS.load(Ordering::Relaxed) > 0
+}
 
 use gpui_kit::{
     assets::IconName,
@@ -641,6 +648,15 @@ struct ContextMenuSharedState {
     _subscription: Option<Subscription>,
 }
 
+impl Drop for ContextMenuSharedState {
+    fn drop(&mut self) {
+        if self.open {
+            self.open = false;
+            OPEN_CONTEXT_MENUS.fetch_sub(1, Ordering::Relaxed);
+        }
+    }
+}
+
 pub struct FolioContextMenuState {
     element: Option<AnyElement>,
     draws_menu: Rc<Cell<bool>>,
@@ -868,7 +884,10 @@ fn open_context_menu(
     let shared_dismiss = shared.clone();
     let subscription = window.subscribe(&menu, cx, move |_, _: &DismissEvent, window, _| {
         let mut state = shared_dismiss.borrow_mut();
-        state.open = false;
+        if state.open {
+            state.open = false;
+            OPEN_CONTEXT_MENUS.fetch_sub(1, Ordering::Relaxed);
+        }
         state.menu_view = None;
         state._subscription = None;
         window.refresh();
@@ -877,7 +896,10 @@ fn open_context_menu(
     {
         let mut state = shared.borrow_mut();
         state.position = position;
-        state.open = true;
+        if !state.open {
+            state.open = true;
+            OPEN_CONTEXT_MENUS.fetch_add(1, Ordering::Relaxed);
+        }
         state.menu_view = Some(menu);
         state._subscription = Some(subscription);
     }

@@ -158,6 +158,17 @@ impl Documents {
         self.drawio_panes.get(&PaneKey::tab(&self.active))
     }
 
+    pub(super) fn has_active_webview(&self) -> bool {
+        let active_key = PaneKey::tab(&self.active);
+        if self.html_panes.contains_key(&active_key) || self.drawio_panes.contains_key(&active_key) {
+            return true;
+        }
+        self.reading_panes.iter().any(|path| {
+            let key = PaneKey::reading(path);
+            self.html_panes.contains_key(&key) || self.drawio_panes.contains_key(&key)
+        })
+    }
+
     pub(super) fn open_buffer(&self, path: &str) -> Option<&DocumentBuffer> {
         self.open.get(path).map(|doc| &doc.buffer)
     }

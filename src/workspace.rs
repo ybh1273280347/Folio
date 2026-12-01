@@ -82,7 +82,19 @@ const MUTED: u32 = 0x787774;
 pub(super) const RAIL_WIDTH: f32 = 44.0;
 const CANVAS_GUTTER: f32 = 6.0;
 const CANVAS_RADIUS: f32 = 10.0;
+const SIDEBAR_MIN_WIDTH: f32 = 170.0;
+const SIDEBAR_MAX_WIDTH: f32 = 520.0;
+const SIDEBAR_COLLAPSE_THRESHOLD: f32 = 110.0;
+const SIDEBAR_PEEK_OPEN_DELAY_MS: u64 = 70;
+const SIDEBAR_PEEK_CLOSE_DELAY_MS: u64 = 130;
 const NETWORK_REAP_INTERVAL: Duration = Duration::from_secs(15);
+
+#[derive(Clone, Copy)]
+struct SidebarDragState {
+    start_x: f32,
+    start_w: f32,
+    will_collapse: bool,
+}
 
 #[derive(Clone)]
 struct SidebarResizeDrag;
@@ -255,7 +267,14 @@ pub struct Workspace {
     terminal: Entity<TerminalPane>,
     ai: Entity<AiPane>,
     right_panel: RightPanel,
-    sidebar_drag: Option<(f32, f32)>,
+    sidebar_drag: Option<SidebarDragState>,
+    sidebar_collapse_from_w: Option<f32>,
+    sidebar_peek_open: bool,
+    sidebar_peek_trigger_hovered: bool,
+    sidebar_peek_panel_hovered: bool,
+    sidebar_peek_close_scheduled: bool,
+    sidebar_peek_locked_cached: bool,
+    sidebar_peek_timer: Task<()>,
     right_panel_drag: Option<(f32, f32)>,
     log_drag: Option<(f32, f32)>,
     resize_save_task: Task<()>,
@@ -409,6 +428,13 @@ impl Workspace {
             ai,
             right_panel,
             sidebar_drag: None,
+            sidebar_collapse_from_w: None,
+            sidebar_peek_open: false,
+            sidebar_peek_trigger_hovered: false,
+            sidebar_peek_panel_hovered: false,
+            sidebar_peek_close_scheduled: false,
+            sidebar_peek_locked_cached: false,
+            sidebar_peek_timer: Task::ready(()),
             right_panel_drag: None,
             log_drag: None,
             resize_save_task: Task::ready(()),
@@ -455,9 +481,109 @@ impl Workspace {
     }
 
     fn toggle_sidebar(&mut self, cx: &mut Context<Self>) {
+        self.dismiss_sidebar_peek(cx);
         self.settings.sidebar_open = !self.settings.sidebar_open;
         self.persist_settings(cx);
         cx.notify();
+    }
+
+    fn can_peek_sidebar(&self) -> bool {
+        !self.settings.sidebar_open
+            && !self.zen_mode
+            && !self.trash.is_open()
+            && !self.documents.has_active_webview()
+    }
+
+    fn sidebar_peek_locked(&self, window: &Window, cx: &App) -> bool {
+        crate::ui::has_open_context_menu() || self.tree.is_peek_locked(window, cx)
+    }
+
+    pub(super) fn dismiss_sidebar_peek(&mut self, cx: &mut Context<Self>) {
+        let was_open = self.sidebar_peek_open;
+        self.sidebar_peek_open = false;
+        self.sidebar_peek_trigger_hovered = false;
+        self.sidebar_peek_panel_hovered = false;
+        self.sidebar_peek_close_scheduled = false;
+        self.sidebar_peek_timer = Task::ready(());
+        if was_open {
+            cx.notify();
+        }
+    }
+
+    pub(super) fn on_sidebar_peek_trigger_hover(&mut self, hovered: bool, cx: &mut Context<Self>) {
+        self.sidebar_peek_trigger_hovered = hovered;
+        if hovered {
+            if !self.can_peek_sidebar() {
+                return;
+            }
+            self.sidebar_peek_close_scheduled = false;
+            if self.sidebar_peek_open {
+                self.sidebar_peek_timer = Task::ready(());
+                return;
+            }
+            self.sidebar_peek_timer = cx.spawn(async move |this, cx| {
+                cx.background_executor()
+                    .timer(Duration::from_millis(SIDEBAR_PEEK_OPEN_DELAY_MS))
+                    .await;
+                let _ = this.update(cx, |app, cx| {
+                    if app.sidebar_peek_trigger_hovered && app.can_peek_sidebar() {
+                        app.sidebar_peek_open = true;
+                        cx.notify();
+                    }
+                });
+            });
+        } else if self.sidebar_peek_open {
+            self.schedule_sidebar_peek_close(cx);
+        } else {
+            self.sidebar_peek_timer = Task::ready(());
+        }
+    }
+
+    fn on_sidebar_peek_panel_hover(&mut self, hovered: bool, cx: &mut Context<Self>) {
+        self.sidebar_peek_panel_hovered = hovered;
+        if hovered {
+            self.sidebar_peek_close_scheduled = false;
+            self.sidebar_peek_timer = Task::ready(());
+        } else if self.sidebar_peek_open {
+            self.schedule_sidebar_peek_close(cx);
+        }
+    }
+
+    fn schedule_sidebar_peek_close(&mut self, cx: &mut Context<Self>) {
+        self.sidebar_peek_close_scheduled = true;
+        self.sidebar_peek_timer = cx.spawn(async move |this, cx| {
+            cx.background_executor()
+                .timer(Duration::from_millis(SIDEBAR_PEEK_CLOSE_DELAY_MS))
+                .await;
+            let _ = this.update(cx, |app, cx| {
+                app.sidebar_peek_close_scheduled = false;
+                if !app.sidebar_peek_open
+                    || app.sidebar_peek_trigger_hovered
+                    || app.sidebar_peek_panel_hovered
+                {
+                    return;
+                }
+                if app.sidebar_peek_locked_cached || crate::ui::has_open_context_menu() {
+                    return;
+                }
+                app.sidebar_peek_open = false;
+                cx.notify();
+            });
+        });
+    }
+
+    fn finish_sidebar_drag(&mut self, cx: &mut Context<Self>) {
+        let Some(drag) = self.sidebar_drag.take() else {
+            return;
+        };
+        if drag.will_collapse {
+            self.sidebar_collapse_from_w = Some(SIDEBAR_MIN_WIDTH);
+            self.settings.sidebar_width = drag.start_w;
+            self.settings.sidebar_open = false;
+            self.dismiss_sidebar_peek(cx);
+            self.persist_settings(cx);
+            cx.notify();
+        }
     }
 
     fn focus_active_or_workspace(&self, window: &mut Window, cx: &mut Context<Self>) {
@@ -479,6 +605,7 @@ impl Workspace {
             self.zen_mode = true;
             self.close_project_menu(cx);
             self.trash.dismiss();
+            self.dismiss_sidebar_peek(cx);
             self.settings.sidebar_open = false;
             if self.right_panel.open {
                 self.right_panel.open = false;
@@ -788,13 +915,37 @@ impl Render for Workspace {
             .filter(|file| file.path.to_lowercase().ends_with(".tex"))
             .map(|file| file.path.clone())
             .collect();
+        if self.sidebar_drag.is_some() && !cx.has_active_drag() {
+            self.finish_sidebar_drag(cx);
+        }
+        let peek_locked = self.sidebar_peek_locked(window, cx);
+        self.sidebar_peek_locked_cached = peek_locked;
+        if self.sidebar_peek_open {
+            if !self.can_peek_sidebar() {
+                self.dismiss_sidebar_peek(cx);
+            } else if !self.sidebar_peek_trigger_hovered
+                && !self.sidebar_peek_panel_hovered
+                && !peek_locked
+                && !self.sidebar_peek_close_scheduled
+            {
+                self.schedule_sidebar_peek_close(cx);
+            }
+        }
         let resize_app = cx.entity();
         let sidebar_visible = self.is_sidebar_open();
-        let sidebar_target_w = self.settings.sidebar_width.clamp(170., 520.);
+        let sidebar_will_collapse = self.sidebar_drag.is_some_and(|drag| drag.will_collapse);
+        let sidebar_target_w = self
+            .settings
+            .sidebar_width
+            .clamp(SIDEBAR_MIN_WIDTH, SIDEBAR_MAX_WIDTH);
         let right_target_w = self.settings.terminal.panel_width.clamp(280., 1600.);
-        // Both drawers resize the work area as they move. Ease into the first
-        // few frames so the edge and document do not jump together on startup.
-        let sidebar_policy = Transition::new(Duration::from_millis(240)).easing(Easing::Ease);
+        // Drag-to-collapse continues the user's closing gesture immediately;
+        // button toggles ease into the first frames so the document doesn't jump.
+        let sidebar_policy = if !sidebar_visible && self.sidebar_collapse_from_w.is_some() {
+            Transition::new(Duration::from_millis(180)).easing(Easing::EaseOut)
+        } else {
+            Transition::new(Duration::from_millis(240)).easing(Easing::Ease)
+        };
         let right_duration_ms = if !right_panel_visible && self.right_panel.snap_close {
             0
         } else {
@@ -812,8 +963,36 @@ impl Render for Workspace {
         )
         .value
         .clamp(0.0, 1.0);
+        if sidebar_visible || sidebar_progress <= 0.001 {
+            self.sidebar_collapse_from_w = None;
+        }
         let sidebar_rendered = sidebar_visible || sidebar_progress > 0.001;
-        let sidebar_now_w = sidebar_target_w * sidebar_progress;
+        let sidebar_anim_w = if !sidebar_visible {
+            self.sidebar_collapse_from_w.unwrap_or(sidebar_target_w)
+        } else {
+            sidebar_target_w
+        };
+        let sidebar_now_w = sidebar_anim_w * sidebar_progress;
+        let sidebar_opacity = if sidebar_will_collapse {
+            0.45
+        } else if !sidebar_visible && self.sidebar_collapse_from_w.is_some() {
+            0.45 * sidebar_progress
+        } else {
+            1.0
+        };
+
+        let peek_policy = Transition::new(Duration::from_millis(140)).easing(Easing::EaseOut);
+        let peek_active = !sidebar_rendered && self.sidebar_peek_open && self.can_peek_sidebar();
+        let peek_progress = transition_with_status(
+            "workspace-left-sidebar-peek-motion",
+            if peek_active { 1.0_f32 } else { 0.0_f32 },
+            peek_policy,
+            window,
+            cx,
+        )
+        .value
+        .clamp(0.0, 1.0);
+        let peek_rendered = !sidebar_rendered && (peek_active || peek_progress > 0.001);
 
         let right_progress = transition_with_status(
             "workspace-right-panel-motion",
@@ -1612,18 +1791,39 @@ impl Render for Workspace {
                         .min_h_0()
                         .on_drag_move(cx.listener(
                             |app, event: &DragMoveEvent<SidebarResizeDrag>, _, cx| {
-                                let Some((start_x, start_w)) = app.sidebar_drag else {
+                                let Some(drag) = app.sidebar_drag.as_mut() else {
                                     return;
                                 };
-                                let delta = f32::from(event.event.position.x) - start_x;
-                                let next_w = (start_w + delta).clamp(170., 520.).round();
-                                if (app.settings.sidebar_width - next_w).abs() >= 1.0 {
-                                    app.settings.sidebar_width = next_w;
-                                    app.schedule_resize_save(cx);
-                                    cx.notify();
+                                let delta = f32::from(event.event.position.x) - drag.start_x;
+                                let raw_w = drag.start_w + delta;
+                                if raw_w < SIDEBAR_COLLAPSE_THRESHOLD {
+                                    let changed = !drag.will_collapse;
+                                    drag.will_collapse = true;
+                                    if (app.settings.sidebar_width - SIDEBAR_MIN_WIDTH).abs() >= 1.0 {
+                                        app.settings.sidebar_width = SIDEBAR_MIN_WIDTH;
+                                        cx.notify();
+                                    } else if changed {
+                                        cx.notify();
+                                    }
+                                } else {
+                                    let was_collapsing = drag.will_collapse;
+                                    drag.will_collapse = false;
+                                    let next_w = raw_w
+                                        .clamp(SIDEBAR_MIN_WIDTH, SIDEBAR_MAX_WIDTH)
+                                        .round();
+                                    if (app.settings.sidebar_width - next_w).abs() >= 1.0 {
+                                        app.settings.sidebar_width = next_w;
+                                        app.schedule_resize_save(cx);
+                                        cx.notify();
+                                    } else if was_collapsing {
+                                        cx.notify();
+                                    }
                                 }
                             },
                         ))
+                        .on_drop(cx.listener(|app, _: &SidebarResizeDrag, _, cx| {
+                            app.finish_sidebar_drag(cx);
+                        }))
                         .when(!zen_mode, |row| {
                             row.child(self.render_activity_rail(window, cx))
                         })
@@ -1636,12 +1836,13 @@ impl Render for Workspace {
                                     .flex_shrink_0()
                                     .when(sidebar_progress < 0.999, |p| p.overflow_hidden())
                                     .when(!zen_mode, |p| p.pb(px(CANVAS_GUTTER)))
+                                    .when(sidebar_opacity < 0.999, |p| p.opacity(sidebar_opacity))
                                     .child(
                                         div()
                                             .relative()
-                                            .w(px(sidebar_target_w))
+                                            .w(px(sidebar_anim_w))
                                             .h_full()
-                                            .left(px(-sidebar_target_w * (1.0 - sidebar_progress)))
+                                            .left(px(-sidebar_anim_w * (1.0 - sidebar_progress)))
                                             .when(!zen_mode, |inner| inner.pr(px(CANVAS_GUTTER)))
                                             .child(canvas_card(self.render_sidebar(window, cx))),
                                     )
@@ -1659,12 +1860,18 @@ impl Render for Workspace {
                                                                 window.mouse_position().x,
                                                             );
                                                             drag_app.update(cx, |app, _| {
-                                                                app.sidebar_drag = Some((
-                                                                    start_x,
-                                                                    app.settings
-                                                                        .sidebar_width
-                                                                        .clamp(170., 520.),
-                                                                ));
+                                                                app.sidebar_drag =
+                                                                    Some(SidebarDragState {
+                                                                        start_x,
+                                                                        start_w: app
+                                                                            .settings
+                                                                            .sidebar_width
+                                                                            .clamp(
+                                                                                SIDEBAR_MIN_WIDTH,
+                                                                                SIDEBAR_MAX_WIDTH,
+                                                                            ),
+                                                                        will_collapse: false,
+                                                                    });
                                                             });
                                                             cx.new(|_| SidebarResizeDrag)
                                                         },
@@ -1686,6 +1893,73 @@ impl Render for Workspace {
                                 })
                                 .child(main_content),
                         )
+                        .when(peek_rendered, |row| {
+                            let mut peek_bg: Hsla = gpui_kit::rgb(palette.surface).into();
+                            if palette.is_dark() {
+                                peek_bg.l = (peek_bg.l + 0.04).min(1.0);
+                                peek_bg.a = 0.78;
+                            } else {
+                                peek_bg.l = (peek_bg.l + 0.03).min(1.0);
+                                peek_bg.a = 0.80;
+                            }
+                            let peek_border = if palette.is_dark() {
+                                hsla(0., 0., 1., 0.12)
+                            } else {
+                                hsla(0., 0., 0., 0.09)
+                            };
+                            let slide = -10.0 * (1.0 - peek_progress);
+                            row.child(
+                                div()
+                                    .id("sidebar-peek-overlay")
+                                    .absolute()
+                                    .top(px(4.))
+                                    .bottom(px(CANVAS_GUTTER + 4.))
+                                    .left(px(RAIL_WIDTH - 6. + slide))
+                                    .w(px(sidebar_target_w + 6.))
+                                    .pl(px(6.))
+                                    .opacity(peek_progress)
+                                    .on_hover(cx.listener(|app, hovered, _, cx| {
+                                        app.on_sidebar_peek_panel_hover(*hovered, cx);
+                                    }))
+                                    .child(
+                                        div()
+                                            .relative()
+                                            .size_full()
+                                            .min_w_0()
+                                            .min_h_0()
+                                            .bg(peek_bg)
+                                            .rounded(px(CANVAS_RADIUS + 2.))
+                                            .border_1()
+                                            .border_color(peek_border)
+                                            .overflow_hidden()
+                                            .shadow(vec![
+                                                BoxShadow::new(
+                                                    px(0.),
+                                                    px(8.),
+                                                    hsla(
+                                                        0.,
+                                                        0.,
+                                                        0.,
+                                                        if palette.is_dark() { 0.30 } else { 0.09 },
+                                                    ),
+                                                )
+                                                .blur_radius(px(20.)),
+                                                BoxShadow::new(
+                                                    px(0.),
+                                                    px(2.),
+                                                    hsla(
+                                                        0.,
+                                                        0.,
+                                                        0.,
+                                                        if palette.is_dark() { 0.16 } else { 0.04 },
+                                                    ),
+                                                )
+                                                .blur_radius(px(4.)),
+                                            ])
+                                            .child(self.render_sidebar(window, cx)),
+                                    ),
+                            )
+                        })
                 }),
             )
             .when(self.tags.is_editing(), |app| app.child(self.render_tag_editor(cx)))

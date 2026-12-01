@@ -6,7 +6,7 @@ mod surface;
 pub use input::{SearchField, TextAreaField, TextField};
 pub use menu::{
     FolioContextMenuExt, FolioDropdownMenuExt, FolioMenu, FolioMenuItem,
-    populate_editor_context_menu,
+    has_open_context_menu, populate_editor_context_menu,
 };
 pub use surface::{popover_card, scrollbar_vertical, tooltip};
 

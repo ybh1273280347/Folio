@@ -158,6 +158,13 @@ impl FileTree {
         self.file_scroll.set_offset(point(px(0.), px(0.)));
     }
 
+    pub(super) fn is_peek_locked(&self, window: &Window, cx: &App) -> bool {
+        self.name_action.is_some()
+            || self.tree_drag.is_some()
+            || (self.searching && self.search_input.read(cx).focus_handle(cx).is_focused(window))
+            || (cx.has_active_drag() && self.dragging_tree_item.load(Ordering::Relaxed))
+    }
+
     pub(super) fn name_dialog_open(&self) -> bool {
         self.name_action.is_some()
     }
@@ -1415,7 +1422,11 @@ impl Workspace {
         .tooltip(move |window, cx| {
             gpui_kit::component::tooltip::Tooltip::new(sidebar_tip.clone()).build(window, cx)
         })
+        .on_hover(cx.listener(|app, hovered, _, cx| {
+            app.on_sidebar_peek_trigger_hover(*hovered, cx);
+        }))
         .on_click(cx.listener(|app, _, _, cx| {
+            app.dismiss_sidebar_peek(cx);
             if app.trash.is_open() {
                 app.trash.dismiss();
                 if !app.settings.sidebar_open {
