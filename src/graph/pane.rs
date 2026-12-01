@@ -1034,6 +1034,7 @@ impl Render for GraphPane {
         let camera = self.camera;
         let bounds_cell = self.viewport_bounds.clone();
         let percent = (camera.zoom * 100.0).round() as u32;
+        let has_search_query = !self.local_mode && !self.filter.search_query.trim().is_empty();
 
         let focus_node = self.hovered_node.or(self.selected_node);
         let focus_neighbors: HashSet<usize> = focus_node
@@ -1061,8 +1062,10 @@ impl Render for GraphPane {
             dst_idx: usize,
             p0: (f32, f32),
             p1: (f32, f32),
+            target_radius_w: f32,
             kind: GraphEdgeKind,
             bidirectional: bool,
+            touches_match: bool,
             badge_text: Option<String>,
         }
 
@@ -1094,6 +1097,7 @@ impl Render for GraphPane {
             .visible_edges
             .iter()
             .filter_map(|&ei| {
+                // Visible edges have visible endpoints and share their snapshot indices.
                 let e = self.snapshot.edges.get(ei)?;
                 let &p0 = self.sim.positions.get(e.source)?;
                 let &p1 = self.sim.positions.get(e.target)?;
@@ -1112,8 +1116,12 @@ impl Render for GraphPane {
                     dst_idx: e.target,
                     p0,
                     p1,
+                    target_radius_w: self.node_radius_world(e.target),
                     kind: e.kind,
                     bidirectional: self.visible.directed_pairs.contains(&(e.target, e.source)),
+                    touches_match: has_search_query
+                        && (self.visible.matched_nodes.contains(&e.source)
+                            || self.visible.matched_nodes.contains(&e.target)),
                     badge_text,
                 })
             })
@@ -1138,7 +1146,6 @@ impl Render for GraphPane {
         let pane_entity = cx.entity();
         let needs_fit = self.needs_initial_fit;
         let local_mode = self.local_mode;
-        let has_search_query = !self.local_mode && !self.filter.search_query.trim().is_empty();
         let matched_empty = has_search_query && self.visible.matched_nodes.is_empty();
         let inbound_color = gpui_kit::rgb(if palette.is_dark() { 0x56b2ca } else { 0x2c8299 });
         let outbound_color = gpui_kit::rgb(palette.accent);
@@ -1200,10 +1207,6 @@ impl Render for GraphPane {
                     let touches_focus = focus_node.is_some_and(|fn_idx| {
                         edge.src_idx == fn_idx || edge.dst_idx == fn_idx
                     });
-                    let touches_match = has_search_query
-                        && (render_nodes.iter().any(|n| n.idx == edge.src_idx && n.is_matched)
-                            || render_nodes.iter().any(|n| n.idx == edge.dst_idx && n.is_matched));
-
                     let (mut color, stroke_w, show_arrow) = if is_hovered_edge {
                         let base = if edge.kind == GraphEdgeKind::CanvasAnchor {
                             canvas_edge_color
@@ -1231,7 +1234,7 @@ impl Render for GraphPane {
                             )
                         }
                     } else if has_search_query {
-                        if touches_match {
+                        if edge.touches_match {
                             (with_alpha(gpui_kit::rgb(palette.accent), 0.55), 1.4, camera.zoom > 0.9)
                         } else {
                             (with_alpha(gpui_kit::rgb(palette.muted), 0.10), 1.0, false)
@@ -1271,11 +1274,7 @@ impl Render for GraphPane {
                     }
 
                     if show_arrow {
-                        let target_r = render_nodes
-                            .iter()
-                            .find(|n| n.idx == edge.dst_idx)
-                            .map_or(7.0, |n| n.radius_w)
-                            * camera.zoom;
+                        let target_r = edge.target_radius_w * camera.zoom;
                         let tx = f32::from(curve.p1.x - curve.c2.x);
                         let ty = f32::from(curve.p1.y - curve.c2.y);
                         let tlen = (tx * tx + ty * ty).sqrt().max(1e-3);

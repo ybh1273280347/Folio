@@ -522,28 +522,22 @@ impl GraphSnapshot {
                     node_visible[i] = false;
                 }
             }
-            visible_edges.clear();
+            // Only endpoints changed. Reuse the edges that passed the attachment filter.
+            visible_edges.retain(|&ei| {
+                let edge = &self.edges[ei];
+                node_visible[edge.source] && node_visible[edge.target]
+            });
             visible_in_degree.fill(0);
             visible_out_degree.fill(0);
             for list in &mut neighbors {
                 list.clear();
             }
-            for (ei, edge) in self.edges.iter().enumerate() {
-                if !node_visible[edge.source] || !node_visible[edge.target] {
-                    continue;
-                }
-                if !filter.show_attachments && edge.kind == GraphEdgeKind::MarkdownImage {
-                    continue;
-                }
-                visible_edges.push(ei);
+            for &ei in &visible_edges {
+                let edge = &self.edges[ei];
                 visible_out_degree[edge.source] += 1;
                 visible_in_degree[edge.target] += 1;
                 neighbors[edge.source].push(edge.target);
                 neighbors[edge.target].push(edge.source);
-            }
-            for list in &mut neighbors {
-                list.sort_unstable();
-                list.dedup();
             }
         } else if filter.only_orphans {
             for i in 0..n {
@@ -559,11 +553,10 @@ impl GraphSnapshot {
             for list in &mut neighbors {
                 list.clear();
             }
-        } else {
-            for list in &mut neighbors {
-                list.sort_unstable();
-                list.dedup();
-            }
+        }
+        for list in &mut neighbors {
+            list.sort_unstable();
+            list.dedup();
         }
 
         let mut visible_nodes = Vec::new();
