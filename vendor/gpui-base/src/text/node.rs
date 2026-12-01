@@ -3012,7 +3012,15 @@ impl Paragraph {
         let children = &self.children;
         let fades = node_cx.stream_fades(fade_key);
         let backgrounds = node_cx.range_backgrounds(fade_key);
-        let mark_backgrounds = self.state.lock().expect("paragraph state").mark_backgrounds.clone();
+        let mut mark_backgrounds = self.state.lock().expect("paragraph state").mark_backgrounds.clone();
+        if node_cx.style.is_dark() {
+            let background = cx.theme().tokens.colors.background.to_rgb();
+            // Projected marks span both text and inline objects, which can draw
+            // their own ink. Keep that ink readable by tinting the shared fill.
+            for (_, color) in &mut mark_backgrounds {
+                *color = background.blend(color.to_rgb().alpha(0.30)).alpha(color.a).into();
+            }
+        }
 
         if self.should_render_inline_flow() {
             return InlineFlow::new(
