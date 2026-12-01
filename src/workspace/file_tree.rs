@@ -211,8 +211,7 @@ impl FileTree {
     }
 
     pub(super) fn reload_watched_listing(&mut self, root: &Path) -> io::Result<()> {
-        self.reload_files(root)?;
-        self.folders = files::list_folders(root).unwrap_or_default();
+        (self.files, self.folders) = files::list_project(root)?;
         if self.focused_folder.as_ref().is_some_and(|folder| !self.folders.contains(folder)) {
             self.focused_folder = None;
         }
@@ -470,8 +469,7 @@ impl Workspace {
             result = crate::annotations::relocate_annotations(&source, &target);
             if result.is_err() { break; }
         }
-        self.tree.files = files::list_files(&root)?;
-        self.tree.folders = files::list_folders(&root)?;
+        (self.tree.files, self.tree.folders) = files::list_project(&root)?;
         self.relocate_tags(&relocated, false, cx);
         self.relocate_rag_paths(&relocated, false, cx);
         self.relocate_canvas_links(&relocated, false, cx);
@@ -499,8 +497,7 @@ impl Workspace {
         self.tree.focused_folder = Some(renamed.clone());
         self.expand_ancestors(&renamed);
         // Folder-local .folio stores move with the directory.
-        self.tree.files = files::list_files(&root)?;
-        self.tree.folders = files::list_folders(&root)?;
+        (self.tree.files, self.tree.folders) = files::list_project(&root)?;
         let relocated = [(dragged.0.clone(), renamed.clone())];
         self.relocate_tags(&relocated, true, cx);
         self.relocate_rag_paths(&relocated, true, cx);
@@ -927,8 +924,7 @@ impl Workspace {
             NameAction::Create => {
                 let root = PathBuf::from(&self.projects.directory().expect("file creation has a directory").folder);
                 files::create_file(&root, &name)?;
-                self.tree.files = files::list_files(&root)?;
-                self.tree.folders = files::list_folders(&root).unwrap_or_default();
+                (self.tree.files, self.tree.folders) = files::list_project(&root)?;
                 self.mark_graph_dirty(cx);
                 let normalized = name.trim().replace('\\', "/");
                 let file = self.tree.files
@@ -942,8 +938,7 @@ impl Workspace {
             NameAction::CreateFolder => {
                 let root = PathBuf::from(&self.projects.directory().expect("folder creation has a directory").folder);
                 files::create_folder(&root, &name)?;
-                self.tree.files = files::list_files(&root)?;
-                self.tree.folders = files::list_folders(&root).unwrap_or_default();
+                (self.tree.files, self.tree.folders) = files::list_project(&root)?;
                 let created = name
                     .trim()
                     .trim_matches(['/', '\\'])
@@ -958,8 +953,7 @@ impl Workspace {
                 let renamed = files::rename_folder(&root, &folder_path, &name)?;
                 if renamed != folder_path {
                     self.relocate_folder_state(&folder_path, &renamed, window, cx);
-                    self.tree.files = files::list_files(&root)?;
-                    self.tree.folders = files::list_folders(&root)?;
+                    (self.tree.files, self.tree.folders) = files::list_project(&root)?;
                     let relocated = [(folder_path, renamed)];
                     self.relocate_tags(&relocated, true, cx);
                     self.relocate_rag_paths(&relocated, true, cx);

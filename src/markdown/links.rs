@@ -7,12 +7,12 @@
 use crate::canvas::anchor::remap_rel_path;
 use crate::files;
 use markdown::mdast::Node;
-use rusqlite::{Connection, OpenFlags, TransactionBehavior, params};
+use rusqlite::{Connection, TransactionBehavior, params};
 use std::{
     collections::{BTreeMap, BTreeSet},
     fs,
     path::{Path, PathBuf},
-    time::{Duration, UNIX_EPOCH},
+    time::UNIX_EPOCH,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -723,19 +723,9 @@ const LINK_INDEX_VERSION: i64 = 1;
 const TARGET_COLLATION: &str = if cfg!(windows) { "NOCASE" } else { "BINARY" };
 
 fn open_links_db(db_path: &Path, create: bool) -> Result<Option<Connection>, String> {
-    if !db_path.exists() && !create {
+    let Some(conn) = crate::storage::open_metadata_index(db_path, create)? else {
         return Ok(None);
-    }
-    if create && let Some(parent) = db_path.parent() {
-        fs::create_dir_all(parent).map_err(|e| e.to_string())?;
-    }
-    let mut flags = OpenFlags::SQLITE_OPEN_READ_WRITE;
-    if create {
-        flags |= OpenFlags::SQLITE_OPEN_CREATE;
-    }
-    let conn = Connection::open_with_flags(db_path, flags).map_err(|e| e.to_string())?;
-    conn.busy_timeout(Duration::from_millis(250))
-        .map_err(|e| e.to_string())?;
+    };
     conn.execute_batch(&format!(
         "CREATE TABLE IF NOT EXISTS markdown_links (
             source_path TEXT NOT NULL,

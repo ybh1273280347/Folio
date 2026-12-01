@@ -361,6 +361,35 @@ fn hsla_to_hex(color: Hsla) -> String {
     )
 }
 
+fn block_kind_menu_row(id: impl Into<ElementId>, label: &'static str, icon: IconName) -> Stateful<Div> {
+    div()
+        .id(id)
+        .flex()
+        .items_center()
+        .gap_2()
+        .px_2()
+        .h(px(32.))
+        .rounded(px(5.))
+        .cursor_pointer()
+        .text_xs()
+        .text_color(rgb(0x37352f))
+        .hover(|s| s.bg(rgb(0xefefed)))
+        .active(|s| s.bg(rgb(crate::ui::PRESSED_BG)))
+        .child(
+            div()
+                .size(px(22.))
+                .rounded(px(4.))
+                .bg(rgb(0xffffff))
+                .border_1()
+                .border_color(rgb(0xe8e7e3))
+                .flex()
+                .items_center()
+                .justify_center()
+                .child(crate::ui::icon(icon).w(px(13.)).h(px(13.))),
+        )
+        .child(label)
+}
+
 struct OutlineHeading {
     range: Range<usize>,
     line: usize,
@@ -3347,33 +3376,7 @@ impl MarkdownPane {
             ];
             let rows = turn_items.iter().map(|(id, label, ic)| {
                 let cmd_id = *id;
-                div()
-                    .id(SharedString::from(format!("turn-into-{cmd_id}")))
-                    .flex()
-                    .items_center()
-                    .gap_2()
-                    .px_2()
-                    .h(px(32.))
-                    .rounded(px(5.))
-                    .cursor_pointer()
-                    .text_xs()
-                    .text_color(rgb(0x37352f))
-                    .hover(|s| s.bg(rgb(0xefefed)))
-                    .active(|s| s.bg(rgb(crate::ui::PRESSED_BG)))
-                    .child(
-                        div()
-                            .w(px(22.))
-                            .h(px(22.))
-                            .rounded(px(4.))
-                            .bg(rgb(0xffffff))
-                            .border_1()
-                            .border_color(rgb(0xe8e7e3))
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .child(crate::ui::icon(*ic).w(px(13.)).h(px(13.))),
-                    )
-                    .child(*label)
+                block_kind_menu_row(SharedString::from(format!("turn-into-{cmd_id}")), label, *ic)
                     .on_click(cx.listener(move |pane, _, window, cx| {
                         pane.show_turn_into = false;
                         pane.execute_slash_command(cmd_id, 0, window, cx);
@@ -4238,33 +4241,7 @@ impl MarkdownPane {
             ];
             let rows = items.iter().enumerate().map(|(ix, (label, cmd, ic))| {
                 let command = cmd.clone();
-                div()
-                    .id(("block-menu-item", ix))
-                    .flex()
-                    .items_center()
-                    .gap_2()
-                    .px_2()
-                    .h(px(32.))
-                    .rounded(px(5.))
-                    .cursor_pointer()
-                    .text_xs()
-                    .text_color(rgb(0x37352f))
-                    .hover(|s| s.bg(rgb(0xefefed)))
-                    .active(|s| s.bg(rgb(crate::ui::PRESSED_BG)))
-                    .child(
-                        div()
-                            .w(px(22.))
-                            .h(px(22.))
-                            .rounded(px(4.))
-                            .bg(rgb(0xffffff))
-                            .border_1()
-                            .border_color(rgb(0xe8e7e3))
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .child(crate::ui::icon(*ic).w(px(13.)).h(px(13.))),
-                    )
-                    .child(*label)
+                block_kind_menu_row(("block-menu-item", ix), label, *ic)
                     .on_click(cx.listener(move |pane, _, window, cx| {
                         pane.block_menu_for = None;
                         pane.visual_editor.update(cx, |editor, cx| {

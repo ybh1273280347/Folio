@@ -1,7 +1,7 @@
 //! On-demand WebView2 HTML viewer backed by gpui-webview and wry.
 //! Local relative assets (CSS, JS, images) are served via WebView2's native
 //! virtual host mapping (`SetVirtualHostNameToFolderMapping`).
-use super::{apply_virtual_host_mapping, finish_child_webview, new_base_builder, parent_window_handle};
+use super::{apply_virtual_host_mapping, finish_child_webview, new_base_builder, parent_window_handle, set_child_visible};
 use crate::theme::color as rgb;
 use crate::ui;
 use gpui::{EventEmitter, FocusHandle, Focusable, Subscription};
@@ -115,16 +115,7 @@ impl HtmlPane {
             self.ensure_webview(window, cx);
         }
         if let Some(webview) = &self.webview {
-            let currently_visible = webview.read(cx).visible();
-            if currently_visible != visible {
-                webview.update(cx, |view, _| {
-                    if visible {
-                        view.show();
-                    } else {
-                        view.hide();
-                    }
-                });
-            }
+            set_child_visible(webview, visible, cx);
         }
     }
 

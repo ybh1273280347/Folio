@@ -266,7 +266,21 @@ pub fn validate_folder(folder: &Path) -> io::Result<PathBuf> {
 }
 
 pub fn list_files(root: &Path) -> io::Result<Vec<ProjectFile>> {
-    fn visit(root: &Path, current: &Path, files: &mut Vec<ProjectFile>) -> io::Result<()> {
+    list_project_entries(root, None)
+}
+
+/// Lists supported files and all visible folders, including empty folders, from one walk.
+pub fn list_project(root: &Path) -> io::Result<(Vec<ProjectFile>, Vec<String>)> {
+    let mut folders = Vec::new();
+    let files = list_project_entries(root, Some(&mut folders))?;
+    folders.sort_by_cached_key(|path| (path.to_lowercase(), path.clone()));
+    Ok((files, folders))
+}
+
+fn list_project_entries(root: &Path, mut folders: Option<&mut Vec<String>>) -> io::Result<Vec<ProjectFile>> {
+    fn visit(
+        root: &Path, current: &Path, files: &mut Vec<ProjectFile>, folders: &mut Option<&mut Vec<String>>,
+    ) -> io::Result<()> {
         for entry in fs::read_dir(current)? {
             let entry = entry?;
             let file_type = entry.file_type()?;
@@ -276,17 +290,17 @@ pub fn list_files(root: &Path) -> io::Result<Vec<ProjectFile>> {
             if file_type.is_dir()
                 && !EXCLUDED_DIRECTORIES.contains(&entry.file_name().to_string_lossy().as_ref())
             {
-                visit(root, &entry.path(), files)?;
+                let path = entry.path();
+                if let Some(folders) = folders.as_deref_mut() {
+                    folders.push(project_entry_path(root, &path));
+                }
+                visit(root, &path, files, folders)?;
             } else if file_type.is_file() {
                 let entry_path = entry.path();
                 let Some(kind) = relevant_kind(&entry_path) else {
                     continue;
                 };
-                let path = entry_path
-                    .strip_prefix(root)
-                    .expect("walked from project root")
-                    .to_string_lossy()
-                    .replace('\\', "/");
+                let path = project_entry_path(root, &entry_path);
                 files.push(ProjectFile { kind, path });
             }
         }
@@ -295,14 +309,16 @@ pub fn list_files(root: &Path) -> io::Result<Vec<ProjectFile>> {
 
     let root = dunce::canonicalize(root)?;
     let mut files = Vec::new();
-    visit(&root, &root, &mut files)?;
-    files.sort_by(|left, right| {
-        left.path
-            .to_lowercase()
-            .cmp(&right.path.to_lowercase())
-            .then_with(|| left.path.cmp(&right.path))
-    });
+    visit(&root, &root, &mut files, &mut folders)?;
+    files.sort_by_cached_key(|file| (file.path.to_lowercase(), file.path.clone()));
     Ok(files)
+}
+
+fn project_entry_path(root: &Path, path: &Path) -> String {
+    path.strip_prefix(root)
+        .expect("walked from project root")
+        .to_string_lossy()
+        .replace('\\', "/")
 }
 
 /// The lowercase SHA-256 used by persisted fingerprints and document version checks.
@@ -535,41 +551,6 @@ pub fn rename_file(root: &Path, relative: &str, name: &str) -> io::Result<String
         || name.to_owned(),
         |parent| format!("{}/{}", parent.to_string_lossy().replace('\\', "/"), name),
     ))
-}
-
-pub fn list_folders(root: &Path) -> io::Result<Vec<String>> {
-    fn visit(root: &Path, current: &Path, folders: &mut Vec<String>) -> io::Result<()> {
-        for entry in fs::read_dir(current)? {
-            let entry = entry?;
-            let file_type = entry.file_type()?;
-            if file_type.is_symlink() {
-                continue;
-            }
-            if file_type.is_dir()
-                && !EXCLUDED_DIRECTORIES.contains(&entry.file_name().to_string_lossy().as_ref())
-            {
-                let path = entry
-                    .path()
-                    .strip_prefix(root)
-                    .expect("walked from project root")
-                    .to_string_lossy()
-                    .replace('\\', "/");
-                folders.push(path);
-                visit(root, &entry.path(), folders)?;
-            }
-        }
-        Ok(())
-    }
-
-    let root = dunce::canonicalize(root)?;
-    let mut folders = Vec::new();
-    visit(&root, &root, &mut folders)?;
-    folders.sort_by(|left, right| {
-        left.to_lowercase()
-            .cmp(&right.to_lowercase())
-            .then_with(|| left.cmp(right))
-    });
-    Ok(folders)
 }
 
 pub fn create_folder(root: &Path, relative: &str) -> io::Result<()> {
@@ -805,12 +786,14 @@ mod tests {
         let temp = tempdir().unwrap();
         fs::create_dir_all(temp.path().join("chapters")).unwrap();
         fs::create_dir_all(temp.path().join("build")).unwrap();
+        fs::create_dir_all(temp.path().join("Appendices/empty")).unwrap();
         fs::write(temp.path().join("chapters/intro.tex"), "source").unwrap();
         fs::write(temp.path().join("image.png"), "asset").unwrap();
         fs::write(temp.path().join("build/ignored.tex"), "generated").unwrap();
         fs::write(temp.path().join("notes.exe"), "unsupported").unwrap();
 
-        let files = list_files(temp.path()).unwrap();
+        let (files, folders) = list_project(temp.path()).unwrap();
+        assert_eq!(folders, ["Appendices", "Appendices/empty", "chapters"]);
         assert_eq!(
             files
                 .iter()

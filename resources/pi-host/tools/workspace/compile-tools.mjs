@@ -1,5 +1,6 @@
 /** Folio compiles TeX sources via its native latexmk pipeline; the SDK only transports requests. */
 import { Type } from '@sinclair/typebox';
+import { toolResult } from './bridge.mjs';
 
 const text = Type.String({ minLength: 1 });
 const engine = Type.Union(['xelatex', 'pdflatex', 'lualatex'].map(value => Type.Literal(value)));
@@ -30,14 +31,7 @@ export function compileTools(request) {
         },
         { additionalProperties: false },
       ),
-      execute: async (_id, params, signal) => {
-        const result = await request('compile_tex', params, signal);
-        return {
-          content: [{ type: 'text', text: JSON.stringify(result) }],
-          details: result,
-          isError: result.status !== 'ok',
-        };
-      },
+      execute: async (_id, params, signal) => toolResult(await request('compile_tex', params, signal)),
     },
   ];
 }

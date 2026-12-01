@@ -2,6 +2,67 @@
 
 use super::*;
 
+pub(super) fn markdown_toolbar_actions(
+    mut bar: Div,
+    pane: &Entity<MarkdownPane>,
+    annotations_id: impl Into<ElementId>,
+    copy_id: impl Into<ElementId>,
+    source_id: impl Into<ElementId>,
+    palette: crate::theme::Palette,
+    cx: &App,
+) -> Div {
+    let count = pane.read(cx).annotation_count();
+    if count > 0 {
+        let drawer_pane = pane.clone();
+        bar = bar.child(
+            div()
+                .id(annotations_id)
+                .px_2p5()
+                .h(px(24.))
+                .rounded_full()
+                .bg(rgb(0xfef9c3))
+                .border_1()
+                .border_color(rgb(0xfde047))
+                .flex()
+                .items_center()
+                .gap_1()
+                .cursor_pointer()
+                .hover(|s| s.bg(rgb(0xfef08a)))
+                .active(|s| s.bg(rgb(0xfde047)))
+                .text_size(px(12.))
+                .text_color(rgb(0x854d0e))
+                .child(crate::ui::icon(IconName::MessageSquareText).size(px(14.)))
+                .child(format!("{count}"))
+                .on_click(move |_, _, cx| {
+                    drawer_pane.update(cx, |pane, cx| pane.toggle_annotations_drawer(cx));
+                }),
+        );
+    }
+    let is_source = pane.read(cx).is_source();
+    let copy_pane = pane.clone();
+    let source_pane = pane.clone();
+    bar.child(crate::ui::copy_document_button(copy_id, move |cx| copy_pane.read(cx).source_text()))
+        .child(
+            Button::new(source_id)
+                .ghost()
+                .compact()
+                .with_size(px(16.))
+                .w(px(26.))
+                .h(px(26.))
+                .rounded(px(6.))
+                .when(is_source, |b| b.bg(gpui_kit::rgb(palette.selection)))
+                .icon(crate::ui::icon(IconName::CodeXml).size(px(15.)))
+                .tooltip(if is_source {
+                    crate::i18n::workspace::TOOLTIP_SWITCH_WYSIWYG.get()
+                } else {
+                    crate::i18n::workspace::TOOLTIP_SWITCH_SOURCE.get()
+                })
+                .on_click(move |_, window, cx| {
+                    source_pane.update(cx, |pane, cx| pane.toggle_source(window, cx));
+                }),
+        )
+}
+
 impl Workspace {
     fn render_editor_tab_bar(&self, show_background: bool, cx: &mut Context<Self>) -> AnyElement {
         let fg_alpha = |hex: u32, alpha: f32| -> Rgba {
@@ -333,60 +394,11 @@ impl Workspace {
         if !special_open
             && let Some(md_pane) = self.documents.markdown_panes.get(&PaneKey::tab(&self.documents.active))
         {
-            let count = md_pane.read(cx).annotation_count();
-            if count > 0 {
-                let drawer_pane = md_pane.clone();
-                bar = bar.child(
-                    div()
-                        .id("md-annotations-pill")
-                        .px_2p5()
-                        .h(px(24.))
-                        .rounded_full()
-                        .bg(rgb(0xfef9c3))
-                        .border_1()
-                        .border_color(rgb(0xfde047))
-                        .flex()
-                        .items_center()
-                        .gap_1()
-                        .cursor_pointer()
-                        .hover(|s| s.bg(rgb(0xfef08a)))
-                        .active(|s| s.bg(rgb(0xfde047)))
-                        .text_size(px(12.))
-                        .text_color(rgb(0x854d0e))
-                        .child(crate::ui::icon(IconName::MessageSquareText).size(px(14.)))
-                        .child(format!("{count}"))
-                        .on_click(move |_, _, cx| {
-                            drawer_pane.update(cx, |pane, cx| pane.toggle_annotations_drawer(cx));
-                        }),
-                );
-            }
-            let copy_pane = md_pane.clone();
-            let source_pane = md_pane.clone();
-            let is_source = md_pane.read(cx).is_source();
-            bar = bar
-                .child(crate::ui::copy_document_button(
-                    SharedString::from(format!("md-copy-document:{}", self.documents.active)),
-                    move |cx| copy_pane.read(cx).source_text(),
-                ))
-                .child(
-                    Button::new("md-tab-source")
-                        .ghost()
-                        .compact()
-                        .with_size(px(16.))
-                        .w(px(26.))
-                        .h(px(26.))
-                        .rounded(px(6.))
-                        .when(is_source, |b| b.bg(gpui_kit::rgb(palette.selection)))
-                        .icon(crate::ui::icon(IconName::CodeXml).size(px(15.)))
-                        .tooltip(if is_source {
-                            crate::i18n::workspace::TOOLTIP_SWITCH_WYSIWYG.get()
-                        } else {
-                            crate::i18n::workspace::TOOLTIP_SWITCH_SOURCE.get()
-                        })
-                        .on_click(move |_, window, cx| {
-                            source_pane.update(cx, |pane, cx| pane.toggle_source(window, cx));
-                        }),
-                );
+            bar = markdown_toolbar_actions(
+                bar, md_pane, "md-annotations-pill",
+                SharedString::from(format!("md-copy-document:{}", self.documents.active)),
+                "md-tab-source", palette, cx,
+            );
         } else if !special_open
             && Self::is_canvas_path(&self.documents.active)
             && let Some(canvas_pane) = self.documents.canvas_panes.get(&PaneKey::tab(&self.documents.active))

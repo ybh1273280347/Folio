@@ -2436,60 +2436,13 @@ impl Workspace {
         titlebar = titlebar.child(tab_pill).child(div().flex_1().min_w(px(4.)));
 
         if let Some(md_pane) = markdown {
-            let count = md_pane.read(cx).annotation_count();
-            if count > 0 {
-                let drawer_pane = md_pane.clone();
-                titlebar = titlebar.child(
-                    div()
-                        .id(SharedString::from(format!("reading-md-annotations-{path}")))
-                        .px_2p5()
-                        .h(px(24.))
-                        .rounded_full()
-                        .bg(rgb(0xfef9c3))
-                        .border_1()
-                        .border_color(rgb(0xfde047))
-                        .flex()
-                        .items_center()
-                        .gap_1()
-                        .cursor_pointer()
-                        .hover(|s| s.bg(rgb(0xfef08a)))
-                        .active(|s| s.bg(rgb(0xfde047)))
-                        .text_size(px(12.))
-                        .text_color(rgb(0x854d0e))
-                        .child(crate::ui::icon(IconName::MessageSquareText).size(px(14.)))
-                        .child(format!("{count}"))
-                        .on_click(move |_, _, cx| {
-                            drawer_pane.update(cx, |pane, cx| pane.toggle_annotations_drawer(cx));
-                        }),
-                );
-            }
-            let copy_pane = md_pane.clone();
-            let source_pane = md_pane.clone();
-            let is_source = md_pane.read(cx).is_source();
-            titlebar = titlebar
-                .child(crate::ui::copy_document_button(
-                    SharedString::from(format!("reading-md-copy-{path}")),
-                    move |cx| copy_pane.read(cx).source_text(),
-                ))
-                .child(
-                    Button::new(SharedString::from(format!("reading-md-source-{path}")))
-                        .ghost()
-                        .compact()
-                        .with_size(px(16.))
-                        .w(px(26.))
-                        .h(px(26.))
-                        .rounded(px(6.))
-                        .when(is_source, |b| b.bg(gpui_kit::rgb(palette.selection)))
-                        .icon(crate::ui::icon(IconName::CodeXml).size(px(15.)))
-                        .tooltip(if is_source {
-                            crate::i18n::workspace::TOOLTIP_SWITCH_WYSIWYG.get()
-                        } else {
-                            crate::i18n::workspace::TOOLTIP_SWITCH_SOURCE.get()
-                        })
-                        .on_click(move |_, window, cx| {
-                            source_pane.update(cx, |pane, cx| pane.toggle_source(window, cx));
-                        }),
-                );
+            titlebar = view::markdown_toolbar_actions(
+                titlebar, md_pane,
+                SharedString::from(format!("reading-md-annotations-{path}")),
+                SharedString::from(format!("reading-md-copy-{path}")),
+                SharedString::from(format!("reading-md-source-{path}")),
+                palette, cx,
+            );
         } else if is_pdf {
             let source = source.clone();
             titlebar = titlebar.child(

@@ -1,11 +1,10 @@
 //! Derived SQLite index for canvas backlinks and path relocation inside `.folio/metadata.sqlite3`.
 
 use super::{anchor::remap_rel_path, model::CanvasDocument};
-use rusqlite::{Connection, OpenFlags, TransactionBehavior, params};
+use rusqlite::{Connection, TransactionBehavior, params};
 use std::{
     fs, io,
     path::{Path, PathBuf},
-    time::Duration,
 };
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -24,19 +23,9 @@ pub fn metadata_db_path(project_root: Option<&Path>) -> io::Result<PathBuf> {
 }
 
 fn open_links_db(db_path: &Path, create: bool) -> Result<Option<Connection>, String> {
-    if !db_path.exists() && !create {
+    let Some(conn) = crate::storage::open_metadata_index(db_path, create)? else {
         return Ok(None);
-    }
-    if create && let Some(parent) = db_path.parent() {
-        fs::create_dir_all(parent).map_err(|e| e.to_string())?;
-    }
-    let mut flags = OpenFlags::SQLITE_OPEN_READ_WRITE;
-    if create {
-        flags |= OpenFlags::SQLITE_OPEN_CREATE;
-    }
-    let conn = Connection::open_with_flags(db_path, flags).map_err(|e| e.to_string())?;
-    conn.busy_timeout(Duration::from_millis(250))
-        .map_err(|e| e.to_string())?;
+    };
     conn.execute_batch(
         "CREATE TABLE IF NOT EXISTS canvas_links (
             canvas_path TEXT NOT NULL,

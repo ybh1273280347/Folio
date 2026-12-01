@@ -348,8 +348,7 @@ impl Workspace {
         // Keep the active project's documents and watcher usable until the new root
         // has a working watcher and a complete directory listing.
         let watcher = DocumentWatch::new(Some(root))?;
-        let files = files::list_files(root)?;
-        let folders = files::list_folders(root)?;
+        let (files, folders) = files::list_project(root)?;
         let previous_pdf = storage::data_directory()?
             .join("builds")
             .join(&project.id)

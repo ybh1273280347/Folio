@@ -512,6 +512,30 @@ fn fg_alpha(hex: u32, alpha: f32) -> Rgba {
     color
 }
 
+fn filter_chip(
+    id: &'static str, active: bool, palette: crate::theme::Palette, hover_bg: Rgba, text_size: f32,
+) -> Stateful<Div> {
+    div()
+        .id(id)
+        .h(px(22.))
+        .px_2()
+        .rounded(px(5.))
+        .flex()
+        .items_center()
+        .gap_1()
+        .text_size(px(text_size))
+        .cursor_pointer()
+        .when(active, |el| {
+            el.bg(fg_alpha(palette.accent, 0.13))
+                .text_color(gpui_kit::rgb(palette.accent))
+                .font_medium()
+        })
+        .when(!active, |el| {
+            el.text_color(gpui_kit::rgb(palette.muted))
+                .hover(move |s| s.bg(hover_bg).text_color(gpui_kit::rgb(palette.text)))
+        })
+}
+
 fn mix_color(base: u32, tint: u32, weight: f32) -> Rgba {
     let w = weight.clamp(0.0, 1.0);
     let mix = |shift: u32| -> f32 {
@@ -1086,26 +1110,7 @@ impl Workspace {
         let total_doc_count = kb.stats.as_ref().map_or(0, |s| s.indexed_files);
 
         let chip = |id: &'static str, filter_val: KbFilter, icon: Option<IconName>, label: &'static str| {
-            let active = kb.filter == filter_val;
-            div()
-                .id(id)
-                .h(px(22.))
-                .px_2()
-                .rounded(px(5.))
-                .flex()
-                .items_center()
-                .gap_1()
-                .text_size(px(t.meta))
-                .cursor_pointer()
-                .when(active, |el| {
-                    el.bg(fg_alpha(palette.accent, 0.13))
-                        .text_color(gpui_kit::rgb(palette.accent))
-                        .font_medium()
-                })
-                .when(!active, |el| {
-                    el.text_color(gpui_kit::rgb(palette.muted))
-                        .hover(move |s| s.bg(hover_bg).text_color(gpui_kit::rgb(palette.text)))
-                })
+            filter_chip(id, kb.filter == filter_val, palette, hover_bg, t.meta)
                 .on_click(cx.listener(move |app, _, _, cx| {
                     if app.right_panel.kb.filter == filter_val {
                         return;
@@ -1994,31 +1999,13 @@ impl Workspace {
                     ),
             );
 
-        let filter_chip = |id: &'static str,
+        let pdf_filter_chip = |id: &'static str,
                            val: PdfManagerFilter,
                            prefix: Option<AnyElement>,
                            label: &'static str,
                            count: usize| {
             let active = kb.pdf_filter == val;
-            div()
-                .id(id)
-                .h(px(22.))
-                .px_2()
-                .rounded(px(5.))
-                .flex()
-                .items_center()
-                .gap_1()
-                .text_size(px(t.meta))
-                .cursor_pointer()
-                .when(active, |el| {
-                    el.bg(fg_alpha(palette.accent, 0.13))
-                        .text_color(gpui_kit::rgb(palette.accent))
-                        .font_medium()
-                })
-                .when(!active, |el| {
-                    el.text_color(gpui_kit::rgb(palette.muted))
-                        .hover(move |s| s.bg(hover_bg).text_color(gpui_kit::rgb(palette.text)))
-                })
+            filter_chip(id, active, palette, hover_bg, t.meta)
                 .on_click(cx.listener(move |app, _, _, cx| {
                     app.right_panel.kb.pdf_filter = val;
                     cx.notify();
@@ -2057,14 +2044,14 @@ impl Workspace {
                     .items_center()
                     .flex_wrap()
                     .gap_0p5()
-                    .child(filter_chip(
+                    .child(pdf_filter_chip(
                         "pdf-f-all",
                         PdfManagerFilter::All,
                         None,
                         rp::KB_FILTER_ALL.get(),
                         total_count,
                     ))
-                    .child(filter_chip(
+                    .child(pdf_filter_chip(
                         "pdf-f-ocr",
                         PdfManagerFilter::NeedsOcr,
                         Some(
@@ -2077,7 +2064,7 @@ impl Workspace {
                         rp::KB_PDF_FILTER_NEEDS_OCR.get(),
                         red_count,
                     ))
-                    .child(filter_chip(
+                    .child(pdf_filter_chip(
                         "pdf-f-complete",
                         PdfManagerFilter::Complete,
                         Some(
@@ -2089,7 +2076,7 @@ impl Workspace {
                         rp::KB_PDF_FILTER_COMPLETE.get(),
                         complete_count,
                     ))
-                    .child(filter_chip(
+                    .child(pdf_filter_chip(
                         "pdf-f-acc",
                         PdfManagerFilter::Accurate,
                         Some(

@@ -21,22 +21,14 @@ use gpui_kit::{
 use image::Frame;
 
 use crate::theme::color as rgb;
+use super::viewport::{self, WHEEL_ZOOM_STEP, ZoomMode};
 
 const MUTED: u32 = 0x787774;
 
-const MIN_SCALE: f32 = 0.1;
-const MAX_SCALE: f32 = 16.0;
 const ZOOM_STEP: f32 = 1.2;
-const WHEEL_ZOOM_STEP: f32 = 1.12;
 const LINE_SCROLL_PX: f32 = 36.0;
 const FIT_PADDING: f32 = 48.0;
 const MAX_SVG_RASTER_DIM: f32 = 4096.0;
-
-#[derive(Clone, Copy, Debug, PartialEq)]
-enum ZoomMode {
-    Fit,
-    Custom(f32),
-}
 
 pub struct ImagePane {
     path: PathBuf,
@@ -154,76 +146,27 @@ impl ImagePane {
         }
     }
 
-    fn fit_scale(&self) -> f32 {
-        let Some((nw, nh)) = self.natural_size else {
-            return 1.0;
-        };
-        let bounds = self.viewport_bounds.get();
-        let vw = f32::from(bounds.size.width);
-        let vh = f32::from(bounds.size.height);
-        if vw <= 1.0 || vh <= 1.0 || nw <= 0.0 || nh <= 0.0 {
-            return 1.0;
-        }
-        let avail_w = (vw - FIT_PADDING).max(32.0);
-        let avail_h = (vh - FIT_PADDING).max(32.0);
-        (avail_w / nw).min(avail_h / nh).clamp(MIN_SCALE, 4.0)
-    }
-
     fn effective_scale(&self) -> f32 {
-        match self.zoom_mode {
-            ZoomMode::Fit => self.fit_scale(),
-            ZoomMode::Custom(scale) => scale.clamp(MIN_SCALE, MAX_SCALE),
-        }
+        self.zoom_mode.scale(|| self.natural_size.map_or(1.0, |size| {
+            viewport::fit_scale(self.viewport_bounds.get(), size, FIT_PADDING, 32.0)
+        }))
     }
 
     fn clamp_pan(&self, pan: Point<Pixels>, scale: f32) -> Point<Pixels> {
         let Some((nw, nh)) = self.natural_size else {
             return Point::default();
         };
-        let bounds = self.viewport_bounds.get();
-        let vw = f32::from(bounds.size.width);
-        let vh = f32::from(bounds.size.height);
-        if vw <= 1.0 || vh <= 1.0 {
-            return pan;
-        }
-        let rw = nw * scale;
-        let rh = nh * scale;
-        // Always keep at least 64px (or half the image if smaller) reachable inside the viewport.
-        let keep_x = (rw * 0.5).min(64.0);
-        let keep_y = (rh * 0.5).min(64.0);
-        let limit_x = ((vw + rw) * 0.5 - keep_x).max(0.0);
-        let limit_y = ((vh + rh) * 0.5 - keep_y).max(0.0);
-        point(
-            px(f32::from(pan.x).clamp(-limit_x, limit_x)),
-            px(f32::from(pan.y).clamp(-limit_y, limit_y)),
-        )
+        viewport::clamp_pan(self.viewport_bounds.get(), pan, nw * scale, nh * scale)
     }
 
     fn zoom_to_at(&mut self, new_scale: f32, anchor: Option<Point<Pixels>>, cx: &mut Context<Self>) {
         let old_scale = self.effective_scale();
-        let new_scale = new_scale.clamp(MIN_SCALE, MAX_SCALE);
-        if (new_scale - old_scale).abs() < 0.0001 && matches!(self.zoom_mode, ZoomMode::Custom(_)) {
-            return;
+        if let Some((scale, pan)) = self.zoom_mode.zoom_to(
+            old_scale, new_scale, self.pan, anchor, self.viewport_bounds.get(),
+        ) {
+            self.pan = self.clamp_pan(pan, scale);
+            cx.notify();
         }
-        let bounds = self.viewport_bounds.get();
-        let new_pan = if let Some(pos) = anchor
-            && f32::from(bounds.size.width) > 1.0
-            && f32::from(bounds.size.height) > 1.0
-        {
-            let center = bounds.center();
-            let cursor_rel = point(pos.x - center.x, pos.y - center.y);
-            let ratio = new_scale / old_scale.max(0.001);
-            point(
-                cursor_rel.x - (cursor_rel.x - self.pan.x) * ratio,
-                cursor_rel.y - (cursor_rel.y - self.pan.y) * ratio,
-            )
-        } else {
-            let ratio = new_scale / old_scale.max(0.001);
-            point(self.pan.x * ratio, self.pan.y * ratio)
-        };
-        self.zoom_mode = ZoomMode::Custom(new_scale);
-        self.pan = self.clamp_pan(new_pan, new_scale);
-        cx.notify();
     }
 
     fn zoom_by(&mut self, factor: f32, anchor: Option<Point<Pixels>>, cx: &mut Context<Self>) {
