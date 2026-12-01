@@ -467,7 +467,6 @@ fn register_fold_surfaces(
                             .flex_row()
                             .items_center()
                             .gap(px(6.))
-                            .when_some(gap_adjustment, |header, margin| header.mb(margin))
                             .rounded(px(4.))
                             .px(px(4.))
                             .ml(px(-4.))
@@ -493,6 +492,8 @@ fn register_fold_surfaces(
                             .flex_row()
                             .items_center()
                             .gap(px(6.))
+                            // Apply the gap correction below the row so it cannot shift the centered trigger.
+                            .when_some(gap_adjustment, |header, margin| header.mb(margin))
                             .when(has_body, |this| this.pb(px(6. * body_fraction)))
                             .child(trigger)
                     })
