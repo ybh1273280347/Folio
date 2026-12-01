@@ -1,13 +1,11 @@
 /** Folio owns annotation placement and persistence; the SDK only transports requests. */
 import { Type } from '@sinclair/typebox';
+import { toolResult } from './bridge.mjs';
 
 export function annotationTools(request) {
   const path = Type.String({ minLength: 1, description: '当前活动项目内的 Markdown 或 PDF 路径，可用相对路径或项目内绝对路径。' });
   const id = Type.Integer({ minimum: 1, description: '目标文件最近一次 folio_annotations_list 返回的批注 ID。' });
-  const execute = operation => async (_id, params, signal) => {
-    const result = await request(operation, params, signal);
-    return { content: [{ type: 'text', text: JSON.stringify(result) }], details: result, isError: result.status !== 'ok' };
-  };
+  const execute = operation => async (_id, params, signal) => toolResult(await request(operation, params, signal));
   return [
     { name: 'folio_annotations_list', label: '查看 Folio 批注',
       description: '读取当前项目文档已有的 Folio 批注。PDF 纯荧光标记不在批注列表中。',

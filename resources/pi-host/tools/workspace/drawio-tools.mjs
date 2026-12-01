@@ -1,5 +1,6 @@
 /** Read and write native Draw.io XML through the active Folio workspace. */
 import { Type } from '@sinclair/typebox';
+import { toolResult } from './bridge.mjs';
 
 const path = Type.String({ minLength: 1, description: '当前 Folio 项目内的 .drawio 相对路径。' });
 const xml = Type.String({ minLength: 1, description: '完整的、以 mxfile 为根元素的 Draw.io XML。' });
@@ -44,14 +45,6 @@ const cellOperation = Type.Union([
   }, { additionalProperties: false }),
   Type.Object({ op: Type.Literal('delete'), id: cellId }, { additionalProperties: false }),
 ]);
-
-function toolResult(result) {
-  return {
-    content: [{ type: 'text', text: JSON.stringify(result) }],
-    details: result,
-    isError: result.status !== 'ok',
-  };
-}
 
 export function drawioTools(request) {
   const read = {

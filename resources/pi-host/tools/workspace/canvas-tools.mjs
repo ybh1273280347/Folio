@@ -1,5 +1,6 @@
 /** Structured read, incremental edit, and layout tools for Folio `.canvas` files. */
 import { Type } from '@sinclair/typebox';
+import { toolResult } from './bridge.mjs';
 
 const path = Type.String({ minLength: 1, description: '当前 Folio 项目内的 .canvas 相对路径。' });
 const nodeId = Type.String({ minLength: 1, description: '画布节点 ID。' });
@@ -98,14 +99,6 @@ const opSchema = Type.Union([
     id: edgeId,
   }, { additionalProperties: false }),
 ]);
-
-function toolResult(result) {
-  return {
-    content: [{ type: 'text', text: JSON.stringify(result) }],
-    details: result,
-    isError: result.status !== 'ok',
-  };
-}
 
 const viewModeSchema = Type.Union([Type.Literal('freeform'), Type.Literal('tree')]);
 const treeModeSchema = Type.Union(

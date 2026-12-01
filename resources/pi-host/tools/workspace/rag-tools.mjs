@@ -1,5 +1,6 @@
 /** Local knowledge-base search and index management bridged to Folio Workspace. */
 import { Type } from '@sinclair/typebox';
+import { toolResult } from './bridge.mjs';
 
 const text = Type.String({ minLength: 1 });
 const schema = fields => Type.Object(fields, { additionalProperties: false });
@@ -10,15 +11,9 @@ const subSearch = schema({
   query: text,
 });
 
-const resultForModel = result => ({
-  content: [{ type: 'text', text: JSON.stringify(result) }],
-  details: result,
-  isError: result.status !== 'ok',
-});
-
 export function ragTools(request) {
   const run = operation => async (_id, params, signal) =>
-    resultForModel(await request(operation, params ?? {}, signal));
+    toolResult(await request(operation, params ?? {}, signal));
 
   return [
     {

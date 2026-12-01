@@ -206,8 +206,7 @@ impl Workspace {
                         return;
                     }
                 }
-                if let Ok(files) = files::list_files(&root) {
-                    let folders = files::list_folders(&root).unwrap_or_default();
+                if let Ok((files, folders)) = files::list_project(&root) {
                     self.tree.replace_listing(files, folders);
                 }
                 self.expand_ancestors(&target_rel);

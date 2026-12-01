@@ -4,6 +4,14 @@ import { ToolFailure } from '../tool-failure.mjs';
 
 export const cancelled = () => ({ status: 'cancelled', error: { code: 'cancelled', message: '操作已取消。' } });
 
+export function toolResult(result) {
+  return {
+    content: [{ type: 'text', text: JSON.stringify(result) }],
+    details: result,
+    isError: result.status !== 'ok',
+  };
+}
+
 function classifyFailure(result, operation, retryableForError) {
   if (result.status !== 'error' || typeof result.error.retryable === 'boolean') return result;
   return {

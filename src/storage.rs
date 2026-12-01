@@ -1,8 +1,10 @@
 use std::{
     fs, io,
     path::{Path, PathBuf},
+    time::Duration,
 };
 
+use rusqlite::{Connection, OpenFlags};
 use uuid::Uuid;
 
 use crate::{
@@ -18,6 +20,23 @@ pub fn data_directory() -> io::Result<PathBuf> {
         // The native migration must never write Electron's application data.
         .map(|directory| directory.join("folio-gpui"))
         .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, crate::i18n::workspace::ERR_DATA_DIR_NOT_FOUND.get()))
+}
+
+/// Opens the metadata database for derived indexes. Each index owns its schema and migrations.
+pub(crate) fn open_metadata_index(db_path: &Path, create: bool) -> Result<Option<Connection>, String> {
+    if !create && !db_path.exists() {
+        return Ok(None);
+    }
+    let mut flags = OpenFlags::SQLITE_OPEN_READ_WRITE;
+    if create {
+        if let Some(parent) = db_path.parent() {
+            fs::create_dir_all(parent).map_err(|error| error.to_string())?;
+        }
+        flags |= OpenFlags::SQLITE_OPEN_CREATE;
+    }
+    let conn = Connection::open_with_flags(db_path, flags).map_err(|error| error.to_string())?;
+    conn.busy_timeout(Duration::from_millis(250)).map_err(|error| error.to_string())?;
+    Ok(Some(conn))
 }
 
 pub(crate) fn read_json<T: serde::de::DeserializeOwned + Default>(path: &Path) -> io::Result<T> {

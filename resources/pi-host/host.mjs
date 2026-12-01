@@ -32,7 +32,6 @@ const workspaceToolChannels = [
     channel: 'annotation',
     factory: annotationTools,
     timeoutMs: 30_000,
-    timeouts: { list: 30_000, create: 30_000 },
     timeoutMessage: 'Folio 批注工具在 30 秒内没有响应。',
     retryableForError: (operation, error) => operation === 'list' && error.code === 'workspace_tool_timeout',
   },
@@ -40,13 +39,7 @@ const workspaceToolChannels = [
     channel: 'canvas',
     factory: canvasTools,
     timeoutMs: 15_000,
-    timeouts: {
-      read: 15_000,
-      get_selection: 10_000,
-      create: 15_000,
-      apply_ops: 15_000,
-      layout: 15_000,
-    },
+    timeouts: { get_selection: 10_000 },
     timeoutMessage: 'Folio 画布工具在 15 秒内没有响应。',
     retryableForError: (operation, error) =>
       error.code === 'workspace_tool_timeout' && ['read', 'get_selection'].includes(operation),
@@ -55,20 +48,12 @@ const workspaceToolChannels = [
     channel: 'compile',
     factory: compileTools,
     timeoutMs: 180_000,
-    timeouts: { compile_tex: 180_000 },
     timeoutMessage: 'TeX 编译工具在 180 秒内没有响应。',
   },
   {
     channel: 'drawio',
     factory: drawioTools,
     timeoutMs: 10_000,
-    timeouts: {
-      read: 10_000,
-      create: 10_000,
-      update: 10_000,
-      get_selection: 10_000,
-      edit_cells: 10_000,
-    },
     timeoutMessage: 'Draw.io 画布在 10 秒内没有响应，请确认图表仍打开后重试。',
     retryableForError: (operation, error) =>
       error.code === 'drawio_not_ready'
@@ -78,11 +63,6 @@ const workspaceToolChannels = [
     channel: 'graph',
     factory: graphTools,
     timeoutMs: 30_000,
-    timeouts: {
-      neighbors: 30_000,
-      overview: 30_000,
-      path: 30_000,
-    },
     timeoutMessage: 'Folio 图谱工具在 30 秒内没有响应。',
     retryableForError: (_operation, error) => error.code === 'workspace_tool_timeout',
   },
@@ -91,7 +71,6 @@ const workspaceToolChannels = [
     factory: ragTools,
     timeoutMs: 120_000,
     timeouts: {
-      search: 120_000,
       status: 30_000,
       reindex: 600_000,
     },
@@ -103,14 +82,6 @@ const workspaceToolChannels = [
     channel: 'tag',
     factory: (request, record) => tagTools(request, uiContext(record).confirm),
     timeoutMs: 60_000,
-    timeouts: {
-      list: 60_000,
-      query: 60_000,
-      preview_files: 60_000,
-      preview_definition: 60_000,
-      commit: 60_000,
-      discard: 60_000,
-    },
     timeoutMessage: 'Folio 标签工具在 60 秒内没有响应。',
     retryableForError: (operation, error) =>
       error.code === 'workspace_tool_timeout' && ['list', 'query'].includes(operation),

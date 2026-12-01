@@ -1,20 +1,16 @@
 /** Read-only knowledge graph query tools backed by Folio's Markdown & Canvas link index. */
 import { Type } from '@sinclair/typebox';
+import { toolResult } from './bridge.mjs';
 
 const relPath = Type.String({
   minLength: 1,
   description: '项目内的文件相对路径（如 concepts/双链与知识图谱.md 或 maps/总览.canvas）。',
 });
 const schema = fields => Type.Object(fields, { additionalProperties: false });
-const resultForModel = result => ({
-  content: [{ type: 'text', text: JSON.stringify(result) }],
-  details: result,
-  isError: result.status !== 'ok',
-});
 
 export function graphTools(request) {
   const call = operation => async (_id, params, signal) =>
-    resultForModel(await request(operation, params, signal));
+    toolResult(await request(operation, params, signal));
 
   return [
     {

@@ -3,6 +3,7 @@ pub mod clipboard;
 pub mod lightbox;
 pub mod pdf;
 pub mod viewer;
+mod viewport;
 
 pub use clipboard::{
     MarkdownImageCache, markdown_paste_image_dir, markdown_relative_image_ref,

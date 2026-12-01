@@ -5,7 +5,7 @@ pub mod html;
 pub use html::{HtmlPane, HtmlPaneEvent};
 
 use crate::storage;
-use gpui_kit::Window;
+use gpui_kit::{App, Entity, Window};
 use gpui_webview::WebView;
 use std::{
     cell::RefCell,
@@ -39,6 +39,19 @@ pub(crate) fn new_base_builder<'a>() -> wry::WebViewBuilder<'a> {
         .with_bounds(wry::Rect::default())
         .with_hotkeys_zoom(true)
         .with_devtools(cfg!(debug_assertions))
+}
+
+/// Keep the native child window in sync with its GPUI pane without repeating a native call.
+pub(crate) fn set_child_visible(webview: &Entity<WebView>, visible: bool, cx: &mut App) {
+    if webview.read(cx).visible() != visible {
+        webview.update(cx, |view, _| {
+            if visible {
+                view.show();
+            } else {
+                view.hide();
+            }
+        });
+    }
 }
 
 pub(crate) async fn finish_child_webview(
