@@ -632,14 +632,6 @@ impl<E: ParentElement + Styled> Styled for FolioContextMenu<E> {
     }
 }
 
-impl<E: ParentElement + Styled + IntoElement + 'static> IntoElement for FolioContextMenu<E> {
-    type Element = Self;
-
-    fn into_element(self) -> Self::Element {
-        self
-    }
-}
-
 #[derive(Default)]
 struct ContextMenuSharedState {
     menu_view: Option<Entity<FolioMenu>>,
@@ -670,14 +662,6 @@ struct DeferredFolioMenu {
     menu_view: Entity<FolioMenu>,
     position: Point<Pixels>,
     menu: Option<AnyElement>,
-}
-
-impl IntoElement for DeferredFolioMenu {
-    type Element = Self;
-
-    fn into_element(self) -> Self::Element {
-        self
-    }
 }
 
 impl Element for DeferredFolioMenu {

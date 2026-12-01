@@ -54,8 +54,7 @@ pub(crate) async fn finish_child_webview(
     }
 
     builder
-        .build_as_child_async(parent)
-        .await
+        .build_as_child(parent)
         .map_err(|e| e.to_string())
 }
 

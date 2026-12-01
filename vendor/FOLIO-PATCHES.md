@@ -2,11 +2,11 @@
 
 按 patch 目标 crate 分组记录对 `vendor/` 下本地维护依赖的改动，便于升级对齐与审计。
 
-## `gpui-base 0.9.1`
+## `gpui-base 0.12.0`
 
 - **Markdown 荧光高亮**：段落投影传递持久标记的叶节点字节范围。普通文本按整形字形和实际折行取高亮边界，混排使用共享行框并合并同色连续片段。深色模式绘制时按主题底色调暗荧光填充，保留存储的标记颜色。编辑视图与完整文档导出共用绘制，编辑选区仍由编辑器收集。
-- **Markdown 源码编辑器后台全文换行**：为 Folio 的 Markdown 源码编辑器提供后台全文换行。宽度变化时保留现有索引，按实际字体与编辑区几何异步重排；长逻辑行的字形只按视口附近的软换行行整形，原文偏移和折行行号映射保留完整。
-- **Textarea 对齐扩展**：放开非代码编辑器多行输入框（`Textarea`）的 `set_text_align` 限制，并在空文本状态下按 `alignment_offset` 对齐光标水平位置，供知识画布居中编辑使用。
+- **Markdown 源码编辑器后台全文换行**：为 Folio 的 Markdown 源码编辑器提供后台全文换行。宽度变化时保留现有索引，按实际字体与编辑区几何异步重排；长逻辑行的视口局部整形由 `gpui-base 0.12.0` 原生 `InputLine::unshaped` 承接，原文偏移和折行行号映射保留完整。
+- **Textarea 对齐扩展**：放开非代码编辑器多行输入框（`Textarea`）的 `set_text_align` 限制，并在空文本状态下按 `text_align` 与 `content_width` 对齐光标水平位置，供知识画布居中编辑使用。
 - **行内对象自适应与可滚动表格下限**：为 `InlineElement` 增加 `with_fit_to_width` 钩子，允许自定义行内对象（如超宽行内公式）按可用行宽重新排版并等比缩放；在 `horizontal_scroll_area` 中补充横向 `Scrollbar`，并在 `measure_table_columns_with_floors` 中将单个不可折行自定义行内对象的宽度计入可滚动表格的列宽下限。
 - **已勾选任务列表删除线**：在 `BlockNode::ListItem` 渲染（`render_list_item_row` 及同项续行块）中，对 `checked == Some(true)` 的任务项在既有柔化前景色基础上叠加 `line_through()` 删除线样式；编辑区、AI 渲染与 PDF 导出共用同一渲染路径，不改动源 Markdown。
 - **待办框点击保留视口**：鼠标切换勾选状态后取消编辑事务请求的光标跟随滚动，避免视口跳回原光标所在位置。
@@ -50,15 +50,16 @@
   - **平滑光标**：通过 `gpui-base 0.9.1` 的全局 `SmoothCaretSettings`（`set_smooth_caret` / `smooth_caret_settings`）与 `SmoothCaretMotion` 55ms 帧插值状态机（尊重 `reduce_motion` 与滚动锚点偏移防漂移），在启用时将 Markdown 编辑器与通用 `Input` 的光标绘制为圆角微光样式并平滑滑动，并在按键、释放及中文输入法预编辑/候选期间保持 700ms 暂停闪烁缓冲。
 
 - **代码块与控件鼠标隔离**：调整 `EditorRoot` 在 `prepaint`/`paint` 中注册命中盒与 `MouseDownEvent`/`MouseMoveEvent` 监听的顺序（先于子元素，保持 `MouseUpEvent` 在后以清理拖拽态），确保子控件的 `stop_propagation()` 与遮挡命中盒先于编辑器正文生效；并为代码块工具栏 `code_ui::header` 添加 `block_mouse_except_scroll()`，防止连续点击语言下拉框等工具栏控件时误触编辑器选区。
+- **上游 `0.3.0`–`0.5.1` 精选吸收**：移除与 `gpui-pre 0.3.14+` blanket `IntoElement` 冲突的重复实现；在 `frame.rs` 中适配 `gpui-kit 0.10+` 居中/右对齐表格列的内容盒布局与光标定位；在 `command.rs` 中吸收文末粘贴容器块（如引用块）后在顶层新段落续写且支持单步撤销的修复。
 
-## `gpui-pre 0.3.12`
+## `gpui-pre 0.3.15`
 
 - **壁纸按显示尺寸解码**：本地图片加载器提供按物理像素居中裁切的路径。大尺寸 JPEG 使用解码器降采样，动画逐帧缩放并保留帧时序，SVG 直接光栅化到显示尺寸。工作区持有结果并负责纹理生命周期。
-- **文档绘制捕获**：增加文档绘制捕获，保留字形、原始文字簇、字体、图形、图片及裁剪；捕获期间不创建 GPU 字形纹理。独立文档布局可以覆盖视口裁剪，以包含未滚动到的内容。
+- **文档绘制捕获**：增加文档绘制捕获，保留字形、原始文字簇、字体、图形、图片及裁剪；捕获期间不创建 GPU 字形纹理。独立文档布局可以覆盖视口裁剪，以包含未滚动到的内容。适配 `0.3.15` 无泛型曲线 `Path`（在 `Path` 上提供 `curves()`、`bounds()`、`scale_around()`，`VectorPaint::Path` 携带 `path`/`color`/`clip`）。
 - **矢量 SVG 捕获**：增加 `VectorPaint::Svg` 与 `Window::paint_svg_document`，把图表 SVG 原文连同裁剪区域记录进文档捕获，供 PDF 用 `krilla-svg` 直接写成矢量图形与可选文字；不截图、不引入第二套排版。
 - **IME / 键盘活动透传**：为 `InputHandler`、`EntityInputHandler` 与 `PlatformInputHandler` 增加默认空实现的 `on_keyboard_activity` 钩子，供平台侧通知输入法按键活动以暂停光标闪烁。
 
-## `gpui-pre-windows 0.3.12`
+## `gpui-pre-windows 0.3.15`
 
 - **DirectWrite 字体检索**：从 DirectWrite 取得实际字体文件和集合索引，供 PDF 字体嵌入及文字复制使用。
 - **文件剪贴板句柄透传**：读取文件剪贴板时将 `CF_HDROP` 句柄直接传给 `DragQueryFileW`，供资源管理器文件粘贴使用。

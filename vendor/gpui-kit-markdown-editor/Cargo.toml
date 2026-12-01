@@ -71,7 +71,9 @@ name = "toolbar"
 path = "examples/toolbar.rs"
 
 [dependencies.gpui-kit]
-version = "0.9"
+version = "0.12"
+default-features = false
+features = ["gpui-pre", "component"]
 
 [dependencies.html5ever]
 version = "0.27"
@@ -89,5 +91,5 @@ version = "1.12.0"
 version = "1"
 
 [dev-dependencies.gpui-kit]
-version = "0.9"
+version = "0.12"
 features = ["test-support"]

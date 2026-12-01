@@ -553,14 +553,6 @@ struct DocumentTable {
     width: Pixels,
 }
 
-impl gpui::IntoElement for DocumentTable {
-    type Element = Self;
-
-    fn into_element(self) -> Self {
-        self
-    }
-}
-
 impl Element for DocumentTable {
     type RequestLayoutState = (gpui::Size<Pixels>, f32);
     type PrepaintState = ();
