@@ -77,43 +77,14 @@ pub(crate) struct LeafGeom {
     pub(crate) info: LeafInfo,
     geometry: Option<LeafGeometry>,
     bounds: Bounds<Pixels>,
-    /// A table cell's column alignment. gpui-kit paints centred and
-    /// right-aligned cell text shifted inside the text element, but
-    /// `LeafGeometry` positions are unshifted; `row_shift` puts it back.
+    /// A table cell's column alignment. Since gpui-kit 0.10 an aligned
+    /// cell's text element is itself placed (centred / right) inside the
+    /// cell, so `LeafGeometry` positions are where the text is painted and
+    /// need no correction; the alignment only feeds `layout_tables`.
     pub(crate) align: ColumnAlign,
 }
 
 impl LeafGeom {
-    /// How far the row at `y` (an unshifted line top) is painted right of
-    /// where `LeafGeometry` reports it, for an aligned table cell.
-    fn row_shift(&self, y: Pixels) -> Pixels {
-        if self.info.atomic || matches!(self.align, ColumnAlign::None | ColumnAlign::Left) {
-            return px(0.);
-        }
-        let Some(geometry) = self.geometry.as_ref() else {
-            return px(0.);
-        };
-        let len = geometry.len();
-        let b = self.bounds();
-        let (mut lo, mut hi) = (None::<Pixels>, None::<Pixels>);
-        for i in 0..=len {
-            let p = geometry.position_for_index(i);
-            if (p.y - y).abs() < px(0.5) {
-                lo = Some(lo.map_or(p.x, |v: Pixels| v.min(p.x)));
-                hi = Some(hi.map_or(p.x, |v: Pixels| v.max(p.x)));
-            }
-        }
-        let (Some(lo), Some(hi)) = (lo, hi) else {
-            return px(0.);
-        };
-        let free = (b.right() - lo) - (hi - lo);
-        let free = free.max(px(0.));
-        match self.align {
-            ColumnAlign::Center => free / 2.,
-            ColumnAlign::Right => free,
-            _ => px(0.),
-        }
-    }
 
     pub(crate) fn bounds(&self) -> Bounds<Pixels> {
         self.bounds
@@ -147,9 +118,10 @@ impl LeafGeom {
                 self.bounds.top(),
             );
         }
-        let mut p = self.geometry.as_ref().expect("text leaf geometry").position_for_index(self.index(offset));
-        p.x += self.row_shift(p.y);
-        p
+        self.geometry
+            .as_ref()
+            .expect("text leaf geometry")
+            .position_for_index(self.index(offset))
     }
 
     /// Closest model offset for a window point.
@@ -158,12 +130,6 @@ impl LeafGeom {
             return if at.x > self.bounds.center().x { self.info.len } else { 0 };
         }
         let geometry = self.geometry.as_ref().expect("text leaf geometry");
-        let mut at = at;
-        if !matches!(self.align, ColumnAlign::None | ColumnAlign::Left) {
-            let row = geometry.index_for_position(at);
-            let y = geometry.position_for_index(row).y;
-            at.x -= self.row_shift(y);
-        }
         geometry.index_for_position(at).min(self.info.len)
     }
 
@@ -436,16 +402,15 @@ impl FrameLayout {
                 }
             }
             let cols = shape.grid.iter().map(Vec::len).max().unwrap_or(0);
-            // Each column's text element (left, width): all cells of a
-            // column share it.
+            // Each column's content box (left, width): its widest text element.
             let mut elems: Vec<Option<(Pixels, Pixels)>> = vec![None; cols];
             for row in &shape.grid {
                 for (c, cell) in row.iter().enumerate() {
-                    if elems[c].is_none()
-                        && let Some(leaf) = self.leaf(*cell)
-                    {
+                    if let Some(leaf) = self.leaf(*cell) {
                         let b = leaf.bounds();
-                        elems[c] = Some((b.left(), b.size.width));
+                        if elems[c].is_none_or(|(_, w)| b.size.width > w) {
+                            elems[c] = Some((b.left(), b.size.width));
+                        }
                     }
                 }
             }
@@ -484,7 +449,7 @@ impl FrameLayout {
                 }
             }
             let k = k.unwrap_or(0.);
-            let col_spans: Vec<(Pixels, Pixels)> = (0..cols)
+            let mut col_spans: Vec<(Pixels, Pixels)> = (0..cols)
                 .map(|c| {
                     let (lead, trail) = share(c);
                     let slack = cell_w(c) * k;
@@ -494,6 +459,14 @@ impl FrameLayout {
                     (left, right)
                 })
                 .collect();
+            for c in 0..cols.saturating_sub(1) {
+                let (right, next_left) = (col_spans[c].1, col_spans[c + 1].0);
+                if (right - next_left).abs() > px(0.5) {
+                    let mid = (right + next_left) / 2.;
+                    col_spans[c].1 = mid;
+                    col_spans[c + 1].0 = mid;
+                }
+            }
             let pad_y = px(CELL_PAD_Y);
             let row_spans: Vec<(Pixels, Pixels)> = shape
                 .grid

@@ -213,10 +213,10 @@ fn write(
                     f32::from(quad.bounds.top()),
                     f32::from(quad.bounds.bottom()),
                 ),
-                VectorPaint::Path(path) => (
-                    f32::from(path.bounds.top()),
-                    f32::from(path.bounds.bottom()),
-                ),
+                VectorPaint::Path { path, .. } => {
+                    let b = path.bounds();
+                    (f32::from(b.top()), f32::from(b.bottom()))
+                }
                 VectorPaint::Image { bounds, .. } => {
                     (f32::from(bounds.top()), f32::from(bounds.bottom()))
                 }
@@ -236,8 +236,8 @@ fn write(
                 | VectorPaint::Quad { clip, .. }
                 | VectorPaint::Image { clip, .. }
                 | VectorPaint::Mask { clip, .. }
-                | VectorPaint::Svg { clip, .. } => *clip,
-                VectorPaint::Path(path) => path.content_mask.bounds,
+                | VectorPaint::Svg { clip, .. }
+                | VectorPaint::Path { clip, .. } => *clip,
                 VectorPaint::Block(_) | VectorPaint::PendingImage => continue,
             };
             let Some(clip) = rectangle(
@@ -323,34 +323,43 @@ fn write(
                     }
                     surface.pop();
                 }
-                VectorPaint::Path(path) => {
-                    let color = path
-                        .color
+                VectorPaint::Path { path, color, .. } => {
+                    let color = color
                         .as_solid()
                         .ok_or_else(|| io::Error::other(crate::i18n::media::MD_PDF_GRADIENT_PATH.get()))?;
                     set_fill(&mut surface, color);
-                    // GPUI paths are tessellated fills; quadratic triangles carry their control point.
-                    for triangle in path.vertices.chunks_exact(3) {
-                        let mut p = PathBuilder::new();
-                        let a = triangle[0].xy_position;
-                        let b = triangle[1].xy_position;
-                        let c = triangle[2].xy_position;
-                        p.move_to(f32::from(a.x), f32::from(a.y));
-                        if triangle[1].st_position.x == 0.5 {
-                            p.quad_to(
-                                f32::from(b.x),
-                                f32::from(b.y),
-                                f32::from(c.x),
-                                f32::from(c.y),
-                            );
+                    let mut p = PathBuilder::new();
+                    let mut current: Option<(f32, f32)> = None;
+                    for curve in path.curves() {
+                        let (from, to) = if curve.sign >= 0.0 {
+                            (curve.p0, curve.p1)
                         } else {
-                            p.line_to(f32::from(b.x), f32::from(b.y));
-                            p.line_to(f32::from(c.x), f32::from(c.y));
+                            (curve.p1, curve.p0)
+                        };
+                        let need_move = match current {
+                            Some((cx, cy)) => (cx - from.x).abs() > 1e-3 || (cy - from.y).abs() > 1e-3,
+                            None => true,
+                        };
+                        if need_move {
+                            if current.is_some() {
+                                p.close();
+                            }
+                            p.move_to(from.x, from.y);
                         }
+                        if curve.a.x.abs() > 1e-6 || curve.a.y.abs() > 1e-6 {
+                            let ctrl_x = curve.p0.x + 0.5 * curve.b.x;
+                            let ctrl_y = curve.p0.y + 0.5 * curve.b.y;
+                            p.quad_to(ctrl_x, ctrl_y, to.x, to.y);
+                        } else {
+                            p.line_to(to.x, to.y);
+                        }
+                        current = Some((to.x, to.y));
+                    }
+                    if current.is_some() {
                         p.close();
-                        if let Some(path) = p.finish() {
-                            surface.draw_path(&path);
-                        }
+                    }
+                    if let Some(finished) = p.finish() {
+                        surface.draw_path(&finished);
                     }
                 }
                 VectorPaint::Image {
