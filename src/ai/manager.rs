@@ -614,7 +614,9 @@ impl AiPane {
             || self.settings.block_code_font != settings.block_code_font
             || self.settings.block_code_scale != settings.block_code_scale
             || self.settings.inline_code_font != settings.inline_code_font
-            || self.settings.inline_code_scale != settings.inline_code_scale;
+            || self.settings.inline_code_scale != settings.inline_code_scale
+            // Chat Markdown takes its code fills from the session settings.
+            || self.settings.theme.palette.code_background != settings.theme.palette.code_background;
         self.settings = settings.clone();
         if host_changed && self.host.is_some() {
             self.command(json!({"type":"configure", "settings":settings.ai}), cx);

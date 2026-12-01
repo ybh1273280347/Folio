@@ -154,6 +154,7 @@ impl Workspace {
             || previous.ai_font_size != settings.ai_font_size || previous.tool_execution_view != settings.tool_execution_view
             || previous.inline_code_font != settings.inline_code_font || previous.block_code_font != settings.block_code_font
             || previous.inline_code_scale != settings.inline_code_scale || previous.block_code_scale != settings.block_code_scale
+            || previous.theme.palette.code_background != settings.theme.palette.code_background
         {
             self.ai.update(cx, |pane, cx| pane.sync_settings(settings, cx));
         }

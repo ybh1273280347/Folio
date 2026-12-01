@@ -224,6 +224,8 @@ impl Documents {
             || previous.interface_font != settings.interface_font
             || previous.inline_code_font != settings.inline_code_font || previous.block_code_font != settings.block_code_font
             || previous.inline_code_scale != settings.inline_code_scale || previous.block_code_scale != settings.block_code_scale
+            // Open panes keep their code fills in the editor's style refinements.
+            || previous.theme.palette.code_background != settings.theme.palette.code_background
             || previous.text_color_presets != settings.text_color_presets
         {
             for pane in self.markdown_panes.values() {
