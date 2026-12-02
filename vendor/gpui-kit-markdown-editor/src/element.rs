@@ -867,18 +867,20 @@ impl RenderOnce for BlockEditor {
                 {
                     backgrounds.entry(block.as_u64()).or_default().push((0..len, style.selection()));
                 }
-                for (block, range) in state.selection_ranges() {
-                    // Atoms paint whole (O(1) lookup, not a scan of the leaves).
-                    let range = match state.model.doc.get(block).map(|e| &e.content) {
-                        Some(super::document::BlockContent::Atom(_)) => {
-                            0..state.model.doc.leaf_len(block).unwrap_or(range.end)
-                        }
-                        _ => range,
-                    };
-                    backgrounds
-                        .entry(block.as_u64())
-                        .or_default()
-                        .push((range, style.selection()));
+                if state.model.selected_blocks().is_none() {
+                    for (block, range) in state.selection_ranges() {
+                        // Atoms paint whole (O(1) lookup, not a scan of the leaves).
+                        let range = match state.model.doc.get(block).map(|e| &e.content) {
+                            Some(super::document::BlockContent::Atom(_)) => {
+                                0..state.model.doc.leaf_len(block).unwrap_or(range.end)
+                            }
+                            _ => range,
+                        };
+                        backgrounds
+                            .entry(block.as_u64())
+                            .or_default()
+                            .push((range, style.selection()));
+                    }
                 }
                 (
                     state.focus_handle.clone(),
