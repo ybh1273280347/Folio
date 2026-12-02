@@ -14,6 +14,15 @@ use gpui::SharedString;
 
 use gpui_kit::base::text::editor_host::TextMark;
 
+/// Target gap for reordering blocks or individual list items.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum BlockDropTarget {
+    /// Gap between top-level blocks under `doc.root` (`0..=len`).
+    TopGap(usize),
+    /// Gap between items inside `list` (`0..=len`).
+    ListGap { list: BlockId, index: usize },
+}
+
 /// Unified target block type for [`EditorCommand::TurnInto`].
 #[non_exhaustive]
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -2477,6 +2486,121 @@ impl BlockEditorModel {
             };
             Ok(caret(pos))
         })
+    }
+
+    /// Move a single `ListItem` to a list gap (same or different list) or out to
+    /// a top-level document gap in one undoable transaction.
+    pub fn move_list_item_to(
+        &mut self,
+        item: BlockId,
+        target: BlockDropTarget,
+    ) -> Result<bool, CommandError> {
+        if !self.doc.kind(item).is_some_and(is_list_item) {
+            return Ok(false);
+        }
+        let Some((orig_list, orig_index)) = self.doc.index_in_parent(item) else {
+            return Ok(false);
+        };
+        let Some(orig_list_kind) = self.doc.kind(orig_list).cloned() else {
+            return Ok(false);
+        };
+        let orig_ordered = matches!(orig_list_kind, BlockKindData::List { ordered: true, .. });
+
+        match target {
+            BlockDropTarget::ListGap {
+                list: target_list,
+                index: target_index,
+            } => {
+                if !matches!(self.doc.kind(target_list), Some(BlockKindData::List { .. })) {
+                    return Ok(false);
+                }
+                // Never drop an item into a sublist inside itself.
+                if self.doc.path(target_list).contains(&item) {
+                    return Ok(false);
+                }
+                if orig_list == target_list
+                    && (target_index == orig_index || target_index == orig_index + 1)
+                {
+                    return Ok(false);
+                }
+                let target_ordered = matches!(
+                    self.doc.kind(target_list),
+                    Some(BlockKindData::List { ordered: true, .. })
+                );
+                let target_len = self.doc.children(target_list).len();
+                let clamped = target_index.min(target_len);
+                self.transact(EditOrigin::Command("move_list_item"), |tx| {
+                    if target_ordered
+                        && let Some(BlockKindData::ListItem {
+                            checked: Some(_),
+                            spread,
+                        }) = tx.doc.kind(item).cloned()
+                    {
+                        tx.set_kind(
+                            item,
+                            BlockKindData::ListItem {
+                                checked: None,
+                                spread,
+                            },
+                        )?;
+                    }
+                    let adjusted = if orig_list == target_list && clamped > orig_index {
+                        clamped - 1
+                    } else {
+                        clamped
+                    };
+                    let detached = tx.remove_block(item)?;
+                    tx.insert(target_list, adjusted, vec![detached])?;
+                    Ok(Some(BlockSelection::Blocks {
+                        anchor: item,
+                        head: item,
+                    }))
+                })
+            }
+            BlockDropTarget::TopGap(top_gap) => {
+                let root = self.doc.root;
+                let root_children = self.doc.children(root);
+                let has_header = root_children
+                    .first()
+                    .and_then(|id| self.doc.kind(*id))
+                    .is_some_and(|k| matches!(k, BlockKindData::FrontMatter { .. }));
+                let clamped = top_gap.clamp(usize::from(has_header), root_children.len());
+                let orig_is_sole_top_list = self.doc.parent(orig_list) == Some(root)
+                    && self.doc.children(orig_list).len() == 1;
+                if orig_is_sole_top_list
+                    && let Some((_, root_ix)) = self.doc.index_in_parent(orig_list)
+                    && (root_ix..=root_ix + 1).contains(&clamped)
+                {
+                    return Ok(false);
+                }
+                let anchor_after = root_children.get(clamped).copied().and_then(|id| {
+                    if id == orig_list && orig_is_sole_top_list {
+                        root_children.get(clamped + 1).copied()
+                    } else {
+                        Some(id)
+                    }
+                });
+                self.transact(EditOrigin::Command("move_list_item"), |tx| {
+                    let detached = tx.remove_block(item)?;
+                    tx.normalize()?;
+                    let wrapped = DetachedBlock::container(
+                        BlockKindData::List {
+                            ordered: orig_ordered,
+                            start: None,
+                        },
+                        vec![detached],
+                    );
+                    let insert_at = anchor_after
+                        .and_then(|id| tx.doc.index_in_parent(id).map(|(_, ix)| ix))
+                        .unwrap_or_else(|| tx.doc.children(tx.doc.root).len());
+                    tx.insert(tx.doc.root, insert_at, vec![wrapped])?;
+                    Ok(Some(BlockSelection::Blocks {
+                        anchor: item,
+                        head: item,
+                    }))
+                })
+            }
+        }
     }
 }
 

@@ -13,7 +13,9 @@ use gpui::{
 
 use super::{
     code_preview::Registration,
-    command::{BlockTurnTarget, CommandError, EditorCommand, block_turn_target_in_doc},
+    command::{
+        BlockDropTarget, BlockTurnTarget, CommandError, EditorCommand, block_turn_target_in_doc,
+    },
     editor::BlockEditorModel,
     frame::FrameLayout,
     id::BlockId,
@@ -364,7 +366,7 @@ pub struct PasteRequest {
     sequence: u64,
 }
 
-/// D22: a press on a top-level block's handle. It becomes a reorder drag
+/// D22: a press on a block or list-item handle. It becomes a reorder drag
 /// once the pointer moves past a small threshold; until then the press is
 /// an ordinary click.
 #[derive(Clone, Debug)]
@@ -372,8 +374,8 @@ pub(crate) struct BlockDrag {
     pub(crate) blocks: Vec<BlockId>,
     pub(crate) start: Point<Pixels>,
     pub(crate) active: bool,
-    /// The gap between top-level blocks the block(s) would drop into.
-    pub(crate) drop: Option<usize>,
+    /// Where the dragged block(s) or list item would drop.
+    pub(crate) drop: Option<BlockDropTarget>,
 }
 
 /// Blank-space marquee drag that transitions into top-level `BlockSelection::Blocks`.
@@ -3665,6 +3667,160 @@ impl BlockEditorState {
         }
     }
 
+    /// Arm reordering from a host-provided handle for either a single `ListItem`
+    /// or a top-level document block (respecting active multi-block selection).
+    pub fn arm_block_target_drag(&mut self, block: BlockId, at: Point<Pixels>) {
+        let doc = &self.model.doc;
+        if self.readonly || matches!(doc.kind(block), Some(BlockKindData::FrontMatter { .. })) {
+            self.block_drag = None;
+            return;
+        }
+        if doc.parent(block) == Some(doc.root) {
+            self.arm_top_block_drag(block, at);
+            return;
+        }
+        if matches!(doc.kind(block), Some(BlockKindData::ListItem { .. })) {
+            if let Some((parent, range)) = self.model.selected_blocks()
+                && parent == doc.root
+                && range.len() > 1
+            {
+                let slice: Vec<BlockId> = doc
+                    .children(parent)
+                    .get(range)
+                    .unwrap_or_default()
+                    .iter()
+                    .copied()
+                    .filter(|id| !matches!(doc.kind(*id), Some(BlockKindData::FrontMatter { .. })))
+                    .collect();
+                if doc.path(block).iter().any(|ancestor| slice.contains(ancestor)) {
+                    self.block_drag = Some(BlockDrag {
+                        blocks: slice,
+                        start: at,
+                        active: false,
+                        drop: None,
+                    });
+                    return;
+                }
+            }
+            self.block_drag = Some(BlockDrag {
+                blocks: vec![block],
+                start: at,
+                active: false,
+                drop: None,
+            });
+            return;
+        }
+        self.block_drag = None;
+    }
+
+    fn is_single_list_item_drag(&self, blocks: &[BlockId]) -> Option<BlockId> {
+        let &[item] = blocks else {
+            return None;
+        };
+        matches!(
+            self.model.doc.kind(item),
+            Some(BlockKindData::ListItem { .. })
+        )
+        .then_some(item)
+    }
+
+    fn drop_target_at(&self, at: Point<Pixels>, blocks: &[BlockId]) -> Option<BlockDropTarget> {
+        let Some(dragged_item) = self.is_single_list_item_drag(blocks) else {
+            return self.drop_gap_at(at).map(BlockDropTarget::TopGap);
+        };
+        if let Some(handle) = &self.scroll_handle {
+            let viewport = handle.bounds();
+            if !viewport.is_empty() && !viewport.contains(&at) {
+                return None;
+            }
+        }
+        let doc = &self.model.doc;
+        let targets = self.handle_targets();
+        if targets.is_empty() {
+            return None;
+        }
+        let has_header = doc
+            .children(doc.root)
+            .first()
+            .and_then(|id| doc.kind(*id))
+            .is_some_and(|k| matches!(k, BlockKindData::FrontMatter { .. }));
+
+        let gap_ix = targets
+            .iter()
+            .position(|t| at.y < t.bounds.center().y)
+            .unwrap_or(targets.len());
+        let prev = gap_ix.checked_sub(1).and_then(|i| targets.get(i));
+        let next = targets.get(gap_ix);
+
+        let list_gap_for = |item_id: BlockId, after: bool| -> Option<BlockDropTarget> {
+            if !matches!(doc.kind(item_id), Some(BlockKindData::ListItem { .. })) {
+                return None;
+            }
+            let (list, ix) = doc.index_in_parent(item_id)?;
+            if doc.path(list).contains(&dragged_item) {
+                return None;
+            }
+            Some(BlockDropTarget::ListGap {
+                list,
+                index: if after { ix + 1 } else { ix },
+            })
+        };
+
+        if let (Some(p), Some(n)) = (prev, next) {
+            if let (Some((p_list, _)), Some((n_list, n_ix))) = (
+                matches!(doc.kind(p.block), Some(BlockKindData::ListItem { .. }))
+                    .then(|| doc.index_in_parent(p.block))
+                    .flatten(),
+                matches!(doc.kind(n.block), Some(BlockKindData::ListItem { .. }))
+                    .then(|| doc.index_in_parent(n.block))
+                    .flatten(),
+            ) {
+                if p_list == n_list && !doc.path(n_list).contains(&dragged_item) {
+                    return Some(BlockDropTarget::ListGap {
+                        list: n_list,
+                        index: n_ix,
+                    });
+                }
+                if let Some(gap) = list_gap_for(p.block, true) {
+                    return Some(gap);
+                }
+                if let Some(gap) = list_gap_for(n.block, false) {
+                    return Some(gap);
+                }
+            }
+            let top_block = doc.path(n.block).get(1).copied()?;
+            let (_, root_ix) = doc.index_in_parent(top_block)?;
+            return Some(BlockDropTarget::TopGap(root_ix.max(usize::from(has_header))));
+        }
+
+        if let Some(n) = next {
+            if let Some(gap) = list_gap_for(n.block, false)
+                && doc
+                    .path(n.block)
+                    .get(1)
+                    .and_then(|top| doc.index_in_parent(*top))
+                    .map(|(_, ix)| ix)
+                    == Some(usize::from(has_header))
+            {
+                return Some(gap);
+            }
+            let top_block = doc.path(n.block).get(1).copied()?;
+            let (_, root_ix) = doc.index_in_parent(top_block)?;
+            return Some(BlockDropTarget::TopGap(root_ix.max(usize::from(has_header))));
+        }
+
+        if let Some(p) = prev {
+            if let Some(gap) = list_gap_for(p.block, true) {
+                return Some(gap);
+            }
+            let top_block = doc.path(p.block).get(1).copied()?;
+            let (_, root_ix) = doc.index_in_parent(top_block)?;
+            return Some(BlockDropTarget::TopGap(root_ix + 1));
+        }
+
+        None
+    }
+
     /// Arm reordering from a host-provided handle for a top-level document block.
     /// When `block` belongs to an active top-level multi-block selection, drags the whole group.
     pub fn arm_top_block_drag(&mut self, block: BlockId, at: Point<Pixels>) {
@@ -3728,7 +3884,7 @@ impl BlockEditorState {
                 self.selection_changed(cx);
             }
         }
-        drag.drop = self.drop_gap_at(at);
+        drag.drop = self.drop_target_at(at, &drag.blocks);
         self.block_drag = Some(drag);
         cx.notify();
         true
@@ -3741,13 +3897,21 @@ impl BlockEditorState {
         };
         if drag.active {
             // Resolve against the current layout and release position, including any scroll.
-            if let Some(to) = self.drop_gap_at(at) {
+            if let Some(target) = self.drop_target_at(at, &drag.blocks) {
                 self.model.break_coalescing();
-                self.edit(
-                    EditOrigin::Command("move_block_to"),
-                    |m| m.move_blocks_to(&drag.blocks, to).map(|_| ()),
-                    cx,
-                );
+                if let Some(item) = self.is_single_list_item_drag(&drag.blocks) {
+                    self.edit(
+                        EditOrigin::Command("move_list_item"),
+                        |m| m.move_list_item_to(item, target).map(|_| ()),
+                        cx,
+                    );
+                } else if let BlockDropTarget::TopGap(to) = target {
+                    self.edit(
+                        EditOrigin::Command("move_block_to"),
+                        |m| m.move_blocks_to(&drag.blocks, to).map(|_| ()),
+                        cx,
+                    );
+                }
                 self.model.break_coalescing();
             }
             cx.emit(BlockEditorEvent::BlockDragEnded);
@@ -3756,32 +3920,80 @@ impl BlockEditorState {
     }
 
     /// D22: where to paint the drop indicator of an active drag: a line in
-    /// a valid reorder gap, spanning the editor's content column.
+    /// a valid reorder gap, spanning the editor's content column (or list indent).
     pub(crate) fn drop_indicator(&self) -> Option<Bounds<Pixels>> {
         use gpui::{point, px, size};
         let drag = self.block_drag.as_ref().filter(|d| d.active)?;
-        let to = drag.drop?;
-        let first = *drag.blocks.first()?;
-        let (_, start) = self.model.doc.index_in_parent(first)?;
-        let end = start + drag.blocks.len();
-        // Any gap inside or immediately beside the dragged slice is a no-op.
-        if (start..=end).contains(&to) {
-            return None;
-        }
+        let target = drag.drop?;
         let content = self.frame.borrow().content?;
-        let blocks = self.top_level_bounds();
-        let prev = blocks.iter().rev().find(|(ix, _, _)| *ix < to);
-        let next = blocks.iter().find(|(ix, _, _)| *ix >= to);
-        let y = match (prev, next) {
-            (Some((_, _, a)), Some((_, _, b))) => (a.bottom() + b.top()) / 2.,
-            (None, Some((_, _, b))) => b.top() - px(3.),
-            (Some((_, _, a)), None) => a.bottom() + px(3.),
-            (None, None) => return None,
-        };
-        Some(gpui::Bounds::new(
-            point(content.left(), y - px(1.)),
-            size(content.size.width, px(2.)),
-        ))
+        let doc = &self.model.doc;
+
+        match target {
+            BlockDropTarget::TopGap(to) => {
+                if let Some(item) = self.is_single_list_item_drag(&drag.blocks) {
+                    if let Some((orig_list, _)) = doc.index_in_parent(item)
+                        && doc.parent(orig_list) == Some(doc.root)
+                        && doc.children(orig_list).len() == 1
+                        && let Some((_, root_ix)) = doc.index_in_parent(orig_list)
+                        && (root_ix..=root_ix + 1).contains(&to)
+                    {
+                        return None;
+                    }
+                } else {
+                    let first = *drag.blocks.first()?;
+                    let (_, start) = doc.index_in_parent(first)?;
+                    let end = start + drag.blocks.len();
+                    if (start..=end).contains(&to) {
+                        return None;
+                    }
+                }
+                let blocks = self.top_level_bounds();
+                let prev = blocks.iter().rev().find(|(ix, _, _)| *ix < to);
+                let next = blocks.iter().find(|(ix, _, _)| *ix >= to);
+                let y = match (prev, next) {
+                    (Some((_, _, a)), Some((_, _, b))) => (a.bottom() + b.top()) / 2.,
+                    (None, Some((_, _, b))) => b.top() - px(3.),
+                    (Some((_, _, a)), None) => a.bottom() + px(3.),
+                    (None, None) => return None,
+                };
+                Some(gpui::Bounds::new(
+                    point(content.left(), y - px(1.)),
+                    size(content.size.width, px(2.)),
+                ))
+            }
+            BlockDropTarget::ListGap { list, index } => {
+                let dragged_item = self.is_single_list_item_drag(&drag.blocks)?;
+                if let Some((orig_list, orig_ix)) = doc.index_in_parent(dragged_item)
+                    && orig_list == list
+                    && (index == orig_ix || index == orig_ix + 1)
+                {
+                    return None;
+                }
+                let list_children = doc.children(list);
+                let targets = self.handle_targets();
+                let prev_bounds = index
+                    .checked_sub(1)
+                    .and_then(|i| list_children.get(i))
+                    .and_then(|id| targets.iter().find(|t| t.block == *id))
+                    .map(|t| t.bounds);
+                let next_bounds = list_children
+                    .get(index)
+                    .and_then(|id| targets.iter().find(|t| t.block == *id))
+                    .map(|t| t.bounds);
+                let (y, left) = match (prev_bounds, next_bounds) {
+                    (Some(a), Some(b)) => ((a.bottom() + b.top()) / 2., a.left().min(b.left())),
+                    (None, Some(b)) => (b.top() - px(3.), b.left()),
+                    (Some(a), None) => (a.bottom() + px(3.), a.left()),
+                    (None, None) => return None,
+                };
+                let line_left = left.max(content.left());
+                let line_width = (content.right() - line_left).max(px(24.));
+                Some(gpui::Bounds::new(
+                    point(line_left, y - px(1.)),
+                    size(line_width, px(2.)),
+                ))
+            }
+        }
     }
 
     fn current_scroll_offset(&self) -> Point<Pixels> {

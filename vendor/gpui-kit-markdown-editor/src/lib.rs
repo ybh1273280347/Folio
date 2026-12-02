@@ -84,7 +84,7 @@ mod tests;
 pub mod component;
 mod toolbar;
 
-pub use command::{BlockTurnTarget, CommandError, EditorCommand};
+pub use command::{BlockDropTarget, BlockTurnTarget, CommandError, EditorCommand};
 pub use document::{BlockRef, DocumentRef};
 pub use editor::BlockEditorModel;
 pub use element::BlockEditor;

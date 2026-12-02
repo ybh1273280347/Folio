@@ -2,7 +2,8 @@
 //! unified `TurnInto` conversions, and single-item duplicate/delete.
 use gpui_kit::base::text::MarkdownExtensions;
 use markdown_editor::{
-    BlockEditorModel, BlockPosition, BlockSelection, BlockTurnTarget, EditorCommand,
+    BlockDropTarget, BlockEditorModel, BlockPosition, BlockSelection, BlockTurnTarget,
+    EditorCommand,
 };
 
 fn model(source: &str) -> BlockEditorModel {
@@ -133,4 +134,67 @@ fn duplicate_and_delete_single_list_item_only_affect_that_item() {
     let solo_item = single.document().block(solo_leaf).unwrap().parent().unwrap().id();
     assert!(single.delete_block_target(solo_item).unwrap());
     assert_eq!(single.source(), "before\n\nafter");
+}
+
+#[test]
+fn move_list_item_reorders_within_list_across_lists_and_to_top_level() {
+    // Reorder inside the same list (one undo step).
+    let mut m = model("- [ ] a\n- [ ] b\n- [ ] c");
+    let leaf_c = leaf_id(&m, 2);
+    let item_c = m.document().block(leaf_c).unwrap().parent().unwrap().id();
+    let list = m.document().block(item_c).unwrap().parent().unwrap().id();
+    assert!(
+        m.move_list_item_to(item_c, BlockDropTarget::ListGap { list, index: 0 })
+            .unwrap()
+    );
+    assert_eq!(m.source(), "- [ ] c\n- [ ] a\n- [ ] b");
+    assert!(m.undo());
+    assert_eq!(m.source(), "- [ ] a\n- [ ] b\n- [ ] c");
+
+    // Drag a single item out of a list to a top-level gap after a paragraph.
+    let mut split = model("- [ ] one\n- [ ] two\n\npara");
+    let leaf_one = leaf_id(&split, 0);
+    let item_one = split.document().block(leaf_one).unwrap().parent().unwrap().id();
+    assert!(split.move_list_item_to(item_one, BlockDropTarget::TopGap(2)).unwrap());
+    assert_eq!(split.source(), "- [ ] two\n\npara\n\n- [ ] one");
+
+    // Drag a task item into an ordered list strips the checkbox cleanly.
+    let mut cross = model("- [ ] task\n\n1. first\n2. second");
+    let task_leaf = leaf_id(&cross, 0);
+    let task_item = cross.document().block(task_leaf).unwrap().parent().unwrap().id();
+    let ord_leaf = leaf_id(&cross, 1);
+    let ord_item = cross.document().block(ord_leaf).unwrap().parent().unwrap().id();
+    let ord_list = cross.document().block(ord_item).unwrap().parent().unwrap().id();
+    assert!(
+        cross
+            .move_list_item_to(
+                task_item,
+                BlockDropTarget::ListGap {
+                    list: ord_list,
+                    index: 1,
+                }
+            )
+            .unwrap()
+    );
+    assert_eq!(cross.source(), "1. first\n2. task\n3. second");
+
+    // Refuse dropping a parent list item into its own nested sublist.
+    let mut nested = model("- parent\n  - child");
+    let parent_leaf = leaf_id(&nested, 0);
+    let parent_item = nested.document().block(parent_leaf).unwrap().parent().unwrap().id();
+    let child_leaf = leaf_id(&nested, 1);
+    let child_item = nested.document().block(child_leaf).unwrap().parent().unwrap().id();
+    let child_list = nested.document().block(child_item).unwrap().parent().unwrap().id();
+    assert!(
+        !nested
+            .move_list_item_to(
+                parent_item,
+                BlockDropTarget::ListGap {
+                    list: child_list,
+                    index: 0,
+                }
+            )
+            .unwrap()
+    );
+    assert_eq!(nested.source(), "- parent\n  - child");
 }

@@ -1257,6 +1257,17 @@ impl RenderOnce for BlockEditor {
             let doc = &s.read(cx).model.doc;
             let kind = doc.kind(block);
             let marker = match kind {
+                Some(BlockKindData::ListItem { checked: Some(true), .. }) => "☑".into(),
+                Some(BlockKindData::ListItem { checked: Some(false), .. }) => "☐".into(),
+                Some(BlockKindData::ListItem { checked: None, .. }) => {
+                    if let Some((parent, ix)) = doc.index_in_parent(block)
+                        && let Some(BlockKindData::List { ordered: true, start }) = doc.kind(parent)
+                    {
+                        format!("{}.", start.unwrap_or(1) + ix as u32)
+                    } else {
+                        "•".into()
+                    }
+                }
                 Some(BlockKindData::List { ordered: true, start }) => format!("{}.", start.unwrap_or(1)),
                 Some(BlockKindData::List { .. }) => {
                     match doc.children(block).first().and_then(|item| doc.kind(*item)) {

@@ -4153,7 +4153,7 @@ impl MarkdownPane {
             .on_mouse_down(MouseButton::Left, cx.listener(move |pane, event: &MouseDownEvent, _, cx| {
                 // Only arm the drag here. A press below the drag threshold is still a menu click.
                 pane.visual_editor.update(cx, |editor, _| {
-                    editor.arm_top_block_drag(target_id, event.position);
+                    editor.arm_block_target_drag(target_id, event.position);
                 });
                 cx.stop_propagation();
             }))
