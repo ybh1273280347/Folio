@@ -597,7 +597,7 @@ impl Workspace {
         // Determine target pane key: open in reading pane if settings prefer split pane and supported.
         let use_split = self.settings.internal_link_open_target
             == crate::model::InternalLinkOpenTarget::SplitPane
-            && Self::supports_split_pane(&file.path);
+            && files::is_relevant(Path::new(&file.path));
         let pane_key = if use_split {
             let Some(pane_key) = self.open_reading_pane(&file, window, cx) else {
                 return;
@@ -730,7 +730,7 @@ impl Workspace {
             let pane = self.documents.canvas_pane(path).expect("open canvas has a pane").clone();
             let buffer = self.documents.open_buffer(path).expect("canvas pane has an open buffer");
             let text = pane.update(cx, |pane, cx| {
-                pane.sync_text(&buffer.text, cx);
+                pane.sync_text(buffer.text(), cx);
                 pane.relocate_paths(moves, is_folder, cx)
             });
             if let Some(text) = text {

@@ -3,12 +3,17 @@
 #![allow(dead_code)]
 #[path = "../src/i18n/mod.rs"]
 mod i18n;
+#[path = "../src/files.rs"]
+mod files;
+#[path = "../src/workspace/documents/buffer.rs"]
+mod buffer;
 #[path = "../src/model.rs"]
 mod model;
 #[path = "../src/theme.rs"]
 mod theme;
 
-use model::{DiskDocument, DocumentBuffer, nonspace_char_count};
+use buffer::DocumentBuffer;
+use files::{DiskDocument, nonspace_char_count};
 
 #[test]
 fn whitespace_is_excluded_from_the_character_count() {
@@ -32,14 +37,14 @@ fn the_buffer_keeps_its_count_current() {
         text: "第一行\n".to_owned(),
         revision: "r1".to_owned(),
     });
-    assert_eq!(buffer.char_count, 3);
+    assert_eq!(buffer.char_count(), 3);
 
     buffer.set_text("第一行 第二行\n".to_owned());
-    assert_eq!(buffer.char_count, 6);
+    assert_eq!(buffer.char_count(), 6);
 
     buffer.replace_from_disk(DiskDocument {
         text: "x y".to_owned(),
         revision: "r2".to_owned(),
     });
-    assert_eq!(buffer.char_count, 2);
+    assert_eq!(buffer.char_count(), 2);
 }

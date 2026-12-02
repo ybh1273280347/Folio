@@ -65,10 +65,10 @@ impl Workspace {
         annotations::validate_create(&params)?;
         let snapshot = if path.extension().is_some_and(|e| e.eq_ignore_ascii_case("md")) {
             if let Some((_, buffer)) = self.documents.open_buffer_at(&path) {
-                if buffer.conflict.is_some() || buffer.deleted {
+                if buffer.conflict().is_some() || buffer.is_deleted() {
                     return Err(Failure::new("document_conflict", crate::i18n::tags::ERR_ANN_DOC_CONFLICT.get()));
                 }
-                Snapshot::Markdown { text: buffer.text.clone(), revision: buffer.revision.clone() }
+                Snapshot::Markdown { text: buffer.text().to_owned(), revision: buffer.saved().revision.clone() }
             } else {
                 let disk = files::read_document_at(&path)?;
                 Snapshot::Markdown { text: disk.text, revision: disk.revision }
@@ -115,10 +115,10 @@ impl Workspace {
         let (open_key, expected_revision) = match snapshot {
             Snapshot::Markdown { text, revision } => {
                 if let Some((key, buffer)) = self.documents.open_buffer_at(path) {
-                    if &buffer.text != text || buffer.conflict.is_some() || buffer.deleted {
+                    if buffer.text() != text || buffer.conflict().is_some() || buffer.is_deleted() {
                         return Err(Failure::new("document_changed", crate::i18n::tags::ERR_ANN_DOC_CHANGED.get()));
                     }
-                    (Some(key.to_owned()), buffer.revision.clone())
+                    (Some(key.to_owned()), buffer.saved().revision.clone())
                 } else { (None, revision.clone()) }
             }
             Snapshot::Pdf { length, modified } => {

@@ -80,10 +80,10 @@ impl Workspace {
     pub(super) fn dirty_rag_documents(&self) -> Vec<DirtyDocument> {
         self.documents
             .open_buffers()
-            .filter(|(_, buffer)| buffer.is_dirty() && !buffer.deleted)
+            .filter(|(_, buffer)| buffer.is_dirty() && !buffer.is_deleted())
             .map(|(path, buffer)| DirtyDocument {
                 rel_path: path.to_owned(),
-                text: buffer.text.clone(),
+                text: buffer.text().to_owned(),
             })
             .collect()
     }

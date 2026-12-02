@@ -334,7 +334,7 @@ impl Workspace {
             }
             let update = |text: &str| crate::markdown::frontmatter::update_tags_in_markdown(text, &before, &after);
             if let Some(buffer) = self.documents.open_buffer(path) {
-                if let Some(next_text) = update(&buffer.text) {
+                if let Some(next_text) = update(buffer.text()) {
                     self.edit_document(path, next_text);
                     cx.notify();
                 }
@@ -518,7 +518,7 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         let draft = self.documents.open_buffer(&path).expect("tag picker owns an open Markdown document");
-        if crate::markdown::frontmatter::extract_tags(&draft.text).is_some() {
+        if crate::markdown::frontmatter::extract_tags(draft.text()).is_some() {
             self.show_tag_panel(
                 Mode::Edit {
                     paths: vec![path],
@@ -610,7 +610,7 @@ impl Workspace {
         // In Properties, only offer tags absent from the current draft, including unsaved edits.
         let draft_tags = if let Mode::Edit { paths, origin: EditOrigin::Markdown(_), .. } = &self.tags.mode {
             let draft = self.documents.open_buffer(&paths[0]).expect("tag picker owns an open Markdown document");
-            crate::markdown::frontmatter::extract_tags(&draft.text).map(|names| {
+            crate::markdown::frontmatter::extract_tags(draft.text()).map(|names| {
                 names.into_iter().map(|name| tags::name_key(&name)).collect::<std::collections::HashSet<_>>()
             })
         } else {
@@ -680,7 +680,7 @@ impl Workspace {
                 let path = &paths[0];
                 let draft = self.documents.open_buffer(path).expect("tag picker owns an open Markdown document");
                 if let Some(text) = crate::markdown::frontmatter::update_tags_in_markdown(
-                    &draft.text,
+                    draft.text(),
                     &[],
                     std::slice::from_ref(name),
                 ) {

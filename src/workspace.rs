@@ -26,11 +26,8 @@ use crate::math::MathRenderer;
 use crate::preferences::{Preferences, SettingsChanged};
 use crate::terminal::{TerminalPane, TerminalPaneEvent};
 use crate::{
-    files,
-    model::{
-        AppSettings, Engine, FileKind,
-        Project, ProjectFile, WorkspaceLocation,
-    },
+    files::{self, FileKind, ProjectFile},
+    model::{AppSettings, Engine, Project, WorkspaceLocation},
     storage,
 };
 use crate::ui::{FolioContextMenuExt, FolioDropdownMenuExt, FolioMenuItem};
@@ -2149,23 +2146,6 @@ impl Workspace {
             cx.notify();
         }
     }
-}
-
-pub(crate) fn line_byte_range(text: &str, line0: usize) -> Option<std::ops::Range<usize>> {
-    let mut current = 0usize;
-    let mut start = 0usize;
-    for chunk in text.split_inclusive('\n') {
-        if current == line0 {
-            let trimmed = chunk.trim_end_matches(['\r', '\n']);
-            return Some(start..start + trimmed.len());
-        }
-        start += chunk.len();
-        current += 1;
-    }
-    if current == line0 {
-        return Some(start..text.len());
-    }
-    None
 }
 
 fn reveal_path(path: &Path, cx: &App) {

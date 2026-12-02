@@ -8,7 +8,24 @@ use std::{
 
 use sha2::{Digest, Sha256};
 
-use crate::model::{DiskDocument, FileKind, ProjectFile};
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FileKind {
+    Text,
+    Asset,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ProjectFile {
+    pub path: String,
+    pub kind: FileKind,
+}
+
+/// A source file snapshot paired with its content revision.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DiskDocument {
+    pub text: String,
+    pub revision: String,
+}
 
 const MAX_TEXT_DOCUMENT_BYTES: u64 = 4 * 1024 * 1024;
 
@@ -354,6 +371,27 @@ fn reject_binary_text(bytes: &[u8]) -> io::Result<()> {
         ));
     }
     Ok(())
+}
+
+/// Counts source characters, excluding Unicode whitespace.
+pub(crate) fn nonspace_char_count(text: &str) -> usize {
+    text.chars().filter(|ch| !ch.is_whitespace()).count()
+}
+
+/// Resolves a zero-based source line to UTF-8 byte offsets, excluding its line ending.
+/// A final empty line remains addressable by editor cursors.
+pub(crate) fn line_byte_range(text: &str, line: usize) -> Option<std::ops::Range<usize>> {
+    let mut current = 0;
+    let mut start = 0;
+    for chunk in text.split_inclusive('\n') {
+        if current == line {
+            let trimmed = chunk.trim_end_matches(['\r', '\n']);
+            return Some(start..start + trimmed.len());
+        }
+        start += chunk.len();
+        current += 1;
+    }
+    (current == line).then_some(start..text.len())
 }
 
 /// Reads UTF-8 source and bounds the read even if the file grows after the metadata check.

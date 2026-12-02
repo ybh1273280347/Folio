@@ -1863,7 +1863,7 @@ impl Workspace {
                             dragging.store(true, Ordering::Relaxed);
                             dragging_files.store(true, Ordering::Relaxed);
                             can_split.store(
-                                paths.0.iter().any(|p| Self::supports_split_pane(&p.to_string_lossy())),
+                                paths.0.iter().any(|p| files::is_relevant(p)),
                                 Ordering::Relaxed,
                             );
                             cx.new(|_| crate::terminal::PathsPreview { paths: paths.0.clone(), offset, font: preview_font.clone(), font_size: preview_font_size, palette: drag_palette, trash_bounds: trash_bounds.clone(), source_folder: None, can_trash: false, row_bounds: row_bounds.clone(), work_area_bounds: work_area_bounds.clone() })
@@ -2219,7 +2219,7 @@ impl Workspace {
                         dragging.store(true, Ordering::Relaxed);
                         dragging_files.store(true, Ordering::Relaxed);
                         can_split.store(
-                            paths.0.iter().any(|p| Self::supports_split_pane(&p.to_string_lossy())),
+                            paths.0.iter().any(|p| files::is_relevant(p)),
                             Ordering::Relaxed,
                         );
                         cx.new(|_| crate::terminal::PathsPreview { paths: paths.0.clone(), offset, font: preview_font.clone(), font_size: preview_font_size, palette: drag_palette, trash_bounds: trash_bounds.clone(), source_folder: None, can_trash: true, row_bounds: row_bounds.clone(), work_area_bounds: work_area_bounds.clone() })
@@ -2313,7 +2313,7 @@ impl Workspace {
                     )
                     .children(self.render_file_tags(path, depth, cx))
                     .when(
-                        Self::supports_split_pane(&file.path),
+                        files::is_relevant(Path::new(&file.path)),
                         |row| {
                             row.child(
                                 crate::ui::control(
@@ -2415,7 +2415,7 @@ impl Workspace {
                                     }),
                             )
                             .when(
-                                Self::supports_split_pane(&split.path),
+                                files::is_relevant(Path::new(&split.path)),
                                 |menu| {
                                     menu.item(
                                         FolioMenuItem::new(crate::i18n::workspace::MENU_OPEN_IN_SPLIT.get())

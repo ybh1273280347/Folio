@@ -1,9 +1,8 @@
 //! Graph data extraction from Markdown/Canvas SQLite link indices, files, and tags.
 
 use crate::{
-    files,
+    files::{self, FileKind, ProjectFile},
     markdown::links::MarkdownLinkKind,
-    model::{FileKind, ProjectFile},
     tags::Snapshot as TagSnapshot,
 };
 use rusqlite::{Connection, OpenFlags};

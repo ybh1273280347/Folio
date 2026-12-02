@@ -9,6 +9,7 @@ use crate::math::{MathDisplaySize, MathReady, MathRenderer, formula_id};
 use std::sync::Arc;
 use crate::mermaid::{MermaidEvent, MermaidRenderer};
 use crate::annotations::{self, AnnotationItem, HIGHLIGHT_COLORS};
+use crate::files::{ProjectFile, line_byte_range, nonspace_char_count};
 use crate::model::AppSettings;
 use comrak::{Arena, Options, nodes::NodeValue, parse_document};
 use crate::ui::FolioContextMenuExt;
@@ -310,7 +311,7 @@ struct WikiLinkCandidate {
     icon: IconName,
 }
 
-type ProjectFiles = Box<dyn for<'a> Fn(&'a App) -> &'a [crate::model::ProjectFile]>;
+type ProjectFiles = Box<dyn for<'a> Fn(&'a App) -> &'a [ProjectFile]>;
 
 enum QuickInsertMenu {
     Slash {
@@ -960,7 +961,7 @@ impl MarkdownPane {
                     pane.loading = None;
                     pane.mermaid.update(cx, |renderer, _| renderer.retain_blocks([]));
                     pane.text = state.read(cx).value().to_string();
-                    pane.char_count = crate::model::nonspace_char_count(&pane.text);
+                    pane.char_count = nonspace_char_count(&pane.text);
                     pane.visual_needs_sync = true;
                     pane.annotation_order.get_mut().take();
                     pane.parse_outline();
@@ -977,7 +978,7 @@ impl MarkdownPane {
             |pane, editor, event: &BlockEditorEvent, window, cx| match event {
                 BlockEditorEvent::Changed { .. } => {
                     pane.text = editor.read(cx).source();
-                    pane.char_count = crate::model::nonspace_char_count(&pane.text);
+                    pane.char_count = nonspace_char_count(&pane.text);
                     pane.source_needs_sync = true;
                     pane.retain_mermaid_blocks(cx);
                     pane.parse_outline();
@@ -1118,7 +1119,7 @@ impl MarkdownPane {
             }
         });
         let annotations = annotations::load_annotations(&path);
-        let char_count = crate::model::nonspace_char_count(&text);
+        let char_count = nonspace_char_count(&text);
         let mut pane = Self {
             export: Rc::new(RefCell::new(None)),
             export_width: px(0.),
@@ -1683,7 +1684,7 @@ impl MarkdownPane {
             if let Some(line_num) = line_1based
                 && !self.source_editor.read(cx).is_loading_wrapped_value()
             {
-                if let Some(range) = crate::workspace::line_byte_range(&self.text, line_num.saturating_sub(1)) {
+                if let Some(range) = line_byte_range(&self.text, line_num.saturating_sub(1)) {
                     self.reveal_source_hit(range, window, cx);
                 }
                 return;
@@ -2337,7 +2338,7 @@ impl MarkdownPane {
                 })
         });
         self.text = text.to_owned();
-        self.char_count = crate::model::nonspace_char_count(text);
+        self.char_count = nonspace_char_count(text);
         self.source_needs_sync = true;
         self.pending_source_jump = None;
         if applied_in_place {
@@ -2427,7 +2428,7 @@ impl MarkdownPane {
         });
         if let Ok(next_text) = synced {
             self.text = next_text;
-            self.char_count = crate::model::nonspace_char_count(&self.text);
+            self.char_count = nonspace_char_count(&self.text);
             self.source_needs_sync = true;
             self.retain_mermaid_blocks(cx);
             self.parse_outline();

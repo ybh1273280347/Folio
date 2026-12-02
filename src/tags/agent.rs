@@ -3,7 +3,7 @@
 //! same proposal inside the write transaction before applying it.
 
 use super::*;
-use crate::model::ProjectFile;
+use crate::files::ProjectFile;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::time::SystemTime;

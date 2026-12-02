@@ -168,12 +168,12 @@ impl Workspace {
         let disk;
         let (text, revision, is_open, dirty) =
             if let Some(buffer) = self.documents.open_buffer(&rel) {
-                if buffer.deleted {
+                if buffer.is_deleted() {
                     return Err(Failure::new("file_deleted", "画布文件已被删除。"));
                 }
                 (
-                    buffer.text.as_str(),
-                    sha256_hex(buffer.text.as_bytes()),
+                    buffer.text(),
+                    sha256_hex(buffer.text().as_bytes()),
                     true,
                     buffer.is_dirty(),
                 )
@@ -218,16 +218,16 @@ impl Workspace {
             .documents
             .open_buffer(&path)
             .expect("canvas pane has an open buffer");
-        if buffer.deleted {
+        if buffer.is_deleted() {
             return Err(Failure::new("file_deleted", "画布文件已被删除。"));
         }
-        let revision = sha256_hex(buffer.text.as_bytes());
+        let revision = sha256_hex(buffer.text().as_bytes());
         let selected_ids = pane.selected_ids();
         let draft;
-        let doc = if let Some(doc) = pane.document_at(&buffer.text) {
+        let doc = if let Some(doc) = pane.document_at(buffer.text()) {
             doc
         } else {
-            draft = CanvasDocument::from_json_str(&buffer.text)
+            draft = CanvasDocument::from_json_str(buffer.text())
                 .map_err(|e| Failure::new("parse_error", e.to_string()))?;
             &draft
         };
@@ -484,7 +484,7 @@ impl Workspace {
             .documents
             .open_buffer(rel)
             .expect("canvas pane has an open buffer");
-        if buffer.conflict.is_some() || buffer.deleted {
+        if buffer.conflict().is_some() || buffer.is_deleted() {
             return Err(Failure::new(
                 "document_conflict",
                 "画布存在未解决的磁盘冲突或已被删除，请先处理后再由 AI 修改。",
@@ -497,9 +497,9 @@ impl Workspace {
             ));
         }
         if expected_revision.is_some() {
-            check_revision(expected_revision, &sha256_hex(buffer.text.as_bytes()))?;
+            check_revision(expected_revision, &sha256_hex(buffer.text().as_bytes()))?;
         }
-        Ok(&buffer.text)
+        Ok(buffer.text())
     }
 
     fn publish_canvas_draft(
@@ -520,7 +520,7 @@ impl Workspace {
                 .documents
                 .open_buffer(rel)
                 .expect("canvas pane has an open buffer");
-            sha256_hex(buffer.text.as_bytes())
+            sha256_hex(buffer.text().as_bytes())
         }
     }
 }

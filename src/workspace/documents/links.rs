@@ -111,7 +111,7 @@ impl Workspace {
             path: backlink.source_path.clone(),
         };
         let use_split = self.settings.internal_link_open_target == InternalLinkOpenTarget::SplitPane
-            && Self::supports_split_pane(&file.path);
+            && files::is_relevant(Path::new(&file.path));
         let pane_key = if use_split {
             let Some(pane_key) = self.open_reading_pane(&file, window, cx) else {
                 return;
@@ -158,7 +158,7 @@ impl Workspace {
             kind: Self::file_kind(&full),
             path: source_rel.to_owned(),
         };
-        let pane_key = if split && Self::supports_split_pane(&file.path) {
+        let pane_key = if split && files::is_relevant(Path::new(&file.path)) {
             let Some(key) = self.open_reading_pane(&file, window, cx) else {
                 return;
             };
@@ -263,7 +263,7 @@ impl Workspace {
 
             if let Some(buffer) = self.documents.open_buffer(&current_path) {
                 if let Some((next_text, count)) = md_links::rewrite_markdown_links(
-                    &buffer.text,
+                    buffer.text(),
                     old_source,
                     &current_path,
                     moves,
@@ -355,7 +355,7 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) -> io::Result<()> {
         if self.settings.internal_link_open_target == InternalLinkOpenTarget::SplitPane
-            && Self::supports_split_pane(&file.path)
+            && files::is_relevant(Path::new(&file.path))
         {
             if let Some(pane_key) = self.open_reading_pane(file, window, cx) {
                 if let Some(pane) = self.documents.markdown_panes.get(&pane_key).cloned() {
