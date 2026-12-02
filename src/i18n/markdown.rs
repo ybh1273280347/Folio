@@ -85,15 +85,9 @@ pub fn wikilink_header_query(query: &str) -> String {
 }
 pub const WIKILINK_CURRENT_DOC_BADGE: BiText = BiText::new("本文标题", "This doc");
 
-pub const TURN_INTO_TEXT: BiText = BiText::new("转为正文", "Turn into Text");
-pub const TURN_INTO_H1: BiText = BiText::new("转为一级标题 H1", "Turn into Heading 1");
-pub const TURN_INTO_H2: BiText = BiText::new("转为二级标题 H2", "Turn into Heading 2");
-pub const TURN_INTO_H3: BiText = BiText::new("转为三级标题 H3", "Turn into Heading 3");
-pub const TURN_INTO_BULLET: BiText = BiText::new("转为无序列表", "Turn into Bulleted list");
-pub const TURN_INTO_TODO: BiText = BiText::new("转为任务列表", "Turn into To-do list");
-pub const TURN_INTO_QUOTE: BiText = BiText::new("转为引用块", "Turn into Quote");
-pub const TURN_INTO_CODE: BiText = BiText::new("转为代码块", "Turn into Code block");
-pub const DELETE_BLOCK: BiText = BiText::new("删除该块", "Delete block");
+pub const BLOCK_ACTION_TURN_INTO: BiText = BiText::new("转换成", "Turn into");
+pub const BLOCK_ACTION_DUPLICATE: BiText = BiText::new("创建副本", "Duplicate");
+pub const BLOCK_ACTION_DELETE: BiText = BiText::new("删除", "Delete");
 
 pub const SAVE_ANNOTATION: BiText = BiText::new("保存批注", "Save annotation");
 pub const LOADING_MORE_CONTENT: BiText = BiText::new("正在加载后续内容…", "Loading remaining content…");

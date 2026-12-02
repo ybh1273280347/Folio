@@ -29,8 +29,8 @@ use gpui_kit::{
 };
 use markdown_editor::{
     BlockEditor, BlockEditorEvent, BlockEditorModel, BlockEditorState, BlockId, BlockKind,
-    BlockPosition, BlockSelection, CalloutStyle, CapturedRange, ColumnAlign, EditorCommand, MarkChange, MarkKind,
-    TableEdit,
+    BlockPosition, BlockSelection, BlockTurnTarget, CalloutStyle, CapturedRange, ColumnAlign,
+    EditorCommand, MarkChange, MarkKind, TableEdit,
 };
 use crate::rag::SearchHit;
 use std::{cell::RefCell, cmp::Reverse, collections::BTreeSet, ops::Range, path::PathBuf, rc::Rc};
@@ -364,35 +364,6 @@ fn hsla_to_hex(color: Hsla) -> String {
     )
 }
 
-fn block_kind_menu_row(id: impl Into<ElementId>, label: &'static str, icon: IconName) -> Stateful<Div> {
-    div()
-        .id(id)
-        .flex()
-        .items_center()
-        .gap_2()
-        .px_2()
-        .h(px(32.))
-        .rounded(px(5.))
-        .cursor_pointer()
-        .text_xs()
-        .text_color(rgb(0x37352f))
-        .hover(|s| s.bg(rgb(0xefefed)))
-        .active(|s| s.bg(rgb(crate::ui::PRESSED_BG)))
-        .child(
-            div()
-                .size(px(22.))
-                .rounded(px(4.))
-                .bg(rgb(0xffffff))
-                .border_1()
-                .border_color(rgb(0xe8e7e3))
-                .flex()
-                .items_center()
-                .justify_center()
-                .child(crate::ui::icon(icon).w(px(13.)).h(px(13.))),
-        )
-        .child(label)
-}
-
 struct OutlineHeading {
     range: Range<usize>,
     line: usize,
@@ -477,7 +448,6 @@ pub struct MarkdownPane {
     slash_scroll: ScrollHandle,
     dismissed_slash_prefix: Option<String>,
     // Floating selection toolbar sub-popovers
-    show_turn_into: bool,
     show_color_picker: bool,
     active_highlight_color: String,
     color_preset_editing: bool,
@@ -502,6 +472,7 @@ pub struct MarkdownPane {
     mouse_pos: Option<Point<Pixels>>,
     hovered_block_id: Option<BlockId>,
     block_menu_for: Option<(BlockId, Point<Pixels>)>,
+    block_menu_turn_open: bool,
     // Annotations (Chrome-style highlights & comments)
     annotations: Vec<AnnotationItem>,
     annotation_order: RefCell<Option<(u64, Vec<usize>)>>,
@@ -1021,9 +992,9 @@ impl MarkdownPane {
                     cx.notify();
                 }
                 BlockEditorEvent::SelectionChanged => {
-                    pane.show_turn_into = false;
                     pane.close_color_picker();
                     pane.block_menu_for = None;
+                    pane.block_menu_turn_open = false;
                     if editor.read(cx).selection_window_bounds().is_none() {
                         pane.link_editing = false;
                         // If caret landed on an existing <mark> highlight, open either its saved
@@ -1201,7 +1172,6 @@ impl MarkdownPane {
             slash_index: 0,
             slash_scroll: ScrollHandle::new(),
             dismissed_slash_prefix: None,
-            show_turn_into: false,
             show_color_picker: false,
             active_highlight_color: "yellow".to_owned(),
             color_preset_editing: false,
@@ -1224,6 +1194,7 @@ impl MarkdownPane {
             mouse_pos: None,
             hovered_block_id: None,
             block_menu_for: None,
+            block_menu_turn_open: false,
             annotations,
             annotation_order: RefCell::default(),
             active_annotation_id: None,
@@ -2271,28 +2242,28 @@ impl MarkdownPane {
             }
         });
         match cmd_id {
-            "text" => self.run_command(EditorCommand::SetBlockKind(BlockKind::Paragraph), cx),
+            "text" => self.run_command(EditorCommand::TurnInto(BlockTurnTarget::Paragraph), cx),
             "h1" => self.run_command(
-                EditorCommand::SetBlockKind(BlockKind::Heading { level: 1 }),
+                EditorCommand::TurnInto(BlockTurnTarget::Heading { level: 1 }),
                 cx,
             ),
             "h2" => self.run_command(
-                EditorCommand::SetBlockKind(BlockKind::Heading { level: 2 }),
+                EditorCommand::TurnInto(BlockTurnTarget::Heading { level: 2 }),
                 cx,
             ),
             "h3" => self.run_command(
-                EditorCommand::SetBlockKind(BlockKind::Heading { level: 3 }),
+                EditorCommand::TurnInto(BlockTurnTarget::Heading { level: 3 }),
                 cx,
             ),
             "h4" => self.run_command(
-                EditorCommand::SetBlockKind(BlockKind::Heading { level: 4 }),
+                EditorCommand::TurnInto(BlockTurnTarget::Heading { level: 4 }),
                 cx,
             ),
-            "bullet" => self.run_command(EditorCommand::ToggleList { ordered: false }, cx),
-            "ordered" => self.run_command(EditorCommand::ToggleList { ordered: true }, cx),
-            "todo" => self.run_command(EditorCommand::ToggleTask, cx),
-            "quote" => self.run_command(EditorCommand::ToggleBlockquote, cx),
-            "code" => self.run_command(EditorCommand::SetCodeBlock { lang: None }, cx),
+            "bullet" => self.run_command(EditorCommand::TurnInto(BlockTurnTarget::BulletList), cx),
+            "ordered" => self.run_command(EditorCommand::TurnInto(BlockTurnTarget::OrderedList), cx),
+            "todo" => self.run_command(EditorCommand::TurnInto(BlockTurnTarget::TaskList), cx),
+            "quote" => self.run_command(EditorCommand::TurnInto(BlockTurnTarget::Blockquote), cx),
+            "code" => self.run_command(EditorCommand::TurnInto(BlockTurnTarget::CodeBlock), cx),
             "table" => self.run_command(EditorCommand::InsertTable { rows: 3, cols: 3 }, cx),
             "divider" => self.run_command(
                 EditorCommand::InsertBlock(BlockKind::HorizontalRule),
@@ -3009,20 +2980,8 @@ impl MarkdownPane {
         let editor = self.visual_editor.read(cx);
         let sel_bounds = editor.selection_window_bounds()?;
         let marks = editor.model().active_marks();
-        let block_kind = editor.top_block_at_or_active(None).map(|(_, k, _)| k);
         let active_align = editor.model().column_align_at_caret();
         let in_table = active_align.is_some();
-
-        let block_badge = match block_kind {
-            Some(BlockKind::Heading { level: 1 }) => "H1",
-            Some(BlockKind::Heading { level: 2 }) => "H2",
-            Some(BlockKind::Heading { level: 3 }) => "H3",
-            Some(BlockKind::Heading { level: 4 }) => "H4",
-            Some(BlockKind::Heading { .. }) => "H",
-            Some(BlockKind::CodeBlock { .. }) => "<>",
-            Some(BlockKind::Blockquote) => "❝",
-            _ => "T",
-        };
 
         let rel_x = (sel_bounds.origin.x - pane_origin.x - px(40.))
             .max(px(12.))
@@ -3084,33 +3043,7 @@ impl MarkdownPane {
             .items_center()
             .gap_0p5()
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-            // 1. Block type switcher (T)
-            .child(
-                div()
-                    .id("ft-block-type")
-                    .px_2()
-                    .h(px(28.))
-                    .rounded(px(14.))
-                    .bg(rgb(0xf2f3f5))
-                    .hover(|s| s.bg(rgb(0xe5e6eb)))
-                    .active(|s| s.bg(rgb(crate::ui::PRESSED_BG)))
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .cursor_pointer()
-                    .font_family("Georgia")
-                    .font_semibold()
-                    .text_sm()
-                    .text_color(rgb(0x1f2328))
-                    .child(block_badge)
-                    .on_click(cx.listener(|pane, _, _, cx| {
-                        pane.show_turn_into = !pane.show_turn_into;
-                        pane.close_color_picker();
-                        cx.notify();
-                    })),
-            )
-            .child(sep())
-            // 2. B / S / I / U / <>
+            // 1. B / S / I / U / <>
             .child(tool_btn(
                 "ft-bold",
                 marks.has(MarkKind::Bold),
@@ -3242,7 +3175,6 @@ impl MarkdownPane {
                         } else {
                             pane.show_color_picker = true;
                         }
-                        pane.show_turn_into = false;
                         cx.notify();
                     })),
             )
@@ -3383,46 +3315,6 @@ impl MarkdownPane {
                 "md-floating-toolbar-enter",
                 crate::ui::PopoverDirection::Fade,
             ));
-
-        if self.show_turn_into {
-            let turn_items: &[(&str, &str, IconName)] = &[
-                ("text", crate::i18n::markdown::BLOCK_TEXT.get(), IconName::Type),
-                ("h1", crate::i18n::markdown::BLOCK_H1.get(), IconName::Heading1),
-                ("h2", crate::i18n::markdown::BLOCK_H2.get(), IconName::Heading2),
-                ("h3", crate::i18n::markdown::BLOCK_H3.get(), IconName::Heading3),
-                ("h4", crate::i18n::markdown::BLOCK_H4.get(), IconName::Heading4),
-                ("bullet", crate::i18n::markdown::BLOCK_BULLET.get(), IconName::List),
-                ("ordered", crate::i18n::markdown::BLOCK_ORDERED.get(), IconName::ListOrdered),
-                ("todo", crate::i18n::markdown::BLOCK_TODO.get(), IconName::ListTodo),
-                ("quote", crate::i18n::markdown::BLOCK_QUOTE.get(), IconName::TextQuote),
-                ("code", crate::i18n::markdown::BLOCK_CODE.get(), IconName::CodeXml),
-            ];
-            let rows = turn_items.iter().map(|(id, label, ic)| {
-                let cmd_id = *id;
-                block_kind_menu_row(SharedString::from(format!("turn-into-{cmd_id}")), label, *ic)
-                    .on_click(cx.listener(move |pane, _, window, cx| {
-                        pane.show_turn_into = false;
-                        pane.execute_slash_command(cmd_id, 0, window, cx);
-                    }))
-            });
-            stack = stack.child(crate::ui::popover_enter(
-                div()
-                    .w(px(186.))
-                    .p_1p5()
-                    .rounded(px(8.))
-                    .bg(rgb(0xffffff))
-                    .border_1()
-                    .border_color(rgb(0xe8e7e3))
-                    .shadow_md()
-                    .flex()
-                    .flex_col()
-                    .gap_0p5()
-                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                    .children(rows),
-                "md-turn-into-pop",
-                crate::ui::PopoverDirection::Down,
-            ));
-        }
 
         if self.show_color_picker {
             let current_text_hex = marks.color().map(hsla_to_hex);
@@ -4145,38 +4037,103 @@ impl MarkdownPane {
     fn render_left_block_handle(
         &self,
         pane_origin: Point<Pixels>,
+        pane_size: Size<Pixels>,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
         let editor = self.visual_editor.read(cx);
         if self.source || editor.is_block_dragging() {
             return None;
         }
-        let (top_id, kind, bounds) = editor.top_block_at_or_active(self.mouse_pos)?;
-        let badge = match kind {
-            BlockKind::Heading { level: 1 } => "H1",
-            BlockKind::Heading { level: 2 } => "H2",
-            BlockKind::Heading { level: 3 } => "H3",
-            BlockKind::Heading { level: 4 } => "H4",
-            BlockKind::Heading { .. } => "H",
-            BlockKind::List { ordered: true, .. } => "1.",
-            BlockKind::List { ordered: false, .. } => "•",
-            BlockKind::Blockquote => "❝",
-            BlockKind::CodeBlock { .. } => "<>",
-            BlockKind::Table => "▦",
-            _ => "T",
-        };
-        let gutter_offset = if kind == BlockKind::Table {
-            px(52.)
-        } else if kind == BlockKind::Blockquote {
-            px(72.)
-        } else {
-            px(46.)
-        };
-        let rel_x = (bounds.origin.x - pane_origin.x - gutter_offset).max(px(2.));
-        let rel_y = bounds.origin.y - pane_origin.y + px(1.);
+        let locked_block = self.block_menu_for.map(|(id, _)| id);
+        let target = editor.block_handle_at_or_active(self.mouse_pos, locked_block)?;
+        let target_id = target.block;
+        let current_turn = target.turn_kind;
 
+        let badge_el: AnyElement = match current_turn {
+            Some(BlockTurnTarget::TaskList) => crate::ui::icon(IconName::ListTodo)
+                .w(px(12.))
+                .h(px(12.))
+                .into_any_element(),
+            Some(BlockTurnTarget::OrderedList) => div()
+                .font_family("Georgia")
+                .font_semibold()
+                .text_xs()
+                .child("1.")
+                .into_any_element(),
+            Some(BlockTurnTarget::BulletList) => div()
+                .font_family("Georgia")
+                .font_semibold()
+                .text_xs()
+                .child("•")
+                .into_any_element(),
+            Some(BlockTurnTarget::Heading { level: 1 }) => div()
+                .font_family("Georgia")
+                .font_semibold()
+                .text_xs()
+                .child("H1")
+                .into_any_element(),
+            Some(BlockTurnTarget::Heading { level: 2 }) => div()
+                .font_family("Georgia")
+                .font_semibold()
+                .text_xs()
+                .child("H2")
+                .into_any_element(),
+            Some(BlockTurnTarget::Heading { level: 3 }) => div()
+                .font_family("Georgia")
+                .font_semibold()
+                .text_xs()
+                .child("H3")
+                .into_any_element(),
+            Some(BlockTurnTarget::Heading { level: 4 }) => div()
+                .font_family("Georgia")
+                .font_semibold()
+                .text_xs()
+                .child("H4")
+                .into_any_element(),
+            Some(BlockTurnTarget::Heading { .. }) => div()
+                .font_family("Georgia")
+                .font_semibold()
+                .text_xs()
+                .child("H")
+                .into_any_element(),
+            Some(BlockTurnTarget::Blockquote) => div()
+                .font_family("Georgia")
+                .font_semibold()
+                .text_xs()
+                .child("❝")
+                .into_any_element(),
+            Some(BlockTurnTarget::CodeBlock) => div()
+                .font_family("Georgia")
+                .font_semibold()
+                .text_xs()
+                .child("<>")
+                .into_any_element(),
+            _ => {
+                let text = match target.kind {
+                    BlockKind::Table => "▦",
+                    _ => "T",
+                };
+                div()
+                    .font_family("Georgia")
+                    .font_semibold()
+                    .text_xs()
+                    .child(text)
+                    .into_any_element()
+            }
+        };
+
+        let gutter_offset = match target.kind {
+            BlockKind::Table => px(52.),
+            BlockKind::Blockquote => px(72.),
+            BlockKind::ListItem { .. } => px(66.),
+            _ => px(46.),
+        };
+        let rel_x = (target.bounds.origin.x - pane_origin.x - gutter_offset).max(px(2.));
+        let rel_y = target.bounds.origin.y - pane_origin.y + px(1.);
+
+        let menu_open_here = self.block_menu_for.is_some_and(|(id, _)| id == target_id);
         let handle = div()
-            .id(("md-block-gutter-handle", top_id.as_u64()))
+            .id(("md-block-gutter-handle", target_id.as_u64()))
             .absolute()
             .left(rel_x)
             .top(rel_y)
@@ -4188,20 +4145,15 @@ impl MarkdownPane {
             .gap_0p5()
             .cursor(CursorStyle::OpenHand)
             .text_color(rgb(0x2b6cb0))
+            .when(menu_open_here, |s| s.bg(rgb(0xeef4fb)))
             .hover(|s| s.bg(rgb(0xeef4fb)))
             .active(|s| s.bg(rgb(0xdde9f6)))
-            .child(
-                div()
-                    .font_family("Georgia")
-                    .font_semibold()
-                    .text_xs()
-                    .child(badge),
-            )
+            .child(badge_el)
             .child(crate::ui::icon(IconName::GripVertical))
             .on_mouse_down(MouseButton::Left, cx.listener(move |pane, event: &MouseDownEvent, _, cx| {
                 // Only arm the drag here. A press below the drag threshold is still a menu click.
                 pane.visual_editor.update(cx, |editor, _| {
-                    editor.arm_top_block_drag(top_id, event.position);
+                    editor.arm_top_block_drag(target_id, event.position);
                 });
                 cx.stop_propagation();
             }))
@@ -4209,136 +4161,367 @@ impl MarkdownPane {
                 if pane.visual_editor.read(cx).is_block_dragging() {
                     return;
                 }
-                if pane.block_menu_for.is_some_and(|(id, _)| id == top_id) {
+                if pane.block_menu_for.is_some_and(|(id, _)| id == target_id) {
                     pane.block_menu_for = None;
+                    pane.block_menu_turn_open = false;
                 } else {
-                    pane.block_menu_for = Some((top_id, ev.mouse_position().unwrap_or_default()));
+                    pane.block_menu_for = Some((target_id, ev.mouse_position().unwrap_or_default()));
+                    pane.block_menu_turn_open = false;
                 }
                 cx.notify();
             }));
 
-        if let Some((menu_block, _)) = self.block_menu_for
-            && menu_block == top_id
-        {
-            let items: &[(&str, EditorCommand, IconName)] = &[
-                (
-                    crate::i18n::markdown::TURN_INTO_TEXT.get(),
-                    EditorCommand::SetBlockKind(BlockKind::Paragraph),
-                    IconName::Type,
-                ),
-                (
-                    crate::i18n::markdown::TURN_INTO_H1.get(),
-                    EditorCommand::SetBlockKind(BlockKind::Heading { level: 1 }),
-                    IconName::Heading1,
-                ),
-                (
-                    crate::i18n::markdown::TURN_INTO_H2.get(),
-                    EditorCommand::SetBlockKind(BlockKind::Heading { level: 2 }),
-                    IconName::Heading2,
-                ),
-                (
-                    crate::i18n::markdown::TURN_INTO_H3.get(),
-                    EditorCommand::SetBlockKind(BlockKind::Heading { level: 3 }),
-                    IconName::Heading3,
-                ),
-                (
-                    crate::i18n::markdown::TURN_INTO_BULLET.get(),
-                    EditorCommand::ToggleList { ordered: false },
-                    IconName::List,
-                ),
-                (
-                    crate::i18n::markdown::TURN_INTO_TODO.get(),
-                    EditorCommand::ToggleTask,
-                    IconName::ListTodo,
-                ),
-                (
-                    crate::i18n::markdown::TURN_INTO_QUOTE.get(),
-                    EditorCommand::ToggleBlockquote,
-                    IconName::TextQuote,
-                ),
-                (
-                    crate::i18n::markdown::TURN_INTO_CODE.get(),
-                    EditorCommand::SetCodeBlock { lang: None },
-                    IconName::CodeXml,
-                ),
-            ];
-            let rows = items.iter().enumerate().map(|(ix, (label, cmd, ic))| {
-                let command = cmd.clone();
-                block_kind_menu_row(("block-menu-item", ix), label, *ic)
-                    .on_click(cx.listener(move |pane, _, window, cx| {
-                        pane.block_menu_for = None;
-                        pane.visual_editor.update(cx, |editor, cx| {
-                            editor.run_on_top_block(top_id, command.clone(), cx);
-                        });
-                        pane.defer_focus_visual(window, cx);
-                        cx.notify();
-                    }))
-            });
-            let menu = div()
+        if menu_open_here {
+            let can_turn = current_turn.is_some();
+            let turn_open = can_turn && self.block_menu_turn_open;
+            let primary_w = px(188.);
+            let submenu_w = px(228.);
+            let gap_w = px(6.);
+
+            let mut primary_card = div()
                 .id("md-block-action-menu")
-                .w(px(186.))
+                .w(primary_w)
                 .p_1p5()
-                .rounded(px(8.))
+                .rounded(px(12.))
                 .bg(rgb(0xffffff))
                 .border_1()
-                .border_color(rgb(0xe8e7e3))
-                .shadow_md()
+                .border_color(rgb(0xeae9e5))
+                .shadow_lg()
                 .flex()
                 .flex_col()
                 .gap_0p5()
-                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                .children(rows)
-                .child(div().h(px(1.)).my_1().bg(rgb(0xf1f0eb)))
+                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation());
+
+            if can_turn {
+                primary_card = primary_card.child(
+                    div()
+                        .id("block-menu-turn-into")
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .px_2p5()
+                        .h(px(34.))
+                        .rounded(px(8.))
+                        .cursor_pointer()
+                        .when(turn_open, |s| s.bg(rgb(0xf2f2f0)))
+                        .hover(|s| s.bg(rgb(0xf7f7f5)))
+                        .active(|s| s.bg(rgb(0xeae9e6)))
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap_2p5()
+                                .child(
+                                    crate::ui::icon(IconName::RefreshCw)
+                                        .w(px(15.))
+                                        .h(px(15.))
+                                        .text_color(rgb(0x5c5b57)),
+                                )
+                                .child(
+                                    div()
+                                        .text_size(px(13.))
+                                        .text_color(rgb(0x37352f))
+                                        .child(crate::i18n::markdown::BLOCK_ACTION_TURN_INTO.get()),
+                                ),
+                        )
+                        .child(
+                            crate::ui::icon(IconName::ChevronRight)
+                                .w(px(14.))
+                                .h(px(14.))
+                                .text_color(rgb(0x9b9a97)),
+                        )
+                        .on_hover(cx.listener(|pane, hovered: &bool, _, cx| {
+                            if *hovered && !pane.block_menu_turn_open {
+                                pane.block_menu_turn_open = true;
+                                cx.notify();
+                            }
+                        }))
+                        .on_click(cx.listener(|pane, _, _, cx| {
+                            pane.block_menu_turn_open = !pane.block_menu_turn_open;
+                            cx.notify();
+                        })),
+                );
+            }
+
+            primary_card = primary_card
+                .child(
+                    div()
+                        .id("block-menu-duplicate")
+                        .flex()
+                        .items_center()
+                        .gap_2p5()
+                        .px_2p5()
+                        .h(px(34.))
+                        .rounded(px(8.))
+                        .cursor_pointer()
+                        .hover(|s| s.bg(rgb(0xf7f7f5)))
+                        .active(|s| s.bg(rgb(0xeae9e6)))
+                        .child(
+                            crate::ui::icon(IconName::Copy)
+                                .w(px(15.))
+                                .h(px(15.))
+                                .text_color(rgb(0x5c5b57)),
+                        )
+                        .child(
+                            div()
+                                .text_size(px(13.))
+                                .text_color(rgb(0x37352f))
+                                .child(crate::i18n::markdown::BLOCK_ACTION_DUPLICATE.get()),
+                        )
+                        .on_hover(cx.listener(|pane, hovered: &bool, _, cx| {
+                            if *hovered && pane.block_menu_turn_open {
+                                pane.block_menu_turn_open = false;
+                                cx.notify();
+                            }
+                        }))
+                        .on_click(cx.listener(move |pane, _, window, cx| {
+                            pane.block_menu_for = None;
+                            pane.block_menu_turn_open = false;
+                            pane.visual_editor.update(cx, |editor, cx| {
+                                editor.duplicate_block(target_id, cx);
+                            });
+                            pane.defer_focus_visual(window, cx);
+                            cx.notify();
+                        })),
+                )
+                .child(div().h(px(1.)).my_1().mx_1().bg(rgb(0xf1f0eb)))
                 .child(
                     div()
                         .id("block-menu-delete")
                         .flex()
                         .items_center()
-                        .gap_2()
-                        .px_2()
-                        .h(px(32.))
-                        .rounded(px(5.))
+                        .gap_2p5()
+                        .px_2p5()
+                        .h(px(34.))
+                        .rounded(px(8.))
                         .cursor_pointer()
-                        .text_xs()
-                        .text_color(rgb(0xd93025))
                         .hover(|s| s.bg(rgb(0xfff1f0)))
                         .active(|s| s.bg(rgb(0xffdcd8)))
                         .child(
-                            div()
-                                .w(px(22.))
-                                .h(px(22.))
-                                .rounded(px(4.))
-                                .bg(rgb(0xfff1f0))
-                                .border_1()
-                                .border_color(rgb(0xffccc7))
-                                .flex()
-                                .items_center()
-                                .justify_center()
-                                .child(crate::ui::icon(IconName::Trash).w(px(13.)).h(px(13.))),
+                            crate::ui::icon(IconName::Trash)
+                                .w(px(15.))
+                                .h(px(15.))
+                                .text_color(rgb(0xd93025)),
                         )
-                        .child(crate::i18n::markdown::DELETE_BLOCK.get())
+                        .child(
+                            div()
+                                .text_size(px(13.))
+                                .text_color(rgb(0xd93025))
+                                .child(crate::i18n::markdown::BLOCK_ACTION_DELETE.get()),
+                        )
+                        .on_hover(cx.listener(|pane, hovered: &bool, _, cx| {
+                            if *hovered && pane.block_menu_turn_open {
+                                pane.block_menu_turn_open = false;
+                                cx.notify();
+                            }
+                        }))
                         .on_click(cx.listener(move |pane, _, window, cx| {
                             pane.block_menu_for = None;
+                            pane.block_menu_turn_open = false;
                             pane.visual_editor.update(cx, |editor, cx| {
-                                editor.delete_top_block(top_id, cx);
+                                editor.delete_block_target(target_id, cx);
                             });
                             pane.defer_focus_visual(window, cx);
                             cx.notify();
                         })),
                 );
+
+            let turn_submenu = turn_open.then(|| {
+                let turn_items: &[(&str, BlockTurnTarget, IconName, &str)] = &[
+                    (
+                        crate::i18n::markdown::BLOCK_TEXT.get(),
+                        BlockTurnTarget::Paragraph,
+                        IconName::Type,
+                        "T",
+                    ),
+                    (
+                        crate::i18n::markdown::BLOCK_H1.get(),
+                        BlockTurnTarget::Heading { level: 1 },
+                        IconName::Heading1,
+                        "#",
+                    ),
+                    (
+                        crate::i18n::markdown::BLOCK_H2.get(),
+                        BlockTurnTarget::Heading { level: 2 },
+                        IconName::Heading2,
+                        "##",
+                    ),
+                    (
+                        crate::i18n::markdown::BLOCK_H3.get(),
+                        BlockTurnTarget::Heading { level: 3 },
+                        IconName::Heading3,
+                        "###",
+                    ),
+                    (
+                        crate::i18n::markdown::BLOCK_H4.get(),
+                        BlockTurnTarget::Heading { level: 4 },
+                        IconName::Heading4,
+                        "####",
+                    ),
+                    (
+                        crate::i18n::markdown::BLOCK_BULLET.get(),
+                        BlockTurnTarget::BulletList,
+                        IconName::List,
+                        "-",
+                    ),
+                    (
+                        crate::i18n::markdown::BLOCK_ORDERED.get(),
+                        BlockTurnTarget::OrderedList,
+                        IconName::ListOrdered,
+                        "1.",
+                    ),
+                    (
+                        crate::i18n::markdown::BLOCK_TODO.get(),
+                        BlockTurnTarget::TaskList,
+                        IconName::ListTodo,
+                        "[]",
+                    ),
+                    (
+                        crate::i18n::markdown::BLOCK_QUOTE.get(),
+                        BlockTurnTarget::Blockquote,
+                        IconName::TextQuote,
+                        ">",
+                    ),
+                    (
+                        crate::i18n::markdown::BLOCK_CODE.get(),
+                        BlockTurnTarget::CodeBlock,
+                        IconName::CodeXml,
+                        "```",
+                    ),
+                ];
+
+                let rows = turn_items.iter().enumerate().map(|(ix, (label, to, ic, hint))| {
+                    let is_current = current_turn == Some(*to);
+                    let target_kind = *to;
+                    div()
+                        .id(("block-turn-item", ix))
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .px_2p5()
+                        .h(px(34.))
+                        .rounded(px(8.))
+                        .cursor_pointer()
+                        .when(is_current, |s| s.bg(rgb(0xf2f2f0)))
+                        .hover(|s| s.bg(rgb(0xf7f7f5)))
+                        .active(|s| s.bg(rgb(0xeae9e6)))
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap_2p5()
+                                .child(
+                                    div()
+                                        .w(px(20.))
+                                        .h(px(20.))
+                                        .flex()
+                                        .items_center()
+                                        .justify_center()
+                                        .text_color(if is_current {
+                                            rgb(0x37352f)
+                                        } else {
+                                            rgb(0x5c5b57)
+                                        })
+                                        .child(crate::ui::icon(*ic).w(px(15.)).h(px(15.))),
+                                )
+                                .child(
+                                    div()
+                                        .text_size(px(13.))
+                                        .text_color(rgb(0x37352f))
+                                        .child(*label),
+                                ),
+                        )
+                        .child(if is_current {
+                            crate::ui::icon(IconName::Check)
+                                .w(px(14.))
+                                .h(px(14.))
+                                .text_color(rgb(0x2b6cb0))
+                                .into_any_element()
+                        } else {
+                            div()
+                                .text_size(px(11.))
+                                .font_family("Consolas")
+                                .min_w(px(24.))
+                                .px_2()
+                                .py_0p5()
+                                .rounded_full()
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .bg(rgb(0xf5f5f4))
+                                .text_color(rgb(0xa8a7a3))
+                                .child(*hint)
+                                .into_any_element()
+                        })
+                        .on_click(cx.listener(move |pane, _, window, cx| {
+                            pane.block_menu_for = None;
+                            pane.block_menu_turn_open = false;
+                            pane.visual_editor.update(cx, |editor, cx| {
+                                editor.turn_block_into(target_id, target_kind, cx);
+                            });
+                            pane.defer_focus_visual(window, cx);
+                            cx.notify();
+                        }))
+                });
+
+                div()
+                    .id("md-block-turn-submenu")
+                    .w(submenu_w)
+                    .p_1p5()
+                    .rounded(px(12.))
+                    .bg(rgb(0xffffff))
+                    .border_1()
+                    .border_color(rgb(0xeae9e5))
+                    .shadow_lg()
+                    .flex()
+                    .flex_col()
+                    .gap_0p5()
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    .children(rows)
+            });
+
+            let estimated_h = if turn_open { px(376.) } else { px(136.) };
+            let below_y = rel_y + px(26.);
+            let menu_y = if below_y + estimated_h > pane_size.height
+                && rel_y > estimated_h + px(8.)
+            {
+                (rel_y - estimated_h - px(4.)).max(px(8.))
+            } else {
+                below_y.min((pane_size.height - estimated_h - px(8.)).max(px(8.)))
+            };
+            let total_w = if turn_open {
+                primary_w + gap_w + submenu_w
+            } else {
+                primary_w
+            };
+            let menu_x = rel_x.min((pane_size.width - total_w - px(12.)).max(px(8.)));
+
+            let mut menu_row = div()
+                .flex()
+                .items_start()
+                .gap(gap_w)
+                .child(crate::ui::popover_enter(
+                    primary_card,
+                    ("md-block-menu-pop", target_id.as_u64() as usize),
+                    crate::ui::PopoverDirection::Down,
+                ));
+            if let Some(sub) = turn_submenu {
+                menu_row = menu_row.child(crate::ui::popover_enter(
+                    sub,
+                    ("md-block-turn-pop", target_id.as_u64() as usize),
+                    crate::ui::PopoverDirection::Down,
+                ));
+            }
+
             return Some(
                 div()
                     .child(handle)
                     .child(deferred(
                         div()
                             .absolute()
-                            .left(rel_x)
-                            .top(rel_y + px(26.))
-                            .child(crate::ui::popover_enter(
-                                menu,
-                                ("md-block-menu-pop", top_id.as_u64() as usize),
-                                crate::ui::PopoverDirection::Down,
-                            )),
+                            .left(menu_x)
+                            .top(menu_y)
+                            .child(menu_row),
                     ))
                     .into_any_element(),
             );
