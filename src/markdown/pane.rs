@@ -4461,59 +4461,72 @@ impl MarkdownPane {
                     )
             });
 
-            let estimated_h = if turn_open {
-                (pane_size.height - px(32.)).clamp(px(176.), px(398.))
-            } else if can_turn {
-                px(92.)
-            } else {
-                px(48.)
-            };
+            let primary_h = if can_turn { px(88.) } else { px(46.) };
             let below_y = rel_y + px(26.);
-            let menu_y = if below_y + estimated_h > pane_size.height
-                && rel_y > estimated_h + px(8.)
-            {
-                (rel_y - estimated_h - px(4.)).max(px(8.))
+            let primary_y = if below_y + primary_h <= pane_size.height - px(8.) {
+                below_y
             } else {
-                below_y.min((pane_size.height - estimated_h - px(8.)).max(px(8.)))
+                (rel_y - primary_h - px(4.)).max(px(8.))
             };
-            let total_w = if turn_open {
-                primary_w + gap_w + submenu_w
-            } else {
-                primary_w
-            };
-            let menu_x = rel_x.min((pane_size.width - total_w - px(12.)).max(px(8.)));
+            let menu_x = rel_x.min((pane_size.width - primary_w - px(12.)).max(px(8.)));
 
-            let mut menu_row = div()
-                .flex()
-                .items_start()
-                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                .on_scroll(|_, _, cx| cx.stop_propagation())
-                .child(crate::ui::popover_enter(
-                    primary_card,
-                    ("md-block-menu-pop", target_id.as_u64() as usize),
-                    crate::ui::PopoverDirection::Down,
-                ));
-            if let Some(sub) = turn_submenu {
-                menu_row = menu_row.child(
-                    div().pl(gap_w).child(crate::ui::popover_enter(
-                        sub,
-                        ("md-block-turn-pop", target_id.as_u64() as usize),
-                        crate::ui::PopoverDirection::Down,
-                    )),
-                );
-            }
-
-            return vec![
+            let mut out = vec![
                 handle.into_any_element(),
                 deferred(
                     div()
                         .absolute()
                         .left(menu_x)
-                        .top(menu_y)
-                        .child(menu_row),
+                        .top(primary_y)
+                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                        .on_scroll(|_, _, cx| cx.stop_propagation())
+                        .child(crate::ui::popover_enter(
+                            primary_card,
+                            ("md-block-menu-pop", target_id.as_u64() as usize),
+                            crate::ui::PopoverDirection::Down,
+                        )),
                 )
                 .into_any_element(),
             ];
+
+            if let Some(sub) = turn_submenu {
+                let sub_h = (pane_size.height - px(32.)).clamp(px(176.), px(398.));
+                let sub_y = primary_y.min((pane_size.height - sub_h - px(8.)).max(px(8.)));
+                let fits_right =
+                    menu_x + primary_w + gap_w + submenu_w <= pane_size.width - px(8.);
+                let (sub_left, sub_el) = if fits_right {
+                    (
+                        menu_x + primary_w,
+                        div().pl(gap_w).child(crate::ui::popover_enter(
+                            sub,
+                            ("md-block-turn-pop", target_id.as_u64() as usize),
+                            crate::ui::PopoverDirection::Down,
+                        )),
+                    )
+                } else {
+                    (
+                        (menu_x - gap_w - submenu_w).max(px(8.)),
+                        div().pr(gap_w).child(crate::ui::popover_enter(
+                            sub,
+                            ("md-block-turn-pop", target_id.as_u64() as usize),
+                            crate::ui::PopoverDirection::Down,
+                        )),
+                    )
+                };
+                out.push(
+                    deferred(
+                        div()
+                            .absolute()
+                            .left(sub_left)
+                            .top(sub_y)
+                            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                            .on_scroll(|_, _, cx| cx.stop_propagation())
+                            .child(sub_el),
+                    )
+                    .into_any_element(),
+                );
+            }
+
+            return out;
         }
 
         vec![handle.into_any_element()]
