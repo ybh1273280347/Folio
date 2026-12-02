@@ -1,11 +1,9 @@
 //! Derived SQLite index for canvas backlinks and path relocation inside `.folio/metadata.sqlite3`.
 
-use super::{anchor::remap_rel_path, model::CanvasDocument};
+use super::model::CanvasDocument;
+use crate::files::remap_project_path;
 use rusqlite::{Connection, TransactionBehavior, params};
-use std::{
-    fs, io,
-    path::{Path, PathBuf},
-};
+use std::{fs, path::Path};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct CanvasBacklink {
@@ -13,13 +11,6 @@ pub struct CanvasBacklink {
     pub node_id: String,
     pub anchor_kind: String,
     pub label: String,
-}
-
-pub fn metadata_db_path(project_root: Option<&Path>) -> io::Result<PathBuf> {
-    match project_root {
-        Some(root) => Ok(root.join(".folio").join("metadata.sqlite3")),
-        None => Ok(crate::storage::data_directory()?.join("loose-metadata.sqlite3")),
-    }
 }
 
 fn open_links_db(db_path: &Path, create: bool) -> Result<Option<Connection>, String> {
@@ -220,6 +211,25 @@ pub fn purge_trashed_canvas_links(db_path: &Path, trash_id: &str) -> Result<(), 
     Ok(())
 }
 
+/// Stream graph edges from the caller's read snapshot without migrating the index.
+/// Each edge carries its source canvas, target document, node ID, and label.
+pub(crate) fn visit_active_links(
+    conn: &Connection,
+    mut visit: impl FnMut(String, String, String, String),
+) -> rusqlite::Result<()> {
+    if !crate::storage::metadata_has_table(conn, "canvas_links")? {
+        return Ok(());
+    }
+    let mut stmt = conn.prepare(
+        "SELECT canvas_path, target_path, node_id, label FROM canvas_links WHERE trash_id = ''",
+    )?;
+    let mut rows = stmt.query([])?;
+    while let Some(row) = rows.next()? {
+        visit(row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?);
+    }
+    Ok(())
+}
+
 pub fn backlinks_for(db_path: &Path, target_path: &str) -> Vec<CanvasBacklink> {
     let Ok(Some(conn)) = open_links_db(db_path, false) else {
         return Vec::new();
@@ -271,7 +281,7 @@ pub fn relocate_canvas_paths(
         mapped.collect::<rusqlite::Result<Vec<_>>>().map_err(|e| e.to_string())?
     };
     for path in paths {
-        if let Some(next) = remap_rel_path(&path, moves, is_folder) {
+        if let Some(next) = remap_project_path(&path, moves, is_folder) {
             tx.execute(
                 "UPDATE canvas_links SET canvas_path = ?1 WHERE canvas_path = ?2 AND trash_id = ''",
                 params![next, path],

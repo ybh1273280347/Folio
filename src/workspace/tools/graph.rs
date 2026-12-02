@@ -506,7 +506,7 @@ impl Workspace {
             self.ai.read(cx).respond_workspace_tool(request, Failure::new("graph_index_failed", error).result());
             return;
         }
-        let db_path = self.canvas_metadata_db_path();
+        let db_path = self.metadata_db_path();
         let project_files = self.tree.files().to_vec();
         let tag_snapshot = self.tags.snapshot.clone();
 

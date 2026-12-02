@@ -6,21 +6,13 @@ use crate::canvas::{
 };
 
 impl Workspace {
-    pub(in crate::workspace) fn canvas_metadata_db_path(&self) -> Option<PathBuf> {
-        let root = self
-            .projects
-            .directory()
-            .map(|project| PathBuf::from(&project.folder));
-        canvas_index::metadata_db_path(root.as_deref()).ok()
-    }
-
     pub(in crate::workspace) fn sync_canvas_index_from_text(
         &mut self, rel_path: &str, text: &str, cx: &mut Context<Self>,
     ) {
         if !Self::is_canvas_path(rel_path) {
             return;
         }
-        let Some(db_path) = self.canvas_metadata_db_path() else {
+        let Some(db_path) = self.metadata_db_path() else {
             return;
         };
         // The backlink index reflects the persisted canvas, including external edits.
@@ -45,7 +37,7 @@ impl Workspace {
             return Ok(());
         };
         let root = Path::new(&project.folder);
-        let db_path = canvas_index::metadata_db_path(Some(root)).map_err(|error| error.to_string())?;
+        let db_path = storage::project_metadata_path(root);
         for file in self.tree.files().iter().filter(|f| Self::is_canvas_path(&f.path)) {
             match files::read_document(root, &file.path) {
                 Ok(disk) => match CanvasDocument::from_json_str(&disk.text) {
@@ -67,7 +59,7 @@ impl Workspace {
         if !Self::is_canvas_path(rel_path) {
             return;
         }
-        if let Some(db_path) = self.canvas_metadata_db_path()
+        if let Some(db_path) = self.metadata_db_path()
             && let Err(error) = canvas_index::remove_canvas_links(&db_path, rel_path)
         {
             self.project_canvas_links_indexed = false;
@@ -82,7 +74,7 @@ impl Workspace {
             self.documents.active_canvas_backlinks.clear();
             return;
         }
-        let Some(db_path) = self.canvas_metadata_db_path() else {
+        let Some(db_path) = self.metadata_db_path() else {
             self.documents.active_canvas_backlinks.clear();
             return;
         };
@@ -605,7 +597,7 @@ impl Workspace {
         // Determine target pane key: open in reading pane if settings prefer split pane and supported.
         let use_split = self.settings.internal_link_open_target
             == crate::model::InternalLinkOpenTarget::SplitPane
-            && Self::supports_split_pane(&file.path);
+            && files::is_relevant(Path::new(&file.path));
         let pane_key = if use_split {
             let Some(pane_key) = self.open_reading_pane(&file, window, cx) else {
                 return;
@@ -726,7 +718,7 @@ impl Workspace {
         if moves.is_empty() {
             return;
         }
-        if let Some(db_path) = self.canvas_metadata_db_path()
+        if let Some(db_path) = self.metadata_db_path()
             && let Err(error) = canvas_index::relocate_canvas_paths(&db_path, moves, is_folder)
         {
             self.report(error, cx);
@@ -738,7 +730,7 @@ impl Workspace {
             let pane = self.documents.canvas_pane(path).expect("open canvas has a pane").clone();
             let buffer = self.documents.open_buffer(path).expect("canvas pane has an open buffer");
             let text = pane.update(cx, |pane, cx| {
-                pane.sync_text(&buffer.text, cx);
+                pane.sync_text(buffer.text(), cx);
                 pane.relocate_paths(moves, is_folder, cx)
             });
             if let Some(text) = text {

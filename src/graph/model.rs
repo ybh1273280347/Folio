@@ -1,9 +1,9 @@
 //! Graph data extraction from Markdown/Canvas SQLite link indices, files, and tags.
 
 use crate::{
-    files,
-    markdown::links::MarkdownLinkKind,
-    model::{FileKind, ProjectFile},
+    canvas::index as canvas_index,
+    files::ProjectFile,
+    markdown::links::{self as markdown_links, MarkdownLinkKind},
     tags::Snapshot as TagSnapshot,
 };
 use rusqlite::{Connection, OpenFlags};
@@ -165,18 +165,7 @@ fn top_folder_for(rel_path: &str) -> String {
     }
 }
 
-fn classify_existing_kind(file: &ProjectFile) -> GraphNodeKind {
-    let lower = file.path.to_ascii_lowercase();
-    if lower.ends_with(".md") {
-        GraphNodeKind::Markdown
-    } else if lower.ends_with(".canvas") {
-        GraphNodeKind::Canvas
-    } else {
-        GraphNodeKind::Attachment
-    }
-}
-
-fn classify_loose_kind(path: &str) -> GraphNodeKind {
+fn classify_node_path(path: &str) -> GraphNodeKind {
     let lower = path.to_ascii_lowercase();
     if lower.ends_with(".md") {
         GraphNodeKind::Markdown
@@ -185,15 +174,6 @@ fn classify_loose_kind(path: &str) -> GraphNodeKind {
     } else {
         GraphNodeKind::Attachment
     }
-}
-
-fn table_exists(conn: &Connection, name: &str) -> Result<bool, String> {
-    conn.query_row(
-        "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?1)",
-        [name],
-        |row| row.get::<_, bool>(0),
-    )
-    .map_err(|e| e.to_string())
 }
 
 fn collect_tags_for_path(path: &str, tag_snapshot: &TagSnapshot, tag_map: &HashMap<&str, (&str, u8)>) -> Vec<(String, u8)> {
@@ -260,21 +240,10 @@ impl GraphSnapshot {
         let mut nodes = Vec::new();
         let mut id_lookup: HashMap<String, usize> = HashMap::new();
 
-        if !project_files.is_empty() {
-            for file in project_files {
-                let kind = classify_existing_kind(file);
-                if matches!(kind, GraphNodeKind::Markdown | GraphNodeKind::Canvas)
-                    || matches!(file.kind, FileKind::Text | FileKind::Asset)
-                    || files::is_relevant(Path::new(&file.path))
-                {
-                    ensure_node(&mut nodes, &mut id_lookup, &file.path, kind, tag_snapshot, &tag_map);
-                }
-            }
-        } else {
-            for path in loose_open_paths {
-                let kind = classify_loose_kind(path);
-                ensure_node(&mut nodes, &mut id_lookup, path, kind, tag_snapshot, &tag_map);
-            }
+        let loose_paths = if project_files.is_empty() { loose_open_paths } else { &[] };
+        let project_paths = project_files.iter().map(|file| file.path.as_str());
+        for path in project_paths.chain(loose_paths.iter().map(String::as_str)) {
+            ensure_node(&mut nodes, &mut id_lookup, path, classify_node_path(path), tag_snapshot, &tag_map);
         }
 
         // Only listed files can originate edges. Targets added from the index can be missing.
@@ -330,120 +299,38 @@ impl GraphSnapshot {
 
             // Both link tables must come from the same SQLite read snapshot.
             let tx = conn.transaction().map_err(|e| e.to_string())?;
-            if table_exists(&tx, "markdown_links")? {
-                let mut stmt = tx
-                    .prepare(
-                        "SELECT source_path, target_path, label, line, link_kind
-                         FROM markdown_links
-                         WHERE trash_id = ''",
-                    )
-                    .map_err(|e| e.to_string())?;
-                let rows = stmt
-                    .query_map([], |row| {
-                        Ok((
-                            row.get::<_, String>(0)?,
-                            row.get::<_, String>(1)?,
-                            row.get::<_, String>(2)?,
-                            row.get::<_, i64>(3)?,
-                            row.get::<_, String>(4)?,
-                        ))
-                    })
-                    .map_err(|e| e.to_string())?;
-
-                for row in rows {
-                    let (src_raw, dst_raw, label, line, kind_raw) =
-                        row.map_err(|e| e.to_string())?;
-                    let src_norm = normalize_rel_path(&src_raw);
-                    let dst_norm = normalize_rel_path(&dst_raw);
-                    if src_norm.is_empty() || dst_norm.is_empty() {
-                        continue;
-                    }
-                    let md_kind = MarkdownLinkKind::from_str(&kind_raw);
-                    let edge_kind = match md_kind {
-                        MarkdownLinkKind::Link => GraphEdgeKind::MarkdownLink,
-                        MarkdownLinkKind::Image => GraphEdgeKind::MarkdownImage,
-                        MarkdownLinkKind::Definition => GraphEdgeKind::MarkdownDef,
-                    };
-                    let src_key = canonical_key(&src_norm);
-                    let Some(&src_idx) = id_lookup.get(&src_key).filter(|&&i| i < source_count) else {
-                        continue;
-                    };
-                    let target_kind = if dst_norm.to_ascii_lowercase().ends_with(".md")
-                        || dst_norm.to_ascii_lowercase().ends_with(".canvas")
-                        || md_kind == MarkdownLinkKind::Link
-                    {
-                        GraphNodeKind::Unresolved
-                    } else {
-                        GraphNodeKind::Attachment
-                    };
-                    let dst_idx = ensure_node(
-                        &mut nodes,
-                        &mut id_lookup,
-                        &dst_norm,
-                        target_kind,
-                        tag_snapshot,
-                        &tag_map,
-                    );
-                    push_edge(
-                        src_idx,
-                        dst_idx,
-                        edge_kind,
-                        label,
-                        Some(line.max(1) as usize),
-                        None,
-                    );
+            let mut add_link = |source: String, target: String, kind, label, line, node| {
+                let source = normalize_rel_path(&source);
+                let target = normalize_rel_path(&target);
+                if source.is_empty() || target.is_empty() {
+                    return;
                 }
-            }
-
-            if table_exists(&tx, "canvas_links")? {
-                let mut stmt = tx
-                    .prepare(
-                        "SELECT canvas_path, node_id, target_path, label
-                         FROM canvas_links
-                         WHERE trash_id = ''",
-                    )
-                    .map_err(|e| e.to_string())?;
-                let rows = stmt
-                    .query_map([], |row| {
-                        Ok((
-                            row.get::<_, String>(0)?,
-                            row.get::<_, String>(1)?,
-                            row.get::<_, String>(2)?,
-                            row.get::<_, String>(3)?,
-                        ))
-                    })
-                    .map_err(|e| e.to_string())?;
-
-                for row in rows {
-                    let (canvas_raw, node_id, dst_raw, label) =
-                        row.map_err(|e| e.to_string())?;
-                    let src_norm = normalize_rel_path(&canvas_raw);
-                    let dst_norm = normalize_rel_path(&dst_raw);
-                    if src_norm.is_empty() || dst_norm.is_empty() {
-                        continue;
-                    }
-                    let src_key = canonical_key(&src_norm);
-                    let Some(&src_idx) = id_lookup.get(&src_key).filter(|&&i| i < source_count) else {
-                        continue;
-                    };
-                    let dst_idx = ensure_node(
-                        &mut nodes,
-                        &mut id_lookup,
-                        &dst_norm,
-                        GraphNodeKind::Unresolved,
-                        tag_snapshot,
-                        &tag_map,
-                    );
-                    push_edge(
-                        src_idx,
-                        dst_idx,
-                        GraphEdgeKind::CanvasAnchor,
-                        label,
-                        None,
-                        (!node_id.is_empty()).then_some(node_id),
-                    );
-                }
-            }
+                let source_key = canonical_key(&source);
+                let Some(&source_index) = id_lookup.get(&source_key).filter(|&&i| i < source_count) else {
+                    return;
+                };
+                let target_kind = match kind {
+                    GraphEdgeKind::MarkdownLink | GraphEdgeKind::CanvasAnchor => GraphNodeKind::Unresolved,
+                    _ if classify_node_path(&target) != GraphNodeKind::Attachment => GraphNodeKind::Unresolved,
+                    _ => GraphNodeKind::Attachment,
+                };
+                let target_index = ensure_node(
+                    &mut nodes, &mut id_lookup, &target, target_kind, tag_snapshot, &tag_map,
+                );
+                push_edge(source_index, target_index, kind, label, line, node);
+            };
+            markdown_links::visit_active_links(&tx, |source, target, label, line, kind| {
+                let edge_kind = match kind {
+                    MarkdownLinkKind::Link => GraphEdgeKind::MarkdownLink,
+                    MarkdownLinkKind::Image => GraphEdgeKind::MarkdownImage,
+                    MarkdownLinkKind::Definition => GraphEdgeKind::MarkdownDef,
+                };
+                add_link(source, target, edge_kind, label, Some(line), None);
+            }).map_err(|e| e.to_string())?;
+            canvas_index::visit_active_links(&tx, |source, target, node, label| {
+                let node = (!node.is_empty()).then_some(node);
+                add_link(source, target, GraphEdgeKind::CanvasAnchor, label, None, node);
+            }).map_err(|e| e.to_string())?;
             tx.commit().map_err(|e| e.to_string())?;
         }
 
@@ -615,7 +502,7 @@ mod tests {
         anchor::KnowledgeAnchor,
         model::{CanvasDocument, CanvasNode},
     };
-    use crate::markdown::links::sync_markdown_links;
+    use crate::{files::FileKind, markdown::links::sync_markdown_links};
     use tempfile::TempDir;
 
     #[test]

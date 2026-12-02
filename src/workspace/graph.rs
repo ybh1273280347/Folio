@@ -88,7 +88,7 @@ impl Workspace {
             self.report(error, cx);
             return;
         }
-        let db_path = self.canvas_metadata_db_path();
+        let db_path = self.metadata_db_path();
         let loose_paths = if self.projects.directory().is_none() {
             self.documents.tabs()
         } else {
@@ -148,7 +148,7 @@ impl Workspace {
                     kind: Self::file_kind(&full),
                     path: rel_path.clone(),
                 };
-                if *split && Self::supports_split_pane(&file.path) {
+                if *split && files::is_relevant(Path::new(&file.path)) {
                     self.open_reading_pane(&file, window, cx);
                 } else if let Err(error) = self.open_file(&file, window, cx) {
                     self.report(error, cx);
@@ -270,7 +270,7 @@ impl Workspace {
 
         if let Some(buffer) = self.documents.open_buffer(source_rel) {
             let was_dirty = buffer.is_dirty();
-            let next_text = append_entry(&buffer.text);
+            let next_text = append_entry(buffer.text());
             self.edit_document(source_rel, next_text);
             self.sync_markdown_panes(source_rel, window, cx);
             if !was_dirty {

@@ -470,10 +470,7 @@ impl Workspace {
             if result.is_err() { break; }
         }
         (self.tree.files, self.tree.folders) = files::list_project(&root)?;
-        self.relocate_tags(&relocated, false, cx);
-        self.relocate_rag_paths(&relocated, false, cx);
-        self.relocate_canvas_links(&relocated, false, cx);
-        self.relocate_markdown_links(&relocated, false, window, cx);
+        self.relocate_document_references(&relocated, false, window, cx);
         self.projects.save()?;
         self.remember_session()?;
         cx.notify();
@@ -499,10 +496,7 @@ impl Workspace {
         // Folder-local .folio stores move with the directory.
         (self.tree.files, self.tree.folders) = files::list_project(&root)?;
         let relocated = [(dragged.0.clone(), renamed.clone())];
-        self.relocate_tags(&relocated, true, cx);
-        self.relocate_rag_paths(&relocated, true, cx);
-        self.relocate_canvas_links(&relocated, true, cx);
-        self.relocate_markdown_links(&relocated, true, window, cx);
+        self.relocate_document_references(&relocated, true, window, cx);
         self.projects.save()?;
         self.remember_session()?;
         if !cx.reduce_motion() {
@@ -955,10 +949,7 @@ impl Workspace {
                     self.relocate_folder_state(&folder_path, &renamed, window, cx);
                     (self.tree.files, self.tree.folders) = files::list_project(&root)?;
                     let relocated = [(folder_path, renamed)];
-                    self.relocate_tags(&relocated, true, cx);
-                    self.relocate_rag_paths(&relocated, true, cx);
-                    self.relocate_canvas_links(&relocated, true, cx);
-                    self.relocate_markdown_links(&relocated, true, window, cx);
+                    self.relocate_document_references(&relocated, true, window, cx);
                     self.projects.save()?;
                 }
             }
@@ -1863,7 +1854,7 @@ impl Workspace {
                             dragging.store(true, Ordering::Relaxed);
                             dragging_files.store(true, Ordering::Relaxed);
                             can_split.store(
-                                paths.0.iter().any(|p| Self::supports_split_pane(&p.to_string_lossy())),
+                                paths.0.iter().any(|p| files::is_relevant(p)),
                                 Ordering::Relaxed,
                             );
                             cx.new(|_| crate::terminal::PathsPreview { paths: paths.0.clone(), offset, font: preview_font.clone(), font_size: preview_font_size, palette: drag_palette, trash_bounds: trash_bounds.clone(), source_folder: None, can_trash: false, row_bounds: row_bounds.clone(), work_area_bounds: work_area_bounds.clone() })
@@ -2219,7 +2210,7 @@ impl Workspace {
                         dragging.store(true, Ordering::Relaxed);
                         dragging_files.store(true, Ordering::Relaxed);
                         can_split.store(
-                            paths.0.iter().any(|p| Self::supports_split_pane(&p.to_string_lossy())),
+                            paths.0.iter().any(|p| files::is_relevant(p)),
                             Ordering::Relaxed,
                         );
                         cx.new(|_| crate::terminal::PathsPreview { paths: paths.0.clone(), offset, font: preview_font.clone(), font_size: preview_font_size, palette: drag_palette, trash_bounds: trash_bounds.clone(), source_folder: None, can_trash: true, row_bounds: row_bounds.clone(), work_area_bounds: work_area_bounds.clone() })
@@ -2313,7 +2304,7 @@ impl Workspace {
                     )
                     .children(self.render_file_tags(path, depth, cx))
                     .when(
-                        Self::supports_split_pane(&file.path),
+                        files::is_relevant(Path::new(&file.path)),
                         |row| {
                             row.child(
                                 crate::ui::control(
@@ -2415,7 +2406,7 @@ impl Workspace {
                                     }),
                             )
                             .when(
-                                Self::supports_split_pane(&split.path),
+                                files::is_relevant(Path::new(&split.path)),
                                 |menu| {
                                     menu.item(
                                         FolioMenuItem::new(crate::i18n::workspace::MENU_OPEN_IN_SPLIT.get())

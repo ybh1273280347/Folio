@@ -575,7 +575,7 @@ impl Workspace {
         document: &OpenDocument,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
-        if document.buffer.deleted {
+        if document.buffer.is_deleted() {
             return Some(
                 div()
                     .px_4()
@@ -585,7 +585,7 @@ impl Workspace {
                     .into_any_element(),
             );
         }
-        if document.buffer.conflict.is_some() {
+        if document.buffer.conflict().is_some() {
             let reload = path.to_owned();
             let overwrite = path.to_owned();
             return Some(
@@ -691,8 +691,8 @@ impl Workspace {
                             }),
                     ),
             )
-            .when(document.buffer.char_count > 0, |area| {
-                area.child(crate::ui::char_count_badge(document.buffer.char_count))
+            .when(document.buffer.char_count() > 0, |area| {
+                area.child(crate::ui::char_count_badge(document.buffer.char_count()))
             })
             .when_some(
                 zoom_hud_id.and_then(|hud_id| self.editor_zoom_hud.render(hud_id)),

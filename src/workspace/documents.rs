@@ -1,15 +1,16 @@
 //! Live document buffers and their editor/reader projections.
 
+mod buffer;
 mod canvas_links;
 mod links;
 mod view;
 
+use self::buffer::DocumentBuffer;
 use super::*;
 use crate::annotations::{self, AnnotationItem, Failure};
 use crate::canvas::{CanvasEvent, CanvasPane};
 use crate::drawio::{DrawioPane, DrawioPaneEvent};
 use crate::markdown::{MarkdownEvent, MarkdownPane};
-use crate::model::DocumentBuffer;
 use crate::pdf::{PdfPane, PdfPaneEvent};
 use crate::rag::SearchHit;
 use crate::web_view::{HtmlPane, HtmlPaneEvent};
@@ -65,7 +66,7 @@ impl OpenDocument {
         cx: &mut App,
     ) {
         for editor in std::iter::once(&self.editor).chain(reading_editor.map(|(editor, _)| editor)) {
-            editor.update(cx, |editor, cx| editor.set_value(self.buffer.text.as_str(), window, cx));
+            editor.update(cx, |editor, cx| editor.set_value(self.buffer.text(), window, cx));
         }
     }
 }
@@ -299,7 +300,7 @@ impl Documents {
 
     pub(super) fn needs_save_before_removal(&self, path: &str) -> bool {
         self.open.get(path).is_some_and(|document| {
-            document.buffer.is_dirty() || document.buffer.conflict.is_some()
+            document.buffer.is_dirty() || document.buffer.conflict().is_some()
         })
     }
 
@@ -356,7 +357,7 @@ impl Workspace {
     /// Editable document panes and the plain editor submit to the shared draft.
     pub(super) fn edit_document(&mut self, path: &str, text: String) {
         let document = self.documents.open.get_mut(path).expect("editor owns an open document");
-        if document.buffer.text != text {
+        if document.buffer.text() != text {
             document.buffer.set_text(text);
             document.last_edit = Instant::now();
             self.documents.source_changed(path);
@@ -373,7 +374,7 @@ impl Workspace {
         if let Some(document) = self.documents.open.get(path) {
             for role in [PaneRole::Tab, PaneRole::Reading] {
                 if let Some(pane) = self.documents.canvas_panes.get(&PaneKey::new(path, role)) {
-                    pane.update(cx, |pane, cx| pane.sync_text(&document.buffer.text, cx));
+                    pane.update(cx, |pane, cx| pane.sync_text(document.buffer.text(), cx));
                 }
             }
         }
@@ -390,7 +391,7 @@ impl Workspace {
             for role in [PaneRole::Tab, PaneRole::Reading] {
                 if let Some(pane) = self.documents.markdown_panes.get(&PaneKey::new(path, role)) {
                     pane.update(cx, |pane, cx| {
-                        pane.sync(&document.buffer.text, None, window, cx);
+                        pane.sync(document.buffer.text(), None, window, cx);
                     });
                 }
             }
@@ -775,10 +776,6 @@ impl Workspace {
         self.open_file(&file, window, cx)
     }
 
-    pub(crate) fn supports_split_pane(path: &str) -> bool {
-        files::is_relevant(Path::new(path))
-    }
-
     fn resolve_dropped_files(
         &mut self,
         dragged: &crate::terminal::DraggedPaths,
@@ -787,7 +784,7 @@ impl Workspace {
     ) -> Vec<ProjectFile> {
         // A mixed selection contributes only supported files to the reading panes.
         let paths = dragged.0.iter().filter(|path| {
-            !split_only || Self::supports_split_pane(&path.to_string_lossy())
+            !split_only || files::is_relevant(path)
         });
         if let Some(source_project) = dragged.1.as_deref() {
             let Some(project) = self.projects.directory() else {
@@ -873,7 +870,7 @@ impl Workspace {
                 }
                 InputEvent::Change => {
                     let text = state.read(cx).text();
-                    if text == app.documents.open[&path].buffer.text.as_str() {
+                    if text == app.documents.open[&path].buffer.text() {
                         return;
                     }
                     app.edit_document(&path, text.to_string());
@@ -884,7 +881,7 @@ impl Workspace {
                     };
                     // Publish to the peer before the next input event. set_value is silent.
                     if let Some(peer) = peer {
-                        peer.update(cx, |editor, cx| editor.set_value(document.buffer.text.as_str(), window, cx));
+                        peer.update(cx, |editor, cx| editor.set_value(document.buffer.text(), window, cx));
                     }
                     cx.notify();
                 }
@@ -1008,7 +1005,7 @@ impl Workspace {
         document.editor.update(cx, |editor, cx| {
             let text = editor.value().to_string();
             highlight_range = hit.source_keyword(&text)
-                .or_else(|| crate::workspace::line_byte_range(&text, line0));
+                .or_else(|| files::line_byte_range(&text, line0));
             let Some(range) = &highlight_range else {
                 return;
             };
@@ -1134,7 +1131,7 @@ impl Workspace {
             && !Self::is_canvas_path(path)
             && !self.documents.reading_editors.contains_key(path)
         {
-            let text = self.documents.open[path].buffer.text.clone();
+            let text = self.documents.open[path].buffer.text().to_owned();
             let language = Self::editor_language_for_path(Path::new(path));
             let editor = cx.new(|cx| {
                 EditorState::new(window, cx)
@@ -1159,7 +1156,7 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let text = self.documents.open[path].buffer.text.clone();
+        let text = self.documents.open[path].buffer.text().to_owned();
         let full = self.documents.open[path].path.clone();
         let pane = cx.new(|cx| CanvasPane::new(&text, full, window, cx));
         cx.subscribe_in(&pane, window, move |app, pane, event: &CanvasEvent, window, cx| {
@@ -1212,7 +1209,7 @@ impl Workspace {
             PaneKey::new(path, if reading { PaneRole::Reading } else { PaneRole::Tab }),
             pane,
         );
-        let saved_text = self.documents.open[path].buffer.saved_text.clone();
+        let saved_text = self.documents.open[path].buffer.saved().text.clone();
         self.sync_canvas_index_from_text(path, &saved_text, cx);
     }
 
@@ -1224,7 +1221,7 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         // Restored and newly opened tabs and reading panes all typeset the mounted document here.
-        let text = self.documents.open[path].buffer.text.clone();
+        let text = self.documents.open[path].buffer.text().to_owned();
         let full = self.documents.open[path].path.clone();
         let project_root = self.projects.directory().map(|project| PathBuf::from(&project.folder));
         let settings = self.settings.clone();
@@ -1370,36 +1367,32 @@ impl Workspace {
         let document = self.documents.open
             .get_mut(path)
             .expect("save only opened text files");
-        if document.buffer.deleted {
+        if document.buffer.is_deleted() {
             return Err(io::Error::other(
                 crate::i18n::workspace::ERR_FILE_DELETED_RESTORE_FIRST.get(),
             ));
         }
-        if document.buffer.conflict.is_some() && !overwrite {
+        if document.buffer.conflict().is_some() && !overwrite {
             return Ok(false);
         }
         let revision = if overwrite {
             &document
                 .buffer
-                .conflict
-                .as_ref()
+                .conflict()
                 .expect("overwrite needs conflict")
                 .revision
         } else {
-            &document.buffer.revision
+            &document.buffer.saved().revision
         };
         let result = if let Some(root) = root {
-            files::save_document(&root, path, &document.buffer.text, revision)?
+            files::save_document(&root, path, document.buffer.text(), revision)?
         } else {
-            files::save_document_at(&document.path, &document.buffer.text, revision)?
+            files::save_document_at(&document.path, document.buffer.text(), revision)?
         };
         match result {
             Ok(saved) => {
                 let saved_text = saved.text.clone();
-                document.buffer.saved_text = saved.text;
-                document.buffer.dirty = false;
-                document.buffer.revision = saved.revision;
-                document.buffer.conflict = None;
+                document.buffer.mark_saved(saved);
                 self.sync_canvas_index_from_text(path, &saved_text, cx);
                 if Self::is_markdown_path(path) {
                     self.sync_markdown_links_from_text(path, &saved_text, cx);
@@ -1411,7 +1404,7 @@ impl Workspace {
                 Ok(true)
             }
             Err(disk) => {
-                document.buffer.conflict = Some(disk);
+                document.buffer.mark_conflict(disk);
                 // A split-only document shows the conflict in its own pane.
                 if self.documents.tabs.iter().any(|tab| tab == path) {
                     self.documents.active = path.to_owned();
@@ -1486,20 +1479,20 @@ impl Workspace {
         {
             let disk;
             let (open_key, source, revision) = if let Some((key, buffer)) = self.documents.open_buffer_at(path) {
-                if buffer.conflict.is_some() || buffer.deleted {
+                if buffer.conflict().is_some() || buffer.is_deleted() {
                     return Err(Failure::new("document_conflict", crate::i18n::tags::ERR_ANN_DOC_CONFLICT.get()));
                 }
-                (Some(key.to_owned()), &buffer.text, &buffer.revision)
+                (Some(key.to_owned()), buffer.text(), buffer.saved().revision.as_str())
             } else {
                 disk = files::read_document_at(path)?;
-                (None, &disk.text, &disk.revision)
+                (None, disk.text.as_str(), disk.revision.as_str())
             };
             let extensions = crate::markdown::extensions::markdown_extensions(
                 &self.math, crate::math::MathDisplaySize::Markdown, cx,
             );
             // Save the inline mark removal before deleting its anchor from the sidecar.
             if let Some(text) = annotations::remove_markdown_highlight(source, &item, extensions)? {
-                let revision = revision.clone();
+                let revision = revision.to_owned();
                 if !self.save_markdown_snapshot(path, open_key.as_deref(), &text, &revision, Some(&item), window, cx)? {
                     return Err(Failure::new("document_changed", crate::i18n::tags::ERR_ANN_DISK_CHANGED.get()));
                 }
@@ -1560,7 +1553,7 @@ impl Workspace {
         let paths: Vec<_> = self.documents.open
             .iter()
             .filter(|(_, document)| {
-                document.buffer.is_dirty() || document.buffer.conflict.is_some()
+                document.buffer.is_dirty() || document.buffer.conflict().is_some()
             })
             .map(|(path, _)| path.clone())
             .collect();
@@ -1822,7 +1815,7 @@ impl Workspace {
                 files::read_document_at(Path::new(&key))
             };
             match &disk {
-                Ok(disk) if self.documents.open_buffer(&key).is_none_or(|buffer| buffer.revision != disk.revision) => {
+                Ok(disk) if self.documents.open_buffer(&key).is_none_or(|buffer| buffer.saved().revision != disk.revision) => {
                     if is_markdown {
                         self.sync_markdown_links_from_text(&key, &disk.text, cx);
                         self.sync_tags_from_markdown_text(&key, &disk.text, cx);
@@ -1871,26 +1864,16 @@ impl Workspace {
                 None if let Some(root) = &root => files::read_document(root, path),
                 None => files::read_document_at(&document.path),
             };
-            match disk {
-                Ok(disk) => {
-                    document.buffer.deleted = false;
-                    if disk.revision == document.buffer.revision {
-                        continue;
-                    }
-                    if document.buffer.is_dirty() {
-                        document.buffer.conflict = Some(disk);
-                    } else {
-                        document.buffer.replace_from_disk(disk);
-                        if !Self::is_markdown_path(path) && !Self::is_canvas_path(path) {
-                            document.reload_editors(self.documents.reading_editors.get(path), window, cx);
-                        }
-                        updated_sources.push(path.clone());
-                    }
-                }
-                Err(error) if error.kind() == io::ErrorKind::NotFound => {
-                    document.buffer.deleted = true
-                }
+            let disk = match disk {
+                Ok(disk) => Some(disk),
+                Err(error) if error.kind() == io::ErrorKind::NotFound => None,
                 Err(error) => return Err(error),
+            };
+            if document.buffer.observe_disk(disk) {
+                if !Self::is_markdown_path(path) && !Self::is_canvas_path(path) {
+                    document.reload_editors(self.documents.reading_editors.get(path), window, cx);
+                }
+                updated_sources.push(path.clone());
             }
         }
         for path in updated_sources {
@@ -2028,8 +2011,8 @@ impl Workspace {
                 .iter()
                 .filter(|(_, document)| {
                     document.buffer.is_dirty()
-                        && !document.buffer.deleted
-                        && document.buffer.conflict.is_none()
+                        && !document.buffer.is_deleted()
+                        && document.buffer.conflict().is_none()
                         && document.last_edit.elapsed() >= Duration::from_millis(800)
                 })
                 .map(|(path, _)| path.clone())
@@ -2058,10 +2041,7 @@ impl Workspace {
         self.relocate_file_state(key, &renamed, window, cx);
         let annotation_result = crate::annotations::relocate_annotations(&old, &full);
         let relocated = [(key.to_owned(), renamed.clone())];
-        self.relocate_tags(&relocated, false, cx);
-        self.relocate_rag_paths(&relocated, false, cx);
-        self.relocate_canvas_links(&relocated, false, cx);
-        self.relocate_markdown_links(&relocated, false, window, cx);
+        self.relocate_document_references(&relocated, false, window, cx);
         if let Some(workspace) = self.projects.directory() {
             let root = PathBuf::from(&workspace.folder);
             self.tree.reload_files(&root)?;
@@ -2073,10 +2053,24 @@ impl Workspace {
         if self.documents.tabs.contains(&renamed) {
             self.mount_document_pane(&PaneKey::tab(&renamed), kind, window, cx)?;
         }
-        if self.documents.reading_panes.contains(&renamed) && Self::supports_split_pane(&renamed) {
+        if self.documents.reading_panes.contains(&renamed) && files::is_relevant(Path::new(&renamed)) {
             self.mount_document_pane(&PaneKey::reading(&renamed), kind, window, cx)?;
         }
         annotation_result
+    }
+
+    /// Update feature-owned references for paths that have already moved on disk.
+    pub(super) fn relocate_document_references(
+        &mut self,
+        moves: &[(String, String)],
+        is_folder: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.relocate_tags(moves, is_folder, cx);
+        self.relocate_rag_paths(moves, is_folder, cx);
+        self.relocate_canvas_links(moves, is_folder, cx);
+        self.relocate_markdown_links(moves, is_folder, window, cx);
     }
 
     pub(super) fn relocate_file_state(&mut self, key: &str, renamed: &str, window: &mut Window, cx: &mut Context<Self>) {
@@ -2514,42 +2508,5 @@ impl Workspace {
             ));
         }
         pane.into_any_element()
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::Workspace;
-
-    #[test]
-    fn supports_split_pane_allows_all_relevant_files() {
-        for path in [
-            "notes.md",
-            "NOTES.MD",
-            "board.canvas",
-            "paper.pdf",
-            "preview.html",
-            "preview.htm",
-            "diagram.drawio",
-            "diagram.drawio.svg",
-            "photo.png",
-            "photo.jpg",
-            "photo.jpeg",
-            "photo.webp",
-            "photo.gif",
-            "vector.svg",
-            "main.tex",
-            "notes.txt",
-            "refs.bib",
-            "config.json",
-            "src/lib.rs",
-            "script.py",
-            "Makefile",
-        ] {
-            assert!(Workspace::supports_split_pane(path), "{path} should support split pane");
-        }
-        for path in ["archive.zip", "app.exe", "blob.bin"] {
-            assert!(!Workspace::supports_split_pane(path), "{path} should not support split pane");
-        }
     }
 }

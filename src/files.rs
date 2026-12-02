@@ -8,7 +8,24 @@ use std::{
 
 use sha2::{Digest, Sha256};
 
-use crate::model::{DiskDocument, FileKind, ProjectFile};
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FileKind {
+    Text,
+    Asset,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ProjectFile {
+    pub path: String,
+    pub kind: FileKind,
+}
+
+/// A source file snapshot paired with its content revision.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DiskDocument {
+    pub text: String,
+    pub revision: String,
+}
 
 const MAX_TEXT_DOCUMENT_BYTES: u64 = 4 * 1024 * 1024;
 
@@ -227,6 +244,42 @@ pub fn is_creatable(path: &Path) -> bool {
     is_text(path) || is_drawio(path)
 }
 
+pub(crate) fn remap_project_path(
+    path: &str,
+    moves: &[(String, String)],
+    is_folder: bool,
+) -> Option<String> {
+    remap_project_path_by(
+        path,
+        moves.iter().map(|(old, new)| (old.as_str(), new.as_str())),
+        is_folder,
+        str::eq,
+    )
+}
+
+/// Remap the first matching file or directory. Match complete path components
+/// and keep the original spelling of the descendant suffix.
+pub(crate) fn remap_project_path_by<'a>(
+    path: &str,
+    moves: impl Iterator<Item = (&'a str, &'a str)>,
+    is_folder: bool,
+    matches: impl Fn(&str, &str) -> bool,
+) -> Option<String> {
+    let path = path.replace('\\', "/");
+    for (from, to) in moves {
+        let from = from.replace('\\', "/");
+        let Some((prefix, suffix)) = path.split_at_checked(from.len()) else {
+            continue;
+        };
+        if (suffix.is_empty() || (is_folder && suffix.starts_with('/'))) && matches(prefix, &from) {
+            let mut relocated = to.replace('\\', "/");
+            relocated.push_str(suffix);
+            return Some(relocated);
+        }
+    }
+    None
+}
+
 pub fn project_path(root: &Path, relative: &str) -> io::Result<PathBuf> {
     let relative_path = Path::new(relative);
     if relative.is_empty()
@@ -354,6 +407,27 @@ fn reject_binary_text(bytes: &[u8]) -> io::Result<()> {
         ));
     }
     Ok(())
+}
+
+/// Counts source characters, excluding Unicode whitespace.
+pub(crate) fn nonspace_char_count(text: &str) -> usize {
+    text.chars().filter(|ch| !ch.is_whitespace()).count()
+}
+
+/// Resolves a zero-based source line to UTF-8 byte offsets, excluding its line ending.
+/// A final empty line remains addressable by editor cursors.
+pub(crate) fn line_byte_range(text: &str, line: usize) -> Option<std::ops::Range<usize>> {
+    let mut current = 0;
+    let mut start = 0;
+    for chunk in text.split_inclusive('\n') {
+        if current == line {
+            let trimmed = chunk.trim_end_matches(['\r', '\n']);
+            return Some(start..start + trimmed.len());
+        }
+        start += chunk.len();
+        current += 1;
+    }
+    (current == line).then_some(start..text.len())
 }
 
 /// Reads UTF-8 source and bounds the read even if the file grows after the metadata check.

@@ -1,6 +1,7 @@
 //! Pure-Rust JSON Canvas 1.0 model with Folio extensions and transactional mutations.
 
-use super::anchor::{KnowledgeAnchor, remap_rel_path};
+use super::anchor::KnowledgeAnchor;
+use crate::files::remap_project_path;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -556,7 +557,7 @@ impl CanvasDocument {
         let mut changed = false;
         for node in &mut self.nodes {
             if let Some(file) = node.file.as_deref()
-                && let Some(next) = remap_rel_path(file, moves, is_folder)
+                && let Some(next) = remap_project_path(file, moves, is_folder)
             {
                 node.file = Some(next);
                 changed = true;

@@ -1,6 +1,6 @@
 /** Read and write native Draw.io XML through the active Folio workspace. */
 import { Type } from '@sinclair/typebox';
-import { toolResult } from './bridge.mjs';
+import { toolResult } from '../tool-result.mjs';
 
 const path = Type.String({ minLength: 1, description: '当前 Folio 项目内的 .drawio 相对路径。' });
 const xml = Type.String({ minLength: 1, description: '完整的、以 mxfile 为根元素的 Draw.io XML。' });

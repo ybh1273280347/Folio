@@ -118,7 +118,7 @@ impl Workspace {
     fn save_open_buffers_silently(&mut self, cx: &mut Context<Self>) -> Result<(), Failure> {
         let mut dirty_paths = Vec::new();
         for (path, buffer) in self.documents.open_buffers() {
-            if buffer.deleted || buffer.conflict.is_some() {
+            if buffer.is_deleted() || buffer.conflict().is_some() {
                 return Err(Failure::new(
                     "document_conflict",
                     format!("文档存在未解决的冲突或已被删除，无法编译：{path}"),

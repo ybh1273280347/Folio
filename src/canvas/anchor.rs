@@ -126,34 +126,12 @@ impl KnowledgeAnchor {
 
     /// Remaps the target path when a file or folder is renamed/moved inside the workspace.
     pub fn relocate_paths(&mut self, moves: &[(String, String)], is_folder: bool) -> bool {
-        let Some(next) = remap_rel_path(self.target_path(), moves, is_folder) else {
+        let Some(next) = crate::files::remap_project_path(self.target_path(), moves, is_folder) else {
             return false;
         };
         self.set_target_path(next);
         true
     }
-}
-
-pub fn remap_rel_path(
-    path: &str,
-    moves: &[(String, String)],
-    is_folder: bool,
-) -> Option<String> {
-    let normalized = path.replace('\\', "/");
-    for (old, new) in moves {
-        let old_norm = old.replace('\\', "/");
-        let new_norm = new.replace('\\', "/");
-        if normalized == old_norm {
-            return Some(new_norm);
-        }
-        if is_folder {
-            let prefix = format!("{old_norm}/");
-            if let Some(rest) = normalized.strip_prefix(&prefix) {
-                return Some(format!("{new_norm}/{rest}"));
-            }
-        }
-    }
-    None
 }
 
 #[cfg(test)]

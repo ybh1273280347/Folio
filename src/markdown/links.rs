@@ -4,14 +4,13 @@
 //! and asset links can be queried as backlinks and automatically refactored when files
 //! or folders are renamed or moved inside the workspace.
 
-use crate::canvas::anchor::remap_rel_path;
-use crate::files;
+use crate::files::{self, remap_project_path, remap_project_path_by};
 use markdown::mdast::Node;
 use rusqlite::{Connection, TransactionBehavior, params};
 use std::{
     collections::{BTreeMap, BTreeSet},
     fs,
-    path::{Path, PathBuf},
+    path::Path,
     time::UNIX_EPOCH,
 };
 
@@ -31,7 +30,7 @@ impl MarkdownLinkKind {
         }
     }
 
-    pub fn from_str(value: &str) -> Self {
+    fn from_str(value: &str) -> Self {
         match value {
             "image" => Self::Image,
             "definition" => Self::Definition,
@@ -189,50 +188,33 @@ pub fn reverse_remap_rel_path(
     moves: &[(String, String)],
     is_folder: bool,
 ) -> Option<String> {
-    let normalized = normalize_slash(current_path);
-    for (old, new) in moves {
-        let old_norm = normalize_slash(old);
-        let new_norm = normalize_slash(new);
-        if path_eq(&normalized, &new_norm) {
-            return Some(old_norm);
-        }
-        if is_folder {
-            let prefix = format!("{new_norm}/");
-            if let Some(rest) = strip_path_prefix(&normalized, &prefix) {
-                return Some(format!("{old_norm}/{rest}"));
-            }
-        }
-    }
-    None
+    remap_project_path_by(
+        current_path,
+        moves.iter().map(|(old, new)| (new.as_str(), old.as_str())),
+        is_folder,
+        path_eq,
+    )
 }
 
-/// Case-aware path remapping matching Windows NTFS semantics on Windows and exact match elsewhere.
+/// Markdown links prefer exact matches across the move list. On Windows an
+/// authored link with different ASCII casing can still refer to the moved file.
 pub fn remap_rel_path_compat(
     path: &str,
     moves: &[(String, String)],
     is_folder: bool,
 ) -> Option<String> {
-    if let Some(exact) = remap_rel_path(path, moves, is_folder) {
-        return Some(exact);
-    }
-    #[cfg(windows)]
-    {
-        let normalized = normalize_slash(path);
-        for (old, new) in moves {
-            let old_norm = normalize_slash(old);
-            let new_norm = normalize_slash(new);
-            if normalized.eq_ignore_ascii_case(&old_norm) {
-                return Some(new_norm);
-            }
-            if is_folder {
-                let prefix = format!("{old_norm}/");
-                if let Some(rest) = strip_path_prefix(&normalized, &prefix) {
-                    return Some(format!("{new_norm}/{rest}"));
-                }
-            }
+    remap_project_path(path, moves, is_folder).or_else(|| {
+        if cfg!(windows) {
+            remap_project_path_by(
+                path,
+                moves.iter().map(|(old, new)| (old.as_str(), new.as_str())),
+                is_folder,
+                str::eq_ignore_ascii_case,
+            )
+        } else {
+            None
         }
-    }
-    None
+    })
 }
 
 fn path_eq(a: &str, b: &str) -> bool {
@@ -244,23 +226,6 @@ fn path_eq(a: &str, b: &str) -> bool {
     {
         a == b
     }
-}
-
-fn strip_path_prefix<'a>(path: &'a str, prefix: &str) -> Option<&'a str> {
-    if let Some(rest) = path.strip_prefix(prefix) {
-        return Some(rest);
-    }
-    #[cfg(windows)]
-    {
-        let prefix_len = prefix.len();
-        if path.len() >= prefix_len
-            && path.is_char_boundary(prefix_len)
-            && path[..prefix_len].eq_ignore_ascii_case(prefix)
-        {
-            return Some(&path[prefix_len..]);
-        }
-    }
-    None
 }
 
 fn normalize_slash(path: &str) -> String {
@@ -715,10 +680,6 @@ fn parse_dest_span(
 // SQLite Derived Index (`markdown_links` & `markdown_link_files`)
 // ============================================================================
 
-pub fn metadata_db_path(project_root: Option<&Path>) -> std::io::Result<PathBuf> {
-    crate::canvas::index::metadata_db_path(project_root)
-}
-
 const LINK_INDEX_VERSION: i64 = 1;
 const TARGET_COLLATION: &str = if cfg!(windows) { "NOCASE" } else { "BINARY" };
 
@@ -1078,6 +1039,31 @@ pub fn remove_relocated_sources(
     tx.commit().map_err(|e| e.to_string())
 }
 
+/// Stream source, target, label, line, and kind from the caller's graph snapshot.
+pub(crate) fn visit_active_links(
+    conn: &Connection,
+    mut visit: impl FnMut(String, String, String, usize, MarkdownLinkKind),
+) -> rusqlite::Result<()> {
+    if !crate::storage::metadata_has_table(conn, "markdown_links")? {
+        return Ok(());
+    }
+    let mut stmt = conn.prepare(
+        "SELECT source_path, target_path, label, line, link_kind FROM markdown_links WHERE trash_id = ''",
+    )?;
+    let mut rows = stmt.query([])?;
+    while let Some(row) = rows.next()? {
+        let kind: String = row.get(4)?;
+        visit(
+            row.get(0)?,
+            row.get(1)?,
+            row.get(2)?,
+            row.get::<_, i64>(3)?.max(1) as usize,
+            MarkdownLinkKind::from_str(&kind),
+        );
+    }
+    Ok(())
+}
+
 /// Queries all active Markdown backlinks pointing to `target_path` (excluding self-links).
 pub fn backlinks_for(db_path: &Path, target_path: &str) -> Result<Vec<MarkdownBacklink>, String> {
     let Some(conn) = open_links_db(db_path, false)? else {
@@ -1203,7 +1189,7 @@ External: [web](https://example.com/a.md), [mail](mailto:a@b.com), [local](#Over
 
     #[test]
     fn folder_move_keeps_internal_sibling_links_unchanged_and_updates_external_links() {
-        let doc = "Internal [B](b.md) and external [Root](../README.md) and root-rel [Self](/docs/b.md).\n";
+        let doc = "Internal [B](b.md) and external [Root](../README.md) and root-rel [Self](/docs/b.md), [Other](/docs-old/b.md).\n";
         let moves = vec![("docs".to_owned(), "archive/docs".to_owned())];
         let (updated, count) = rewrite_markdown_links(
             doc,
@@ -1217,7 +1203,7 @@ External: [web](https://example.com/a.md), [mail](mailto:a@b.com), [local](#Over
         assert_eq!(count, 2);
         assert_eq!(
             updated,
-            "Internal [B](b.md) and external [Root](../../README.md) and root-rel [Self](/archive/docs/b.md).\n"
+            "Internal [B](b.md) and external [Root](../../README.md) and root-rel [Self](/archive/docs/b.md), [Other](/docs-old/b.md).\n"
         );
 
         let only_internal = "Only [B](b.md) and ![Img](./img.png).\n";

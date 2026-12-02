@@ -18,7 +18,7 @@ impl Workspace {
         if !Self::is_markdown_path(rel_path) {
             return;
         }
-        let Some(db_path) = self.canvas_metadata_db_path() else {
+        let Some(db_path) = self.metadata_db_path() else {
             return;
         };
         let full = self.document_path(rel_path);
@@ -32,7 +32,7 @@ impl Workspace {
         let Some(project) = self.projects.directory() else {
             return;
         };
-        let Some(db_path) = self.canvas_metadata_db_path() else {
+        let Some(db_path) = self.metadata_db_path() else {
             return;
         };
         let root = PathBuf::from(&project.folder);
@@ -57,7 +57,7 @@ impl Workspace {
         if !Self::is_markdown_path(rel_path) {
             return;
         }
-        if let Some(db_path) = self.canvas_metadata_db_path()
+        if let Some(db_path) = self.metadata_db_path()
             && let Err(error) = md_links::remove_markdown_links(&db_path, rel_path)
         {
             self.report(error, cx);
@@ -75,7 +75,7 @@ impl Workspace {
             self.documents.active_markdown_backlinks.clear();
             return;
         }
-        let Some(db_path) = self.canvas_metadata_db_path() else {
+        let Some(db_path) = self.metadata_db_path() else {
             self.documents.active_markdown_backlinks.clear();
             return;
         };
@@ -111,7 +111,7 @@ impl Workspace {
             path: backlink.source_path.clone(),
         };
         let use_split = self.settings.internal_link_open_target == InternalLinkOpenTarget::SplitPane
-            && Self::supports_split_pane(&file.path);
+            && files::is_relevant(Path::new(&file.path));
         let pane_key = if use_split {
             let Some(pane_key) = self.open_reading_pane(&file, window, cx) else {
                 return;
@@ -158,7 +158,7 @@ impl Workspace {
             kind: Self::file_kind(&full),
             path: source_rel.to_owned(),
         };
-        let pane_key = if split && Self::supports_split_pane(&file.path) {
+        let pane_key = if split && files::is_relevant(Path::new(&file.path)) {
             let Some(key) = self.open_reading_pane(&file, window, cx) else {
                 return;
             };
@@ -218,7 +218,7 @@ impl Workspace {
             return;
         };
         let root = PathBuf::from(&project.folder);
-        let Some(db_path) = self.canvas_metadata_db_path() else {
+        let Some(db_path) = self.metadata_db_path() else {
             return;
         };
 
@@ -263,7 +263,7 @@ impl Workspace {
 
             if let Some(buffer) = self.documents.open_buffer(&current_path) {
                 if let Some((next_text, count)) = md_links::rewrite_markdown_links(
-                    &buffer.text,
+                    buffer.text(),
                     old_source,
                     &current_path,
                     moves,
@@ -355,7 +355,7 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) -> io::Result<()> {
         if self.settings.internal_link_open_target == InternalLinkOpenTarget::SplitPane
-            && Self::supports_split_pane(&file.path)
+            && files::is_relevant(Path::new(&file.path))
         {
             if let Some(pane_key) = self.open_reading_pane(file, window, cx) {
                 if let Some(pane) = self.documents.markdown_panes.get(&pane_key).cloned() {

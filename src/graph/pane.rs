@@ -10,6 +10,7 @@ use super::{
 };
 use crate::{
     canvas::interaction::Camera,
+    files,
     i18n::graph as i18n_graph,
     markdown::links::format_root_link_url,
     theme::{Palette, palette as active_palette},
@@ -30,6 +31,7 @@ use gpui_kit::{
 use std::{
     cell::Cell,
     collections::HashSet,
+    path::Path,
     rc::Rc,
     time::{Duration, Instant},
 };
@@ -1759,7 +1761,7 @@ impl Render for GraphPane {
                 if let Some(ni) = hit_node {
                     let node = &snapshot.nodes[ni];
                     let is_unresolved = node.kind == GraphNodeKind::Unresolved;
-                    let can_split = !is_unresolved && crate::workspace::Workspace::supports_split_pane(&node.rel_path);
+                    let can_split = !is_unresolved && files::is_relevant(Path::new(&node.rel_path));
                     menu = menu.item(
                         FolioMenuItem::new(if is_unresolved {
                             i18n_graph::BTN_CREATE_NOTE.get()
