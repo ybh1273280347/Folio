@@ -10,7 +10,7 @@ use crate::rag::{
     collect_eligible_paths,
     ocr::{self, OcrProgressEvent},
     pipeline::{KbSearchCache, SyncOptions, sync_project},
-    store::{PdfLibraryItem, RagStore, StoreStats},
+    store::{self, PdfLibraryItem, RagStore, StoreStats},
 };
 use gpui_kit::{AppContext, Context, RenderImage, Window};
 
@@ -235,16 +235,47 @@ impl Workspace {
     pub(in crate::workspace) fn reset_rag_sync_on_project_switch(&mut self, cx: &mut Context<Self>) {
         self.cancel_rag_sync();
         self.right_panel.kb.reset_for_project();
+        self.right_panel.kb.ignored_pdf_hashes.clear();
         let Some((_, root)) = self.active_rag_root() else {
             cx.notify();
             return;
         };
+        match store::load_pdf_ocr_ignores(&root) {
+            Ok(ignored) => self.right_panel.kb.ignored_pdf_hashes = ignored,
+            Err(error) => self.report(error, cx),
+        }
         if !root.join(".folio").join("rag.sqlite3").exists() {
             cx.notify();
             return;
         }
         self.refresh_kb_snapshot(cx);
         self.rag_sync.pending_deadline = Some(Instant::now() + Duration::from_millis(500));
+    }
+
+    pub(in crate::workspace) fn set_pdf_ocr_ignored(
+        &mut self,
+        hash: &str,
+        ignored: bool,
+        cx: &mut Context<Self>,
+    ) {
+        let Some((_, root)) = self.active_rag_root() else {
+            return;
+        };
+        if let Err(error) = store::set_pdf_ocr_ignored(&root, hash, ignored) {
+            self.report(error, cx);
+            return;
+        }
+        // Index and OCR workers can publish older snapshots while this choice stays current.
+        let kb = &mut self.right_panel.kb;
+        if ignored {
+            kb.ignored_pdf_hashes.insert(hash.to_owned());
+            for item in kb.pdf_items.iter().filter(|item| item.content_hash == hash) {
+                kb.selected_pdfs.remove(&item.rel_path);
+            }
+        } else {
+            kb.ignored_pdf_hashes.remove(hash);
+        }
+        cx.notify();
     }
 
     pub(in crate::workspace) fn trigger_rag_sync_now(&mut self, cx: &mut Context<Self>) {
@@ -477,13 +508,12 @@ impl Workspace {
             return;
         }
 
-        self.cancel_all_pdf_ocr_silent();
-        self.right_panel.kb.ocr_error = None;
         let by_path: HashMap<String, String> = self
             .right_panel
             .kb
             .pdf_items
             .iter()
+            .filter(|item| !self.right_panel.kb.is_pdf_ignored(item))
             .map(|item| (item.rel_path.clone(), item.content_hash.clone()))
             .collect();
         let mut queue: Vec<(String, String, Arc<AtomicBool>)> = Vec::new();
@@ -495,15 +525,16 @@ impl Workspace {
             };
             let cancel = Arc::new(AtomicBool::new(false));
             item_cancels.insert(rel_path.clone(), cancel.clone());
-            self.right_panel
-                .kb
-                .ocr_progress
-                .insert(rel_path.clone(), PdfOcrPhase::Queued);
             queue.push((rel_path, content_hash.clone(), cancel));
         }
         if queue.is_empty() {
             return;
         }
+        self.cancel_all_pdf_ocr_silent();
+        self.right_panel.kb.ocr_error = None;
+        self.right_panel.kb.ocr_progress.extend(
+            queue.iter().map(|(path, _, _)| (path.clone(), PdfOcrPhase::Queued)),
+        );
 
         let db_path = root.join(".folio").join("rag.sqlite3");
         let global_cancel = Arc::new(AtomicBool::new(false));

@@ -29,6 +29,7 @@ pub(in crate::workspace) enum PdfManagerFilter {
     NeedsOcr,
     Complete,
     Accurate,
+    Ignored,
 }
 
 #[derive(Clone, Copy)]
@@ -76,6 +77,7 @@ pub(in crate::workspace) struct KbPanelState {
     pub(in crate::workspace) pdf_manager_open: bool,
     pub(in crate::workspace) pdf_filter: PdfManagerFilter,
     pub(in crate::workspace) pdf_items: Vec<PdfLibraryItem>,
+    pub(in crate::workspace) ignored_pdf_hashes: HashSet<String>,
     pub(in crate::workspace) selected_pdfs: BTreeSet<String>,
     pub(in crate::workspace) ocr_progress: HashMap<String, PdfOcrPhase>,
     pub(in crate::workspace) ocr_error: Option<String>,
@@ -127,6 +129,7 @@ impl KbPanelState {
             pdf_manager_open: false,
             pdf_filter: PdfManagerFilter::All,
             pdf_items: Vec::new(),
+            ignored_pdf_hashes: HashSet::new(),
             selected_pdfs: BTreeSet::new(),
             ocr_progress: HashMap::new(),
             ocr_error: None,
@@ -325,15 +328,19 @@ impl KbPanelState {
         self.pdf_covers.retain(|h, _| live_hashes.contains(h.as_str()));
     }
 
+    pub(in crate::workspace) fn is_pdf_ignored(&self, item: &PdfLibraryItem) -> bool {
+        self.ignored_pdf_hashes.contains(&item.content_hash)
+    }
+
+    fn needs_ocr_reminder(&self, item: &PdfLibraryItem) -> bool {
+        !self.is_pdf_ignored(item) && (!item.is_complete || item.last_error.is_some())
+    }
+
     pub(in crate::workspace) fn red_dot_count(&self) -> usize {
-        if !self.pdf_items.is_empty() {
-            self.pdf_items
-                .iter()
-                .filter(|item| !item.is_complete || item.last_error.is_some())
-                .count()
-        } else {
-            self.stats.as_ref().map_or(0, |s| s.needs_ocr_files.len())
-        }
+        self.pdf_items
+            .iter()
+            .filter(|item| self.needs_ocr_reminder(item))
+            .count()
     }
 
     pub(in crate::workspace) fn has_ocr_red_dot(&self) -> bool {
@@ -1861,24 +1868,36 @@ impl Workspace {
         let kb = &self.right_panel.kb;
         let syncing = self.kb_syncing();
         let ocr_active = !kb.ocr_progress.is_empty();
+        let show_ignored = kb.pdf_filter == PdfManagerFilter::Ignored;
 
-        let is_blocked = |item: &PdfLibraryItem| !item.is_complete || item.last_error.is_some();
+        let is_blocked = |item: &PdfLibraryItem| kb.needs_ocr_reminder(item);
         let is_accurate = |item: &PdfLibraryItem| matches!(item.parse_tier.as_str(), "accurate" | "mineru");
         let is_complete_clean = |item: &PdfLibraryItem| item.is_complete && item.last_error.is_none();
 
-        let total_count = kb.pdf_items.len();
-        let red_count = kb.pdf_items.iter().filter(|i| is_blocked(i)).count();
-        let complete_count = kb.pdf_items.iter().filter(|i| is_complete_clean(i)).count();
-        let acc_count = kb.pdf_items.iter().filter(|i| is_accurate(i)).count();
+        let active_pdfs = || kb.pdf_items.iter().filter(|item| !kb.is_pdf_ignored(item));
+        let total_count = active_pdfs().count();
+        let ignored_count = kb.pdf_items.len() - total_count;
+        let red_count = kb.red_dot_count();
+        let complete_count = active_pdfs().filter(|i| is_complete_clean(i)).count();
+        let acc_count = active_pdfs().filter(|i| is_accurate(i)).count();
+        let running_hashes: HashSet<&str> = kb
+            .pdf_items
+            .iter()
+            .filter(|item| kb.ocr_progress.contains_key(&item.rel_path))
+            .map(|item| item.content_hash.as_str())
+            .collect();
 
         let filtered: Vec<&PdfLibraryItem> = kb
             .pdf_items
             .iter()
-            .filter(|item| match kb.pdf_filter {
-                PdfManagerFilter::All => true,
-                PdfManagerFilter::NeedsOcr => is_blocked(item),
-                PdfManagerFilter::Complete => is_complete_clean(item),
-                PdfManagerFilter::Accurate => is_accurate(item),
+            .filter(|item| {
+                kb.is_pdf_ignored(item) == show_ignored
+                    && match kb.pdf_filter {
+                        PdfManagerFilter::All | PdfManagerFilter::Ignored => true,
+                        PdfManagerFilter::NeedsOcr => is_blocked(item),
+                        PdfManagerFilter::Complete => is_complete_clean(item),
+                        PdfManagerFilter::Accurate => is_accurate(item),
+                    }
             })
             .collect();
 
@@ -2087,10 +2106,23 @@ impl Workspace {
                         ),
                         rp::KB_PDF_FILTER_ACCURATE.get(),
                         acc_count,
+                    ))
+                    .child(pdf_filter_chip(
+                        "pdf-f-ignored",
+                        PdfManagerFilter::Ignored,
+                        Some(
+                            crate::ui::icon(IconName::EyeOff)
+                                .w(px(10.))
+                                .h(px(10.))
+                                .into_any_element(),
+                        ),
+                        rp::KB_PDF_FILTER_IGNORED.get(),
+                        ignored_count,
                     )),
             )
             .child(
                 div()
+                    .when(show_ignored, |row| row.hidden())
                     .flex()
                     .items_center()
                     .justify_between()
@@ -2224,7 +2256,11 @@ impl Workspace {
         let list_body: AnyElement = if filtered.is_empty() {
             self.render_kb_centered_state(
                 IconName::BookOpenText,
-                rp::KB_PDF_EMPTY.get(),
+                if show_ignored {
+                    rp::KB_PDF_IGNORED_EMPTY.get()
+                } else {
+                    rp::KB_PDF_EMPTY.get()
+                },
                 None,
                 None,
                 false,
@@ -2240,7 +2276,7 @@ impl Workspace {
                     let checked = kb.selected_pdfs.contains(&rel_path);
                     let accurate = is_accurate(item);
                     let hybrid = item.parse_tier == "hybrid";
-                    let has_error = item.last_error.is_some();
+                    let has_error = !show_ignored && item.last_error.is_some();
                     let stem = display_pdf_stem(&rel_path);
                     let dir_hint = middle_ellipsis_dir(&rel_path);
                     let tooltip_path = rel_path.clone();
@@ -2334,7 +2370,12 @@ impl Workspace {
                             )
                         });
 
-                    let (tier_label, tier_color): (String, Rgba) = if phase.is_some() {
+                    let (tier_label, tier_color): (String, Rgba) = if show_ignored {
+                        (
+                            rp::KB_PDF_FILTER_IGNORED.get().to_owned(),
+                            gpui_kit::rgb(palette.muted).into(),
+                        )
+                    } else if phase.is_some() {
                         ("OCR…".to_owned(), gpui_kit::rgb(palette.accent).into())
                     } else if has_error {
                         (
@@ -2365,7 +2406,32 @@ impl Workspace {
                         )
                     };
 
-                    let action_btn: Option<AnyElement> = if phase.is_some() {
+                    let ignore_btn = (show_ignored
+                        || (is_blocked(item) && !running_hashes.contains(content_hash.as_str())))
+                        .then(|| {
+                            let (icon, tip) = if show_ignored {
+                                (IconName::Eye, rp::KB_RESTORE_OCR_BTN)
+                            } else {
+                                (IconName::EyeOff, rp::KB_IGNORE_OCR_BTN)
+                            };
+                            crate::ui::control_sized(
+                                SharedString::from(format!("pdf-row-ignore-{idx}")),
+                                icon,
+                                22.,
+                                12.,
+                            )
+                            .tooltip(move |window, cx| {
+                                gpui_kit::component::tooltip::Tooltip::new(tip.get()).build(window, cx)
+                            })
+                            .on_click(cx.listener(move |app, _, _, cx| {
+                                cx.stop_propagation();
+                                app.set_pdf_ocr_ignored(&content_hash, !show_ignored, cx);
+                            }))
+                        });
+
+                    let action_btn: Option<AnyElement> = if show_ignored {
+                        None
+                    } else if phase.is_some() {
                         Some(
                             div()
                                 .id(SharedString::from(format!("pdf-row-cancel-{idx}")))
@@ -2484,7 +2550,7 @@ impl Workspace {
                                     .flex()
                                     .items_center()
                                     .gap_2p5()
-                                    .child(checkbox_el)
+                                    .when(!show_ignored, |row| row.child(checkbox_el))
                                     .child(render_pdf_cover_thumb(cover_img, 36.0, 48.0, true, palette))
                                     .child(
                                         div()
@@ -2540,6 +2606,7 @@ impl Workspace {
                                             .items_center()
                                             .gap_1()
                                             .flex_shrink_0()
+                                            .children(ignore_btn)
                                             .children(action_btn)
                                             .child(
                                                 div()
@@ -2635,6 +2702,7 @@ impl Workspace {
                                     )
                                     .child(
                                         div()
+                                            .when(show_ignored, |checkbox| checkbox.hidden())
                                             .absolute()
                                             .top_1p5()
                                             .left_1p5()
@@ -2671,7 +2739,7 @@ impl Workspace {
                                             })
                                             .child(tier_label),
                                     )
-                                    .when_some(action_btn, |stage, btn| {
+                                    .when(ignore_btn.is_some() || action_btn.is_some(), |stage| {
                                         stage.child(
                                             div()
                                                 .absolute()
@@ -2681,7 +2749,9 @@ impl Workspace {
                                                 .bg(fg_alpha(palette.surface, 0.92))
                                                 .border_1()
                                                 .border_color(fg_alpha(palette.border, 0.8))
-                                                .child(btn),
+                                                .flex()
+                                                .children(ignore_btn)
+                                                .children(action_btn),
                                         )
                                     }),
                             )
@@ -2803,12 +2873,14 @@ impl Workspace {
                         .child(rp::kb_ocr_running_label(&kb.ocr_progress.len().to_string())),
                 )
                 .into_any_element()
-        } else if selected_count == 0 {
+        } else if show_ignored || selected_count == 0 {
             div()
                 .text_size(px(t.meta))
                 .text_color(gpui_kit::rgb(palette.muted))
-                .child(if red_count > 0 {
-                    format!("{total_count} PDF · {}", rp::kb_missing_pages_badge(red_count))
+                .child(if show_ignored {
+                    rp::kb_doc_count(ignored_count)
+                } else if red_count > 0 {
+                    format!("{total_count} PDF · {}", rp::kb_ocr_badge(red_count))
                 } else {
                     rp::kb_doc_count(total_count)
                 })
@@ -2842,7 +2914,7 @@ impl Workspace {
                     .flex_wrap()
                     .gap_1()
                     .min_w_0()
-                    .when(only_ocr_count > 0 && !ocr_active, |bar| {
+                    .when(!show_ignored && only_ocr_count > 0 && !ocr_active, |bar| {
                         bar.child(
                             div()
                                 .id("pdf-mgr-run-only-ocr")
@@ -2885,7 +2957,7 @@ impl Workspace {
                                 .child(rp::kb_fill_missing_label(only_ocr_count)),
                         )
                     })
-                    .when(selected_count > 0 && !ocr_active, |bar| {
+                    .when(!show_ignored && selected_count > 0 && !ocr_active, |bar| {
                         bar.child(
                             div()
                                 .id("pdf-mgr-run-selected")
@@ -2920,7 +2992,7 @@ impl Workspace {
                                 .child(rp::kb_refine_selected(selected_count)),
                         )
                     })
-                    .when(selected_count > 0, |bar| {
+                    .when(!show_ignored && selected_count > 0, |bar| {
                         bar.child(
                             div()
                                 .id("pdf-mgr-export-selected")
