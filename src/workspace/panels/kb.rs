@@ -219,18 +219,9 @@ impl KbPanelState {
             Some(base) => (base, "#annotations"),
             None => (path, ""),
         };
-        for (old, new) in moves {
-            if base == old {
-                return Some(format!("{new}{suffix}"));
-            }
-            if is_folder {
-                let prefix = format!("{old}/");
-                if let Some(rest) = base.strip_prefix(&prefix) {
-                    return Some(format!("{new}/{rest}{suffix}"));
-                }
-            }
-        }
-        None
+        let mut relocated = crate::files::remap_project_path(base, moves, is_folder)?;
+        relocated.push_str(suffix);
+        Some(relocated)
     }
 
     pub(in crate::workspace) fn relocate_paths(

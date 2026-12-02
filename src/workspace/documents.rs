@@ -2041,10 +2041,7 @@ impl Workspace {
         self.relocate_file_state(key, &renamed, window, cx);
         let annotation_result = crate::annotations::relocate_annotations(&old, &full);
         let relocated = [(key.to_owned(), renamed.clone())];
-        self.relocate_tags(&relocated, false, cx);
-        self.relocate_rag_paths(&relocated, false, cx);
-        self.relocate_canvas_links(&relocated, false, cx);
-        self.relocate_markdown_links(&relocated, false, window, cx);
+        self.relocate_document_references(&relocated, false, window, cx);
         if let Some(workspace) = self.projects.directory() {
             let root = PathBuf::from(&workspace.folder);
             self.tree.reload_files(&root)?;
@@ -2060,6 +2057,20 @@ impl Workspace {
             self.mount_document_pane(&PaneKey::reading(&renamed), kind, window, cx)?;
         }
         annotation_result
+    }
+
+    /// Update feature-owned references for paths that have already moved on disk.
+    pub(super) fn relocate_document_references(
+        &mut self,
+        moves: &[(String, String)],
+        is_folder: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.relocate_tags(moves, is_folder, cx);
+        self.relocate_rag_paths(moves, is_folder, cx);
+        self.relocate_canvas_links(moves, is_folder, cx);
+        self.relocate_markdown_links(moves, is_folder, window, cx);
     }
 
     pub(super) fn relocate_file_state(&mut self, key: &str, renamed: &str, window: &mut Window, cx: &mut Context<Self>) {

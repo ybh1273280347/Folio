@@ -244,6 +244,42 @@ pub fn is_creatable(path: &Path) -> bool {
     is_text(path) || is_drawio(path)
 }
 
+pub(crate) fn remap_project_path(
+    path: &str,
+    moves: &[(String, String)],
+    is_folder: bool,
+) -> Option<String> {
+    remap_project_path_by(
+        path,
+        moves.iter().map(|(old, new)| (old.as_str(), new.as_str())),
+        is_folder,
+        str::eq,
+    )
+}
+
+/// Remap the first matching file or directory. Match complete path components
+/// and keep the original spelling of the descendant suffix.
+pub(crate) fn remap_project_path_by<'a>(
+    path: &str,
+    moves: impl Iterator<Item = (&'a str, &'a str)>,
+    is_folder: bool,
+    matches: impl Fn(&str, &str) -> bool,
+) -> Option<String> {
+    let path = path.replace('\\', "/");
+    for (from, to) in moves {
+        let from = from.replace('\\', "/");
+        let Some((prefix, suffix)) = path.split_at_checked(from.len()) else {
+            continue;
+        };
+        if (suffix.is_empty() || (is_folder && suffix.starts_with('/'))) && matches(prefix, &from) {
+            let mut relocated = to.replace('\\', "/");
+            relocated.push_str(suffix);
+            return Some(relocated);
+        }
+    }
+    None
+}
+
 pub fn project_path(root: &Path, relative: &str) -> io::Result<PathBuf> {
     let relative_path = Path::new(relative);
     if relative.is_empty()

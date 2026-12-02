@@ -470,10 +470,7 @@ impl Workspace {
             if result.is_err() { break; }
         }
         (self.tree.files, self.tree.folders) = files::list_project(&root)?;
-        self.relocate_tags(&relocated, false, cx);
-        self.relocate_rag_paths(&relocated, false, cx);
-        self.relocate_canvas_links(&relocated, false, cx);
-        self.relocate_markdown_links(&relocated, false, window, cx);
+        self.relocate_document_references(&relocated, false, window, cx);
         self.projects.save()?;
         self.remember_session()?;
         cx.notify();
@@ -499,10 +496,7 @@ impl Workspace {
         // Folder-local .folio stores move with the directory.
         (self.tree.files, self.tree.folders) = files::list_project(&root)?;
         let relocated = [(dragged.0.clone(), renamed.clone())];
-        self.relocate_tags(&relocated, true, cx);
-        self.relocate_rag_paths(&relocated, true, cx);
-        self.relocate_canvas_links(&relocated, true, cx);
-        self.relocate_markdown_links(&relocated, true, window, cx);
+        self.relocate_document_references(&relocated, true, window, cx);
         self.projects.save()?;
         self.remember_session()?;
         if !cx.reduce_motion() {
@@ -955,10 +949,7 @@ impl Workspace {
                     self.relocate_folder_state(&folder_path, &renamed, window, cx);
                     (self.tree.files, self.tree.folders) = files::list_project(&root)?;
                     let relocated = [(folder_path, renamed)];
-                    self.relocate_tags(&relocated, true, cx);
-                    self.relocate_rag_paths(&relocated, true, cx);
-                    self.relocate_canvas_links(&relocated, true, cx);
-                    self.relocate_markdown_links(&relocated, true, window, cx);
+                    self.relocate_document_references(&relocated, true, window, cx);
                     self.projects.save()?;
                 }
             }

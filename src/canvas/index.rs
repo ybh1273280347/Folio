@@ -1,6 +1,7 @@
 //! Derived SQLite index for canvas backlinks and path relocation inside `.folio/metadata.sqlite3`.
 
-use super::{anchor::remap_rel_path, model::CanvasDocument};
+use super::model::CanvasDocument;
+use crate::files::remap_project_path;
 use rusqlite::{Connection, TransactionBehavior, params};
 use std::{fs, path::Path};
 
@@ -261,7 +262,7 @@ pub fn relocate_canvas_paths(
         mapped.collect::<rusqlite::Result<Vec<_>>>().map_err(|e| e.to_string())?
     };
     for path in paths {
-        if let Some(next) = remap_rel_path(&path, moves, is_folder) {
+        if let Some(next) = remap_project_path(&path, moves, is_folder) {
             tx.execute(
                 "UPDATE canvas_links SET canvas_path = ?1 WHERE canvas_path = ?2 AND trash_id = ''",
                 params![next, path],
