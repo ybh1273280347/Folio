@@ -2122,53 +2122,110 @@ impl BlockEditorModel {
     /// top-level blocks (0 = before the first, `len` = after the last),
     /// counted before the move (drag to reorder, D22). Nested blocks are
     /// refused with `Unsupported`; a move onto its own position is a no-op.
+    #[cfg(test)]
     pub(crate) fn move_block_to(
         &mut self,
         block: BlockId,
         to: usize,
     ) -> Result<bool, CommandError> {
+        self.move_blocks_to(&[block], to)
+    }
+
+    /// Move a contiguous slice of top-level `blocks` (in document order) to the
+    /// gap `to` between the document's top-level blocks (0..=len, counted before
+    /// the move) in one undoable transaction.
+    pub(crate) fn move_blocks_to(
+        &mut self,
+        blocks: &[BlockId],
+        to: usize,
+    ) -> Result<bool, CommandError> {
+        let Some(&first) = blocks.first() else {
+            return Ok(false);
+        };
+        let Some(&last) = blocks.last() else {
+            return Ok(false);
+        };
         let root = self.doc.root;
-        let Some((parent, index)) = self.doc.index_in_parent(block) else {
-            return Err(CommandError::Position(PositionError::UnknownBlock(block)));
+        let Some((parent, start)) = self.doc.index_in_parent(first) else {
+            return Err(CommandError::Position(PositionError::UnknownBlock(first)));
         };
         if parent != root {
             return Err(CommandError::Unsupported("move a nested block"));
         }
-        let len = self.doc.children(root).len();
+        let children = self.doc.children(root);
+        let len = children.len();
+        let end = start + blocks.len();
+        if end > len || children[start..end] != *blocks {
+            return Err(CommandError::Unsupported("move non-contiguous blocks"));
+        }
         if to > len {
             return Err(CommandError::Unsupported("gap out of range"));
         }
-        let new_index = if to > index { to - 1 } else { to };
-        if new_index == index {
+        if (start..=end).contains(&to) {
             return Ok(false);
         }
         // Moving either side across the first slot would turn metadata into prose on reload.
-        if (index == 0 || new_index == 0)
-            && matches!(self.doc.kind(self.doc.children(root)[0]), Some(BlockKindData::FrontMatter { .. }))
+        if (start == 0 || to == 0)
+            && matches!(self.doc.kind(children[0]), Some(BlockKindData::FrontMatter { .. }))
         {
             return Ok(false);
         }
         let selection = BlockSelection::Blocks {
-            anchor: block,
-            head: block,
+            anchor: first,
+            head: last,
         };
         self.transact(EditOrigin::Command("move_block_to"), |tx| {
-            tx.move_block(block, root, new_index)?;
+            if to < start {
+                for (offset, &block) in blocks.iter().enumerate() {
+                    tx.move_block(block, root, to + offset)?;
+                }
+            } else {
+                for &block in blocks {
+                    tx.move_block(block, root, to - 1)?;
+                }
+            }
             Ok(Some(selection))
         })
     }
 
     fn move_blocks(&mut self, down: bool) -> Result<bool, CommandError> {
-        let target = match self.selected_blocks() {
-            Some((parent, range)) if range.len() == 1 => self.doc.children(parent)[range.start],
-            Some(_) => return Err(CommandError::Unsupported("move several blocks")),
-            None => {
-                let resolved = self.caret_resolved()?;
-                resolved
-                    .nearest(&self.doc, is_list_item)
-                    .unwrap_or(resolved.pos.block)
+        if let Some((parent, range)) = self.selected_blocks()
+            && !range.is_empty()
+        {
+            let children = self.doc.children(parent);
+            let len = children.len();
+            if parent == self.doc.root
+                && (range.start == 0 || (!down && range.start == 1))
+                && matches!(self.doc.kind(children[0]), Some(BlockKindData::FrontMatter { .. }))
+            {
+                return Ok(false);
             }
-        };
+            if down {
+                if range.end >= len {
+                    return Ok(false);
+                }
+            } else if range.start == 0 {
+                return Ok(false);
+            }
+            let moving: Vec<BlockId> = children[range.clone()].to_vec();
+            let selection = self.selection.clone();
+            return self.transact(EditOrigin::Command("move_blocks"), |tx| {
+                if down {
+                    for &block in &moving {
+                        tx.move_block(block, parent, range.end)?;
+                    }
+                } else {
+                    for (offset, &block) in moving.iter().enumerate() {
+                        tx.move_block(block, parent, range.start - 1 + offset)?;
+                    }
+                }
+                Ok(Some(selection))
+            });
+        }
+        let resolved = self.caret_resolved()?;
+        let target = resolved
+            .nearest(&self.doc, is_list_item)
+            .unwrap_or(resolved.pos.block);
         let Some((parent, index)) = self.doc.index_in_parent(target) else {
             return Ok(false);
         };

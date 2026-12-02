@@ -867,18 +867,20 @@ impl RenderOnce for BlockEditor {
                 {
                     backgrounds.entry(block.as_u64()).or_default().push((0..len, style.selection()));
                 }
-                for (block, range) in state.selection_ranges() {
-                    // Atoms paint whole (O(1) lookup, not a scan of the leaves).
-                    let range = match state.model.doc.get(block).map(|e| &e.content) {
-                        Some(super::document::BlockContent::Atom(_)) => {
-                            0..state.model.doc.leaf_len(block).unwrap_or(range.end)
-                        }
-                        _ => range,
-                    };
-                    backgrounds
-                        .entry(block.as_u64())
-                        .or_default()
-                        .push((range, style.selection()));
+                if state.model.selected_blocks().is_none() {
+                    for (block, range) in state.selection_ranges() {
+                        // Atoms paint whole (O(1) lookup, not a scan of the leaves).
+                        let range = match state.model.doc.get(block).map(|e| &e.content) {
+                            Some(super::document::BlockContent::Atom(_)) => {
+                                0..state.model.doc.leaf_len(block).unwrap_or(range.end)
+                            }
+                            _ => range,
+                        };
+                        backgrounds
+                            .entry(block.as_u64())
+                            .or_default()
+                            .push((range, style.selection()));
+                    }
                 }
                 (
                     state.focus_handle.clone(),
@@ -960,7 +962,14 @@ impl RenderOnce for BlockEditor {
             let state = self.state.read(cx);
             (state.cull.clone(), state.model.revision())
         };
-        let dragged_block = self.state.read(cx).block_drag.filter(|drag| drag.active).map(|drag| drag.block);
+        let dragged_blocks: Vec<BlockId> = self
+            .state
+            .read(cx)
+            .block_drag
+            .as_ref()
+            .filter(|drag| drag.active)
+            .map(|drag| drag.blocks.clone())
+            .unwrap_or_default();
         let mut children: Vec<AnyElement> = Vec::new();
         {
             let mut cull_state = cull.borrow_mut();
@@ -1185,7 +1194,7 @@ impl RenderOnce for BlockEditor {
                         .role(role)
                         .when_some(level, |this, level| this.aria_level(level))
                         // The projection ID is shared by every rendered chunk of a long list.
-                        .when(dragged_block == Some(snapshot.blocks[unit.block].id), |this| {
+                        .when(dragged_blocks.contains(&snapshot.blocks[unit.block].id), |this| {
                             this.opacity(DRAG_SOURCE_OPACITY)
                         })
                         .child(element)
@@ -1243,7 +1252,8 @@ impl RenderOnce for BlockEditor {
         let mut root_style = Style::default();
         root_style.refine(&self.style);
         let s = &self.state;
-        let drag_preview = dragged_block.map(|block| {
+        let drag_preview = dragged_blocks.first().copied().map(|block| {
+            let drag_count = dragged_blocks.len();
             let doc = &s.read(cx).model.doc;
             let kind = doc.kind(block);
             let marker = match kind {
@@ -1289,10 +1299,24 @@ impl RenderOnce for BlockEditor {
                                         label.font_weight(FontWeight::BOLD)
                                     })
                                     .child(SharedString::from(label.to_owned())))
+                            })
+                            .when(drag_count > 1, |this| {
+                                this.child(
+                                    div()
+                                        .flex_shrink_0()
+                                        .px_1p5()
+                                        .rounded(px(4.))
+                                        .bg(colors.primary.opacity(0.16))
+                                        .text_color(colors.primary)
+                                        .text_xs()
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .child(format!("×{drag_count}")),
+                                )
                             }),
                     ),
             ).with_priority(1)
         });
+        let marquee_active = self.state.read(cx).is_marquee_active();
         div()
             .id("block-editor")
             // D8: one multi-line text input over the document; the value is
@@ -1303,8 +1327,10 @@ impl RenderOnce for BlockEditor {
             })
             .key_context(self.state.read(cx).key_context())
             .track_focus(&focus)
-            .cursor(if dragged_block.is_some() {
+            .cursor(if !dragged_blocks.is_empty() {
                 CursorStyle::ClosedHand
+            } else if marquee_active {
+                CursorStyle::Arrow
             } else if self.state.read(cx).grip_hover {
                 CursorStyle::OpenHand
             } else if self.state.read(cx).pointer_hand {
@@ -1674,7 +1700,9 @@ impl Element for EditorRoot {
                 let leaf = frame.leaf(id)?;
                 leaf.info.atomic.then(|| leaf.bounds())
             }).collect();
-        let show_caret = state.show_caret(window, cx) && collapsed;
+        let show_caret = state.show_caret(window, cx) && collapsed && !state.is_marquee_active();
+        let marquee_rect = state.marquee_rect();
+        let marquee_needs_autoscroll = state.marquee_needs_autoscroll();
         let frame = state.frame.clone();
         let menu_line = state.table_menu.as_ref().map(|m| (m.table, m.line));
         let grips = state.table_grips_at(window.mouse_position());
@@ -1714,7 +1742,7 @@ impl Element for EditorRoot {
                 .map(|(table, handle)| (handle, on == Some(table) || selected.contains(&table)))
                 .collect()
         };
-        // Node selection (a table, code block, …): the blocks' laid-out area.
+        // Node selection (a table, code block, or marquee-selected blocks): the blocks' laid-out area.
         let selected_area = state.model.selected_blocks().and_then(|(parent, range)| {
             let doc = &state.model.doc;
             let ids = doc.children(parent).get(range)?.to_vec();
@@ -1737,6 +1765,14 @@ impl Element for EditorRoot {
                 return Some(Bounds::from_corners(
                     point(left, area.top()),
                     point(right, area.bottom()),
+                ));
+            }
+            if parent == doc.root
+                && let Some(content) = frame.content
+            {
+                return Some(Bounds::from_corners(
+                    point(content.left().min(area.left()), area.top()),
+                    point(content.right().max(area.right()), area.bottom()),
                 ));
             }
             Some(area)
@@ -1842,6 +1878,12 @@ impl Element for EditorRoot {
                 state.dragging = true;
                 if !event.modifiers.shift {
                     state.arm_block_drag(event.position);
+                    if event.click_count == 1
+                        && state.block_drag.is_none()
+                        && state.is_blank_at(event.position)
+                    {
+                        state.arm_inner_marquee(event.position);
+                    }
                 }
                 state.mouse_at(event.position, event.modifiers.shift, cx);
                 if !event.modifiers.shift && event.click_count >= 2 {
@@ -1852,18 +1894,27 @@ impl Element for EditorRoot {
         let entity = self.state.clone();
         let moving_bodies = self.fold_body_bounds.clone();
         window.on_mouse_event(move |event: &MouseMoveEvent, phase, window, cx| {
-            // A host gutter sits above the editor. Continue its drag through capture
-            // even when another element handles the pointer in the bubble phase.
-            if phase == DispatchPhase::Capture
-                && event.pressed_button == Some(MouseButton::Left)
-                && entity.read(cx).block_drag.is_some()
-            {
-                entity.update(cx, |state, cx| {
-                    let was_dragging = state.is_block_dragging();
-                    if state.block_drag_to(event.position, cx) && !was_dragging {
-                        window.focus(&state.focus_handle, cx);
-                    }
-                });
+            // A host gutter or outer blank-space marquee sits outside the editor.
+            // Continue tracking in capture phase so pointer movement anywhere works.
+            if phase == DispatchPhase::Capture && event.pressed_button == Some(MouseButton::Left) {
+                if entity.read(cx).block_drag.is_some() {
+                    entity.update(cx, |state, cx| {
+                        let was_dragging = state.is_block_dragging();
+                        if state.block_drag_to(event.position, cx) && !was_dragging {
+                            window.focus(&state.focus_handle, cx);
+                        }
+                    });
+                } else if entity.read(cx).has_marquee() {
+                    entity.update(cx, |state, cx| {
+                        let was_active = state.is_marquee_active();
+                        if state.update_marquee(event.position, cx)
+                            && !was_active
+                            && state.is_marquee_active()
+                        {
+                            window.focus(&state.focus_handle, cx);
+                        }
+                    });
+                }
             }
             if phase != DispatchPhase::Bubble {
                 return;
@@ -1882,7 +1933,10 @@ impl Element for EditorRoot {
                 return;
             }
             entity.update(cx, |state, cx| {
-                if state.move_image_resize(event.position, cx) || state.is_block_dragging() {
+                if state.move_image_resize(event.position, cx)
+                    || state.is_block_dragging()
+                    || state.has_marquee()
+                {
                     return;
                 }
                 if state.dragging && !moving_bodies.lock().expect("moving fold bounds").values()
@@ -1969,15 +2023,28 @@ impl Element for EditorRoot {
             window.paint_quad(fill(grip, style.caret().opacity(alpha)).corner_radii(px(2.)));
         }
         if !dragging_block && let Some(area) = selected_area {
-            let area = area.dilate(px(4.));
-            window.paint_quad(gpui::quad(
-                area,
-                px(4.),
-                style.selection().opacity(0.12),
-                px(1.),
-                style.caret().opacity(0.4),
-                gpui::BorderStyle::Solid,
-            ));
+            let theme = gpui_kit::base::Theme::global(cx);
+            let colors = &theme.tokens.colors;
+            let area = Bounds::from_corners(
+                point(area.left() - px(6.), area.top() - px(4.)),
+                point(area.right() + px(6.), area.bottom() + px(4.)),
+            );
+            window.paint_quad(
+                fill(area, colors.primary.opacity(0.16)).corner_radii(px(6.)),
+            );
+        }
+        if let Some(rect) = marquee_rect {
+            let theme = gpui_kit::base::Theme::global(cx);
+            let colors = &theme.tokens.colors;
+            window.paint_quad(
+                fill(rect, colors.surface_foreground.opacity(0.10)).corner_radii(px(2.)),
+            );
+        }
+        if marquee_needs_autoscroll {
+            let entity = self.state.clone();
+            window.on_next_frame(move |_, cx| {
+                entity.update(cx, |state, cx| state.step_marquee_autoscroll(cx));
+            });
         }
         // D22: where a dragged block would drop.
         if let Some(line) = self.state.read(cx).drop_indicator() {
@@ -2054,6 +2121,13 @@ impl Element for EditorRoot {
                 let position = event.position;
                 cx.defer(move |cx| {
                     entity.update(cx, |state, cx| state.finish_block_drag(position, cx));
+                });
+            }
+            if phase == DispatchPhase::Capture && entity.read(cx).has_marquee() {
+                let entity = entity.clone();
+                let position = event.position;
+                cx.defer(move |cx| {
+                    entity.update(cx, |state, cx| state.finish_marquee(position, cx));
                 });
             }
             if phase == DispatchPhase::Bubble {

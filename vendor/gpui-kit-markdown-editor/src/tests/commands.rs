@@ -812,6 +812,43 @@ fn move_block_to_refuses_nested_blocks() {
 }
 
 #[test]
+fn move_blocks_to_reorders_contiguous_group_in_one_undo_step() {
+    let mut m = model("a\n\nb\n\nc\n\nd\n\ne");
+    let b = top(&m, 1);
+    let c = top(&m, 2);
+    // Move [b, c] down after d (gap 4).
+    assert!(m.move_blocks_to(&[b, c], 4).unwrap());
+    assert_eq!(m.source(), "a\n\nd\n\nb\n\nc\n\ne");
+    assert_eq!(m.selection(), &BlockSelection::Blocks { anchor: b, head: c });
+    // Single undo restores original order.
+    m.undo();
+    assert_eq!(m.source(), "a\n\nb\n\nc\n\nd\n\ne");
+    // Move [c, d] up to start (gap 0).
+    let c = top(&m, 2);
+    let d = top(&m, 3);
+    assert!(m.move_blocks_to(&[c, d], 0).unwrap());
+    assert_eq!(m.source(), "c\n\nd\n\na\n\nb\n\ne");
+    assert_eq!(m.selection(), &BlockSelection::Blocks { anchor: c, head: d });
+    // Gaps inside or immediately beside the group are no-ops.
+    assert!(!m.move_blocks_to(&[c, d], 0).unwrap());
+    assert!(!m.move_blocks_to(&[c, d], 1).unwrap());
+    assert!(!m.move_blocks_to(&[c, d], 2).unwrap());
+}
+
+#[test]
+fn move_blocks_command_moves_multi_block_selection_up_and_down() {
+    let mut m = model("a\n\nb\n\nc\n\nd");
+    let b = top(&m, 1);
+    let c = top(&m, 2);
+    m.set_selection(BlockSelection::Blocks { anchor: b, head: c })
+        .unwrap();
+    assert!(m.run(EditorCommand::MoveBlocks { down: true }).unwrap());
+    assert_eq!(m.source(), "a\n\nd\n\nb\n\nc");
+    assert!(m.run(EditorCommand::MoveBlocks { down: false }).unwrap());
+    assert_eq!(m.source(), "a\n\nb\n\nc\n\nd");
+}
+
+#[test]
 fn toggle_blockquote_wraps_and_unwraps_in_place() {
     let mut m = model("a\n\nbc\n\nd");
     caret_in(&mut m, 1, 1);

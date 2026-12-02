@@ -364,6 +364,20 @@ impl Render for MarkdownPane {
                     .on_scroll(cx.listener(|pane, _: &ScrollEvent, _, cx| {
                         pane.sync_active_heading(cx);
                     }))
+                    .on_mouse_down(MouseButton::Left, cx.listener(|pane, ev: &MouseDownEvent, window, cx| {
+                        if pane.source || ev.modifiers.shift || ev.click_count != 1 {
+                            return;
+                        }
+                        let armed = pane.visual_editor.update(cx, |editor, _| {
+                            editor.begin_outer_marquee(ev.position)
+                        });
+                        if armed {
+                            pane.block_menu_for = None;
+                            let focus = pane.visual_editor.read(cx).focus_handle(cx);
+                            window.focus(&focus, cx);
+                            cx.notify();
+                        }
+                    }))
                     .on_mouse_move(cx.listener(|pane, ev: &MouseMoveEvent, _, cx| {
                         pane.mouse_pos = Some(ev.position);
                         let next_id = pane
