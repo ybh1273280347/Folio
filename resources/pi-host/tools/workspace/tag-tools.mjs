@@ -1,6 +1,7 @@
 /** Folio prepares an exact change set before committing tag edits. */
 import { randomUUID } from 'node:crypto';
 import { Type } from '@sinclair/typebox';
+import { toolResult } from '../tool-result.mjs';
 import { cancelled } from './bridge.mjs';
 
 const text = Type.String({ minLength: 1 });
@@ -15,27 +16,21 @@ const page = {
   cursor: Type.Optional(Type.String({ description: '使用上一次相同查询返回的 next_cursor' })),
 };
 const schema = fields => Type.Object(fields, { additionalProperties: false });
-const resultForModel = (result, tagApproval) => ({
-  content: [{ type: 'text', text: JSON.stringify(result) }],
-  // Folio restores the same receipt from session history. The model only
-  // receives the result, so the preview need not be repeated in its reply.
-  details: tagApproval ? { ...result, tagApproval } : result,
-  isError: result.status !== 'ok',
-});
-
 export function tagTools(request, confirm) {
-  const read = operation => async (_id, params, signal) => resultForModel(await request(operation, params, signal));
+  const read = operation => async (_id, params, signal) => toolResult(await request(operation, params, signal));
   const write = operation => async (_toolCallId, params, signal) => {
     const proposal_id = randomUUID();
     try {
       const preview = await request(operation, { proposal_id, edit: params }, signal);
       if (preview.status === 'ok' && preview.delete_prompt) {
         const { title, message } = preview.delete_prompt;
-        if (!await confirm(title, message, { signal })) return resultForModel(cancelled());
-        return resultForModel(await request('commit', { proposal_id }, signal));
+        if (!await confirm(title, message, { signal })) return toolResult(cancelled());
+        return toolResult(await request('commit', { proposal_id }, signal));
       }
-      if (preview.status !== 'ok' || !preview.confirmation) return resultForModel(preview);
-      return resultForModel(await request('commit', { proposal_id }, signal), preview.confirmation);
+      if (preview.status !== 'ok' || !preview.confirmation) return toolResult(preview);
+      const result = await request('commit', { proposal_id }, signal);
+      // Folio restores the receipt from Pi history. The model receives only the result.
+      return toolResult(result, { ...result, tagApproval: preview.confirmation });
     } finally {
       // This also clears a proposal if cancellation raced its preview reply.
       await request('discard', { proposal_id });

@@ -3,6 +3,11 @@ export class SessionRegistry {
   #records = new Map();
   #opening = new Map();
   #prepared = new Map();
+  #disposeWorkspaceTools;
+
+  constructor(disposeWorkspaceTools) {
+    this.#disposeWorkspaceTools = disposeWorkspaceTools;
+  }
 
   identity(project, sessionId) {
     return JSON.stringify([project, sessionId]);
@@ -24,14 +29,14 @@ export class SessionRegistry {
     this.#records.delete(this.identity(record.project, record.id));
   }
 
-  async release(project, sessionId, bridges) {
+  async release(project, sessionId) {
     const identity = this.identity(project, sessionId);
     // A close can arrive while a snapshot is opening the session.
     const record = this.#records.get(identity) ?? await this.#opening.get(identity);
     if (!record) return;
     record.retained = false;
     if (!record.running && !record.task && !record.titleController && !record.rewind) {
-      await this.dispose(record, bridges);
+      await this.dispose(record);
     }
   }
 
@@ -39,14 +44,12 @@ export class SessionRegistry {
     record.retained = true;
   }
 
-  dispose(record, bridges, targetSessionFile) {
+  dispose(record, targetSessionFile) {
     // Closing, a settling turn and host EOF can all release the same SDK session.
     return record.disposal ??= Promise.resolve().then(async () => {
       record.titleController?.abort();
       for (const pending of record.pending.values()) pending.finish(undefined);
-      for (const bridge of bridges) {
-        bridge.dispose({ projectKey: record.project, sessionId: record.id });
-      }
+      this.#disposeWorkspaceTools({ projectKey: record.project, sessionId: record.id });
       await record.binding;
       const { session } = record;
       await session.abort();

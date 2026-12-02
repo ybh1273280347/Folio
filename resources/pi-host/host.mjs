@@ -27,7 +27,8 @@ initTheme('dark', false);
 const { theme } = await import(new URL('./modes/interactive/theme/theme.js', import.meta.resolve('@earendil-works/pi-coding-agent')));
 const { resolveToCwd } = await import(new URL('./core/tools/path-utils.js', import.meta.resolve('@earendil-works/pi-coding-agent')));
 const send = value => process.stdout.write(`${JSON.stringify(value)}\n`);
-const workspaceToolChannels = [
+// Each channel binds the same bridge for registration, replies and session teardown.
+const workspaceToolChannels = new Map([
   {
     channel: 'annotation',
     factory: annotationTools,
@@ -86,21 +87,20 @@ const workspaceToolChannels = [
     retryableForError: (operation, error) =>
       error.code === 'workspace_tool_timeout' && ['list', 'query'].includes(operation),
   },
-].map(({ channel, factory, ...bridgeOptions }) => ({
-  channel,
+].map(({ channel, factory, ...bridgeOptions }) => [channel, {
   bridge: new WorkspaceToolBridge(send, channel, bridgeOptions),
   factory,
-}));
+}]));
 const root = process.env.FOLIO_USER_DATA ?? path.join(os.homedir(), 'AppData', 'Roaming', 'folio-gpui');
 fs.mkdirSync(root, { recursive: true });
 const metadataPath = path.join(root, 'ai-session-metadata.json');
 const metadata = fs.existsSync(metadataPath) ? JSON.parse(fs.readFileSync(metadataPath, 'utf8')) : {};
 const projectKey = cwd => fs.realpathSync.native(cwd).replaceAll('/', '\\').replace(/\\+$/, '').toLowerCase();
-const sessions = new SessionRegistry();
+const sessions = new SessionRegistry(owner => {
+  for (const { bridge } of workspaceToolChannels.values()) bridge.dispose(owner);
+});
 const listedSessionFiles = new Map();
 const key = (project, id) => sessions.identity(project, id);
-const workspaceToolBridges = workspaceToolChannels.map(({ bridge }) => bridge);
-const disposeSession = (record, targetSessionFile) => sessions.dispose(record, workspaceToolBridges, targetSessionFile);
 let settings = JSON.parse(process.env.FOLIO_AI_SETTINGS ?? '{}');
 let exiting = false;
 
@@ -248,7 +248,7 @@ async function createRecord(cwd, manager, replacement) {
   await loader.reload();
   const { session } = await createAgentSession({ cwd, sessionManager: manager, modelRuntime: record.models,
     resourceLoader: loader, customTools: [pythonTool(cwd), ...webTools(() => settings, cwd, root),
-      ...workspaceToolChannels.flatMap(({ bridge, factory }) => factory((operation, params, signal) =>
+      ...[...workspaceToolChannels.values()].flatMap(({ bridge, factory }) => factory((operation, params, signal) =>
         bridge.request({ projectKey: project, sessionId: id }, operation, params, signal), record))] });
   record.session = session;
   try {
@@ -258,7 +258,7 @@ async function createRecord(cwd, manager, replacement) {
       // Keep the replacement unbound until the previous MCP transports have closed.
       fs.renameSync(temporary, file);
       manager.setSessionFile(file);
-      await disposeSession(previous, file);
+      await sessions.dispose(previous, file);
       if (exiting) throw new Error('Pi host is shutting down');
       // The same ID and event sequence keep existing Folio routes attached.
       record.sequence = previous.sequence;
@@ -305,7 +305,7 @@ async function createRecord(cwd, manager, replacement) {
     if (event.type === 'agent_settled') {
       publish(record, { type: 'session_status', ...state(record) });
       if (!record.retained && !record.task && !record.titleController && !record.rewind) {
-        void disposeSession(record).catch(error => console.error(error.stack));
+        void sessions.dispose(record).catch(error => console.error(error.stack));
       }
     }
   });
@@ -380,7 +380,7 @@ async function generateTitle(record, text) {
   } finally {
     record.titleController = undefined;
     if (!record.retained && !record.running && !record.task && !record.rewind && sessions.get(record.project, record.id) === record) {
-      void disposeSession(record).catch(error => console.error(error.stack));
+      void sessions.dispose(record).catch(error => console.error(error.stack));
     }
   }
 }
@@ -395,7 +395,7 @@ async function dispatch(command) {
   }
   if (command.projectKey !== projectKey(command.cwd)) throw new Error('项目标识不匹配');
   if (command.type === 'workspace_tool_response') {
-    const toolChannel = workspaceToolChannels.find(entry => entry.channel === command.channel);
+    const toolChannel = workspaceToolChannels.get(command.channel);
     if (!toolChannel) throw new Error(`未知 workspace tool 通道: ${command.channel}`);
     toolChannel.bridge.respond(command);
     return response();
@@ -424,7 +424,7 @@ async function dispatch(command) {
     return response({ sessionId: command.sessionId, pinned: command.pinned });
   }
   if (command.type === 'release') {
-    await sessions.release(command.projectKey, command.sessionId, workspaceToolBridges);
+    await sessions.release(command.projectKey, command.sessionId);
     return response();
   }
   let record = await target(command);
@@ -496,7 +496,7 @@ async function dispatch(command) {
       } finally {
         fs.rmSync(temporary, { force: true });
         previous.rewind = undefined;
-        if (record === previous && !previous.retained && !previous.titleController) await disposeSession(previous);
+        if (record === previous && !previous.retained && !previous.titleController) await sessions.dispose(previous);
       }
       // Start the normal prompt lifecycle on the replacement record in the same dispatch.
     }
@@ -540,7 +540,7 @@ async function dispatch(command) {
         if (needsSettled) publish(record, { type: 'agent_settled' });
         publish(record, { type: 'session_status', ...state(record) });
         if (!record.retained && !record.titleController && sessions.get(record.project, record.id) === record) {
-          await disposeSession(record);
+          await sessions.dispose(record);
         }
       }
       return response();
@@ -582,7 +582,7 @@ async function dispatch(command) {
       await session.abort();
       await record.task;
       const file = session.sessionFile;
-      await disposeSession(record);
+      await sessions.dispose(record);
       if (file && fs.existsSync(file)) fs.unlinkSync(file);
       delete metadata[key(record.project, record.id)];
       saveMetadata();
@@ -606,7 +606,7 @@ input.on('line', line => {
 });
 input.on('close', async () => {
   exiting = true;
-  const results = await Promise.allSettled([...sessions.records()].map(record => disposeSession(record)));
+  const results = await Promise.allSettled([...sessions.records()].map(record => sessions.dispose(record)));
   for (const result of results) {
     if (result.status === 'rejected') console.error(result.reason);
   }

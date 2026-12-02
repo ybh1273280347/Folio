@@ -1,6 +1,6 @@
 /** Folio compiles TeX sources via its native latexmk pipeline; the SDK only transports requests. */
 import { Type } from '@sinclair/typebox';
-import { toolResult } from './bridge.mjs';
+import { toolResult } from '../tool-result.mjs';
 
 const text = Type.String({ minLength: 1 });
 const engine = Type.Union(['xelatex', 'pdflatex', 'lualatex'].map(value => Type.Literal(value)));

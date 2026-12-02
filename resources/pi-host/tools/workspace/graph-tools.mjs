@@ -1,6 +1,6 @@
 /** Read-only knowledge graph query tools backed by Folio's Markdown & Canvas link index. */
 import { Type } from '@sinclair/typebox';
-import { toolResult } from './bridge.mjs';
+import { toolResult } from '../tool-result.mjs';
 
 const relPath = Type.String({
   minLength: 1,

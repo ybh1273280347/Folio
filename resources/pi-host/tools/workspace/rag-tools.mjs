@@ -1,6 +1,6 @@
 /** Local knowledge-base search and index management bridged to Folio Workspace. */
 import { Type } from '@sinclair/typebox';
-import { toolResult } from './bridge.mjs';
+import { toolResult } from '../tool-result.mjs';
 
 const text = Type.String({ minLength: 1 });
 const schema = fields => Type.Object(fields, { additionalProperties: false });

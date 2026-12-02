@@ -7,18 +7,16 @@ import { fileURLToPath } from 'node:url';
 import path from 'node:path';
 import fs from 'node:fs';
 import { randomUUID } from 'node:crypto';
-import { ToolFailure } from '../tool-failure.mjs';
+import { ToolFailure, toolResult } from '../tool-result.mjs';
 
-async function toolResult(run, signal) {
+async function runWebTool(run, signal) {
   try {
-    const result = await run();
-    return { content: [{ type: 'text', text: JSON.stringify(result) }], details: result, isError: result.status === 'error' };
+    return toolResult(await run());
   } catch (error) {
     if (signal?.aborted) error = new ToolFailure('cancelled', '工具调用已取消。');
     // Unexpected programming errors still surface through Pi; this boundary only translates known failures.
     if (!(error instanceof ToolFailure)) throw error;
-    const result = { status: error.detail.type === 'cancelled' ? 'cancelled' : 'error', error: error.detail };
-    return { content: [{ type: 'text', text: JSON.stringify(result) }], details: result, isError: true };
+    return toolResult(error.toResult('type'));
   }
 }
 
@@ -161,20 +159,20 @@ export function webTools(getSettings, cwd, dataRoot) {
         exclude_domains: Type.Optional(domainList),
       }, { additionalProperties: false }),
       execute: async (_id, params, signal) => {
-        return toolResult(() => searchExa(params, { ...getSettings() }, signal), signal);
+        return runWebTool(() => searchExa(params, { ...getSettings() }, signal), signal);
       },
     },
     { name: 'baidu_qianfan_search', label: 'Baidu Qianfan Search', description: `Search with Baidu Qianfan, especially when Chinese sources are important, or as a fallback after Exa fails or returns no results. Supports web search, include_domains and recency. Does not support academic mode, focus or exclude_domains. recency=day means the current Beijing calendar day; week/month/year follow the provider. ${evidenceRules}`,
       parameters: Type.Object(searchParameters, { additionalProperties: false }),
       execute: async (_id, params, signal) => {
-        return toolResult(() => searchBaidu(params, { ...getSettings() }, signal), signal);
+        return runWebTool(() => searchBaidu(params, { ...getSettings() }, signal), signal);
       },
     },
     { name: 'web_fetch', label: 'Web Fetch', description: 'Fetch a URL as Markdown. PDFs are detected before HTML parsing. Use mode=dynamic explicitly for JavaScript sites. Scanned PDF results include a local file and OCR page numbers; continue with the independent PaddleOCR MCP tool or render selected pages.',
       parameters: Type.Object({ url: Type.String({ format: 'uri' }),
         mode: Type.Optional(Type.Union([Type.Literal('http'), Type.Literal('dynamic')])),
         pages: Type.Optional(Type.String({ description: '1-based PDF pages, e.g. 1,3-5' })) }),
-      execute: async (_id, params, signal) => toolResult(async () => {
+      execute: async (_id, params, signal) => runWebTool(async () => {
         signal?.throwIfAborted();
         const output = path.join(dataRoot, 'ai-artifacts', randomUUID());
         fs.mkdirSync(output, { recursive: true });

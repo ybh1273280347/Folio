@@ -1,6 +1,6 @@
 /** Folio owns annotation placement and persistence; the SDK only transports requests. */
 import { Type } from '@sinclair/typebox';
-import { toolResult } from './bridge.mjs';
+import { toolResult } from '../tool-result.mjs';
 
 export function annotationTools(request) {
   const path = Type.String({ minLength: 1, description: '当前活动项目内的 Markdown 或 PDF 路径，可用相对路径或项目内绝对路径。' });

@@ -1,6 +1,6 @@
 /** Structured read, incremental edit, and layout tools for Folio `.canvas` files. */
 import { Type } from '@sinclair/typebox';
-import { toolResult } from './bridge.mjs';
+import { toolResult } from '../tool-result.mjs';
 
 const path = Type.String({ minLength: 1, description: '当前 Folio 项目内的 .canvas 相对路径。' });
 const nodeId = Type.String({ minLength: 1, description: '画布节点 ID。' });
