@@ -4826,22 +4826,22 @@ impl<M: InputModeKind, R: EditorLineNumberRenderer> Element for TextElement<M, R
 
         // Paint line numbers
         if let Some(line_numbers) = prepaint.line_numbers.as_ref() {
-            // The gutter is a fixed overlay above horizontally scrolling text.
-            // Always give it an opaque editor background when the theme does not
-            // provide a dedicated gutter color, and cover the complete gutter so
-            // text cannot show through its right-side spacing/fold-icon area.
-            let gutter_bg = editor_style
-                .editor_gutter_background
-                .unwrap_or(editor_background);
-            window.paint_quad(fill(gutter_bounds, gutter_bg));
-            for &(y, height, color) in &line_backgrounds {
-                window.paint_quad(fill(
-                    Bounds::new(
-                        point(gutter_bounds.origin.x, y),
-                        size(gutter_bounds.size.width, height),
-                    ),
-                    color,
-                ));
+            // The text area is clipped by `text_mask`, so a transparent gutter
+            // (`editor_gutter_background == None`) reveals the editor backdrop
+            // without showing scrolled text. Only repaint line/active-line
+            // backgrounds over the gutter when an explicit gutter fill covers them.
+            let has_gutter_bg = editor_style.editor_gutter_background.is_some();
+            if let Some(gutter_bg) = editor_style.editor_gutter_background {
+                window.paint_quad(fill(gutter_bounds, gutter_bg));
+                for &(y, height, color) in &line_backgrounds {
+                    window.paint_quad(fill(
+                        Bounds::new(
+                            point(gutter_bounds.origin.x, y),
+                            size(gutter_bounds.size.width, height),
+                        ),
+                        color,
+                    ));
+                }
             }
             let folding = self.state.read(cx).mode.is_folding();
 
@@ -4856,8 +4856,8 @@ impl<M: InputModeKind, R: EditorLineNumberRenderer> Element for TextElement<M, R
                 let is_active = prepaint.active_row == Some(buffer_line);
 
                 let height = line_height * *rows as f32;
-                // paint active line number background
-                if is_active {
+                // paint active line number background when covered by gutter_bg
+                if has_gutter_bg && is_active {
                     if let Some(bg_color) = active_line_color {
                         window.paint_quad(fill(
                             Bounds::new(
