@@ -211,6 +211,25 @@ pub fn purge_trashed_canvas_links(db_path: &Path, trash_id: &str) -> Result<(), 
     Ok(())
 }
 
+/// Stream graph edges from the caller's read snapshot without migrating the index.
+/// Each edge carries its source canvas, target document, node ID, and label.
+pub(crate) fn visit_active_links(
+    conn: &Connection,
+    mut visit: impl FnMut(String, String, String, String),
+) -> rusqlite::Result<()> {
+    if !crate::storage::metadata_has_table(conn, "canvas_links")? {
+        return Ok(());
+    }
+    let mut stmt = conn.prepare(
+        "SELECT canvas_path, target_path, node_id, label FROM canvas_links WHERE trash_id = ''",
+    )?;
+    let mut rows = stmt.query([])?;
+    while let Some(row) = rows.next()? {
+        visit(row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?);
+    }
+    Ok(())
+}
+
 pub fn backlinks_for(db_path: &Path, target_path: &str) -> Vec<CanvasBacklink> {
     let Ok(Some(conn)) = open_links_db(db_path, false) else {
         return Vec::new();

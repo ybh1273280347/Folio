@@ -31,6 +31,14 @@ pub(crate) fn loose_metadata_path() -> io::Result<PathBuf> {
     Ok(data_directory()?.join("loose-metadata.sqlite3"))
 }
 
+pub(crate) fn metadata_has_table(conn: &Connection, table: &str) -> rusqlite::Result<bool> {
+    conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = ?1)",
+        [table],
+        |row| row.get(0),
+    )
+}
+
 /// Opens the metadata database for derived indexes. Each index owns its schema and migrations.
 pub(crate) fn open_metadata_index(db_path: &Path, create: bool) -> Result<Option<Connection>, String> {
     if !create && !db_path.exists() {

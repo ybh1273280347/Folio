@@ -99,12 +99,7 @@ fn open_pdf_ocr_ignores(root: &Path, create: bool) -> Result<Option<Connection>,
             "CREATE TABLE IF NOT EXISTS pdf_ocr_ignores (content_hash TEXT NOT NULL PRIMARY KEY);",
         )
         .map_err(|e| e.to_string())?;
-    } else if !conn
-        .query_row(
-            "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = 'pdf_ocr_ignores')",
-            [],
-            |row| row.get::<_, bool>(0),
-        )
+    } else if !crate::storage::metadata_has_table(&conn, "pdf_ocr_ignores")
         .map_err(|e| e.to_string())?
     {
         return Ok(None);

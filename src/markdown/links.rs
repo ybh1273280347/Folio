@@ -4,8 +4,7 @@
 //! and asset links can be queried as backlinks and automatically refactored when files
 //! or folders are renamed or moved inside the workspace.
 
-use crate::files::{remap_project_path, remap_project_path_by};
-use crate::files;
+use crate::files::{self, remap_project_path, remap_project_path_by};
 use markdown::mdast::Node;
 use rusqlite::{Connection, TransactionBehavior, params};
 use std::{
@@ -31,7 +30,7 @@ impl MarkdownLinkKind {
         }
     }
 
-    pub fn from_str(value: &str) -> Self {
+    fn from_str(value: &str) -> Self {
         match value {
             "image" => Self::Image,
             "definition" => Self::Definition,
@@ -1038,6 +1037,31 @@ pub fn remove_relocated_sources(
     }
 
     tx.commit().map_err(|e| e.to_string())
+}
+
+/// Stream source, target, label, line, and kind from the caller's graph snapshot.
+pub(crate) fn visit_active_links(
+    conn: &Connection,
+    mut visit: impl FnMut(String, String, String, usize, MarkdownLinkKind),
+) -> rusqlite::Result<()> {
+    if !crate::storage::metadata_has_table(conn, "markdown_links")? {
+        return Ok(());
+    }
+    let mut stmt = conn.prepare(
+        "SELECT source_path, target_path, label, line, link_kind FROM markdown_links WHERE trash_id = ''",
+    )?;
+    let mut rows = stmt.query([])?;
+    while let Some(row) = rows.next()? {
+        let kind: String = row.get(4)?;
+        visit(
+            row.get(0)?,
+            row.get(1)?,
+            row.get(2)?,
+            row.get::<_, i64>(3)?.max(1) as usize,
+            MarkdownLinkKind::from_str(&kind),
+        );
+    }
+    Ok(())
 }
 
 /// Queries all active Markdown backlinks pointing to `target_path` (excluding self-links).
