@@ -8,6 +8,7 @@
 
 use gpui::Hsla;
 use gpui_kit::base::text::editor_host::TextMark;
+use unicode_general_category::{GeneralCategory, get_general_category};
 
 /// Delimiter-safe shared writer seam for links, references and images.
 pub(crate) fn markdown_destination(value: &str) -> String {
@@ -361,16 +362,37 @@ fn wrap_layer(
     format!("{lead}{wrapped}{trail}")
 }
 
+/// CommonMark Unicode punctuation character: ASCII punctuation or Unicode
+/// General Category `P` (Punctuation) / `S` (Symbol).
+fn is_commonmark_punctuation(ch: char) -> bool {
+    ch.is_ascii_punctuation()
+        || matches!(
+            get_general_category(ch),
+            GeneralCategory::ConnectorPunctuation
+                | GeneralCategory::DashPunctuation
+                | GeneralCategory::OpenPunctuation
+                | GeneralCategory::ClosePunctuation
+                | GeneralCategory::InitialPunctuation
+                | GeneralCategory::FinalPunctuation
+                | GeneralCategory::OtherPunctuation
+                | GeneralCategory::MathSymbol
+                | GeneralCategory::CurrencySymbol
+                | GeneralCategory::ModifierSymbol
+                | GeneralCategory::OtherSymbol
+        )
+}
+
 /// Whether delimiters around `core` would be left-flanking at the start and
 /// right-flanking at the end, given the characters outside.
 fn delimiters_flank(before: Option<char>, core: &str, after: Option<char>) -> bool {
-    let weak =
-        |ch: Option<char>| ch.is_none_or(|ch| ch.is_whitespace() || ch.is_ascii_punctuation());
+    let weak = |ch: Option<char>| {
+        ch.is_none_or(|ch| ch.is_whitespace() || is_commonmark_punctuation(ch))
+    };
     let (Some(first), Some(last)) = (core.chars().next(), core.chars().last()) else {
         return true;
     };
-    let opens = !first.is_whitespace() && (!first.is_ascii_punctuation() || weak(before));
-    let closes = !last.is_whitespace() && (!last.is_ascii_punctuation() || weak(after));
+    let opens = !first.is_whitespace() && (!is_commonmark_punctuation(first) || weak(before));
+    let closes = !last.is_whitespace() && (!is_commonmark_punctuation(last) || weak(after));
     opens && closes
 }
 

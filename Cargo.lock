@@ -3657,6 +3657,7 @@ dependencies = [
  "html5ever 0.27.0",
  "markdown",
  "markup5ever_rcdom",
+ "unicode-general-category",
  "unicode-segmentation",
 ]
 

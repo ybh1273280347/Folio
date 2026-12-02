@@ -628,3 +628,38 @@ fn text_color_combines_with_highlight_and_emphasis() {
     assert_eq!(only_text(&reloaded), "bold");
 }
 
+#[test]
+fn unicode_punctuation_flanking_falls_back_to_html_and_round_trips() {
+    // Trailing CJK punctuation followed directly by a word character cannot
+    // close `**` under CommonMark, so the serializer must emit `<strong>`.
+    let mut m = model("");
+    m.run(EditorCommand::ToggleMark(MarkKind::Bold)).unwrap();
+    m.insert_text("定理：", EditOrigin::Typing).unwrap();
+    m.run(EditorCommand::ToggleMark(MarkKind::Bold)).unwrap();
+    m.insert_text("在无向图中", EditOrigin::Typing).unwrap();
+    assert_eq!(m.source(), "<strong>定理：</strong>在无向图中");
+
+    let reloaded = model(&m.source());
+    assert_eq!(only_text(&reloaded), "定理：在无向图中");
+    let leaf = reloaded.document().leaves().next().unwrap().id();
+    let pieces: Vec<_> = reloaded.doc().inline(leaf).unwrap().pieces().collect();
+    assert_eq!(pieces.len(), 2);
+    assert!(pieces[0].1.bold);
+    assert!(!pieces[1].1.bold);
+    assert_eq!(reloaded.source(), "<strong>定理：</strong>在无向图中");
+
+    // Leading CJK punctuation preceded directly by a word character cannot
+    // open `**`, so it also falls back to `<strong>`.
+    let mut leading = model("");
+    leading.insert_text("在", EditOrigin::Typing).unwrap();
+    leading.run(EditorCommand::ToggleMark(MarkKind::Bold)).unwrap();
+    leading.insert_text("（定理）", EditOrigin::Typing).unwrap();
+    assert_eq!(leading.source(), "在<strong>（定理）</strong>");
+    assert_eq!(round_trip(&leading.source()), "在<strong>（定理）</strong>");
+
+    // When followed by whitespace or another punctuation character, `**`
+    // remains right-flanking and stays standard Markdown.
+    assert_eq!(round_trip("**定理：** 在无向图中"), "**定理：** 在无向图中");
+    assert_eq!(round_trip("**定理：**。"), "**定理：**。");
+}
+

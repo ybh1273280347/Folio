@@ -84,6 +84,9 @@ version = "1.0.0"
 [dependencies.markup5ever_rcdom]
 version = "0.3"
 
+[dependencies.unicode-general-category]
+version = "1.1.0"
+
 [dependencies.unicode-segmentation]
 version = "1.12.0"
 
