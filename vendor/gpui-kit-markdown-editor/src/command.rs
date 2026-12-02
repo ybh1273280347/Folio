@@ -14,12 +14,36 @@ use gpui::SharedString;
 
 use gpui_kit::base::text::editor_host::TextMark;
 
+/// Target gap for reordering blocks or individual list items.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum BlockDropTarget {
+    /// Gap between top-level blocks under `doc.root` (`0..=len`).
+    TopGap(usize),
+    /// Gap between items inside `list` (`0..=len`).
+    ListGap { list: BlockId, index: usize },
+}
+
+/// Unified target block type for [`EditorCommand::TurnInto`].
+#[non_exhaustive]
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum BlockTurnTarget {
+    Paragraph,
+    Heading { level: u8 },
+    BulletList,
+    OrderedList,
+    TaskList,
+    Blockquote,
+    CodeBlock,
+}
+
 #[non_exhaustive]
 #[derive(Clone, PartialEq, Debug)]
 pub enum EditorCommand {
     ToggleMark(MarkKind),
     ApplyMark(MarkChange),
     SetBlockKind(BlockKind),
+    /// Losslessly convert the current block, list item, or block selection into `BlockTurnTarget`.
+    TurnInto(BlockTurnTarget),
     ToggleList {
         ordered: bool,
     },
@@ -295,7 +319,7 @@ impl BlockEditorModel {
     pub fn insert_text(&mut self, text: &str, origin: EditOrigin) -> Result<(), CommandError> {
         // Typing over a node or cell selection first replaces it; the
         // replacement and the typing are one undo step.
-        if self.selected_cells().is_some() || self.selected_blocks().is_some() {
+        if self.selected_cells().is_some() || self.is_block_selection() {
             self.history.begin_transaction();
             let result = (|| {
                 if self.selected_cells().is_some() {
@@ -314,15 +338,35 @@ impl BlockEditorModel {
     /// Replace a `BlockSelection::Blocks` by one empty paragraph holding
     /// the caret (like Select All + typing).
     fn replace_blocks_with_paragraph(&mut self, origin: EditOrigin) -> Result<bool, CommandError> {
-        let Some((parent, range)) = self.selected_blocks() else {
+        if let Some((parent, range)) = self.selected_blocks() {
+            return self.transact(origin, |tx| {
+                let start = range.start;
+                tx.remove(parent, range)?;
+                let paragraph = DetachedBlock::paragraph(InlineText::new());
+                let id = paragraph.id;
+                tx.insert(parent, start, vec![paragraph])?;
+                Ok(caret(BlockPosition::new(id, 0)))
+            });
+        }
+        let Some(targets) = self.selected_block_targets() else {
             return Ok(false);
         };
+        if targets.is_empty() {
+            return Ok(false);
+        }
         self.transact(origin, |tx| {
-            let start = range.start;
-            tx.remove(parent, range)?;
+            let first_root_ix = targets
+                .first()
+                .and_then(|id| tx.doc.path(*id).get(1).copied())
+                .and_then(|top| tx.doc.index_in_parent(top).map(|(_, ix)| ix))
+                .unwrap_or(0);
+            remove_block_targets_in_tx(tx, &targets)?;
+            tx.normalize()?;
+            let root = tx.doc.root;
+            let insert_at = first_root_ix.min(tx.doc.children(root).len());
             let paragraph = DetachedBlock::paragraph(InlineText::new());
             let id = paragraph.id;
-            tx.insert(parent, start, vec![paragraph])?;
+            tx.insert(root, insert_at, vec![paragraph])?;
             Ok(caret(BlockPosition::new(id, 0)))
         })
     }
@@ -387,7 +431,7 @@ impl BlockEditorModel {
         let result = (|| {
             if self.selected_cells().is_some() {
                 self.clear_cells(EditOrigin::Paste)?;
-            } else if self.selected_blocks().is_some() {
+            } else if self.is_block_selection() {
                 self.replace_blocks_with_paragraph(EditOrigin::Paste)?;
             }
             let range = self.resolved()?;
@@ -614,7 +658,7 @@ impl BlockEditorModel {
                 .clear_cells(EditOrigin::Command("clear_cells"))
                 .map(|_| ());
         }
-        if self.selected_blocks().is_some() {
+        if self.is_block_selection() {
             return self.delete_blocks().map(|_| ());
         }
         let range = self.resolved()?;
@@ -640,12 +684,14 @@ impl BlockEditorModel {
         if range.is_collapsed() && self.select_adjacent_object(range.start, forward)? {
             return Ok(());
         }
-        // Backspace at the start of a quote's first paragraph, or of a list
-        // item's trailing empty paragraph: lift it (one undo step).
+        // Backspace at the start of a quote's first paragraph, a list item's
+        // first paragraph, or a list item's trailing empty paragraph: strip the
+        // marker / lift it out (one undo step) instead of merging.
         if !forward
             && range.is_collapsed()
             && range.start.offset == 0
             && (self.lift_first_in_quote(range.start)?
+                || self.lift_first_in_list_item(range.start)?
                 || self.lift_item_trailing(range.start, false)?
                 || self.backspace_empty_first_fold_body(range.start)?)
         {
@@ -1188,6 +1234,27 @@ impl BlockEditorModel {
         Ok(true)
     }
 
+    /// Backspace at the start of a list item's first paragraph: outdent a
+    /// nested item, or unwrap a top-level item into a plain paragraph while
+    /// keeping its text and any following children/sublists intact.
+    fn lift_first_in_list_item(&mut self, pos: BlockPosition) -> Result<bool, CommandError> {
+        let doc = &self.doc;
+        if doc.kind(pos.block) != Some(&BlockKindData::Paragraph) {
+            return Ok(false);
+        }
+        let Some((item, 0)) = doc.index_in_parent(pos.block) else {
+            return Ok(false);
+        };
+        if !doc.kind(item).is_some_and(is_list_item) {
+            return Ok(false);
+        }
+        let leaf = pos.block;
+        self.transact(EditOrigin::Command("lift_list_item"), |tx| {
+            lift_list_item_one_level_in_tx(tx, item)?;
+            Ok(caret(BlockPosition::new(leaf, 0)))
+        })
+    }
+
     fn backspace_empty_first_fold_body(&mut self, pos: BlockPosition) -> Result<bool, CommandError> {
         if !self.empty_paragraph_at(pos) {
             return Ok(false);
@@ -1352,28 +1419,60 @@ impl BlockEditorModel {
             blocks.last().map(|block| &block.content),
             Some(DetachedContent::Leaf(BlockContent::Atom(super::document::AtomData::Custom(_))))
         );
-        if let Some((parent, range)) = self.selected_blocks() {
-            self.transact(EditOrigin::Paste, |tx| {
-                let start = range.start;
-                let last = blocks.last().expect("parsed paste has blocks").id;
-                tx.remove(parent, range)?;
-                tx.insert(parent, start, blocks)?;
-                if ends_with_custom_block {
-                    let (_, index) = tx.doc.index_in_parent(last).expect("inserted block has parent");
-                    let next = tx.doc.children(parent).get(index + 1).copied();
-                    if let Some(next) = next.filter(|id| tx.doc.inline(*id).is_some()) {
-                        return Ok(caret(BlockPosition::new(next, 0)));
+        if self.is_block_selection() {
+            if let Some((parent, range)) = self.selected_blocks() {
+                self.transact(EditOrigin::Paste, |tx| {
+                    let start = range.start;
+                    let last = blocks.last().expect("parsed paste has blocks").id;
+                    tx.remove(parent, range)?;
+                    tx.insert(parent, start, blocks)?;
+                    if ends_with_custom_block {
+                        let (_, index) = tx.doc.index_in_parent(last).expect("inserted block has parent");
+                        let next = tx.doc.children(parent).get(index + 1).copied();
+                        if let Some(next) = next.filter(|id| tx.doc.inline(*id).is_some()) {
+                            return Ok(caret(BlockPosition::new(next, 0)));
+                        }
+                        // A formula is atomic; give the caret an editable place even
+                        // when the following block is another formula or the document ends.
+                        let paragraph = DetachedBlock::paragraph(InlineText::new());
+                        let id = paragraph.id;
+                        tx.insert(parent, index + 1, vec![paragraph])?;
+                        return Ok(caret(BlockPosition::new(id, 0)));
                     }
-                    // A formula is atomic; give the caret an editable place even
-                    // when the following block is another formula or the document ends.
-                    let paragraph = DetachedBlock::paragraph(InlineText::new());
-                    let id = paragraph.id;
-                    tx.insert(parent, index + 1, vec![paragraph])?;
-                    return Ok(caret(BlockPosition::new(id, 0)));
-                }
-                Ok(caret(tx.doc.last_leaf_in(last)))
-            })?;
-            return Ok(true);
+                    Ok(caret(tx.doc.last_leaf_in(last)))
+                })?;
+                return Ok(true);
+            }
+            if let Some(targets) = self.selected_block_targets()
+                && !targets.is_empty()
+            {
+                self.transact(EditOrigin::Paste, |tx| {
+                    let first_root_ix = targets
+                        .first()
+                        .and_then(|id| tx.doc.path(*id).get(1).copied())
+                        .and_then(|top| tx.doc.index_in_parent(top).map(|(_, ix)| ix))
+                        .unwrap_or(0);
+                    let last = blocks.last().expect("parsed paste has blocks").id;
+                    remove_block_targets_in_tx(tx, &targets)?;
+                    tx.normalize()?;
+                    let root = tx.doc.root;
+                    let insert_at = first_root_ix.min(tx.doc.children(root).len());
+                    tx.insert(root, insert_at, blocks)?;
+                    if ends_with_custom_block {
+                        let (_, index) = tx.doc.index_in_parent(last).expect("inserted block has parent");
+                        let next = tx.doc.children(root).get(index + 1).copied();
+                        if let Some(next) = next.filter(|id| tx.doc.inline(*id).is_some()) {
+                            return Ok(caret(BlockPosition::new(next, 0)));
+                        }
+                        let paragraph = DetachedBlock::paragraph(InlineText::new());
+                        let id = paragraph.id;
+                        tx.insert(root, index + 1, vec![paragraph])?;
+                        return Ok(caret(BlockPosition::new(id, 0)));
+                    }
+                    Ok(caret(tx.doc.last_leaf_in(last)))
+                })?;
+                return Ok(true);
+            }
         }
         let range = self.resolved()?;
         let editable = |doc: &EditorDocument, pos: BlockPosition| {
@@ -1459,35 +1558,135 @@ impl BlockEditorModel {
         Ok(true)
     }
 
-    /// A `BlockSelection::Blocks` as its parent and child index range.
+    /// Whether the current selection is a `BlockSelection::Blocks` (same-parent or cross-parent).
+    pub(crate) fn is_block_selection(&self) -> bool {
+        matches!(self.selection, BlockSelection::Blocks { .. })
+    }
+
+    /// A same-parent `BlockSelection::Blocks` as its parent and child index range.
     pub(crate) fn selected_blocks(&self) -> Option<(BlockId, std::ops::Range<usize>)> {
         let BlockSelection::Blocks { anchor, head } = &self.selection else {
             return None;
         };
-        let (parent, a) = self.doc.index_in_parent(*anchor)?;
-        let (_, b) = self.doc.index_in_parent(*head)?;
-        Some((parent, a.min(b)..a.max(b) + 1))
+        let (parent_a, a) = self.doc.index_in_parent(*anchor)?;
+        let (parent_b, b) = self.doc.index_in_parent(*head)?;
+        if parent_a != parent_b {
+            return None;
+        }
+        Some((parent_a, a.min(b)..a.max(b) + 1))
+    }
+
+    /// Every actionable block covered by a `BlockSelection::Blocks` (supports both
+    /// same-parent sibling ranges and cross-parent ranges mixing top-level blocks and `ListItem`s).
+    pub fn selected_block_targets(&self) -> Option<Vec<BlockId>> {
+        if let Some((parent, range)) = self.selected_blocks() {
+            return Some(self.doc.children(parent)[range].to_vec());
+        }
+        let BlockSelection::Blocks { anchor, head } = &self.selection else {
+            return None;
+        };
+        let units = walk_actionable_targets(&self.doc);
+        let locate = |id: BlockId, pick_last: bool| -> Option<usize> {
+            if let Some(ix) = units.iter().position(|&u| u == id) {
+                return Some(ix);
+            }
+            let leaf = if pick_last {
+                self.doc.last_leaf_in(id).block
+            } else {
+                self.doc.first_leaf_in(id).block
+            };
+            let mapped = actionable_block_for_leaf_in_doc(&self.doc, leaf)?;
+            units.iter().position(|&u| u == mapped)
+        };
+        let a_first = locate(*anchor, false)?;
+        let a_last = locate(*anchor, true).unwrap_or(a_first);
+        let b_first = locate(*head, false)?;
+        let b_last = locate(*head, true).unwrap_or(b_first);
+        let lo = a_first.min(b_first);
+        let hi = a_last.max(b_last);
+        Some(units[lo..=hi].to_vec())
     }
 
     /// Remove the selected blocks; the caret goes to the block that took
     /// their place (an empty paragraph when nothing is left).
     fn delete_blocks(&mut self) -> Result<bool, CommandError> {
-        let Some((parent, range)) = self.selected_blocks() else {
+        if let Some((parent, range)) = self.selected_blocks() {
+            return self.transact(EditOrigin::Command("delete_blocks"), |tx| {
+                let start = range.start;
+                let leaves = tx.doc.walk_leaves();
+                let removed_ids = tx.doc.children(parent)[range.clone()].to_vec();
+                let first_removed = leaves.iter().position(|leaf| {
+                    let path = tx.doc.path(*leaf);
+                    removed_ids.iter().any(|id| *id == *leaf || path.contains(id))
+                });
+                let last_removed = leaves.iter().rposition(|leaf| {
+                    let path = tx.doc.path(*leaf);
+                    removed_ids.iter().any(|id| *id == *leaf || path.contains(id))
+                });
+                let next_leaf = last_removed.and_then(|ix| leaves.get(ix + 1).copied());
+                let prev_leaf = first_removed.and_then(|ix| ix.checked_sub(1).and_then(|p| leaves.get(p).copied()));
+
+                tx.remove(parent, range)?;
+                if parent == tx.doc.root {
+                    let children = tx.doc.children(parent).to_vec();
+                    let pos = if let Some(next) = children.get(start) {
+                        tx.doc.first_leaf_in(*next)
+                    } else if let Some(prev) = start.checked_sub(1).and_then(|i| children.get(i)) {
+                        tx.doc.last_leaf_in(*prev)
+                    } else {
+                        let paragraph = DetachedBlock::paragraph(InlineText::new());
+                        let id = paragraph.id;
+                        tx.insert(parent, start, vec![paragraph])?;
+                        BlockPosition::new(id, 0)
+                    };
+                    return Ok(caret(pos));
+                }
+                tx.normalize()?;
+                let pos = if let Some(leaf) = next_leaf.filter(|id| tx.doc.get(*id).is_some()) {
+                    BlockPosition::new(leaf, 0)
+                } else if let Some(leaf) = prev_leaf.filter(|id| tx.doc.get(*id).is_some()) {
+                    let len = tx.doc.leaf_len(leaf).unwrap_or(0);
+                    BlockPosition::new(leaf, len)
+                } else {
+                    tx.doc.first_leaf_in(tx.doc.root)
+                };
+                Ok(caret(pos))
+            });
+        }
+        let Some(targets) = self.selected_block_targets() else {
             return Ok(false);
         };
+        if targets.is_empty() {
+            return Ok(false);
+        }
         self.transact(EditOrigin::Command("delete_blocks"), |tx| {
-            let start = range.start;
-            tx.remove(parent, range)?;
-            let children = tx.doc.children(parent).to_vec();
-            let pos = if let Some(next) = children.get(start) {
-                tx.doc.first_leaf_in(*next)
-            } else if let Some(prev) = start.checked_sub(1).and_then(|i| children.get(i)) {
-                tx.doc.last_leaf_in(*prev)
+            let leaves = tx.doc.walk_leaves();
+            let leaf_is_removed = |doc: &EditorDocument, leaf: BlockId| {
+                if let Some(unit) = actionable_block_for_leaf_in_doc(doc, leaf)
+                    && targets.contains(&unit)
+                {
+                    return true;
+                }
+                let path = doc.path(leaf);
+                targets.iter().any(|&id| {
+                    !matches!(doc.kind(id), Some(BlockKindData::ListItem { .. }))
+                        && (id == leaf || path.contains(&id))
+                })
+            };
+            let first_removed = leaves.iter().position(|&leaf| leaf_is_removed(&tx.doc, leaf));
+            let last_removed = leaves.iter().rposition(|&leaf| leaf_is_removed(&tx.doc, leaf));
+            let next_leaf = last_removed.and_then(|ix| leaves.get(ix + 1).copied());
+            let prev_leaf = first_removed.and_then(|ix| ix.checked_sub(1).and_then(|p| leaves.get(p).copied()));
+
+            remove_block_targets_in_tx(tx, &targets)?;
+            tx.normalize()?;
+            let pos = if let Some(leaf) = next_leaf.filter(|id| tx.doc.get(*id).is_some()) {
+                BlockPosition::new(leaf, 0)
+            } else if let Some(leaf) = prev_leaf.filter(|id| tx.doc.get(*id).is_some()) {
+                let len = tx.doc.leaf_len(leaf).unwrap_or(0);
+                BlockPosition::new(leaf, len)
             } else {
-                let paragraph = DetachedBlock::paragraph(InlineText::new());
-                let id = paragraph.id;
-                tx.insert(parent, start, vec![paragraph])?;
-                BlockPosition::new(id, 0)
+                tx.doc.first_leaf_in(tx.doc.root)
             };
             Ok(caret(pos))
         })
@@ -1551,7 +1750,7 @@ impl BlockEditorModel {
                 if self.selected_cells().is_some() {
                     return self.clear_cells(EditOrigin::Command("clear_cells"));
                 }
-                if self.selected_blocks().is_some() {
+                if self.is_block_selection() {
                     return self.delete_blocks();
                 }
                 let range = self.resolved()?;
@@ -1575,6 +1774,7 @@ impl BlockEditorModel {
             }
             EditorCommand::ApplyMark(change) => self.apply_mark(change),
             EditorCommand::SetBlockKind(kind) => self.set_block_kind(kind),
+            EditorCommand::TurnInto(target) => self.turn_into(target),
             EditorCommand::ToggleList { ordered } => self.toggle_list(ordered),
             EditorCommand::ToggleTask => {
                 // On a paragraph the Task button makes it a task item (a
@@ -1985,16 +2185,12 @@ impl BlockEditorModel {
     }
 
     /// Whether [`EditorCommand::Outdent`] would lift the caret's list item
-    /// one level (it must be nested inside another item).
+    /// one level (nested items step out a level; top-level items unwrap to prose).
     pub fn can_outdent(&self) -> bool {
         let Ok(resolved) = self.caret_resolved() else {
             return false;
         };
-        resolved
-            .nearest(&self.doc, is_list_item)
-            .and_then(|item| self.doc.index_in_parent(item))
-            .and_then(|(list, _)| self.doc.index_in_parent(list))
-            .is_some_and(|(outer, _)| self.doc.kind(outer).is_some_and(is_list_item))
+        resolved.nearest(&self.doc, is_list_item).is_some()
     }
 
     fn toggle_blockquote(&mut self) -> Result<bool, CommandError> {
@@ -2087,34 +2283,10 @@ impl BlockEditorModel {
         let Some(item) = resolved.nearest(&self.doc, is_list_item) else {
             return Ok(false);
         };
-        let Some((list, index)) = self.doc.index_in_parent(item) else {
-            return Ok(false);
-        };
-        let Some((outer_item, _)) = self.doc.index_in_parent(list) else {
-            return Ok(false);
-        };
-        if !self.doc.kind(outer_item).is_some_and(is_list_item) {
-            // Lifting a top-level item out of its list is toggle_list.
-            return Ok(false);
-        }
-        let list_kind = self.doc.kind(list).cloned();
+        let pos = resolved.pos;
         self.transact(EditOrigin::Command("outdent"), |tx| {
-            let (outer_list, outer_index) = tx
-                .doc
-                .index_in_parent(outer_item)
-                .ok_or(StepError::UnknownBlock(outer_item))?;
-            // Following siblings become children of the outdented item.
-            let count = tx.doc.children(list).len();
-            let following = tx.remove(list, index + 1..count)?;
-            let mut block = tx.remove_block(item)?;
-            if !following.is_empty()
-                && let (DetachedContent::Children(children), Some(kind)) =
-                    (&mut block.content, list_kind.clone())
-            {
-                children.push(DetachedBlock::container(kind, following));
-            }
-            tx.insert(outer_list, outer_index + 1, vec![block])?;
-            Ok(None)
+            lift_list_item_one_level_in_tx(tx, item)?;
+            Ok(caret(pos))
         })
     }
 
@@ -2328,4 +2500,787 @@ fn drop_empty_heading(tx: &mut TransactionBuilder<'_>, block: BlockId) -> Result
         tx.set_kind(block, BlockKindData::Paragraph)?;
     }
     Ok(())
+}
+
+/// Nearest actionable block owning `leaf`: innermost `ListItem` if inside a list,
+/// else the top-level document block (excluding `FrontMatter`).
+pub(crate) fn actionable_block_for_leaf_in_doc(
+    doc: &EditorDocument,
+    leaf: BlockId,
+) -> Option<BlockId> {
+    let mut current = leaf;
+    let mut top = leaf;
+    while let Some(parent) = doc.parent(current) {
+        if matches!(doc.kind(current), Some(BlockKindData::ListItem { .. })) {
+            return Some(current);
+        }
+        if parent == doc.root {
+            top = current;
+            break;
+        }
+        current = parent;
+    }
+    if matches!(doc.kind(top), Some(BlockKindData::FrontMatter { .. })) {
+        return None;
+    }
+    Some(top)
+}
+
+/// Every actionable block (`ListItem` or non-list top-level block) in document order.
+pub(crate) fn walk_actionable_targets(doc: &EditorDocument) -> Vec<BlockId> {
+    let mut seen = std::collections::HashSet::new();
+    let mut out = Vec::new();
+    for leaf in doc.walk_leaves() {
+        if let Some(block) = actionable_block_for_leaf_in_doc(doc, leaf)
+            && seen.insert(block)
+        {
+            out.push(block);
+        }
+    }
+    out
+}
+
+fn remove_block_targets_in_tx(
+    tx: &mut TransactionBuilder<'_>,
+    targets: &[BlockId],
+) -> Result<(), CommandError> {
+    for &id in targets.iter().rev() {
+        if tx.doc.get(id).is_none() {
+            continue;
+        }
+        let Some((parent, ix)) = tx.doc.index_in_parent(id) else {
+            continue;
+        };
+        if matches!(tx.doc.kind(id), Some(BlockKindData::ListItem { .. })) {
+            let nested_lists: Vec<BlockId> = tx
+                .doc
+                .children(id)
+                .iter()
+                .copied()
+                .filter(|child| matches!(tx.doc.kind(*child), Some(BlockKindData::List { .. })))
+                .collect();
+            let mut insert_at = ix + 1;
+            for nested_list in nested_lists {
+                let nested_items = tx.doc.children(nested_list).to_vec();
+                for item in nested_items {
+                    tx.move_block(item, parent, insert_at)?;
+                    insert_at += 1;
+                }
+            }
+        }
+        if let Some((parent, ix)) = tx.doc.index_in_parent(id) {
+            tx.remove(parent, ix..ix + 1)?;
+        }
+    }
+    Ok(())
+}
+
+impl BlockEditorModel {
+    /// The unified [`BlockTurnTarget`] represented by `block` (a `ListItem` or top-level block).
+    pub fn block_turn_target(&self, block: BlockId) -> Option<BlockTurnTarget> {
+        block_turn_target_in_doc(&self.doc, block)
+    }
+
+    /// Convert the active block / list item / block selection into `to` in one undoable transaction.
+    pub fn turn_into(&mut self, to: BlockTurnTarget) -> Result<bool, CommandError> {
+        if let Some(selected) = self.selected_block_targets() {
+            let targets: Vec<BlockId> = selected
+                .into_iter()
+                .filter(|id| !matches!(self.doc.kind(*id), Some(BlockKindData::FrontMatter { .. })))
+                .collect();
+            if targets.is_empty() {
+                return Ok(false);
+            }
+            return self.transact(EditOrigin::Command("turn_into"), |tx| {
+                let mut first_result = None;
+                let mut last_result = None;
+                for id in targets {
+                    let expanded: Vec<BlockId> =
+                        if matches!(tx.doc.kind(id), Some(BlockKindData::List { .. })) {
+                            tx.doc.children(id).to_vec()
+                        } else {
+                            vec![id]
+                        };
+                    for item in expanded {
+                        if tx.doc.get(item).is_none() {
+                            continue;
+                        }
+                        if let Some(res) = turn_into_block_in_tx(tx, item, to)? {
+                            if first_result.is_none() {
+                                first_result = Some(res);
+                            }
+                            last_result = Some(res);
+                        }
+                    }
+                }
+                if let Some(first) = first_result {
+                    let _ = last_result;
+                    let pos = tx.doc.first_leaf_in(first);
+                    Ok(caret(pos))
+                } else {
+                    Ok(None)
+                }
+            });
+        }
+        let resolved = self.caret_resolved()?;
+        let target = resolve_actionable_target(&self.doc, &resolved);
+        self.turn_block_into(target, to)
+    }
+
+    /// Convert a specific `block` (a `ListItem` or top-level block) into `to` in one undoable transaction.
+    pub fn turn_block_into(
+        &mut self,
+        block: BlockId,
+        to: BlockTurnTarget,
+    ) -> Result<bool, CommandError> {
+        if self.doc.get(block).is_none() {
+            return Ok(false);
+        }
+        let prev_caret = self.caret();
+        self.transact(EditOrigin::Command("turn_into"), |tx| {
+            let Some(result_block) = turn_into_block_in_tx(tx, block, to)? else {
+                return Ok(None);
+            };
+            // Preserve the caret if its leaf survived and still lives under result_block;
+            // otherwise land at the start of the converted block's first leaf.
+            if let Some(pos) = prev_caret
+                && tx.doc.get(pos.block).is_some()
+                && tx.doc.path(pos.block).contains(&result_block)
+            {
+                let clamped = pos.offset.min(tx.doc.leaf_len(pos.block).unwrap_or(0));
+                return Ok(caret(BlockPosition::new(pos.block, clamped)));
+            }
+            let pos = tx.doc.first_leaf_in(result_block);
+            Ok(caret(pos))
+        })
+    }
+
+    /// Duplicate a specific `block` (a `ListItem` or top-level block) immediately below it.
+    pub fn duplicate_block(&mut self, block: BlockId) -> Result<bool, CommandError> {
+        if self.doc.get(block).is_none()
+            || matches!(self.doc.kind(block), Some(BlockKindData::FrontMatter { .. }))
+        {
+            return Ok(false);
+        }
+        self.transact(EditOrigin::Command("duplicate_block"), |tx| {
+            let (parent, index) = tx
+                .doc
+                .index_in_parent(block)
+                .ok_or(StepError::UnknownBlock(block))?;
+            let copy = clone_subtree_fresh(tx.doc, block)?;
+            let copy_id = copy.id;
+            tx.insert(parent, index + 1, vec![copy])?;
+            Ok(caret(tx.doc.first_leaf_in(copy_id)))
+        })
+    }
+
+    /// Delete a specific `block` (a `ListItem` or top-level block) cleanly,
+    /// removing empty parent containers and placing the caret on a neighbour.
+    pub fn delete_block_target(&mut self, block: BlockId) -> Result<bool, CommandError> {
+        if self.doc.get(block).is_none()
+            || matches!(self.doc.kind(block), Some(BlockKindData::FrontMatter { .. }))
+        {
+            return Ok(false);
+        }
+        self.transact(EditOrigin::Command("delete_block"), |tx| {
+            let leaves = tx.doc.walk_leaves();
+            let first_removed = leaves
+                .iter()
+                .position(|leaf| tx.doc.path(*leaf).contains(&block));
+            let last_removed = leaves
+                .iter()
+                .rposition(|leaf| tx.doc.path(*leaf).contains(&block));
+            let next_leaf = last_removed.and_then(|ix| leaves.get(ix + 1).copied());
+            let prev_leaf = first_removed.and_then(|ix| ix.checked_sub(1).and_then(|p| leaves.get(p).copied()));
+
+            tx.remove_block(block)?;
+            tx.normalize()?;
+
+            let pos = if let Some(leaf) = next_leaf.filter(|id| tx.doc.get(*id).is_some()) {
+                BlockPosition::new(leaf, 0)
+            } else if let Some(leaf) = prev_leaf.filter(|id| tx.doc.get(*id).is_some()) {
+                let len = tx.doc.leaf_len(leaf).unwrap_or(0);
+                BlockPosition::new(leaf, len)
+            } else {
+                tx.doc.first_leaf_in(tx.doc.root)
+            };
+            Ok(caret(pos))
+        })
+    }
+
+    /// Move a single `ListItem` to a list gap (same or different list) or out to
+    /// a top-level document gap in one undoable transaction.
+    pub fn move_list_item_to(
+        &mut self,
+        item: BlockId,
+        target: BlockDropTarget,
+    ) -> Result<bool, CommandError> {
+        if !self.doc.kind(item).is_some_and(is_list_item) {
+            return Ok(false);
+        }
+        let Some((orig_list, orig_index)) = self.doc.index_in_parent(item) else {
+            return Ok(false);
+        };
+        let Some(orig_list_kind) = self.doc.kind(orig_list).cloned() else {
+            return Ok(false);
+        };
+        let orig_ordered = matches!(orig_list_kind, BlockKindData::List { ordered: true, .. });
+
+        match target {
+            BlockDropTarget::ListGap {
+                list: target_list,
+                index: target_index,
+            } => {
+                if !matches!(self.doc.kind(target_list), Some(BlockKindData::List { .. })) {
+                    return Ok(false);
+                }
+                // Never drop an item into a sublist inside itself.
+                if self.doc.path(target_list).contains(&item) {
+                    return Ok(false);
+                }
+                if orig_list == target_list
+                    && (target_index == orig_index || target_index == orig_index + 1)
+                {
+                    return Ok(false);
+                }
+                let target_ordered = matches!(
+                    self.doc.kind(target_list),
+                    Some(BlockKindData::List { ordered: true, .. })
+                );
+                let target_len = self.doc.children(target_list).len();
+                let clamped = target_index.min(target_len);
+                self.transact(EditOrigin::Command("move_list_item"), |tx| {
+                    if target_ordered
+                        && let Some(BlockKindData::ListItem {
+                            checked: Some(_),
+                            spread,
+                        }) = tx.doc.kind(item).cloned()
+                    {
+                        tx.set_kind(
+                            item,
+                            BlockKindData::ListItem {
+                                checked: None,
+                                spread,
+                            },
+                        )?;
+                    }
+                    let adjusted = if orig_list == target_list && clamped > orig_index {
+                        clamped - 1
+                    } else {
+                        clamped
+                    };
+                    let detached = tx.remove_block(item)?;
+                    tx.insert(target_list, adjusted, vec![detached])?;
+                    Ok(Some(BlockSelection::Blocks {
+                        anchor: item,
+                        head: item,
+                    }))
+                })
+            }
+            BlockDropTarget::TopGap(top_gap) => {
+                let root = self.doc.root;
+                let root_children = self.doc.children(root);
+                let has_header = root_children
+                    .first()
+                    .and_then(|id| self.doc.kind(*id))
+                    .is_some_and(|k| matches!(k, BlockKindData::FrontMatter { .. }));
+                let clamped = top_gap.clamp(usize::from(has_header), root_children.len());
+                let orig_is_sole_top_list = self.doc.parent(orig_list) == Some(root)
+                    && self.doc.children(orig_list).len() == 1;
+                if orig_is_sole_top_list
+                    && let Some((_, root_ix)) = self.doc.index_in_parent(orig_list)
+                    && (root_ix..=root_ix + 1).contains(&clamped)
+                {
+                    return Ok(false);
+                }
+                let anchor_after = root_children.get(clamped).copied().and_then(|id| {
+                    if id == orig_list && orig_is_sole_top_list {
+                        root_children.get(clamped + 1).copied()
+                    } else {
+                        Some(id)
+                    }
+                });
+                self.transact(EditOrigin::Command("move_list_item"), |tx| {
+                    let detached = tx.remove_block(item)?;
+                    tx.normalize()?;
+                    let wrapped = DetachedBlock::container(
+                        BlockKindData::List {
+                            ordered: orig_ordered,
+                            start: None,
+                        },
+                        vec![detached],
+                    );
+                    let insert_at = anchor_after
+                        .and_then(|id| tx.doc.index_in_parent(id).map(|(_, ix)| ix))
+                        .unwrap_or_else(|| tx.doc.children(tx.doc.root).len());
+                    tx.insert(tx.doc.root, insert_at, vec![wrapped])?;
+                    Ok(Some(BlockSelection::Blocks {
+                        anchor: item,
+                        head: item,
+                    }))
+                })
+            }
+        }
+    }
+}
+
+pub(crate) fn block_turn_target_in_doc(
+    doc: &EditorDocument,
+    block: BlockId,
+) -> Option<BlockTurnTarget> {
+    match doc.kind(block)? {
+        BlockKindData::Paragraph => Some(BlockTurnTarget::Paragraph),
+        BlockKindData::Heading { level } if (1..=6).contains(level) => {
+            Some(BlockTurnTarget::Heading { level: *level })
+        }
+        BlockKindData::Blockquote | BlockKindData::Alert { .. } | BlockKindData::Fold { .. } => {
+            Some(BlockTurnTarget::Blockquote)
+        }
+        BlockKindData::CodeBlock { .. } => Some(BlockTurnTarget::CodeBlock),
+        BlockKindData::ListItem { checked, .. } => {
+            if checked.is_some() {
+                Some(BlockTurnTarget::TaskList)
+            } else if let Some(parent) = doc.parent(block)
+                && let Some(BlockKindData::List { ordered, .. }) = doc.kind(parent)
+            {
+                Some(if *ordered {
+                    BlockTurnTarget::OrderedList
+                } else {
+                    BlockTurnTarget::BulletList
+                })
+            } else {
+                Some(BlockTurnTarget::BulletList)
+            }
+        }
+        BlockKindData::List { ordered, .. } => {
+            if !*ordered
+                && let Some(&first_item) = doc.children(block).first()
+                && matches!(
+                    doc.kind(first_item),
+                    Some(BlockKindData::ListItem {
+                        checked: Some(_),
+                        ..
+                    })
+                )
+            {
+                Some(BlockTurnTarget::TaskList)
+            } else if *ordered {
+                Some(BlockTurnTarget::OrderedList)
+            } else {
+                Some(BlockTurnTarget::BulletList)
+            }
+        }
+        _ => None,
+    }
+}
+
+fn resolve_actionable_target(doc: &EditorDocument, resolved: &ResolvedPosition) -> BlockId {
+    if let Some(item) = resolved.nearest(doc, is_list_item) {
+        return item;
+    }
+    if let Some(quote) = resolved.nearest(doc, |k| {
+        matches!(
+            k,
+            BlockKindData::Blockquote | BlockKindData::Alert { .. } | BlockKindData::Fold { .. }
+        )
+    }) {
+        return quote;
+    }
+    resolved.pos.block
+}
+
+/// Lift `item` up one level: nested items outdent into their outer list;
+/// top-level (or quote-level) items unwrap into their parent container,
+/// splitting the list around them and preserving all children/sublists.
+fn lift_list_item_one_level_in_tx(
+    tx: &mut TransactionBuilder<'_>,
+    item: BlockId,
+) -> Result<BlockId, StepError> {
+    let (list, index) = tx
+        .doc
+        .index_in_parent(item)
+        .ok_or(StepError::UnknownBlock(item))?;
+    let list_kind = tx
+        .doc
+        .kind(list)
+        .cloned()
+        .ok_or(StepError::UnknownBlock(list))?;
+    let (outer, list_index) = tx
+        .doc
+        .index_in_parent(list)
+        .ok_or(StepError::UnknownBlock(list))?;
+    if tx.doc.kind(outer).is_some_and(is_list_item) {
+        let (outer_list, outer_index) = tx
+            .doc
+            .index_in_parent(outer)
+            .ok_or(StepError::UnknownBlock(outer))?;
+        let count = tx.doc.children(list).len();
+        let following = tx.remove(list, index + 1..count)?;
+        let mut block = tx.remove_block(item)?;
+        if !following.is_empty()
+            && let DetachedContent::Children(children) = &mut block.content
+        {
+            children.push(DetachedBlock::container(list_kind, following));
+        }
+        tx.insert(outer_list, outer_index + 1, vec![block])?;
+        return Ok(item);
+    }
+
+    let count = tx.doc.children(list).len();
+    let after = tx.remove(list, index + 1..count)?;
+    let content_len = tx.doc.children(item).len();
+    let content = tx.remove(item, 0..content_len)?;
+    let first_id = content.first().map(|b| b.id).unwrap_or(outer);
+    tx.remove_block(item)?;
+    let insert_at = if index == 0 {
+        tx.remove(outer, list_index..list_index + 1)?;
+        list_index
+    } else {
+        list_index + 1
+    };
+    let inserted_len = content.len();
+    tx.insert(outer, insert_at, content)?;
+    if !after.is_empty() {
+        tx.insert(
+            outer,
+            insert_at + inserted_len,
+            vec![DetachedBlock::container(list_kind, after)],
+        )?;
+    }
+    Ok(first_id)
+}
+
+/// Repeatedly lift `item` until it is no longer inside any `ListItem`, returning
+/// the first unwrapped child block (and all unwrapped sibling ids in order).
+fn unwrap_list_item_fully_in_tx(
+    tx: &mut TransactionBuilder<'_>,
+    item: BlockId,
+) -> Result<Vec<BlockId>, StepError> {
+    while let Some(parent) = tx.doc.parent(item)
+        && let Some(grandparent) = tx.doc.parent(parent)
+        && tx.doc.kind(grandparent).is_some_and(is_list_item)
+    {
+        lift_list_item_one_level_in_tx(tx, item)?;
+    }
+    let child_ids = tx.doc.children(item).to_vec();
+    lift_list_item_one_level_in_tx(tx, item)?;
+    Ok(child_ids)
+}
+
+fn collect_plain_lines(doc: &EditorDocument, id: BlockId, out: &mut Vec<String>) {
+    if let Some(inline) = doc.inline(id) {
+        out.push(inline.text().to_string());
+    } else if let Some(plain) = doc.plain(id) {
+        out.push(plain.to_string());
+    } else {
+        for &child in doc.children(id) {
+            collect_plain_lines(doc, child, out);
+        }
+    }
+}
+
+fn clone_subtree_fresh(doc: &EditorDocument, id: BlockId) -> Result<DetachedBlock, StepError> {
+    let entry = doc.get(id).ok_or(StepError::UnknownBlock(id))?;
+    match &entry.content {
+        BlockContent::Children(children) => {
+            let mut cloned = Vec::with_capacity(children.len());
+            for &child in children {
+                cloned.push(clone_subtree_fresh(doc, child)?);
+            }
+            Ok(DetachedBlock::container(entry.kind.clone(), cloned))
+        }
+        other => Ok(DetachedBlock::leaf(entry.kind.clone(), other.clone())),
+    }
+}
+
+fn plain_to_text_blocks(code: &str, kind: BlockKindData) -> Vec<DetachedBlock> {
+    code.split('\n')
+        .map(|line| {
+            DetachedBlock::leaf(
+                kind.clone(),
+                BlockContent::Inline(InlineText::plain(line, TextMark::default())),
+            )
+        })
+        .collect()
+}
+
+fn turn_into_block_in_tx(
+    tx: &mut TransactionBuilder<'_>,
+    target: BlockId,
+    to: BlockTurnTarget,
+) -> Result<Option<BlockId>, CommandError> {
+    if block_turn_target_in_doc(tx.doc, target) == Some(to) {
+        return Ok(None);
+    }
+    let Some(current_kind) = tx.doc.kind(target).cloned() else {
+        return Ok(None);
+    };
+    let convertible = matches!(
+        current_kind,
+        BlockKindData::Paragraph
+            | BlockKindData::Heading { .. }
+            | BlockKindData::ListItem { .. }
+            | BlockKindData::Blockquote
+            | BlockKindData::Alert { .. }
+            | BlockKindData::Fold { .. }
+            | BlockKindData::CodeBlock { .. }
+    );
+    if !convertible {
+        return Ok(None);
+    }
+
+    match to {
+        BlockTurnTarget::BulletList | BlockTurnTarget::OrderedList | BlockTurnTarget::TaskList => {
+            let want_ordered = matches!(to, BlockTurnTarget::OrderedList);
+            let want_checked = matches!(to, BlockTurnTarget::TaskList).then_some(false);
+            if let BlockKindData::ListItem { spread, .. } = current_kind {
+                let (list, index) = tx
+                    .doc
+                    .index_in_parent(target)
+                    .ok_or(StepError::UnknownBlock(target))?;
+                let list_kind = tx
+                    .doc
+                    .kind(list)
+                    .cloned()
+                    .ok_or(StepError::UnknownBlock(list))?;
+                let was_ordered = matches!(list_kind, BlockKindData::List { ordered: true, .. });
+                if was_ordered == want_ordered {
+                    tx.set_kind(
+                        target,
+                        BlockKindData::ListItem {
+                            checked: want_checked,
+                            spread,
+                        },
+                    )?;
+                    return Ok(Some(target));
+                }
+                let (outer, list_index) = tx
+                    .doc
+                    .index_in_parent(list)
+                    .ok_or(StepError::UnknownBlock(list))?;
+                let count = tx.doc.children(list).len();
+                let after = tx.remove(list, index + 1..count)?;
+                tx.set_kind(
+                    target,
+                    BlockKindData::ListItem {
+                        checked: want_checked,
+                        spread,
+                    },
+                )?;
+                let detached = tx.remove_block(target)?;
+                let insert_at = if index == 0 {
+                    tx.remove(outer, list_index..list_index + 1)?;
+                    list_index
+                } else {
+                    list_index + 1
+                };
+                let new_list = DetachedBlock::container(
+                    BlockKindData::List {
+                        ordered: want_ordered,
+                        start: None,
+                    },
+                    vec![detached],
+                );
+                tx.insert(outer, insert_at, vec![new_list])?;
+                if !after.is_empty() {
+                    tx.insert(
+                        outer,
+                        insert_at + 1,
+                        vec![DetachedBlock::container(list_kind, after)],
+                    )?;
+                }
+                return Ok(Some(target));
+            }
+
+            let (parent, index) = tx
+                .doc
+                .index_in_parent(target)
+                .ok_or(StepError::UnknownBlock(target))?;
+            let inner_blocks: Vec<DetachedBlock> = match current_kind {
+                BlockKindData::CodeBlock { .. } => {
+                    let code = tx.doc.plain(target).unwrap_or_default().to_string();
+                    tx.remove_block(target)?;
+                    plain_to_text_blocks(&code, BlockKindData::Paragraph)
+                }
+                BlockKindData::Blockquote | BlockKindData::Alert { .. } | BlockKindData::Fold { .. } => {
+                    let count = tx.doc.children(target).len();
+                    let children = tx.remove(target, 0..count)?;
+                    tx.remove_block(target)?;
+                    children
+                }
+                BlockKindData::Heading { .. } => {
+                    tx.set_kind(target, BlockKindData::Paragraph)?;
+                    vec![tx.remove_block(target)?]
+                }
+                _ => vec![tx.remove_block(target)?],
+            };
+            let item = DetachedBlock::container(
+                BlockKindData::ListItem {
+                    checked: want_checked,
+                    spread: false,
+                },
+                inner_blocks,
+            );
+            let item_id = item.id;
+            let list = DetachedBlock::container(
+                BlockKindData::List {
+                    ordered: want_ordered,
+                    start: None,
+                },
+                vec![item],
+            );
+            tx.insert(parent, index, vec![list])?;
+            Ok(Some(item_id))
+        }
+        BlockTurnTarget::Paragraph | BlockTurnTarget::Heading { .. } => {
+            let leaf_kind = match to {
+                BlockTurnTarget::Paragraph => BlockKindData::Paragraph,
+                BlockTurnTarget::Heading { level } => BlockKindData::Heading {
+                    level: level.clamp(1, 6),
+                },
+                _ => unreachable!(),
+            };
+            match current_kind {
+                BlockKindData::ListItem { .. } => {
+                    let unwrapped = unwrap_list_item_fully_in_tx(tx, target)?;
+                    let Some(&first) = unwrapped.first() else {
+                        return Ok(None);
+                    };
+                    if matches!(
+                        tx.doc.kind(first),
+                        Some(BlockKindData::Paragraph | BlockKindData::Heading { .. })
+                    ) {
+                        tx.set_kind(first, leaf_kind)?;
+                        Ok(Some(first))
+                    } else if matches!(tx.doc.kind(first), Some(BlockKindData::CodeBlock { .. })) {
+                        let (parent, index) = tx
+                            .doc
+                            .index_in_parent(first)
+                            .ok_or(StepError::UnknownBlock(first))?;
+                        let code = tx.doc.plain(first).unwrap_or_default().to_string();
+                        tx.remove_block(first)?;
+                        let blocks = plain_to_text_blocks(&code, leaf_kind);
+                        let first_id = blocks.first().map(|b| b.id);
+                        tx.insert(parent, index, blocks)?;
+                        Ok(first_id)
+                    } else {
+                        Ok(Some(first))
+                    }
+                }
+                BlockKindData::Blockquote | BlockKindData::Alert { .. } | BlockKindData::Fold { .. } => {
+                    let (outer, index) = tx
+                        .doc
+                        .index_in_parent(target)
+                        .ok_or(StepError::UnknownBlock(target))?;
+                    let count = tx.doc.children(target).len();
+                    let children = tx.remove(target, 0..count)?;
+                    let first_id = children.first().map(|b| b.id);
+                    tx.remove_block(target)?;
+                    tx.insert(outer, index, children)?;
+                    if let Some(first) = first_id
+                        && matches!(
+                            tx.doc.kind(first),
+                            Some(BlockKindData::Paragraph | BlockKindData::Heading { .. })
+                        )
+                    {
+                        tx.set_kind(first, leaf_kind)?;
+                    }
+                    Ok(first_id)
+                }
+                BlockKindData::CodeBlock { .. } => {
+                    let (parent, index) = tx
+                        .doc
+                        .index_in_parent(target)
+                        .ok_or(StepError::UnknownBlock(target))?;
+                    let code = tx.doc.plain(target).unwrap_or_default().to_string();
+                    tx.remove_block(target)?;
+                    let blocks = plain_to_text_blocks(&code, leaf_kind);
+                    let first_id = blocks.first().map(|b| b.id);
+                    tx.insert(parent, index, blocks)?;
+                    Ok(first_id)
+                }
+                BlockKindData::Paragraph | BlockKindData::Heading { .. } => {
+                    tx.set_kind(target, leaf_kind)?;
+                    Ok(Some(target))
+                }
+                _ => Ok(None),
+            }
+        }
+        BlockTurnTarget::Blockquote => match current_kind {
+            BlockKindData::ListItem { .. } => {
+                let unwrapped = unwrap_list_item_fully_in_tx(tx, target)?;
+                let Some(&first) = unwrapped.first() else {
+                    return Ok(None);
+                };
+                let (outer, index) = tx
+                    .doc
+                    .index_in_parent(first)
+                    .ok_or(StepError::UnknownBlock(first))?;
+                let mut detached = Vec::with_capacity(unwrapped.len());
+                for id in unwrapped {
+                    if tx.doc.get(id).is_some() {
+                        detached.push(tx.remove_block(id)?);
+                    }
+                }
+                let quote = DetachedBlock::container(BlockKindData::Blockquote, detached);
+                let quote_id = quote.id;
+                tx.insert(outer, index, vec![quote])?;
+                Ok(Some(quote_id))
+            }
+            BlockKindData::Alert { .. } | BlockKindData::Fold { .. } => {
+                tx.set_kind(target, BlockKindData::Blockquote)?;
+                Ok(Some(target))
+            }
+            BlockKindData::Paragraph | BlockKindData::Heading { .. } | BlockKindData::CodeBlock { .. } => {
+                let (parent, index) = tx
+                    .doc
+                    .index_in_parent(target)
+                    .ok_or(StepError::UnknownBlock(target))?;
+                let detached = tx.remove_block(target)?;
+                let quote = DetachedBlock::container(BlockKindData::Blockquote, vec![detached]);
+                let quote_id = quote.id;
+                tx.insert(parent, index, vec![quote])?;
+                Ok(Some(quote_id))
+            }
+            _ => Ok(None),
+        },
+        BlockTurnTarget::CodeBlock => {
+            let mut lines = Vec::new();
+            collect_plain_lines(tx.doc, target, &mut lines);
+            let code = lines.join("\n");
+            let code_block = DetachedBlock::leaf(
+                BlockKindData::CodeBlock {
+                    lang: None,
+                    meta: None,
+                },
+                BlockContent::Plain(code),
+            );
+            let code_id = code_block.id;
+            if matches!(current_kind, BlockKindData::ListItem { .. }) {
+                let unwrapped = unwrap_list_item_fully_in_tx(tx, target)?;
+                let Some(&first) = unwrapped.first() else {
+                    return Ok(None);
+                };
+                let (outer, index) = tx
+                    .doc
+                    .index_in_parent(first)
+                    .ok_or(StepError::UnknownBlock(first))?;
+                for id in unwrapped {
+                    if tx.doc.get(id).is_some() {
+                        tx.remove_block(id)?;
+                    }
+                }
+                tx.insert(outer, index, vec![code_block])?;
+                Ok(Some(code_id))
+            } else {
+                let (parent, index) = tx
+                    .doc
+                    .index_in_parent(target)
+                    .ok_or(StepError::UnknownBlock(target))?;
+                tx.remove_block(target)?;
+                tx.insert(parent, index, vec![code_block])?;
+                Ok(Some(code_id))
+            }
+        }
+    }
 }

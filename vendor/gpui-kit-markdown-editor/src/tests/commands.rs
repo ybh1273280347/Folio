@@ -886,10 +886,10 @@ fn blockquote_is_refused_in_a_table_cell() {
 #[test]
 fn indent_feasibility_matches_the_commands() {
     let mut m = model("- a\n- b\n  - c\n\npara");
-    caret_in(&mut m, 0, 0); // first item: nothing to nest under
-    assert!(!m.can_indent() && !m.can_outdent());
-    caret_in(&mut m, 1, 0); // second item: can nest under "a"
-    assert!(m.can_indent() && !m.can_outdent());
+    caret_in(&mut m, 0, 0); // first item: nothing to nest under, but can outdent to prose
+    assert!(!m.can_indent() && m.can_outdent());
+    caret_in(&mut m, 1, 0); // second item: can nest under "a" or outdent to prose
+    assert!(m.can_indent() && m.can_outdent());
     caret_in(&mut m, 2, 0); // nested first item
     assert!(!m.can_indent() && m.can_outdent());
     assert!(m.run(EditorCommand::Outdent).unwrap());

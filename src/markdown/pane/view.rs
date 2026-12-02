@@ -160,7 +160,7 @@ impl Render for MarkdownPane {
             let floating_toolbar =
                 self.render_floating_selection_toolbar(pane_origin, pane_size, cx);
             let slash_menu = self.render_slash_menu(pane_origin, pane_size, cx);
-            let block_handle = self.render_left_block_handle(pane_origin, cx);
+            let block_handle = self.render_left_block_handle(pane_origin, pane_size, cx);
             let annotation_popover =
                 self.render_active_annotation_popover(pane_origin, pane_size, cx);
             let translate_popover =
@@ -363,6 +363,9 @@ impl Render for MarkdownPane {
                     .track_scroll(&self.scroll)
                     .on_scroll(cx.listener(|pane, _: &ScrollEvent, _, cx| {
                         pane.sync_active_heading(cx);
+                        if !pane.source {
+                            cx.notify();
+                        }
                     }))
                     .on_mouse_down(MouseButton::Left, cx.listener(|pane, ev: &MouseDownEvent, window, cx| {
                         if pane.source || ev.modifiers.shift || ev.click_count != 1 {
@@ -373,6 +376,7 @@ impl Render for MarkdownPane {
                         });
                         if armed {
                             pane.block_menu_for = None;
+                            pane.block_menu_turn_open = false;
                             let focus = pane.visual_editor.read(cx).focus_handle(cx);
                             window.focus(&focus, cx);
                             cx.notify();
@@ -380,11 +384,12 @@ impl Render for MarkdownPane {
                     }))
                     .on_mouse_move(cx.listener(|pane, ev: &MouseMoveEvent, _, cx| {
                         pane.mouse_pos = Some(ev.position);
+                        let locked = pane.block_menu_for.map(|(id, _)| id);
                         let next_id = pane
                             .visual_editor
                             .read(cx)
-                            .top_block_at_or_active(Some(ev.position))
-                            .map(|(id, _, _)| id);
+                            .block_handle_at_or_active(Some(ev.position), locked)
+                            .map(|target| target.block);
                         if next_id != pane.hovered_block_id {
                             pane.hovered_block_id = next_id;
                             cx.notify();
@@ -1305,8 +1310,7 @@ impl Render for MarkdownPane {
                         cx.stop_propagation();
                         return;
                     }
-                    if pane.show_turn_into
-                        || pane.show_color_picker
+                    if pane.show_color_picker
                         || pane.link_editing
                         || pane.block_menu_for.is_some()
                         || pane.active_annotation_id.is_some()
@@ -1315,10 +1319,10 @@ impl Render for MarkdownPane {
                         || pane.translate.is_open()
                     {
                         let was_search = pane.search_open;
-                        pane.show_turn_into = false;
                         pane.close_color_picker();
                         pane.link_editing = false;
                         pane.block_menu_for = None;
+                        pane.block_menu_turn_open = false;
                         pane.active_annotation_id = None;
                         pane.active_highlight_span = None;
                         pane.search_open = false;
@@ -1335,9 +1339,9 @@ impl Render for MarkdownPane {
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(|pane, _, _, cx| {
-                    pane.show_turn_into = false;
                     pane.close_color_picker();
                     pane.block_menu_for = None;
+                    pane.block_menu_turn_open = false;
                     if pane.translate.is_open() {
                         pane.translate.dismiss();
                         cx.notify();

@@ -1,6 +1,7 @@
 use super::{
     document::EditorDocument,
     id::BlockId,
+    kind::BlockKindData,
     position::{BlockPosition, PositionError},
 };
 
@@ -75,8 +76,17 @@ impl EditorDocument {
                     .get(*anchor)
                     .ok_or(SelectionError::UnknownBlock(*anchor))?;
                 let b = self.get(*head).ok_or(SelectionError::UnknownBlock(*head))?;
-                if a.parent != b.parent || a.parent.is_none() {
+                if a.parent.is_none() || b.parent.is_none() {
                     return Err(SelectionError::NotSiblings);
+                }
+                if a.parent != b.parent {
+                    let is_actionable = |id: BlockId| {
+                        self.parent(id) == Some(self.root)
+                            || matches!(self.kind(id), Some(BlockKindData::ListItem { .. }))
+                    };
+                    if !is_actionable(*anchor) || !is_actionable(*head) {
+                        return Err(SelectionError::NotSiblings);
+                    }
                 }
             }
             BlockSelection::Cells { anchor, head } => {
@@ -101,14 +111,21 @@ impl EditorDocument {
         let (a, b) = match selection {
             BlockSelection::Text { anchor, head } => (*anchor, *head),
             BlockSelection::Blocks { anchor, head } => {
-                let first = |id: BlockId| self.first_leaf_in(id);
-                let last = |id: BlockId| self.last_leaf_in(id);
-                let (lo, hi) = if self.cmp_positions(first(*anchor), first(*head))?.is_le() {
-                    (*anchor, *head)
+                let first_a = self.first_leaf_in(*anchor);
+                let first_b = self.first_leaf_in(*head);
+                let start = if self.cmp_positions(first_a, first_b)?.is_le() {
+                    first_a
                 } else {
-                    (*head, *anchor)
+                    first_b
                 };
-                (first(lo), last(hi))
+                let last_a = self.last_leaf_in(*anchor);
+                let last_b = self.last_leaf_in(*head);
+                let end = if self.cmp_positions(last_a, last_b)?.is_ge() {
+                    last_a
+                } else {
+                    last_b
+                };
+                (start, end)
             }
             BlockSelection::Cells { anchor, head } => (
                 BlockPosition::new(*anchor, 0),

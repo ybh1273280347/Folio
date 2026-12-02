@@ -13,7 +13,9 @@ use gpui::{
 
 use super::{
     code_preview::Registration,
-    command::{CommandError, EditorCommand},
+    command::{
+        BlockDropTarget, BlockTurnTarget, CommandError, EditorCommand, block_turn_target_in_doc,
+    },
     editor::BlockEditorModel,
     frame::FrameLayout,
     id::BlockId,
@@ -281,6 +283,19 @@ impl CopyKind {
     }
 }
 
+/// Viewport-local metadata for an actionable left-gutter block handle
+/// (either a single `ListItem` or a non-list top-level block).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct BlockHandleTarget {
+    pub block: BlockId,
+    pub turn_kind: Option<BlockTurnTarget>,
+    pub kind: BlockKind,
+    /// Full laid-out bounds of this target's own leaves (for hover & marquee hit-testing).
+    pub bounds: Bounds<Pixels>,
+    /// Bounds of the first visible leaf of this target (for anchoring the left gutter handle).
+    pub first_line_bounds: Bounds<Pixels>,
+}
+
 /// Events emitted by [`BlockEditorState`].
 #[non_exhaustive]
 #[derive(Clone, Debug)]
@@ -354,7 +369,7 @@ pub struct PasteRequest {
     sequence: u64,
 }
 
-/// D22: a press on a top-level block's handle. It becomes a reorder drag
+/// D22: a press on a block or list-item handle. It becomes a reorder drag
 /// once the pointer moves past a small threshold; until then the press is
 /// an ordinary click.
 #[derive(Clone, Debug)]
@@ -362,18 +377,18 @@ pub(crate) struct BlockDrag {
     pub(crate) blocks: Vec<BlockId>,
     pub(crate) start: Point<Pixels>,
     pub(crate) active: bool,
-    /// The gap between top-level blocks the block(s) would drop into.
-    pub(crate) drop: Option<usize>,
+    /// Where the dragged block(s) or list item would drop.
+    pub(crate) drop: Option<BlockDropTarget>,
 }
 
-/// Blank-space marquee drag that transitions into top-level `BlockSelection::Blocks`.
+/// Blank-space marquee drag that transitions into block / list-item selection.
 #[derive(Clone, Debug)]
 pub(crate) struct MarqueeSelection {
     pub(crate) start_window: Point<Pixels>,
     pub(crate) start_scroll: Point<Pixels>,
     pub(crate) current: Point<Pixels>,
     pub(crate) active: bool,
-    pub(crate) anchor_ix: Option<usize>,
+    pub(crate) anchor_block: Option<BlockId>,
     pub(crate) from_outer_blank: bool,
 }
 
@@ -1868,6 +1883,184 @@ impl BlockEditorState {
         count
     }
 
+    /// Target metadata for a left-gutter block handle (either a single `ListItem`
+    /// or a non-list top-level block).
+    pub fn block_handle_at_or_active(
+        &self,
+        mouse: Option<Point<Pixels>>,
+        locked: Option<BlockId>,
+    ) -> Option<BlockHandleTarget> {
+        use gpui::px;
+        let targets = self.handle_targets();
+        if let Some(locked_id) = locked {
+            if let Some(found) = targets.iter().find(|t| t.block == locked_id) {
+                return Some(*found);
+            }
+        }
+        let content = self.frame.borrow().content;
+        let hovered = mouse.and_then(|at| {
+            let x_ok = |b: Bounds<Pixels>| {
+                let (min_x, max_x) = match content {
+                    Some(c) => (
+                        c.left().min(b.left()) - px(96.),
+                        c.right().max(b.right()) + px(24.),
+                    ),
+                    None => (b.left() - px(96.), b.right() + px(24.)),
+                };
+                at.x >= min_x && at.x <= max_x
+            };
+            // First check exact vertical leaf containment so nested list items and
+            // adjacent single-line blocks never bleed into one another.
+            {
+                let frame = self.frame.borrow();
+                for leaf in &frame.leaves {
+                    let b = leaf.bounds();
+                    if at.y >= b.top() && at.y <= b.bottom() && x_ok(b)
+                        && let Some(block) =
+                            super::command::actionable_block_for_leaf_in_doc(&self.model.doc, leaf.info.block)
+                        && let Some(found) = targets.iter().find(|t| t.block == block)
+                    {
+                        return Some(*found);
+                    }
+                }
+            }
+            // In an inter-block vertical gap, pick the nearest target within 6px.
+            targets
+                .iter()
+                .filter(|t| x_ok(t.bounds))
+                .filter_map(|t| {
+                    let dy = if at.y < t.bounds.top() {
+                        t.bounds.top() - at.y
+                    } else if at.y > t.bounds.bottom() {
+                        at.y - t.bounds.bottom()
+                    } else {
+                        px(0.)
+                    };
+                    (dy <= px(6.)).then_some((dy, *t))
+                })
+                .min_by(|(a, _), (b, _)| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal))
+                .map(|(_, t)| t)
+        });
+        if mouse.is_some()
+            && let Some(found) = hovered
+        {
+            return Some(found);
+        }
+        if let Some(caret) = self.model.caret() {
+            let active_id =
+                super::command::actionable_block_for_leaf_in_doc(&self.model.doc, caret.block)?;
+            return targets.iter().find(|t| t.block == active_id).copied();
+        }
+        if let Some(first_selected) = self
+            .model
+            .selected_block_targets()
+            .and_then(|ids| ids.into_iter().next())
+        {
+            if let Some(found) = targets.iter().find(|t| t.block == first_selected) {
+                return Some(*found);
+            }
+            let leaf = self.model.doc.first_leaf_in(first_selected).block;
+            let mapped = super::command::actionable_block_for_leaf_in_doc(&self.model.doc, leaf)?;
+            return targets.iter().find(|t| t.block == mapped).copied();
+        }
+        None
+    }
+
+    /// Viewport-local actionable block targets in document order: each visible
+    /// `ListItem` is its own target, while non-list blocks map to their top-level block.
+    pub(crate) fn handle_targets(&self) -> Vec<BlockHandleTarget> {
+        let doc = &self.model.doc;
+        let frame = self.frame.borrow();
+        let mut out: Vec<BlockHandleTarget> = Vec::new();
+        for leaf in &frame.leaves {
+            let Some(block) = super::command::actionable_block_for_leaf_in_doc(doc, leaf.info.block)
+            else {
+                continue;
+            };
+            let b = leaf.bounds();
+            if let Some(existing) = out.iter_mut().find(|entry| entry.block == block) {
+                existing.bounds = existing.bounds.union(&b);
+            } else {
+                let kind = doc
+                    .kind(block)
+                    .map(super::kind::BlockKindData::public)
+                    .unwrap_or(BlockKind::Paragraph);
+                let turn_kind = block_turn_target_in_doc(doc, block);
+                out.push(BlockHandleTarget {
+                    block,
+                    turn_kind,
+                    kind,
+                    bounds: b,
+                    first_line_bounds: b,
+                });
+            }
+        }
+        out
+    }
+
+    /// Convert `block` (a `ListItem` or top-level block) to `to`.
+    /// When `block` belongs to an active multi-block selection, converts the whole selection.
+    pub fn turn_block_into(
+        &mut self,
+        block: BlockId,
+        to: BlockTurnTarget,
+        cx: &mut Context<Self>,
+    ) {
+        if self.readonly {
+            return;
+        }
+        let in_block_selection = self.model.selected_block_targets().is_some_and(|slice| {
+            slice.contains(&block)
+                || self
+                    .model
+                    .doc
+                    .path(block)
+                    .iter()
+                    .any(|ancestor| slice.contains(ancestor))
+        });
+        if in_block_selection {
+            let _ = self.run(EditorCommand::TurnInto(to), cx);
+        } else {
+            self.edit(
+                EditOrigin::Command("turn_into"),
+                |m| m.turn_block_into(block, to).map(|_| ()),
+                cx,
+            );
+        }
+    }
+
+    /// Duplicate `block` (a `ListItem` or top-level block) immediately below itself.
+    pub fn duplicate_block(&mut self, block: BlockId, cx: &mut Context<Self>) {
+        if self.readonly {
+            return;
+        }
+        self.edit(
+            EditOrigin::Command("duplicate_block"),
+            |m| m.duplicate_block(block).map(|_| ()),
+            cx,
+        );
+    }
+
+    /// Delete `block` (a `ListItem` or top-level block), or the active block selection if it contains `block`.
+    pub fn delete_block_target(&mut self, block: BlockId, cx: &mut Context<Self>) {
+        if self.readonly {
+            return;
+        }
+        let in_block_selection = self
+            .model
+            .selected_block_targets()
+            .is_some_and(|slice| slice.contains(&block));
+        if in_block_selection {
+            let _ = self.run(EditorCommand::DeleteSelection, cx);
+        } else {
+            self.edit(
+                EditOrigin::Command("delete_block"),
+                |m| m.delete_block_target(block).map(|_| ()),
+                cx,
+            );
+        }
+    }
+
     /// Returns `(top_block_id, representative_kind, window_bounds)` for the hovered or active top-level block.
     pub fn top_block_at_or_active(
         &self,
@@ -2452,7 +2645,7 @@ impl BlockEditorState {
             return;
         }
         self.reveal_selection_folds();
-        self.reveal.set(true);
+        self.reveal.set(!self.is_marquee_active());
         self.pause_blink(cx);
         cx.emit(BlockEditorEvent::SelectionChanged);
         cx.notify();
@@ -3499,6 +3692,160 @@ impl BlockEditorState {
         }
     }
 
+    /// Arm reordering from a host-provided handle for either a single `ListItem`
+    /// or a top-level document block (respecting active multi-block selection).
+    pub fn arm_block_target_drag(&mut self, block: BlockId, at: Point<Pixels>) {
+        let doc = &self.model.doc;
+        if self.readonly || matches!(doc.kind(block), Some(BlockKindData::FrontMatter { .. })) {
+            self.block_drag = None;
+            return;
+        }
+        if doc.parent(block) == Some(doc.root) {
+            self.arm_top_block_drag(block, at);
+            return;
+        }
+        if matches!(doc.kind(block), Some(BlockKindData::ListItem { .. })) {
+            if let Some((parent, range)) = self.model.selected_blocks()
+                && parent == doc.root
+                && range.len() > 1
+            {
+                let slice: Vec<BlockId> = doc
+                    .children(parent)
+                    .get(range)
+                    .unwrap_or_default()
+                    .iter()
+                    .copied()
+                    .filter(|id| !matches!(doc.kind(*id), Some(BlockKindData::FrontMatter { .. })))
+                    .collect();
+                if doc.path(block).iter().any(|ancestor| slice.contains(ancestor)) {
+                    self.block_drag = Some(BlockDrag {
+                        blocks: slice,
+                        start: at,
+                        active: false,
+                        drop: None,
+                    });
+                    return;
+                }
+            }
+            self.block_drag = Some(BlockDrag {
+                blocks: vec![block],
+                start: at,
+                active: false,
+                drop: None,
+            });
+            return;
+        }
+        self.block_drag = None;
+    }
+
+    fn is_single_list_item_drag(&self, blocks: &[BlockId]) -> Option<BlockId> {
+        let &[item] = blocks else {
+            return None;
+        };
+        matches!(
+            self.model.doc.kind(item),
+            Some(BlockKindData::ListItem { .. })
+        )
+        .then_some(item)
+    }
+
+    fn drop_target_at(&self, at: Point<Pixels>, blocks: &[BlockId]) -> Option<BlockDropTarget> {
+        let Some(dragged_item) = self.is_single_list_item_drag(blocks) else {
+            return self.drop_gap_at(at).map(BlockDropTarget::TopGap);
+        };
+        if let Some(handle) = &self.scroll_handle {
+            let viewport = handle.bounds();
+            if !viewport.is_empty() && !viewport.contains(&at) {
+                return None;
+            }
+        }
+        let doc = &self.model.doc;
+        let targets = self.handle_targets();
+        if targets.is_empty() {
+            return None;
+        }
+        let has_header = doc
+            .children(doc.root)
+            .first()
+            .and_then(|id| doc.kind(*id))
+            .is_some_and(|k| matches!(k, BlockKindData::FrontMatter { .. }));
+
+        let gap_ix = targets
+            .iter()
+            .position(|t| at.y < t.bounds.center().y)
+            .unwrap_or(targets.len());
+        let prev = gap_ix.checked_sub(1).and_then(|i| targets.get(i));
+        let next = targets.get(gap_ix);
+
+        let list_gap_for = |item_id: BlockId, after: bool| -> Option<BlockDropTarget> {
+            if !matches!(doc.kind(item_id), Some(BlockKindData::ListItem { .. })) {
+                return None;
+            }
+            let (list, ix) = doc.index_in_parent(item_id)?;
+            if doc.path(list).contains(&dragged_item) {
+                return None;
+            }
+            Some(BlockDropTarget::ListGap {
+                list,
+                index: if after { ix + 1 } else { ix },
+            })
+        };
+
+        if let (Some(p), Some(n)) = (prev, next) {
+            if let (Some((p_list, _)), Some((n_list, n_ix))) = (
+                matches!(doc.kind(p.block), Some(BlockKindData::ListItem { .. }))
+                    .then(|| doc.index_in_parent(p.block))
+                    .flatten(),
+                matches!(doc.kind(n.block), Some(BlockKindData::ListItem { .. }))
+                    .then(|| doc.index_in_parent(n.block))
+                    .flatten(),
+            ) {
+                if p_list == n_list && !doc.path(n_list).contains(&dragged_item) {
+                    return Some(BlockDropTarget::ListGap {
+                        list: n_list,
+                        index: n_ix,
+                    });
+                }
+                if let Some(gap) = list_gap_for(p.block, true) {
+                    return Some(gap);
+                }
+                if let Some(gap) = list_gap_for(n.block, false) {
+                    return Some(gap);
+                }
+            }
+            let top_block = doc.path(n.block).get(1).copied()?;
+            let (_, root_ix) = doc.index_in_parent(top_block)?;
+            return Some(BlockDropTarget::TopGap(root_ix.max(usize::from(has_header))));
+        }
+
+        if let Some(n) = next {
+            if let Some(gap) = list_gap_for(n.block, false)
+                && doc
+                    .path(n.block)
+                    .get(1)
+                    .and_then(|top| doc.index_in_parent(*top))
+                    .map(|(_, ix)| ix)
+                    == Some(usize::from(has_header))
+            {
+                return Some(gap);
+            }
+            let top_block = doc.path(n.block).get(1).copied()?;
+            let (_, root_ix) = doc.index_in_parent(top_block)?;
+            return Some(BlockDropTarget::TopGap(root_ix.max(usize::from(has_header))));
+        }
+
+        if let Some(p) = prev {
+            if let Some(gap) = list_gap_for(p.block, true) {
+                return Some(gap);
+            }
+            let top_block = doc.path(p.block).get(1).copied()?;
+            let (_, root_ix) = doc.index_in_parent(top_block)?;
+            return Some(BlockDropTarget::TopGap(root_ix + 1));
+        }
+
+        None
+    }
+
     /// Arm reordering from a host-provided handle for a top-level document block.
     /// When `block` belongs to an active top-level multi-block selection, drags the whole group.
     pub fn arm_top_block_drag(&mut self, block: BlockId, at: Point<Pixels>) {
@@ -3550,7 +3897,7 @@ impl BlockEditorState {
         };
         if !drag.active {
             let d = at - drag.start;
-            if d.x.abs().max(d.y.abs()) < px(4.) {
+            if d.x.abs().max(d.y.abs()) < px(6.) {
                 return false;
             }
             drag.active = true;
@@ -3562,7 +3909,7 @@ impl BlockEditorState {
                 self.selection_changed(cx);
             }
         }
-        drag.drop = self.drop_gap_at(at);
+        drag.drop = self.drop_target_at(at, &drag.blocks);
         self.block_drag = Some(drag);
         cx.notify();
         true
@@ -3575,13 +3922,21 @@ impl BlockEditorState {
         };
         if drag.active {
             // Resolve against the current layout and release position, including any scroll.
-            if let Some(to) = self.drop_gap_at(at) {
+            if let Some(target) = self.drop_target_at(at, &drag.blocks) {
                 self.model.break_coalescing();
-                self.edit(
-                    EditOrigin::Command("move_block_to"),
-                    |m| m.move_blocks_to(&drag.blocks, to).map(|_| ()),
-                    cx,
-                );
+                if let Some(item) = self.is_single_list_item_drag(&drag.blocks) {
+                    self.edit(
+                        EditOrigin::Command("move_list_item"),
+                        |m| m.move_list_item_to(item, target).map(|_| ()),
+                        cx,
+                    );
+                } else if let BlockDropTarget::TopGap(to) = target {
+                    self.edit(
+                        EditOrigin::Command("move_block_to"),
+                        |m| m.move_blocks_to(&drag.blocks, to).map(|_| ()),
+                        cx,
+                    );
+                }
                 self.model.break_coalescing();
             }
             cx.emit(BlockEditorEvent::BlockDragEnded);
@@ -3590,32 +3945,80 @@ impl BlockEditorState {
     }
 
     /// D22: where to paint the drop indicator of an active drag: a line in
-    /// a valid reorder gap, spanning the editor's content column.
+    /// a valid reorder gap, spanning the editor's content column (or list indent).
     pub(crate) fn drop_indicator(&self) -> Option<Bounds<Pixels>> {
         use gpui::{point, px, size};
         let drag = self.block_drag.as_ref().filter(|d| d.active)?;
-        let to = drag.drop?;
-        let first = *drag.blocks.first()?;
-        let (_, start) = self.model.doc.index_in_parent(first)?;
-        let end = start + drag.blocks.len();
-        // Any gap inside or immediately beside the dragged slice is a no-op.
-        if (start..=end).contains(&to) {
-            return None;
-        }
+        let target = drag.drop?;
         let content = self.frame.borrow().content?;
-        let blocks = self.top_level_bounds();
-        let prev = blocks.iter().rev().find(|(ix, _, _)| *ix < to);
-        let next = blocks.iter().find(|(ix, _, _)| *ix >= to);
-        let y = match (prev, next) {
-            (Some((_, _, a)), Some((_, _, b))) => (a.bottom() + b.top()) / 2.,
-            (None, Some((_, _, b))) => b.top() - px(3.),
-            (Some((_, _, a)), None) => a.bottom() + px(3.),
-            (None, None) => return None,
-        };
-        Some(gpui::Bounds::new(
-            point(content.left(), y - px(1.)),
-            size(content.size.width, px(2.)),
-        ))
+        let doc = &self.model.doc;
+
+        match target {
+            BlockDropTarget::TopGap(to) => {
+                if let Some(item) = self.is_single_list_item_drag(&drag.blocks) {
+                    if let Some((orig_list, _)) = doc.index_in_parent(item)
+                        && doc.parent(orig_list) == Some(doc.root)
+                        && doc.children(orig_list).len() == 1
+                        && let Some((_, root_ix)) = doc.index_in_parent(orig_list)
+                        && (root_ix..=root_ix + 1).contains(&to)
+                    {
+                        return None;
+                    }
+                } else {
+                    let first = *drag.blocks.first()?;
+                    let (_, start) = doc.index_in_parent(first)?;
+                    let end = start + drag.blocks.len();
+                    if (start..=end).contains(&to) {
+                        return None;
+                    }
+                }
+                let blocks = self.top_level_bounds();
+                let prev = blocks.iter().rev().find(|(ix, _, _)| *ix < to);
+                let next = blocks.iter().find(|(ix, _, _)| *ix >= to);
+                let y = match (prev, next) {
+                    (Some((_, _, a)), Some((_, _, b))) => (a.bottom() + b.top()) / 2.,
+                    (None, Some((_, _, b))) => b.top() - px(3.),
+                    (Some((_, _, a)), None) => a.bottom() + px(3.),
+                    (None, None) => return None,
+                };
+                Some(gpui::Bounds::new(
+                    point(content.left(), y - px(1.)),
+                    size(content.size.width, px(2.)),
+                ))
+            }
+            BlockDropTarget::ListGap { list, index } => {
+                let dragged_item = self.is_single_list_item_drag(&drag.blocks)?;
+                if let Some((orig_list, orig_ix)) = doc.index_in_parent(dragged_item)
+                    && orig_list == list
+                    && (index == orig_ix || index == orig_ix + 1)
+                {
+                    return None;
+                }
+                let list_children = doc.children(list);
+                let targets = self.handle_targets();
+                let prev_bounds = index
+                    .checked_sub(1)
+                    .and_then(|i| list_children.get(i))
+                    .and_then(|id| targets.iter().find(|t| t.block == *id))
+                    .map(|t| t.bounds);
+                let next_bounds = list_children
+                    .get(index)
+                    .and_then(|id| targets.iter().find(|t| t.block == *id))
+                    .map(|t| t.bounds);
+                let (y, left) = match (prev_bounds, next_bounds) {
+                    (Some(a), Some(b)) => ((a.bottom() + b.top()) / 2., a.left().min(b.left())),
+                    (None, Some(b)) => (b.top() - px(3.), b.left()),
+                    (Some(a), None) => (a.bottom() + px(3.), a.left()),
+                    (None, None) => return None,
+                };
+                let line_left = left.max(content.left());
+                let line_width = (content.right() - line_left).max(px(24.));
+                Some(gpui::Bounds::new(
+                    point(line_left, y - px(1.)),
+                    size(line_width, px(2.)),
+                ))
+            }
+        }
     }
 
     fn current_scroll_offset(&self) -> Point<Pixels> {
@@ -3688,7 +4091,7 @@ impl BlockEditorState {
             start_scroll: self.current_scroll_offset(),
             current: at,
             active: false,
-            anchor_ix: None,
+            anchor_block: None,
             from_outer_blank: true,
         });
         true
@@ -3701,7 +4104,7 @@ impl BlockEditorState {
             start_scroll: self.current_scroll_offset(),
             current: at,
             active: false,
-            anchor_ix: None,
+            anchor_block: None,
             from_outer_blank: false,
         });
     }
@@ -3735,24 +4138,18 @@ impl BlockEditorState {
             content.is_none_or(|c| c.left() < rect.right() && c.right() > rect.left());
         if !overlaps_content_x {
             if let Some(m) = self.marquee.as_mut() {
-                m.anchor_ix = None;
+                m.anchor_block = None;
             }
-            if self.model.selected_blocks().is_some() {
+            if self.model.is_block_selection() {
                 self.collapse_blocks(false, cx);
             }
             return;
         }
-        let blocks = self.top_level_bounds();
-        let doc = &self.model.doc;
-        let root_children = doc.children(doc.root);
-        let mut hit_min: Option<usize> = None;
-        let mut hit_max: Option<usize> = None;
-        let vis_min = blocks.first().map(|(ix, _, _)| *ix);
-        let vis_max = blocks.last().map(|(ix, _, _)| *ix);
-        for &(ix, id, b) in &blocks {
-            if matches!(doc.kind(id), Some(BlockKindData::FrontMatter { .. })) {
-                continue;
-            }
+        let targets = self.handle_targets();
+        let mut hit_first: Option<BlockId> = None;
+        let mut hit_last: Option<BlockId> = None;
+        for target in &targets {
+            let b = target.bounds;
             let row = if let Some(c) = content {
                 Bounds::from_corners(
                     gpui::point(c.left().min(b.left()), b.top()),
@@ -3766,42 +4163,47 @@ impl BlockEditorState {
                 && row.top() < rect.bottom()
                 && row.bottom() > rect.top();
             if intersects {
-                hit_min = Some(hit_min.map_or(ix, |cur| cur.min(ix)));
-                hit_max = Some(hit_max.map_or(ix, |cur| cur.max(ix)));
+                if hit_first.is_none() {
+                    hit_first = Some(target.block);
+                }
+                hit_last = Some(target.block);
             }
         }
-        if let (Some(lo), Some(hi)) = (hit_min, hit_max) {
+        if let (Some(lo), Some(hi)) = (hit_first, hit_last) {
             let start_y = self.marquee.as_ref().map_or(rect.top(), |m| {
                 (m.start_window + (self.current_scroll_offset() - m.start_scroll)).y
             });
             let current_y = self.marquee.as_ref().map_or(rect.bottom(), |m| m.current.y);
-            let anchor_ix = {
+            let anchor_block = {
                 let m = self.marquee.as_mut().expect("active marquee");
-                let anchor = *m.anchor_ix.get_or_insert(if start_y <= current_y { lo } else { hi });
-                anchor
+                *m.anchor_block
+                    .get_or_insert(if start_y <= current_y { lo } else { hi })
             };
-            let anchor_visible = vis_min
-                .zip(vis_max)
-                .is_some_and(|(vmin, vmax)| anchor_ix >= vmin && anchor_ix <= vmax);
-            let (final_lo, final_hi) = if anchor_visible {
-                (lo, hi)
-            } else {
-                (lo.min(anchor_ix), hi.max(anchor_ix))
-            };
-            if let (Some(&anchor), Some(&head)) =
-                (root_children.get(final_lo), root_children.get(final_hi))
-            {
-                let next = BlockSelection::Blocks { anchor, head };
-                if *self.model.selection() != next {
-                    let _ = self.model.set_selection(next);
-                    self.selection_changed(cx);
+            let doc = &self.model.doc;
+            let rank_of = |block: BlockId| doc.order.rank(doc.first_leaf_in(block).block);
+            let (final_first, final_last) = if doc.get(anchor_block).is_some() {
+                let active_edge = if start_y <= current_y { hi } else { lo };
+                if rank_of(anchor_block) <= rank_of(active_edge) {
+                    (anchor_block, active_edge)
+                } else {
+                    (active_edge, anchor_block)
                 }
+            } else {
+                (lo, hi)
+            };
+            let next = BlockSelection::Blocks {
+                anchor: final_first,
+                head: final_last,
+            };
+            if *self.model.selection() != next {
+                let _ = self.model.set_selection(next);
+                self.selection_changed(cx);
             }
         } else {
             if let Some(m) = self.marquee.as_mut() {
-                m.anchor_ix = None;
+                m.anchor_block = None;
             }
-            if self.model.selected_blocks().is_some() {
+            if self.model.is_block_selection() {
                 self.collapse_blocks(false, cx);
             }
         }
@@ -4904,6 +5306,7 @@ fn command_name(command: &EditorCommand) -> &'static str {
         EditorCommand::ToggleMark(_) => "toggle_mark",
         EditorCommand::ApplyMark(_) => "apply_mark",
         EditorCommand::SetBlockKind(_) => "set_block_kind",
+        EditorCommand::TurnInto(_) => "turn_into",
         EditorCommand::ToggleList { .. } => "toggle_list",
         EditorCommand::ToggleTask => "toggle_task",
         EditorCommand::ToggleBlockquote => "toggle_blockquote",

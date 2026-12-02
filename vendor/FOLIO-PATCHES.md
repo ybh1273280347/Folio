@@ -11,6 +11,7 @@
 - **已勾选任务列表删除线**：在 `BlockNode::ListItem` 渲染（`render_list_item_row` 及同项续行块）中，对 `checked == Some(true)` 的任务项在既有柔化前景色基础上叠加 `line_through()` 删除线样式；编辑区、AI 渲染与 PDF 导出共用同一渲染路径，不改动源 Markdown。
 - **待办框点击保留视口**：鼠标切换勾选状态后取消编辑事务请求的光标跟随滚动，避免视口跳回原光标所在位置。
 - **透明行号列**：在 `TextElement::paint` 中当 `editor_gutter_background` 为 `None` 时不再用 `editor_background` 填充行号列（正文已由 `text_mask` 裁剪在行号列外），避免透明/壁纸模式下行号列出现浅灰底色及行底色重复叠加。
+- **CJK 标点强调解析兼容**：在 `text/format/markdown.rs` 的 `parse` 中新增 `fix_cjk_emphasis` AST 后处理（在 `markdown::to_mdast` 之后执行，自动避开代码块、行内代码、数学公式、HTML、链接和显式反斜杠转义），使既有文档或 AI 输出的 `**定理：**在`、`在**（定理）**` 等含中文/Unicode 标点的 `**`/`~~` 正确解析为强调，避免被当作字面星号并在保存时被转义为 `\*\*`。
 - **关闭 vendored crate 编译警告**：在 vendored crate 的 Cargo 清单中关闭该 crate 的编译警告。
 - **与 `gpui-kit-markdown-editor` 协同项**（详见下节协同说明）：列表分组与容器留白、行内代码与标记底色淡化、行内图片选区与等比缩放、全局平滑光标 `SmoothCaretSettings` / `SmoothCaretMotion`。
 
@@ -54,6 +55,10 @@
 - **代码块与控件鼠标隔离**：调整 `EditorRoot` 在 `prepaint`/`paint` 中注册命中盒与 `MouseDownEvent`/`MouseMoveEvent` 监听的顺序（先于子元素，保持 `MouseUpEvent` 在后以清理拖拽态），确保子控件的 `stop_propagation()` 与遮挡命中盒先于编辑器正文生效；并为代码块工具栏 `code_ui::header` 添加 `block_mouse_except_scroll()`，防止连续点击语言下拉框等工具栏控件时误触编辑器选区。
 - **上游 `0.3.0`–`0.5.1` 精选吸收**：移除与 `gpui-pre 0.3.14+` blanket `IntoElement` 冲突的重复实现；在 `frame.rs` 中适配 `gpui-kit 0.10+` 居中/右对齐表格列的内容盒布局与光标定位；在 `command.rs` 中吸收文末粘贴容器块（如引用块）后在顶层新段落续写且支持单步撤销的修复。
 - **Unicode 标点强调边界对齐 CommonMark**：在 `markdown_source::delimiters_flank` 中将 `is_ascii_punctuation()` 扩展为完整的 CommonMark Unicode 标点/符号分类（`P*` / `S*`），使紧贴中文标点与正文字符的加粗/斜体/删除线（如 `定理：` 紧跟 `在`）在序列化时回落为 `<strong>`/`<em>`/`<s>`，避免重新解析后强调失效。
+- **Notion 风格单列表项块控制与统一转换**：
+  - 列表项与待办项首段行首按 `Backspace`（及顶层按 `Shift+Tab`）先剥离标志/退缩进并保留文字与子项，不直接粗暴合并前块；
+  - 新增 `EditorCommand::TurnInto(BlockTurnTarget)` 无损统一转换引擎（支持单块、单个 `ListItem` 及多块选区，修复待办转无序变正文等缺口），以及单目标 `duplicate_block`、`delete_block_target`；
+  - 新增视口级 `BlockHandleTarget` 命中定位（含首行锚点 bounds、叶块优先精确命中与块选区首项保活）、支持跨父容器（顶层块 + 单条 `ListItem`）的 `BlockSelection::Blocks` 整块选区与单条列表项粒度空白区框选（始终绘制块级整片圆角底色、不回退字符选区、边缘自动滚动与松手即时刷新）及 `arm_block_target_drag` / `move_list_item_to`，支持单条列表项独立手柄、菜单锁定与列表内/跨列表/顶层拖拽重排。
 
 ## `gpui-pre 0.3.15`
 
