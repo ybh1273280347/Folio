@@ -1,0 +1,136 @@
+//! Tests for Notion-style block controls: list-item Backspace/Shift+Tab unwrapping,
+//! unified `TurnInto` conversions, and single-item duplicate/delete.
+use gpui_kit::base::text::MarkdownExtensions;
+use markdown_editor::{
+    BlockEditorModel, BlockPosition, BlockSelection, BlockTurnTarget, EditorCommand,
+};
+
+fn model(source: &str) -> BlockEditorModel {
+    BlockEditorModel::from_markdown(source, MarkdownExtensions::default()).unwrap()
+}
+
+fn leaf_id(m: &BlockEditorModel, index: usize) -> markdown_editor::BlockId {
+    m.document().leaves().nth(index).unwrap().id()
+}
+
+fn caret_in(m: &mut BlockEditorModel, leaf_ix: usize, offset: usize) {
+    let id = leaf_id(m, leaf_ix);
+    m.set_selection(BlockSelection::caret(BlockPosition::new(id, offset)))
+        .unwrap();
+}
+
+#[test]
+fn backspace_at_list_item_start_strips_marker_without_losing_text() {
+    // Task list: Backspace at offset 0 of middle item unwraps only that item.
+    let mut m = model("- [ ] first\n- [ ] second\n- [ ] third");
+    caret_in(&mut m, 1, 0);
+    m.delete(false).unwrap();
+    assert_eq!(m.source(), "- [ ] first\n\nsecond\n\n- [ ] third");
+    assert!(m.undo());
+    assert_eq!(m.source(), "- [ ] first\n- [ ] second\n- [ ] third");
+
+    // Bullet list: first Backspace unwraps to paragraph, second Backspace joins previous.
+    let mut b = model("intro\n\n- item");
+    caret_in(&mut b, 1, 0);
+    b.delete(false).unwrap();
+    assert_eq!(b.source(), "intro\n\nitem");
+    b.delete(false).unwrap();
+    assert_eq!(b.source(), "introitem");
+
+    // Nested list item: first Backspace outdents one level, second unwraps to paragraph.
+    let mut nested = model("- parent\n  - child");
+    caret_in(&mut nested, 1, 0);
+    nested.delete(false).unwrap();
+    assert_eq!(nested.source(), "- parent\n- child");
+    nested.delete(false).unwrap();
+    assert_eq!(nested.source(), "- parent\n\nchild");
+}
+
+#[test]
+fn shift_tab_unwraps_top_level_list_item() {
+    let mut m = model("- [ ] alpha\n- [ ] beta");
+    caret_in(&mut m, 1, 2);
+    assert!(m.can_outdent());
+    assert!(m.run(EditorCommand::Outdent).unwrap());
+    assert_eq!(m.source(), "- [ ] alpha\n\nbeta");
+    assert!(m.undo());
+    assert_eq!(m.source(), "- [ ] alpha\n- [ ] beta");
+}
+
+#[test]
+fn turn_into_handles_all_list_and_block_transitions_losslessly() {
+    // Task -> Bullet keeps the item in the list instead of turning into plain text!
+    let mut m = model("- [ ] alpha\n- [ ] beta");
+    caret_in(&mut m, 0, 0);
+    assert!(m.run(EditorCommand::TurnInto(BlockTurnTarget::BulletList)).unwrap());
+    assert_eq!(m.source(), "- alpha\n- [ ] beta");
+
+    // Bullet -> Task restores checkbox on only that item.
+    assert!(m.run(EditorCommand::TurnInto(BlockTurnTarget::TaskList)).unwrap());
+    assert_eq!(m.source(), "- [ ] alpha\n- [ ] beta");
+
+    // Single task item -> Ordered list splits only that item out.
+    assert!(m.run(EditorCommand::TurnInto(BlockTurnTarget::OrderedList)).unwrap());
+    assert_eq!(m.source(), "1. alpha\n\n- [ ] beta");
+
+    // Single ordered item -> Heading 2 unwraps out of the list cleanly.
+    assert!(m.run(EditorCommand::TurnInto(BlockTurnTarget::Heading { level: 2 })).unwrap());
+    assert_eq!(m.source(), "## alpha\n\n- [ ] beta");
+
+    // Heading -> Paragraph -> Task merges back into the adjacent bullet/task list!
+    assert!(m.run(EditorCommand::TurnInto(BlockTurnTarget::Paragraph)).unwrap());
+    assert_eq!(m.source(), "alpha\n\n- [ ] beta");
+    assert!(m.run(EditorCommand::TurnInto(BlockTurnTarget::TaskList)).unwrap());
+    assert_eq!(m.source(), "- [ ] alpha\n- [ ] beta");
+
+    // Single task item -> Paragraph unwraps cleanly.
+    caret_in(&mut m, 1, 0);
+    assert!(m.run(EditorCommand::TurnInto(BlockTurnTarget::Paragraph)).unwrap());
+    assert_eq!(m.source(), "- [ ] alpha\n\nbeta");
+
+    // Paragraph -> Blockquote -> CodeBlock -> Paragraph round-trip.
+    assert!(m.run(EditorCommand::TurnInto(BlockTurnTarget::Blockquote)).unwrap());
+    assert_eq!(m.source(), "- [ ] alpha\n\n> beta");
+    assert!(m.run(EditorCommand::TurnInto(BlockTurnTarget::CodeBlock)).unwrap());
+    assert_eq!(m.source(), "- [ ] alpha\n\n```\nbeta\n```");
+    assert!(m.run(EditorCommand::TurnInto(BlockTurnTarget::Paragraph)).unwrap());
+    assert_eq!(m.source(), "- [ ] alpha\n\nbeta");
+}
+
+#[test]
+fn turn_into_supports_multi_block_selection() {
+    let mut m = model("one\n\ntwo\n\nthree");
+    let first = leaf_id(&m, 0);
+    let last = leaf_id(&m, 2);
+    m.set_selection(BlockSelection::Blocks {
+        anchor: first,
+        head: last,
+    })
+    .unwrap();
+    assert!(m.run(EditorCommand::TurnInto(BlockTurnTarget::TaskList)).unwrap());
+    assert_eq!(m.source(), "- [ ] one\n- [ ] two\n- [ ] three");
+    assert!(m.undo());
+    assert_eq!(m.source(), "one\n\ntwo\n\nthree");
+}
+
+#[test]
+fn duplicate_and_delete_single_list_item_only_affect_that_item() {
+    let mut m = model("- [ ] one\n- [ ] two");
+    let first_leaf = leaf_id(&m, 0);
+    let first_item = m.document().block(first_leaf).unwrap().parent().unwrap().id();
+    assert!(m.duplicate_block(first_item).unwrap());
+    assert_eq!(m.source(), "- [ ] one\n- [ ] one\n- [ ] two");
+
+    // Delete only the duplicated item.
+    let second_leaf = leaf_id(&m, 1);
+    let second_item = m.document().block(second_leaf).unwrap().parent().unwrap().id();
+    assert!(m.delete_block_target(second_item).unwrap());
+    assert_eq!(m.source(), "- [ ] one\n- [ ] two");
+
+    // Deleting the sole item of a list removes the empty list container cleanly.
+    let mut single = model("before\n\n- [ ] solo\n\nafter");
+    let solo_leaf = leaf_id(&single, 1);
+    let solo_item = single.document().block(solo_leaf).unwrap().parent().unwrap().id();
+    assert!(single.delete_block_target(solo_item).unwrap());
+    assert_eq!(single.source(), "before\n\nafter");
+}

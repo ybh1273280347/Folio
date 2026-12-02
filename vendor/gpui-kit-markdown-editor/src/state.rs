@@ -13,7 +13,7 @@ use gpui::{
 
 use super::{
     code_preview::Registration,
-    command::{CommandError, EditorCommand},
+    command::{BlockTurnTarget, CommandError, EditorCommand, block_turn_target_in_doc},
     editor::BlockEditorModel,
     frame::FrameLayout,
     id::BlockId,
@@ -279,6 +279,16 @@ impl CopyKind {
             Self::Blocks => Some(BLOCKS_COPY_TAG),
         }
     }
+}
+
+/// Viewport-local metadata for an actionable left-gutter block handle
+/// (either a single `ListItem` or a non-list top-level block).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct BlockHandleTarget {
+    pub block: BlockId,
+    pub turn_kind: Option<BlockTurnTarget>,
+    pub kind: BlockKind,
+    pub bounds: Bounds<Pixels>,
 }
 
 /// Events emitted by [`BlockEditorState`].
@@ -1866,6 +1876,162 @@ impl BlockEditorState {
             cx,
         );
         count
+    }
+
+    /// Target metadata for a left-gutter block handle (either a single `ListItem`
+    /// or a non-list top-level block).
+    pub fn block_handle_at_or_active(
+        &self,
+        mouse: Option<Point<Pixels>>,
+        locked: Option<BlockId>,
+    ) -> Option<BlockHandleTarget> {
+        use gpui::px;
+        let targets = self.handle_targets();
+        if let Some(locked_id) = locked {
+            if let Some(found) = targets.iter().find(|t| t.block == locked_id) {
+                return Some(*found);
+            }
+        }
+        let hovered = mouse.and_then(|at| {
+            // Check from innermost/bottom-matching slice; targets are ordered by leaf
+            // appearance so each list item owns its own header/paragraph bounds.
+            targets.iter().find(|t| {
+                at.y >= t.bounds.top() - px(4.)
+                    && at.y <= t.bounds.bottom() + px(4.)
+                    && at.x >= t.bounds.left() - px(88.)
+                    && at.x <= t.bounds.right() + px(16.)
+            })
+        });
+        if mouse.is_some()
+            && let Some(found) = hovered
+        {
+            return Some(*found);
+        }
+        let caret = self.model.caret()?;
+        let active_id = self.actionable_block_for_leaf(caret.block)?;
+        targets.iter().find(|t| t.block == active_id).copied()
+    }
+
+    fn actionable_block_for_leaf(&self, leaf: BlockId) -> Option<BlockId> {
+        let doc = &self.model.doc;
+        let mut current = leaf;
+        let mut top = leaf;
+        while let Some(parent) = doc.parent(current) {
+            if matches!(doc.kind(current), Some(BlockKindData::ListItem { .. })) {
+                return Some(current);
+            }
+            if parent == doc.root {
+                top = current;
+                break;
+            }
+            current = parent;
+        }
+        if matches!(doc.kind(top), Some(BlockKindData::FrontMatter { .. })) {
+            return None;
+        }
+        Some(top)
+    }
+
+    /// Viewport-local actionable block targets in document order: each visible
+    /// `ListItem` is its own target, while non-list blocks map to their top-level block.
+    pub(crate) fn handle_targets(&self) -> Vec<BlockHandleTarget> {
+        let doc = &self.model.doc;
+        let frame = self.frame.borrow();
+        let mut out: Vec<BlockHandleTarget> = Vec::new();
+        for leaf in &frame.leaves {
+            let Some(block) = self.actionable_block_for_leaf(leaf.info.block) else {
+                continue;
+            };
+            let b = leaf.bounds();
+            if let Some(last) = out.last_mut().filter(|entry| entry.block == block) {
+                last.bounds = last.bounds.union(&b);
+            } else {
+                let kind = doc
+                    .kind(block)
+                    .map(super::kind::BlockKindData::public)
+                    .unwrap_or(BlockKind::Paragraph);
+                let turn_kind = block_turn_target_in_doc(doc, block);
+                out.push(BlockHandleTarget {
+                    block,
+                    turn_kind,
+                    kind,
+                    bounds: b,
+                });
+            }
+        }
+        out
+    }
+
+    /// Convert `block` (a `ListItem` or top-level block) to `to`.
+    /// When `block` belongs to an active multi-block selection, converts the whole selection.
+    pub fn turn_block_into(
+        &mut self,
+        block: BlockId,
+        to: BlockTurnTarget,
+        cx: &mut Context<Self>,
+    ) {
+        if self.readonly {
+            return;
+        }
+        let in_block_selection = self.model.selected_blocks().is_some_and(|(parent, range)| {
+            self.model
+                .doc
+                .children(parent)
+                .get(range)
+                .is_some_and(|slice| {
+                    slice.contains(&block)
+                        || self
+                            .model
+                            .doc
+                            .path(block)
+                            .iter()
+                            .any(|ancestor| slice.contains(ancestor))
+                })
+        });
+        if in_block_selection {
+            let _ = self.run(EditorCommand::TurnInto(to), cx);
+        } else {
+            self.edit(
+                EditOrigin::Command("turn_into"),
+                |m| m.turn_block_into(block, to).map(|_| ()),
+                cx,
+            );
+        }
+    }
+
+    /// Duplicate `block` (a `ListItem` or top-level block) immediately below itself.
+    pub fn duplicate_block(&mut self, block: BlockId, cx: &mut Context<Self>) {
+        if self.readonly {
+            return;
+        }
+        self.edit(
+            EditOrigin::Command("duplicate_block"),
+            |m| m.duplicate_block(block).map(|_| ()),
+            cx,
+        );
+    }
+
+    /// Delete `block` (a `ListItem` or top-level block), or the active block selection if it contains `block`.
+    pub fn delete_block_target(&mut self, block: BlockId, cx: &mut Context<Self>) {
+        if self.readonly {
+            return;
+        }
+        let in_block_selection = self.model.selected_blocks().is_some_and(|(parent, range)| {
+            self.model
+                .doc
+                .children(parent)
+                .get(range)
+                .is_some_and(|slice| slice.contains(&block))
+        });
+        if in_block_selection {
+            let _ = self.run(EditorCommand::DeleteSelection, cx);
+        } else {
+            self.edit(
+                EditOrigin::Command("delete_block"),
+                |m| m.delete_block_target(block).map(|_| ()),
+                cx,
+            );
+        }
     }
 
     /// Returns `(top_block_id, representative_kind, window_bounds)` for the hovered or active top-level block.
@@ -4904,6 +5070,7 @@ fn command_name(command: &EditorCommand) -> &'static str {
         EditorCommand::ToggleMark(_) => "toggle_mark",
         EditorCommand::ApplyMark(_) => "apply_mark",
         EditorCommand::SetBlockKind(_) => "set_block_kind",
+        EditorCommand::TurnInto(_) => "turn_into",
         EditorCommand::ToggleList { .. } => "toggle_list",
         EditorCommand::ToggleTask => "toggle_task",
         EditorCommand::ToggleBlockquote => "toggle_blockquote",

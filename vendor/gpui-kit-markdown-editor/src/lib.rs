@@ -84,7 +84,7 @@ mod tests;
 pub mod component;
 mod toolbar;
 
-pub use command::{CommandError, EditorCommand};
+pub use command::{BlockTurnTarget, CommandError, EditorCommand};
 pub use document::{BlockRef, DocumentRef};
 pub use editor::BlockEditorModel;
 pub use element::BlockEditor;
@@ -95,9 +95,9 @@ pub use math::normalize_math;
 /// Shows or hides the optional toolbar. Unbound by default; bind it in the
 /// `"BlockEditor"` key context, e.g. `KeyBinding::new("cmd-shift-t", ToggleToolbar, Some("BlockEditor"))`.
 pub use state::{
-    BlockEditorEvent, BlockEditorState, ClipboardPolicy, EditLink, PasteRequest, SubmitPolicy,
-    ToggleBold, ToggleCode, ToggleHighlight, ToggleItalic, ToggleStrikethrough, ToggleToolbar,
-    ToggleUnderline,
+    BlockEditorEvent, BlockEditorState, BlockHandleTarget, ClipboardPolicy, EditLink, PasteRequest,
+    SubmitPolicy, ToggleBold, ToggleCode, ToggleHighlight, ToggleItalic, ToggleStrikethrough,
+    ToggleToolbar, ToggleUnderline,
 };
 pub use style::{BlockEditorStyle, CalloutStyle, callout_container, callout_header};
 pub use table::{TableEdit, TableLine};
