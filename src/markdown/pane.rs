@@ -42,7 +42,10 @@ mod view;
 const PREVIEW_BYTES: usize = 8 * 1024;
 
 pub enum MarkdownEvent {
-    RenameTitle(String),
+    RenameTitle {
+        title: String,
+        focus_editor: bool,
+    },
     Change(String),
     PickTags,
     DeleteAnnotation(u64),
@@ -665,9 +668,29 @@ impl MarkdownPane {
                         .into_owned(),
                 )
         });
-        cx.subscribe_in(&title_input, window, |_pane: &mut Self, input, event: &InputEvent, _, cx| {
-            if matches!(event, InputEvent::PressEnter { .. }) {
-                cx.emit(MarkdownEvent::RenameTitle(input.read(cx).value().trim().to_owned()));
+        cx.subscribe_in(&title_input, window, |pane: &mut Self, input, event: &InputEvent, _, cx| {
+            match event {
+                InputEvent::PressEnter { .. } => {
+                    cx.emit(MarkdownEvent::RenameTitle {
+                        title: input.read(cx).value().trim().to_owned(),
+                        focus_editor: true,
+                    });
+                }
+                InputEvent::Blur => {
+                    let title = input.read(cx).value().trim().to_owned();
+                    let current = pane
+                        .path
+                        .file_stem()
+                        .map(|stem| stem.to_string_lossy())
+                        .unwrap_or_default();
+                    if title != current.as_ref() {
+                        cx.emit(MarkdownEvent::RenameTitle {
+                            title,
+                            focus_editor: false,
+                        });
+                    }
+                }
+                _ => {}
             }
         }).detach();
         let scroll = ScrollHandle::new();

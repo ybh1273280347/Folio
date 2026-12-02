@@ -1264,13 +1264,13 @@ impl Workspace {
             let file = app.documents.open.iter().find(|(_, doc)| doc.path == full)
                 .expect("Markdown pane owns open document").0.clone();
             match event {
-                MarkdownEvent::RenameTitle(title) => {
+                MarkdownEvent::RenameTitle { title, focus_editor } => {
                     let name = format!("{title}.md");
                     if title.is_empty() {
                         app.report(crate::i18n::workspace::ERR_EMPTY_TITLE.get(), cx);
                     } else if let Err(error) = app.rename_document(&file, &name, window, cx) {
                         app.report(error, cx);
-                    } else {
+                    } else if *focus_editor {
                         pane.update(cx, |pane, cx| pane.focus(window, cx));
                     }
                 }
