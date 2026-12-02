@@ -1778,11 +1778,17 @@ impl Element for EditorRoot {
                     point(right, area.bottom()),
                 ));
             }
-            if parent == doc.root
+            if (parent == doc.root
+                || matches!(doc.kind(parent), Some(BlockKindData::List { .. })))
                 && let Some(content) = frame.content
             {
+                let left = if parent == doc.root {
+                    content.left().min(area.left())
+                } else {
+                    area.left()
+                };
                 return Some(Bounds::from_corners(
-                    point(content.left().min(area.left()), area.top()),
+                    point(left, area.top()),
                     point(content.right().max(area.right()), area.bottom()),
                 ));
             }

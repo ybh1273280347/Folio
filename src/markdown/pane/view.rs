@@ -381,11 +381,12 @@ impl Render for MarkdownPane {
                     }))
                     .on_mouse_move(cx.listener(|pane, ev: &MouseMoveEvent, _, cx| {
                         pane.mouse_pos = Some(ev.position);
+                        let locked = pane.block_menu_for.map(|(id, _)| id);
                         let next_id = pane
                             .visual_editor
                             .read(cx)
-                            .top_block_at_or_active(Some(ev.position))
-                            .map(|(id, _, _)| id);
+                            .block_handle_at_or_active(Some(ev.position), locked)
+                            .map(|target| target.block);
                         if next_id != pane.hovered_block_id {
                             pane.hovered_block_id = next_id;
                             cx.notify();

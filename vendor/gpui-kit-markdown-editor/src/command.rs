@@ -1524,17 +1524,42 @@ impl BlockEditorModel {
         };
         self.transact(EditOrigin::Command("delete_blocks"), |tx| {
             let start = range.start;
+            let leaves = tx.doc.walk_leaves();
+            let removed_ids = tx.doc.children(parent)[range.clone()].to_vec();
+            let first_removed = leaves.iter().position(|leaf| {
+                let path = tx.doc.path(*leaf);
+                removed_ids.iter().any(|id| *id == *leaf || path.contains(id))
+            });
+            let last_removed = leaves.iter().rposition(|leaf| {
+                let path = tx.doc.path(*leaf);
+                removed_ids.iter().any(|id| *id == *leaf || path.contains(id))
+            });
+            let next_leaf = last_removed.and_then(|ix| leaves.get(ix + 1).copied());
+            let prev_leaf = first_removed.and_then(|ix| ix.checked_sub(1).and_then(|p| leaves.get(p).copied()));
+
             tx.remove(parent, range)?;
-            let children = tx.doc.children(parent).to_vec();
-            let pos = if let Some(next) = children.get(start) {
-                tx.doc.first_leaf_in(*next)
-            } else if let Some(prev) = start.checked_sub(1).and_then(|i| children.get(i)) {
-                tx.doc.last_leaf_in(*prev)
+            if parent == tx.doc.root {
+                let children = tx.doc.children(parent).to_vec();
+                let pos = if let Some(next) = children.get(start) {
+                    tx.doc.first_leaf_in(*next)
+                } else if let Some(prev) = start.checked_sub(1).and_then(|i| children.get(i)) {
+                    tx.doc.last_leaf_in(*prev)
+                } else {
+                    let paragraph = DetachedBlock::paragraph(InlineText::new());
+                    let id = paragraph.id;
+                    tx.insert(parent, start, vec![paragraph])?;
+                    BlockPosition::new(id, 0)
+                };
+                return Ok(caret(pos));
+            }
+            tx.normalize()?;
+            let pos = if let Some(leaf) = next_leaf.filter(|id| tx.doc.get(*id).is_some()) {
+                BlockPosition::new(leaf, 0)
+            } else if let Some(leaf) = prev_leaf.filter(|id| tx.doc.get(*id).is_some()) {
+                let len = tx.doc.leaf_len(leaf).unwrap_or(0);
+                BlockPosition::new(leaf, len)
             } else {
-                let paragraph = DetachedBlock::paragraph(InlineText::new());
-                let id = paragraph.id;
-                tx.insert(parent, start, vec![paragraph])?;
-                BlockPosition::new(id, 0)
+                tx.doc.first_leaf_in(tx.doc.root)
             };
             Ok(caret(pos))
         })

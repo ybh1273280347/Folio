@@ -290,7 +290,10 @@ pub struct BlockHandleTarget {
     pub block: BlockId,
     pub turn_kind: Option<BlockTurnTarget>,
     pub kind: BlockKind,
+    /// Full laid-out bounds of this target's own leaves (for hover & marquee hit-testing).
     pub bounds: Bounds<Pixels>,
+    /// Bounds of the first visible leaf of this target (for anchoring the left gutter handle).
+    pub first_line_bounds: Bounds<Pixels>,
 }
 
 /// Events emitted by [`BlockEditorState`].
@@ -378,14 +381,14 @@ pub(crate) struct BlockDrag {
     pub(crate) drop: Option<BlockDropTarget>,
 }
 
-/// Blank-space marquee drag that transitions into top-level `BlockSelection::Blocks`.
+/// Blank-space marquee drag that transitions into block / list-item selection.
 #[derive(Clone, Debug)]
 pub(crate) struct MarqueeSelection {
     pub(crate) start_window: Point<Pixels>,
     pub(crate) start_scroll: Point<Pixels>,
     pub(crate) current: Point<Pixels>,
     pub(crate) active: bool,
-    pub(crate) anchor_ix: Option<usize>,
+    pub(crate) anchor_block: Option<BlockId>,
     pub(crate) from_outer_blank: bool,
 }
 
@@ -1894,14 +1897,17 @@ impl BlockEditorState {
                 return Some(*found);
             }
         }
+        let content = self.frame.borrow().content;
         let hovered = mouse.and_then(|at| {
-            // Check from innermost/bottom-matching slice; targets are ordered by leaf
-            // appearance so each list item owns its own header/paragraph bounds.
             targets.iter().find(|t| {
+                let (min_x, max_x) = match content {
+                    Some(c) => (c.left().min(t.bounds.left()) - px(96.), c.right().max(t.bounds.right()) + px(24.)),
+                    None => (t.bounds.left() - px(96.), t.bounds.right() + px(24.)),
+                };
                 at.y >= t.bounds.top() - px(4.)
                     && at.y <= t.bounds.bottom() + px(4.)
-                    && at.x >= t.bounds.left() - px(88.)
-                    && at.x <= t.bounds.right() + px(16.)
+                    && at.x >= min_x
+                    && at.x <= max_x
             })
         });
         if mouse.is_some()
@@ -1958,6 +1964,7 @@ impl BlockEditorState {
                     turn_kind,
                     kind,
                     bounds: b,
+                    first_line_bounds: b,
                 });
             }
         }
@@ -3872,7 +3879,7 @@ impl BlockEditorState {
         };
         if !drag.active {
             let d = at - drag.start;
-            if d.x.abs().max(d.y.abs()) < px(4.) {
+            if d.x.abs().max(d.y.abs()) < px(6.) {
                 return false;
             }
             drag.active = true;
@@ -4066,7 +4073,7 @@ impl BlockEditorState {
             start_scroll: self.current_scroll_offset(),
             current: at,
             active: false,
-            anchor_ix: None,
+            anchor_block: None,
             from_outer_blank: true,
         });
         true
@@ -4079,7 +4086,7 @@ impl BlockEditorState {
             start_scroll: self.current_scroll_offset(),
             current: at,
             active: false,
-            anchor_ix: None,
+            anchor_block: None,
             from_outer_blank: false,
         });
     }
@@ -4113,24 +4120,18 @@ impl BlockEditorState {
             content.is_none_or(|c| c.left() < rect.right() && c.right() > rect.left());
         if !overlaps_content_x {
             if let Some(m) = self.marquee.as_mut() {
-                m.anchor_ix = None;
+                m.anchor_block = None;
             }
             if self.model.selected_blocks().is_some() {
                 self.collapse_blocks(false, cx);
             }
             return;
         }
-        let blocks = self.top_level_bounds();
-        let doc = &self.model.doc;
-        let root_children = doc.children(doc.root);
-        let mut hit_min: Option<usize> = None;
-        let mut hit_max: Option<usize> = None;
-        let vis_min = blocks.first().map(|(ix, _, _)| *ix);
-        let vis_max = blocks.last().map(|(ix, _, _)| *ix);
-        for &(ix, id, b) in &blocks {
-            if matches!(doc.kind(id), Some(BlockKindData::FrontMatter { .. })) {
-                continue;
-            }
+        let targets = self.handle_targets();
+        let mut hit_first: Option<BlockId> = None;
+        let mut hit_last: Option<BlockId> = None;
+        for target in &targets {
+            let b = target.bounds;
             let row = if let Some(c) = content {
                 Bounds::from_corners(
                     gpui::point(c.left().min(b.left()), b.top()),
@@ -4144,40 +4145,52 @@ impl BlockEditorState {
                 && row.top() < rect.bottom()
                 && row.bottom() > rect.top();
             if intersects {
-                hit_min = Some(hit_min.map_or(ix, |cur| cur.min(ix)));
-                hit_max = Some(hit_max.map_or(ix, |cur| cur.max(ix)));
+                if hit_first.is_none() {
+                    hit_first = Some(target.block);
+                }
+                hit_last = Some(target.block);
             }
         }
-        if let (Some(lo), Some(hi)) = (hit_min, hit_max) {
+        if let (Some(lo), Some(hi)) = (hit_first, hit_last) {
             let start_y = self.marquee.as_ref().map_or(rect.top(), |m| {
                 (m.start_window + (self.current_scroll_offset() - m.start_scroll)).y
             });
             let current_y = self.marquee.as_ref().map_or(rect.bottom(), |m| m.current.y);
-            let anchor_ix = {
+            let anchor_block = {
                 let m = self.marquee.as_mut().expect("active marquee");
-                let anchor = *m.anchor_ix.get_or_insert(if start_y <= current_y { lo } else { hi });
-                anchor
+                *m.anchor_block
+                    .get_or_insert(if start_y <= current_y { lo } else { hi })
             };
-            let anchor_visible = vis_min
-                .zip(vis_max)
-                .is_some_and(|(vmin, vmax)| anchor_ix >= vmin && anchor_ix <= vmax);
-            let (final_lo, final_hi) = if anchor_visible {
+            let doc = &self.model.doc;
+            let anchor_visible = targets.iter().any(|t| t.block == anchor_block);
+            let rank_of = |block: BlockId| doc.order.rank(doc.first_leaf_in(block).block);
+            let (final_first, final_last) = if anchor_visible || doc.get(anchor_block).is_none() {
                 (lo, hi)
             } else {
-                (lo.min(anchor_ix), hi.max(anchor_ix))
+                let mut pair = [lo, hi, anchor_block];
+                pair.sort_by_key(|&b| rank_of(b));
+                (pair[0], pair[2])
             };
-            if let (Some(&anchor), Some(&head)) =
-                (root_children.get(final_lo), root_children.get(final_hi))
-            {
-                let next = BlockSelection::Blocks { anchor, head };
-                if *self.model.selection() != next {
-                    let _ = self.model.set_selection(next);
-                    self.selection_changed(cx);
+            let same_parent = doc.parent(final_first).is_some()
+                && doc.parent(final_first) == doc.parent(final_last);
+            let next = if same_parent {
+                BlockSelection::Blocks {
+                    anchor: final_first,
+                    head: final_last,
                 }
+            } else {
+                BlockSelection::Text {
+                    anchor: doc.first_leaf_in(final_first),
+                    head: doc.last_leaf_in(final_last),
+                }
+            };
+            if *self.model.selection() != next {
+                let _ = self.model.set_selection(next);
+                self.selection_changed(cx);
             }
         } else {
             if let Some(m) = self.marquee.as_mut() {
-                m.anchor_ix = None;
+                m.anchor_block = None;
             }
             if self.model.selected_blocks().is_some() {
                 self.collapse_blocks(false, cx);

@@ -86,7 +86,322 @@ pub(crate) fn parse(source: &str, cx: &mut NodeContext) -> Result<ParsedDocument
     prose.constructs.math_text = false;
     prose.constructs.math_flow = false;
     flatten_unclaimed_math(&mut root, source, &prose, cx);
+    fix_cjk_emphasis(&mut root, source);
     Ok(ast_to_document(source, root, cx))
+}
+
+/// Pair unescaped `**` / `~~` spans that CommonMark rejected solely because
+/// Unicode/CJK punctuation sat inside the delimiter next to a word character
+/// (e.g. `**定理：**在...` or `在**（定理）**`). Runs on the parsed MDAST so
+/// code spans, code blocks, math, links, HTML, and backslash escapes stay untouched.
+fn fix_cjk_emphasis(node: &mut Node, source: &str) {
+    let is_inline_container = matches!(
+        node,
+        Node::Paragraph(_)
+            | Node::Heading(_)
+            | Node::Emphasis(_)
+            | Node::Strong(_)
+            | Node::Delete(_)
+            | Node::Link(_)
+            | Node::TableCell(_)
+    );
+    if let Some(children) = node.children_mut() {
+        for child in children.iter_mut() {
+            fix_cjk_emphasis(child, source);
+        }
+        if is_inline_container {
+            pair_cjk_delimiters(children, source, b'*');
+            pair_cjk_delimiters(children, source, b'~');
+        }
+    }
+}
+
+fn is_punct_or_symbol(ch: char) -> bool {
+    !ch.is_alphanumeric() && !ch.is_whitespace() && !ch.is_control()
+}
+
+fn unescaped_double_delims(text: &mdast::Text, source: &str, delim: u8) -> Vec<(usize, usize)> {
+    let Some(pos) = text.position.as_ref() else {
+        return Vec::new();
+    };
+    let start = pos.start.offset;
+    let end = pos.end.offset;
+    let Some(raw) = source.get(start..end) else {
+        return Vec::new();
+    };
+    let mut hits = Vec::new();
+    if raw == text.value {
+        let bytes = raw.as_bytes();
+        let mut i = 0;
+        while i + 1 < bytes.len() {
+            if bytes[i] == delim && bytes[i + 1] == delim {
+                let mut run = 2;
+                while i + run < bytes.len() && bytes[i + run] == delim {
+                    run += 1;
+                }
+                if run == 2 {
+                    hits.push((i, start + i));
+                }
+                i += run;
+            } else {
+                i += 1;
+            }
+        }
+        return hits;
+    }
+
+    // `raw` contains escapes (e.g. `\*`) or entities: walk `raw` and `text.value`
+    // in lockstep and skip backslash-escaped punctuation so `\*\*` stays literal.
+    let raw_bytes = raw.as_bytes();
+    let val_bytes = text.value.as_bytes();
+    let (mut ri, mut ti) = (0usize, 0usize);
+    while ri < raw_bytes.len() && ti < val_bytes.len() {
+        if raw_bytes[ri] == b'\\'
+            && ri + 1 < raw_bytes.len()
+            && raw_bytes[ri + 1].is_ascii_punctuation()
+            && val_bytes[ti] == raw_bytes[ri + 1]
+        {
+            ri += 2;
+            ti += 1;
+            continue;
+        }
+        if raw_bytes[ri] == delim
+            && ri + 1 < raw_bytes.len()
+            && raw_bytes[ri + 1] == delim
+            && ti + 1 < val_bytes.len()
+            && val_bytes[ti] == delim
+            && val_bytes[ti + 1] == delim
+        {
+            let mut run = 2;
+            while ri + run < raw_bytes.len() && raw_bytes[ri + run] == delim {
+                run += 1;
+            }
+            if run == 2 {
+                hits.push((ti, start + ri));
+            }
+            ri += run;
+            ti += run.min(val_bytes.len() - ti);
+            continue;
+        }
+        let Some(rc) = raw[ri..].chars().next() else {
+            break;
+        };
+        let Some(tc) = text.value[ti..].chars().next() else {
+            break;
+        };
+        if rc != tc {
+            // Stop conservatively on HTML character references or line-ending normalization.
+            break;
+        }
+        ri += rc.len_utf8();
+        ti += tc.len_utf8();
+    }
+    hits
+}
+
+fn slice_text_node(
+    text: &mdast::Text,
+    val_range: Range<usize>,
+    src_range: Range<usize>,
+) -> Node {
+    let position = text.position.as_ref().map(|pos| {
+        let base_line = pos.start.line;
+        let base_col = pos.start.column;
+        let delta_start = src_range.start.saturating_sub(pos.start.offset);
+        let delta_end = src_range.end.saturating_sub(pos.start.offset);
+        markdown::unist::Position::new(
+            base_line,
+            base_col + delta_start,
+            src_range.start,
+            base_line,
+            base_col + delta_end,
+            src_range.end,
+        )
+    });
+    Node::Text(mdast::Text {
+        value: text.value[val_range].to_string(),
+        position,
+    })
+}
+
+fn pair_cjk_delimiters(children: &mut Vec<Node>, source: &str, delim: u8) {
+    loop {
+        #[derive(Clone, Copy)]
+        struct Hit {
+            child_ix: usize,
+            text_off: usize,
+            src_off: usize,
+            before: Option<char>,
+            after: Option<char>,
+            can_open: bool,
+            can_close: bool,
+        }
+        let mut hits = Vec::new();
+        for (child_ix, child) in children.iter().enumerate() {
+            let Node::Text(text) = child else {
+                continue;
+            };
+            for (text_off, src_off) in unescaped_double_delims(text, source, delim) {
+                let before = text.value[..text_off].chars().next_back().or_else(|| {
+                    child_ix
+                        .checked_sub(1)
+                        .and_then(|prev| match &children[prev] {
+                            Node::Text(t) => t.value.chars().next_back(),
+                            _ => Some('\u{FFFC}'),
+                        })
+                });
+                let after = text.value[text_off + 2..].chars().next().or_else(|| {
+                    children.get(child_ix + 1).and_then(|next| match next {
+                        Node::Text(t) => t.value.chars().next(),
+                        _ => Some('\u{FFFC}'),
+                    })
+                });
+                let can_open = after.is_some_and(|ch| !ch.is_whitespace());
+                let can_close = before.is_some_and(|ch| !ch.is_whitespace());
+                hits.push(Hit {
+                    child_ix,
+                    text_off,
+                    src_off,
+                    before,
+                    after,
+                    can_open,
+                    can_close,
+                });
+            }
+        }
+        let mut matched: Option<(Hit, Hit)> = None;
+        'outer: for i in 0..hits.len() {
+            let open = hits[i];
+            if !open.can_open {
+                continue;
+            }
+            for &close in &hits[i + 1..] {
+                if !close.can_close {
+                    continue;
+                }
+                if open.child_ix == close.child_ix && close.text_off <= open.text_off + 2 {
+                    continue;
+                }
+                let edges = [open.before, open.after, close.before, close.after];
+                let touches_non_ascii = edges.into_iter().flatten().any(|ch| !ch.is_ascii());
+                let inner_has_punct = [open.after, close.before]
+                    .into_iter()
+                    .flatten()
+                    .any(is_punct_or_symbol);
+                if touches_non_ascii && inner_has_punct {
+                    matched = Some((open, close));
+                    break 'outer;
+                }
+            }
+        }
+        let Some((open, close)) = matched else {
+            break;
+        };
+
+        let mut next_children = Vec::with_capacity(children.len() + 2);
+        let mut drained = std::mem::take(children).into_iter();
+        for _ in 0..open.child_ix {
+            if let Some(node) = drained.next() {
+                next_children.push(node);
+            }
+        }
+
+        let mut inner = Vec::new();
+        let wrap_pos = markdown::unist::Position::new(1, 1, open.src_off, 1, 1, close.src_off + 2);
+
+        if open.child_ix == close.child_ix {
+            let Some(Node::Text(text)) = drained.next() else {
+                break;
+            };
+            let src_start = text.position.as_ref().map_or(open.src_off, |p| p.start.offset);
+            let src_end = text.position.as_ref().map_or(close.src_off + 2, |p| p.end.offset);
+            if open.text_off > 0 {
+                next_children.push(slice_text_node(&text, 0..open.text_off, src_start..open.src_off));
+            }
+            inner.push(slice_text_node(
+                &text,
+                open.text_off + 2..close.text_off,
+                open.src_off + 2..close.src_off,
+            ));
+            let wrapped = if delim == b'*' {
+                Node::Strong(mdast::Strong {
+                    children: inner,
+                    position: Some(wrap_pos),
+                })
+            } else {
+                Node::Delete(mdast::Delete {
+                    children: inner,
+                    position: Some(wrap_pos),
+                })
+            };
+            next_children.push(wrapped);
+            if close.text_off + 2 < text.value.len() {
+                next_children.push(slice_text_node(
+                    &text,
+                    close.text_off + 2..text.value.len(),
+                    close.src_off + 2..src_end,
+                ));
+            }
+        } else {
+            let Some(Node::Text(open_text)) = drained.next() else {
+                break;
+            };
+            let open_src_start = open_text.position.as_ref().map_or(open.src_off, |p| p.start.offset);
+            let open_src_end = open_text.position.as_ref().map_or(open.src_off + 2, |p| p.end.offset);
+            if open.text_off > 0 {
+                next_children.push(slice_text_node(
+                    &open_text,
+                    0..open.text_off,
+                    open_src_start..open.src_off,
+                ));
+            }
+            if open.text_off + 2 < open_text.value.len() {
+                inner.push(slice_text_node(
+                    &open_text,
+                    open.text_off + 2..open_text.value.len(),
+                    open.src_off + 2..open_src_end,
+                ));
+            }
+            for _ in (open.child_ix + 1)..close.child_ix {
+                if let Some(mid) = drained.next() {
+                    inner.push(mid);
+                }
+            }
+            let Some(Node::Text(close_text)) = drained.next() else {
+                break;
+            };
+            let close_src_start = close_text.position.as_ref().map_or(close.src_off, |p| p.start.offset);
+            let close_src_end = close_text.position.as_ref().map_or(close.src_off + 2, |p| p.end.offset);
+            if close.text_off > 0 {
+                inner.push(slice_text_node(
+                    &close_text,
+                    0..close.text_off,
+                    close_src_start..close.src_off,
+                ));
+            }
+            let wrapped = if delim == b'*' {
+                Node::Strong(mdast::Strong {
+                    children: inner,
+                    position: Some(wrap_pos),
+                })
+            } else {
+                Node::Delete(mdast::Delete {
+                    children: inner,
+                    position: Some(wrap_pos),
+                })
+            };
+            next_children.push(wrapped);
+            if close.text_off + 2 < close_text.value.len() {
+                next_children.push(slice_text_node(
+                    &close_text,
+                    close.text_off + 2..close_text.value.len(),
+                    close.src_off + 2..close_src_end,
+                ));
+            }
+        }
+        next_children.extend(drained);
+        *children = next_children;
+    }
 }
 
 /// Math parsing is on by default, so prose that merely contains two dollar

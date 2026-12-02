@@ -4111,6 +4111,7 @@ impl MarkdownPane {
             _ => {
                 let text = match target.kind {
                     BlockKind::Table => "▦",
+                    BlockKind::Custom => "∑",
                     _ => "T",
                 };
                 div()
@@ -4125,15 +4126,16 @@ impl MarkdownPane {
         let gutter_offset = match target.kind {
             BlockKind::Table => px(52.),
             BlockKind::Blockquote => px(72.),
-            BlockKind::ListItem { .. } => px(66.),
+            BlockKind::ListItem { .. } => px(58.),
             _ => px(46.),
         };
-        let rel_x = (target.bounds.origin.x - pane_origin.x - gutter_offset).max(px(2.));
-        let rel_y = target.bounds.origin.y - pane_origin.y + px(1.);
+        let anchor_bounds = target.first_line_bounds;
+        let rel_x = (anchor_bounds.origin.x - pane_origin.x - gutter_offset).max(px(4.));
+        let rel_y = anchor_bounds.origin.y - pane_origin.y + px(1.);
 
         let menu_open_here = self.block_menu_for.is_some_and(|(id, _)| id == target_id);
         let handle = div()
-            .id(("md-block-gutter-handle", target_id.as_u64()))
+            .id("md-block-gutter-handle")
             .absolute()
             .left(rel_x)
             .top(rel_y)
@@ -4499,18 +4501,19 @@ impl MarkdownPane {
             let mut menu_row = div()
                 .flex()
                 .items_start()
-                .gap(gap_w)
                 .child(crate::ui::popover_enter(
                     primary_card,
                     ("md-block-menu-pop", target_id.as_u64() as usize),
                     crate::ui::PopoverDirection::Down,
                 ));
             if let Some(sub) = turn_submenu {
-                menu_row = menu_row.child(crate::ui::popover_enter(
-                    sub,
-                    ("md-block-turn-pop", target_id.as_u64() as usize),
-                    crate::ui::PopoverDirection::Down,
-                ));
+                menu_row = menu_row.child(
+                    div().pl(gap_w).child(crate::ui::popover_enter(
+                        sub,
+                        ("md-block-turn-pop", target_id.as_u64() as usize),
+                        crate::ui::PopoverDirection::Down,
+                    )),
+                );
             }
 
             return Some(
