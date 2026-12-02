@@ -357,13 +357,24 @@ pub struct PasteRequest {
 /// D22: a press on a top-level block's handle. It becomes a reorder drag
 /// once the pointer moves past a small threshold; until then the press is
 /// an ordinary click.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Debug)]
 pub(crate) struct BlockDrag {
-    pub(crate) block: BlockId,
+    pub(crate) blocks: Vec<BlockId>,
     pub(crate) start: Point<Pixels>,
     pub(crate) active: bool,
-    /// The gap between top-level blocks the block would drop into.
+    /// The gap between top-level blocks the block(s) would drop into.
     pub(crate) drop: Option<usize>,
+}
+
+/// Blank-space marquee drag that transitions into top-level `BlockSelection::Blocks`.
+#[derive(Clone, Debug)]
+pub(crate) struct MarqueeSelection {
+    pub(crate) start_window: Point<Pixels>,
+    pub(crate) start_scroll: Point<Pixels>,
+    pub(crate) current: Point<Pixels>,
+    pub(crate) active: bool,
+    pub(crate) anchor_ix: Option<usize>,
+    pub(crate) from_outer_blank: bool,
 }
 
 /// Preview geometry stays outside the document until mouse-up commits one edit.
@@ -456,6 +467,8 @@ pub struct BlockEditorState {
     pub(crate) dragging: bool,
     /// A press on a block handle, and the drag to reorder it (D22).
     pub(crate) block_drag: Option<BlockDrag>,
+    /// A press in blank space that becomes a block marquee once dragged past threshold.
+    pub(crate) marquee: Option<MarqueeSelection>,
     image_resize: Option<ImageResize>,
     readonly: bool,
     image_policy: super::ImagePolicy,
@@ -553,6 +566,7 @@ impl BlockEditorState {
             goal_x: None,
             dragging: false,
             block_drag: None,
+            marquee: None,
             image_resize: None,
             readonly: false,
             toolbar_hidden: false,
@@ -3486,29 +3500,52 @@ impl BlockEditorState {
     }
 
     /// Arm reordering from a host-provided handle for a top-level document block.
+    /// When `block` belongs to an active top-level multi-block selection, drags the whole group.
     pub fn arm_top_block_drag(&mut self, block: BlockId, at: Point<Pixels>) {
         let doc = &self.model.doc;
-        self.block_drag = (!self.readonly
-            && doc.parent(block) == Some(doc.root)
-            && !matches!(doc.kind(block), Some(BlockKindData::FrontMatter { .. })))
-            .then_some(BlockDrag {
-                block,
-                start: at,
-                active: false,
-                drop: None,
-            });
+        if self.readonly
+            || doc.parent(block) != Some(doc.root)
+            || matches!(doc.kind(block), Some(BlockKindData::FrontMatter { .. }))
+        {
+            self.block_drag = None;
+            return;
+        }
+        let blocks = match self.model.selected_blocks() {
+            Some((parent, range)) if parent == doc.root => {
+                let slice: Vec<BlockId> = doc
+                    .children(parent)
+                    .get(range)
+                    .unwrap_or_default()
+                    .iter()
+                    .copied()
+                    .filter(|id| !matches!(doc.kind(*id), Some(BlockKindData::FrontMatter { .. })))
+                    .collect();
+                if slice.contains(&block) {
+                    slice
+                } else {
+                    vec![block]
+                }
+            }
+            _ => vec![block],
+        };
+        self.block_drag = Some(BlockDrag {
+            blocks,
+            start: at,
+            active: false,
+            drop: None,
+        });
     }
 
     /// Whether the armed press has crossed the drag threshold and owns the gesture.
     pub fn is_block_dragging(&self) -> bool {
-        self.block_drag.is_some_and(|drag| drag.active)
+        self.block_drag.as_ref().is_some_and(|drag| drag.active)
     }
 
     /// D22: pointer moved with the button down. Returns whether a block
     /// drag owns the move (no text selection then).
     pub(crate) fn block_drag_to(&mut self, at: Point<Pixels>, cx: &mut Context<Self>) -> bool {
         use gpui::px;
-        let Some(mut drag) = self.block_drag else {
+        let Some(mut drag) = self.block_drag.clone() else {
             return false;
         };
         if !drag.active {
@@ -3518,12 +3555,12 @@ impl BlockEditorState {
             }
             drag.active = true;
             self.dragging = false;
+            self.marquee = None;
             self.end_composition();
-            let _ = self.model.set_selection(BlockSelection::Blocks {
-                anchor: drag.block,
-                head: drag.block,
-            });
-            self.selection_changed(cx);
+            if let (Some(&anchor), Some(&head)) = (drag.blocks.first(), drag.blocks.last()) {
+                let _ = self.model.set_selection(BlockSelection::Blocks { anchor, head });
+                self.selection_changed(cx);
+            }
         }
         drag.drop = self.drop_gap_at(at);
         self.block_drag = Some(drag);
@@ -3542,7 +3579,7 @@ impl BlockEditorState {
                 self.model.break_coalescing();
                 self.edit(
                     EditOrigin::Command("move_block_to"),
-                    |m| m.move_block_to(drag.block, to).map(|_| ()),
+                    |m| m.move_blocks_to(&drag.blocks, to).map(|_| ()),
                     cx,
                 );
                 self.model.break_coalescing();
@@ -3556,11 +3593,13 @@ impl BlockEditorState {
     /// a valid reorder gap, spanning the editor's content column.
     pub(crate) fn drop_indicator(&self) -> Option<Bounds<Pixels>> {
         use gpui::{point, px, size};
-        let drag = self.block_drag.filter(|d| d.active)?;
+        let drag = self.block_drag.as_ref().filter(|d| d.active)?;
         let to = drag.drop?;
-        let (_, from) = self.model.doc.index_in_parent(drag.block)?;
-        // Both gaps beside the source lead back to its original position.
-        if to == from || to == from + 1 {
+        let first = *drag.blocks.first()?;
+        let (_, start) = self.model.doc.index_in_parent(first)?;
+        let end = start + drag.blocks.len();
+        // Any gap inside or immediately beside the dragged slice is a no-op.
+        if (start..=end).contains(&to) {
             return None;
         }
         let content = self.frame.borrow().content?;
@@ -3577,6 +3616,275 @@ impl BlockEditorState {
             point(content.left(), y - px(1.)),
             size(content.size.width, px(2.)),
         ))
+    }
+
+    fn current_scroll_offset(&self) -> Point<Pixels> {
+        self.scroll_handle
+            .as_ref()
+            .map_or_else(Point::default, |scroll| scroll.offset())
+    }
+
+    /// Whether `at` falls in blank space (outer margins, inter-block gaps, or
+    /// empty whitespace to the right of a short text line) rather than on text,
+    /// a table cell, a code block body, or an atomic block.
+    pub(crate) fn is_blank_at(&self, at: Point<Pixels>) -> bool {
+        use gpui::px;
+        let frame = self.frame.borrow();
+        if frame.grids.iter().any(|g| g.bounds.contains(&at))
+            || frame.cell_boxes.values().any(|b| b.contains(&at))
+            || frame.table_viewports.values().any(|b| b.contains(&at))
+        {
+            return false;
+        }
+        if frame.content.is_some_and(|c| !c.contains(&at)) {
+            return true;
+        }
+        for leaf in &frame.leaves {
+            let b = leaf.bounds();
+            if at.y < b.top() || at.y > b.bottom() {
+                continue;
+            }
+            if leaf.info.atomic {
+                if b.contains(&at) {
+                    return false;
+                }
+                continue;
+            }
+            if matches!(
+                self.model.doc.kind(leaf.info.block),
+                Some(BlockKindData::CodeBlock { .. })
+            ) {
+                if b.contains(&at) {
+                    return false;
+                }
+                continue;
+            }
+            if at.x < b.left() - px(4.) {
+                continue;
+            }
+            let offset = leaf.offset_at(at);
+            let caret_x = leaf.caret_point(offset).x;
+            let slack = (leaf.line_height() * 0.6).max(px(16.));
+            if (at.x - caret_x).abs() <= slack {
+                return false;
+            }
+        }
+        true
+    }
+
+    /// Arm a marquee block selection from the host's outer blank area (margins
+    /// or trailing space outside the editor column). Returns `true` if armed.
+    pub fn begin_outer_marquee(&mut self, at: Point<Pixels>) -> bool {
+        if self.dragging
+            || self.marquee.is_some()
+            || self.block_drag.is_some()
+            || self.image_resize.is_some()
+            || !self.is_blank_at(at)
+        {
+            return false;
+        }
+        self.marquee = Some(MarqueeSelection {
+            start_window: at,
+            start_scroll: self.current_scroll_offset(),
+            current: at,
+            active: false,
+            anchor_ix: None,
+            from_outer_blank: true,
+        });
+        true
+    }
+
+    /// Arm a marquee block selection from blank space inside the editor column.
+    pub(crate) fn arm_inner_marquee(&mut self, at: Point<Pixels>) {
+        self.marquee = Some(MarqueeSelection {
+            start_window: at,
+            start_scroll: self.current_scroll_offset(),
+            current: at,
+            active: false,
+            anchor_ix: None,
+            from_outer_blank: false,
+        });
+    }
+
+    pub fn is_marquee_active(&self) -> bool {
+        self.marquee.as_ref().is_some_and(|m| m.active)
+    }
+
+    pub(crate) fn has_marquee(&self) -> bool {
+        self.marquee.is_some()
+    }
+
+    /// Active marquee rectangle in current window coordinates, compensated for
+    /// any scroll that occurred since the drag began.
+    pub(crate) fn marquee_rect(&self) -> Option<Bounds<Pixels>> {
+        let m = self.marquee.as_ref().filter(|m| m.active)?;
+        let start = m.start_window + (self.current_scroll_offset() - m.start_scroll);
+        let end = m.current;
+        Some(Bounds::from_corners(
+            gpui::point(start.x.min(end.x), start.y.min(end.y)),
+            gpui::point(start.x.max(end.x), start.y.max(end.y)),
+        ))
+    }
+
+    fn apply_marquee_selection(&mut self, cx: &mut Context<Self>) {
+        let Some(rect) = self.marquee_rect() else {
+            return;
+        };
+        let content = self.frame.borrow().content;
+        let overlaps_content_x =
+            content.is_none_or(|c| c.left() < rect.right() && c.right() > rect.left());
+        if !overlaps_content_x {
+            if let Some(m) = self.marquee.as_mut() {
+                m.anchor_ix = None;
+            }
+            if self.model.selected_blocks().is_some() {
+                self.collapse_blocks(false, cx);
+            }
+            return;
+        }
+        let blocks = self.top_level_bounds();
+        let doc = &self.model.doc;
+        let root_children = doc.children(doc.root);
+        let mut hit_min: Option<usize> = None;
+        let mut hit_max: Option<usize> = None;
+        let vis_min = blocks.first().map(|(ix, _, _)| *ix);
+        let vis_max = blocks.last().map(|(ix, _, _)| *ix);
+        for &(ix, id, b) in &blocks {
+            if matches!(doc.kind(id), Some(BlockKindData::FrontMatter { .. })) {
+                continue;
+            }
+            let row = if let Some(c) = content {
+                Bounds::from_corners(
+                    gpui::point(c.left().min(b.left()), b.top()),
+                    gpui::point(c.right().max(b.right()), b.bottom()),
+                )
+            } else {
+                b
+            };
+            let intersects = row.left() < rect.right()
+                && row.right() > rect.left()
+                && row.top() < rect.bottom()
+                && row.bottom() > rect.top();
+            if intersects {
+                hit_min = Some(hit_min.map_or(ix, |cur| cur.min(ix)));
+                hit_max = Some(hit_max.map_or(ix, |cur| cur.max(ix)));
+            }
+        }
+        if let (Some(lo), Some(hi)) = (hit_min, hit_max) {
+            let start_y = self.marquee.as_ref().map_or(rect.top(), |m| {
+                (m.start_window + (self.current_scroll_offset() - m.start_scroll)).y
+            });
+            let current_y = self.marquee.as_ref().map_or(rect.bottom(), |m| m.current.y);
+            let anchor_ix = {
+                let m = self.marquee.as_mut().expect("active marquee");
+                let anchor = *m.anchor_ix.get_or_insert(if start_y <= current_y { lo } else { hi });
+                anchor
+            };
+            let anchor_visible = vis_min
+                .zip(vis_max)
+                .is_some_and(|(vmin, vmax)| anchor_ix >= vmin && anchor_ix <= vmax);
+            let (final_lo, final_hi) = if anchor_visible {
+                (lo, hi)
+            } else {
+                (lo.min(anchor_ix), hi.max(anchor_ix))
+            };
+            if let (Some(&anchor), Some(&head)) =
+                (root_children.get(final_lo), root_children.get(final_hi))
+            {
+                let next = BlockSelection::Blocks { anchor, head };
+                if *self.model.selection() != next {
+                    let _ = self.model.set_selection(next);
+                    self.selection_changed(cx);
+                }
+            }
+        } else {
+            if let Some(m) = self.marquee.as_mut() {
+                m.anchor_ix = None;
+            }
+            if self.model.selected_blocks().is_some() {
+                self.collapse_blocks(false, cx);
+            }
+        }
+    }
+
+    /// Update an armed or active marquee on pointer move. Returns `true` when
+    /// the marquee owns the drag (suppressing text drag selection).
+    pub(crate) fn update_marquee(&mut self, at: Point<Pixels>, cx: &mut Context<Self>) -> bool {
+        use gpui::px;
+        let Some(m) = self.marquee.as_mut() else {
+            return false;
+        };
+        m.current = at;
+        if !m.active {
+            let d = at - m.start_window;
+            if d.x.abs().max(d.y.abs()) < px(4.) {
+                return true;
+            }
+            m.active = true;
+            self.dragging = false;
+            self.end_composition();
+        }
+        self.apply_marquee_selection(cx);
+        cx.notify();
+        true
+    }
+
+    /// Finish the marquee gesture on mouse-up. An unactivated press in the outer
+    /// blank area behaves like a normal click (places the caret nearest `at`).
+    pub(crate) fn finish_marquee(&mut self, at: Point<Pixels>, cx: &mut Context<Self>) {
+        let Some(m) = self.marquee.take() else {
+            return;
+        };
+        if m.active {
+            cx.notify();
+        } else if m.from_outer_blank {
+            self.mouse_at(at, false, cx);
+        }
+    }
+
+    /// Desired per-frame vertical scroll delta while dragging a marquee near
+    /// the top or bottom edge of the scroll viewport.
+    fn marquee_autoscroll_delta(&self) -> Option<Pixels> {
+        use gpui::px;
+        let m = self.marquee.as_ref().filter(|m| m.active)?;
+        let scroll = self.scroll_handle.as_ref()?;
+        let viewport = scroll.bounds();
+        if viewport.is_empty() {
+            return None;
+        }
+        let edge = px(44.);
+        let delta = if m.current.y < viewport.top() + edge {
+            let depth = (viewport.top() + edge - m.current.y).min(edge * 2.);
+            let ratio = f32::from(depth / edge).clamp(0.15, 2.0);
+            px(10. * ratio)
+        } else if m.current.y > viewport.bottom() - edge {
+            let depth = (m.current.y - (viewport.bottom() - edge)).min(edge * 2.);
+            let ratio = f32::from(depth / edge).clamp(0.15, 2.0);
+            px(-10. * ratio)
+        } else {
+            return None;
+        };
+        let cur = scroll.offset();
+        let max = scroll.max_offset();
+        let next_y = (cur.y + delta).clamp(-max.y, px(0.));
+        ((next_y - cur.y).abs() >= px(0.5)).then_some(next_y - cur.y)
+    }
+
+    pub(crate) fn marquee_needs_autoscroll(&self) -> bool {
+        self.marquee_autoscroll_delta().is_some()
+    }
+
+    /// Advance auto-scroll by one frame during an active marquee drag.
+    pub(crate) fn step_marquee_autoscroll(&mut self, cx: &mut Context<Self>) {
+        let Some(delta_y) = self.marquee_autoscroll_delta() else {
+            return;
+        };
+        if let Some(scroll) = &self.scroll_handle {
+            let cur = scroll.offset();
+            scroll.set_offset(gpui::point(cur.x, cur.y + delta_y));
+        }
+        self.apply_marquee_selection(cx);
+        cx.notify();
     }
 
     /// Whole-table handles: a square straddling each table frame's outer
