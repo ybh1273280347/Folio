@@ -125,7 +125,7 @@ impl Workspace {
             ));
         }
 
-        let db_path = root.join(".folio").join("rag.sqlite3");
+        let db_path = RagStore::project_path(&root);
         let config = self.settings.rag.clone();
         // The workspace thread only copies inputs used by this operation.
         let (eligible_paths, dirty_docs, tag_snapshot) = match &operation {

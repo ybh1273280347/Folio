@@ -5,7 +5,7 @@ use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, 
 use std::{
     collections::{HashMap, HashSet},
     fs,
-    path::Path,
+    path::{Path, PathBuf},
     sync::Once,
     time::{SystemTime, UNIX_EPOCH},
 };
@@ -90,7 +90,7 @@ pub struct StoreStats {
 
 // Keep user choices in project metadata so replacing the derived RAG index preserves them.
 fn open_pdf_ocr_ignores(root: &Path, create: bool) -> Result<Option<Connection>, String> {
-    let db = root.join(".folio").join("metadata.sqlite3");
+    let db = crate::storage::project_metadata_path(root);
     let Some(conn) = crate::storage::open_metadata_index(&db, create)? else {
         return Ok(None);
     };
@@ -138,10 +138,14 @@ pub(crate) fn set_pdf_ocr_ignored(root: &Path, hash: &str, ignored: bool) -> Res
 pub struct RagStore {
     conn: Connection,
     embed_dim: usize,
-    project_root: std::path::PathBuf,
+    project_root: PathBuf,
 }
 
 impl RagStore {
+    pub(crate) fn project_path(root: &Path) -> PathBuf {
+        root.join(".folio").join("rag.sqlite3")
+    }
+
     pub fn open(db_path: &Path, embed_model: &str, embed_dim: usize) -> Result<Self, String> {
         register_sqlite_vec();
         if let Some(parent) = db_path.parent() {

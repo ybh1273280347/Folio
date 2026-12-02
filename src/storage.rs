@@ -22,6 +22,15 @@ pub fn data_directory() -> io::Result<PathBuf> {
         .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, crate::i18n::workspace::ERR_DATA_DIR_NOT_FOUND.get()))
 }
 
+/// Shared project metadata for feature-owned tables, including durable user choices.
+pub(crate) fn project_metadata_path(root: &Path) -> PathBuf {
+    root.join(".folio").join("metadata.sqlite3")
+}
+
+pub(crate) fn loose_metadata_path() -> io::Result<PathBuf> {
+    Ok(data_directory()?.join("loose-metadata.sqlite3"))
+}
+
 /// Opens the metadata database for derived indexes. Each index owns its schema and migrations.
 pub(crate) fn open_metadata_index(db_path: &Path, create: bool) -> Result<Option<Connection>, String> {
     if !create && !db_path.exists() {

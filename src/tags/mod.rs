@@ -111,7 +111,7 @@ fn label(name: &str) -> Result<&str> {
 impl Store {
     pub fn project(root: &Path) -> Self {
         Self {
-            db: root.join(".folio").join("metadata.sqlite3"),
+            db: crate::storage::project_metadata_path(root),
             root: Some(root.to_owned()),
         }
     }
@@ -119,7 +119,7 @@ impl Store {
     pub fn loose() -> io::Result<Self> {
         Ok(Self {
             root: None,
-            db: crate::storage::data_directory()?.join("loose-metadata.sqlite3"),
+            db: crate::storage::loose_metadata_path()?,
         })
     }
 

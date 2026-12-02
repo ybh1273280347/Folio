@@ -11,7 +11,7 @@ use rusqlite::{Connection, TransactionBehavior, params};
 use std::{
     collections::{BTreeMap, BTreeSet},
     fs,
-    path::{Path, PathBuf},
+    path::Path,
     time::UNIX_EPOCH,
 };
 
@@ -714,10 +714,6 @@ fn parse_dest_span(
 // ============================================================================
 // SQLite Derived Index (`markdown_links` & `markdown_link_files`)
 // ============================================================================
-
-pub fn metadata_db_path(project_root: Option<&Path>) -> std::io::Result<PathBuf> {
-    crate::canvas::index::metadata_db_path(project_root)
-}
 
 const LINK_INDEX_VERSION: i64 = 1;
 const TARGET_COLLATION: &str = if cfg!(windows) { "NOCASE" } else { "BINARY" };

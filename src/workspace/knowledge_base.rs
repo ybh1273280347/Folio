@@ -92,7 +92,7 @@ impl Workspace {
         let Some((_, root)) = self.active_rag_root() else {
             return;
         };
-        if !root.join(".folio").join("rag.sqlite3").exists() {
+        if !RagStore::project_path(&root).exists() {
             return;
         }
         self.rag_sync.pending_deadline = Some(Instant::now() + SYNC_DEBOUNCE);
@@ -135,7 +135,7 @@ impl Workspace {
         }
         self.cancel_in_flight_sync();
         if let Some((_, root)) = self.active_rag_root()
-            && root.join(".folio").join("rag.sqlite3").exists()
+            && RagStore::project_path(&root).exists()
         {
             self.rag_sync.pending_deadline =
                 Some(Instant::now() + Duration::from_millis(400));
@@ -209,7 +209,7 @@ impl Workspace {
 
     pub(in crate::workspace) fn kb_enabled(&self) -> bool {
         self.active_rag_root()
-            .is_some_and(|(_, root)| root.join(".folio").join("rag.sqlite3").exists())
+            .is_some_and(|(_, root)| RagStore::project_path(&root).exists())
     }
 
     pub(in crate::workspace) fn kb_syncing(&self) -> bool {
@@ -244,7 +244,7 @@ impl Workspace {
             Ok(ignored) => self.right_panel.kb.ignored_pdf_hashes = ignored,
             Err(error) => self.report(error, cx),
         }
-        if !root.join(".folio").join("rag.sqlite3").exists() {
+        if !RagStore::project_path(&root).exists() {
             cx.notify();
             return;
         }
@@ -290,7 +290,7 @@ impl Workspace {
             return;
         };
         let config = self.settings.rag.clone();
-        let db_path = root.join(".folio").join("rag.sqlite3");
+        let db_path = RagStore::project_path(&root);
         let accurate_configured = !ocr::resolve_ocr_token(&config).is_empty();
         self.right_panel.kb.accurate_configured = accurate_configured;
         if !db_path.exists() {
@@ -410,7 +410,7 @@ impl Workspace {
         self.rag_sync.pending_deadline = None;
         self.cancel_in_flight_sync();
 
-        let db_path = root.join(".folio").join("rag.sqlite3");
+        let db_path = RagStore::project_path(&root);
         let config = self.settings.rag.clone();
         let accurate_configured = !ocr::resolve_ocr_token(&config).is_empty();
         self.right_panel.kb.accurate_configured = accurate_configured;
@@ -536,7 +536,7 @@ impl Workspace {
             queue.iter().map(|(path, _, _)| (path.clone(), PdfOcrPhase::Queued)),
         );
 
-        let db_path = root.join(".folio").join("rag.sqlite3");
+        let db_path = RagStore::project_path(&root);
         let global_cancel = Arc::new(AtomicBool::new(false));
         let global_cancel_worker = global_cancel.clone();
         let (tx, rx) = mpsc::channel();
@@ -677,7 +677,7 @@ impl Workspace {
     pub(in crate::workspace) fn disable_kb(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.cancel_rag_sync();
         if let Some((_, root)) = self.active_rag_root() {
-            let db = root.join(".folio").join("rag.sqlite3");
+            let db = RagStore::project_path(&root);
             for suffix in ["", "-wal", "-shm"] {
                 let path = PathBuf::from(format!("{}{suffix}", db.display()));
                 let _ = std::fs::remove_file(path);
@@ -698,7 +698,7 @@ impl Workspace {
         let Some((project_key, root)) = self.active_rag_root() else {
             return;
         };
-        let db_path = root.join(".folio").join("rag.sqlite3");
+        let db_path = RagStore::project_path(&root);
         if !db_path.exists() {
             return;
         }

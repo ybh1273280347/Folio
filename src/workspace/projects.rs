@@ -220,6 +220,13 @@ impl Projects {
 }
 
 impl Workspace {
+    pub(super) fn metadata_db_path(&self) -> Option<PathBuf> {
+        match self.projects.directory() {
+            Some(project) => Some(storage::project_metadata_path(Path::new(&project.folder))),
+            None => storage::loose_metadata_path().ok(),
+        }
+    }
+
     pub(super) fn set_engine(&mut self, engine: Engine, cx: &mut Context<Self>) {
         if self.build.is_running() {
             return;

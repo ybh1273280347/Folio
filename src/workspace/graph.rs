@@ -88,7 +88,7 @@ impl Workspace {
             self.report(error, cx);
             return;
         }
-        let db_path = self.canvas_metadata_db_path();
+        let db_path = self.metadata_db_path();
         let loose_paths = if self.projects.directory().is_none() {
             self.documents.tabs()
         } else {

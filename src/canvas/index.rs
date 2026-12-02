@@ -2,10 +2,7 @@
 
 use super::{anchor::remap_rel_path, model::CanvasDocument};
 use rusqlite::{Connection, TransactionBehavior, params};
-use std::{
-    fs, io,
-    path::{Path, PathBuf},
-};
+use std::{fs, path::Path};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct CanvasBacklink {
@@ -13,13 +10,6 @@ pub struct CanvasBacklink {
     pub node_id: String,
     pub anchor_kind: String,
     pub label: String,
-}
-
-pub fn metadata_db_path(project_root: Option<&Path>) -> io::Result<PathBuf> {
-    match project_root {
-        Some(root) => Ok(root.join(".folio").join("metadata.sqlite3")),
-        None => Ok(crate::storage::data_directory()?.join("loose-metadata.sqlite3")),
-    }
 }
 
 fn open_links_db(db_path: &Path, create: bool) -> Result<Option<Connection>, String> {

@@ -18,7 +18,7 @@ impl Workspace {
         if !Self::is_markdown_path(rel_path) {
             return;
         }
-        let Some(db_path) = self.canvas_metadata_db_path() else {
+        let Some(db_path) = self.metadata_db_path() else {
             return;
         };
         let full = self.document_path(rel_path);
@@ -32,7 +32,7 @@ impl Workspace {
         let Some(project) = self.projects.directory() else {
             return;
         };
-        let Some(db_path) = self.canvas_metadata_db_path() else {
+        let Some(db_path) = self.metadata_db_path() else {
             return;
         };
         let root = PathBuf::from(&project.folder);
@@ -57,7 +57,7 @@ impl Workspace {
         if !Self::is_markdown_path(rel_path) {
             return;
         }
-        if let Some(db_path) = self.canvas_metadata_db_path()
+        if let Some(db_path) = self.metadata_db_path()
             && let Err(error) = md_links::remove_markdown_links(&db_path, rel_path)
         {
             self.report(error, cx);
@@ -75,7 +75,7 @@ impl Workspace {
             self.documents.active_markdown_backlinks.clear();
             return;
         }
-        let Some(db_path) = self.canvas_metadata_db_path() else {
+        let Some(db_path) = self.metadata_db_path() else {
             self.documents.active_markdown_backlinks.clear();
             return;
         };
@@ -218,7 +218,7 @@ impl Workspace {
             return;
         };
         let root = PathBuf::from(&project.folder);
-        let Some(db_path) = self.canvas_metadata_db_path() else {
+        let Some(db_path) = self.metadata_db_path() else {
             return;
         };
 
