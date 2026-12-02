@@ -4039,13 +4039,15 @@ impl MarkdownPane {
         pane_origin: Point<Pixels>,
         pane_size: Size<Pixels>,
         cx: &mut Context<Self>,
-    ) -> Option<AnyElement> {
+    ) -> Vec<AnyElement> {
         let editor = self.visual_editor.read(cx);
         if self.source || editor.is_block_dragging() {
-            return None;
+            return Vec::new();
         }
         let locked_block = self.block_menu_for.map(|(id, _)| id);
-        let target = editor.block_handle_at_or_active(self.mouse_pos, locked_block)?;
+        let Some(target) = editor.block_handle_at_or_active(self.mouse_pos, locked_block) else {
+            return Vec::new();
+        };
         let target_id = target.block;
         let current_turn = target.turn_kind;
 
@@ -4132,6 +4134,9 @@ impl MarkdownPane {
         let anchor_bounds = target.first_line_bounds;
         let rel_x = (anchor_bounds.origin.x - pane_origin.x - gutter_offset).max(px(4.));
         let rel_y = anchor_bounds.origin.y - pane_origin.y + px(1.);
+        if rel_y < px(-12.) || rel_y > pane_size.height - px(12.) {
+            return Vec::new();
+        }
 
         let menu_open_here = self.block_menu_for.is_some_and(|(id, _)| id == target_id);
         let handle = div()
@@ -4192,141 +4197,103 @@ impl MarkdownPane {
                 .flex()
                 .flex_col()
                 .gap_0p5()
-                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation());
+                .occlude()
+                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                .on_scroll(|_, _, cx| cx.stop_propagation());
 
             if can_turn {
-                primary_card = primary_card.child(
-                    div()
-                        .id("block-menu-turn-into")
-                        .flex()
-                        .items_center()
-                        .justify_between()
-                        .px_2p5()
-                        .h(px(34.))
-                        .rounded(px(8.))
-                        .cursor_pointer()
-                        .when(turn_open, |s| s.bg(rgb(0xf2f2f0)))
-                        .hover(|s| s.bg(rgb(0xf7f7f5)))
-                        .active(|s| s.bg(rgb(0xeae9e6)))
-                        .child(
-                            div()
-                                .flex()
-                                .items_center()
-                                .gap_2p5()
-                                .child(
-                                    crate::ui::icon(IconName::RefreshCw)
-                                        .w(px(15.))
-                                        .h(px(15.))
-                                        .text_color(rgb(0x5c5b57)),
-                                )
-                                .child(
-                                    div()
-                                        .text_size(px(13.))
-                                        .text_color(rgb(0x37352f))
-                                        .child(crate::i18n::markdown::BLOCK_ACTION_TURN_INTO.get()),
-                                ),
-                        )
-                        .child(
-                            crate::ui::icon(IconName::ChevronRight)
-                                .w(px(14.))
-                                .h(px(14.))
-                                .text_color(rgb(0x9b9a97)),
-                        )
-                        .on_hover(cx.listener(|pane, hovered: &bool, _, cx| {
-                            if *hovered && !pane.block_menu_turn_open {
-                                pane.block_menu_turn_open = true;
+                primary_card = primary_card
+                    .child(
+                        div()
+                            .id("block-menu-turn-into")
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .px_2p5()
+                            .h(px(34.))
+                            .rounded(px(8.))
+                            .cursor_pointer()
+                            .when(turn_open, |s| s.bg(rgb(0xf2f2f0)))
+                            .hover(|s| s.bg(rgb(0xf7f7f5)))
+                            .active(|s| s.bg(rgb(0xeae9e6)))
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap_2p5()
+                                    .child(
+                                        crate::ui::icon(IconName::RefreshCw)
+                                            .w(px(15.))
+                                            .h(px(15.))
+                                            .text_color(rgb(0x5c5b57)),
+                                    )
+                                    .child(
+                                        div()
+                                            .text_size(px(13.))
+                                            .text_color(rgb(0x37352f))
+                                            .child(crate::i18n::markdown::BLOCK_ACTION_TURN_INTO.get()),
+                                    ),
+                            )
+                            .child(
+                                crate::ui::icon(IconName::ChevronRight)
+                                    .w(px(14.))
+                                    .h(px(14.))
+                                    .text_color(rgb(0x9b9a97)),
+                            )
+                            .on_hover(cx.listener(|pane, hovered: &bool, _, cx| {
+                                if *hovered && !pane.block_menu_turn_open {
+                                    pane.block_menu_turn_open = true;
+                                    cx.notify();
+                                }
+                            }))
+                            .on_click(cx.listener(|pane, _, _, cx| {
+                                pane.block_menu_turn_open = !pane.block_menu_turn_open;
                                 cx.notify();
-                            }
-                        }))
-                        .on_click(cx.listener(|pane, _, _, cx| {
-                            pane.block_menu_turn_open = !pane.block_menu_turn_open;
-                            cx.notify();
-                        })),
-                );
+                            })),
+                    )
+                    .child(div().h(px(1.)).my_1().mx_1().bg(rgb(0xf1f0eb)));
             }
 
-            primary_card = primary_card
-                .child(
-                    div()
-                        .id("block-menu-duplicate")
-                        .flex()
-                        .items_center()
-                        .gap_2p5()
-                        .px_2p5()
-                        .h(px(34.))
-                        .rounded(px(8.))
-                        .cursor_pointer()
-                        .hover(|s| s.bg(rgb(0xf7f7f5)))
-                        .active(|s| s.bg(rgb(0xeae9e6)))
-                        .child(
-                            crate::ui::icon(IconName::Copy)
-                                .w(px(15.))
-                                .h(px(15.))
-                                .text_color(rgb(0x5c5b57)),
-                        )
-                        .child(
-                            div()
-                                .text_size(px(13.))
-                                .text_color(rgb(0x37352f))
-                                .child(crate::i18n::markdown::BLOCK_ACTION_DUPLICATE.get()),
-                        )
-                        .on_hover(cx.listener(|pane, hovered: &bool, _, cx| {
-                            if *hovered && pane.block_menu_turn_open {
-                                pane.block_menu_turn_open = false;
-                                cx.notify();
-                            }
-                        }))
-                        .on_click(cx.listener(move |pane, _, window, cx| {
-                            pane.block_menu_for = None;
+            primary_card = primary_card.child(
+                div()
+                    .id("block-menu-delete")
+                    .flex()
+                    .items_center()
+                    .gap_2p5()
+                    .px_2p5()
+                    .h(px(34.))
+                    .rounded(px(8.))
+                    .cursor_pointer()
+                    .hover(|s| s.bg(rgb(0xfff1f0)))
+                    .active(|s| s.bg(rgb(0xffdcd8)))
+                    .child(
+                        crate::ui::icon(IconName::Trash)
+                            .w(px(15.))
+                            .h(px(15.))
+                            .text_color(rgb(0xd93025)),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(13.))
+                            .text_color(rgb(0xd93025))
+                            .child(crate::i18n::markdown::BLOCK_ACTION_DELETE.get()),
+                    )
+                    .on_hover(cx.listener(|pane, hovered: &bool, _, cx| {
+                        if *hovered && pane.block_menu_turn_open {
                             pane.block_menu_turn_open = false;
-                            pane.visual_editor.update(cx, |editor, cx| {
-                                editor.duplicate_block(target_id, cx);
-                            });
-                            pane.defer_focus_visual(window, cx);
                             cx.notify();
-                        })),
-                )
-                .child(div().h(px(1.)).my_1().mx_1().bg(rgb(0xf1f0eb)))
-                .child(
-                    div()
-                        .id("block-menu-delete")
-                        .flex()
-                        .items_center()
-                        .gap_2p5()
-                        .px_2p5()
-                        .h(px(34.))
-                        .rounded(px(8.))
-                        .cursor_pointer()
-                        .hover(|s| s.bg(rgb(0xfff1f0)))
-                        .active(|s| s.bg(rgb(0xffdcd8)))
-                        .child(
-                            crate::ui::icon(IconName::Trash)
-                                .w(px(15.))
-                                .h(px(15.))
-                                .text_color(rgb(0xd93025)),
-                        )
-                        .child(
-                            div()
-                                .text_size(px(13.))
-                                .text_color(rgb(0xd93025))
-                                .child(crate::i18n::markdown::BLOCK_ACTION_DELETE.get()),
-                        )
-                        .on_hover(cx.listener(|pane, hovered: &bool, _, cx| {
-                            if *hovered && pane.block_menu_turn_open {
-                                pane.block_menu_turn_open = false;
-                                cx.notify();
-                            }
-                        }))
-                        .on_click(cx.listener(move |pane, _, window, cx| {
-                            pane.block_menu_for = None;
-                            pane.block_menu_turn_open = false;
-                            pane.visual_editor.update(cx, |editor, cx| {
-                                editor.delete_block_target(target_id, cx);
-                            });
-                            pane.defer_focus_visual(window, cx);
-                            cx.notify();
-                        })),
-                );
+                        }
+                    }))
+                    .on_click(cx.listener(move |pane, _, window, cx| {
+                        pane.block_menu_for = None;
+                        pane.block_menu_turn_open = false;
+                        pane.visual_editor.update(cx, |editor, cx| {
+                            editor.delete_block_target(target_id, cx);
+                        });
+                        pane.defer_focus_visual(window, cx);
+                        cx.notify();
+                    })),
+            );
 
             let turn_submenu = turn_open.then(|| {
                 let turn_items: &[(&str, BlockTurnTarget, IconName, &str)] = &[
@@ -4466,6 +4433,7 @@ impl MarkdownPane {
                         }))
                 });
 
+                let sub_max_h = (pane_size.height - px(48.)).clamp(px(160.), px(384.));
                 div()
                     .id("md-block-turn-submenu")
                     .w(submenu_w)
@@ -4477,12 +4445,29 @@ impl MarkdownPane {
                     .shadow_lg()
                     .flex()
                     .flex_col()
-                    .gap_0p5()
+                    .occlude()
                     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                    .children(rows)
+                    .on_scroll(|_, _, cx| cx.stop_propagation())
+                    .child(
+                        div()
+                            .id("md-block-turn-submenu-items")
+                            .max_h(sub_max_h)
+                            .overflow_y_scroll()
+                            .on_scroll(|_, _, cx| cx.stop_propagation())
+                            .flex()
+                            .flex_col()
+                            .gap_0p5()
+                            .children(rows),
+                    )
             });
 
-            let estimated_h = if turn_open { px(376.) } else { px(136.) };
+            let estimated_h = if turn_open {
+                (pane_size.height - px(32.)).clamp(px(176.), px(398.))
+            } else if can_turn {
+                px(92.)
+            } else {
+                px(48.)
+            };
             let below_y = rel_y + px(26.);
             let menu_y = if below_y + estimated_h > pane_size.height
                 && rel_y > estimated_h + px(8.)
@@ -4501,6 +4486,8 @@ impl MarkdownPane {
             let mut menu_row = div()
                 .flex()
                 .items_start()
+                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                .on_scroll(|_, _, cx| cx.stop_propagation())
                 .child(crate::ui::popover_enter(
                     primary_card,
                     ("md-block-menu-pop", target_id.as_u64() as usize),
@@ -4516,21 +4503,20 @@ impl MarkdownPane {
                 );
             }
 
-            return Some(
-                div()
-                    .child(handle)
-                    .child(deferred(
-                        div()
-                            .absolute()
-                            .left(menu_x)
-                            .top(menu_y)
-                            .child(menu_row),
-                    ))
-                    .into_any_element(),
-            );
+            return vec![
+                handle.into_any_element(),
+                deferred(
+                    div()
+                        .absolute()
+                        .left(menu_x)
+                        .top(menu_y)
+                        .child(menu_row),
+                )
+                .into_any_element(),
+            ];
         }
 
-        Some(handle.into_any_element())
+        vec![handle.into_any_element()]
     }
 
     fn render_active_annotation_popover(

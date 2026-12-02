@@ -58,7 +58,7 @@
 - **Notion 风格单列表项块控制与统一转换**：
   - 列表项与待办项首段行首按 `Backspace`（及顶层按 `Shift+Tab`）先剥离标志/退缩进并保留文字与子项，不直接粗暴合并前块；
   - 新增 `EditorCommand::TurnInto(BlockTurnTarget)` 无损统一转换引擎（支持单块、单个 `ListItem` 及多块选区，修复待办转无序变正文等缺口），以及单目标 `duplicate_block`、`delete_block_target`；
-  - 新增视口级 `BlockHandleTarget` 命中定位（含首行锚点 bounds）、单条列表项粒度空白区框选（同列表精确选中连续 `ListItem`，跨父容器按文本范围精准选中，不再整片拉红列表）与 `arm_block_target_drag` / `move_list_item_to`，支持单条列表项独立手柄、菜单锁定与列表内/跨列表/顶层拖拽重排。
+  - 新增视口级 `BlockHandleTarget` 命中定位（含首行锚点 bounds、叶块优先精确命中与块选区首项保活）、支持跨父容器（顶层块 + 单条 `ListItem`）的 `BlockSelection::Blocks` 整块选区与单条列表项粒度空白区框选（始终绘制块级整片圆角底色、不回退字符选区、边缘自动滚动与松手即时刷新）及 `arm_block_target_drag` / `move_list_item_to`，支持单条列表项独立手柄、菜单锁定与列表内/跨列表/顶层拖拽重排。
 
 ## `gpui-pre 0.3.15`
 

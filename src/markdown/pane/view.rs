@@ -363,6 +363,9 @@ impl Render for MarkdownPane {
                     .track_scroll(&self.scroll)
                     .on_scroll(cx.listener(|pane, _: &ScrollEvent, _, cx| {
                         pane.sync_active_heading(cx);
+                        if !pane.source {
+                            cx.notify();
+                        }
                     }))
                     .on_mouse_down(MouseButton::Left, cx.listener(|pane, ev: &MouseDownEvent, window, cx| {
                         if pane.source || ev.modifiers.shift || ev.click_count != 1 {

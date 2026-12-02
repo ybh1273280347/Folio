@@ -1899,45 +1899,71 @@ impl BlockEditorState {
         }
         let content = self.frame.borrow().content;
         let hovered = mouse.and_then(|at| {
-            targets.iter().find(|t| {
+            let x_ok = |b: Bounds<Pixels>| {
                 let (min_x, max_x) = match content {
-                    Some(c) => (c.left().min(t.bounds.left()) - px(96.), c.right().max(t.bounds.right()) + px(24.)),
-                    None => (t.bounds.left() - px(96.), t.bounds.right() + px(24.)),
+                    Some(c) => (
+                        c.left().min(b.left()) - px(96.),
+                        c.right().max(b.right()) + px(24.),
+                    ),
+                    None => (b.left() - px(96.), b.right() + px(24.)),
                 };
-                at.y >= t.bounds.top() - px(4.)
-                    && at.y <= t.bounds.bottom() + px(4.)
-                    && at.x >= min_x
-                    && at.x <= max_x
-            })
+                at.x >= min_x && at.x <= max_x
+            };
+            // First check exact vertical leaf containment so nested list items and
+            // adjacent single-line blocks never bleed into one another.
+            {
+                let frame = self.frame.borrow();
+                for leaf in &frame.leaves {
+                    let b = leaf.bounds();
+                    if at.y >= b.top() && at.y <= b.bottom() && x_ok(b)
+                        && let Some(block) =
+                            super::command::actionable_block_for_leaf_in_doc(&self.model.doc, leaf.info.block)
+                        && let Some(found) = targets.iter().find(|t| t.block == block)
+                    {
+                        return Some(*found);
+                    }
+                }
+            }
+            // In an inter-block vertical gap, pick the nearest target within 6px.
+            targets
+                .iter()
+                .filter(|t| x_ok(t.bounds))
+                .filter_map(|t| {
+                    let dy = if at.y < t.bounds.top() {
+                        t.bounds.top() - at.y
+                    } else if at.y > t.bounds.bottom() {
+                        at.y - t.bounds.bottom()
+                    } else {
+                        px(0.)
+                    };
+                    (dy <= px(6.)).then_some((dy, *t))
+                })
+                .min_by(|(a, _), (b, _)| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal))
+                .map(|(_, t)| t)
         });
         if mouse.is_some()
             && let Some(found) = hovered
         {
-            return Some(*found);
+            return Some(found);
         }
-        let caret = self.model.caret()?;
-        let active_id = self.actionable_block_for_leaf(caret.block)?;
-        targets.iter().find(|t| t.block == active_id).copied()
-    }
-
-    fn actionable_block_for_leaf(&self, leaf: BlockId) -> Option<BlockId> {
-        let doc = &self.model.doc;
-        let mut current = leaf;
-        let mut top = leaf;
-        while let Some(parent) = doc.parent(current) {
-            if matches!(doc.kind(current), Some(BlockKindData::ListItem { .. })) {
-                return Some(current);
+        if let Some(caret) = self.model.caret() {
+            let active_id =
+                super::command::actionable_block_for_leaf_in_doc(&self.model.doc, caret.block)?;
+            return targets.iter().find(|t| t.block == active_id).copied();
+        }
+        if let Some(first_selected) = self
+            .model
+            .selected_block_targets()
+            .and_then(|ids| ids.into_iter().next())
+        {
+            if let Some(found) = targets.iter().find(|t| t.block == first_selected) {
+                return Some(*found);
             }
-            if parent == doc.root {
-                top = current;
-                break;
-            }
-            current = parent;
+            let leaf = self.model.doc.first_leaf_in(first_selected).block;
+            let mapped = super::command::actionable_block_for_leaf_in_doc(&self.model.doc, leaf)?;
+            return targets.iter().find(|t| t.block == mapped).copied();
         }
-        if matches!(doc.kind(top), Some(BlockKindData::FrontMatter { .. })) {
-            return None;
-        }
-        Some(top)
+        None
     }
 
     /// Viewport-local actionable block targets in document order: each visible
@@ -1947,12 +1973,13 @@ impl BlockEditorState {
         let frame = self.frame.borrow();
         let mut out: Vec<BlockHandleTarget> = Vec::new();
         for leaf in &frame.leaves {
-            let Some(block) = self.actionable_block_for_leaf(leaf.info.block) else {
+            let Some(block) = super::command::actionable_block_for_leaf_in_doc(doc, leaf.info.block)
+            else {
                 continue;
             };
             let b = leaf.bounds();
-            if let Some(last) = out.last_mut().filter(|entry| entry.block == block) {
-                last.bounds = last.bounds.union(&b);
+            if let Some(existing) = out.iter_mut().find(|entry| entry.block == block) {
+                existing.bounds = existing.bounds.union(&b);
             } else {
                 let kind = doc
                     .kind(block)
@@ -1982,20 +2009,14 @@ impl BlockEditorState {
         if self.readonly {
             return;
         }
-        let in_block_selection = self.model.selected_blocks().is_some_and(|(parent, range)| {
-            self.model
-                .doc
-                .children(parent)
-                .get(range)
-                .is_some_and(|slice| {
-                    slice.contains(&block)
-                        || self
-                            .model
-                            .doc
-                            .path(block)
-                            .iter()
-                            .any(|ancestor| slice.contains(ancestor))
-                })
+        let in_block_selection = self.model.selected_block_targets().is_some_and(|slice| {
+            slice.contains(&block)
+                || self
+                    .model
+                    .doc
+                    .path(block)
+                    .iter()
+                    .any(|ancestor| slice.contains(ancestor))
         });
         if in_block_selection {
             let _ = self.run(EditorCommand::TurnInto(to), cx);
@@ -2025,13 +2046,10 @@ impl BlockEditorState {
         if self.readonly {
             return;
         }
-        let in_block_selection = self.model.selected_blocks().is_some_and(|(parent, range)| {
-            self.model
-                .doc
-                .children(parent)
-                .get(range)
-                .is_some_and(|slice| slice.contains(&block))
-        });
+        let in_block_selection = self
+            .model
+            .selected_block_targets()
+            .is_some_and(|slice| slice.contains(&block));
         if in_block_selection {
             let _ = self.run(EditorCommand::DeleteSelection, cx);
         } else {
@@ -2627,7 +2645,7 @@ impl BlockEditorState {
             return;
         }
         self.reveal_selection_folds();
-        self.reveal.set(true);
+        self.reveal.set(!self.is_marquee_active());
         self.pause_blink(cx);
         cx.emit(BlockEditorEvent::SelectionChanged);
         cx.notify();
@@ -4122,7 +4140,7 @@ impl BlockEditorState {
             if let Some(m) = self.marquee.as_mut() {
                 m.anchor_block = None;
             }
-            if self.model.selected_blocks().is_some() {
+            if self.model.is_block_selection() {
                 self.collapse_blocks(false, cx);
             }
             return;
@@ -4162,27 +4180,20 @@ impl BlockEditorState {
                     .get_or_insert(if start_y <= current_y { lo } else { hi })
             };
             let doc = &self.model.doc;
-            let anchor_visible = targets.iter().any(|t| t.block == anchor_block);
             let rank_of = |block: BlockId| doc.order.rank(doc.first_leaf_in(block).block);
-            let (final_first, final_last) = if anchor_visible || doc.get(anchor_block).is_none() {
+            let (final_first, final_last) = if doc.get(anchor_block).is_some() {
+                let active_edge = if start_y <= current_y { hi } else { lo };
+                if rank_of(anchor_block) <= rank_of(active_edge) {
+                    (anchor_block, active_edge)
+                } else {
+                    (active_edge, anchor_block)
+                }
+            } else {
                 (lo, hi)
-            } else {
-                let mut pair = [lo, hi, anchor_block];
-                pair.sort_by_key(|&b| rank_of(b));
-                (pair[0], pair[2])
             };
-            let same_parent = doc.parent(final_first).is_some()
-                && doc.parent(final_first) == doc.parent(final_last);
-            let next = if same_parent {
-                BlockSelection::Blocks {
-                    anchor: final_first,
-                    head: final_last,
-                }
-            } else {
-                BlockSelection::Text {
-                    anchor: doc.first_leaf_in(final_first),
-                    head: doc.last_leaf_in(final_last),
-                }
+            let next = BlockSelection::Blocks {
+                anchor: final_first,
+                head: final_last,
             };
             if *self.model.selection() != next {
                 let _ = self.model.set_selection(next);
@@ -4192,7 +4203,7 @@ impl BlockEditorState {
             if let Some(m) = self.marquee.as_mut() {
                 m.anchor_block = None;
             }
-            if self.model.selected_blocks().is_some() {
+            if self.model.is_block_selection() {
                 self.collapse_blocks(false, cx);
             }
         }

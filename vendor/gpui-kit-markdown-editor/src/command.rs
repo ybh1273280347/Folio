@@ -319,7 +319,7 @@ impl BlockEditorModel {
     pub fn insert_text(&mut self, text: &str, origin: EditOrigin) -> Result<(), CommandError> {
         // Typing over a node or cell selection first replaces it; the
         // replacement and the typing are one undo step.
-        if self.selected_cells().is_some() || self.selected_blocks().is_some() {
+        if self.selected_cells().is_some() || self.is_block_selection() {
             self.history.begin_transaction();
             let result = (|| {
                 if self.selected_cells().is_some() {
@@ -338,15 +338,35 @@ impl BlockEditorModel {
     /// Replace a `BlockSelection::Blocks` by one empty paragraph holding
     /// the caret (like Select All + typing).
     fn replace_blocks_with_paragraph(&mut self, origin: EditOrigin) -> Result<bool, CommandError> {
-        let Some((parent, range)) = self.selected_blocks() else {
+        if let Some((parent, range)) = self.selected_blocks() {
+            return self.transact(origin, |tx| {
+                let start = range.start;
+                tx.remove(parent, range)?;
+                let paragraph = DetachedBlock::paragraph(InlineText::new());
+                let id = paragraph.id;
+                tx.insert(parent, start, vec![paragraph])?;
+                Ok(caret(BlockPosition::new(id, 0)))
+            });
+        }
+        let Some(targets) = self.selected_block_targets() else {
             return Ok(false);
         };
+        if targets.is_empty() {
+            return Ok(false);
+        }
         self.transact(origin, |tx| {
-            let start = range.start;
-            tx.remove(parent, range)?;
+            let first_root_ix = targets
+                .first()
+                .and_then(|id| tx.doc.path(*id).get(1).copied())
+                .and_then(|top| tx.doc.index_in_parent(top).map(|(_, ix)| ix))
+                .unwrap_or(0);
+            remove_block_targets_in_tx(tx, &targets)?;
+            tx.normalize()?;
+            let root = tx.doc.root;
+            let insert_at = first_root_ix.min(tx.doc.children(root).len());
             let paragraph = DetachedBlock::paragraph(InlineText::new());
             let id = paragraph.id;
-            tx.insert(parent, start, vec![paragraph])?;
+            tx.insert(root, insert_at, vec![paragraph])?;
             Ok(caret(BlockPosition::new(id, 0)))
         })
     }
@@ -411,7 +431,7 @@ impl BlockEditorModel {
         let result = (|| {
             if self.selected_cells().is_some() {
                 self.clear_cells(EditOrigin::Paste)?;
-            } else if self.selected_blocks().is_some() {
+            } else if self.is_block_selection() {
                 self.replace_blocks_with_paragraph(EditOrigin::Paste)?;
             }
             let range = self.resolved()?;
@@ -638,7 +658,7 @@ impl BlockEditorModel {
                 .clear_cells(EditOrigin::Command("clear_cells"))
                 .map(|_| ());
         }
-        if self.selected_blocks().is_some() {
+        if self.is_block_selection() {
             return self.delete_blocks().map(|_| ());
         }
         let range = self.resolved()?;
@@ -1399,28 +1419,60 @@ impl BlockEditorModel {
             blocks.last().map(|block| &block.content),
             Some(DetachedContent::Leaf(BlockContent::Atom(super::document::AtomData::Custom(_))))
         );
-        if let Some((parent, range)) = self.selected_blocks() {
-            self.transact(EditOrigin::Paste, |tx| {
-                let start = range.start;
-                let last = blocks.last().expect("parsed paste has blocks").id;
-                tx.remove(parent, range)?;
-                tx.insert(parent, start, blocks)?;
-                if ends_with_custom_block {
-                    let (_, index) = tx.doc.index_in_parent(last).expect("inserted block has parent");
-                    let next = tx.doc.children(parent).get(index + 1).copied();
-                    if let Some(next) = next.filter(|id| tx.doc.inline(*id).is_some()) {
-                        return Ok(caret(BlockPosition::new(next, 0)));
+        if self.is_block_selection() {
+            if let Some((parent, range)) = self.selected_blocks() {
+                self.transact(EditOrigin::Paste, |tx| {
+                    let start = range.start;
+                    let last = blocks.last().expect("parsed paste has blocks").id;
+                    tx.remove(parent, range)?;
+                    tx.insert(parent, start, blocks)?;
+                    if ends_with_custom_block {
+                        let (_, index) = tx.doc.index_in_parent(last).expect("inserted block has parent");
+                        let next = tx.doc.children(parent).get(index + 1).copied();
+                        if let Some(next) = next.filter(|id| tx.doc.inline(*id).is_some()) {
+                            return Ok(caret(BlockPosition::new(next, 0)));
+                        }
+                        // A formula is atomic; give the caret an editable place even
+                        // when the following block is another formula or the document ends.
+                        let paragraph = DetachedBlock::paragraph(InlineText::new());
+                        let id = paragraph.id;
+                        tx.insert(parent, index + 1, vec![paragraph])?;
+                        return Ok(caret(BlockPosition::new(id, 0)));
                     }
-                    // A formula is atomic; give the caret an editable place even
-                    // when the following block is another formula or the document ends.
-                    let paragraph = DetachedBlock::paragraph(InlineText::new());
-                    let id = paragraph.id;
-                    tx.insert(parent, index + 1, vec![paragraph])?;
-                    return Ok(caret(BlockPosition::new(id, 0)));
-                }
-                Ok(caret(tx.doc.last_leaf_in(last)))
-            })?;
-            return Ok(true);
+                    Ok(caret(tx.doc.last_leaf_in(last)))
+                })?;
+                return Ok(true);
+            }
+            if let Some(targets) = self.selected_block_targets()
+                && !targets.is_empty()
+            {
+                self.transact(EditOrigin::Paste, |tx| {
+                    let first_root_ix = targets
+                        .first()
+                        .and_then(|id| tx.doc.path(*id).get(1).copied())
+                        .and_then(|top| tx.doc.index_in_parent(top).map(|(_, ix)| ix))
+                        .unwrap_or(0);
+                    let last = blocks.last().expect("parsed paste has blocks").id;
+                    remove_block_targets_in_tx(tx, &targets)?;
+                    tx.normalize()?;
+                    let root = tx.doc.root;
+                    let insert_at = first_root_ix.min(tx.doc.children(root).len());
+                    tx.insert(root, insert_at, blocks)?;
+                    if ends_with_custom_block {
+                        let (_, index) = tx.doc.index_in_parent(last).expect("inserted block has parent");
+                        let next = tx.doc.children(root).get(index + 1).copied();
+                        if let Some(next) = next.filter(|id| tx.doc.inline(*id).is_some()) {
+                            return Ok(caret(BlockPosition::new(next, 0)));
+                        }
+                        let paragraph = DetachedBlock::paragraph(InlineText::new());
+                        let id = paragraph.id;
+                        tx.insert(root, index + 1, vec![paragraph])?;
+                        return Ok(caret(BlockPosition::new(id, 0)));
+                    }
+                    Ok(caret(tx.doc.last_leaf_in(last)))
+                })?;
+                return Ok(true);
+            }
         }
         let range = self.resolved()?;
         let editable = |doc: &EditorDocument, pos: BlockPosition| {
@@ -1506,52 +1558,127 @@ impl BlockEditorModel {
         Ok(true)
     }
 
-    /// A `BlockSelection::Blocks` as its parent and child index range.
+    /// Whether the current selection is a `BlockSelection::Blocks` (same-parent or cross-parent).
+    pub(crate) fn is_block_selection(&self) -> bool {
+        matches!(self.selection, BlockSelection::Blocks { .. })
+    }
+
+    /// A same-parent `BlockSelection::Blocks` as its parent and child index range.
     pub(crate) fn selected_blocks(&self) -> Option<(BlockId, std::ops::Range<usize>)> {
         let BlockSelection::Blocks { anchor, head } = &self.selection else {
             return None;
         };
-        let (parent, a) = self.doc.index_in_parent(*anchor)?;
-        let (_, b) = self.doc.index_in_parent(*head)?;
-        Some((parent, a.min(b)..a.max(b) + 1))
+        let (parent_a, a) = self.doc.index_in_parent(*anchor)?;
+        let (parent_b, b) = self.doc.index_in_parent(*head)?;
+        if parent_a != parent_b {
+            return None;
+        }
+        Some((parent_a, a.min(b)..a.max(b) + 1))
+    }
+
+    /// Every actionable block covered by a `BlockSelection::Blocks` (supports both
+    /// same-parent sibling ranges and cross-parent ranges mixing top-level blocks and `ListItem`s).
+    pub fn selected_block_targets(&self) -> Option<Vec<BlockId>> {
+        if let Some((parent, range)) = self.selected_blocks() {
+            return Some(self.doc.children(parent)[range].to_vec());
+        }
+        let BlockSelection::Blocks { anchor, head } = &self.selection else {
+            return None;
+        };
+        let units = walk_actionable_targets(&self.doc);
+        let locate = |id: BlockId, pick_last: bool| -> Option<usize> {
+            if let Some(ix) = units.iter().position(|&u| u == id) {
+                return Some(ix);
+            }
+            let leaf = if pick_last {
+                self.doc.last_leaf_in(id).block
+            } else {
+                self.doc.first_leaf_in(id).block
+            };
+            let mapped = actionable_block_for_leaf_in_doc(&self.doc, leaf)?;
+            units.iter().position(|&u| u == mapped)
+        };
+        let a_first = locate(*anchor, false)?;
+        let a_last = locate(*anchor, true).unwrap_or(a_first);
+        let b_first = locate(*head, false)?;
+        let b_last = locate(*head, true).unwrap_or(b_first);
+        let lo = a_first.min(b_first);
+        let hi = a_last.max(b_last);
+        Some(units[lo..=hi].to_vec())
     }
 
     /// Remove the selected blocks; the caret goes to the block that took
     /// their place (an empty paragraph when nothing is left).
     fn delete_blocks(&mut self) -> Result<bool, CommandError> {
-        let Some((parent, range)) = self.selected_blocks() else {
+        if let Some((parent, range)) = self.selected_blocks() {
+            return self.transact(EditOrigin::Command("delete_blocks"), |tx| {
+                let start = range.start;
+                let leaves = tx.doc.walk_leaves();
+                let removed_ids = tx.doc.children(parent)[range.clone()].to_vec();
+                let first_removed = leaves.iter().position(|leaf| {
+                    let path = tx.doc.path(*leaf);
+                    removed_ids.iter().any(|id| *id == *leaf || path.contains(id))
+                });
+                let last_removed = leaves.iter().rposition(|leaf| {
+                    let path = tx.doc.path(*leaf);
+                    removed_ids.iter().any(|id| *id == *leaf || path.contains(id))
+                });
+                let next_leaf = last_removed.and_then(|ix| leaves.get(ix + 1).copied());
+                let prev_leaf = first_removed.and_then(|ix| ix.checked_sub(1).and_then(|p| leaves.get(p).copied()));
+
+                tx.remove(parent, range)?;
+                if parent == tx.doc.root {
+                    let children = tx.doc.children(parent).to_vec();
+                    let pos = if let Some(next) = children.get(start) {
+                        tx.doc.first_leaf_in(*next)
+                    } else if let Some(prev) = start.checked_sub(1).and_then(|i| children.get(i)) {
+                        tx.doc.last_leaf_in(*prev)
+                    } else {
+                        let paragraph = DetachedBlock::paragraph(InlineText::new());
+                        let id = paragraph.id;
+                        tx.insert(parent, start, vec![paragraph])?;
+                        BlockPosition::new(id, 0)
+                    };
+                    return Ok(caret(pos));
+                }
+                tx.normalize()?;
+                let pos = if let Some(leaf) = next_leaf.filter(|id| tx.doc.get(*id).is_some()) {
+                    BlockPosition::new(leaf, 0)
+                } else if let Some(leaf) = prev_leaf.filter(|id| tx.doc.get(*id).is_some()) {
+                    let len = tx.doc.leaf_len(leaf).unwrap_or(0);
+                    BlockPosition::new(leaf, len)
+                } else {
+                    tx.doc.first_leaf_in(tx.doc.root)
+                };
+                Ok(caret(pos))
+            });
+        }
+        let Some(targets) = self.selected_block_targets() else {
             return Ok(false);
         };
+        if targets.is_empty() {
+            return Ok(false);
+        }
         self.transact(EditOrigin::Command("delete_blocks"), |tx| {
-            let start = range.start;
             let leaves = tx.doc.walk_leaves();
-            let removed_ids = tx.doc.children(parent)[range.clone()].to_vec();
-            let first_removed = leaves.iter().position(|leaf| {
-                let path = tx.doc.path(*leaf);
-                removed_ids.iter().any(|id| *id == *leaf || path.contains(id))
-            });
-            let last_removed = leaves.iter().rposition(|leaf| {
-                let path = tx.doc.path(*leaf);
-                removed_ids.iter().any(|id| *id == *leaf || path.contains(id))
-            });
+            let leaf_is_removed = |doc: &EditorDocument, leaf: BlockId| {
+                if let Some(unit) = actionable_block_for_leaf_in_doc(doc, leaf)
+                    && targets.contains(&unit)
+                {
+                    return true;
+                }
+                let path = doc.path(leaf);
+                targets.iter().any(|&id| {
+                    !matches!(doc.kind(id), Some(BlockKindData::ListItem { .. }))
+                        && (id == leaf || path.contains(&id))
+                })
+            };
+            let first_removed = leaves.iter().position(|&leaf| leaf_is_removed(&tx.doc, leaf));
+            let last_removed = leaves.iter().rposition(|&leaf| leaf_is_removed(&tx.doc, leaf));
             let next_leaf = last_removed.and_then(|ix| leaves.get(ix + 1).copied());
             let prev_leaf = first_removed.and_then(|ix| ix.checked_sub(1).and_then(|p| leaves.get(p).copied()));
 
-            tx.remove(parent, range)?;
-            if parent == tx.doc.root {
-                let children = tx.doc.children(parent).to_vec();
-                let pos = if let Some(next) = children.get(start) {
-                    tx.doc.first_leaf_in(*next)
-                } else if let Some(prev) = start.checked_sub(1).and_then(|i| children.get(i)) {
-                    tx.doc.last_leaf_in(*prev)
-                } else {
-                    let paragraph = DetachedBlock::paragraph(InlineText::new());
-                    let id = paragraph.id;
-                    tx.insert(parent, start, vec![paragraph])?;
-                    BlockPosition::new(id, 0)
-                };
-                return Ok(caret(pos));
-            }
+            remove_block_targets_in_tx(tx, &targets)?;
             tx.normalize()?;
             let pos = if let Some(leaf) = next_leaf.filter(|id| tx.doc.get(*id).is_some()) {
                 BlockPosition::new(leaf, 0)
@@ -1623,7 +1750,7 @@ impl BlockEditorModel {
                 if self.selected_cells().is_some() {
                     return self.clear_cells(EditOrigin::Command("clear_cells"));
                 }
-                if self.selected_blocks().is_some() {
+                if self.is_block_selection() {
                     return self.delete_blocks();
                 }
                 let range = self.resolved()?;
@@ -2375,6 +2502,79 @@ fn drop_empty_heading(tx: &mut TransactionBuilder<'_>, block: BlockId) -> Result
     Ok(())
 }
 
+/// Nearest actionable block owning `leaf`: innermost `ListItem` if inside a list,
+/// else the top-level document block (excluding `FrontMatter`).
+pub(crate) fn actionable_block_for_leaf_in_doc(
+    doc: &EditorDocument,
+    leaf: BlockId,
+) -> Option<BlockId> {
+    let mut current = leaf;
+    let mut top = leaf;
+    while let Some(parent) = doc.parent(current) {
+        if matches!(doc.kind(current), Some(BlockKindData::ListItem { .. })) {
+            return Some(current);
+        }
+        if parent == doc.root {
+            top = current;
+            break;
+        }
+        current = parent;
+    }
+    if matches!(doc.kind(top), Some(BlockKindData::FrontMatter { .. })) {
+        return None;
+    }
+    Some(top)
+}
+
+/// Every actionable block (`ListItem` or non-list top-level block) in document order.
+pub(crate) fn walk_actionable_targets(doc: &EditorDocument) -> Vec<BlockId> {
+    let mut seen = std::collections::HashSet::new();
+    let mut out = Vec::new();
+    for leaf in doc.walk_leaves() {
+        if let Some(block) = actionable_block_for_leaf_in_doc(doc, leaf)
+            && seen.insert(block)
+        {
+            out.push(block);
+        }
+    }
+    out
+}
+
+fn remove_block_targets_in_tx(
+    tx: &mut TransactionBuilder<'_>,
+    targets: &[BlockId],
+) -> Result<(), CommandError> {
+    for &id in targets.iter().rev() {
+        if tx.doc.get(id).is_none() {
+            continue;
+        }
+        let Some((parent, ix)) = tx.doc.index_in_parent(id) else {
+            continue;
+        };
+        if matches!(tx.doc.kind(id), Some(BlockKindData::ListItem { .. })) {
+            let nested_lists: Vec<BlockId> = tx
+                .doc
+                .children(id)
+                .iter()
+                .copied()
+                .filter(|child| matches!(tx.doc.kind(*child), Some(BlockKindData::List { .. })))
+                .collect();
+            let mut insert_at = ix + 1;
+            for nested_list in nested_lists {
+                let nested_items = tx.doc.children(nested_list).to_vec();
+                for item in nested_items {
+                    tx.move_block(item, parent, insert_at)?;
+                    insert_at += 1;
+                }
+            }
+        }
+        if let Some((parent, ix)) = tx.doc.index_in_parent(id) {
+            tx.remove(parent, ix..ix + 1)?;
+        }
+    }
+    Ok(())
+}
+
 impl BlockEditorModel {
     /// The unified [`BlockTurnTarget`] represented by `block` (a `ListItem` or top-level block).
     pub fn block_turn_target(&self, block: BlockId) -> Option<BlockTurnTarget> {
@@ -2383,14 +2583,9 @@ impl BlockEditorModel {
 
     /// Convert the active block / list item / block selection into `to` in one undoable transaction.
     pub fn turn_into(&mut self, to: BlockTurnTarget) -> Result<bool, CommandError> {
-        if let Some((parent, range)) = self.selected_blocks() {
-            let targets: Vec<BlockId> = self
-                .doc
-                .children(parent)
-                .get(range)
-                .unwrap_or_default()
-                .iter()
-                .copied()
+        if let Some(selected) = self.selected_block_targets() {
+            let targets: Vec<BlockId> = selected
+                .into_iter()
                 .filter(|id| !matches!(self.doc.kind(*id), Some(BlockKindData::FrontMatter { .. })))
                 .collect();
             if targets.is_empty() {

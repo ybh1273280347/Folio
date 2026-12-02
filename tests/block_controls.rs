@@ -198,3 +198,78 @@ fn move_list_item_reorders_within_list_across_lists_and_to_top_level() {
     );
     assert_eq!(nested.source(), "- parent\n  - child");
 }
+
+#[test]
+fn cross_parent_block_selection_preserves_unselected_list_items() {
+    // Selecting a top-level paragraph plus only the first 2 items of a 4-item list
+    // stays a BlockSelection::Blocks and leaves items 3-4 untouched on delete / turn_into.
+    let mut m = model("intro\n\n- [ ] one\n- [ ] two\n- [ ] three\n- [ ] four");
+    let intro = leaf_id(&m, 0);
+    let item_two_leaf = leaf_id(&m, 2);
+    let item_two = m
+        .document()
+        .block(item_two_leaf)
+        .unwrap()
+        .parent()
+        .unwrap()
+        .id();
+    m.set_selection(BlockSelection::Blocks {
+        anchor: intro,
+        head: item_two,
+    })
+    .unwrap();
+    let targets = m.selected_block_targets().unwrap();
+    assert_eq!(targets.len(), 3, "intro + item one + item two");
+
+    // Delete only the selected 3 targets; items 3 and 4 survive intact.
+    assert!(m.run(EditorCommand::DeleteSelection).unwrap());
+    assert_eq!(m.source(), "- [ ] three\n- [ ] four");
+    assert!(m.undo());
+    assert_eq!(
+        m.source(),
+        "intro\n\n- [ ] one\n- [ ] two\n- [ ] three\n- [ ] four"
+    );
+
+    // Re-select the same cross-parent range and convert to unordered list.
+    let intro = leaf_id(&m, 0);
+    let item_two_leaf = leaf_id(&m, 2);
+    let item_two = m
+        .document()
+        .block(item_two_leaf)
+        .unwrap()
+        .parent()
+        .unwrap()
+        .id();
+    m.set_selection(BlockSelection::Blocks {
+        anchor: intro,
+        head: item_two,
+    })
+    .unwrap();
+    assert!(m.run(EditorCommand::TurnInto(BlockTurnTarget::BulletList)).unwrap());
+    assert_eq!(m.source(), "- intro\n- one\n- two\n- [ ] three\n- [ ] four");
+
+    // Selecting a parent list item + first nested sub-item and deleting preserves the second sub-item.
+    let mut nested = model("- parent\n  - sub1\n  - sub2\n- after");
+    let parent_item = nested
+        .document()
+        .block(leaf_id(&nested, 0))
+        .unwrap()
+        .parent()
+        .unwrap()
+        .id();
+    let sub1_item = nested
+        .document()
+        .block(leaf_id(&nested, 1))
+        .unwrap()
+        .parent()
+        .unwrap()
+        .id();
+    nested
+        .set_selection(BlockSelection::Blocks {
+            anchor: parent_item,
+            head: sub1_item,
+        })
+        .unwrap();
+    assert!(nested.run(EditorCommand::DeleteSelection).unwrap());
+    assert_eq!(nested.source(), "- sub2\n- after");
+}
