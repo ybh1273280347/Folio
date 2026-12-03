@@ -445,7 +445,7 @@ impl BlockEditorState {
                 }
             }
             // Top gutter between two columns: insert column between them.
-            if at.y >= b.top() - px(30.) && at.y <= b.top() + px(6.) {
+            if at.y >= b.top() - px(18.) && at.y <= b.top() + px(6.) {
                 for c in 1..g.cols.len() {
                     let x = g.cols[c].0;
                     if (at.x - x).abs() <= px(7.) {
@@ -453,8 +453,8 @@ impl BlockEditorState {
                             table: g.table,
                             kind: TableAddKind::Column(c),
                             bounds: Bounds::new(
-                                point(x - px(8.), b.top() - px(24.)),
-                                size(px(16.), px(16.)),
+                                point(x - px(7.), b.top() - px(14.)),
+                                size(px(14.), px(14.)),
                             ),
                             guide: Some(Bounds::new(
                                 point(x - px(1.), b.top()),
@@ -1070,7 +1070,7 @@ pub(crate) fn controls(
         div()
             .flex()
             .justify_end()
-            .pb(px(2.))
+            .pb(px(14.))
             .child(controls.child(super::element::content_fold_button(state, table, "表格", cx)))
             .into_any_element()
     } else {
