@@ -30,8 +30,8 @@ use gpui_kit::{
 };
 use markdown_editor::{
     BlockEditor, BlockEditorEvent, BlockEditorModel, BlockEditorState, BlockId, BlockKind,
-    BlockPosition, BlockSelection, BlockTurnTarget, CalloutStyle, CapturedRange, ColumnAlign,
-    EditorCommand, MarkChange, MarkKind, TableEdit,
+    BlockPosition, BlockSelection, BlockTurnTarget, CalloutStyle, CapturedRange,
+    EditorCommand, MarkChange, MarkKind,
 };
 use crate::rag::SearchHit;
 use std::{cell::RefCell, cmp::Reverse, collections::BTreeSet, ops::Range, path::PathBuf, rc::Rc};
@@ -2981,8 +2981,6 @@ impl MarkdownPane {
         let editor = self.visual_editor.read(cx);
         let sel_bounds = editor.selection_window_bounds()?;
         let marks = editor.model().active_marks();
-        let active_align = editor.model().column_align_at_caret();
-        let in_table = active_align.is_some();
 
         let rel_x = (sel_bounds.origin.x - pane_origin.x - px(40.))
             .max(px(12.))
@@ -3091,53 +3089,7 @@ impl MarkdownPane {
                 })),
             ))
             .child(sep())
-            // 3. Align Left / Center / Right
-            .child(tool_btn(
-                "ft-align-left",
-                !in_table || matches!(active_align, Some(ColumnAlign::Left | ColumnAlign::None)),
-                crate::ui::icon(IconName::TextAlignStart).into_any_element(),
-                Box::new(cx.listener(move |pane, _, window, cx| {
-                    if in_table {
-                        pane.run_command(
-                            EditorCommand::EditTable(TableEdit::SetColumnAlign(ColumnAlign::Left)),
-                            cx,
-                        );
-                    }
-                    pane.defer_focus_visual(window, cx);
-                })),
-            ))
-            .child(tool_btn(
-                "ft-align-center",
-                in_table && active_align == Some(ColumnAlign::Center),
-                crate::ui::icon(IconName::TextAlignCenter).into_any_element(),
-                Box::new(cx.listener(move |pane, _, window, cx| {
-                    if in_table {
-                        pane.run_command(
-                            EditorCommand::EditTable(TableEdit::SetColumnAlign(
-                                ColumnAlign::Center,
-                            )),
-                            cx,
-                        );
-                    }
-                    pane.defer_focus_visual(window, cx);
-                })),
-            ))
-            .child(tool_btn(
-                "ft-align-right",
-                in_table && active_align == Some(ColumnAlign::Right),
-                crate::ui::icon(IconName::TextAlignEnd).into_any_element(),
-                Box::new(cx.listener(move |pane, _, window, cx| {
-                    if in_table {
-                        pane.run_command(
-                            EditorCommand::EditTable(TableEdit::SetColumnAlign(ColumnAlign::Right)),
-                            cx,
-                        );
-                    }
-                    pane.defer_focus_visual(window, cx);
-                })),
-            ))
-            .child(sep())
-            // 4. 'A' Text Color & Highlight Picker
+            // 2. 'A' Text Color & Highlight Picker
             .child(
                 div()
                     .id("ft-highlight-a")

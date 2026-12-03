@@ -1327,6 +1327,32 @@ impl RenderOnce for BlockEditor {
                     ),
             ).with_priority(1)
         });
+        let image_resize_chip = s.read(cx).active_image_resize_label().map(|(bounds, label)| {
+            deferred(
+                anchored()
+                    .position(point(bounds.left(), bounds.top() + px(10.)))
+                    .position_mode(gpui::AnchoredPositionMode::Window)
+                    .snap_to_window_with_margin(px(8.))
+                    .child(
+                        div()
+                            .w(bounds.size.width.max(px(64.)))
+                            .flex()
+                            .justify_center()
+                            .child(
+                                div()
+                                    .px_2()
+                                    .py_0p5()
+                                    .rounded_full()
+                                    .bg(gpui::rgba(0x18181bb8))
+                                    .text_color(gpui::rgb(0xffffff))
+                                    .text_xs()
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .child(label),
+                            ),
+                    ),
+            )
+            .with_priority(2)
+        });
         let marquee_active = self.state.read(cx).is_marquee_active();
         div()
             .id("block-editor")
@@ -1411,7 +1437,9 @@ impl RenderOnce for BlockEditor {
             .on_action(window.listener_for(s, BlockEditorState::on_native_paste))
             .on_action(window.listener_for(s, BlockEditorState::on_paste_plain))
             .children(super::table_ui::render_menu(&self.state, cx))
+            .children(super::table_ui::render_overlays(&self.state, window, cx))
             .children(drag_preview)
+            .children(image_resize_chip)
             .child(EditorRoot {
                 state: self.state.clone(),
                 child: Some(
@@ -1474,7 +1502,8 @@ struct EditorRoot {
 pub(crate) struct Prepaint {
     hitbox: Hitbox,
     grip_hitbox: Hitbox,
-    image_handle: Option<Hitbox>,
+    image_handles: Vec<Hitbox>,
+    table_add_handles: Vec<Hitbox>,
 }
 
 impl EditorRoot {
@@ -1574,8 +1603,8 @@ impl Element for EditorRoot {
         // Insert the editor hitboxes before prepainting children so child controls
         // that block mouse events sit in front of the editor surface.
         let grip_bounds = Bounds::from_corners(
-            point(bounds.left() - px(24.), bounds.top() - px(20.)),
-            point(bounds.right() + px(12.), bounds.bottom() + px(12.)),
+            point(bounds.left() - px(32.), bounds.top() - px(30.)),
+            point(bounds.right() + px(32.), bounds.bottom() + px(32.)),
         );
         let hitbox = window.insert_hitbox(bounds, HitboxBehavior::Normal);
         let grip_hitbox = window.insert_hitbox(grip_bounds, HitboxBehavior::Normal);
@@ -1678,13 +1707,34 @@ impl Element for EditorRoot {
         } else {
             child.prepaint(window, cx);
         }
-        let image_handle = self.state.read(cx).image_resize_bounds().map(|bounds| {
-            window.insert_hitbox(BlockEditorState::image_resize_handle(bounds), HitboxBehavior::Normal)
-        });
+        let mouse = window.mouse_position();
+        let (image_handles, table_add_handles) = {
+            let state = self.state.read(cx);
+            let image_handles: Vec<Hitbox> = state
+                .active_image_for_grips()
+                .map(|(_, bounds, both, _)| {
+                    BlockEditorState::image_resize_grips(bounds, both)
+                        .into_iter()
+                        .map(|(_, grip)| {
+                            window.insert_hitbox(grip.dilate(px(6.)), HitboxBehavior::Normal)
+                        })
+                        .collect()
+                })
+                .unwrap_or_default();
+            let table_add_handles: Vec<Hitbox> = state
+                .table_add_areas_at(mouse)
+                .into_iter()
+                .map(|area| {
+                    window.insert_hitbox(area.bounds.dilate(px(3.)), HitboxBehavior::Normal)
+                })
+                .collect();
+            (image_handles, table_add_handles)
+        };
         Prepaint {
             hitbox,
             grip_hitbox,
-            image_handle,
+            image_handles,
+            table_add_handles,
         }
     }
 
@@ -1717,42 +1767,6 @@ impl Element for EditorRoot {
         let frame = state.frame.clone();
         let menu_line = state.table_menu.as_ref().map(|m| (m.table, m.line));
         let grips = state.table_grips_at(window.mouse_position());
-        // Whole-table corner handles to show: the hovered table's, and any
-        // node-selected table's. `true` when the pointer is on the handle.
-        let table_handles: Vec<(Bounds<Pixels>, bool)> = {
-            let mouse = window.mouse_position();
-            let on = state.table_handle_at(mouse);
-            let selected: Vec<BlockId> = state
-                .model
-                .selected_blocks()
-                .map(|(parent, range)| {
-                    state
-                        .model
-                        .doc
-                        .children(parent)
-                        .get(range)
-                        .unwrap_or_default()
-                        .to_vec()
-                })
-                .unwrap_or_default();
-            let frame = state.frame.borrow();
-            state
-                .table_handles()
-                .into_iter()
-                .filter(|(table, handle)| {
-                    selected.contains(table)
-                        || on == Some(*table)
-                        || frame.grids.iter().any(|g| {
-                            g.table == *table
-                                && g.bounds
-                                    .union(handle)
-                                    .dilate(px(TABLE_HOVER_REACH))
-                                    .contains(&mouse)
-                        })
-                })
-                .map(|(table, handle)| (handle, on == Some(table) || selected.contains(&table)))
-                .collect()
-        };
         // Node selection (a table, code block, or marquee-selected blocks): the blocks' laid-out area.
         let selected_area = state.model.selected_block_targets().and_then(|ids| {
             let doc = &state.model.doc;
@@ -1818,12 +1832,26 @@ impl Element for EditorRoot {
         // children so child controls run first and can stop propagation.
         let hitbox = prepaint.hitbox.clone();
         let grip_hitbox = prepaint.grip_hitbox.clone();
-        let image_handle = prepaint.image_handle.clone();
+        let image_handles = prepaint.image_handles.clone();
+        let table_add_handles = prepaint.table_add_handles.clone();
         let preview_bounds = self.code_preview_bounds.clone();
         let moving_bodies = self.fold_body_bounds.clone();
         let entity = self.state.clone();
         window.on_mouse_event(move |event: &MouseDownEvent, phase, window, cx| {
-            if phase != DispatchPhase::Bubble || event.button != MouseButton::Left {
+            if phase != DispatchPhase::Bubble {
+                return;
+            }
+            if event.button == MouseButton::Right {
+                if grip_hitbox.is_hovered(window)
+                    && entity.update(cx, |state, cx| state.right_click_table_grip(event.position, cx))
+                {
+                    let focus = entity.read(cx).focus_handle.clone();
+                    window.focus(&focus, cx);
+                    cx.stop_propagation();
+                }
+                return;
+            }
+            if event.button != MouseButton::Left {
                 return;
             }
             if moving_bodies.lock().expect("moving fold bounds").values()
@@ -1831,8 +1859,16 @@ impl Element for EditorRoot {
             {
                 return;
             }
-            if image_handle.as_ref().is_some_and(|handle| handle.is_hovered(window))
+            if image_handles.iter().any(|handle| handle.is_hovered(window))
                 && entity.update(cx, |state, cx| state.start_image_resize(event.position, cx))
+            {
+                let focus = entity.read(cx).focus_handle.clone();
+                window.focus(&focus, cx);
+                cx.stop_propagation();
+                return;
+            }
+            if table_add_handles.iter().any(|handle| handle.is_hovered(window))
+                && entity.update(cx, |state, cx| state.click_table_add_area(event.position, cx))
             {
                 let focus = entity.read(cx).focus_handle.clone();
                 window.focus(&focus, cx);
@@ -1856,11 +1892,11 @@ impl Element for EditorRoot {
                 cx.stop_propagation();
                 return;
             }
-            // A table grip selects its row / column and opens the menu;
+            // A table grip arms reorder drag (or opens the menu on click);
             // any other click closes an open menu.
             if !event.modifiers.shift
                 && entity.update(cx, |state, cx| {
-                    let hit = state.click_table_grip(event.position, cx);
+                    let hit = state.arm_table_line_drag(event.position, cx);
                     if !hit {
                         state.close_table_menu(cx);
                     }
@@ -1913,6 +1949,18 @@ impl Element for EditorRoot {
             // A host gutter or outer blank-space marquee sits outside the editor.
             // Continue tracking in capture phase so pointer movement anywhere works.
             if phase == DispatchPhase::Capture && event.pressed_button == Some(MouseButton::Left) {
+                if entity.read(cx).is_image_resizing() {
+                    if entity.update(cx, |state, cx| state.move_image_resize(event.position, cx)) {
+                        window.refresh();
+                    }
+                    return;
+                }
+                if entity.read(cx).table_line_drag.is_some() {
+                    if entity.update(cx, |state, cx| state.move_table_line_drag(event.position, cx)) {
+                        window.refresh();
+                    }
+                    return;
+                }
                 if entity.read(cx).block_drag.is_some() {
                     let handled = entity.update(cx, |state, cx| {
                         let was_dragging = state.is_block_dragging();
@@ -1973,19 +2021,49 @@ impl Element for EditorRoot {
 
         let frame = frame.borrow();
         let style = &self.style;
-        if let Some(image) = self.state.read(cx).image_resize_bounds() {
-            window.paint_quad(gpui::quad(
-                image,
-                px(0.),
-                style.selection().opacity(0.),
-                px(1.),
-                style.caret(),
-                gpui::BorderStyle::Solid,
-            ));
-            window.paint_quad(fill(BlockEditorState::image_resize_handle(image), style.caret()));
+        let state_ref = self.state.read(cx);
+        let resizing_image = state_ref.is_image_resizing();
+        if let Some((_, image, both, active_ring)) = state_ref.active_image_for_grips() {
+            let theme = gpui_kit::base::Theme::global(cx);
+            let colors = &theme.tokens.colors;
+            if active_ring {
+                window.paint_quad(gpui::quad(
+                    image,
+                    px(4.),
+                    colors.surface.opacity(0.),
+                    px(1.5),
+                    colors.primary.opacity(if resizing_image { 0.9 } else { 0.65 }),
+                    gpui::BorderStyle::Solid,
+                ));
+            }
+            for (side, grip) in BlockEditorState::image_resize_grips(image, both) {
+                let lit = state_ref.image_resize_grip_active(side);
+                let fill_color = if lit {
+                    colors.primary
+                } else {
+                    colors.surface.opacity(0.92)
+                };
+                let border_color = if lit {
+                    colors.primary
+                } else {
+                    colors.border
+                };
+                window.paint_quad(gpui::quad(
+                    grip,
+                    px(3.),
+                    fill_color,
+                    px(1.),
+                    border_color,
+                    gpui::BorderStyle::Solid,
+                ));
+            }
         }
-        if let Some(handle) = &prepaint.image_handle {
-            window.set_cursor_style(CursorStyle::ResizeUpLeftDownRight, handle);
+        let _ = state_ref;
+        if resizing_image {
+            window.set_cursor_style(CursorStyle::ResizeLeftRight, &prepaint.hitbox);
+        }
+        for handle in &prepaint.image_handles {
+            window.set_cursor_style(CursorStyle::ResizeLeftRight, handle);
         }
         // Atomic content is painted before this overlay. Keep it translucent,
         // and let whole-block selection paint once instead of stacking two fills.
@@ -2016,34 +2094,64 @@ impl Element for EditorRoot {
             );
             window.paint_quad(fill(grip, style.caret().opacity(0.35)).corner_radii(px(2.)));
         }
-        // Whole-table handle: a small rounded square with a 2x2 grid glyph
-        // at the frame's outer top-left corner, distinct from the thin
-        // row / column grips.
-        for (handle, active) in table_handles.into_iter().filter(|_| !dragging_block) {
-            let alpha = if active { 0.9 } else { 0.45 };
-            window.paint_quad(gpui::quad(
-                handle,
-                px(3.),
-                style.selection().opacity(if active { 0.45 } else { 0.0 }),
-                px(1.),
-                style.caret().opacity(alpha),
-                gpui::BorderStyle::Solid,
-            ));
-            let dot = px(2.);
-            let c = handle.center();
-            for (dx, dy) in [(-2.5, -2.5), (0.5, -2.5), (-2.5, 0.5), (0.5, 0.5)] {
-                window.paint_quad(fill(
-                    Bounds::new(point(c.x + px(dx), c.y + px(dy)), size(dot, dot)),
-                    style.caret().opacity(alpha),
-                ));
-            }
-        }
         // Table grips (D20): only for the hovered column / row, or the
         // line whose menu is open.
         for (table, line, grip) in grips.into_iter().filter(|_| !dragging_block) {
             let open = menu_line == Some((table, line));
             let alpha = if open { 0.8 } else { 0.35 };
             window.paint_quad(fill(grip, style.caret().opacity(alpha)).corner_radii(px(2.)));
+        }
+        // Dashed `+` insertion areas around & between table lines, subtle active
+        // row/column highlight (no text selection), and quiet drag-reorder veil + drop line.
+        if !dragging_block {
+            let theme = gpui_kit::base::Theme::global(cx);
+            let colors = &theme.tokens.colors;
+            let state_ref = self.state.read(cx);
+            if let Some(highlight) = state_ref.highlighted_table_line_bounds() {
+                window.paint_quad(fill(highlight, colors.primary.opacity(0.08)));
+            }
+            for area in state_ref.table_add_areas_at(mouse) {
+                let lit = state_ref.table_add_hover == Some((area.table, area.kind));
+                if let Some(guide) = area.guide {
+                    window.paint_quad(fill(
+                        guide,
+                        colors.primary.opacity(if lit { 0.85 } else { 0.45 }),
+                    ));
+                }
+                let bg = if lit {
+                    colors.primary.opacity(0.14)
+                } else {
+                    colors.surface.opacity(0.65)
+                };
+                let border = if lit {
+                    colors.primary
+                } else {
+                    colors.border
+                };
+                window.paint_quad(gpui::quad(
+                    area.bounds,
+                    if area.compact { px(4.) } else { px(5.) },
+                    bg,
+                    px(1.),
+                    border,
+                    gpui::BorderStyle::Dashed,
+                ));
+            }
+            if let Some((veil, drop_line)) = state_ref.table_line_drag_visuals() {
+                window.paint_quad(fill(veil, colors.primary.opacity(0.08)));
+                window.paint_quad(fill(veil, colors.surface.opacity(0.45)));
+                if let Some(line) = drop_line {
+                    window.paint_quad(fill(line, colors.primary).corner_radii(px(1.5)));
+                }
+            }
+            let line_dragging = state_ref.table_line_drag.as_ref().is_some_and(|d| d.active);
+            let _ = state_ref;
+            for handle in &prepaint.table_add_handles {
+                window.set_cursor_style(CursorStyle::PointingHand, handle);
+            }
+            if line_dragging {
+                window.set_cursor_style(CursorStyle::ClosedHand, &prepaint.hitbox);
+            }
         }
         if !dragging_block && let Some(area) = selected_area {
             let theme = gpui_kit::base::Theme::global(cx);
@@ -2156,18 +2264,26 @@ impl Element for EditorRoot {
                     window.refresh();
                 });
             }
+            if phase == DispatchPhase::Capture && entity.read(cx).is_image_resizing() {
+                entity.update(cx, |state, cx| {
+                    state.finish_image_resize(event.position, cx);
+                });
+            }
+            if phase == DispatchPhase::Capture && entity.read(cx).table_line_drag.is_some() {
+                entity.update(cx, |state, cx| {
+                    state.finish_table_line_drag(cx);
+                });
+            }
             if phase == DispatchPhase::Bubble {
                 entity.update(cx, |state, cx| {
                     state.finish_image_resize(event.position, cx);
+                    state.finish_table_line_drag(cx);
                     state.dragging = false;
                 });
             }
         });
     }
 }
-
-/// Pointer reach around a table where its corner handle shows.
-const TABLE_HOVER_REACH: f32 = 28.;
 
 fn state_plain(state: &Entity<BlockEditorState>, block: BlockId, cx: &App) -> bool {
     state.read(cx).model.doc.plain(block).is_some()

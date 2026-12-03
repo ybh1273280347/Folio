@@ -1,14 +1,16 @@
-//! Hover-only table grips and their menu (D20). A grip shows above the
-//! hovered column's header cell and at the left edge of the hovered row;
-//! clicking it selects that column / row as `BlockSelection::Cells` and
-//! opens a small menu of table commands.
+//! Table hover controls:
+//! - Dashed `+` insertion areas along the bottom/right edges and between rows/columns;
+//! - Row/column grips: click (or right-click) opens a compact icon pill (row: delete;
+//!   column: left/center/right align + delete) without selecting cell text; dragging
+//!   past threshold reorders the row or column with a quiet source veil + drop line.
 
 use std::time::Duration;
 use gpui::prelude::FluentBuilder as _;
 
 use gpui::{
     AnyElement, App, Bounds, ClipboardItem, Context, Entity, InteractiveElement, IntoElement,
-    MouseButton, ParentElement, Pixels, Point, Styled, Task, Window, div, point, px, size,
+    MouseButton, ParentElement, Pixels, Point, StatefulInteractiveElement, Styled, Task, Window,
+    div, point, px, size,
 };
 use gpui_kit::{
     base::text::editor_host::ColumnAlign,
@@ -30,28 +32,67 @@ const REACH: f32 = 28.;
 /// Row grips sit this far left of the table frame. The whole table is
 /// selected / dragged by its separate corner handle (`table_handles`).
 const ROW_GRIP_X: f32 = 8.;
+/// Pointer movement threshold before a press on a table grip becomes a reorder drag.
+const TABLE_DRAG_SLOP: f32 = 4.;
 
-/// The open grip menu.
+const ICON_ALIGN_LEFT: &[u8] = include_bytes!("../assets/icons/text-align-start.svg");
+const ICON_ALIGN_CENTER: &[u8] = include_bytes!("../assets/icons/text-align-center.svg");
+const ICON_ALIGN_RIGHT: &[u8] = include_bytes!("../assets/icons/text-align-end.svg");
+const ICON_TRASH: &[u8] = include_bytes!("../assets/icons/trash-2.svg");
+
+fn svg_icon(svg: &[u8]) -> Icon {
+    Icon::default().data(svg).w(px(14.)).h(px(14.))
+}
+
+/// The open compact grip action pill.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct TableMenu {
     pub(crate) table: BlockId,
     pub(crate) line: TableLine,
-    /// Window point the menu hangs from (just below / right of the grip).
+    /// Window point the pill hangs from (above the column grip or left/beside the row grip).
     pub(crate) at: Point<Pixels>,
 }
 
-/// One menu entry.
+/// One action entry.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) enum MenuItem {
     Edit(TableEdit),
 }
 
+/// Which row/column insertion boundary an add area represents.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum TableAddKind {
+    Row(usize),
+    Column(usize),
+}
+
+/// One visible dashed `+` insertion area around or between table lines.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct TableAddArea {
+    pub(crate) table: BlockId,
+    pub(crate) kind: TableAddKind,
+    pub(crate) bounds: Bounds<Pixels>,
+    /// Optional dashed guide hairline drawn across the table for between-line inserts.
+    pub(crate) guide: Option<Bounds<Pixels>>,
+    /// Compact pill (`+`) vs full edge bar (`+ 添加行`).
+    pub(crate) compact: bool,
+}
+
+/// An armed or active drag of a row or column grip to reorder lines.
+#[derive(Clone, Debug)]
+pub(crate) struct TableLineDrag {
+    pub(crate) table: BlockId,
+    pub(crate) line: TableLine,
+    pub(crate) grip: Bounds<Pixels>,
+    pub(crate) start: Point<Pixels>,
+    pub(crate) active: bool,
+    /// Insertion boundary index (`0..=rows` or `0..=cols`).
+    pub(crate) slot: usize,
+}
+
 impl BlockEditorState {
     /// The grips to show for the pointer at `at`: the hovered column's grip
     /// above its header cell and the hovered row's grip at its left edge.
-    /// Column and row boxes come from the frame's rebuilt table grid
-    /// (`FrameLayout::layout_tables`), so they match the drawn cells for
-    /// every alignment, after scrolling and resizing.
     pub fn table_grips_at(&self, at: Point<Pixels>) -> Vec<(BlockId, TableLine, Bounds<Pixels>)> {
         let frame = self.frame.borrow();
         let mut out = Vec::new();
@@ -116,8 +157,6 @@ impl BlockEditorState {
         at: Point<Pixels>,
     ) -> Option<(BlockId, TableLine, Bounds<Pixels>)> {
         self.table_grips_at(at).into_iter().find(|(_, line, b)| {
-            // Row grips get vertical slack only, so the strip right of
-            // them still node-selects the table.
             let slack = match line {
                 TableLine::Row(_) => Bounds::new(
                     point(b.left() - px(4.), b.top() - px(3.)),
@@ -129,7 +168,9 @@ impl BlockEditorState {
         })
     }
 
-    /// Click on a grip: select its row / column and open the menu.
+    /// Click on a grip (used by tests): open its compact action pill without
+    /// altering text selection.
+    #[cfg(test)]
     pub(crate) fn click_table_grip(&mut self, at: Point<Pixels>, cx: &mut Context<Self>) -> bool {
         let Some((table, line, grip)) = self.table_grip_hit(at) else {
             return false;
@@ -138,7 +179,8 @@ impl BlockEditorState {
         true
     }
 
-    /// Select `line` of `table` and open its menu below / beside `grip`.
+    /// Open the compact action pill for `line` of `table` without selecting cell text.
+    /// Markdown header row (`Row(0)`) has no pill actions (dragging still reorders it).
     pub fn open_table_menu(
         &mut self,
         table: BlockId,
@@ -146,18 +188,24 @@ impl BlockEditorState {
         grip: Bounds<Pixels>,
         cx: &mut Context<Self>,
     ) {
-        if self.model.select_table_line(table, line).unwrap_or(false) {
-            let at = match line {
-                TableLine::Column(_) => point(grip.left(), grip.bottom() + px(6.)),
-                TableLine::Row(_) => point(grip.right() + px(6.), grip.top()),
-            };
-            self.table_menu = Some(TableMenu { table, line, at });
+        let is_html = matches!(
+            self.model.doc.kind(table),
+            Some(super::kind::BlockKindData::HtmlTable(_))
+        );
+        if !is_html && line == TableLine::Row(0) {
+            self.table_menu = None;
             cx.notify();
+            return;
         }
+        let at = match line {
+            TableLine::Column(_) => point(grip.center().x - px(56.), grip.top() - px(36.)),
+            TableLine::Row(_) => point(grip.left() - px(34.), grip.center().y - px(15.)),
+        };
+        self.table_menu = Some(TableMenu { table, line, at });
+        cx.notify();
     }
 
-    /// Open the menu of `line` of `table` (the grip position from the last
-    /// frame). For tests and hosts that drive the menu themselves.
+    /// Open the pill of `line` of `table` (for tests and hosts that drive it directly).
     pub fn open_table_menu_for(&mut self, table: BlockId, line: TableLine, cx: &mut Context<Self>) {
         let grip = self
             .frame
@@ -170,7 +218,6 @@ impl BlockEditorState {
         self.open_table_menu(table, line, grip, cx);
     }
 
-    /// Where the open menu hangs from (window coordinates).
     pub fn table_menu_anchor(&self) -> Option<Point<Pixels>> {
         self.table_menu.as_ref().map(|m| m.at)
     }
@@ -185,26 +232,27 @@ impl BlockEditorState {
         }
     }
 
-    /// Whether a menu entry applies; `Err` carries why it is disabled.
+    /// Whether an action applies to the currently open grip pill.
     pub(crate) fn table_menu_item_state(&self, item: MenuItem) -> Result<(), &'static str> {
         let Some(menu) = &self.table_menu else {
             return Err("no menu");
         };
-        if matches!(self.model.doc.kind(menu.table), Some(super::kind::BlockKindData::HtmlTable(_))) {
+        if matches!(
+            self.model.doc.kind(menu.table),
+            Some(super::kind::BlockKindData::HtmlTable(_))
+        ) {
             return match item {
                 MenuItem::Edit(TableEdit::SetColumnAlign(_)) => Err("HTML 表格保留单元格的对齐属性"),
                 _ => Ok(()),
             };
         }
         match (menu.line, item) {
-            (TableLine::Row(0), MenuItem::Edit(TableEdit::RemoveRow)) => {
-                Err("表头行不可删除")
-            }
+            (TableLine::Row(0), MenuItem::Edit(TableEdit::RemoveRow)) => Err("表头行不可删除"),
             _ => Ok(()),
         }
     }
 
-    /// The current alignment of the menu's column.
+    /// The current alignment of the pill's column.
     pub(crate) fn table_menu_align(&self) -> Option<ColumnAlign> {
         let menu = self.table_menu.as_ref()?;
         let TableLine::Column(c) = menu.line else {
@@ -218,8 +266,8 @@ impl BlockEditorState {
         }
     }
 
-    /// Run a menu entry on the menu's row / column (one undo step) and close
-    /// the menu, except for alignment, which keeps it open to show the change.
+    /// Run a pill action directly on its row / column (one undo step) without
+    /// selecting cell text. Alignment keeps the pill open so toggles preview live.
     pub fn table_menu_action(&mut self, edit: TableEdit, cx: &mut Context<Self>) {
         let Some(menu) = self.table_menu.clone() else {
             return;
@@ -227,13 +275,67 @@ impl BlockEditorState {
         if self.table_menu_item_state(MenuItem::Edit(edit)).is_err() {
             return;
         }
-        // The selection may have moved since the menu opened.
+        self.end_composition();
         self.model.break_coalescing();
-        if matches!(self.model.doc.kind(menu.table), Some(super::kind::BlockKindData::HtmlTable(_))) {
+        if matches!(
+            self.model.doc.kind(menu.table),
+            Some(super::kind::BlockKindData::HtmlTable(_))
+        ) {
             self.edit_html_table_line(menu.table, menu.line, edit, cx);
         } else {
-            let _ = self.model.select_table_line(menu.table, menu.line);
-            let _ = self.run(super::command::EditorCommand::EditTable(edit), cx);
+            let table = menu.table;
+            match (menu.line, edit) {
+                (TableLine::Row(r), TableEdit::RemoveRow) => {
+                    self.edit(
+                        super::transaction::EditOrigin::Command("table_remove_row"),
+                        |model| model.remove_table_row(table, r).map(|_| ()),
+                        cx,
+                    );
+                }
+                (TableLine::Column(c), TableEdit::RemoveColumn) => {
+                    self.edit(
+                        super::transaction::EditOrigin::Command("table_remove_column"),
+                        |model| model.remove_table_column(table, c).map(|_| ()),
+                        cx,
+                    );
+                }
+                (TableLine::Column(c), TableEdit::SetColumnAlign(align)) => {
+                    self.edit(
+                        super::transaction::EditOrigin::Command("table_align_column"),
+                        |model| model.set_table_column_align(table, c, align).map(|_| ()),
+                        cx,
+                    );
+                }
+                (TableLine::Row(r), TableEdit::AddRowAbove) => {
+                    self.edit(
+                        super::transaction::EditOrigin::Command("table_insert_row"),
+                        |model| model.insert_table_row_at(table, r).map(|_| ()),
+                        cx,
+                    );
+                }
+                (TableLine::Row(r), TableEdit::AddRowBelow) => {
+                    self.edit(
+                        super::transaction::EditOrigin::Command("table_insert_row"),
+                        |model| model.insert_table_row_at(table, r + 1).map(|_| ()),
+                        cx,
+                    );
+                }
+                (TableLine::Column(c), TableEdit::AddColumnLeft) => {
+                    self.edit(
+                        super::transaction::EditOrigin::Command("table_insert_column"),
+                        |model| model.insert_table_column_at(table, c).map(|_| ()),
+                        cx,
+                    );
+                }
+                (TableLine::Column(c), TableEdit::AddColumnRight) => {
+                    self.edit(
+                        super::transaction::EditOrigin::Command("table_insert_column"),
+                        |model| model.insert_table_column_at(table, c + 1).map(|_| ()),
+                        cx,
+                    );
+                }
+                _ => {}
+            }
         }
         self.model.break_coalescing();
         if !matches!(edit, TableEdit::SetColumnAlign(_)) {
@@ -242,25 +344,359 @@ impl BlockEditorState {
         cx.notify();
     }
 
-    /// Track which grips the pointer shows; repaint when that changes.
+    /// Subtle visual highlight bounds for the row or column whose grip pill is open.
+    pub(crate) fn highlighted_table_line_bounds(&self) -> Option<Bounds<Pixels>> {
+        let menu = self.table_menu.as_ref()?;
+        let frame = self.frame.borrow();
+        let g = frame.grids.iter().find(|g| g.table == menu.table)?;
+        let b = g.bounds;
+        match menu.line {
+            TableLine::Row(r) => {
+                let (t, bt) = *g.rows.get(r)?;
+                Some(Bounds::from_corners(point(b.left(), t), point(b.right(), bt)))
+            }
+            TableLine::Column(c) => {
+                let (l, r) = *g.cols.get(c)?;
+                Some(Bounds::from_corners(point(l, b.top()), point(r, b.bottom())))
+            }
+        }
+    }
+
+    /// Dashed `+` insertion areas visible for the pointer at `at`:
+    /// - bottom edge bar (`+ 添加行`) when near or over the table's foot;
+    /// - right edge bar (`+`) when near or over the table's right side;
+    /// - between-row `+` pill in the left gutter when near an internal row boundary;
+    /// - between-column `+` pill in the top gutter when near an internal column boundary.
+    pub(crate) fn table_add_areas_at(&self, at: Point<Pixels>) -> Vec<TableAddArea> {
+        if self.readonly
+            || self.table_menu.is_some()
+            || self.table_line_drag.as_ref().is_some_and(|d| d.active)
+        {
+            return Vec::new();
+        }
+        let frame = self.frame.borrow();
+        let mut out = Vec::new();
+        for g in &frame.grids {
+            let b = g.bounds;
+            if g.rows.is_empty() || g.cols.is_empty() {
+                continue;
+            }
+            if at.x < b.left() - px(32.)
+                || at.x > b.right() + px(32.)
+                || at.y < b.top() - px(32.)
+                || at.y > b.bottom() + px(32.)
+            {
+                continue;
+            }
+            // Bottom edge bar: append a new row below the table.
+            let near_bottom = at.x >= b.left() - px(4.)
+                && at.x <= b.right() + px(4.)
+                && at.y >= b.bottom() - px(14.)
+                && at.y <= b.bottom() + px(28.);
+            if near_bottom {
+                out.push(TableAddArea {
+                    table: g.table,
+                    kind: TableAddKind::Row(g.rows.len()),
+                    bounds: Bounds::new(
+                        point(b.left(), b.bottom() + px(4.)),
+                        size(b.size.width, px(22.)),
+                    ),
+                    guide: None,
+                    compact: false,
+                });
+            }
+            // Right edge bar: append a new column beside the table.
+            let near_right = at.y >= b.top() - px(4.)
+                && at.y <= b.bottom() + px(4.)
+                && at.x >= b.right() - px(14.)
+                && at.x <= b.right() + px(28.);
+            if near_right {
+                out.push(TableAddArea {
+                    table: g.table,
+                    kind: TableAddKind::Column(g.cols.len()),
+                    bounds: Bounds::new(
+                        point(b.right() + px(4.), b.top()),
+                        size(px(22.), b.size.height),
+                    ),
+                    guide: None,
+                    compact: true,
+                });
+            }
+            // Left gutter between two rows: insert row between them.
+            if at.x >= b.left() - px(30.) && at.x <= b.left() + px(6.) {
+                for r in 1..g.rows.len() {
+                    let y = g.rows[r].0;
+                    if (at.y - y).abs() <= px(7.) {
+                        out.push(TableAddArea {
+                            table: g.table,
+                            kind: TableAddKind::Row(r),
+                            bounds: Bounds::new(
+                                point(b.left() - px(24.), y - px(8.)),
+                                size(px(16.), px(16.)),
+                            ),
+                            guide: Some(Bounds::new(
+                                point(b.left(), y - px(1.)),
+                                size(b.size.width, px(2.)),
+                            )),
+                            compact: true,
+                        });
+                        break;
+                    }
+                }
+            }
+            // Top gutter between two columns: insert column between them.
+            if at.y >= b.top() - px(30.) && at.y <= b.top() + px(6.) {
+                for c in 1..g.cols.len() {
+                    let x = g.cols[c].0;
+                    if (at.x - x).abs() <= px(7.) {
+                        out.push(TableAddArea {
+                            table: g.table,
+                            kind: TableAddKind::Column(c),
+                            bounds: Bounds::new(
+                                point(x - px(8.), b.top() - px(24.)),
+                                size(px(16.), px(16.)),
+                            ),
+                            guide: Some(Bounds::new(
+                                point(x - px(1.), b.top()),
+                                size(px(2.), b.size.height),
+                            )),
+                            compact: true,
+                        });
+                        break;
+                    }
+                }
+            }
+            break;
+        }
+        out
+    }
+
+    pub(crate) fn table_add_area_hit(&self, at: Point<Pixels>) -> Option<TableAddArea> {
+        self.table_add_areas_at(at)
+            .into_iter()
+            .find(|area| area.bounds.dilate(px(3.)).contains(&at))
+    }
+
+    pub(crate) fn click_table_add_area(&mut self, at: Point<Pixels>, cx: &mut Context<Self>) -> bool {
+        let Some(area) = self.table_add_area_hit(at) else {
+            return false;
+        };
+        self.end_composition();
+        self.close_table_menu(cx);
+        self.model.break_coalescing();
+        let table = area.table;
+        match area.kind {
+            TableAddKind::Row(index) => {
+                self.edit(
+                    super::transaction::EditOrigin::Command("table_insert_row"),
+                    |model| model.insert_table_row_at(table, index).map(|_| ()),
+                    cx,
+                );
+            }
+            TableAddKind::Column(index) => {
+                self.edit(
+                    super::transaction::EditOrigin::Command("table_insert_column"),
+                    |model| model.insert_table_column_at(table, index).map(|_| ()),
+                    cx,
+                );
+            }
+        }
+        self.model.break_coalescing();
+        true
+    }
+
+    /// Arm a press on a row/column grip without selecting cell text:
+    /// a short click opens the compact action pill on mouse-up; dragging past
+    /// threshold reorders that row or column.
+    pub(crate) fn arm_table_line_drag(&mut self, at: Point<Pixels>, cx: &mut Context<Self>) -> bool {
+        let Some((table, line, grip)) = self.table_grip_hit(at) else {
+            return false;
+        };
+        if matches!(
+            self.model.doc.kind(table),
+            Some(super::kind::BlockKindData::HtmlTable(_))
+        ) {
+            self.open_table_menu(table, line, grip, cx);
+            return true;
+        }
+        self.end_composition();
+        self.close_table_menu(cx);
+        let slot = match line {
+            TableLine::Row(r) => r,
+            TableLine::Column(c) => c,
+        };
+        self.table_line_drag = Some(TableLineDrag {
+            table,
+            line,
+            grip,
+            start: at,
+            active: false,
+            slot,
+        });
+        cx.notify();
+        true
+    }
+
+    pub(crate) fn right_click_table_grip(&mut self, at: Point<Pixels>, cx: &mut Context<Self>) -> bool {
+        let Some((table, line, grip)) = self.table_grip_hit(at) else {
+            return false;
+        };
+        self.table_line_drag = None;
+        self.open_table_menu(table, line, grip, cx);
+        true
+    }
+
+    pub(crate) fn move_table_line_drag(&mut self, at: Point<Pixels>, cx: &mut Context<Self>) -> bool {
+        let Some(drag) = self.table_line_drag.as_mut() else {
+            return false;
+        };
+        if !drag.active {
+            let dx = (at.x - drag.start.x).abs();
+            let dy = (at.y - drag.start.y).abs();
+            if dx.max(dy) < px(TABLE_DRAG_SLOP) {
+                return true;
+            }
+            drag.active = true;
+        }
+        let table = drag.table;
+        let line = drag.line;
+        let slot = self
+            .frame
+            .borrow()
+            .grids
+            .iter()
+            .find(|g| g.table == table)
+            .map(|g| match line {
+                TableLine::Row(_) => g
+                    .rows
+                    .iter()
+                    .filter(|(t, bt)| (*t + *bt) / 2. < at.y)
+                    .count(),
+                TableLine::Column(_) => g
+                    .cols
+                    .iter()
+                    .filter(|(l, r)| (*l + *r) / 2. < at.x)
+                    .count(),
+            })
+            .unwrap_or(drag.slot);
+        drag.slot = slot;
+        cx.notify();
+        true
+    }
+
+    pub(crate) fn finish_table_line_drag(&mut self, cx: &mut Context<Self>) -> bool {
+        let Some(drag) = self.table_line_drag.take() else {
+            return false;
+        };
+        if !drag.active {
+            self.open_table_menu(drag.table, drag.line, drag.grip, cx);
+            return true;
+        }
+        self.model.break_coalescing();
+        match drag.line {
+            TableLine::Row(from) => {
+                self.edit(
+                    super::transaction::EditOrigin::Command("table_move_row"),
+                    |model| model.move_table_row(drag.table, from, drag.slot).map(|_| ()),
+                    cx,
+                );
+            }
+            TableLine::Column(from) => {
+                self.edit(
+                    super::transaction::EditOrigin::Command("table_move_column"),
+                    |model| model.move_table_column(drag.table, from, drag.slot).map(|_| ()),
+                    cx,
+                );
+            }
+        }
+        self.model.break_coalescing();
+        cx.notify();
+        true
+    }
+
+    pub(crate) fn cancel_table_interactions(&mut self, cx: &mut Context<Self>) -> bool {
+        if self.table_line_drag.take().is_some() {
+            cx.notify();
+            true
+        } else {
+            false
+        }
+    }
+
+    pub(crate) fn is_table_interacting(&self) -> bool {
+        self.table_line_drag.is_some()
+    }
+
+    /// Returns `(source_veil_bounds, drop_indicator_bounds)` while dragging a row/column.
+    pub(crate) fn table_line_drag_visuals(&self) -> Option<(Bounds<Pixels>, Option<Bounds<Pixels>>)> {
+        let drag = self.table_line_drag.as_ref().filter(|d| d.active)?;
+        let frame = self.frame.borrow();
+        let g = frame.grids.iter().find(|g| g.table == drag.table)?;
+        let b = g.bounds;
+        match drag.line {
+            TableLine::Row(from) => {
+                let (t, bt) = *g.rows.get(from)?;
+                let veil = Bounds::from_corners(point(b.left(), t), point(b.right(), bt));
+                let unchanged = drag.slot == from || drag.slot == from + 1;
+                let line = (!unchanged).then(|| {
+                    let y = if drag.slot >= g.rows.len() {
+                        b.bottom()
+                    } else {
+                        g.rows[drag.slot].0
+                    };
+                    Bounds::new(point(b.left(), y - px(1.5)), size(b.size.width, px(3.)))
+                });
+                Some((veil, line))
+            }
+            TableLine::Column(from) => {
+                let (l, r) = *g.cols.get(from)?;
+                let veil = Bounds::from_corners(point(l, b.top()), point(r, b.bottom()));
+                let unchanged = drag.slot == from || drag.slot == from + 1;
+                let line = (!unchanged).then(|| {
+                    let x = if drag.slot >= g.cols.len() {
+                        b.right()
+                    } else {
+                        g.cols[drag.slot].0
+                    };
+                    Bounds::new(point(x - px(1.5), b.top()), size(px(3.), b.size.height))
+                });
+                Some((veil, line))
+            }
+        }
+    }
+
+    /// Track which grips and dashed add areas the pointer shows; repaint on change.
     pub(crate) fn hover_table(&mut self, at: Point<Pixels>, cx: &mut Context<Self>) {
         let hovered: Vec<(BlockId, TableLine)> = self
             .table_grips_at(at)
             .into_iter()
             .map(|(t, l, _)| (t, l))
             .collect();
-        // Table grips, and the drag handles of tables and code blocks (D22).
+        let add_visible: Vec<(BlockId, TableAddKind)> = self
+            .table_add_areas_at(at)
+            .into_iter()
+            .map(|a| (a.table, a.kind))
+            .collect();
+        let add_hover = self.table_add_area_hit(at).map(|a| (a.table, a.kind));
         let on_grip = self.table_grip_hit(at).is_some() || self.drag_handle_at(at).is_some();
-        if hovered != self.table_hover || on_grip != self.grip_hover {
+        if hovered != self.table_hover
+            || on_grip != self.grip_hover
+            || add_visible != self.table_add_visible
+            || add_hover != self.table_add_hover
+        {
             self.table_hover = hovered;
             self.grip_hover = on_grip;
+            self.table_add_visible = add_visible;
+            self.table_add_hover = add_hover;
             cx.notify();
         }
     }
 
     pub(crate) fn is_table_active_for_controls(&self, table: BlockId) -> bool {
         self.table_hover.iter().any(|(t, _)| *t == table)
+            || self.table_add_visible.iter().any(|(t, _)| *t == table)
             || self.table_menu.as_ref().is_some_and(|m| m.table == table)
+            || self.table_line_drag.as_ref().is_some_and(|d| d.table == table)
             || self.model.selected_blocks().is_some_and(|(parent, range)| {
                 self.model
                     .doc
@@ -271,139 +707,133 @@ impl BlockEditorState {
     }
 }
 
-/// Shortcut text for a menu entry (Cmd on macOS, Ctrl elsewhere).
-pub(crate) fn shortcut(edit: TableEdit) -> Option<String> {
-    let (m, alt) = if cfg!(target_os = "macos") {
-        ("⌘", "⌥")
-    } else {
-        ("Ctrl+", "Alt+")
-    };
-    let key = match edit {
-        TableEdit::AddColumnLeft => "←",
-        TableEdit::AddColumnRight => "→",
-        TableEdit::AddRowAbove => "↑",
-        TableEdit::AddRowBelow => "↓",
-        TableEdit::RemoveColumn | TableEdit::RemoveRow => {
-            if cfg!(target_os = "macos") {
-                "⌫"
-            } else {
-                "Backspace"
-            }
-        }
-        TableEdit::SetColumnAlign(_) => return None,
-    };
-    Some(format!("{m}{alt}{key}"))
-}
-
-/// The open grip menu as a deferred, window-anchored popover.
+/// Compact floating icon pill anchored beside the clicked row or column grip.
+/// - Row: single delete-row icon button (header row does not open a pill).
+/// - Column: left / center / right alignment icons (clicking active resets to default)
+///   + delete-column icon button.
 pub(crate) fn render_menu(
-    state: &gpui::Entity<BlockEditorState>,
-    cx: &gpui::App,
-) -> Option<gpui::AnyElement> {
-    use gpui::prelude::FluentBuilder as _;
-    use gpui::{
-        InteractiveElement as _, IntoElement as _, ParentElement as _, Styled as _, anchored,
-        deferred, div,
-    };
-    use gpui_kit::component::ActiveTheme as _;
+    state: &Entity<BlockEditorState>,
+    cx: &App,
+) -> Option<AnyElement> {
+    use gpui::{anchored, deferred};
 
     let s = state.read(cx);
     let menu = s.table_menu.clone()?;
     let theme = cx.theme();
-    let (fg, muted, hover, border, bg, accent) = (
+    let colors = &gpui_kit::base::Theme::global(cx).tokens.colors;
+    let (fg, hover, border, bg, accent, danger) = (
         theme.popover_foreground,
-        theme.muted_foreground,
         theme.list_hover,
         theme.border,
         theme.popover,
-        theme.accent,
+        colors.primary,
+        colors.destructive,
     );
-    let item = |id: &'static str, label: &'static str, edit: TableEdit| {
-        let enabled = s.table_menu_item_state(MenuItem::Edit(edit));
-        let entity = state.clone();
-        div()
-            .id(id)
-            .flex()
-            .flex_col()
-            .px_2()
-            .py_1()
-            .rounded(px(4.))
-            .child(
-                div()
-                    .flex()
-                    .justify_between()
-                    .gap_4()
-                    .child(div().child(label))
-                    .when_some(shortcut(edit), |this, keys| {
-                        this.child(div().text_color(muted).child(keys))
-                    }),
-            )
-            .map(|this| match enabled {
-                Ok(()) => this
-                    .text_color(fg)
-                    .hover(move |s| s.bg(hover))
-                    .on_mouse_down(gpui::MouseButton::Left, move |_, _, cx| {
-                        cx.stop_propagation();
-                        entity.update(cx, |state, cx| state.table_menu_action(edit, cx));
-                    }),
-                Err(why) => this.text_color(muted).child(div().text_xs().child(why)),
-            })
-    };
-    let items: Vec<gpui::AnyElement> = match menu.line {
-        TableLine::Column(_) => vec![
-            item("tm-col-left", "左侧插入列", TableEdit::AddColumnLeft).into_any_element(),
-            item("tm-col-right", "右侧插入列", TableEdit::AddColumnRight).into_any_element(),
-            item("tm-col-delete", "删除列", TableEdit::RemoveColumn).into_any_element(),
-        ],
-        TableLine::Row(_) => vec![
-            item("tm-row-above", "上方插入行", TableEdit::AddRowAbove).into_any_element(),
-            item("tm-row-below", "下方插入行", TableEdit::AddRowBelow).into_any_element(),
-            item("tm-row-delete", "删除行", TableEdit::RemoveRow).into_any_element(),
-        ],
-    };
-    let current = s.table_menu_align();
-    let align_row = current.map(|current| {
-        let choice = |id: &'static str, label: &'static str, align: ColumnAlign| {
+
+    let mut children: Vec<AnyElement> = Vec::new();
+    match menu.line {
+        TableLine::Column(_) => {
+            if let Some(current) = s.table_menu_align() {
+                for (id, icon, tip, align) in [
+                    ("tm-align-left", ICON_ALIGN_LEFT, "左对齐", ColumnAlign::Left),
+                    ("tm-align-center", ICON_ALIGN_CENTER, "居中", ColumnAlign::Center),
+                    ("tm-align-right", ICON_ALIGN_RIGHT, "右对齐", ColumnAlign::Right),
+                ] {
+                    let entity = state.clone();
+                    let active = current == align;
+                    let next_align = if active { ColumnAlign::None } else { align };
+                    children.push(
+                        Button::new(id)
+                            .ghost()
+                            .compact()
+                            .small()
+                            .w(px(26.))
+                            .h(px(26.))
+                            .rounded(px(5.))
+                            .when(active, |b| b.bg(accent.opacity(0.14)).text_color(accent))
+                            .icon(svg_icon(icon))
+                            .tooltip(tip)
+                            .on_click(move |_, _, cx| {
+                                entity.update(cx, |state, cx| {
+                                    state.table_menu_action(
+                                        TableEdit::SetColumnAlign(next_align),
+                                        cx,
+                                    );
+                                });
+                            })
+                            .into_any_element(),
+                    );
+                }
+                children.push(
+                    div()
+                        .w(px(1.))
+                        .h(px(14.))
+                        .mx_0p5()
+                        .bg(border)
+                        .into_any_element(),
+                );
+            }
             let entity = state.clone();
-            let on = current == align;
-            div()
-                .id(id)
-                .px_2()
-                .py_0p5()
-                .rounded(px(4.))
-                .border_1()
-                .border_color(if on { accent } else { border })
-                .when(on, |this| this.bg(hover))
-                .text_color(fg)
-                .hover(move |s| s.bg(hover))
-                .child(label)
-                .on_mouse_down(gpui::MouseButton::Left, move |_, _, cx| {
-                    cx.stop_propagation();
-                    entity.update(cx, |state, cx| {
-                        state.table_menu_action(TableEdit::SetColumnAlign(align), cx)
-                    });
-                })
-        };
-        div()
-            .flex()
-            .flex_col()
-            .gap_1()
-            .px_2()
-            .pt_1()
-            .mt_1()
-            .border_t_1()
-            .border_color(border)
-            .child(div().text_color(muted).text_xs().child("对齐方式"))
-            .child(
+            children.push(
                 div()
+                    .id("tm-col-delete")
+                    .w(px(26.))
+                    .h(px(26.))
+                    .rounded(px(5.))
                     .flex()
-                    .gap_1()
-                    .child(choice("tm-align-left", "左对齐", ColumnAlign::Left))
-                    .child(choice("tm-align-center", "居中", ColumnAlign::Center))
-                    .child(choice("tm-align-right", "右对齐", ColumnAlign::Right))
-                    .child(choice("tm-align-none", "默认", ColumnAlign::None)),
-            )
-    });
+                    .items_center()
+                    .justify_center()
+                    .cursor_pointer()
+                    .text_color(fg)
+                    .hover(move |s| s.bg(danger.opacity(0.14)).text_color(danger))
+                    .tooltip(|window, cx| {
+                        gpui_kit::component::tooltip::Tooltip::new("删除列").build(window, cx)
+                    })
+                    .child(svg_icon(ICON_TRASH))
+                    .on_mouse_down(MouseButton::Left, move |_, _, cx| {
+                        cx.stop_propagation();
+                        entity.update(cx, |state, cx| {
+                            state.table_menu_action(TableEdit::RemoveColumn, cx);
+                        });
+                    })
+                    .into_any_element(),
+            );
+        }
+        TableLine::Row(_) => {
+            if s.table_menu_item_state(MenuItem::Edit(TableEdit::RemoveRow))
+                .is_err()
+            {
+                return None;
+            }
+            let entity = state.clone();
+            children.push(
+                div()
+                    .id("tm-row-delete")
+                    .w(px(26.))
+                    .h(px(26.))
+                    .rounded(px(5.))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .cursor_pointer()
+                    .text_color(fg)
+                    .hover(move |s| s.bg(danger.opacity(0.14)).text_color(danger))
+                    .tooltip(|window, cx| {
+                        gpui_kit::component::tooltip::Tooltip::new("删除行").build(window, cx)
+                    })
+                    .child(svg_icon(ICON_TRASH))
+                    .on_mouse_down(MouseButton::Left, move |_, _, cx| {
+                        cx.stop_propagation();
+                        entity.update(cx, |state, cx| {
+                            state.table_menu_action(TableEdit::RemoveRow, cx);
+                        });
+                    })
+                    .into_any_element(),
+            );
+        }
+    }
+
+    let _ = hover;
     let entity = state.clone();
     Some(
         deferred(
@@ -415,25 +845,76 @@ pub(crate) fn render_menu(
                     div()
                         .id("block-editor-table-menu")
                         .occlude()
-                        .min_w(px(220.))
-                        .p_1()
+                        .flex()
+                        .items_center()
+                        .gap_0p5()
+                        .p(px(3.))
                         .bg(bg)
                         .text_color(fg)
-                        .text_sm()
                         .border_1()
                         .border_color(border)
-                        .rounded(px(6.))
+                        .rounded(px(8.))
                         .shadow_md()
+                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                         .on_mouse_down_out(move |_, _, cx| {
                             entity.update(cx, |state, cx| state.close_table_menu(cx));
                         })
-                        .children(items)
-                        .children(align_row),
+                        .children(children),
                 ),
         )
-        .with_priority(1)
+        .with_priority(2)
         .into_any_element(),
     )
+}
+
+/// Floating labels (`+` / `+ 添加行`) inside visible dashed add areas.
+pub(crate) fn render_overlays(
+    state: &Entity<BlockEditorState>,
+    window: &Window,
+    cx: &App,
+) -> Vec<AnyElement> {
+    use gpui::{anchored, deferred};
+
+    let s = state.read(cx);
+    let theme = cx.theme();
+    let mut out = Vec::new();
+    let mouse = window.mouse_position();
+
+    for area in s.table_add_areas_at(mouse) {
+        let lit = s.table_add_hover == Some((area.table, area.kind));
+        let ink = if lit {
+            theme.accent_foreground
+        } else {
+            theme.muted_foreground
+        };
+        let label = match (area.compact, area.kind) {
+            (false, TableAddKind::Row(_)) => "+ 添加行",
+            (false, TableAddKind::Column(_)) => "+ 添加列",
+            (true, _) => "+",
+        };
+        out.push(
+            deferred(
+                anchored()
+                    .position(area.bounds.origin)
+                    .position_mode(gpui::AnchoredPositionMode::Window)
+                    .child(
+                        div()
+                            .w(area.bounds.size.width)
+                            .h(area.bounds.size.height)
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .text_xs()
+                            .text_color(ink)
+                            .child(label),
+                    ),
+            )
+            .with_priority(1)
+            .into_any_element(),
+        );
+    }
+
+    out
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -557,39 +1038,46 @@ pub(crate) fn controls(
     };
 
     let controls = div()
-            .id(("table-copy-controls", table_key))
-            .occlude()
-            .flex()
-            .items_center()
-            .gap_0p5()
-            .px(px(3.))
-            .py_0p5()
-            .rounded(px(5.))
-            .bg(theme.popover.opacity(0.35))
-            .border_1()
-            .border_color(theme.border.opacity(0.65))
-            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-            .when(show_copy, |row| {
-                row.child(copy_button(
-                    "copy-table-md",
-                    "MD",
-                    "复制为 Markdown 表格",
-                    "已复制 Markdown",
-                    TableCopyFormat::Markdown,
-                ))
-                .child(copy_button(
-                    "copy-table-tsv",
-                    "TSV",
-                    "复制为表格文本（可粘贴到 Excel）",
-                    "已复制 TSV",
-                    TableCopyFormat::Tsv,
-                ))
-            });
+        .id(("table-copy-controls", table_key))
+        .occlude()
+        .flex()
+        .items_center()
+        .gap_0p5()
+        .px(px(3.))
+        .py_0p5()
+        .rounded(px(5.))
+        .bg(theme.popover.opacity(0.35))
+        .border_1()
+        .border_color(theme.border.opacity(0.65))
+        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+        .when(show_copy, |row| {
+            row.child(copy_button(
+                "copy-table-md",
+                "MD",
+                "复制为 Markdown 表格",
+                "已复制 Markdown",
+                TableCopyFormat::Markdown,
+            ))
+            .child(copy_button(
+                "copy-table-tsv",
+                "TSV",
+                "复制为表格文本（可粘贴到 Excel）",
+                "已复制 TSV",
+                TableCopyFormat::Tsv,
+            ))
+        });
     Some(if foldable {
-        div().flex().justify_end().pb(px(2.))
+        div()
+            .flex()
+            .justify_end()
+            .pb(px(2.))
             .child(controls.child(super::element::content_fold_button(state, table, "表格", cx)))
             .into_any_element()
     } else {
-        controls.absolute().top(px(4.)).right(px(4.)).into_any_element()
+        controls
+            .absolute()
+            .top(px(4.))
+            .right(px(4.))
+            .into_any_element()
     })
 }

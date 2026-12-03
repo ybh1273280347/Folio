@@ -489,6 +489,292 @@ impl BlockEditorModel {
         Ok(true)
     }
 
+    /// Insert an empty row at `at` (`0..=rows`) in `table` in one undo step.
+    pub fn insert_table_row_at(
+        &mut self,
+        table: BlockId,
+        at: usize,
+    ) -> Result<bool, CommandError> {
+        if matches!(self.doc.kind(table), Some(BlockKindData::HtmlTable(_))) {
+            let rows = self.doc.children(table).len();
+            if rows == 0 {
+                return Ok(false);
+            }
+            let (line, edit) = if at >= rows {
+                (TableLine::Row(rows - 1), TableEdit::AddRowBelow)
+            } else {
+                (TableLine::Row(at), TableEdit::AddRowAbove)
+            };
+            return self.edit_html_table(table, line, edit);
+        }
+        let grid = grid(&self.doc, table);
+        let rows = grid.len();
+        let cols = grid.iter().map(Vec::len).max().unwrap_or(0);
+        if rows == 0 || cols == 0 {
+            return Ok(false);
+        }
+        let at = at.min(rows);
+        self.transact(EditOrigin::Command("table_insert_row"), |tx| {
+            let row = empty_row(cols);
+            let mut ids = Vec::new();
+            row.ids(&mut ids);
+            tx.insert(table, at, vec![row])?;
+            let caret_cell = ids[1];
+            Ok(Some(BlockSelection::caret(BlockPosition::new(caret_cell, 0))))
+        })?;
+        Ok(true)
+    }
+
+    /// Insert an empty column at `at` (`0..=cols`) in `table` in one undo step.
+    pub fn insert_table_column_at(
+        &mut self,
+        table: BlockId,
+        at: usize,
+    ) -> Result<bool, CommandError> {
+        if matches!(self.doc.kind(table), Some(BlockKindData::HtmlTable(_))) {
+            let cols = grid(&self.doc, table).iter().map(Vec::len).max().unwrap_or(0);
+            if cols == 0 {
+                return Ok(false);
+            }
+            let (line, edit) = if at >= cols {
+                (TableLine::Column(cols - 1), TableEdit::AddColumnRight)
+            } else {
+                (TableLine::Column(at), TableEdit::AddColumnLeft)
+            };
+            return self.edit_html_table(table, line, edit);
+        }
+        let grid = grid(&self.doc, table);
+        let cols = grid.iter().map(Vec::len).max().unwrap_or(0);
+        let row_ids = self.doc.children(table).to_vec();
+        if row_ids.is_empty() || cols == 0 {
+            return Ok(false);
+        }
+        let at = at.min(cols);
+        let mut aligns = aligns(&self.doc, table);
+        aligns.resize(cols, ColumnAlign::default());
+        self.transact(EditOrigin::Command("table_insert_column"), |tx| {
+            let mut caret_cell = None;
+            for (ri, row) in row_ids.iter().enumerate() {
+                let new = empty_cell();
+                if ri == 0 {
+                    caret_cell = Some(new.id);
+                }
+                let idx = at.min(tx.doc.children(*row).len());
+                tx.insert(*row, idx, vec![new])?;
+            }
+            aligns.insert(at.min(aligns.len()), ColumnAlign::default());
+            tx.set_kind(table, BlockKindData::Table { aligns: aligns.clone() })?;
+            Ok(caret_cell.map(|c| BlockSelection::caret(BlockPosition::new(c, 0))))
+        })?;
+        Ok(true)
+    }
+
+    /// Move row `from` to drop boundary `slot` (`0..=rows`) in one undo step.
+    pub fn move_table_row(
+        &mut self,
+        table: BlockId,
+        from: usize,
+        slot: usize,
+    ) -> Result<bool, CommandError> {
+        if !matches!(self.doc.kind(table), Some(BlockKindData::Table { .. })) {
+            return Ok(false);
+        }
+        let row_ids = self.doc.children(table).to_vec();
+        let rows = row_ids.len();
+        if from >= rows || slot > rows {
+            return Ok(false);
+        }
+        let target = if slot > from { slot - 1 } else { slot };
+        if target == from || target >= rows {
+            return Ok(false);
+        }
+        let moved_row = row_ids[from];
+        let caret_in_table = self
+            .current_cell()
+            .is_some_and(|(t, _)| t == table);
+        let first_cell = self.doc.children(moved_row).first().copied();
+        self.transact(EditOrigin::Command("table_move_row"), |tx| {
+            tx.move_block(moved_row, table, target)?;
+            if caret_in_table && let Some(cell) = first_cell {
+                Ok(Some(BlockSelection::caret(BlockPosition::new(cell, 0))))
+            } else {
+                Ok(None)
+            }
+        })?;
+        Ok(true)
+    }
+
+    /// Move column `from` to drop boundary `slot` (`0..=cols`) in one undo step.
+    pub fn move_table_column(
+        &mut self,
+        table: BlockId,
+        from: usize,
+        slot: usize,
+    ) -> Result<bool, CommandError> {
+        if !matches!(self.doc.kind(table), Some(BlockKindData::Table { .. })) {
+            return Ok(false);
+        }
+        let g = grid(&self.doc, table);
+        let cols = g.iter().map(Vec::len).max().unwrap_or(0);
+        let row_ids = self.doc.children(table).to_vec();
+        if from >= cols || slot > cols || row_ids.is_empty() {
+            return Ok(false);
+        }
+        let target = if slot > from { slot - 1 } else { slot };
+        if target == from || target >= cols {
+            return Ok(false);
+        }
+        let mut aligns = aligns(&self.doc, table);
+        aligns.resize(cols, ColumnAlign::default());
+        let caret_in_table = self
+            .current_cell()
+            .is_some_and(|(t, _)| t == table);
+        let first_cell = g.first().and_then(|r| r.get(from).copied());
+        self.transact(EditOrigin::Command("table_move_column"), |tx| {
+            for row in &row_ids {
+                let children = tx.doc.children(*row);
+                if from < children.len() {
+                    let cell_id = children[from];
+                    let clamped_target = target.min(children.len() - 1);
+                    tx.move_block(cell_id, *row, clamped_target)?;
+                }
+            }
+            let moved_align = aligns.remove(from);
+            aligns.insert(target.min(aligns.len()), moved_align);
+            tx.set_kind(table, BlockKindData::Table { aligns: aligns.clone() })?;
+            if caret_in_table && let Some(cell) = first_cell {
+                Ok(Some(BlockSelection::caret(BlockPosition::new(cell, 0))))
+            } else {
+                Ok(None)
+            }
+        })?;
+        Ok(true)
+    }
+
+    /// Delete body row `row` (`row > 0`) directly without selecting text.
+    pub fn remove_table_row(
+        &mut self,
+        table: BlockId,
+        row: usize,
+    ) -> Result<bool, CommandError> {
+        if !matches!(self.doc.kind(table), Some(BlockKindData::Table { .. })) {
+            return Ok(false);
+        }
+        let g = grid(&self.doc, table);
+        let rows = g.len();
+        if row == 0 || row >= rows {
+            return Ok(false);
+        }
+        let fallback_cell = if row + 1 < rows {
+            g[row + 1].first().copied()
+        } else {
+            g[row - 1].first().copied()
+        };
+        let removed_cells = &g[row];
+        let selection_in_removed = self
+            .current_cell()
+            .is_some_and(|(_, cell)| removed_cells.contains(&cell));
+        self.transact(EditOrigin::Command("table_remove_row"), |tx| {
+            tx.remove(table, row..row + 1)?;
+            if selection_in_removed && let Some(cell) = fallback_cell {
+                Ok(Some(BlockSelection::caret(BlockPosition::new(cell, 0))))
+            } else {
+                Ok(None)
+            }
+        })?;
+        Ok(true)
+    }
+
+    /// Delete column `col` directly without selecting text. Deleting the last
+    /// remaining column removes the table cleanly.
+    pub fn remove_table_column(
+        &mut self,
+        table: BlockId,
+        col: usize,
+    ) -> Result<bool, CommandError> {
+        if !matches!(self.doc.kind(table), Some(BlockKindData::Table { .. })) {
+            return Ok(false);
+        }
+        let g = grid(&self.doc, table);
+        let cols = g.iter().map(Vec::len).max().unwrap_or(0);
+        let row_ids = self.doc.children(table).to_vec();
+        if cols == 0 || col >= cols {
+            return Ok(false);
+        }
+        if cols == 1 {
+            self.set_selection(BlockSelection::Blocks {
+                anchor: table,
+                head: table,
+            })?;
+            return self.run(super::command::EditorCommand::DeleteSelection);
+        }
+        let mut aligns = aligns(&self.doc, table);
+        aligns.resize(cols, ColumnAlign::default());
+        let selection_in_removed = self
+            .current_cell()
+            .is_some_and(|(t, cell)| {
+                t == table && g.iter().any(|r| r.get(col) == Some(&cell))
+            });
+        let fallback_cell = g
+            .first()
+            .and_then(|r| {
+                if col + 1 < r.len() {
+                    r.get(col + 1).copied()
+                } else {
+                    r.get(col.saturating_sub(1)).copied()
+                }
+            });
+        self.transact(EditOrigin::Command("table_remove_column"), |tx| {
+            for row in &row_ids {
+                let len = tx.doc.children(*row).len();
+                if col < len {
+                    tx.remove(*row, col..col + 1)?;
+                }
+            }
+            if col < aligns.len() {
+                aligns.remove(col);
+            }
+            tx.set_kind(table, BlockKindData::Table { aligns: aligns.clone() })?;
+            if selection_in_removed && let Some(cell) = fallback_cell {
+                Ok(Some(BlockSelection::caret(BlockPosition::new(cell, 0))))
+            } else {
+                Ok(None)
+            }
+        })?;
+        Ok(true)
+    }
+
+    /// Set column `col`'s alignment directly without changing caret or selection.
+    pub fn set_table_column_align(
+        &mut self,
+        table: BlockId,
+        col: usize,
+        align: ColumnAlign,
+    ) -> Result<bool, CommandError> {
+        if !matches!(self.doc.kind(table), Some(BlockKindData::Table { .. })) {
+            return Ok(false);
+        }
+        let cols = grid(&self.doc, table)
+            .iter()
+            .map(Vec::len)
+            .max()
+            .unwrap_or(0);
+        if col >= cols {
+            return Ok(false);
+        }
+        let mut aligns = aligns(&self.doc, table);
+        aligns.resize(cols, ColumnAlign::default());
+        if aligns[col] == align {
+            return Ok(false);
+        }
+        aligns[col] = align;
+        self.transact(EditOrigin::Command("table_align_column"), |tx| {
+            tx.set_kind(table, BlockKindData::Table { aligns: aligns.clone() })?;
+            Ok(None)
+        })?;
+        Ok(true)
+    }
+
     /// Enter in a cell (D13). Returns `false` when the caret is not in a
     /// cell. Each branch is one undo step:
     /// - a body row whose cells are all empty: remove it and leave the
