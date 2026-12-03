@@ -13,7 +13,6 @@ use std::collections::HashMap;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 const DEFAULT_PROJECT_ID: &str = "__folio_default";
-const TRASH_ROW_HEIGHT: f32 = 48.;
 
 struct GroupFold {
     from: f32,
@@ -283,17 +282,19 @@ struct TrashType {
     body: f32,
     meta: f32,
     micro: f32,
+    row_height: f32,
 }
 
 impl TrashType {
     fn from_ui_font(base: u8) -> Self {
         let s = f32::from(base);
         Self {
-            heading: (s + 4.0).clamp(15.0, 20.0),
-            title: s.max(12.0),
-            body: (s - 1.0).max(11.0),
-            meta: (s - 2.0).max(10.5),
-            micro: (s - 3.0).max(9.5),
+            heading: (s + 6.0).max(18.0),
+            title: (s + 1.5).max(14.0),
+            body: s.max(13.0),
+            meta: (s - 1.0).max(12.0),
+            micro: (s - 2.0).max(11.5),
+            row_height: (s * 2.4 + 14.0).max(48.0),
         }
     }
 }
@@ -1429,7 +1430,7 @@ impl Workspace {
                 None
             } else {
                 // Keep rows at full height behind an animated clip so siblings slide smoothly.
-                let height = rows.len() as f32 * TRASH_ROW_HEIGHT * progress;
+                let height = rows.len() as f32 * t.row_height * progress;
                 Some(
                     div()
                         .relative()
@@ -1439,7 +1440,7 @@ impl Workspace {
                         .h(px(height))
                         .overflow_hidden()
                         .children(rows.into_iter().enumerate().map(|(i, row)| {
-                            let reveal = (height / TRASH_ROW_HEIGHT - i as f32).clamp(0., 1.);
+                            let reveal = (height / t.row_height - i as f32).clamp(0., 1.);
                             row.opacity(0.55 + 0.45 * reveal)
                         }))
                         .when(!opening, |clip| {
@@ -1623,7 +1624,7 @@ impl Workspace {
         div()
             .id(row_id)
             .group(row_group)
-            .h(px(TRASH_ROW_HEIGHT))
+            .h(px(t.row_height))
             .flex_shrink_0()
             .px(px(14.))
             .when(show_divider, |row| {

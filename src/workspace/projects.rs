@@ -717,6 +717,8 @@ impl Workspace {
             return None;
         }
         let palette = self.settings.theme.palette;
+        let ui_font = f32::from(self.settings.interface_font_size);
+        let row_height = (ui_font + 18.0).max(32.0);
         let query = self
             .project_menu
             .search
@@ -746,7 +748,7 @@ impl Workspace {
             div()
                 .px_3()
                 .py_4()
-                .text_xs()
+                .text_size(px(ui_font))
                 .text_color(muted)
                 .child(crate::i18n::workspace::NO_PROJECTS_YET.get())
                 .into_any_element()
@@ -754,7 +756,7 @@ impl Workspace {
             div()
                 .px_3()
                 .py_4()
-                .text_xs()
+                .text_size(px(ui_font))
                 .text_color(muted)
                 .child(crate::i18n::workspace::NO_MATCHING_PROJECTS.get())
                 .into_any_element()
@@ -793,7 +795,7 @@ impl Workspace {
 
                     div()
                         .id(SharedString::from(format!("project-menu-item-{}", project.id)))
-                        .h(px(32.))
+                        .h(px(row_height))
                         .px_2()
                         .rounded(px(6.))
                         .flex()
@@ -832,7 +834,7 @@ impl Workspace {
                             div()
                                 .flex_1()
                                 .min_w_0()
-                                .text_xs()
+                                .text_size(px(ui_font))
                                 .when(is_active, |el| el.font_medium())
                                 .text_color(text)
                                 .text_ellipsis()
@@ -923,7 +925,7 @@ impl Workspace {
                     .border_color(palette.divider())
                     .child(
                         crate::ui::SearchField::new("project-menu-search", &self.project_menu.search)
-                            .text_size(px(12.5)),
+                            .text_size(px((ui_font - 0.5).max(12.0))),
                     ),
             )
             .child(list_body)
@@ -935,14 +937,14 @@ impl Workspace {
                     .child(
                         div()
                             .id("project-menu-add")
-                            .h(px(30.))
+                            .h(px((ui_font + 16.0).max(30.0)))
                             .px_2()
                             .rounded(px(6.))
                             .flex()
                             .items_center()
                             .gap_2()
                             .cursor_pointer()
-                            .text_xs()
+                            .text_size(px(ui_font))
                             .text_color(muted)
                             .hover(move |s| s.bg(hover_bg).text_color(text))
                             .on_click(cx.listener(|app, _, window, cx| {
