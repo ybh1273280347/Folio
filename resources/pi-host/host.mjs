@@ -231,8 +231,8 @@ async function createRecord(cwd, manager, replacement) {
     createCodemodeExtension({ mode: 'on' }), createToolSearchExtension(), createMcpExtension({
       loadConfig: ctx => {
         const config = loadMcpConfig({ agentDir: getAgentDir(), cwd: ctx.cwd, projectTrusted: ctx.isProjectTrusted() });
-        // Folio's native tool replaces this AI Studio transport. The shared Pi config still supplies its token.
-        config.servers = config.servers.filter(({ name, config }) => !(name === 'paddleocr'
+        // Filter Folio's tool set at startup. The shared config still supplies the native OCR token.
+        config.servers = config.servers.filter(({ name, config }) => name !== 'magpie-image' && !(name === 'paddleocr'
           && config.env?.PADDLEOCR_MCP_PPOCR_SOURCE === 'aistudio'
           && config.args?.some(arg => arg.startsWith('paddleocr-mcp'))));
         return config;
