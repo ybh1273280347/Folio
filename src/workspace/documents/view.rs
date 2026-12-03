@@ -653,7 +653,7 @@ impl Workspace {
                         };
                         let mut settings = app.settings.clone();
                         settings.editor_font_size =
-                            (settings.editor_font_size as i16 + delta).clamp(11, 26) as u8;
+                            crate::model::adjust_body_font_size(settings.editor_font_size, delta);
                         app.apply_settings(settings, window, cx);
                         app.editor_zoom_hud.show(
                             app.settings.editor_font_size,
@@ -677,11 +677,7 @@ impl Workspace {
                             .bordered(false)
                             .size_full()
                             .text_size(px(self.settings.editor_font_size as f32))
-                            .font_family(if self.settings.editor_font.is_empty() {
-                                SharedString::from("Consolas")
-                            } else {
-                                self.settings.editor_font.clone().into()
-                            }),
+                            .font_family(crate::model::monospace_family(&self.settings.editor_font).to_owned()),
                     ),
             )
             .when(document.buffer.char_count() > 0, |area| {

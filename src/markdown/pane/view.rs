@@ -86,11 +86,7 @@ impl Render for MarkdownPane {
                 .appearance(false)
                 .bordered(false)
                 .size_full()
-                .font_family(if self.settings.editor_font.is_empty() {
-                    SharedString::from("Consolas")
-                } else {
-                    self.settings.editor_font.clone().into()
-                })
+                .font_family(crate::model::monospace_family(&self.settings.editor_font).to_owned())
                 .text_size(px(self.settings.editor_font_size as f32))
                 .on_paste(move |item, window, cx| {
                     pane.update(cx, |pane, cx| pane.handle_source_paste(item, window, cx))
@@ -1272,7 +1268,7 @@ impl Render for MarkdownPane {
                             -1
                         };
                         pane.settings.markdown_font_size =
-                            (pane.settings.markdown_font_size as i16 + delta).clamp(11, 26) as u8;
+                            crate::model::adjust_body_font_size(pane.settings.markdown_font_size, delta);
                         pane.visual_editor.update(cx, |editor, cx| {
                             let body_size = px(pane.settings.markdown_font_size as f32);
                             editor.set_code_styles(

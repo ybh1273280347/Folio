@@ -1284,8 +1284,7 @@ impl Workspace {
                 }
                 MarkdownEvent::UpdateTextColorPresets(presets) => {
                     let mut settings = app.settings.clone();
-                    settings.text_color_presets =
-                        crate::model::sanitize_text_color_presets(presets.clone());
+                    settings.text_color_presets.clone_from(presets);
                     app.apply_settings(settings, window, cx);
                 }
                 MarkdownEvent::OpenMermaidLightbox { tree, image } => {

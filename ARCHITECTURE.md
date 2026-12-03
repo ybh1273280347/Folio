@@ -35,7 +35,7 @@ flowchart LR
 | 标签、批注与撤销 | [tags/](src/tags/)、[annotations/](src/annotations/) | 标签查询、变更与撤销规则由 `tags` 管理。批注记录、定位和文件搬移由 `annotations` 管理。Workspace 与面板负责把结果反映到文件树、编辑区或阅读区。 |
 | 知识库索引、搜索与 PDF 精修 | [rag/](src/rag/)、[workspace/panels/kb.rs](src/workspace/panels/kb.rs)、[kb/jobs.rs](src/workspace/panels/kb/jobs.rs) | `rag` 管索引、检索、解析与 OCR。知识库面板及其任务模块共同管理搜索、PDF 进度和封面状态，对工作区其他模块提供刷新、取消和结果发布入口。 |
 | AI 会话、工具和取消 | [ai/](src/ai/)、[workspace/tools/](src/workspace/tools/)、[pi-host/](resources/pi-host/) | Rust AI 层负责面板、会话视图和消息路由。Node 负责 Pi 会话和工具注册。Workspace 工具模块持有待完成的请求，按通道分派，取得当前项目、文档或画布后调用对应功能。 |
-| 设置、主题、文案与终端 | [preferences.rs](src/preferences.rs)、[storage.rs](src/storage.rs)、[workspace/appearance.rs](src/workspace/appearance.rs)、[i18n/](src/i18n/)、[terminal/](src/terminal/) | 设置视图产生变更，`storage` 读取和迁移持久化设置，Workspace 同步各面板。共用配色与 UI 组件见 [theme.rs](src/theme.rs) 和 [ui/](src/ui/)。终端会话、ConPTY 与退出清理由终端模块负责。 |
+| 设置、主题、文案与终端 | [model.rs](src/model.rs)、[preferences.rs](src/preferences.rs)、[storage.rs](src/storage.rs)、[workspace/appearance.rs](src/workspace/appearance.rs) | `AppSettings` 定义默认值和显示范围。`storage` 负责旧设置迁移，界面和快捷操作使用相同范围，Workspace 应用变更并同步各面板。[theme.rs](src/theme.rs) 将设置投影到全局主题。[i18n/](src/i18n/) 与 [terminal/](src/terminal/) 分别负责文案和终端生命周期。 |
 
 新增代码先按行为归属现有模块。模块目录收纳同一功能的实现、状态和测试。顶层共享组件服务于实际存在的多个调用方。只有 Workspace 才掌握当前窗口和文档上下文，功能层通过参数获得需要的路径、源内容或快照。
 
@@ -114,4 +114,3 @@ node --test resources/pi-host/test/drawio-plugin.test.mjs
 | 待收敛的边界 | 主要改动位置 | 验收行为 |
 | --- | --- | --- |
 | 知识库索引、查询与 OCR | [rag/pipeline.rs](src/rag/pipeline.rs)、[rag/store.rs](src/rag/store.rs)、[kb/jobs.rs](src/workspace/panels/kb/jobs.rs) | 按同步、查询、OCR 各自的生命周期明确输入和结果。验证索引重建保留 OCR 忽略记录、未保存草稿参与查询、取消任务后面板状态正确。 |
-| 设置与显示规则 | [model.rs](src/model.rs)、[preferences.rs](src/preferences.rs)、[theme.rs](src/theme.rs)、[workspace/appearance.rs](src/workspace/appearance.rs) | 让设置读取、界面修改与应用使用同一份默认值和规范化规则。核对旧偏好文件、即时预览与持久化往返。 |

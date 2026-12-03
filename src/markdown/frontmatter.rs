@@ -901,11 +901,7 @@ pub(crate) fn render_preview(
     let accent = gpui_kit::rgb(palette.accent);
     let row_hover = gpui_kit::rgb(palette.text).opacity(if dark { 0.04 } else { 0.025 });
     let subtle_tint = gpui_kit::rgb(palette.text).opacity(if dark { 0.045 } else { 0.022 });
-    let mono_font: SharedString = if editor_font.is_empty() {
-        SharedString::from("Consolas")
-    } else {
-        editor_font.to_owned().into()
-    };
+    let mono_font: SharedString = crate::model::monospace_family(editor_font).to_owned().into();
 
     let body_px = f32::from(window.text_style().font_size.to_pixels(window.rem_size())).max(12.0);
     let key_px = (body_px * 0.82).max(11.0);

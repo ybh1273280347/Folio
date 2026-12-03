@@ -205,7 +205,7 @@ impl Workspace {
         hub::RightPanelHubProps {
             query: self.right_panel.search.read(cx).value().to_string(),
             selected_index: self.right_panel.selected,
-            panel_width: self.settings.terminal.panel_width.clamp(280., 1600.),
+            panel_width: self.settings.terminal.panel_width,
             preview_open: self.build.panel_visibility().preview,
             logs_open: self.build.panel_visibility().logs,
             zen_mode: self.zen_mode,
@@ -249,7 +249,7 @@ impl Workspace {
                 self.open_right_panel(RightPanelView::Graph, window, cx);
             }
             RightPanelAction::NewSplitPage => {
-                let target_width = self.settings.terminal.panel_width.clamp(280., 1600.);
+                let target_width = self.settings.terminal.panel_width;
                 self.close_right_panel_immediate(window, cx);
                 if let Err(error) = self.new_markdown_split(Some(target_width), window, cx) {
                     self.report(error, cx);

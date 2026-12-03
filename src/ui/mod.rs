@@ -10,7 +10,7 @@ pub use menu::{
 };
 pub use surface::{popover_card, scrollbar_vertical, tooltip};
 
-use crate::theme::color as rgb;
+use crate::{model::DEFAULT_SANS_FONT, theme::color as rgb};
 use gpui_kit::{
     assets::{IconName, icon_assets},
     base::StyledExt,
@@ -24,17 +24,12 @@ pub fn init(cx: &mut App) {
     menu::init(cx);
 }
 
-pub const DEFAULT_SANS_FONT: &str = "Segoe UI";
 pub const TITLEBAR_HEIGHT: f32 = 40.0;
 pub const PANE_HEADER_HEIGHT: f32 = 36.0;
 pub const TAB_HEIGHT: f32 = 27.0;
 
 pub fn sans_font(family: &str) -> SharedString {
-    if family.trim().is_empty() {
-        DEFAULT_SANS_FONT.into()
-    } else {
-        family.trim().to_owned().into()
-    }
+    crate::model::sans_family(family).to_owned().into()
 }
 
 /// Read the current draft only when clicked; feedback belongs to this document's button.

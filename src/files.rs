@@ -190,13 +190,10 @@ pub fn format_extra_text_extensions(extensions: &[String]) -> String {
 }
 
 pub fn set_extra_text_extensions(extensions: &[String]) {
-    let sanitized: BTreeSet<String> = extensions
-        .iter()
-        .filter_map(|item| normalize_extra_extension(item))
-        .collect();
+    // The settings decoder and text field both supply normalized extensions.
     *extra_text_extensions_store()
         .write()
-        .expect("extra text extensions lock poisoned") = sanitized;
+        .expect("extra text extensions lock poisoned") = extensions.iter().cloned().collect();
 }
 
 pub fn supported_dialog_extensions() -> Vec<String> {
