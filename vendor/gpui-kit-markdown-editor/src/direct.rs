@@ -16,8 +16,27 @@ use gpui_kit::base::text::editor_host::{
     BlockNode, BlockState, CodeBlock, InlineNode, Paragraph, Span, Table,
 };
 
+/// Live image size preview during a drag, injected into projection without
+/// mutating the document AST or undo history.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct ImageResizeOverride {
+    pub(crate) block: BlockId,
+    pub(crate) offset: usize,
+    pub(crate) width: gpui::Pixels,
+    pub(crate) height: gpui::Pixels,
+}
+
 /// A paragraph holding `inline`, keyed by `id`.
 pub(crate) fn paragraph(inline: &InlineText, id: BlockId, placeholders: bool) -> Paragraph {
+    paragraph_with_image_override(inline, id, placeholders, None)
+}
+
+pub(crate) fn paragraph_with_image_override(
+    inline: &InlineText,
+    id: BlockId,
+    placeholders: bool,
+    image_override: Option<ImageResizeOverride>,
+) -> Paragraph {
     let mut paragraph = Paragraph::default();
     let mut backgrounds: Vec<(std::ops::Range<usize>, gpui::Hsla)> = Vec::new();
     for (range, mark, atom) in inline.pieces() {
@@ -35,7 +54,17 @@ pub(crate) fn paragraph(inline: &InlineText, id: BlockId, placeholders: bool) ->
             Some(InlineAtom::Image(image)) if placeholders => {
                 paragraph.push(image_placeholder(image).marks(vec![(0..1, mark)]))
             }
-            Some(InlineAtom::Image(image)) => paragraph.push(InlineNode::image(image.clone())),
+            Some(InlineAtom::Image(image)) => {
+                let mut image = image.clone();
+                if let Some(ov) = image_override
+                    && ov.block == id
+                    && ov.offset == range.start
+                {
+                    image.width = Some(ov.width.into());
+                    image.height = Some(ov.height.into());
+                }
+                paragraph.push(InlineNode::image(image));
+            }
             Some(InlineAtom::Custom(node)) => {
                 let node = InlineNode::custom(node.clone());
                 let len = node.text().len();
@@ -84,6 +113,7 @@ pub(crate) struct NodeCache {
     /// Present image atoms as text placeholders: nothing is resolved,
     /// decoded or loaded (`ImagePolicy::Placeholder`).
     pub(crate) placeholders: bool,
+    pub(crate) image_override: Option<ImageResizeOverride>,
     nodes: HashMap<BlockId, (u64, BlockNode)>,
     rows: HashMap<BlockId, (u64, Vec<Paragraph>)>,
     /// Nodes and rows built (not reused), for the perf tests (D9).
@@ -97,6 +127,13 @@ impl NodeCache {
         if self.nodes.len() + self.rows.len() > 2 * doc.len() + 64 {
             self.nodes.retain(|id, _| doc.get(*id).is_some());
             self.rows.retain(|id, _| doc.get(*id).is_some());
+        }
+    }
+
+    pub(crate) fn invalidate_path(&mut self, path: &[BlockId]) {
+        for id in path {
+            self.nodes.remove(id);
+            self.rows.remove(id);
         }
     }
 
@@ -129,7 +166,12 @@ impl NodeCache {
                     .children(id)
                     .iter()
                     .map(|cell| match doc.inline(*cell) {
-                        Some(inline) => paragraph(inline, *cell, self.placeholders),
+                        Some(inline) => paragraph_with_image_override(
+                            inline,
+                            *cell,
+                            self.placeholders,
+                            self.image_override,
+                        ),
                         None => paragraph(&InlineText::new(), *cell, self.placeholders),
                     })
                     .collect();
@@ -148,7 +190,12 @@ impl NodeCache {
                 .collect()
         };
         let inline = || match &entry.content {
-            BlockContent::Inline(inline) => paragraph(inline, id, self.placeholders),
+            BlockContent::Inline(inline) => paragraph_with_image_override(
+                inline,
+                id,
+                self.placeholders,
+                self.image_override,
+            ),
             _ => paragraph(&InlineText::new(), id, self.placeholders),
         };
         Some(match &entry.kind {

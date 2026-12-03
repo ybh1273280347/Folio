@@ -36,9 +36,11 @@ use gpui_kit::base::text::{
 
 pub(crate) const CONTEXT: &str = "BlockEditor";
 /// Side of the whole-table corner handle, in px.
+#[cfg(test)]
 pub(crate) const TABLE_HANDLE_SIZE: f32 = 14.;
 /// How far the handle sits up and left of the table frame's corner; the
 /// rest overlaps the corner cell's padding, which has no text.
+#[cfg(test)]
 pub(crate) const TABLE_HANDLE_OUTSET: f32 = 8.;
 
 actions!(
@@ -392,24 +394,40 @@ pub(crate) struct MarqueeSelection {
     pub(crate) from_outer_blank: bool,
 }
 
-/// Preview geometry stays outside the document until mouse-up commits one edit.
+/// Live image resize drag: previews in projection without mutating the document
+/// until mouse-up commits one undoable edit (or Escape cancels).
 #[derive(Clone, Copy)]
 struct ImageResize {
-    start: Point<Pixels>,
-    original: Bounds<Pixels>,
+    pos: BlockPosition,
+    side: f32,
+    both: bool,
+    start_x: Pixels,
+    original_size: gpui::Size<Pixels>,
     max_width: Pixels,
-    preview: Bounds<Pixels>,
+    preview_size: gpui::Size<Pixels>,
 }
 
 impl ImageResize {
-    fn bounds_at(self, at: Point<Pixels>) -> Bounds<Pixels> {
-        let delta = at - self.start;
-        let original = self.original.size;
-        let ratio = original.height / original.width;
-        // The dragged corner moves half the total size change around the fixed center.
-        let width = (original.width + 2. * (delta.x + delta.y * ratio) / (1. + ratio * ratio))
-            .clamp(px(16.).min(original.width), self.max_width);
-        Bounds::centered_at(self.original.center(), size(width, width * ratio))
+    fn size_at(self, at: Point<Pixels>) -> gpui::Size<Pixels> {
+        let mut delta = (at.x - self.start_x) * self.side;
+        if self.both {
+            delta *= 2.0;
+        }
+        let ratio = (self.original_size.height / self.original_size.width).max(0.01);
+        let min_w = px(48.).min(self.original_size.width);
+        let mut width = (self.original_size.width + delta).clamp(min_w, self.max_width);
+        if (self.max_width - width).abs() <= px(4.) {
+            width = self.max_width;
+        }
+        size(width, width * ratio)
+    }
+
+    fn label(self) -> String {
+        let max_w = f32::from(self.max_width).max(1.0);
+        let pct = ((f32::from(self.preview_size.width) / max_w) * 100.0)
+            .round()
+            .clamp(1.0, 100.0) as u32;
+        format!("{pct}%")
     }
 }
 
@@ -485,7 +503,9 @@ pub struct BlockEditorState {
     /// A press in blank space that becomes a block marquee once dragged past threshold.
     pub(crate) marquee: Option<MarqueeSelection>,
     image_resize: Option<ImageResize>,
-    readonly: bool,
+    hovered_image: Option<BlockPosition>,
+    hovered_image_grip: Option<f32>,
+    pub(crate) readonly: bool,
     image_policy: super::ImagePolicy,
     image_source: Option<Arc<dyn Fn(&gpui::SharedUri) -> gpui::ImageSource + Send + Sync>>,
     submit_policy: SubmitPolicy,
@@ -501,6 +521,12 @@ pub struct BlockEditorState {
     pub(crate) table_menu: Option<super::table_ui::TableMenu>,
     /// The table grips the pointer shows (to repaint on change).
     pub(crate) table_hover: Vec<(BlockId, crate::TableLine)>,
+    /// Visible dashed `+` insertion areas around/between table lines.
+    pub(crate) table_add_visible: Vec<(BlockId, super::table_ui::TableAddKind)>,
+    /// The dashed `+` insertion area directly under the pointer.
+    pub(crate) table_add_hover: Option<(BlockId, super::table_ui::TableAddKind)>,
+    /// Armed or active drag of a row/column grip to reorder lines.
+    pub(crate) table_line_drag: Option<super::table_ui::TableLineDrag>,
     /// The pointer is on a table grip (grab cursor).
     pub(crate) grip_hover: bool,
     pub(crate) slash_key_handler:
@@ -583,6 +609,8 @@ impl BlockEditorState {
             block_drag: None,
             marquee: None,
             image_resize: None,
+            hovered_image: None,
+            hovered_image_grip: None,
             readonly: false,
             toolbar_hidden: false,
             image_policy: super::ImagePolicy::default(),
@@ -597,6 +625,9 @@ impl BlockEditorState {
             pointer_hand: false,
             table_menu: None,
             table_hover: Vec::new(),
+            table_add_visible: Vec::new(),
+            table_add_hover: None,
+            table_line_drag: None,
             grip_hover: false,
             slash_key_handler: None,
             _subscriptions: subscriptions,
@@ -620,10 +651,10 @@ impl BlockEditorState {
         self.submit_policy = policy;
     }
     pub(crate) fn key_context(&self) -> &'static str {
-        match (
-            self.submit_policy == SubmitPolicy::Enter,
-            self.table_menu.is_some(),
-        ) {
+        let cancelable = self.table_menu.is_some()
+            || self.is_image_resizing()
+            || self.is_table_interacting();
+        match (self.submit_policy == SubmitPolicy::Enter, cancelable) {
             (true, false) => "BlockEditor submit=enter",
             (true, true) => "BlockEditor submit=enter table_menu",
             (false, false) => CONTEXT,
@@ -1297,7 +1328,16 @@ impl BlockEditorState {
     }
 
     /// Window-space bounds of the selected text or table cells.
+    /// Returns `None` during image resize, bare image selection, or table grip
+    /// interactions so the inline text formatting toolbar never pops over them.
     pub fn selection_window_bounds(&self) -> Option<Bounds<Pixels>> {
+        if self.is_image_resizing()
+            || self.selected_image().is_some()
+            || self.table_menu.is_some()
+            || self.is_table_interacting()
+        {
+            return None;
+        }
         let frame = self.frame.borrow();
         match self.model.selection {
             BlockSelection::Text { anchor, head } if anchor != head => {
@@ -2376,6 +2416,8 @@ impl BlockEditorState {
     pub(crate) fn snapshot(&mut self) -> Rc<Snapshot> {
         self.projection
             .set_placeholders(self.image_policy == super::ImagePolicy::Placeholder);
+        self.projection
+            .set_image_override(self.active_image_override(), &self.model.doc);
         self.projection.snapshot(&self.model.doc)
     }
 
@@ -2667,7 +2709,7 @@ impl BlockEditorState {
         }, cx);
     }
 
-    fn edit(
+    pub(crate) fn edit(
         &mut self,
         origin: EditOrigin,
         f: impl FnOnce(&mut BlockEditorModel) -> Result<(), CommandError>,
@@ -2687,7 +2729,7 @@ impl BlockEditorState {
         }
     }
 
-    fn end_composition(&mut self) {
+    pub(crate) fn end_composition(&mut self) {
         self.marked = None;
         if std::mem::take(&mut self.composition_open) {
             self.model.history.commit_transaction();
@@ -3281,6 +3323,19 @@ impl BlockEditorState {
 
     pub(crate) fn hover_at(&mut self, at: Point<Pixels>, secondary: bool, cx: &mut Context<Self>) {
         self.hover_table(at, cx);
+        let next_image = if self.readonly || self.image_policy == super::ImagePolicy::Placeholder {
+            None
+        } else {
+            self.image_at(at).map(|(pos, _)| pos)
+        };
+        let next_image_grip = self
+            .image_resize_grip_hit_with_hover(at, next_image)
+            .map(|(_, side, _, _)| side);
+        if next_image != self.hovered_image || next_image_grip != self.hovered_image_grip {
+            self.hovered_image = next_image;
+            self.hovered_image_grip = next_image_grip;
+            cx.notify();
+        }
         let url = self.link_at(at).map(|(_, _, url)| url);
         let hand = self.task_checkbox_at(at).is_some() || (secondary && url.is_some());
         if hand != self.pointer_hand {
@@ -3470,40 +3525,162 @@ impl BlockEditorState {
             })
     }
 
-    pub(crate) fn image_resize_bounds(&self) -> Option<Bounds<Pixels>> {
+    fn image_at(&self, at: Point<Pixels>) -> Option<(BlockPosition, Bounds<Pixels>)> {
+        let frame = self.frame.borrow();
+        for leaf in &frame.leaves {
+            let lb = leaf.bounds();
+            if at.y < lb.top() - px(4.)
+                || at.y > lb.bottom() + px(4.)
+                || at.x < lb.left() - px(14.)
+                || at.x > lb.right() + px(14.)
+            {
+                continue;
+            }
+            let Some(inline) = self.model.doc.inline(leaf.info.block) else {
+                continue;
+            };
+            for (range, _, atom) in inline.pieces() {
+                if matches!(atom, Some(InlineAtom::Image(_)))
+                    && let Some(bounds) = leaf.atom_bounds(range.start)
+                {
+                    let reach = Bounds::new(
+                        point(bounds.left() - px(10.), bounds.top() - px(2.)),
+                        size(bounds.size.width + px(20.), bounds.size.height + px(4.)),
+                    );
+                    if reach.contains(&at) {
+                        return Some((BlockPosition::new(leaf.info.block, range.start), bounds));
+                    }
+                }
+            }
+        }
+        None
+    }
+
+    fn is_standalone_image(&self, pos: BlockPosition) -> bool {
+        self.model
+            .doc
+            .inline(pos.block)
+            .is_some_and(|inline| inline.len() == ATOM_LEN && pos.offset == 0)
+    }
+
+    pub(crate) fn active_image_override(&self) -> Option<super::direct::ImageResizeOverride> {
+        let drag = self.image_resize?;
+        Some(super::direct::ImageResizeOverride {
+            block: drag.pos.block,
+            offset: drag.pos.offset,
+            width: drag.preview_size.width,
+            height: drag.preview_size.height,
+        })
+    }
+
+    pub(crate) fn is_image_resizing(&self) -> bool {
+        self.image_resize.is_some()
+    }
+
+    pub(crate) fn active_image_resize_label(&self) -> Option<(Bounds<Pixels>, String)> {
+        let drag = self.image_resize?;
+        let bounds = self
+            .frame
+            .borrow()
+            .leaf(drag.pos.block)?
+            .atom_bounds(drag.pos.offset)?;
+        Some((bounds, drag.label()))
+    }
+
+    /// Returns `(pos, bounds, both_sides, selected_or_dragging)` for the image
+    /// that currently shows resize grips (dragging > selected > hovered).
+    pub(crate) fn active_image_for_grips(&self) -> Option<(BlockPosition, Bounds<Pixels>, bool, bool)> {
+        self.active_image_for_grips_with_hover(self.hovered_image)
+    }
+
+    fn active_image_for_grips_with_hover(
+        &self,
+        hovered: Option<BlockPosition>,
+    ) -> Option<(BlockPosition, Bounds<Pixels>, bool, bool)> {
         if self.readonly || self.image_policy == super::ImagePolicy::Placeholder {
             return None;
         }
-        if let Some(drag) = self.image_resize {
-            return Some(drag.preview);
+        let (pos, active_ring) = if let Some(drag) = self.image_resize {
+            (drag.pos, true)
+        } else if let Some((pos, _, _)) = self.selected_image() {
+            (pos, true)
+        } else if let Some(pos) = hovered {
+            (pos, false)
+        } else {
+            return None;
+        };
+        let bounds = self.frame.borrow().leaf(pos.block)?.atom_bounds(pos.offset)?;
+        if bounds.size.width <= Pixels::ZERO || bounds.size.height <= Pixels::ZERO {
+            return None;
         }
-        let (pos, _, _) = self.selected_image()?;
-        self.frame.borrow().leaf(pos.block)?.atom_bounds(pos.offset)
+        Some((pos, bounds, self.is_standalone_image(pos), active_ring))
     }
 
-    pub(crate) fn image_resize_handle(bounds: Bounds<Pixels>) -> Bounds<Pixels> {
-        let side = px(10.);
-        Bounds::new(
-            point(bounds.right() - side, bounds.bottom() - side),
-            size(side, side),
-        )
+    pub(crate) fn image_resize_grips(bounds: Bounds<Pixels>, both: bool) -> Vec<(f32, Bounds<Pixels>)> {
+        let pill_w = px(6.);
+        let inset = px(8.);
+        let pill_h = px(36.).min(bounds.size.height * 0.42);
+        let (w, h, inset) = if pill_h < px(12.) || bounds.size.width < px(28.) {
+            (px(5.), bounds.size.height.min(px(16.)), px(3.))
+        } else {
+            (pill_w, pill_h, inset)
+        };
+        let top = bounds.top() + (bounds.size.height - h) / 2.;
+        let mut out = Vec::with_capacity(if both { 2 } else { 1 });
+        if both {
+            out.push((
+                -1.0,
+                Bounds::new(point(bounds.left() + inset, top), size(w, h)),
+            ));
+        }
+        out.push((
+            1.0,
+            Bounds::new(point(bounds.right() - inset - w, top), size(w, h)),
+        ));
+        out
+    }
+
+    pub(crate) fn image_resize_grip_active(&self, side: f32) -> bool {
+        self.image_resize.is_some_and(|d| d.side == side)
+            || self.hovered_image_grip == Some(side)
+    }
+
+    fn image_resize_grip_hit_with_hover(
+        &self,
+        at: Point<Pixels>,
+        hovered: Option<BlockPosition>,
+    ) -> Option<(BlockPosition, f32, Bounds<Pixels>, bool)> {
+        let (pos, bounds, both, _) = self.active_image_for_grips_with_hover(hovered)?;
+        for (side, grip) in Self::image_resize_grips(bounds, both) {
+            if grip.dilate(px(6.)).contains(&at) {
+                return Some((pos, side, bounds, both));
+            }
+        }
+        None
     }
 
     pub(crate) fn start_image_resize(&mut self, at: Point<Pixels>, cx: &mut Context<Self>) -> bool {
-        let Some(bounds) = self.image_resize_bounds().filter(|bounds| {
-            bounds.size.width > Pixels::ZERO && Self::image_resize_handle(*bounds).contains(&at)
-        }) else {
+        let Some((pos, side, bounds, both)) =
+            self.image_resize_grip_hit_with_hover(at, self.hovered_image)
+        else {
             return false;
         };
         self.end_composition();
+        // Avoid painting a text-selection wash over the image while resizing.
+        if self.selected_image().is_some() {
+            let _ = self.model.set_selection(BlockSelection::caret(pos));
+        }
         let max_width = self.frame.borrow().content.map_or(bounds.size.width, |content| {
             content.size.width.max(bounds.size.width)
         });
         self.image_resize = Some(ImageResize {
-            start: at,
-            original: bounds,
+            pos,
+            side,
+            both,
+            start_x: at.x,
+            original_size: bounds.size,
             max_width,
-            preview: bounds,
+            preview_size: bounds.size,
         });
         cx.notify();
         true
@@ -3513,7 +3690,24 @@ impl BlockEditorState {
         let Some(drag) = self.image_resize.as_mut() else {
             return false;
         };
-        drag.preview = drag.bounds_at(at);
+        let next = drag.size_at(at);
+        if (next.width - drag.preview_size.width).abs() < px(0.5) {
+            return true;
+        }
+        drag.preview_size = next;
+        let block = drag.pos.block;
+        let path = self.model.doc.path(block);
+        self.invalidate_fold_height(&path);
+        cx.notify();
+        true
+    }
+
+    pub(crate) fn cancel_image_resize(&mut self, cx: &mut Context<Self>) -> bool {
+        let Some(drag) = self.image_resize.take() else {
+            return false;
+        };
+        let path = self.model.doc.path(drag.pos.block);
+        self.invalidate_fold_height(&path);
         cx.notify();
         true
     }
@@ -3522,26 +3716,40 @@ impl BlockEditorState {
         let Some(drag) = self.image_resize.take() else {
             return;
         };
-        let dimensions = drag.bounds_at(at).size;
+        let dimensions = drag.size_at(at);
+        let path = self.model.doc.path(drag.pos.block);
+        self.invalidate_fold_height(&path);
         cx.notify();
-        if (dimensions.width - drag.original.size.width).abs() < px(1.) {
+        if (dimensions.width - drag.original_size.width).abs() < px(1.) {
             return;
         }
-        let Some((pos, image, marks)) = self.selected_image() else {
+        let pos = drag.pos;
+        let Some((image, marks)) = self
+            .model
+            .doc
+            .inline(pos.block)
+            .and_then(|inline| {
+                inline.pieces().find_map(|(range, marks, atom)| match atom {
+                    Some(InlineAtom::Image(image)) if range.start == pos.offset => {
+                        Some((image.clone(), marks.clone()))
+                    }
+                    _ => None,
+                })
+            })
+        else {
             return;
         };
-        let mut image = image.clone();
+        let mut image = image;
         image.width = Some(dimensions.width.into());
         image.height = Some(dimensions.height.into());
-        let replacement = InlineText::atom(InlineAtom::Image(image), marks.clone());
-        let selection = self.model.selection().clone();
+        let replacement = InlineText::atom(InlineAtom::Image(image), marks);
         let origin = EditOrigin::Command("resize_image");
         self.edit(
             origin,
             |model| {
                 model.transact(origin, |tx| {
                     tx.replace_text(pos.block, pos.offset..pos.offset + ATOM_LEN, replacement)?;
-                    Ok(Some(selection))
+                    Ok(None)
                 })?;
                 Ok(())
             },
@@ -4082,6 +4290,7 @@ impl BlockEditorState {
             || self.marquee.is_some()
             || self.block_drag.is_some()
             || self.image_resize.is_some()
+            || self.is_table_interacting()
             || !self.is_blank_at(at)
         {
             return false;
@@ -4292,6 +4501,7 @@ impl BlockEditorState {
     /// Whole-table handles: a square straddling each table frame's outer
     /// top-left corner, clear of the column grips (above the cells) and the
     /// row grips (left of the cells).
+    #[cfg(test)]
     pub(crate) fn table_handles(&self) -> Vec<(BlockId, Bounds<Pixels>)> {
         use gpui::{point, px, size};
         self.frame
@@ -4312,24 +4522,14 @@ impl BlockEditorState {
             .collect()
     }
 
-    /// The table whose corner handle (with a little slack) is under `at`.
-    pub(crate) fn table_handle_at(&self, at: Point<Pixels>) -> Option<BlockId> {
-        self.table_handles()
-            .into_iter()
-            .find(|(_, b)| b.dilate(gpui::px(2.)).contains(&at))
-            .map(|(table, _)| table)
-    }
-
-    /// The table (by its corner handle) or code block (by the strip left of
-    /// its text, inside the block's padding) whose handle is under `at`.
+    /// The code block (by the strip left of its text, inside the block's padding)
+    /// whose handle is under `at`. Whole-table selection/drag is handled by the
+    /// host's unified six-dot block handle instead of a separate corner square.
     pub(crate) fn block_handle_at(&self, at: Point<Pixels>) -> Option<BlockId> {
         use gpui::px;
         let in_edge = |b: &Bounds<Pixels>| {
             at.y >= b.top() && at.y < b.bottom() && at.x < b.left() && at.x >= b.left() - px(24.)
         };
-        if let Some(table) = self.table_handle_at(at) {
-            return Some(table);
-        }
         let frame = self.frame.borrow();
         frame
             .leaves
@@ -4793,6 +4993,12 @@ impl BlockEditorState {
         _: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.cancel_image_resize(cx) {
+            return;
+        }
+        if self.cancel_table_interactions(cx) {
+            return;
+        }
         self.close_table_menu(cx);
     }
     fn table_key(&mut self, edit: Option<crate::TableEdit>, cx: &mut Context<Self>) {

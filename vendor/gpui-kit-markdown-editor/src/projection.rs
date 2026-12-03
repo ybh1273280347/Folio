@@ -11,7 +11,7 @@
 use std::{collections::HashMap, rc::Rc};
 
 use super::{
-    direct::NodeCache,
+    direct::{ImageResizeOverride, NodeCache},
     document::{BlockContent, EditorDocument},
     id::BlockId,
     kind::BlockKindData,
@@ -124,6 +124,33 @@ impl ProjectionCache {
             self.invalidate();
             self.nodes.placeholders = placeholders;
         }
+    }
+
+    /// Live image size preview during a resize drag. Invalidates only the
+    /// affected block's ancestor chain so the rest of the document stays cached.
+    pub(crate) fn set_image_override(
+        &mut self,
+        next: Option<ImageResizeOverride>,
+        doc: &EditorDocument,
+    ) {
+        if self.nodes.image_override == next {
+            return;
+        }
+        for block in [
+            self.nodes.image_override.map(|o| o.block),
+            next.map(|o| o.block),
+        ]
+        .into_iter()
+        .flatten()
+        {
+            let path = doc.path(block);
+            self.nodes.invalidate_path(&path);
+            for id in &path {
+                self.by_id.remove(id);
+            }
+        }
+        self.nodes.image_override = next;
+        self.revision = None;
     }
 
     pub(crate) fn invalidate(&mut self) {

@@ -273,3 +273,115 @@ fn cross_parent_block_selection_preserves_unselected_list_items() {
     assert!(nested.run(EditorCommand::DeleteSelection).unwrap());
     assert_eq!(nested.source(), "- sub2\n- after");
 }
+
+fn first_table_id(m: &BlockEditorModel) -> markdown_editor::BlockId {
+    let cell = leaf_id(m, 0);
+    let row = m.document().block(cell).unwrap().parent().unwrap();
+    row.parent().unwrap().id()
+}
+
+#[test]
+fn table_insert_at_and_undo() {
+    let mut m = model("| A | B |\n| --- | --- |\n| 1 | 2 |\n| 3 | 4 |");
+    let table = first_table_id(&m);
+
+    // Insert between body rows (slot 2 -> between row 1 and row 2).
+    assert!(m.insert_table_row_at(table, 2).unwrap());
+    assert_eq!(
+        m.source(),
+        "| A | B |\n| --- | --- |\n| 1 | 2 |\n|  |  |\n| 3 | 4 |"
+    );
+    assert!(m.undo());
+    assert_eq!(
+        m.source(),
+        "| A | B |\n| --- | --- |\n| 1 | 2 |\n| 3 | 4 |"
+    );
+
+    // Insert column between A and B (slot 1).
+    assert!(m.insert_table_column_at(table, 1).unwrap());
+    assert_eq!(
+        m.source(),
+        "| A |  | B |\n| --- | --- | --- |\n| 1 |  | 2 |\n| 3 |  | 4 |"
+    );
+    assert!(m.undo());
+    assert_eq!(
+        m.source(),
+        "| A | B |\n| --- | --- |\n| 1 | 2 |\n| 3 | 4 |"
+    );
+}
+
+#[test]
+fn table_reorder_rows_and_columns_preserves_alignments() {
+    let mut m = model("| L | C | R |\n| :--- | :---: | ---: |\n| 1 | 2 | 3 |\n| 4 | 5 | 6 |");
+    let table = first_table_id(&m);
+
+    // No-op drops adjacent to source index do not mutate.
+    assert!(!m.move_table_row(table, 1, 1).unwrap());
+    assert!(!m.move_table_row(table, 1, 2).unwrap());
+
+    // Move row 1 ("1 | 2 | 3") to the bottom (slot 3).
+    assert!(m.move_table_row(table, 1, 3).unwrap());
+    assert_eq!(
+        m.source(),
+        "| L | C | R |\n| :--- | :---: | ---: |\n| 4 | 5 | 6 |\n| 1 | 2 | 3 |"
+    );
+    assert!(m.undo());
+
+    // Move rightmost column (col 2, right-aligned) before col 0 (slot 0).
+    assert!(m.move_table_column(table, 2, 0).unwrap());
+    assert_eq!(
+        m.source(),
+        "| R | L | C |\n| ---: | :--- | :---: |\n| 3 | 1 | 2 |\n| 6 | 4 | 5 |"
+    );
+    assert!(m.undo());
+    assert_eq!(
+        m.source(),
+        "| L | C | R |\n| :--- | :---: | ---: |\n| 1 | 2 | 3 |\n| 4 | 5 | 6 |"
+    );
+}
+
+#[test]
+fn table_direct_align_and_delete_preserve_unrelated_selection() {
+    let mut m = model("intro\n\n| A | B |\n| --- | --- |\n| 1 | 2 |\n| 3 | 4 |");
+    let table_cell = leaf_id(&m, 1);
+    let table = m
+        .document()
+        .block(table_cell)
+        .unwrap()
+        .parent()
+        .unwrap()
+        .parent()
+        .unwrap()
+        .id();
+    // Place caret outside the table; table pill actions must not select cells.
+    caret_in(&mut m, 0, 2);
+    let original_sel = m.selection().clone();
+
+    assert!(m
+        .set_table_column_align(table, 1, markdown_editor::ColumnAlign::Center)
+        .unwrap());
+    assert_eq!(m.selection(), &original_sel);
+    assert_eq!(
+        m.source(),
+        "intro\n\n| A | B |\n| --- | :---: |\n| 1 | 2 |\n| 3 | 4 |"
+    );
+
+    // Header row 0 cannot be deleted; body row 1 deletes cleanly without touching caret.
+    assert!(!m.remove_table_row(table, 0).unwrap());
+    assert!(m.remove_table_row(table, 1).unwrap());
+    assert_eq!(m.selection(), &original_sel);
+    assert_eq!(
+        m.source(),
+        "intro\n\n| A | B |\n| --- | :---: |\n| 3 | 4 |"
+    );
+
+    // Delete column 0 directly, then undo step by step.
+    assert!(m.remove_table_column(table, 0).unwrap());
+    assert_eq!(m.selection(), &original_sel);
+    assert_eq!(m.source(), "intro\n\n| B |\n| :---: |\n| 4 |");
+    assert!(m.undo());
+    assert_eq!(
+        m.source(),
+        "intro\n\n| A | B |\n| --- | :---: |\n| 3 | 4 |"
+    );
+}
