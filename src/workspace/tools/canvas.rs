@@ -112,17 +112,13 @@ impl Workspace {
     ) -> Result<Value, Failure> {
         let parsed: CanvasToolRequest = serde_json::from_value(request.arguments.clone())
             .map_err(|error| Failure::new("invalid_request", error.to_string()))?;
-        let project = self.projects.directory().ok_or_else(|| {
-            Failure::new("project_not_active", "画布工具需要当前项目或默认空间。")
-        })?;
-        let root = dunce::canonicalize(&project.folder)
-            .map_err(|error| Failure::new("project_unavailable", error.to_string()))?;
-        if request.project_key != crate::ai::project_key(&root) {
-            return Err(Failure::new(
-                "project_not_active",
+        let root = self.tool_project(request).map_err(|error| {
+            let (code, message) = error.channel_details(
+                ("project_not_active", "画布工具需要当前项目或默认空间。"),
                 "AI 会话所属项目已切换，请在当前项目重试。",
-            ));
-        }
+            );
+            Failure::new(code, message)
+        })?.root;
 
         match parsed {
             CanvasToolRequest::Read { path, mode } => self.tool_canvas_read(&root, &path, mode),

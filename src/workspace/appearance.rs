@@ -1,6 +1,9 @@
 //! Applies settings from the window's authoritative copy to their consumers.
 
-use super::*;
+use super::{AskAi, ToggleAi, ToggleTerminal, ToggleZen, Workspace, bind_shortcuts};
+use crate::{model::AppSettings, storage};
+use gpui_kit::*;
+use std::{sync::Arc, time::Duration};
 
 /// Holds the backdrop currently being drawn and the latest requested physical size.
 #[derive(Default)]
@@ -194,8 +197,7 @@ impl Workspace {
             self.ai.update(cx, |pane, cx| pane.refresh_locale(window, cx));
             self.documents.refresh_locale(window, cx);
             self.build.refresh_locale(window, cx);
-            self.graph.update(cx, |pane, cx| pane.refresh_locale(window, cx));
-            self.local_graph.update(cx, |pane, cx| pane.refresh_locale(window, cx));
+            self.graph.refresh_locale(window, cx);
         }
         if locale_changed || fallback_changed || cjk_scale_changed {
             window.refresh();

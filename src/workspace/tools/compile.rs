@@ -52,27 +52,16 @@ impl Workspace {
             ));
         }
 
-        let mut project = self.projects.directory()
-            .cloned()
-            .ok_or_else(|| {
-                Failure::new(
-                    "directory_workspace_required",
-                    crate::i18n::tags::ERR_AGENT_TAGS_PROJECT_OR_DEFAULT.get(),
-                )
-            })?;
-        let root = dunce::canonicalize(&project.folder)
-            .map_err(|error| Failure::new("project_unavailable", error.to_string()))?;
-        if request.project_key != crate::ai::project_key(&root) {
-            return Err(Failure::new(
-                "project_not_active",
-                crate::i18n::tags::ERR_AGENT_SWITCH_PROJECT_RETRY.get(),
-            ));
-        }
+        let active = self.tool_project(request).map_err(|error| {
+            let (code, message) = error.details();
+            Failure::new(code, message)
+        })?;
+        let mut project = active.project.clone();
         if let Some(engine) = operation.params.engine {
             project.engine = engine;
         }
 
-        let targets = resolve_targets(&root, &operation.params)?;
+        let targets = resolve_targets(&active.root, &operation.params)?;
         self.save_open_buffers_silently(cx)?;
 
         let build_root = storage::data_directory()
@@ -102,10 +91,7 @@ impl Workspace {
                 if app.tool_requests.compile_requests.remove(&request.id).is_none() {
                     return;
                 }
-                if let Some(active_root) = app.projects.directory()
-                    .and_then(|project| dunce::canonicalize(&project.folder).ok())
-                    && request.project_key == crate::ai::project_key(&active_root)
-                {
+                if app.tool_project(&request).is_ok() {
                     let _ = app.refresh_files(window, cx);
                 }
                 app.ai.read(cx).respond_workspace_tool(&request, outcome);

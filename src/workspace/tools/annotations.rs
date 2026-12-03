@@ -1,5 +1,6 @@
 //! Annotation requests are prepared off-thread, then committed through the active workspace.
 use super::super::Workspace;
+use super::ToolProjectError;
 use crate::{
     ai::{WorkspaceToolAction, WorkspaceToolRequest},
     annotations::{self, Failure, Params, Prepared},
@@ -35,12 +36,12 @@ impl Workspace {
     }
 
     fn annotation_path(&self, request: &WorkspaceToolRequest, path: &str) -> Result<PathBuf, Failure> {
-        let project = self.projects.directory().ok_or_else(||
-            Failure::new("project_not_active", crate::i18n::tags::ERR_AGENT_SWITCH_PROJECT_RETRY.get()))?;
-        let root = dunce::canonicalize(&project.folder)?;
-        if request.project_key != crate::ai::project_key(&root) {
-            return Err(Failure::new("project_not_active", crate::i18n::tags::ERR_AGENT_SWITCH_PROJECT_RETRY.get()));
-        }
+        let root = self.tool_project(request).map_err(|error| match error {
+            ToolProjectError::Unavailable(error) => Failure::from(error),
+            ToolProjectError::DirectoryRequired | ToolProjectError::Switched => {
+                Failure::new("project_not_active", crate::i18n::tags::ERR_AGENT_SWITCH_PROJECT_RETRY.get())
+            }
+        })?.root;
         annotations::resolve_path(&root, path)
     }
 

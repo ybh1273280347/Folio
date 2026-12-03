@@ -1,6 +1,9 @@
 //! Markdown link resolution and navigation into a tab or a reading pane.
 
-use super::*;
+use super::{PaneKey, Workspace};
+use crate::files::{self, ProjectFile};
+use gpui_kit::*;
+use std::{collections::{BTreeMap, BTreeSet}, io, path::{Path, PathBuf}};
 use crate::markdown::links as md_links;
 use crate::model::InternalLinkOpenTarget;
 

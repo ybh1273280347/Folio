@@ -3,9 +3,12 @@
 mod hub;
 mod kb;
 
-pub(in crate::workspace) use kb::{KbPanelState, PdfOcrPhase};
+pub(super) use kb::RagSyncState;
 
-use super::*;
+use super::Workspace;
+use crate::model::AppSettings;
+use gpui_kit::{component::input::{InputEvent, InputState}, *};
+use std::path::PathBuf;
 use crate::ai::AttachedFile;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -18,16 +21,40 @@ pub(super) enum RightPanelView {
 }
 
 pub(super) struct RightPanel {
-    pub(super) open: bool,
-    pub(super) maximized: bool,
-    pub(super) snap_close: bool,
-    pub(super) view: RightPanelView,
+    open: bool,
+    maximized: bool,
+    snap_close: bool,
+    view: RightPanelView,
     search: Entity<InputState>,
     selected: usize,
-    pub(in crate::workspace) kb: kb::KbPanelState,
+    kb: kb::KbPanelState,
 }
 
 impl RightPanel {
+    pub(super) fn is_open(&self) -> bool {
+        self.open
+    }
+
+    pub(super) fn is_showing(&self, view: RightPanelView) -> bool {
+        self.open && self.view == view
+    }
+
+    pub(super) fn is_maximized(&self) -> bool {
+        self.maximized
+    }
+
+    pub(super) fn snaps_closed(&self) -> bool {
+        self.snap_close
+    }
+
+    pub(super) fn toggle_maximized(&mut self) {
+        self.maximized = !self.maximized;
+    }
+
+    pub(super) fn restore_size(&mut self) {
+        self.maximized = false;
+    }
+
     pub(super) fn new(window: &mut Window, cx: &mut Context<Workspace>) -> Self {
         let kb = kb::KbPanelState::new(window, cx);
         let right_panel_search = cx.new(|cx| {
@@ -72,6 +99,20 @@ impl RightPanel {
 }
 
 impl Workspace {
+    /// Zen mode temporarily hides the panel while retaining its selected view.
+    pub(super) fn suspend_right_panel(&mut self, cx: &mut Context<Self>) {
+        if self.right_panel.open {
+            self.right_panel.open = false;
+            self.right_panel.restore_size();
+            self.terminal.update(cx, |pane, _| pane.hide());
+        }
+    }
+
+    pub(super) fn resume_right_panel(&mut self, maximized: bool, window: &mut Window, cx: &mut Context<Self>) {
+        self.open_right_panel(self.right_panel.view, window, cx);
+        self.right_panel.maximized = maximized;
+    }
+
     pub(super) fn open_right_panel(
         &mut self,
         view: RightPanelView,
@@ -98,21 +139,12 @@ impl Workspace {
                 self.right_panel.kb.flush_pending_clear(window, cx);
                 self.refresh_kb_snapshot(cx);
                 if self.kb_enabled() {
-                    self.right_panel.kb.search.update(cx, |input, cx| {
-                        input.focus(window, cx);
-                    });
+                    self.right_panel.kb.focus_search(window, cx);
                 }
             }
             RightPanelView::Graph => {
                 self.terminal.update(cx, |pane, _| pane.hide());
-                let active = self.documents.active().to_owned();
-                self.local_graph.update(cx, |pane, cx| {
-                    pane.set_active_document(&active, cx);
-                    pane.focus(window, cx);
-                });
-                if self.local_graph_dirty {
-                    self.refresh_graph_data(true, cx);
-                }
+                self.focus_local_graph(window, cx);
             }
             RightPanelView::Terminal => {
                 self.terminal
@@ -174,8 +206,8 @@ impl Workspace {
             query: self.right_panel.search.read(cx).value().to_string(),
             selected_index: self.right_panel.selected,
             panel_width: self.settings.terminal.panel_width.clamp(280., 1600.),
-            preview_open: self.build.panels.preview,
-            logs_open: self.build.panels.logs,
+            preview_open: self.build.panel_visibility().preview,
+            logs_open: self.build.panel_visibility().logs,
             zen_mode: self.zen_mode,
             build_running: self.build.is_running(),
             build_failed: self.build.failed(),
@@ -224,11 +256,11 @@ impl Workspace {
                 }
             }
             RightPanelAction::TogglePreview => {
-                self.build.panels.preview = !self.build.panels.preview;
+                self.build.toggle_preview();
                 cx.notify();
             }
             RightPanelAction::ToggleLogs => {
-                self.build.panels.logs = !self.build.panels.logs;
+                self.build.toggle_logs();
                 cx.notify();
             }
             RightPanelAction::ToggleZen => {

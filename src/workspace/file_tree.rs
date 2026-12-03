@@ -1,6 +1,22 @@
 //! File tree actions, selection and rendering.
 
-use super::*;
+use super::{
+    BORDER, MUTED, Workspace, FindFile, CopyFilePath, PasteToFileTree,
+    DeleteFileTreeItem, button, reveal_path,
+    dialogs::{Dialog, DialogButtons},
+};
+use crate::{
+    files::{self, FileKind, ProjectFile},
+    model::AppSettings,
+    theme::color as rgb,
+    ui::{FolioContextMenuExt, FolioDropdownMenuExt, FolioMenuItem},
+};
+use gpui_kit::{
+    assets::IconName, base::StyledExt,
+    component::{Sizable, button::{Button, ButtonVariants}, input::{InputEvent, InputState}},
+    prelude::FluentBuilder, *,
+};
+use std::{collections::{BTreeMap, BTreeSet}, io, path::{Path, PathBuf}, sync::Arc, time::{Duration, Instant}};
 use std::{cell::RefCell, rc::Rc};
 use std::collections::HashMap;
 use std::sync::{Mutex, atomic::{AtomicBool, Ordering}};
@@ -97,7 +113,7 @@ impl FileTree {
         }).detach();
         let search_input = cx.new(|cx| InputState::new(window, cx));
         cx.subscribe(&search_input, |app, _, _: &InputEvent, cx| {
-            if !app.tags.filter.is_empty() {
+            if app.tags.is_filtered() {
                 app.prune_tag_selection(cx);
             }
             cx.notify();
@@ -319,11 +335,11 @@ impl Workspace {
         } else {
             String::new()
         };
-        let filtered = !self.tags.filter.is_empty() || !query.is_empty();
+        let filtered = self.tags.is_filtered() || !query.is_empty();
         let available: BTreeSet<_> = self.tree.files.iter().map(|file| file.path.as_str()).collect();
         self.tree.selected_files.retain(|path| {
             available.contains(path.as_str())
-                && self.tags.snapshot.has_all(path, &self.tags.filter)
+                && self.tags.matches(path)
                 && path.to_lowercase().contains(&query)
                 && (filtered
                     || !self.tree.collapsed_folders.iter().any(|folder| {
@@ -1041,7 +1057,7 @@ impl Workspace {
                 }
             };
             deleted.push(path.clone());
-            self.trash.entries.push(entry);
+            self.trash.record_deleted(entry);
             self.detach_removed_document(&path, window, cx);
             self.tree.selected_files.remove(&path);
             if self.tree.focused_file.as_deref() == Some(&path) {
@@ -1291,18 +1307,6 @@ impl Workspace {
         }
     }
 
-    pub(super) fn undo_file_delete(
-        &mut self,
-        _: &UndoFileDelete,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let Some(project) = self.projects.directory() else { return; };
-        let Some(batch) = self.trash.entries.iter().rev().find(|entry| entry.project_id == project.id).map(|entry| entry.batch.clone()) else { return; };
-        let ids = self.trash.entries.iter().filter(|entry| entry.batch == batch).map(|entry| entry.id.clone()).collect();
-        self.restore_trash(ids, window, cx);
-    }
-
     pub(super) fn find_file(&mut self, _: &FindFile, window: &mut Window, cx: &mut Context<Self>) {
         self.settings.sidebar_open = true;
         self.tree.searching = !self.tree.searching;
@@ -1536,7 +1540,7 @@ impl Workspace {
                 app.toggle_zen_mode(window, cx);
             }));
 
-        let graph_btn = rail_btn("rail-graph-view", IconName::ChartNetwork, self.graph_open, false)
+        let graph_btn = rail_btn("rail-graph-view", IconName::ChartNetwork, self.graph.is_open(), false)
             .tooltip(|window, cx| {
                 gpui_kit::component::tooltip::Tooltip::new(
                     crate::i18n::graph::TOOLTIP_OPEN_GRAPH.get(),
@@ -1719,18 +1723,18 @@ impl Workspace {
         let mut entries = BTreeMap::new();
         if self.projects.directory().is_none() {
             let mut paths: BTreeSet<_> = self.documents.tabs().iter().collect();
-            if !self.tags.filter.is_empty() {
-                paths.extend(self.tags.snapshot.assigned.keys());
+            if self.tags.is_filtered() {
+                paths.extend(self.tags.snapshot().assigned.keys());
             }
             for path in paths {
-                if self.tag_matches(path) && path.to_lowercase().contains(&query) {
+                if self.tags.matches(path) && path.to_lowercase().contains(&query) {
                     entries.insert(path.clone(), false);
                 }
             }
         } else {
             for folder in self.tree.folders
                 .iter()
-                .filter(|folder| self.tags.filter.is_empty() && folder.to_lowercase().contains(&query))
+                .filter(|folder| !self.tags.is_filtered() && folder.to_lowercase().contains(&query))
             {
                 let parts: Vec<_> = folder.split('/').collect();
                 for depth in 1..=parts.len() {
@@ -1739,7 +1743,7 @@ impl Workspace {
             }
             for file in self.tree.files
                 .iter()
-                .filter(|file| self.tag_matches(&file.path) && file.path.to_lowercase().contains(&query))
+                .filter(|file| self.tags.matches(&file.path) && file.path.to_lowercase().contains(&query))
             {
                 let parts: Vec<_> = file.path.split('/').collect();
                 for depth in 1..parts.len() {
@@ -1748,7 +1752,7 @@ impl Workspace {
                 entries.insert(file.path.clone(), false);
             }
         }
-        let no_tag_results = !self.tags.filter.is_empty() && entries.is_empty();
+        let no_tag_results = self.tags.is_filtered() && entries.is_empty();
         let files_by_path: HashMap<_, _> = self
             .tree
             .files
@@ -1792,7 +1796,7 @@ impl Workspace {
             key
         });
         self.tree.tree_row_bounds.lock().expect("tree bounds").clear();
-        let active_collapsed = if !self.tags.filter.is_empty() {
+        let active_collapsed = if self.tags.is_filtered() {
             &self.tree.tag_collapsed_folders
         } else {
             &self.tree.collapsed_folders
@@ -2010,7 +2014,7 @@ impl Workspace {
                             app.trash.dismiss();
                             app.tree.focused_folder = Some(toggled.clone());
                             app.tree.focused_file = None;
-                            let tag_filtered = !app.tags.filter.is_empty();
+                            let tag_filtered = app.tags.is_filtered();
                             let collapsed = if tag_filtered {
                                 &mut app.tree.tag_collapsed_folders
                             } else {

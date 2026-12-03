@@ -1,6 +1,17 @@
 //! Editor and tab views of the document state.
 
-use super::*;
+use super::{OpenDocument, PaneKey, Workspace};
+use crate::{
+    markdown::MarkdownPane, model::AppSettings, theme::color as rgb,
+    ui::{FolioContextMenuExt, FolioDropdownMenuExt, FolioMenuItem},
+};
+use crate::workspace::{MUTED, button, panels::RightPanelView};
+use gpui_kit::{
+    assets::IconName, base::StyledExt,
+    component::{Sizable, button::{Button, ButtonVariants}, input::{Editor, EditorState}},
+    prelude::FluentBuilder, *,
+};
+use std::path::Path;
 
 pub(super) fn markdown_toolbar_actions(
     mut bar: Div,
@@ -73,7 +84,7 @@ impl Workspace {
         };
         let palette = crate::theme::palette();
         let trash_open = self.trash.is_open();
-        let graph_open = self.graph_open;
+        let graph_open = self.graph.is_open();
         let special_open = trash_open || graph_open;
         let active_tab_bg = if palette.is_dark() {
             gpui_kit::rgb(palette.selection)
@@ -373,7 +384,7 @@ impl Workspace {
         }
 
         if !special_open && !self.documents.active.is_empty() {
-            let local_open = self.right_panel.open && self.right_panel.view == RightPanelView::Graph;
+            let local_open = self.right_panel.is_showing(RightPanelView::Graph);
             bar = bar.child(
                 Button::new("tab-local-graph-toggle")
                     .ghost()
@@ -423,7 +434,7 @@ impl Workspace {
 
     pub(in crate::workspace) fn render_editor(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let trash_open = self.trash.is_open();
-        let graph_open = self.graph_open;
+        let graph_open = self.graph.is_open();
         let document = self.documents.open.get(&self.documents.active);
         let show_background = !trash_open
             && !graph_open
@@ -447,7 +458,7 @@ impl Workspace {
         if trash_open {
             area = area.child(div().flex_1().min_h_0().child(self.render_trash(window, cx)));
         } else if graph_open {
-            area = area.child(div().flex_1().min_h_0().min_w_0().overflow_hidden().child(self.graph.clone()));
+            area = area.child(div().flex_1().min_h_0().min_w_0().overflow_hidden().child(self.graph.render_global()));
         } else if let Some(document) = document {
             if let Some(banner) = self.render_document_status_banner(&self.documents.active, document, cx) {
                 area = area.child(banner);

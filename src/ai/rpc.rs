@@ -109,9 +109,11 @@ pub struct Host {
 }
 
 pub fn project_key(cwd: &Path) -> String {
-    dunce::canonicalize(cwd)
-        .expect("workspace directory exists")
-        .to_string_lossy()
+    canonical_project_key(&dunce::canonicalize(cwd).expect("workspace directory exists"))
+}
+
+pub(crate) fn canonical_project_key(root: &Path) -> String {
+    root.to_string_lossy()
         .replace('/', "\\")
         .trim_end_matches('\\')
         .to_lowercase()

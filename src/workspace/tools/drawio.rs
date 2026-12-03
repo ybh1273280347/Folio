@@ -31,30 +31,17 @@ impl Workspace {
                 return;
             }
         };
-        let Some(project) = self.projects.directory() else {
-            self.ai.read(cx).respond_workspace_tool(
-                request,
-                Failure::new("project_not_active", "Draw.io 工具需要当前项目或默认空间。").result(),
-            );
-            return;
-        };
-        let root = match dunce::canonicalize(&project.folder) {
-            Ok(root) => root,
+        let root = match self.tool_project(request) {
+            Ok(active) => active.root,
             Err(error) => {
-                self.ai.read(cx).respond_workspace_tool(
-                    request,
-                    Failure::new("project_unavailable", error.to_string()).result(),
+                let (code, message) = error.channel_details(
+                    ("project_not_active", "Draw.io 工具需要当前项目或默认空间。"),
+                    "AI 会话所属项目已切换，请在当前项目重试。",
                 );
+                self.ai.read(cx).respond_workspace_tool(request, Failure::new(code, message).result());
                 return;
             }
         };
-        if request.project_key != crate::ai::project_key(&root) {
-            self.ai.read(cx).respond_workspace_tool(
-                request,
-                Failure::new("project_not_active", "AI 会话所属项目已切换，请在当前项目重试。").result(),
-            );
-            return;
-        }
         match operation.operation {
             Operation::GetSelection | Operation::EditCells => {
                 self.drawio_canvas_request(request, operation, cx);

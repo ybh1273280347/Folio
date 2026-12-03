@@ -36,21 +36,11 @@ impl Workspace {
     }
 
     fn tag_tool_store(&self, request: &WorkspaceToolRequest) -> ToolResult<Store> {
-        let project = self.projects.directory().ok_or_else(|| {
-            Failure::new(
-                "directory_workspace_required",
-                crate::i18n::tags::ERR_AGENT_TAGS_PROJECT_OR_DEFAULT.get(),
-            )
+        let active = self.tool_project(request).map_err(|error| {
+            let (code, message) = error.details();
+            Failure::new(code, message)
         })?;
-        let root = dunce::canonicalize(&project.folder)
-            .map_err(|error| Failure::new("project_unavailable", error.to_string()))?;
-        if request.project_key != crate::ai::project_key(&root) {
-            return Err(Failure::new(
-                "project_not_active",
-                crate::i18n::tags::ERR_AGENT_SWITCH_PROJECT_RETRY.get(),
-            ));
-        }
-        Ok(Store::project(&root))
+        Ok(Store::project(&active.root))
     }
 
     fn handle_tag_request(
@@ -88,9 +78,7 @@ impl Workspace {
                     })?;
                 let affected = pending.edit.yaml_tag_paths();
                 let (snapshot, result) = store.agent_commit(self.tree.files(), pending.edit)?;
-                let previous = std::mem::take(&mut self.tags.snapshot);
-                self.use_tag_snapshot(snapshot, cx);
-                self.sync_markdown_frontmatter_tags(&affected, &previous, cx);
+                self.publish_tag_edit(snapshot, &affected, cx);
                 return Ok(Some(result));
             }
             Request::Discard(_) => unreachable!("discard can run without an active project"),
@@ -123,7 +111,7 @@ impl Workspace {
         for item in items {
             item.undo(
                 &mut state,
-                |(workspace, _)| &workspace.tags.snapshot,
+                |(workspace, _)| workspace.tags.snapshot(),
                 |(workspace, cx), change| {
                     workspace.change_tags(change, cx);
                 },

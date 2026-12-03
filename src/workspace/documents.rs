@@ -6,7 +6,16 @@ mod links;
 mod view;
 
 use self::buffer::DocumentBuffer;
-use super::*;
+use super::{Save, Workspace, button, dialogs::{Dialog, DialogButtons}};
+use crate::{
+    files::{self, FileKind, ProjectFile},
+    model::AppSettings,
+};
+use gpui_kit::{
+    assets::IconName, base::StyledExt, component::{Sizable, button::{Button, ButtonVariants}},
+    prelude::FluentBuilder, *,
+};
+use std::{collections::{BTreeMap, BTreeSet}, io, path::{Path, PathBuf}, time::{Duration, Instant}};
 use crate::annotations::{self, AnnotationItem, Failure};
 use crate::canvas::{CanvasEvent, CanvasPane};
 use crate::drawio::{DrawioPane, DrawioPaneEvent};
@@ -15,7 +24,7 @@ use crate::pdf::{PdfPane, PdfPaneEvent};
 use crate::rag::SearchHit;
 use crate::web_view::{HtmlPane, HtmlPaneEvent};
 use gpui_kit::component::input::{
-    BufferPoint, Editor, EditorState, RangeDecoration, RangeDecorationCollection, RangeDecorationStyle,
+    BufferPoint, EditorState, InputEvent, RangeDecoration, RangeDecorationCollection, RangeDecorationStyle,
     RopeExt,
 };
 use notify::{RecommendedWatcher, RecursiveMode, Watcher};
@@ -104,6 +113,7 @@ pub(super) struct Documents {
     pending_canvas_insert: Option<PendingCanvasInsert>,
     source_version: u64,
     document_watch: DocumentWatch,
+    canvas_links_indexed: bool,
 }
 
 impl Documents {
@@ -906,7 +916,7 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) -> io::Result<()> {
         self.trash.dismiss();
-        self.graph_open = false;
+        self.graph.dismiss();
         self.documents.clear_reading_focus();
         let tab = PaneKey::tab(&file.path);
         self.mount_document_pane(&tab, file.kind, window, cx)?;
@@ -962,8 +972,8 @@ impl Workspace {
         let Ok(relative) = resolved.strip_prefix(&canonical_root) else {
             return;
         };
-        if self.right_panel.maximized {
-            self.right_panel.maximized = false;
+        if self.right_panel.is_maximized() {
+            self.right_panel.restore_size();
         }
         let key_path = relative.to_string_lossy().replace('\\', "/");
         let file = ProjectFile {
@@ -1237,7 +1247,7 @@ impl Workspace {
                 .with_tag_colors(std::sync::Arc::new(move |tag_name, cx| {
                     let app = tag_workspace.upgrade()?;
                     let key = crate::tags::name_key(tag_name);
-                    let tags = &app.read(cx).tags.snapshot.tags;
+                    let tags = &app.read(cx).tags.snapshot().tags;
                     // Store snapshots order tags by the same normalized name key.
                     let index = tags
                         .binary_search_by(|tag| crate::tags::name_key(&tag.name).cmp(&key))
@@ -1530,7 +1540,7 @@ impl Workspace {
                 pane.update(cx, |pane, cx| pane.sync_annotations(items, cx));
             }
         }
-        for pane in self.documents.pdf_panes.values().chain(self.build.preview.iter()) {
+        for pane in self.documents.pdf_panes.values().chain(self.build.preview()) {
             if matches(pane.read(cx).path()) {
                 pane.update(cx, |pane, cx| pane.sync_annotations(items, cx));
             }
@@ -1583,7 +1593,7 @@ impl Workspace {
     }
 
     pub(super) fn select_tab_from_tree(&mut self, path: &str, focus_editor: bool, window: &mut Window, cx: &mut Context<Self>) {
-        self.graph_open = false;
+        self.graph.dismiss();
         self.documents.active = path.to_owned();
         self.sync_graph_active_document(path, cx);
         self.refresh_active_backlinks(cx);
@@ -1599,11 +1609,11 @@ impl Workspace {
     }
 
     pub(super) fn activate_tab(&mut self, path: &str, window: &mut Window, cx: &mut Context<Self>) {
-        if self.documents.active == path && !self.trash.is_open() && !self.graph_open {
+        if self.documents.active == path && !self.trash.is_open() && !self.graph.is_open() {
             return;
         }
         self.trash.dismiss();
-        self.graph_open = false;
+        self.graph.dismiss();
         self.documents.clear_reading_focus();
         self.documents.active = path.to_owned();
         self.sync_graph_active_document(path, cx);
@@ -1722,14 +1732,14 @@ impl Workspace {
             self.documents.active = self.documents.tabs.last().cloned().unwrap_or_default();
             let active = self.documents.active.clone();
             self.sync_graph_active_document(&active, cx);
-            if !self.trash.is_open() && !self.graph_open && !self.documents.active.is_empty() {
+            if !self.trash.is_open() && !self.graph.is_open() && !self.documents.active.is_empty() {
                 self.focus_document_tab(&active, window, cx);
             }
         }
         if role == PaneRole::Tab && self.projects.directory().is_none() {
             self.mark_graph_dirty(cx);
         }
-        if self.trash.is_open() || self.graph_open || !self.promote_first_reading_pane_if_tabs_empty(true, window, cx) {
+        if self.trash.is_open() || self.graph.is_open() || !self.promote_first_reading_pane_if_tabs_empty(true, window, cx) {
             self.refresh_active_backlinks(cx);
         }
         if let Err(error) = self.remember_session() {
@@ -1771,7 +1781,7 @@ impl Workspace {
             let key = root.as_ref().and_then(|root| path.strip_prefix(root).ok())
                 .map(|path| path.to_string_lossy().replace('\\', "/"))
                 .unwrap_or_else(|| path.to_string_lossy().into_owned());
-            self.tags.snapshot.assigned.contains_key(&key)
+            self.tags.snapshot().assigned.contains_key(&key)
         }) {
             self.refresh_tags(cx);
         }
