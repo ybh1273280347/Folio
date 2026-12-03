@@ -1,12 +1,22 @@
 //! Project selection, workspace restoration and navigation persistence.
 
-use super::*;
+use super::{Workspace, OpenProject, dialogs::{Dialog, DialogButtons}, reveal_path};
+use crate::{
+    files::{self, FileKind, ProjectFile},
+    model::{Engine, Project, WorkspaceLocation},
+    storage,
+};
+use gpui_kit::{
+    assets::IconName, base::StyledExt, component::{input::{InputEvent, InputState}},
+    prelude::FluentBuilder, *,
+};
+use std::{collections::BTreeMap, io, path::{Path, PathBuf}};
 use super::documents::DocumentWatch;
 use crate::model::{ProjectConfig, WorkspaceSession};
 
 pub(super) struct ProjectMenu {
-    pub(super) open: bool,
-    pub(super) search: Entity<InputState>,
+    open: bool,
+    search: Entity<InputState>,
 }
 
 impl ProjectMenu {

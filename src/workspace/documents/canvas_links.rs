@@ -1,11 +1,18 @@
 //! Bidirectional navigation, backlink indexing, and path relocation for `.canvas` files.
 
-use super::*;
+use super::{PaneKey, Workspace};
+use crate::{files::{self, ProjectFile}, storage, theme::color as rgb};
+use gpui_kit::{assets::IconName, prelude::FluentBuilder, *};
+use std::{collections::BTreeSet, io, path::{Path, PathBuf}};
 use crate::canvas::{
     CanvasBacklink, KnowledgeAnchor, index as canvas_index, model::CanvasDocument,
 };
 
 impl Workspace {
+    pub(in crate::workspace) fn invalidate_canvas_link_backfill(&mut self) {
+        self.documents.canvas_links_indexed = false;
+    }
+
     pub(in crate::workspace) fn sync_canvas_index_from_text(
         &mut self, rel_path: &str, text: &str, cx: &mut Context<Self>,
     ) {
@@ -21,7 +28,7 @@ impl Workspace {
             Err(_) => canvas_index::remove_canvas_links(&db_path, rel_path),
         };
         if let Err(error) = result {
-            self.project_canvas_links_indexed = false;
+            self.invalidate_canvas_link_backfill();
             self.report(error, cx);
         }
         self.refresh_active_canvas_backlinks();
@@ -30,7 +37,7 @@ impl Workspace {
 
     /// Backfills canvases once per project visit. Saves and the file watcher maintain the index afterward.
     pub(in crate::workspace) fn ensure_project_canvas_links(&mut self) -> Result<(), String> {
-        if self.project_canvas_links_indexed {
+        if self.documents.canvas_links_indexed {
             return Ok(());
         }
         let Some(project) = self.projects.directory() else {
@@ -50,7 +57,7 @@ impl Workspace {
                 Err(error) => return Err(format!("{}: {error}", root.join(&file.path).display())),
             }
         }
-        self.project_canvas_links_indexed = true;
+        self.documents.canvas_links_indexed = true;
         self.refresh_active_canvas_backlinks();
         Ok(())
     }
@@ -62,7 +69,7 @@ impl Workspace {
         if let Some(db_path) = self.metadata_db_path()
             && let Err(error) = canvas_index::remove_canvas_links(&db_path, rel_path)
         {
-            self.project_canvas_links_indexed = false;
+            self.invalidate_canvas_link_backfill();
             self.report(error, cx);
         }
         self.refresh_active_canvas_backlinks();

@@ -1,7 +1,12 @@
 //! Project-grouped Trash view with scope switching, search filtering,
 //! countdown-only retention display, and batch restore/purge actions.
 
-use super::*;
+use super::{UndoFileDelete, Workspace, dialogs::{Dialog, DialogButtons}};
+use gpui_kit::{
+    assets::IconName, base::{Scrollbar, ScrollbarMode, StyledExt},
+    component::{input::{Input, InputEvent, InputState}}, prelude::FluentBuilder, *,
+};
+use std::{collections::{BTreeMap, BTreeSet}, path::Path, time::{Duration, Instant}};
 use crate::i18n::workspace as text;
 use crate::theme::Palette;
 use std::collections::HashMap;
@@ -34,7 +39,7 @@ pub(super) enum TrashScope {
 }
 
 pub(super) struct TrashView {
-    pub(super) entries: Vec<crate::trash::TrashEntry>,
+    entries: Vec<crate::trash::TrashEntry>,
     open: bool,
     scope: TrashScope,
     search_input: Entity<InputState>,
@@ -47,6 +52,10 @@ pub(super) struct TrashView {
 }
 
 impl TrashView {
+    pub(super) fn record_deleted(&mut self, entry: crate::trash::TrashEntry) {
+        self.entries.push(entry);
+    }
+
     pub(super) fn new(window: &mut Window, cx: &mut Context<Workspace>) -> Self {
         let search_input = cx.new(|cx| {
             InputState::new(window, cx).placeholder(text::TRASH_SEARCH_PLACEHOLDER.get())
@@ -291,7 +300,7 @@ impl TrashType {
 
 impl Workspace {
     pub(super) fn open_trash(&mut self, cx: &mut Context<Self>) {
-        self.graph_open = false;
+        self.graph.dismiss();
         self.trash.open = true;
         self.trash.scope = if self.projects.directory().is_some() {
             TrashScope::CurrentProject
@@ -343,7 +352,24 @@ impl Workspace {
         }
     }
 
-    pub(super) fn restore_trash(
+    pub(super) fn undo_file_delete(
+        &mut self,
+        _: &UndoFileDelete,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(project) = self.projects.directory() else { return; };
+        let Some(entry) = self.trash.entries.iter().rev().find(|entry| entry.project_id == project.id) else {
+            return;
+        };
+        let ids = self.trash.entries.iter()
+            .filter(|candidate| candidate.batch == entry.batch)
+            .map(|candidate| candidate.id.clone())
+            .collect();
+        self.restore_trash(ids, window, cx);
+    }
+
+    fn restore_trash(
         &mut self,
         ids: Vec<String>,
         window: &mut Window,
@@ -449,12 +475,7 @@ impl Workspace {
             self.report(error, cx);
         }
         self.refresh_active_backlinks(cx);
-        if self.kb_enabled() {
-            self.refresh_kb_snapshot(cx);
-            if !self.right_panel.kb.last_query.is_empty() {
-                self.submit_kb_search(cx);
-            }
-        }
+        self.refresh_kb_after_restore(cx);
         cx.notify();
     }
 

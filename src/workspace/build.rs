@@ -56,8 +56,8 @@ pub(super) struct Build {
     logs: String,
     source_version: u64,
     // A failed or cancelled job leaves the last successful artifact visible.
-    pub(super) preview: Option<Entity<PdfPane>>,
-    pub(super) panels: BuildPanelVisibility,
+    preview: Option<Entity<PdfPane>>,
+    panels: BuildPanelVisibility,
 }
 
 impl Default for Build {
@@ -77,6 +77,26 @@ impl Default for Build {
 }
 
 impl Build {
+    pub(super) fn preview(&self) -> Option<&Entity<PdfPane>> {
+        self.preview.as_ref()
+    }
+
+    pub(super) fn panel_visibility(&self) -> BuildPanelVisibility {
+        self.panels
+    }
+
+    pub(super) fn set_panel_visibility(&mut self, visibility: BuildPanelVisibility) {
+        self.panels = visibility;
+    }
+
+    pub(super) fn toggle_preview(&mut self) {
+        self.panels.preview = !self.panels.preview;
+    }
+
+    pub(super) fn toggle_logs(&mut self) {
+        self.panels.logs = !self.panels.logs;
+    }
+
     pub(super) fn is_running(&self) -> bool {
         self.running.is_some()
     }

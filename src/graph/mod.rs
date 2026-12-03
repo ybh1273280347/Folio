@@ -3,5 +3,6 @@
 pub mod layout;
 pub mod model;
 pub mod pane;
+pub(crate) mod query;
 
 pub use pane::{GraphPane, GraphPaneEvent};

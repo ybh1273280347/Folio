@@ -1,14 +1,20 @@
 //! Tag controls and the active workspace's read-only sidebar projection.
 
-use super::*;
+use super::{Workspace, EditTags, button, dialogs::{Dialog, DialogButtons}};
+use crate::{files, theme::color as rgb};
+use gpui_kit::{
+    assets::IconName, base::StyledExt,
+    component::input::{InputEvent, InputState}, prelude::FluentBuilder, *,
+};
+use std::{io, path::{Path, PathBuf}};
 use crate::tags::{self, Change, Snapshot, Store};
 use crate::ui::{FolioContextMenuExt, FolioDropdownMenuExt, FolioMenu, FolioMenuItem, TAG_COLORS as COLORS};
 use gpui_kit::component::tooltip::Tooltip;
 use std::collections::HashMap;
 
 pub(super) struct TagPanel {
-    pub snapshot: Snapshot,
-    pub filter: Vec<String>,
+    snapshot: Snapshot,
+    filter: Vec<String>,
     input: Entity<InputState>,
     rename_input: Entity<InputState>,
     open: bool,
@@ -50,6 +56,18 @@ enum EditCandidate {
 }
 
 impl TagPanel {
+    pub(super) fn snapshot(&self) -> &Snapshot {
+        &self.snapshot
+    }
+
+    pub(super) fn is_filtered(&self) -> bool {
+        !self.filter.is_empty()
+    }
+
+    pub(super) fn matches(&self, path: &str) -> bool {
+        self.snapshot.has_all(path, &self.filter)
+    }
+
     pub(super) fn is_editing(&self) -> bool {
         self.open && matches!(self.mode, Mode::Edit { .. })
     }
@@ -185,7 +203,7 @@ impl Workspace {
         }
     }
 
-    pub(super) fn use_tag_snapshot(&mut self, snapshot: Snapshot, cx: &mut Context<Self>) {
+    fn use_tag_snapshot(&mut self, snapshot: Snapshot, cx: &mut Context<Self>) {
         self.tags.snapshot = snapshot;
         self.mark_graph_dirty(cx);
         if self.projects.directory().is_none() {
@@ -261,9 +279,7 @@ impl Workspace {
             .and_then(|store| store.change(change))
         {
             Ok(snapshot) => {
-                let previous = std::mem::take(&mut self.tags.snapshot);
-                self.use_tag_snapshot(snapshot, cx);
-                self.sync_markdown_frontmatter_tags(&affected_md, &previous, cx);
+                self.publish_tag_edit(snapshot, &affected_md, cx);
                 true
             }
             Err(error) => {
@@ -271,6 +287,17 @@ impl Workspace {
                 false
             }
         }
+    }
+
+    pub(in crate::workspace) fn publish_tag_edit(
+        &mut self,
+        snapshot: Snapshot,
+        affected: &[String],
+        cx: &mut Context<Self>,
+    ) {
+        let previous = std::mem::take(&mut self.tags.snapshot);
+        self.use_tag_snapshot(snapshot, cx);
+        self.sync_markdown_frontmatter_tags(affected, &previous, cx);
     }
 
     /// Sync YAML Front Matter `tags` from a Markdown file into Folio's SQLite tag store.
@@ -294,7 +321,7 @@ impl Workspace {
     }
 
     /// Write tag changes to Markdown front matter through the shared draft or versioned disk save.
-    pub(super) fn sync_markdown_frontmatter_tags(
+    fn sync_markdown_frontmatter_tags(
         &mut self,
         paths: &[String],
         previous: &Snapshot,
@@ -371,10 +398,6 @@ impl Workspace {
                 }
             }
         }
-    }
-
-    pub(super) fn tag_matches(&self, path: &str) -> bool {
-        self.tags.snapshot.has_all(path, &self.tags.filter)
     }
 
     fn toggle_tag_filter(&mut self, tag: String, cx: &mut Context<Self>) {

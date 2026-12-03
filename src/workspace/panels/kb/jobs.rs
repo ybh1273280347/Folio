@@ -1,9 +1,6 @@
 //! Workspace lifecycle for the knowledge index, OCR jobs and sidebar state.
 
-use super::{
-    Workspace,
-    panels::{KbPanelState, PdfOcrPhase},
-};
+use super::{KbPanelState, PdfOcrPhase, Workspace};
 use crate::rag::{
     DirtyDocument, RagError,
     client::EmbeddingClient,
@@ -56,7 +53,7 @@ struct OcrRunnerHandle {
 
 /// Project switches discard pending work and keep late job results off the active sidebar.
 #[derive(Default)]
-pub(super) struct RagSyncState {
+pub(in crate::workspace) struct RagSyncState {
     pending_deadline: Option<Instant>,
     in_flight: Option<(u64, String, Arc<AtomicBool>)>,
     next_sync_id: u64,
@@ -65,19 +62,38 @@ pub(super) struct RagSyncState {
 }
 
 impl Workspace {
-    pub(super) fn active_rag_root(&self) -> Option<(String, PathBuf)> {
+    pub(in crate::workspace) fn refresh_kb_after_restore(&mut self, cx: &mut Context<Self>) {
+        if self.kb_enabled() {
+            self.refresh_kb_snapshot(cx);
+            if !self.right_panel.kb.last_query.is_empty() {
+                self.submit_kb_search(cx);
+            }
+        }
+    }
+
+    pub(in crate::workspace) fn publish_tool_kb_snapshot(
+        &mut self,
+        stats: StoreStats,
+        items: Vec<PdfLibraryItem>,
+        cx: &mut Context<Self>,
+    ) {
+        self.right_panel.kb.apply_snapshot(stats, items);
+        cx.notify();
+    }
+
+    fn active_rag_root(&self) -> Option<(String, PathBuf)> {
         let project = self.projects.directory()?;
         let root = dunce::canonicalize(&project.folder).ok()?;
-        let key = crate::ai::project_key(&root);
+        let key = crate::ai::canonical_project_key(&root);
         Some((key, root))
     }
 
-    pub(super) fn rag_eligible_paths(&self) -> Vec<String> {
+    pub(in crate::workspace) fn rag_eligible_paths(&self) -> Vec<String> {
         collect_eligible_paths(self.tree.files().iter().map(|file| file.path.as_str()))
     }
 
     /// Snapshot unsaved text so the background worker can search it alongside the index.
-    pub(super) fn dirty_rag_documents(&self) -> Vec<DirtyDocument> {
+    pub(in crate::workspace) fn dirty_rag_documents(&self) -> Vec<DirtyDocument> {
         self.documents
             .open_buffers()
             .filter(|(_, buffer)| buffer.is_dirty() && !buffer.is_deleted())
@@ -188,12 +204,12 @@ impl Workspace {
         self.right_panel.kb.ocr_progress.clear();
     }
 
-    pub(in crate::workspace) fn cancel_all_pdf_ocr(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn cancel_all_pdf_ocr(&mut self, cx: &mut Context<Self>) {
         self.cancel_all_pdf_ocr_silent();
         cx.notify();
     }
 
-    pub(in crate::workspace) fn cancel_pdf_ocr_item(
+    pub(super) fn cancel_pdf_ocr_item(
         &mut self,
         rel_path: &str,
         cx: &mut Context<Self>,
@@ -252,7 +268,7 @@ impl Workspace {
         self.rag_sync.pending_deadline = Some(Instant::now() + Duration::from_millis(500));
     }
 
-    pub(in crate::workspace) fn set_pdf_ocr_ignored(
+    pub(super) fn set_pdf_ocr_ignored(
         &mut self,
         hash: &str,
         ignored: bool,
@@ -278,7 +294,7 @@ impl Workspace {
         cx.notify();
     }
 
-    pub(in crate::workspace) fn trigger_rag_sync_now(&mut self, cx: &mut Context<Self>) {
+    fn trigger_rag_sync_now(&mut self, cx: &mut Context<Self>) {
         self.run_kb_sync(false, None, Vec::new(), cx);
     }
 
@@ -337,7 +353,7 @@ impl Workspace {
     }
 
     /// Lazily rasterize first-page cover thumbnails in memory for visible PDFs.
-    pub(in crate::workspace) fn ensure_pdf_covers_loaded(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn ensure_pdf_covers_loaded(&mut self, cx: &mut Context<Self>) {
         let Some((project_key, root)) = self.active_rag_root() else {
             return;
         };
@@ -397,7 +413,7 @@ impl Workspace {
         .detach();
     }
 
-    pub(in crate::workspace) fn run_kb_sync(
+    pub(super) fn run_kb_sync(
         &mut self,
         force_rebuild: bool,
         accurate_mode: Option<crate::rag::AccuratePdfMode>,
@@ -485,7 +501,7 @@ impl Workspace {
         .detach();
     }
 
-    pub(in crate::workspace) fn run_pdf_ocr_batch(
+    pub(super) fn run_pdf_ocr_batch(
         &mut self,
         paths: Vec<String>,
         fill_missing_only: bool,
@@ -617,7 +633,7 @@ impl Workspace {
         });
     }
 
-    pub(in crate::workspace) fn export_pdf_markdown_item(
+    pub(super) fn export_pdf_markdown_item(
         &mut self,
         rel_path: &str,
         content_hash: &str,
@@ -638,7 +654,7 @@ impl Workspace {
         }
     }
 
-    pub(in crate::workspace) fn export_selected_pdf_markdowns(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn export_selected_pdf_markdowns(&mut self, cx: &mut Context<Self>) {
         let Some((_, root)) = self.active_rag_root() else {
             return;
         };
@@ -674,7 +690,7 @@ impl Workspace {
         }
     }
 
-    pub(in crate::workspace) fn disable_kb(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn disable_kb(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.cancel_rag_sync();
         if let Some((_, root)) = self.active_rag_root() {
             let db = RagStore::project_path(&root);
@@ -688,7 +704,7 @@ impl Workspace {
         cx.notify();
     }
 
-    pub(in crate::workspace) fn submit_kb_search(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn submit_kb_search(&mut self, cx: &mut Context<Self>) {
         let query = self.right_panel.kb.search.read(cx).value().trim().to_owned();
         if query.is_empty() {
             self.right_panel.kb.clear_search_results();
@@ -750,7 +766,7 @@ impl Workspace {
         .detach();
     }
 
-    pub(in crate::workspace) fn clear_kb_search(
+    pub(super) fn clear_kb_search(
         &mut self,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -763,7 +779,7 @@ impl Workspace {
         cx.notify();
     }
 
-    pub(in crate::workspace) fn open_kb_api_settings(
+    pub(super) fn open_kb_api_settings(
         &mut self,
         window: &mut Window,
         cx: &mut Context<Self>,

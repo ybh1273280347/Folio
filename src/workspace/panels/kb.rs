@@ -1,7 +1,16 @@
 //! Right-panel Knowledge Base view: fast keyword search, book-style result cards,
 //! jump-to-location with temporary highlight, and explicit PaddleOCR refinement.
 
-use super::*;
+mod jobs;
+pub(in crate::workspace) use jobs::RagSyncState;
+
+use super::RightPanelView;
+use crate::{ui::{FolioDropdownMenuExt, FolioMenuItem}, workspace::Workspace};
+use gpui_kit::{
+    assets::IconName, base::StyledExt,
+    component::{button::{Button, ButtonVariants}, input::{Input, InputEvent, InputState}},
+    prelude::FluentBuilder, *,
+};
 use crate::i18n::right_panel as rp;
 use crate::rag::store::{PdfLibraryItem, StoreStats};
 use crate::rag::{
@@ -15,7 +24,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub(in crate::workspace) enum KbFilter {
+enum KbFilter {
     #[default]
     All,
     Notes,
@@ -23,7 +32,7 @@ pub(in crate::workspace) enum KbFilter {
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub(in crate::workspace) enum PdfManagerFilter {
+enum PdfManagerFilter {
     #[default]
     All,
     NeedsOcr,
@@ -53,7 +62,7 @@ impl KbType {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(in crate::workspace) enum PdfOcrPhase {
+enum PdfOcrPhase {
     Queued,
     Running {
         extracted_pages: usize,
@@ -61,34 +70,38 @@ pub(in crate::workspace) enum PdfOcrPhase {
     },
 }
 
-pub(in crate::workspace) struct KbPanelState {
-    pub(in crate::workspace) search: Entity<InputState>,
-    pub(in crate::workspace) last_query: String,
-    pub(in crate::workspace) searching: bool,
-    pub(in crate::workspace) snapshot: KbSearchSnapshots,
-    pub(in crate::workspace) filter: KbFilter,
-    pub(in crate::workspace) expanded_files: HashSet<String>,
-    pub(in crate::workspace) collapsing_files: HashMap<String, u64>,
-    pub(in crate::workspace) card_anim_gen: HashMap<String, u64>,
-    pub(in crate::workspace) search_error: Option<String>,
-    pub(in crate::workspace) sync_error: Option<String>,
-    pub(in crate::workspace) stats: Option<StoreStats>,
-    pub(in crate::workspace) accurate_configured: bool,
-    pub(in crate::workspace) pdf_manager_open: bool,
-    pub(in crate::workspace) pdf_filter: PdfManagerFilter,
-    pub(in crate::workspace) pdf_items: Vec<PdfLibraryItem>,
-    pub(in crate::workspace) ignored_pdf_hashes: HashSet<String>,
-    pub(in crate::workspace) selected_pdfs: BTreeSet<String>,
-    pub(in crate::workspace) ocr_progress: HashMap<String, PdfOcrPhase>,
-    pub(in crate::workspace) ocr_error: Option<String>,
-    pub(in crate::workspace) pdf_covers: HashMap<String, Option<Arc<RenderImage>>>,
-    pub(in crate::workspace) cover_loading: HashSet<String>,
+pub(super) struct KbPanelState {
+    search: Entity<InputState>,
+    last_query: String,
+    searching: bool,
+    snapshot: KbSearchSnapshots,
+    filter: KbFilter,
+    expanded_files: HashSet<String>,
+    collapsing_files: HashMap<String, u64>,
+    card_anim_gen: HashMap<String, u64>,
+    search_error: Option<String>,
+    sync_error: Option<String>,
+    stats: Option<StoreStats>,
+    accurate_configured: bool,
+    pdf_manager_open: bool,
+    pdf_filter: PdfManagerFilter,
+    pdf_items: Vec<PdfLibraryItem>,
+    ignored_pdf_hashes: HashSet<String>,
+    selected_pdfs: BTreeSet<String>,
+    ocr_progress: HashMap<String, PdfOcrPhase>,
+    ocr_error: Option<String>,
+    pdf_covers: HashMap<String, Option<Arc<RenderImage>>>,
+    cover_loading: HashSet<String>,
     pending_search_clear: bool,
     in_flight_search_id: u64,
 }
 
 impl KbPanelState {
-    pub(in crate::workspace) fn new(window: &mut Window, cx: &mut Context<Workspace>) -> Self {
+    pub(super) fn focus_search(&self, window: &mut Window, cx: &mut App) {
+        self.search.update(cx, |input, cx| input.focus(window, cx));
+    }
+
+    pub(super) fn new(window: &mut Window, cx: &mut Context<Workspace>) -> Self {
         let search = cx.new(|cx| {
             InputState::new(window, cx).placeholder(rp::KB_SEARCH_PLACEHOLDER.get())
         });
@@ -140,7 +153,7 @@ impl KbPanelState {
         }
     }
 
-    pub(in crate::workspace) fn active_results(&self) -> &[SearchHit] {
+    fn active_results(&self) -> &[SearchHit] {
         match self.filter {
             KbFilter::All => &self.snapshot.all,
             KbFilter::Notes => &self.snapshot.notes,
@@ -148,22 +161,22 @@ impl KbPanelState {
         }
     }
 
-    pub(in crate::workspace) fn has_any_results(&self) -> bool {
+    fn has_any_results(&self) -> bool {
         !self.snapshot.all.is_empty()
             || !self.snapshot.notes.is_empty()
             || !self.snapshot.pdf.is_empty()
     }
 
-    pub(in crate::workspace) fn next_search_id(&mut self) -> u64 {
+    fn next_search_id(&mut self) -> u64 {
         self.in_flight_search_id = self.in_flight_search_id.wrapping_add(1);
         self.in_flight_search_id
     }
 
-    pub(in crate::workspace) fn is_current_search(&self, id: u64) -> bool {
+    fn is_current_search(&self, id: u64) -> bool {
         self.in_flight_search_id == id
     }
 
-    pub(in crate::workspace) fn clear_search_results(&mut self) {
+    fn clear_search_results(&mut self) {
         self.in_flight_search_id = self.in_flight_search_id.wrapping_add(1);
         self.last_query.clear();
         self.searching = false;
@@ -174,7 +187,7 @@ impl KbPanelState {
         self.search_error = None;
     }
 
-    pub(in crate::workspace) fn reset_for_project(&mut self) {
+    fn reset_for_project(&mut self) {
         self.pending_search_clear = true;
         self.clear_search_results();
         self.filter = KbFilter::All;
@@ -190,14 +203,14 @@ impl KbPanelState {
         self.cover_loading.clear();
     }
 
-    pub(in crate::workspace) fn flush_pending_clear(&mut self, window: &mut Window, cx: &mut App) {
+    pub(super) fn flush_pending_clear(&mut self, window: &mut Window, cx: &mut App) {
         if self.pending_search_clear {
             self.pending_search_clear = false;
             self.search.update(cx, |input, cx| input.set_value("", window, cx));
         }
     }
 
-    pub(in crate::workspace) fn apply_snapshot(
+    fn apply_snapshot(
         &mut self,
         stats: StoreStats,
         pdf_items: Vec<PdfLibraryItem>,
@@ -210,7 +223,7 @@ impl KbPanelState {
         self.stats = Some(stats);
     }
 
-    pub(in crate::workspace) fn remap_rel_path(
+    fn remap_rel_path(
         path: &str,
         moves: &[(String, String)],
         is_folder: bool,
@@ -224,7 +237,7 @@ impl KbPanelState {
         Some(relocated)
     }
 
-    pub(in crate::workspace) fn relocate_paths(
+    fn relocate_paths(
         &mut self,
         moves: &[(String, String)],
         is_folder: bool,
@@ -297,7 +310,7 @@ impl KbPanelState {
         self.ocr_error = None;
     }
 
-    pub(in crate::workspace) fn prune_missing_paths(&mut self, live_files: &HashSet<String>) {
+    fn prune_missing_paths(&mut self, live_files: &HashSet<String>) {
         self.pdf_items.retain(|item| live_files.contains(&item.rel_path));
         self.selected_pdfs.retain(|p| live_files.contains(p));
         self.ocr_progress.retain(|p, _| live_files.contains(p));
@@ -319,7 +332,7 @@ impl KbPanelState {
         self.pdf_covers.retain(|h, _| live_hashes.contains(h.as_str()));
     }
 
-    pub(in crate::workspace) fn is_pdf_ignored(&self, item: &PdfLibraryItem) -> bool {
+    fn is_pdf_ignored(&self, item: &PdfLibraryItem) -> bool {
         self.ignored_pdf_hashes.contains(&item.content_hash)
     }
 
@@ -327,18 +340,18 @@ impl KbPanelState {
         !self.is_pdf_ignored(item) && (!item.is_complete || item.last_error.is_some())
     }
 
-    pub(in crate::workspace) fn red_dot_count(&self) -> usize {
+    fn red_dot_count(&self) -> usize {
         self.pdf_items
             .iter()
             .filter(|item| self.needs_ocr_reminder(item))
             .count()
     }
 
-    pub(in crate::workspace) fn has_ocr_red_dot(&self) -> bool {
+    fn has_ocr_red_dot(&self) -> bool {
         self.red_dot_count() > 0
     }
 
-    pub(in crate::workspace) fn refresh_locale(&self, window: &mut Window, cx: &mut App) {
+    pub(super) fn refresh_locale(&self, window: &mut Window, cx: &mut App) {
         self.search.update(cx, |input, cx| {
             input.set_placeholder(rp::KB_SEARCH_PLACEHOLDER.get(), window, cx);
         });
@@ -683,7 +696,7 @@ fn render_pdf_cover_thumb(
 
 impl Workspace {
     fn kb_panel_width(&self, window: &Window) -> f32 {
-        if self.right_panel.maximized {
+        if self.right_panel.is_maximized() {
             let sidebar = if self.settings.sidebar_open {
                 self.settings.sidebar_width.clamp(170., 520.)
             } else {
@@ -876,7 +889,7 @@ impl Workspace {
                             .icon(crate::ui::icon(IconName::Maximize2).size(px(15.)))
                             .tooltip(crate::i18n::ai::MAXIMIZE_RESTORE.get())
                             .on_click(cx.listener(|app, _, _, cx| {
-                                app.right_panel.maximized = !app.right_panel.maximized;
+                                app.right_panel.toggle_maximized();
                                 cx.notify();
                             })),
                     ),
@@ -2003,7 +2016,7 @@ impl Workspace {
                             .icon(crate::ui::icon(IconName::Maximize2).size(px(15.)))
                             .tooltip(crate::i18n::ai::MAXIMIZE_RESTORE.get())
                             .on_click(cx.listener(|app, _, _, cx| {
-                                app.right_panel.maximized = !app.right_panel.maximized;
+                                app.right_panel.toggle_maximized();
                                 cx.notify();
                             })),
                     ),

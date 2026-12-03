@@ -9,7 +9,7 @@ mod render;
 mod thinking;
 use session::{Session, SessionChanges};
 pub use manager::AiPane;
-pub(crate) use rpc::project_key;
+pub(crate) use rpc::canonical_project_key;
 pub(crate) use rpc::{WorkspaceToolAction, WorkspaceToolRequest};
 pub use quote::SelectionQuote;
 use quote::{decode_prompt_body, encode_prompt_body, split_injected_prompt};

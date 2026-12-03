@@ -1,30 +1,76 @@
 //! Workspace coordination for the global knowledge graph tab, right-panel local graph,
 //! and in-graph append-only link creation.
 
-use super::*;
-use crate::graph::{GraphPaneEvent, model::GraphSnapshot};
+use super::{Workspace, panels::RightPanelView};
+use crate::files::{self, ProjectFile};
+use gpui_kit::{assets::IconName, base::StyledExt, prelude::FluentBuilder, *};
+use std::path::{Path, PathBuf};
+use crate::graph::{GraphPane, GraphPaneEvent, model::GraphSnapshot};
 use std::rc::Rc;
+
+/// Both graph panes render the same source data, but can refresh independently
+/// when one of the panes is hidden.
+pub(super) struct GraphViews {
+    global: Entity<GraphPane>,
+    local: Entity<GraphPane>,
+    open: bool,
+    global_dirty: bool,
+    local_dirty: bool,
+    refresh_pending: bool,
+}
+
+impl GraphViews {
+    pub(super) fn new(window: &mut Window, cx: &mut Context<Workspace>) -> Self {
+        let global = cx.new(|cx| GraphPane::new(window, cx));
+        let local = cx.new(|cx| GraphPane::new_local(window, cx));
+        for pane in [&global, &local] {
+            cx.subscribe_in(pane, window, |app, _, event: &GraphPaneEvent, window, cx| {
+                app.handle_graph_event(event, window, cx);
+            })
+            .detach();
+        }
+        Self { global, local, open: false, global_dirty: true, local_dirty: true, refresh_pending: false }
+    }
+
+    pub(super) fn is_open(&self) -> bool {
+        self.open
+    }
+
+    pub(super) fn dismiss(&mut self) {
+        self.open = false;
+    }
+
+    pub(super) fn render_global(&self) -> AnyElement {
+        self.global.clone().into_any_element()
+    }
+
+    pub(super) fn refresh_locale(&self, window: &mut Window, cx: &mut App) {
+        for pane in [&self.global, &self.local] {
+            pane.update(cx, |pane, cx| pane.refresh_locale(window, cx));
+        }
+    }
+}
 
 impl Workspace {
     pub(super) fn open_graph(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.trash.dismiss();
-        self.graph_open = true;
+        self.graph.open = true;
         let active = self.documents.active().to_owned();
-        self.graph.update(cx, |pane, cx| {
+        self.graph.global.update(cx, |pane, cx| {
             pane.set_active_document(&active, cx);
             pane.focus(window, cx);
         });
-        if self.graph_dirty {
+        if self.graph.global_dirty {
             self.refresh_graph_data(true, cx);
         }
         cx.notify();
     }
 
     pub(super) fn close_graph(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if !self.graph_open {
+        if !self.graph.open {
             return;
         }
-        self.graph_open = false;
+        self.graph.dismiss();
         if self.promote_first_reading_pane_if_tabs_empty(true, window, cx) {
             if let Err(error) = self.remember_session() {
                 self.report(error, cx);
@@ -36,7 +82,7 @@ impl Workspace {
     }
 
     pub(super) fn toggle_graph(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.graph_open {
+        if self.graph.open {
             self.close_graph(window, cx);
         } else {
             self.open_graph(window, cx);
@@ -44,43 +90,52 @@ impl Workspace {
     }
 
     pub(super) fn toggle_local_graph_panel(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.right_panel.open && self.right_panel.view == RightPanelView::Graph {
+        if self.right_panel.is_showing(RightPanelView::Graph) {
             self.close_right_panel(window, cx);
         } else {
             self.open_right_panel(RightPanelView::Graph, window, cx);
         }
     }
 
+    pub(super) fn focus_local_graph(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let active = self.documents.active();
+        self.graph.local.update(cx, |pane, cx| {
+            pane.set_active_document(active, cx);
+            pane.focus(window, cx);
+        });
+        if self.graph.local_dirty {
+            self.refresh_graph_data(true, cx);
+        }
+    }
+
     pub(in crate::workspace) fn sync_graph_active_document(&mut self, path: &str, cx: &mut Context<Self>) {
-        self.graph
+        self.graph.global
             .update(cx, |pane, cx| pane.set_active_document(path, cx));
-        self.local_graph
+        self.graph.local
             .update(cx, |pane, cx| pane.set_active_document(path, cx));
     }
 
     pub(in crate::workspace) fn mark_graph_dirty(&mut self, cx: &mut Context<Self>) {
-        self.graph_dirty = true;
-        self.local_graph_dirty = true;
-        let local_visible = self.right_panel.open && self.right_panel.view == RightPanelView::Graph;
-        if self.graph_refresh_pending || !(self.graph_open || local_visible) {
+        self.graph.global_dirty = true;
+        self.graph.local_dirty = true;
+        let local_visible = self.right_panel.is_showing(RightPanelView::Graph);
+        if self.graph.refresh_pending || !(self.graph.open || local_visible) {
             return;
         }
         // A save or watcher batch can update several links and tags in the same turn.
-        self.graph_refresh_pending = true;
+        self.graph.refresh_pending = true;
         let workspace = cx.weak_entity();
         cx.defer(move |cx| {
             let _ = workspace.update(cx, |app, cx| {
-                app.graph_refresh_pending = false;
+                app.graph.refresh_pending = false;
                 app.refresh_graph_data(false, cx);
             });
         });
     }
 
-    pub(super) fn refresh_graph_data(&mut self, reset_fit: bool, cx: &mut Context<Self>) {
-        let global = self.graph_open && self.graph_dirty;
-        let local = self.right_panel.open
-            && self.right_panel.view == RightPanelView::Graph
-            && self.local_graph_dirty;
+    fn refresh_graph_data(&mut self, reset_fit: bool, cx: &mut Context<Self>) {
+        let global = self.graph.open && self.graph.global_dirty;
+        let local = self.right_panel.is_showing(RightPanelView::Graph) && self.graph.local_dirty;
         if !(global || local) {
             return;
         }
@@ -95,7 +150,7 @@ impl Workspace {
             &[]
         };
         let snapshot = match GraphSnapshot::build(
-            db_path.as_deref(), self.tree.files(), &self.tags.snapshot, loose_paths,
+            db_path.as_deref(), self.tree.files(), self.tags.snapshot(), loose_paths,
         ) {
             Ok(snapshot) => Rc::new(snapshot),
             Err(error) => {
@@ -105,32 +160,32 @@ impl Workspace {
         };
 
         if global {
-            self.graph.update(cx, |pane, cx| pane.set_snapshot(snapshot.clone(), reset_fit, cx));
-            self.graph_dirty = false;
+            self.graph.global.update(cx, |pane, cx| pane.set_snapshot(snapshot.clone(), reset_fit, cx));
+            self.graph.global_dirty = false;
         }
         if local {
-            self.local_graph.update(cx, |pane, cx| pane.set_snapshot(snapshot, reset_fit, cx));
-            self.local_graph_dirty = false;
+            self.graph.local.update(cx, |pane, cx| pane.set_snapshot(snapshot, reset_fit, cx));
+            self.graph.local_dirty = false;
         }
     }
 
     pub(super) fn reset_graph_after_project_switch(&mut self, cx: &mut Context<Self>) {
-        self.graph_open = false;
-        self.project_canvas_links_indexed = false;
-        self.graph.update(cx, |pane, cx| pane.clear(cx));
-        self.local_graph.update(cx, |pane, cx| pane.clear(cx));
+        self.graph.dismiss();
+        self.invalidate_canvas_link_backfill();
+        self.graph.global.update(cx, |pane, cx| pane.clear(cx));
+        self.graph.local.update(cx, |pane, cx| pane.clear(cx));
         let active = self.documents.active().to_owned();
         self.sync_graph_active_document(&active, cx);
         self.mark_graph_dirty(cx);
     }
 
     fn reindex_graph(&mut self, cx: &mut Context<Self>) {
-        self.project_canvas_links_indexed = false;
+        self.invalidate_canvas_link_backfill();
         self.sync_project_markdown_links(cx);
         self.mark_graph_dirty(cx);
     }
 
-    pub(super) fn handle_graph_event(
+    fn handle_graph_event(
         &mut self,
         event: &GraphPaneEvent,
         window: &mut Window,
@@ -356,8 +411,8 @@ impl Workspace {
                 .map(|s| s.to_string_lossy().into_owned())
                 .unwrap_or_else(|| crate::i18n::graph::LOCAL_PANEL_TITLE.get().to_owned())
         };
-        let depth = self.local_graph.read(cx).focus_depth();
-        let has_target = self.local_graph.read(cx).has_local_target();
+        let depth = self.graph.local.read(cx).focus_depth();
+        let has_target = self.graph.local.read(cx).has_local_target();
 
         let header = div()
             .h(px(crate::ui::PANE_HEADER_HEIGHT))
@@ -430,7 +485,7 @@ impl Workspace {
                                         .hover(move |s| s.bg(gpui_kit::rgb(palette.hover)))
                                 })
                                 .on_click(cx.listener(|app, _, _, cx| {
-                                    app.local_graph.update(cx, |pane, cx| pane.set_focus_depth(1, cx));
+                                    app.graph.local.update(cx, |pane, cx| pane.set_focus_depth(1, cx));
                                 }))
                                 .child(crate::i18n::graph::HOP_1.get()),
                         )
@@ -454,7 +509,7 @@ impl Workspace {
                                         .hover(move |s| s.bg(gpui_kit::rgb(palette.hover)))
                                 })
                                 .on_click(cx.listener(|app, _, _, cx| {
-                                    app.local_graph.update(cx, |pane, cx| pane.set_focus_depth(2, cx));
+                                    app.graph.local.update(cx, |pane, cx| pane.set_focus_depth(2, cx));
                                 }))
                                 .child(crate::i18n::graph::HOP_2.get()),
                         )
@@ -480,7 +535,7 @@ impl Workspace {
                             .icon(crate::ui::icon(IconName::Maximize2).size(px(15.)))
                             .tooltip(crate::i18n::ai::MAXIMIZE_RESTORE.get())
                             .on_click(cx.listener(|app, _, _, cx| {
-                                app.right_panel.maximized = !app.right_panel.maximized;
+                                app.right_panel.toggle_maximized();
                                 cx.notify();
                             })),
                     ),
@@ -498,7 +553,7 @@ impl Workspace {
                     .min_h_0()
                     .min_w_0()
                     .overflow_hidden()
-                    .child(self.local_graph.clone()),
+                    .child(self.graph.local.clone()),
             )
             .into_any_element()
     }

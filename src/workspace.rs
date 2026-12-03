@@ -5,7 +5,6 @@ mod dialogs;
 mod documents;
 mod file_tree;
 mod graph;
-mod knowledge_base;
 mod panels;
 mod projects;
 mod tags;
@@ -15,8 +14,8 @@ use build::{Build, BuildPanelVisibility};
 use dialogs::{Dialog, DialogButtons, Dialogs};
 use documents::Documents;
 use file_tree::FileTree;
-use knowledge_base::RagSyncState;
-use panels::{RightPanel, RightPanelView};
+use graph::GraphViews;
+use panels::{RagSyncState, RightPanel, RightPanelView};
 use projects::{ProjectMenu, Projects};
 use trash::TrashView;
 use crate::ai::{AiPane, AiPaneEvent};
@@ -26,17 +25,15 @@ use crate::math::MathRenderer;
 use crate::preferences::{Preferences, SettingsChanged};
 use crate::terminal::{TerminalPane, TerminalPaneEvent};
 use crate::{
-    files::{self, FileKind, ProjectFile},
+    files::{self, ProjectFile},
     model::{AppSettings, Engine, Project, WorkspaceLocation},
-    storage,
 };
 use crate::ui::{FolioContextMenuExt, FolioDropdownMenuExt, FolioMenuItem};
 use gpui_kit::{
     assets::IconName,
-    base::{Easing, Scrollbar, ScrollbarMode, StyledExt, Transition, transition_with_status},
+    base::{Easing, StyledExt, Transition, transition_with_status},
     component::{
         button::{Button, ButtonVariants},
-        input::{Input, InputEvent, InputState},
         progress::Progress,
         resizable::{HandleEdge, h_resizable, resizable_panel, resize_handle},
     },
@@ -44,8 +41,6 @@ use gpui_kit::{
     *,
 };
 use std::{
-    collections::{BTreeMap, BTreeSet},
-    io,
     path::{Path, PathBuf},
     sync::Arc,
     time::{Duration, Instant},
@@ -250,13 +245,7 @@ pub struct Workspace {
     tags: tags::TagPanel,
     tree: FileTree,
     trash: TrashView,
-    graph: Entity<crate::graph::GraphPane>,
-    local_graph: Entity<crate::graph::GraphPane>,
-    graph_open: bool,
-    graph_dirty: bool,
-    local_graph_dirty: bool,
-    graph_refresh_pending: bool,
-    project_canvas_links_indexed: bool,
+    graph: GraphViews,
     documents: Documents,
     build: Build,
     zen_mode: bool,
@@ -302,7 +291,7 @@ impl Workspace {
                     return;
                 }
                 TerminalPaneEvent::ToggleMaximize => {
-                    app.right_panel.maximized = !app.right_panel.maximized;
+                    app.right_panel.toggle_maximized();
                 }
             }
             cx.notify();
@@ -320,7 +309,7 @@ impl Workspace {
                 app.open_right_panel(RightPanelView::Hub, window, cx);
             }
             AiPaneEvent::ToggleMaximize => {
-                app.right_panel.maximized = !app.right_panel.maximized;
+                app.right_panel.toggle_maximized();
                 cx.notify();
             }
             AiPaneEvent::OpenMermaidLightbox { tree, image } => {
@@ -334,16 +323,7 @@ impl Workspace {
         .detach();
         let tree = FileTree::new(window, cx);
         let trash = TrashView::new(window, cx);
-        let graph = cx.new(|cx| crate::graph::GraphPane::new(window, cx));
-        cx.subscribe_in(&graph, window, |app, _, event: &crate::graph::GraphPaneEvent, window, cx| {
-            app.handle_graph_event(event, window, cx);
-        })
-        .detach();
-        let local_graph = cx.new(|cx| crate::graph::GraphPane::new_local(window, cx));
-        cx.subscribe_in(&local_graph, window, |app, _, event: &crate::graph::GraphPaneEvent, window, cx| {
-            app.handle_graph_event(event, window, cx);
-        })
-        .detach();
+        let graph = GraphViews::new(window, cx);
         let project_menu = ProjectMenu::new(window, cx);
         let right_panel = RightPanel::new(window, cx);
         let tags = tags::TagPanel::new(window, cx);
@@ -412,12 +392,6 @@ impl Workspace {
             tree,
             trash,
             graph,
-            local_graph,
-            graph_open: false,
-            graph_dirty: true,
-            local_graph_dirty: true,
-            graph_refresh_pending: false,
-            project_canvas_links_indexed: false,
             documents: Documents::default(),
             build: Build::default(),
             zen_mode: false,
@@ -611,9 +585,9 @@ impl Workspace {
         if !self.zen_mode {
             let snapshot = ZenSnapshot {
                 sidebar_open: self.settings.sidebar_open,
-                right_panel_open: self.right_panel.open,
-                right_panel_maximized: self.right_panel.maximized,
-                build_panels: self.build.panels,
+                right_panel_open: self.right_panel.is_open(),
+                right_panel_maximized: self.right_panel.is_maximized(),
+                build_panels: self.build.panel_visibility(),
                 was_fullscreen: window.is_fullscreen(),
             };
             self.zen_snapshot = Some(snapshot);
@@ -622,12 +596,8 @@ impl Workspace {
             self.trash.dismiss();
             self.dismiss_sidebar_peek(cx);
             self.settings.sidebar_open = false;
-            if self.right_panel.open {
-                self.right_panel.open = false;
-                self.right_panel.maximized = false;
-                self.terminal.update(cx, |pane, _| pane.hide());
-            }
-            self.build.panels = BuildPanelVisibility::default();
+            self.suspend_right_panel(cx);
+            self.build.set_panel_visibility(BuildPanelVisibility::default());
             self.notice = None;
             self.notice_until = None;
             if !window.is_fullscreen() {
@@ -644,11 +614,10 @@ impl Workspace {
         self.zen_mode = false;
         if let Some(snapshot) = self.zen_snapshot.take() {
             self.settings.sidebar_open = snapshot.sidebar_open;
-            self.build.panels = snapshot.build_panels;
+            self.build.set_panel_visibility(snapshot.build_panels);
             if snapshot.right_panel_open {
-                self.open_right_panel(self.right_panel.view, window, cx);
-                self.right_panel.maximized = snapshot.right_panel_maximized;
-            } else if self.right_panel.open {
+                self.resume_right_panel(snapshot.right_panel_maximized, window, cx);
+            } else if self.right_panel.is_open() {
                 self.close_right_panel(window, cx);
             }
             if window.is_fullscreen() != snapshot.was_fullscreen {
@@ -896,15 +865,15 @@ impl Render for Workspace {
             .filter_map(|pane| pane.read(cx).export_element())
             .collect();
         let trash_open = self.trash.is_open();
-        let graph_open = self.graph_open;
+        let graph_open = self.graph.is_open();
         let modal_open = trash_open || graph_open || self.show_preferences
             || self.is_project_menu_open()
             || self.tags.is_editing()
             || self.tree.name_dialog_open()
             || self.dialogs.blocks_workspace()
             || self.svg_lightbox.is_some();
-        let right_panel_visible = self.right_panel.open;
-        let maximized = right_panel_visible && self.right_panel.maximized;
+        let right_panel_visible = self.right_panel.is_open();
+        let maximized = right_panel_visible && self.right_panel.is_maximized();
         let has_active_drag = cx.has_active_drag();
         self.tree.sync_drag_state(has_active_drag);
         let dragging_files = self.tree.is_dragging_files(has_active_drag);
@@ -960,7 +929,7 @@ impl Render for Workspace {
         } else {
             Transition::new(Duration::from_millis(240)).easing(Easing::Ease)
         };
-        let right_duration_ms = if !right_panel_visible && self.right_panel.snap_close {
+        let right_duration_ms = if !right_panel_visible && self.right_panel.snaps_closed() {
             0
         } else {
             (200.0 + right_target_w * 0.16).clamp(240.0, 320.0) as u64
@@ -1022,12 +991,12 @@ impl Render for Workspace {
         .value
         .clamp(0.0, 1.0);
         let right_rendered = right_panel_visible || right_progress > 0.001;
-        let right_now_w = if right_panel_visible && self.right_panel.maximized {
+        let right_now_w = if right_panel_visible && self.right_panel.is_maximized() {
             0.0
         } else {
             right_target_w * right_progress
         };
-        let log_open = self.build.panels.logs;
+        let log_open = self.build.panel_visibility().logs;
         let log_target_w = self.settings.log_width.clamp(220., 700.);
         let log_progress =
             crate::ui::sample_drawer("workspace-build-log-motion", log_open, 200, window, cx);
@@ -1057,7 +1026,7 @@ impl Render for Workspace {
                     .size(px(area_width * self.settings.editor_ratio))
                     .child(self.render_editor(window, cx)),
             );
-        if self.build.panels.preview {
+        if self.build.panel_visibility().preview {
             work_area = work_area.child(
                 resizable_panel()
                     .size(px(area_width * (1. - self.settings.editor_ratio)))
@@ -1335,7 +1304,7 @@ impl Render for Workspace {
                     app.close_trash(window, cx);
                     return;
                 }
-                if app.graph_open {
+                if app.graph.is_open() {
                     app.close_graph(window, cx);
                     return;
                 }
@@ -1346,7 +1315,7 @@ impl Render for Workspace {
                 app.toggle_sidebar(cx);
             }))
             .when(!self.zen_mode, |app| {
-                let project_menu_open = self.project_menu.open;
+                let project_menu_open = self.is_project_menu_open();
                 let viewport_w = f32::from(window.viewport_size().width);
                 let max_pills = if viewport_w >= 1150.0 {
                     4
@@ -1384,8 +1353,9 @@ impl Render for Workspace {
                 };
                 let pill_text = shell_text;
                 let pill_muted = gpui_kit::rgb(palette.muted);
-                let preview_open = self.build.panels.preview;
-                let logs_open = self.build.panels.logs;
+                let panels = self.build.panel_visibility();
+                let preview_open = panels.preview;
+                let logs_open = panels.logs;
                 let build_failed = self.build.failed();
 
                 let project_pills_area = if recent_projects.is_empty() {
@@ -1685,7 +1655,7 @@ impl Render for Workspace {
                                 gpui_kit::component::tooltip::Tooltip::new(label).build(window, cx)
                             })
                             .on_click(cx.listener(|app, _, _, cx| {
-                                app.build.panels.preview = !app.build.panels.preview;
+                                app.build.toggle_preview();
                                 cx.notify();
                             })),
                     )
@@ -1727,7 +1697,7 @@ impl Render for Workspace {
                                 gpui_kit::component::tooltip::Tooltip::new(label).build(window, cx)
                             })
                             .on_click(cx.listener(|app, _, _, cx| {
-                                app.build.panels.logs = !app.build.panels.logs;
+                                app.build.toggle_logs();
                                 cx.notify();
                             })),
                     )
@@ -1748,7 +1718,7 @@ impl Render for Workspace {
                                 .build(window, cx)
                             })
                             .on_click(cx.listener(|app, _, window, cx| {
-                                if app.right_panel.open {
+                                if app.right_panel.is_open() {
                                     app.close_right_panel(window, cx);
                                 } else {
                                     app.open_right_panel(RightPanelView::Hub, window, cx);

@@ -109,21 +109,10 @@ impl Workspace {
         let operation: RagOperation = serde_json::from_value(request.arguments.clone())
             .map_err(|e| RagError::new("invalid_request", e.to_string()))?;
 
-        let project = self.projects.directory().ok_or_else(|| {
-            RagError::new(
-                "directory_workspace_required",
-                crate::i18n::tags::ERR_AGENT_TAGS_PROJECT_OR_DEFAULT.get(),
-            )
-        })?;
-        let root = dunce::canonicalize(&project.folder)
-            .map_err(|e| RagError::new("project_unavailable", e.to_string()))?;
-        let project_key = crate::ai::project_key(&root);
-        if request.project_key != project_key {
-            return Err(RagError::new(
-                "project_not_active",
-                crate::i18n::tags::ERR_AGENT_SWITCH_PROJECT_RETRY.get(),
-            ));
-        }
+        let root = self.tool_project(request).map_err(|error| {
+            let (code, message) = error.details();
+            RagError::new(code, message)
+        })?.root;
 
         let db_path = RagStore::project_path(&root);
         let config = self.settings.rag.clone();
@@ -132,7 +121,7 @@ impl Workspace {
             RagOperation::Search { params } => (
                 self.rag_eligible_paths(),
                 self.dirty_rag_documents(),
-                (!params.tags.is_empty()).then(|| self.tags.snapshot.clone()),
+                (!params.tags.is_empty()).then(|| self.tags.snapshot().clone()),
             ),
             RagOperation::Reindex { .. } => (self.rag_eligible_paths(), Vec::new(), None),
             RagOperation::Status | RagOperation::ReadPdf { .. } => (Vec::new(), Vec::new(), None),
@@ -312,12 +301,9 @@ impl Workspace {
                 let payload = match outcome {
                     Ok((payload, snapshot)) => {
                         if let Some((stats, items)) = snapshot
-                            && app
-                                .active_rag_root()
-                                .is_some_and(|(active_key, _)| active_key == project_key)
+                            && app.tool_project(&request).is_ok()
                         {
-                            app.right_panel.kb.apply_snapshot(stats, items);
-                            cx.notify();
+                            app.publish_tool_kb_snapshot(stats, items, cx);
                         }
                         payload
                     }

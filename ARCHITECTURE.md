@@ -29,15 +29,17 @@ flowchart LR
 | Markdown 编辑、内容扩展与导出 | [markdown/](src/markdown/) | `pane` 管编辑、选区、大纲、`[[` 快捷插链与面板交互，`links` 负责 Markdown 链接提取、相对路径自动重构与 SQLite 反链索引，`extensions` 提供编辑器、AI 和批注共用的公式与 Callout 扩展，`pdf` 消费 GPUI 文档绘制操作。通用块模型与输入行为在 [vendored 编辑器](vendor/gpui-kit-markdown-editor/)。 |
 | 公式、Mermaid、SVG 和字体 | [math.rs](src/math.rs)、[math_layout.rs](src/math_layout.rs)、[mermaid.rs](src/mermaid.rs)、[svg/](src/svg/) | 公式排版和图表各自维护渲染生命周期。通用 SVG 字节清理、兼容预处理与 `usvg` 字体配置由 `svg` 提供，图片、Draw.io、Mermaid 与 PDF 出口按需要直接调用。 |
 | 原生知识画布 | [canvas/](src/canvas/)、[workspace/documents/canvas_links.rs](src/workspace/documents/canvas_links.rs) | `canvas` 管理 `.canvas` 模型、交互、树布局、撤销和导出。Workspace 管理共享草稿、文件移动、文档跳转和反链刷新。 |
-| 知识图谱 | [graph/](src/graph/)、[workspace/graph.rs](src/workspace/graph.rs) | 图谱从 Markdown 和画布各自的索引查询接口读取同一份 SQLite 快照，负责节点、边、过滤和布局。Workspace 为桌面视图和工具提供当前空间的文件与标签。 |
+| 知识图谱 | [graph/](src/graph/)、[workspace/graph.rs](src/workspace/graph.rs) | 图谱从 Markdown 和画布各自的索引查询接口读取同一份 SQLite 快照，负责节点、边、过滤、布局和工具查询。工作区图谱模块统一维护全局与局部窗格，协调数据刷新和文档跳转。 |
 | 文件预览与 Draw.io | [pdf.rs](src/pdf.rs)、[image/](src/image/)、[drawio/](src/drawio/)、[web_view/](src/web_view/) | PDF 与图片各自管理查看器，Draw.io 拥有图表读写、画布通信与导出。WebView2 宿主与本地资源映射由 `web_view` 提供，轻量 HTML 预览也在这里。 |
 | 编译与构建预览 | [build/](src/build/)、[workspace/build.rs](src/workspace/build.rs) | `build` 提供公共的构建结果、LaTeX 执行和后台批量策略。Workspace 的构建模块协调草稿保存，管理前台任务、日志和已发布的 PDF 预览。Markdown、图片各自生成 PDF，通过共享的构建结果回到前台。 |
 | 标签、批注与撤销 | [tags/](src/tags/)、[annotations/](src/annotations/) | 标签查询、变更与撤销规则由 `tags` 管理。批注记录、定位和文件搬移由 `annotations` 管理。Workspace 与面板负责把结果反映到文件树、编辑区或阅读区。 |
-| 知识库索引、搜索与 PDF 精修 | [rag/](src/rag/)、[workspace/knowledge_base.rs](src/workspace/knowledge_base.rs)、[workspace/panels/kb.rs](src/workspace/panels/kb.rs) | `rag` 管索引、检索、解析与 OCR。Workspace 按项目调度同步和精修、处理文件变更，并把结果投影到右栏。AI 通过 [tools/rag.rs](src/workspace/tools/rag.rs) 传入活动项目的上下文并取回工具结果。 |
+| 知识库索引、搜索与 PDF 精修 | [rag/](src/rag/)、[workspace/panels/kb.rs](src/workspace/panels/kb.rs)、[kb/jobs.rs](src/workspace/panels/kb/jobs.rs) | `rag` 管索引、检索、解析与 OCR。知识库面板及其任务模块共同管理搜索、PDF 进度和封面状态，对工作区其他模块提供刷新、取消和结果发布入口。 |
 | AI 会话、工具和取消 | [ai/](src/ai/)、[workspace/tools/](src/workspace/tools/)、[pi-host/](resources/pi-host/) | Rust AI 层负责面板、会话视图和消息路由。Node 负责 Pi 会话和工具注册。Workspace 工具模块持有待完成的请求，按通道分派，取得当前项目、文档或画布后调用对应功能。 |
 | 设置、主题、文案与终端 | [preferences.rs](src/preferences.rs)、[storage.rs](src/storage.rs)、[workspace/appearance.rs](src/workspace/appearance.rs)、[i18n/](src/i18n/)、[terminal/](src/terminal/) | 设置视图产生变更，`storage` 读取和迁移持久化设置，Workspace 同步各面板。共用配色与 UI 组件见 [theme.rs](src/theme.rs) 和 [ui/](src/ui/)。终端会话、ConPTY 与退出清理由终端模块负责。 |
 
 新增代码先按行为归属现有模块。模块目录收纳同一功能的实现、状态和测试。顶层共享组件服务于实际存在的多个调用方。只有 Workspace 才掌握当前窗口和文档上下文，功能层通过参数获得需要的路径、源内容或快照。
+
+工作区子模块显式导入依赖。右栏、构建面板、图谱、知识库、标签和回收站的可变状态由各自模块维护。窗口装配通过状态查询和操作入口协调面板显隐、专注模式与空间切换。文件树与工具读取文件或标签快照，修改标签统一经过快照发布与 Markdown 属性同步。
 
 ## 数据由谁维护
 
@@ -79,7 +81,7 @@ flowchart LR
 
 1. **确认运行位置。** 独立联网或 Python 工具由 Node 宿主注册并执行。需要活动空间、未保存文档、画布或原生存储时，复用已有 workspace tool 通道，或在确有独立归属时登记一个新通道。
 2. **沿现有调用链。** Node 侧在 [host.mjs](resources/pi-host/host.mjs) 注册工具及超时，由现有 bridge 发送 `workspace_tool_request`。Rust RPC 解码，Workspace 按 `channel` 分派到 [workspace/tools/](src/workspace/tools/)，功能模块返回结果后，由 Rust AI 层发送 `workspace_tool_response`。
-3. **保持请求归属与错误语义。** 宿主以通道、请求 ID 和所属会话关联回复。Workspace 验证活动项目及来自模型的路径，直接调用对应能力。后台操作处理 `workspace_tool_cancel`，沿用现有成功、失败及取消结果。依赖活动文档版本的写入在提交前复核版本。后台编译完成时只在所属项目仍处于活动状态时刷新前台文件树。
+3. **保持请求归属与错误语义。** 宿主以通道、请求 ID 和所属会话关联回复。七个 Workspace 通道共用 [活动项目解析](src/workspace/tools/mod.rs)，由各通道处理路径校验与错误映射。后台操作处理 `workspace_tool_cancel`，依赖活动文档版本的写入在提交前复核版本。编译和知识库工具完成时复核活动项目，再更新对应的前台状态。
 4. **验证两端。** 用针对性宿主测试核对请求、响应和取消，有文档或画布状态的工具同时检查 Rust 入口和相关行为。开发版使用仓库中的资源，打包版使用可执行文件旁的 `pi-host/` 与 `drawio/`。资源改动需要用正确的版本验证。详见 [Pi 宿主扩展开发指南](resources/pi-host/README.md)。
 
 Pi 宿主的通道注册同时用于工具装配、回复分派和会话清理。[tool-result.mjs](resources/pi-host/tools/tool-result.mjs) 定义模型结果与 Pi 会话详情的封装。标签审批凭据放在会话详情中，供 Folio 恢复。
@@ -112,6 +114,5 @@ node --test resources/pi-host/test/drawio-plugin.test.mjs
 | 待收敛的边界 | 主要改动位置 | 验收行为 |
 | --- | --- | --- |
 | 文件格式与窗格选择 | [files.rs](src/files.rs)、[workspace/documents.rs](src/workspace/documents.rs) | 让普通打开、分栏、改名和恢复会话使用同一份格式规则。覆盖 `.drawio.svg`、原生画布、自定义文本扩展名和重命名后切换窗格类型。 |
-| 工作区与功能模块的输入 | [workspace.rs](src/workspace.rs) 中的装配点及 [workspace/](src/workspace/) 相关模块 | 从文件树、图谱或 AI 工具挑选一条完整路径，收窄它读取的活动文档与空间上下文。先解决现有的跨模块状态访问，再按所有权调整导入和可见性。 |
-| 知识库索引、查询与 OCR | [rag/pipeline.rs](src/rag/pipeline.rs)、[rag/store.rs](src/rag/store.rs)、[workspace/knowledge_base.rs](src/workspace/knowledge_base.rs) | 按同步、查询、OCR 各自的生命周期明确输入和结果。验证索引重建保留 OCR 忽略记录、未保存草稿参与查询、取消任务后面板状态正确。 |
+| 知识库索引、查询与 OCR | [rag/pipeline.rs](src/rag/pipeline.rs)、[rag/store.rs](src/rag/store.rs)、[kb/jobs.rs](src/workspace/panels/kb/jobs.rs) | 按同步、查询、OCR 各自的生命周期明确输入和结果。验证索引重建保留 OCR 忽略记录、未保存草稿参与查询、取消任务后面板状态正确。 |
 | 设置与显示规则 | [model.rs](src/model.rs)、[preferences.rs](src/preferences.rs)、[theme.rs](src/theme.rs)、[workspace/appearance.rs](src/workspace/appearance.rs) | 让设置读取、界面修改与应用使用同一份默认值和规范化规则。核对旧偏好文件、即时预览与持久化往返。 |
