@@ -37,6 +37,14 @@ enum RagOperation {
     ReadPdf {
         params: ReadPdfToolParams,
     },
+    ParseOcr {
+        params: OcrToolParams,
+    },
+}
+
+#[derive(Debug, Deserialize)]
+struct OcrToolParams {
+    source: String,
 }
 
 #[derive(Debug, Deserialize)]
@@ -124,7 +132,9 @@ impl Workspace {
                 (!params.tags.is_empty()).then(|| self.tags.snapshot().clone()),
             ),
             RagOperation::Reindex { .. } => (self.rag_eligible_paths(), Vec::new(), None),
-            RagOperation::Status | RagOperation::ReadPdf { .. } => (Vec::new(), Vec::new(), None),
+            RagOperation::Status | RagOperation::ReadPdf { .. } | RagOperation::ParseOcr { .. } => {
+                (Vec::new(), Vec::new(), None)
+            }
         };
 
         let cancelled = Arc::new(AtomicBool::new(false));
@@ -133,6 +143,9 @@ impl Workspace {
             .insert(request.id.clone(), cancelled.clone());
 
         let task = cx.background_spawn(async move {
+            if let RagOperation::ParseOcr { params } = operation {
+                return Ok((ocr::parse_document(&root, &config, &params.source, &cancelled)?, None));
+            }
             if let RagOperation::ReadPdf { params } = operation {
                 let res = ocr::read_pdf_markdown(
                     &root,
@@ -156,7 +169,7 @@ impl Workspace {
                 .map_err(|e| RagError::new("store_error", e))?;
 
             match operation {
-                RagOperation::ReadPdf { .. } => unreachable!(),
+                RagOperation::ReadPdf { .. } | RagOperation::ParseOcr { .. } => unreachable!(),
                 RagOperation::Status => {
                     let embed_server_ready = embed_client
                         .as_ref()

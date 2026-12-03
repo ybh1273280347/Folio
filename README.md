@@ -111,7 +111,7 @@
 
 - **会话管理**：每个项目的标签与激活状态单独持久化（应用数据目录下的 `ai-tabs.json`），Pi JSONL 仍是对话与名称的唯一来源，Folio 另存置顶与标题来源（`ai-session-metadata.json`）；恢复的标签只在激活时加载，中断的任务不会自动重投。第一条纯文本消息触发一次自动标题，手动命名优先；会话支持置顶、历史搜索/重命名，左侧轮次导航悬停展开可滚动列表，显示时间戳与摘要、随阅读位置高亮当前轮次，点击可跳转。删除运行中的会话需要二次确认；关闭标签只是释放前台占用、保留后台运行。
 - **输入与输出**：可附加当前文件、引用 WYSIWYG/PDF 选区、粘贴剪贴板图片、挂载技能，并选择模型、思考级别与收藏模型；`/` 呼出命令（开关当前上下文、压缩上下文、挂载技能）。回答和待发送附件中的图片可点击打开大图。在 AI 回答中拖选文字会浮出「引用」按钮，选中的回答片段作为行内引用胶囊保留在输入框与会话中的原始位置，发送时连同来源以行内标记随消息传递（历史消息中的 `> 引用自 …` 前缀引用仍可加载）。用户消息气泡内可直接“重新编辑”，保存后截断该轮及之后的 Pi JSONL 条目并以新文本重发（此前模型、思考级别和会话名保留，工具已经写入磁盘的数据不回滚）。工具调用参数、文件改动 diff、思考过程与耗时分层展示并可展开查看；diff 显示文件真实行号，相隔较远的未改动上下文折叠为分隔线（保留改动前后各 2 行）。消息较长时右下角出现「回到底部」圆形按钮，点击滚到最新并恢复自动跟随；手动上滚会暂停跟随。回答可复制或导出为笔记（同名 Markdown 写入会话所属项目根目录，文件名用标题+时间戳，并自动打开，不覆盖已有文件）。
-- **联网与抓取**：`exa_search`（web/academic、时间与域名过滤）和 `baidu_qianfan_search`（中文来源）是显式工具选择；Exa 通过 PowerShell 7/.NET 读取 Windows 系统代理并用 Undici dispatcher 发起请求，未配置代理时直接报错、不回退直连。`web_fetch` 用 Scrapling 抽取 Markdown，`mode: dynamic` 显式启动临时 Chromium；PDF 支持按 1 开始的页码选取，扫描/混合 PDF 返回待 OCR 页码，交给独立的 `paddleocr` MCP 服务（PaddleOCR-VL-1.6）处理，不是内嵌模型或隐藏下载。
+- **联网与抓取**：`exa_search`（web/academic、时间与域名过滤）和 `baidu_qianfan_search`（中文来源）是显式工具选择；Exa 通过 PowerShell 7/.NET 读取 Windows 系统代理并用 Undici dispatcher 发起请求，未配置代理时直接报错、不回退直连。`web_fetch` 用 Scrapling 抽取 Markdown，`mode: dynamic` 显式启动临时 Chromium；PDF 支持按 1 开始的页码选取。扫描/混合 PDF 返回待 OCR 页码和 `pdf_path`，可交给 `folio_ocr_parse` 直连 PaddleOCR-VL-1.8，生成逐页 Markdown 和图片。
 - **工作区工具**：AI 可查看 / 按标签查找当前项目或默认空间内的文件，为文件增删标签、给新标签指定颜色，以及全局重命名标签 / 改色（`folio_tags_list` / `folio_files_query` / `folio_file_tags_update` / `folio_tags_manage`）；`run_python` 将多行 Python 源码直接经 stdin 交给 `python -X utf8 -u` 执行（不经过 shell，避免转义问题，返回合并输出与退出码）。标签改动不经审批，直接在会话时间线生成带「撤销」按钮的回执；仅项目与默认空间可用，独立文件空间不开放。
 - **知识库工具**：AI 可用 `folio_kb_search` 做关键词、向量或混合检索（可指定意图、标签、目录、扩展名和结果数），用 `folio_kb_status` 查询索引与服务状态，用 `folio_kb_reindex` 做增量/全量重建或指定 PDF 精确解析，并用 `folio_pdf_read` 按页读取 PDF Markdown、优先复用精确解析缓存。搜索包含未保存草稿。
 - **图谱工具**：`folio_graph_neighbors` 查单篇文档的入链、出链、悬空目标与可选二跳邻域（带 Markdown 行号或画布节点 ID），`folio_graph_overview` 汇总节点 / 连线统计、枢纽、孤立笔记与悬空清单，`folio_graph_path` 查找两篇文档间的最短引用路径。三者均为只读、无需审批，由内置 `folio-graph` 技能指导。
@@ -209,7 +209,7 @@
 4. **TeX Live**（可选）：整篇 `.tex` 编译需要本机 TeX Live；纯 Markdown 编辑、预览与 PDF 导出无需安装。
 5. **AI 助手**（可选功能、打包必需）：系统 `node >= 22.19.0` 在 `PATH` 中，`uv` 可用（`uv venv --python 3.12` 准备隔离的网页抓取环境）；运行时须保留系统 Node 与创建虚拟环境用的 Python 基础解释器。先运行 `scripts/setup-ai.ps1`，否则 AI 面板会提示宿主依赖未安装，`package.ps1` 也会拒绝打包。
 6. **文档选页渲染**（可选）：Word / PPT 的选页预览需要本机 Microsoft Office；运行 `scripts/install-document-renderers.ps1` 把脚本装入 Magpie 技能库（默认 `%USERPROFILE%\.config\magpie\library\skills`）。
-7. **本地知识库**（可选）：向量、重排和扫描 PDF 精修需要自行准备兼容 `llama-server` 与 Qwen3-Embedding / Reranker GGUF 模型；PaddleOCR 精修可配置 Token 或复用本机 PaddleOCR MCP。仓库只内置 tokenizer 与许可证，不打包模型权重；纯关键词检索和 PDF 快速解析不需要这些服务。
+7. **本地知识库**（可选）：向量和重排需要自行准备兼容 `llama-server` 与 Qwen3-Embedding / Reranker GGUF 模型。扫描 PDF 精修和聊天文档 OCR 直连 PaddleOCR-VL Jobs API，可在「设置 → API 服务」配置 Token，也可沿用本机 Pi 的 PaddleOCR AI Studio Token。仓库只内置 tokenizer 与许可证，不打包模型权重。纯关键词检索和 PDF 快速解析无需配置这些服务。
 8. **draw.io 资源**：直接使用仓库内置的 `resources/drawio/`。升级流程见 [架构与开发指南](ARCHITECTURE.md#修改渲染或导出)。
 
 ```powershell

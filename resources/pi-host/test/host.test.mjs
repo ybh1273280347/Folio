@@ -57,11 +57,12 @@ function driver(child) {
   };
 }
 
-async function runWorkspaceTool(t, { name, args, message }) {
+async function runWorkspaceTool(t, { name, args, message, configureAgent }) {
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'folio-tool-host-'));
   const agentDir = path.join(directory, 'agent');
   const cwd = path.join(directory, 'project');
   fs.mkdirSync(agentDir); fs.mkdirSync(cwd);
+  configureAgent?.(agentDir);
   const requests = [];
   const server = http.createServer(async (request, response) => {
     const chunks = [];
@@ -121,6 +122,31 @@ test('annotation tools cross the real SDK and JSONL request/reply boundary', { t
   assert.equal((await run).success, true);
   assert.match(JSON.stringify(requests[0].messages), /folio-annotations/);
   assert.deepEqual(JSON.parse(requests[1].messages.at(-1).content), result);
+});
+
+test('native chat OCR reaches the workspace without starting the replaced AI Studio MCP', { timeout: 45000 }, async t => {
+  const args = {source:'papers/scanned.pdf'};
+  let startedPath;
+  const {client, project, sessionId, requests, run} = await runWorkspaceTool(t, {
+    name:'folio_ocr_parse', args, message:'识别扫描 PDF',
+    configureAgent: agentDir => {
+      startedPath = path.join(agentDir, 'paddleocr-started');
+      const script = path.join(agentDir, 'paddleocr-mcp.cjs');
+      fs.writeFileSync(script, `require('node:fs').writeFileSync(${JSON.stringify(startedPath)}, '')`);
+      fs.writeFileSync(path.join(agentDir, 'mcp.json'), JSON.stringify({mcpServers:{paddleocr:{
+        command:process.execPath, cwd:agentDir, args:['paddleocr-mcp.cjs'], exposure:'direct',
+        env:{PADDLEOCR_MCP_PPOCR_SOURCE:'aistudio'},
+      }}}));
+    },
+  });
+  const pending = await client.event(sessionId, 'workspace_tool_request', 'parse_ocr');
+  assert.equal(pending.channel, 'rag');
+  assert.deepEqual(pending.params, args);
+  const result = {status:'ok', model:'PaddleOCR-VL-1.8', markdown_paths:['ocr/page-1/content.md']};
+  await client.request({...project, sessionId, type:'workspace_tool_response', channel:'rag', id:pending.id, result});
+  assert.equal((await run).success, true);
+  assert.deepEqual(JSON.parse(requests[1].messages.at(-1).content), result);
+  assert.equal(fs.existsSync(startedPath), false);
 });
 
 test('compile tool crosses the real SDK and JSONL request/reply boundary', { timeout: 45000 }, async t => {

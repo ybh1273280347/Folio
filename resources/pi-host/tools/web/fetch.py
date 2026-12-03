@@ -67,7 +67,7 @@ def main() -> None:
                       page_count=extracted.page_count, title=extracted.title or "")
         result["needs_ocr_pages"] = extracted.pages_needing_ocr
         if result["needs_ocr_pages"]:
-            result["next_step"] = "使用独立 PaddleOCR MCP 的 paddleocr_vl 工具处理 pdf_path，或渲染指定页面读图。"
+            result["next_step"] = "将 pdf_path 传给 folio_ocr_parse 的 source，或渲染指定页面读图。"
     else:
         if args.mode == "dynamic":
             page = StealthyFetcher.fetch(str(response.url), headless=True, network_idle=True, google_search=False)

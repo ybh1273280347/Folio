@@ -73,5 +73,14 @@ export function ragTools(request) {
       }),
       execute: run('read_pdf'),
     },
+    {
+      name: 'folio_ocr_parse',
+      label: '用 PaddleOCR 精确解析文档',
+      description: '将扫描 PDF 或图片交给 PaddleOCR-VL 云服务，保存逐页 Markdown 和图片，返回可读取的文件路径。读取项目内已有 PDF 文本时先用 folio_pdf_read。',
+      parameters: schema({
+        source: Type.String({ minLength: 1, description: '当前项目内的 PDF/图片路径、web_fetch 返回的 pdf_path，或云服务可访问的 HTTP(S) 文件 URL。' }),
+      }),
+      execute: run('parse_ocr'),
+    },
   ];
 }
