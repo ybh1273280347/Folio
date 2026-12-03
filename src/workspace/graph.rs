@@ -2,7 +2,7 @@
 //! and in-graph append-only link creation.
 
 use super::{Workspace, panels::RightPanelView};
-use crate::files::{self, ProjectFile};
+use crate::files::{self, FileKind, ProjectFile};
 use gpui_kit::{assets::IconName, base::StyledExt, prelude::FluentBuilder, *};
 use std::path::{Path, PathBuf};
 use crate::graph::{GraphPane, GraphPaneEvent, model::GraphSnapshot};
@@ -200,7 +200,7 @@ impl Workspace {
                     return;
                 }
                 let file = ProjectFile {
-                    kind: Self::file_kind(&full),
+                    kind: FileKind::for_open_path(&full),
                     path: rel_path.clone(),
                 };
                 if *split && files::is_relevant(Path::new(&file.path)) {
@@ -239,7 +239,7 @@ impl Workspace {
                 {
                     return;
                 }
-                let target_rel = if normalized.to_ascii_lowercase().ends_with(".md") {
+                let target_rel = if files::is_markdown(&normalized) {
                     normalized
                 } else {
                     format!("{normalized}.md")
@@ -268,7 +268,7 @@ impl Workspace {
                 self.sync_project_markdown_links(cx);
                 self.mark_graph_dirty(cx);
                 let file = ProjectFile {
-                    kind: Self::file_kind(&full),
+                    kind: FileKind::for_open_path(&full),
                     path: target_rel,
                 };
                 if let Err(error) = self.open_file(&file, window, cx) {

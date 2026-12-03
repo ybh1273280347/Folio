@@ -709,7 +709,7 @@ impl Workspace {
             };
             (f32::from(window.viewport_size().width) - rail - sidebar).max(360.0)
         } else {
-            self.settings.terminal.panel_width.clamp(280., 1600.)
+            self.settings.terminal.panel_width
         }
     }
 

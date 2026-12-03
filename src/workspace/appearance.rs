@@ -131,7 +131,8 @@ impl Workspace {
         self.preferences.update(cx, |panel, cx| panel.set_save_error(error, cx));
     }
 
-    pub(super) fn apply_settings(&mut self, next: AppSettings, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn apply_settings(&mut self, mut next: AppSettings, window: &mut Window, cx: &mut Context<Self>) {
+        next.normalize_display();
         if self.settings == next {
             return;
         }

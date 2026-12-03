@@ -1960,7 +1960,7 @@ impl MarkdownPane {
             let best_md = (self.project_files)(cx)
                 .iter()
                 .map(|file| &file.path)
-                .filter(|p| p.to_ascii_lowercase().ends_with(".md"))
+                .filter(|p| crate::files::is_markdown(p))
                 .filter_map(|rel| {
                     let stem = std::path::Path::new(rel)
                         .file_stem()
@@ -2040,7 +2040,7 @@ impl MarkdownPane {
                 }
             })
             .filter_map(|rel| {
-                let is_md = rel.to_ascii_lowercase().ends_with(".md");
+                let is_md = crate::files::is_markdown(rel);
                 let path = std::path::Path::new(rel);
                 let file_name = path
                     .file_name()

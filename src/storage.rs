@@ -9,7 +9,7 @@ use uuid::Uuid;
 
 use crate::{
     files,
-    model::{AppSettings, Engine, Project, ProjectConfig, WorkspaceSession},
+    model::{AppSettings, BODY_FONT_SIZE, Engine, Project, ProjectConfig, WorkspaceSession},
 };
 
 pub fn data_directory() -> io::Result<PathBuf> {
@@ -90,8 +90,10 @@ pub fn save_workspace_sessions(
 }
 
 pub fn load_settings() -> io::Result<AppSettings> {
-    let mut values: serde_json::Map<String, serde_json::Value> =
-        read_json(&data_directory()?.join("preferences.json"))?;
+    decode_settings(read_json(&data_directory()?.join("preferences.json"))?)
+}
+
+fn decode_settings(mut values: serde_json::Map<String, serde_json::Value>) -> io::Result<AppSettings> {
     // Older files shared the interface family with both panels and its size with AI.
     // An explicit empty family already means that the panel uses the system font.
     if let Some(family) = values.get("interfaceFont").cloned() {
@@ -99,11 +101,12 @@ pub fn load_settings() -> io::Result<AppSettings> {
         values.entry("aiFont").or_insert(family);
     }
     if let Some(size) = values.get("interfaceFontSize").and_then(serde_json::Value::as_u64) {
-        values.entry("aiFontSize").or_insert_with(|| size.clamp(11, 24).into());
+        // Keep the legacy inheritance ceiling. Explicit AI sizes use the current body range.
+        values.entry("aiFontSize").or_insert_with(|| size.clamp(u64::from(*BODY_FONT_SIZE.start()), 24).into());
     }
     let mut settings: AppSettings = serde_json::from_value(values.into()).map_err(io::Error::other)?;
     settings.theme.migrate_builtin_defaults();
-    settings.background_image_opacity = settings.background_image_opacity.min(100);
+    settings.normalize_display();
     settings.text_color_presets =
         crate::model::sanitize_text_color_presets(std::mem::take(&mut settings.text_color_presets));
     settings.extra_text_extensions =
@@ -163,6 +166,28 @@ mod tests {
     use tempfile::tempdir;
 
     use super::*;
+
+    #[test]
+    fn legacy_preferences_keep_explicit_font_choices_and_round_trip_normalized_values() {
+        let settings = decode_settings(serde_json::from_str(r##"{
+            "interfaceFont": " Georgia ", "interfaceFontSize": 25,
+            "markdownFont": "", "backgroundImageOpacity": 180, "inlineMathScale": 0.1,
+            "extraTextExtensions": [".WGSL", "wgsl", "pdf"],
+            "textColorPresets": ["#ABC", "aabbcc", "invalid"]
+        }"##).unwrap()).unwrap();
+        assert_eq!(settings.interface_font, "Georgia");
+        assert_eq!(settings.interface_font_size, 20);
+        assert_eq!(settings.markdown_font, "");
+        assert_eq!(settings.ai_font, "Georgia");
+        assert_eq!(settings.ai_font_size, 24);
+        assert_eq!(settings.background_image_opacity, 100);
+        assert_eq!(settings.inline_math_scale, 0.5);
+        assert_eq!(settings.block_code_scale, AppSettings::default().block_code_scale);
+        assert_eq!(settings.extra_text_extensions, ["wgsl"]);
+        assert_eq!(settings.text_color_presets, ["#aabbcc"]);
+        let saved = serde_json::to_vec(&settings).unwrap();
+        assert_eq!(decode_settings(serde_json::from_slice(&saved).unwrap()).unwrap(), settings);
+    }
 
     #[test]
     fn first_latex_file_becomes_main_and_existing_folder_is_not_duplicated() {

@@ -209,9 +209,9 @@ pub fn put(
         rag.trash_document(&entry.relative, &entry.id)?;
     }
     let meta_db = project_metadata_path(root);
-    if entry.relative.to_ascii_lowercase().ends_with(".canvas") {
+    if crate::files::is_canvas(&entry.relative) {
         crate::canvas::index::trash_canvas_links(&meta_db, &entry.relative, &entry.id)?;
-    } else if entry.relative.to_ascii_lowercase().ends_with(".md") {
+    } else if crate::files::is_markdown(&entry.relative) {
         crate::markdown::links::trash_markdown_links(&meta_db, &entry.relative, &entry.id)?;
     }
     Ok(entry)
@@ -261,9 +261,9 @@ pub fn restore(entry: &TrashEntry, target: &Path) -> crate::tags::Result<()> {
         .to_string_lossy()
         .replace('\\', "/");
     let meta_db = project_metadata_path(&entry.project_root);
-    if relative.to_ascii_lowercase().ends_with(".canvas") {
+    if crate::files::is_canvas(&relative) {
         crate::canvas::index::restore_canvas_links(&meta_db, &entry.id, &relative, target)?;
-    } else if relative.to_ascii_lowercase().ends_with(".md") {
+    } else if crate::files::is_markdown(&relative) {
         crate::markdown::links::restore_markdown_links(&meta_db, &entry.id, &relative, target)?;
     }
     if let Some(mut rag) = RagStore::open_existing(&RagStore::project_path(&entry.project_root))? {
@@ -290,9 +290,9 @@ pub fn purge(entry: &TrashEntry) -> crate::tags::Result<()> {
         remove()?;
     }
     let meta_db = project_metadata_path(&entry.project_root);
-    if entry.relative.to_ascii_lowercase().ends_with(".canvas") {
+    if crate::files::is_canvas(&entry.relative) {
         crate::canvas::index::purge_trashed_canvas_links(&meta_db, &entry.id)?;
-    } else if entry.relative.to_ascii_lowercase().ends_with(".md") {
+    } else if crate::files::is_markdown(&entry.relative) {
         crate::markdown::links::purge_trashed_markdown_links(&meta_db, &entry.id)?;
     }
     if let Some(mut rag) = RagStore::open_existing(&RagStore::project_path(&entry.project_root))? {

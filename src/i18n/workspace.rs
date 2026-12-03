@@ -163,6 +163,10 @@ pub const ERR_FILE_DELETED_RESTORE_FIRST: BiText = BiText::new(
     "文件已被删除，请在原位置恢复文件后保存草稿。",
     "File was deleted; restore it at its original path before saving.",
 );
+pub const ERR_SAVE_DRAFT_BEFORE_FORMAT_CHANGE: BiText = BiText::new(
+    "请先保存草稿，再将文件改为查看器格式。",
+    "Save the draft before changing the file to a viewer format.",
+);
 pub const ERR_SELECT_COMPILE_FILE: BiText = BiText::new(
     "请选择要编译的 .tex 或 .md 文件。",
     "Please select a .tex or .md file to compile.",

@@ -38,11 +38,7 @@ pub fn config(settings: &TerminalSettings, palette: Palette) -> TerminalConfig {
         .bright_cyan(0xa4, 0xe0, 0xda)
         .bright_white(0xfa, 0xf9, 0xf5);
     TerminalConfig {
-        font_family: if settings.font_family.trim().is_empty() {
-            "Consolas".into()
-        } else {
-            settings.font_family.clone()
-        },
+        font_family: crate::model::monospace_family(&settings.font_family).to_owned(),
         font_size: px(settings.font_size as f32),
         line_height_multiplier: 1.2,
         padding: Edges::all(px(8.)),

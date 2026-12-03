@@ -412,7 +412,7 @@ impl Workspace {
                 .tree.files()
                 .iter()
                 .find(|file| file.path == project.main_file)
-                .or_else(|| self.tree.files().iter().find(|file| file.kind == FileKind::Text))
+                .or_else(|| self.tree.files().iter().find(|file| file.kind.is_text()))
                 .cloned();
             if let Some(first) = first
                 && let Err(error) = self.open_file(&first, window, cx)
@@ -569,7 +569,7 @@ impl Workspace {
             {
                 let relative = relative.to_string_lossy().replace('\\', "/");
                 project_files.push(ProjectFile {
-                    kind: Self::file_kind(&path),
+                    kind: FileKind::for_open_path(&path),
                     path: relative,
                 });
             } else if path.starts_with(&self.projects.default_workspace.folder) {
@@ -595,7 +595,7 @@ impl Workspace {
             }
             for path in default_space_files {
                 let relative = path.strip_prefix(&self.projects.default_workspace.folder).unwrap().to_string_lossy().replace('\\', "/");
-                let file = ProjectFile { kind: Self::file_kind(&path), path: relative };
+                let file = ProjectFile { kind: FileKind::for_open_path(&path), path: relative };
                 if let Err(error) = self.open_file(&file, window, cx) { self.report(error, cx); return; }
             }
         }

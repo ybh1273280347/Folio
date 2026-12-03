@@ -6,6 +6,7 @@ pub(crate) mod file;
 use crate::web_view::{
     apply_virtual_host_mapping, finish_child_webview, new_base_builder, parent_window_handle, set_child_visible,
 };
+use crate::files::is_drawio_svg;
 use crate::theme::color as rgb;
 use crate::ui;
 use gpui::{EventEmitter, FocusHandle, Focusable};
@@ -910,16 +911,9 @@ fn resolve_drawio_dir() -> Result<PathBuf, String> {
     Err(crate::i18n::media::DRAWIO_ERR_MISSING_ASSETS.get().into())
 }
 
-fn is_drawio_svg(path: &Path) -> bool {
-    path.to_string_lossy()
-        .to_ascii_lowercase()
-        .ends_with(".drawio.svg")
-}
-
 fn sidecar_output_path(path: &Path, ext: &str) -> PathBuf {
     let raw = path.to_string_lossy();
-    let lower = raw.to_ascii_lowercase();
-    if lower.ends_with(".drawio.svg") {
+    if is_drawio_svg(path) {
         let stem = &raw[..raw.len() - ".drawio.svg".len()];
         PathBuf::from(format!("{stem}.{ext}"))
     } else {

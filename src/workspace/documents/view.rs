@@ -2,7 +2,7 @@
 
 use super::{OpenDocument, PaneKey, Workspace};
 use crate::{
-    markdown::MarkdownPane, model::AppSettings, theme::color as rgb,
+    files, markdown::MarkdownPane, model::AppSettings, theme::color as rgb,
     ui::{FolioContextMenuExt, FolioDropdownMenuExt, FolioMenuItem},
 };
 use crate::workspace::{MUTED, button, panels::RightPanelView};
@@ -411,7 +411,7 @@ impl Workspace {
                 "md-tab-source", palette, cx,
             );
         } else if !special_open
-            && Self::is_canvas_path(&self.documents.active)
+            && files::is_canvas(&self.documents.active)
             && let Some(canvas_pane) = self.documents.canvas_panes.get(&PaneKey::tab(&self.documents.active))
         {
             let copy_pane = canvas_pane.clone();
@@ -483,27 +483,9 @@ impl Workspace {
                     cx,
                 ));
             }
-        } else if !self.documents.active.is_empty() {
-            let full = self.document_path(&self.documents.active);
-            let tab = PaneKey::tab(&self.documents.active);
-            if let Some(pane) = self.documents.html_panes.get(&tab) {
-                area = area.child(div().flex_1().min_h_0().child(pane.clone()));
-            } else if let Some(pane) = self.documents.drawio_panes.get(&tab) {
-                area = area.child(div().flex_1().min_h_0().child(pane.clone()));
-            } else if let Some(pane) = self.documents.pdf_panes.get(&tab) {
-                area = area.child(div().flex_1().min_h_0().child(pane.clone()));
-            } else if let Some(pane) = self.documents.image_panes.get(&tab) {
-                area = area.child(div().flex_1().min_h_0().child(pane.clone()));
-            } else {
-                area = area.child(
-                    div()
-                        .flex_1()
-                        .min_h_0()
-                        .p_6()
-                        .child(img(full).size_full().object_fit(ObjectFit::Contain)),
-                );
-            }
-        } else {
+        } else if let Some(viewer) = self.documents.viewer(&PaneKey::tab(&self.documents.active)) {
+            area = area.child(div().flex_1().min_h_0().child(viewer));
+        } else if self.documents.active.is_empty() {
             area = area.child(
                 div()
                     .flex_1()
@@ -671,7 +653,7 @@ impl Workspace {
                         };
                         let mut settings = app.settings.clone();
                         settings.editor_font_size =
-                            (settings.editor_font_size as i16 + delta).clamp(11, 26) as u8;
+                            crate::model::adjust_body_font_size(settings.editor_font_size, delta);
                         app.apply_settings(settings, window, cx);
                         app.editor_zoom_hud.show(
                             app.settings.editor_font_size,
@@ -695,11 +677,7 @@ impl Workspace {
                             .bordered(false)
                             .size_full()
                             .text_size(px(self.settings.editor_font_size as f32))
-                            .font_family(if self.settings.editor_font.is_empty() {
-                                SharedString::from("Consolas")
-                            } else {
-                                self.settings.editor_font.clone().into()
-                            }),
+                            .font_family(crate::model::monospace_family(&self.settings.editor_font).to_owned()),
                     ),
             )
             .when(document.buffer.char_count() > 0, |area| {

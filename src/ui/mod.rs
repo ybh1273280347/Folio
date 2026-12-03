@@ -10,7 +10,7 @@ pub use menu::{
 };
 pub use surface::{popover_card, scrollbar_vertical, tooltip};
 
-use crate::theme::color as rgb;
+use crate::{model::DEFAULT_SANS_FONT, theme::color as rgb};
 use gpui_kit::{
     assets::{IconName, icon_assets},
     base::StyledExt,
@@ -24,17 +24,12 @@ pub fn init(cx: &mut App) {
     menu::init(cx);
 }
 
-pub const DEFAULT_SANS_FONT: &str = "Segoe UI";
 pub const TITLEBAR_HEIGHT: f32 = 40.0;
 pub const PANE_HEADER_HEIGHT: f32 = 36.0;
 pub const TAB_HEIGHT: f32 = 27.0;
 
 pub fn sans_font(family: &str) -> SharedString {
-    if family.trim().is_empty() {
-        DEFAULT_SANS_FONT.into()
-    } else {
-        family.trim().to_owned().into()
-    }
+    crate::model::sans_family(family).to_owned().into()
 }
 
 /// Read the current draft only when clicked; feedback belongs to this document's button.
@@ -1055,7 +1050,9 @@ fn file_type_icon(filename: &str) -> Option<(&'static str, u32)> {
 pub fn file_icon(path: &str, asset: bool, main: bool) -> AnyElement {
     let filename = path.rsplit(['/', '\\']).next().unwrap_or(path);
     let lower = filename.to_ascii_lowercase();
-    if lower.ends_with(".pdf") {
+    let kind = crate::files::document_kind(std::path::Path::new(filename));
+    use crate::files::FileKind;
+    if kind == Some(FileKind::Pdf) {
         return Icon::default()
             .data(include_bytes!("../../resources/icons/file-pdf.svg"))
             .w(px(16.))
@@ -1064,21 +1061,21 @@ pub fn file_icon(path: &str, asset: bool, main: bool) -> AnyElement {
             .flex_shrink_0()
             .into_any_element();
     }
-    if lower.ends_with(".canvas") {
+    if kind == Some(FileKind::Canvas) {
         return div()
             .flex_shrink_0()
             .text_color(rgb(0x0d9488))
             .child(icon(IconName::ListTree))
             .into_any_element();
     }
-    if lower.ends_with(".drawio") || lower.ends_with(".drawio.svg") {
+    if kind == Some(FileKind::Drawio) {
         return div()
             .flex_shrink_0()
             .text_color(rgb(0xd97706))
             .child(icon(IconName::LayoutGrid))
             .into_any_element();
     }
-    if lower.ends_with(".html") || lower.ends_with(".htm") {
+    if kind == Some(FileKind::Html) {
         return div()
             .flex_shrink_0()
             .text_color(rgb(0xd97706))

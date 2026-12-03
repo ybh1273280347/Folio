@@ -2,7 +2,11 @@
 use crate::i18n::{Locale, common as common_i18n, preferences as p};
 use crate::theme::color as rgb;
 use crate::{
-    model::{AppSettings, InternalLinkOpenTarget, MathFont, SHORTCUT_DEFS, ToolExecutionView},
+    model::{
+        AppSettings, BACKDROP_OPACITY, BODY_FONT_SIZE, CJK_FONT_SCALE, CODE_FONT_SCALE,
+        INTERFACE_FONT_SIZE, InternalLinkOpenTarget, MATH_FONT_SCALE, MathFont, SHORTCUT_DEFS,
+        TERMINAL_FONT_SIZE, TERMINAL_PANEL_WIDTH, ToolExecutionView, monospace_family,
+    },
     theme::ColorRole,
 };
 use gpui_kit::{
@@ -40,9 +44,9 @@ impl SettingsChanged {
     pub(crate) fn apply_to(&self, current: &AppSettings) -> AppSettings {
         let mut merged = current.clone();
         macro_rules! merge {
-            ($($field:ident),+ $(,)?) => {
-                $(if self.previous.$field != self.next.$field {
-                    merged.$field.clone_from(&self.next.$field);
+            ($($($field:ident).+),+ $(,)?) => {
+                $(if self.previous.$($field).+ != self.next.$($field).+ {
+                    merged.$($field).+.clone_from(&self.next.$($field).+);
                 })+
             };
         }
@@ -53,9 +57,33 @@ impl SettingsChanged {
             interface_font_size, editor_font_size, markdown_font_size, ai_font_size,
             math_scale, inline_math_scale, math_font, line_width_limited,
             internal_link_open_target, tool_execution_view, show_line_numbers, smooth_caret,
-            terminal, translate, ai, rag, keybindings, extra_text_extensions,
+            terminal.shell, terminal.args, terminal.font_family, terminal.font_size, terminal.panel_width,
+            translate, ai, rag, keybindings, extra_text_extensions,
         );
         merged
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::SettingsChanged;
+    use crate::model::AppSettings;
+
+    #[test]
+    fn terminal_font_edit_keeps_concurrent_resize_and_editor_zoom() {
+        let previous = AppSettings::default();
+        let mut next = previous.clone();
+        next.terminal.font_size = 19;
+        let mut current = previous.clone();
+        current.terminal.panel_width = 520.;
+        current.editor_font_size = 21;
+
+        let merged = SettingsChanged { previous, next }.apply_to(&current);
+
+        assert_eq!(
+            (merged.terminal.font_size, merged.terminal.panel_width, merged.editor_font_size),
+            (19, 520., 21)
+        );
     }
 }
 
@@ -114,8 +142,8 @@ impl Preferences {
     pub fn new(settings: AppSettings, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let background_image_opacity = cx.new(|_| {
             SliderState::new()
-                .min(0.)
-                .max(100.)
+                .min(f32::from(*BACKDROP_OPACITY.start()))
+                .max(f32::from(*BACKDROP_OPACITY.end()))
                 .step(1.)
                 .default_value(f32::from(settings.background_image_opacity))
         });
@@ -204,8 +232,8 @@ impl Preferences {
         .detach();
         let terminal_font_size = cx.new(|_| {
             SliderState::new()
-                .min(10.)
-                .max(32.)
+                .min(f32::from(*TERMINAL_FONT_SIZE.start()))
+                .max(f32::from(*TERMINAL_FONT_SIZE.end()))
                 .step(1.)
                 .default_value(settings.terminal.font_size as f32)
         });
@@ -218,8 +246,8 @@ impl Preferences {
         .detach();
         let terminal_panel_width = cx.new(|_| {
             SliderState::new()
-                .min(280.)
-                .max(1600.)
+                .min(*TERMINAL_PANEL_WIDTH.start())
+                .max(*TERMINAL_PANEL_WIDTH.end())
                 .step(10.)
                 .default_value(settings.terminal.panel_width)
         });
@@ -239,11 +267,7 @@ impl Preferences {
         });
         terminal_font_family.update(cx, |state, cx| {
             state.set_selected_value(
-                &if settings.terminal.font_family.is_empty() {
-                    "Consolas".into()
-                } else {
-                    settings.terminal.font_family.clone()
-                },
+                &monospace_family(&settings.terminal.font_family).to_owned(),
                 window,
                 cx,
             );
@@ -270,8 +294,8 @@ impl Preferences {
         let cjk_fallback_font = font_selector();
         let cjk_font_scale = cx.new(|_| {
             SliderState::new()
-                .min(0.8)
-                .max(1.4)
+                .min(*CJK_FONT_SCALE.start())
+                .max(*CJK_FONT_SCALE.end())
                 .step(0.02)
                 .default_value(settings.cjk_font_scale)
         });
@@ -291,8 +315,8 @@ impl Preferences {
         });
         let inline_code_scale = cx.new(|_| {
             SliderState::new()
-                .min(0.5)
-                .max(1.5)
+                .min(*CODE_FONT_SCALE.start())
+                .max(*CODE_FONT_SCALE.end())
                 .step(0.025)
                 .default_value(settings.inline_code_scale)
         });
@@ -305,8 +329,8 @@ impl Preferences {
         .detach();
         let block_code_scale = cx.new(|_| {
             SliderState::new()
-                .min(0.5)
-                .max(1.5)
+                .min(*CODE_FONT_SCALE.start())
+                .max(*CODE_FONT_SCALE.end())
                 .step(0.025)
                 .default_value(settings.block_code_scale)
         });
@@ -354,12 +378,10 @@ impl Preferences {
         }
         let sizes = std::array::from_fn(|index| {
             cx.new(|_| {
+                let range = if index == 0 { INTERFACE_FONT_SIZE } else { BODY_FONT_SIZE };
                 SliderState::new()
-                    .min(11.)
-                    .max(match index {
-                        0 => 20.,
-                        _ => 26.,
-                    })
+                    .min(f32::from(*range.start()))
+                    .max(f32::from(*range.end()))
                     .step(1.)
                     .default_value(
                         [
@@ -389,8 +411,8 @@ impl Preferences {
         }
         let math_scale = cx.new(|_| {
             SliderState::new()
-                .min(0.5)
-                .max(3.)
+                .min(*MATH_FONT_SCALE.start())
+                .max(*MATH_FONT_SCALE.end())
                 .step(0.1)
                 .default_value(settings.math_scale)
         });
@@ -432,8 +454,8 @@ impl Preferences {
         .detach();
         let inline_math_scale = cx.new(|_| {
             SliderState::new()
-                .min(0.5)
-                .max(3.)
+                .min(*MATH_FONT_SCALE.start())
+                .max(*MATH_FONT_SCALE.end())
                 .step(0.1)
                 .default_value(settings.inline_math_scale)
         });
@@ -696,11 +718,7 @@ impl Preferences {
         });
         self.terminal_font_family.update(cx, |state, cx| {
             state.set_selected_value(
-                &if settings.terminal.font_family.is_empty() {
-                    "Consolas".into()
-                } else {
-                    settings.terminal.font_family.clone()
-                },
+                &monospace_family(&settings.terminal.font_family).to_owned(),
                 window,
                 cx,
             );
@@ -911,11 +929,7 @@ impl Preferences {
             .child(font_row(p::FONT_TERMINAL.get(), &self.terminal_font_family, &self.terminal_font_size, settings.terminal.font_size))
             .child(font_row(p::FONT_EDITOR.get(), &self.editor_font, editor_size, settings.editor_font_size))
             .child(div().p_3().rounded(px(5.)).bg(rgb(palette.background))
-                .font_family(if settings.editor_font.is_empty() {
-                    SharedString::from("Consolas")
-                } else {
-                    settings.editor_font.clone().into()
-                })
+                .font_family(monospace_family(&settings.editor_font).to_owned())
                 .text_size(px(settings.editor_font_size as f32))
                 .child(p::EDITOR_FONT_SAMPLE.get()));
 

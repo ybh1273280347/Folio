@@ -25,8 +25,8 @@ use crate::math::MathRenderer;
 use crate::preferences::{Preferences, SettingsChanged};
 use crate::terminal::{TerminalPane, TerminalPaneEvent};
 use crate::{
-    files::{self, ProjectFile},
-    model::{AppSettings, Engine, Project, WorkspaceLocation},
+    files::{self, FileKind, ProjectFile},
+    model::{AppSettings, Engine, Project, TERMINAL_PANEL_WIDTH, WorkspaceLocation},
 };
 use crate::ui::{FolioContextMenuExt, FolioDropdownMenuExt, FolioMenuItem};
 use gpui_kit::{
@@ -646,7 +646,7 @@ impl Workspace {
         {
             let key = relative.to_string_lossy().replace('\\', "/");
             let file = ProjectFile {
-                kind: Self::file_kind(&resolved),
+                kind: FileKind::for_open_path(&resolved),
                 path: key,
             };
             if let Err(error) = self.open_file(&file, window, cx) {
@@ -921,7 +921,7 @@ impl Render for Workspace {
             .settings
             .sidebar_width
             .clamp(SIDEBAR_MIN_WIDTH, SIDEBAR_MAX_WIDTH);
-        let right_target_w = self.settings.terminal.panel_width.clamp(280., 1600.);
+        let right_target_w = self.settings.terminal.panel_width;
         // Drag-to-collapse continues the user's closing gesture immediately;
         // button toggles ease into the first frames so the document doesn't jump.
         let sidebar_policy = if !sidebar_visible && self.sidebar_collapse_from_w.is_some() {
@@ -1176,7 +1176,9 @@ impl Render for Workspace {
                             return;
                         };
                         let delta = f32::from(event.event.position.x) - start_x;
-                        let next_w = (start_w - delta).clamp(280., 1600.).round();
+                        let next_w = (start_w - delta)
+                            .clamp(*TERMINAL_PANEL_WIDTH.start(), *TERMINAL_PANEL_WIDTH.end())
+                            .round();
                         if (app.settings.terminal.panel_width - next_w).abs() >= 1.0 {
                             app.settings.terminal.panel_width = next_w;
                             app.schedule_resize_save(cx);
@@ -1220,10 +1222,7 @@ impl Render for Workspace {
                                             drag_app.update(cx, |app, _| {
                                                 app.right_panel_drag = Some((
                                                     start_x,
-                                                    app.settings
-                                                        .terminal
-                                                        .panel_width
-                                                        .clamp(280., 1600.),
+                                                    app.settings.terminal.panel_width,
                                                 ));
                                             });
                                             cx.new(|_| RightPanelResizeDrag)

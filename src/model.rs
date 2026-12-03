@@ -1,7 +1,35 @@
 use crate::i18n::{BiText, Locale, preferences as pref_i18n};
 use serde::{Deserialize, Serialize};
-use std::collections::{BTreeMap, BTreeSet};
-use std::path::PathBuf;
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    ops::RangeInclusive,
+    path::PathBuf,
+};
+
+pub(crate) const DEFAULT_SANS_FONT: &str = "Segoe UI";
+const DEFAULT_MONOSPACE_FONT: &str = "Consolas";
+pub(crate) const BACKDROP_OPACITY: RangeInclusive<u8> = 0..=100;
+pub(crate) const INTERFACE_FONT_SIZE: RangeInclusive<u8> = 11..=20;
+pub(crate) const BODY_FONT_SIZE: RangeInclusive<u8> = 11..=26;
+pub(crate) const TERMINAL_FONT_SIZE: RangeInclusive<u8> = 10..=32;
+pub(crate) const TERMINAL_PANEL_WIDTH: RangeInclusive<f32> = 280. ..=1600.;
+pub(crate) const CJK_FONT_SCALE: RangeInclusive<f32> = 0.8..=1.4;
+pub(crate) const CODE_FONT_SCALE: RangeInclusive<f32> = 0.5..=1.5;
+pub(crate) const MATH_FONT_SCALE: RangeInclusive<f32> = 0.5..=3.;
+
+pub(crate) fn adjust_body_font_size(size: u8, delta: i16) -> u8 {
+    (i16::from(size) + delta)
+        .clamp(i16::from(*BODY_FONT_SIZE.start()), i16::from(*BODY_FONT_SIZE.end())) as u8
+}
+
+pub(crate) fn sans_family(family: &str) -> &str {
+    let family = family.trim();
+    if family.is_empty() { DEFAULT_SANS_FONT } else { family }
+}
+
+pub(crate) fn monospace_family(family: &str) -> &str {
+    if family.is_empty() { DEFAULT_MONOSPACE_FONT } else { family }
+}
 
 #[derive(Clone, Copy, Debug)]
 pub struct ShortcutDef {
@@ -260,7 +288,7 @@ impl Default for TerminalSettings {
         Self {
             shell: String::new(),
             args: vec!["-NoLogo".into()],
-            font_family: "Consolas".into(),
+            font_family: DEFAULT_MONOSPACE_FONT.into(),
             font_size: 14,
             panel_width: 420.,
         }
@@ -458,7 +486,6 @@ pub struct AppSettings {
     pub tool_execution_view: ToolExecutionView,
     /// Shared by TeX and Markdown source editors; rendered Markdown has no source-line gutter.
     pub show_line_numbers: bool,
-    #[serde(default = "default_smooth_caret")]
     pub smooth_caret: bool,
     pub editor_ratio: f32,
     pub sidebar_open: bool,
@@ -471,18 +498,39 @@ pub struct AppSettings {
     pub rag: RagConfig,
     pub keybindings: BTreeMap<String, String>,
     /// User-editable foreground text color presets for the Markdown floating toolbar.
-    #[serde(default = "default_text_color_presets")]
     pub text_color_presets: Vec<String>,
     /// Extra file extensions (lowercase, without leading dot) treated as editable text files.
-    #[serde(default)]
     pub extra_text_extensions: Vec<String>,
 }
 
-fn default_smooth_caret() -> bool {
-    true
-}
-
 impl AppSettings {
+    /// Keep persisted display values and live edits inside the same control ranges.
+    /// Keep fractional values between steps, including the default fenced-code ratio.
+    pub(crate) fn normalize_display(&mut self) {
+        self.background_image_opacity = self.background_image_opacity.min(*BACKDROP_OPACITY.end());
+        self.interface_font_size = self.interface_font_size.clamp(*INTERFACE_FONT_SIZE.start(), *INTERFACE_FONT_SIZE.end());
+        for size in [&mut self.editor_font_size, &mut self.markdown_font_size, &mut self.ai_font_size] {
+            *size = (*size).clamp(*BODY_FONT_SIZE.start(), *BODY_FONT_SIZE.end());
+        }
+        self.terminal.font_size = self.terminal.font_size.clamp(*TERMINAL_FONT_SIZE.start(), *TERMINAL_FONT_SIZE.end());
+        self.terminal.panel_width = self.terminal.panel_width.clamp(*TERMINAL_PANEL_WIDTH.start(), *TERMINAL_PANEL_WIDTH.end());
+        self.cjk_font_scale = self.cjk_font_scale.clamp(*CJK_FONT_SCALE.start(), *CJK_FONT_SCALE.end());
+        self.inline_code_scale = self.inline_code_scale.clamp(*CODE_FONT_SCALE.start(), *CODE_FONT_SCALE.end());
+        self.block_code_scale = self.block_code_scale.clamp(*CODE_FONT_SCALE.start(), *CODE_FONT_SCALE.end());
+        self.math_scale = self.math_scale.clamp(*MATH_FONT_SCALE.start(), *MATH_FONT_SCALE.end());
+        self.inline_math_scale = self.inline_math_scale.clamp(*MATH_FONT_SCALE.start(), *MATH_FONT_SCALE.end());
+        for family in [
+            &mut self.interface_font, &mut self.editor_font, &mut self.markdown_font,
+            &mut self.ai_font, &mut self.cjk_fallback_font, &mut self.inline_code_font,
+            &mut self.block_code_font, &mut self.terminal.font_family,
+        ] {
+            let trimmed = family.trim();
+            if trimmed.len() != family.len() {
+                *family = trimmed.to_owned();
+            }
+        }
+    }
+
     pub fn key_for(&self, id: &str) -> String {
         if let Some(custom) = self.keybindings.get(id).filter(|k| !k.trim().is_empty()) {
             return custom.clone();
@@ -544,7 +592,7 @@ impl Default for AppSettings {
             internal_link_open_target: InternalLinkOpenTarget::MainEditor,
             tool_execution_view: ToolExecutionView::default(),
             show_line_numbers: false,
-            smooth_caret: default_smooth_caret(),
+            smooth_caret: true,
             editor_ratio: 0.5,
             sidebar_open: true,
             sidebar_width: 240.,

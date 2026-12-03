@@ -532,11 +532,7 @@ fn mix(base: u32, tint: u32, amount: f32) -> Rgba {
 }
 
 pub(crate) fn tool_typography(settings: &crate::model::AppSettings) -> (SharedString, Pixels) {
-    let code_font = if settings.block_code_font.is_empty() {
-        "Consolas".into()
-    } else {
-        settings.block_code_font.clone().into()
-    };
+    let code_font = crate::model::monospace_family(&settings.block_code_font).to_owned().into();
     (code_font, px(settings.ai_font_size as f32 * settings.block_code_scale))
 }
 
@@ -551,11 +547,7 @@ pub fn apply_settings(settings: &crate::model::AppSettings, cx: &mut App) {
     apply(settings.theme.palette, cx);
 
     let (tool_font, tool_size) = tool_typography(settings);
-    let ui_font: SharedString = if settings.interface_font.trim().is_empty() {
-        "Segoe UI".into()
-    } else {
-        settings.interface_font.trim().to_owned().into()
-    };
+    let ui_font = crate::model::sans_family(&settings.interface_font).to_owned().into();
     Theme::update(cx, |theme| {
         // Native Diff reads the component monospace font at row layout time.
         theme.font_family = ui_font;
