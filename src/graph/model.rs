@@ -2,7 +2,7 @@
 
 use crate::{
     canvas::index as canvas_index,
-    files::ProjectFile,
+    files::{self, FileKind, ProjectFile},
     markdown::links::{self as markdown_links, MarkdownLinkKind},
     tags::Snapshot as TagSnapshot,
 };
@@ -137,9 +137,7 @@ fn node_label_for(rel_path: &str, kind: GraphNodeKind) -> String {
     let p = Path::new(rel_path);
     match kind {
         GraphNodeKind::Markdown | GraphNodeKind::Canvas | GraphNodeKind::Unresolved => {
-            let is_md_or_canvas = rel_path.to_ascii_lowercase().ends_with(".md")
-                || rel_path.to_ascii_lowercase().ends_with(".canvas");
-            if is_md_or_canvas {
+            if matches!(files::document_kind(p), Some(FileKind::Markdown | FileKind::Canvas)) {
                 p.file_stem()
                     .map(|s| s.to_string_lossy().into_owned())
                     .filter(|s| !s.is_empty())
@@ -166,13 +164,10 @@ fn top_folder_for(rel_path: &str) -> String {
 }
 
 fn classify_node_path(path: &str) -> GraphNodeKind {
-    let lower = path.to_ascii_lowercase();
-    if lower.ends_with(".md") {
-        GraphNodeKind::Markdown
-    } else if lower.ends_with(".canvas") {
-        GraphNodeKind::Canvas
-    } else {
-        GraphNodeKind::Attachment
+    match files::document_kind(Path::new(path)) {
+        Some(FileKind::Markdown) => GraphNodeKind::Markdown,
+        Some(FileKind::Canvas) => GraphNodeKind::Canvas,
+        _ => GraphNodeKind::Attachment,
     }
 }
 
@@ -502,7 +497,7 @@ mod tests {
         anchor::KnowledgeAnchor,
         model::{CanvasDocument, CanvasNode},
     };
-    use crate::{files::FileKind, markdown::links::sync_markdown_links};
+    use crate::markdown::links::sync_markdown_links;
     use tempfile::TempDir;
 
     #[test]
@@ -547,11 +542,11 @@ mod tests {
         crate::canvas::index::sync_canvas_links(&db_path, "maps/overview.canvas", &canvas_doc).unwrap();
 
         let files = vec![
-            ProjectFile { kind: FileKind::Text, path: "notes/a.md".into() },
-            ProjectFile { kind: FileKind::Text, path: "notes/b.md".into() },
-            ProjectFile { kind: FileKind::Text, path: "notes/orphan.md".into() },
-            ProjectFile { kind: FileKind::Text, path: "maps/overview.canvas".into() },
-            ProjectFile { kind: FileKind::Asset, path: "assets/pic.png".into() },
+            ProjectFile { kind: FileKind::Markdown, path: "notes/a.md".into() },
+            ProjectFile { kind: FileKind::Markdown, path: "notes/b.md".into() },
+            ProjectFile { kind: FileKind::Markdown, path: "notes/orphan.md".into() },
+            ProjectFile { kind: FileKind::Canvas, path: "maps/overview.canvas".into() },
+            ProjectFile { kind: FileKind::Image, path: "assets/pic.png".into() },
         ];
         let snap = GraphSnapshot::build(Some(&db_path), &files, &TagSnapshot::default(), &[]).unwrap();
 
@@ -609,7 +604,7 @@ mod tests {
         sync_markdown_links(&db, "removed.md", "[Old target](old-target.md)", &removed).unwrap();
         std::fs::remove_file(removed).unwrap();
 
-        let files = [ProjectFile { kind: FileKind::Text, path: "live.md".into() }];
+        let files = [ProjectFile { kind: FileKind::Markdown, path: "live.md".into() }];
         let snapshot = GraphSnapshot::build(Some(&db), &files, &TagSnapshot::default(), &[]).unwrap();
         let missing = &snapshot.nodes[snapshot.node_index("removed.md").unwrap()];
         assert_eq!(missing.kind, GraphNodeKind::Unresolved);

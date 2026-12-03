@@ -1,24 +1,20 @@
 //! Markdown link resolution and navigation into a tab or a reading pane.
 
 use super::{PaneKey, Workspace};
-use crate::files::{self, ProjectFile};
+use crate::files::{self, FileKind, ProjectFile};
 use gpui_kit::*;
 use std::{collections::{BTreeMap, BTreeSet}, io, path::{Path, PathBuf}};
 use crate::markdown::links as md_links;
 use crate::model::InternalLinkOpenTarget;
 
 impl Workspace {
-    pub(in crate::workspace) fn is_markdown_path(path: &str) -> bool {
-        path.to_ascii_lowercase().ends_with(".md")
-    }
-
     pub(in crate::workspace) fn sync_markdown_links_from_text(
         &mut self,
         rel_path: &str,
         text: &str,
         cx: &mut Context<Self>,
     ) {
-        if !Self::is_markdown_path(rel_path) {
+        if !files::is_markdown(rel_path) {
             return;
         }
         let Some(db_path) = self.metadata_db_path() else {
@@ -43,7 +39,7 @@ impl Workspace {
             .tree
             .files()
             .iter()
-            .filter(|f| Self::is_markdown_path(&f.path))
+            .filter(|f| files::is_markdown(&f.path))
             .map(|f| f.path.clone())
             .collect();
         if let Err(error) = md_links::sync_project_markdown_links(&db_path, &root, &md_paths) {
@@ -57,7 +53,7 @@ impl Workspace {
         rel_path: &str,
         cx: &mut Context<Self>,
     ) {
-        if !Self::is_markdown_path(rel_path) {
+        if !files::is_markdown(rel_path) {
             return;
         }
         if let Some(db_path) = self.metadata_db_path()
@@ -110,7 +106,7 @@ impl Workspace {
             return;
         }
         let file = ProjectFile {
-            kind: Self::file_kind(&full),
+            kind: FileKind::for_open_path(&full),
             path: backlink.source_path.clone(),
         };
         let use_split = self.settings.internal_link_open_target == InternalLinkOpenTarget::SplitPane
@@ -158,7 +154,7 @@ impl Workspace {
             return;
         }
         let file = ProjectFile {
-            kind: Self::file_kind(&full),
+            kind: FileKind::for_open_path(&full),
             path: source_rel.to_owned(),
         };
         let pane_key = if split && files::is_relevant(Path::new(&file.path)) {
@@ -210,7 +206,7 @@ impl Workspace {
         let Some(project) = self.projects.directory() else {
             for (old, new) in moves {
                 self.remove_markdown_links_index(old, cx);
-                if Self::is_markdown_path(new) {
+                if files::is_markdown(new) {
                     match files::read_document_at(Path::new(new)) {
                         Ok(disk) => self.sync_markdown_links_from_text(new, &disk.text, cx),
                         Err(error) => self.report(error, cx),
@@ -231,7 +227,7 @@ impl Workspace {
                 for src in sources {
                     let current = md_links::remap_rel_path_compat(&src, moves, is_folder)
                         .unwrap_or(src);
-                    if Self::is_markdown_path(&current) {
+                    if files::is_markdown(&current) {
                         candidates.insert(current);
                     }
                 }
@@ -239,14 +235,14 @@ impl Workspace {
             Err(error) => self.report(error, cx),
         }
         for file in self.tree.files() {
-            if Self::is_markdown_path(&file.path)
+            if file.kind == FileKind::Markdown
                 && md_links::reverse_remap_rel_path(&file.path, moves, is_folder).is_some()
             {
                 candidates.insert(file.path.clone());
             }
         }
         for (path, buffer) in self.documents.open_buffers() {
-            if Self::is_markdown_path(path) && buffer.is_dirty() {
+            if files::is_markdown(path) && buffer.is_dirty() {
                 candidates.insert(path.to_owned());
             }
         }
@@ -415,7 +411,7 @@ impl Workspace {
         {
             let key = relative.to_string_lossy().replace('\\', "/");
             let file = ProjectFile {
-                kind: Self::file_kind(&resolved),
+                kind: FileKind::for_open_path(&resolved),
                 path: key,
             };
             if let Err(error) =
@@ -450,7 +446,7 @@ impl Workspace {
         let Some(anchor) = anchor.filter(|a| !a.is_empty()) else {
             return;
         };
-        if !key.path.to_ascii_lowercase().ends_with(".md") {
+        if !files::is_markdown(&key.path) {
             return;
         }
         if let Some(pane) = self.documents.markdown_panes.get(key).cloned() {

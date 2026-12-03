@@ -2,6 +2,8 @@
 #![allow(dead_code)]
 #[path = "../src/i18n/mod.rs"]
 mod i18n;
+#[path = "../src/files.rs"]
+mod files;
 #[path = "../src/model.rs"]
 mod model;
 #[path = "../src/theme.rs"]

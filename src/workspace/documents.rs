@@ -117,6 +117,13 @@ pub(super) struct Documents {
 }
 
 impl Documents {
+    fn viewer(&self, key: &PaneKey) -> Option<AnyView> {
+        self.pdf_panes.get(key).map(|pane| pane.clone().into())
+            .or_else(|| self.html_panes.get(key).map(|pane| pane.clone().into()))
+            .or_else(|| self.drawio_panes.get(key).map(|pane| pane.clone().into()))
+            .or_else(|| self.image_panes.get(key).map(|pane| pane.clone().into()))
+    }
+
     pub(super) fn active(&self) -> &str {
         &self.active
     }
@@ -326,9 +333,9 @@ impl Documents {
     }
 
     fn source_changed(&mut self, path: &str) {
-        if Workspace::is_canvas_path(path) {
+        if files::is_canvas(path) {
             self.canvas_changed.insert(path.to_owned());
-        } else if Workspace::is_markdown_path(path) {
+        } else if files::is_markdown(path) {
             self.markdown_changed.insert(path.to_owned());
         }
         self.source_version += 1;
@@ -410,91 +417,6 @@ impl Workspace {
 }
 
 impl Workspace {
-    pub(super) fn file_kind(path: &Path) -> FileKind {
-        files::relevant_kind(path).unwrap_or(FileKind::Text)
-    }
-
-    fn editor_language_for_path(path: &Path) -> &'static str {
-        if let Some(name) = path.file_name().and_then(|name| name.to_str()) {
-            match name {
-                "Makefile" | "GNUmakefile" => return "makefile",
-                "Dockerfile" | "Containerfile" => return "dockerfile",
-                _ => {}
-            }
-        }
-        let extension = path
-            .extension()
-            .and_then(|extension| extension.to_str())
-            .map(str::to_ascii_lowercase);
-        match extension.as_deref() {
-            Some("tex" | "ltx" | "sty" | "cls" | "bib") => "latex",
-            Some("md" | "mdx") => "markdown",
-            Some("json" | "jsonc" | "json5") => "json",
-            Some("yaml" | "yml") => "yaml",
-            Some("toml") => "toml",
-            Some("ts" | "mts" | "cts") => "typescript",
-            Some("tsx") => "tsx",
-            Some("js" | "mjs" | "cjs") => "javascript",
-            Some("jsx") => "jsx",
-            Some("rs") => "rust",
-            Some("py" | "pyi") => "python",
-            Some("go") => "go",
-            Some("java") => "java",
-            Some("kt" | "kts") => "kotlin",
-            Some("c" | "h") => "c",
-            Some("cpp" | "cc" | "cxx" | "hpp" | "hh" | "hxx") => "cpp",
-            Some("cs") => "csharp",
-            Some("swift") => "swift",
-            Some("rb") => "ruby",
-            Some("php") => "php",
-            Some("lua") => "lua",
-            Some("scala") => "scala",
-            Some("dart") => "dart",
-            Some("css") => "css",
-            Some("scss" | "sass") => "scss",
-            Some("less") => "less",
-            Some("sh" | "bash" | "zsh" | "fish") => "bash",
-            Some("ps1" | "psm1") => "powershell",
-            Some("bat" | "cmd") => "batch",
-            Some("sql") => "sql",
-            Some("graphql" | "gql") => "graphql",
-            Some("xml" | "xsl" | "xsd") => "xml",
-            Some("ini" | "conf" | "cfg" | "properties") => "ini",
-            Some("diff" | "patch") => "diff",
-            Some("mk") => "makefile",
-            Some("dockerfile") => "dockerfile",
-            _ => "plaintext",
-        }
-    }
-
-    pub(super) fn is_drawio_path(path: &str) -> bool {
-        let lower = path.to_lowercase();
-        lower.ends_with(".drawio") || lower.ends_with(".drawio.svg")
-    }
-
-    pub(super) fn is_canvas_path(path: &str) -> bool {
-        path.to_ascii_lowercase().ends_with(".canvas")
-    }
-
-    pub(super) fn is_html_path(path: &str) -> bool {
-        let lower = path.to_lowercase();
-        lower.ends_with(".html") || lower.ends_with(".htm")
-    }
-
-    pub(super) fn is_image_path(path: &str) -> bool {
-        if Self::is_drawio_path(path) {
-            return false;
-        }
-        matches!(
-            Path::new(path)
-                .extension()
-                .and_then(|ext| ext.to_str())
-                .map(str::to_ascii_lowercase)
-                .as_deref(),
-            Some("png" | "jpg" | "jpeg" | "webp" | "gif" | "svg")
-        )
-    }
-
     fn html_root_dir(&self, full: &Path) -> PathBuf {
         self.projects.directory()
             .map(|project| PathBuf::from(&project.folder))
@@ -704,7 +626,7 @@ impl Workspace {
         self.documents.canvas_changed.remove(path);
         self.documents.markdown_changed.remove(path);
         self.documents.clear_reading_focus_for(path);
-        if Self::is_canvas_path(path) {
+        if files::is_canvas(path) {
             self.refresh_active_canvas_backlinks();
         }
     }
@@ -755,7 +677,7 @@ impl Workspace {
         self.watch_standalone_parent(full.parent().expect("canonical file has a parent"))?;
         let key = full.to_string_lossy().into_owned();
         Ok(ProjectFile {
-            kind: Self::file_kind(&full),
+            kind: FileKind::for_open_path(&full),
             path: key,
         })
     }
@@ -818,7 +740,7 @@ impl Workspace {
                     continue;
                 }
                 resolved.push(ProjectFile {
-                    kind: Self::file_kind(path),
+                    kind: FileKind::for_open_path(path),
                     path: relative.to_string_lossy().replace('\\', "/"),
                 });
             }
@@ -919,7 +841,7 @@ impl Workspace {
         self.graph.dismiss();
         self.documents.clear_reading_focus();
         let tab = PaneKey::tab(&file.path);
-        self.mount_document_pane(&tab, file.kind, window, cx)?;
+        self.mount_document_pane(&tab, window, cx)?;
         if !self.documents.tabs.contains(&file.path) {
             self.documents.tabs.push(file.path.clone());
         }
@@ -977,7 +899,7 @@ impl Workspace {
         }
         let key_path = relative.to_string_lossy().replace('\\', "/");
         let file = ProjectFile {
-            kind: Self::file_kind(&resolved),
+            kind: FileKind::for_open_path(&resolved),
             path: key_path.clone(),
         };
         if let Err(error) = self.open_file(&file, window, cx) {
@@ -1052,35 +974,48 @@ impl Workspace {
         }
     }
 
-    fn mount_document_pane(
+    fn mount_viewer_pane(
         &mut self,
         key: &PaneKey,
         kind: FileKind,
+        full: PathBuf,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match kind {
+            FileKind::Pdf if !self.documents.pdf_panes.contains_key(key) => {
+                self.documents.pdf_panes.insert(key.clone(), self.new_pdf_pane(full, window, cx));
+            }
+            FileKind::Html if !self.documents.html_panes.contains_key(key) => {
+                let root = self.html_root_dir(&full);
+                self.add_html_pane(key.clone(), full, root, window, cx);
+            }
+            FileKind::Drawio if !self.documents.drawio_panes.contains_key(key) => {
+                self.add_drawio_pane(key.clone(), full, window, cx);
+            }
+            FileKind::Image if !self.documents.image_panes.contains_key(key) => {
+                self.documents.image_panes.insert(
+                    key.clone(), cx.new(|cx| crate::image::ImagePane::new(full, cx)),
+                );
+            }
+            _ => {}
+        }
+    }
+
+    fn mount_document_pane(
+        &mut self,
+        key: &PaneKey,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> io::Result<()> {
         let path = &key.path;
         let full = self.document_path(path);
-        if path.to_ascii_lowercase().ends_with(".pdf") && !self.documents.pdf_panes.contains_key(key) {
-            self.documents.pdf_panes.insert(
-                key.clone(),
-                self.new_pdf_pane(full.clone(), window, cx),
-            );
+        let kind = FileKind::for_open_path(Path::new(path));
+        if !kind.is_text() {
+            self.mount_viewer_pane(key, kind, full, window, cx);
+            return Ok(());
         }
-        if Self::is_html_path(path) && !self.documents.html_panes.contains_key(key) {
-            let root_dir = self.html_root_dir(&full);
-            self.add_html_pane(key.clone(), full.clone(), root_dir, window, cx);
-        }
-        if Self::is_drawio_path(path) && !self.documents.drawio_panes.contains_key(key) {
-            self.add_drawio_pane(key.clone(), full.clone(), window, cx);
-        }
-        if Self::is_image_path(path) && !self.documents.image_panes.contains_key(key) {
-            self.documents.image_panes.insert(
-                key.clone(),
-                cx.new(|cx| crate::image::ImagePane::new(full.clone(), cx)),
-            );
-        }
-        if kind == FileKind::Text && !self.documents.open.contains_key(path) {
+        if !self.documents.open.contains_key(path) {
             let disk = if self.projects.directory().is_some() {
                 files::read_document(
                     Path::new(&self.projects.directory().expect("project was checked").folder),
@@ -1092,10 +1027,10 @@ impl Workspace {
             if self.projects.directory().is_none() {
                 self.sync_markdown_links_from_text(path, &disk.text, cx);
             }
-            if Self::is_markdown_path(path) {
+            if kind == FileKind::Markdown {
                 self.sync_tags_from_markdown_text(path, &disk.text, cx);
             }
-            let language = Self::editor_language_for_path(Path::new(path));
+            let language = files::editor_language(Path::new(path), kind);
             let editor = cx.new(|cx| {
                 EditorState::new(window, cx)
                     .language(language)
@@ -1103,7 +1038,7 @@ impl Workspace {
                     .searchable(true)
                     .context_menu(false)
                     .default_value(
-                        if path.to_ascii_lowercase().ends_with(".md") || Self::is_canvas_path(path) {
+                        if kind != FileKind::Text {
                             String::new()
                         } else {
                             disk.text.clone()
@@ -1127,22 +1062,20 @@ impl Workspace {
                 },
             );
         }
-        if path.to_ascii_lowercase().ends_with(".md")
+        if kind == FileKind::Markdown
             && !self.documents.markdown_panes.contains_key(key)
         {
             self.add_markdown_pane(path, key.role == PaneRole::Reading, window, cx);
         }
-        if Self::is_canvas_path(path) && !self.documents.canvas_panes.contains_key(key) {
+        if kind == FileKind::Canvas && !self.documents.canvas_panes.contains_key(key) {
             self.add_canvas_pane(path, key.role == PaneRole::Reading, window, cx);
         }
         if kind == FileKind::Text
             && key.role == PaneRole::Reading
-            && !path.to_ascii_lowercase().ends_with(".md")
-            && !Self::is_canvas_path(path)
             && !self.documents.reading_editors.contains_key(path)
         {
             let text = self.documents.open[path].buffer.text().to_owned();
-            let language = Self::editor_language_for_path(Path::new(path));
+            let language = files::editor_language(Path::new(path), kind);
             let editor = cx.new(|cx| {
                 EditorState::new(window, cx)
                     .language(language)
@@ -1404,7 +1337,7 @@ impl Workspace {
                 let saved_text = saved.text.clone();
                 document.buffer.mark_saved(saved);
                 self.sync_canvas_index_from_text(path, &saved_text, cx);
-                if Self::is_markdown_path(path) {
+                if files::is_markdown(path) {
                     self.sync_markdown_links_from_text(path, &saved_text, cx);
                     self.sync_tags_from_markdown_text(path, &saved_text, cx);
                     self.refresh_active_markdown_backlinks(cx);
@@ -1651,7 +1584,6 @@ impl Workspace {
             self.documents.image_panes.insert(tab, pane);
         } else if let Err(error) = self.mount_document_pane(
             &tab,
-            Self::file_kind(&self.document_path(&path)),
             window,
             cx,
         ) {
@@ -1759,7 +1691,7 @@ impl Workspace {
                     .get_mut(path)
                     .expect("reload only open documents");
                 document.buffer.replace_from_disk(disk);
-                if !Self::is_markdown_path(path) && !Self::is_canvas_path(path) {
+                if !files::is_markdown(path) && !files::is_canvas(path) {
                     document.reload_editors(self.documents.reading_editors.get(path), window, cx);
                 }
                 self.documents.source_changed(path);
@@ -1808,7 +1740,7 @@ impl Workspace {
             let previous: BTreeSet<_> = previous.iter().collect();
             changed_link_sources.extend(
                 current.symmetric_difference(&previous).copied()
-                    .filter(|path| Self::is_canvas_path(path) || Self::is_markdown_path(path))
+                    .filter(|path| files::is_canvas(path) || files::is_markdown(path))
                     .cloned(),
             );
             if current != previous {
@@ -1818,7 +1750,7 @@ impl Workspace {
         let mut refresh_markdown_backlinks = false;
         let mut indexed_open_documents = BTreeMap::new();
         for key in changed_link_sources {
-            let is_markdown = Self::is_markdown_path(&key);
+            let is_markdown = files::is_markdown(&key);
             let disk = if let Some(root) = &root {
                 files::read_document(root, &key)
             } else {
@@ -1880,7 +1812,7 @@ impl Workspace {
                 Err(error) => return Err(error),
             };
             if document.buffer.observe_disk(disk) {
-                if !Self::is_markdown_path(path) && !Self::is_canvas_path(path) {
+                if !files::is_markdown(path) && !files::is_canvas(path) {
                     document.reload_editors(self.documents.reading_editors.get(path), window, cx);
                 }
                 updated_sources.push(path.clone());
@@ -2043,6 +1975,16 @@ impl Workspace {
         let old = self.document_path(key);
         if old.file_name().unwrap() == name { return Ok(()); }
         let parent = old.parent().unwrap();
+        let new_kind = FileKind::for_open_path(Path::new(name));
+        if !new_kind.is_text() && self.documents.open.get(key).is_some_and(|doc| doc.buffer.is_dirty()) {
+            return Err(io::Error::other(crate::i18n::workspace::ERR_SAVE_DRAFT_BEFORE_FORMAT_CHANGE.get()));
+        }
+        if new_kind.is_text() && !FileKind::for_open_path(&old).is_text()
+            && (self.documents.tabs.iter().any(|tab| tab == key) || self.documents.reading_panes.iter().any(|pane| pane == key))
+        {
+            // An open viewer may hold binary content that the destination editor cannot read.
+            files::read_document_at(&old)?;
+        }
         files::rename_file(parent, &old.file_name().unwrap().to_string_lossy(), name)?;
         let full = parent.join(name);
         let renamed = if let Some(workspace) = self.projects.directory() {
@@ -2059,12 +2001,16 @@ impl Workspace {
         }
         self.remember_session()?;
         cx.notify();
-        let kind = Self::file_kind(&full);
-        if self.documents.tabs.contains(&renamed) {
-            self.mount_document_pane(&PaneKey::tab(&renamed), kind, window, cx)?;
-        }
-        if self.documents.reading_panes.contains(&renamed) && files::is_relevant(Path::new(&renamed)) {
-            self.mount_document_pane(&PaneKey::reading(&renamed), kind, window, cx)?;
+        if new_kind.is_text() {
+            let open_roles = [
+                (PaneRole::Tab, self.documents.tabs.contains(&renamed)),
+                (PaneRole::Reading, self.documents.reading_panes.contains(&renamed)),
+            ];
+            for (role, open) in open_roles {
+                if open {
+                    self.mount_document_pane(&PaneKey::new(&renamed, role), window, cx)?;
+                }
+            }
         }
         annotation_result
     }
@@ -2092,24 +2038,33 @@ impl Workspace {
     // Keep live buffers and Markdown panes: moving a file must not reload unsaved edits.
     fn relocate_document(&mut self, key: &str, renamed: &str, window: &mut Window, cx: &mut Context<Self>) {
         let full = self.document_path(renamed);
+        let old_kind = FileKind::for_open_path(Path::new(key));
+        let new_kind = FileKind::for_open_path(Path::new(renamed));
         let renamed = renamed.to_owned();
-        if let Some(mut document) = self.documents.open.remove(key) {
+        if let Some(mut document) = self.documents.open.remove(key)
+            && new_kind.is_text()
+        {
             document.path = full.clone();
-            if (Self::is_markdown_path(key) || Self::is_canvas_path(key))
-                && !Self::is_markdown_path(&renamed)
-                && !Self::is_canvas_path(&renamed)
-                && Self::file_kind(&full) == FileKind::Text
+            if matches!(old_kind, FileKind::Markdown | FileKind::Canvas)
+                && new_kind == FileKind::Text
             {
                 // The dormant code editor must start from the live Markdown or canvas draft.
                 document.reload_editors(None, window, cx);
+            }
+            let language = files::editor_language(Path::new(&renamed), new_kind);
+            if document.editor.read(cx).language_name().as_ref() != language {
+                document.editor.update(cx, |editor, cx| editor.set_highlighter(language, cx));
             }
             document.subscription = self.subscribe_editor(renamed.clone(), PaneRole::Tab, &document.editor, window, cx);
             self.documents.open.insert(renamed.clone(), document);
         }
         if let Some((editor, _)) = self.documents.reading_editors.remove(key)
-            && !renamed.to_ascii_lowercase().ends_with(".md")
-            && !Self::is_canvas_path(&renamed)
+            && new_kind == FileKind::Text
         {
+            let language = files::editor_language(Path::new(&renamed), new_kind);
+            if editor.read(cx).language_name().as_ref() != language {
+                editor.update(cx, |editor, cx| editor.set_highlighter(language, cx));
+            }
             let subscription = self.subscribe_editor(renamed.clone(), PaneRole::Reading, &editor, window, cx);
             self.documents
                 .reading_editors
@@ -2119,41 +2074,31 @@ impl Workspace {
             let old_key = PaneKey::new(key, role);
             let new_key = PaneKey::new(&renamed, role);
             if let Some(pane) = self.documents.markdown_panes.remove(&old_key)
-                && renamed.to_ascii_lowercase().ends_with(".md")
+                && new_kind == FileKind::Markdown
             {
                 pane.update(cx, |pane, cx| pane.set_path(full.clone(), window, cx));
                 self.documents.markdown_panes.insert(new_key.clone(), pane);
             }
             if let Some(pane) = self.documents.canvas_panes.remove(&old_key)
-                && Self::is_canvas_path(&renamed)
+                && new_kind == FileKind::Canvas
             {
                 pane.update(cx, |pane, cx| pane.set_path(full.clone(), cx));
                 self.documents.canvas_panes.insert(new_key.clone(), pane);
             }
-            if self.documents.pdf_panes.contains_key(&old_key) {
-                self.release_pdf_pane(&old_key, window, cx);
-                if renamed.to_ascii_lowercase().ends_with(".pdf") {
-                    self.documents.pdf_panes.insert(new_key.clone(), self.new_pdf_pane(full.clone(), window, cx));
-                }
+            if let Some(pane) = self.documents.image_panes.remove(&old_key)
+                && new_kind == FileKind::Image
+            {
+                pane.update(cx, |pane, cx| pane.set_path(full.clone(), cx));
+                self.documents.image_panes.insert(new_key.clone(), pane);
             }
-            if self.documents.html_panes.contains_key(&old_key) {
-                self.release_html_pane(&old_key, window, cx);
-                if Self::is_html_path(&renamed) {
-                    let root = self.html_root_dir(&full);
-                    self.add_html_pane(new_key.clone(), full.clone(), root, window, cx);
-                }
-            }
-            if self.documents.drawio_panes.contains_key(&old_key) {
-                self.release_drawio_pane(&old_key, window, cx);
-                if Self::is_drawio_path(&renamed) {
-                    self.add_drawio_pane(new_key.clone(), full.clone(), window, cx);
-                }
-            }
-            if let Some(pane) = self.documents.image_panes.remove(&old_key) {
-                if Self::is_image_path(&renamed) {
-                    pane.update(cx, |pane, cx| pane.set_path(full.clone(), cx));
-                    self.documents.image_panes.insert(new_key, pane);
-                }
+            let remount = (role == PaneRole::Tab && self.documents.tabs.iter().any(|tab| tab == key))
+                || (role == PaneRole::Reading && self.documents.reading_panes.iter().any(|pane| pane == key));
+            self.release_pdf_pane(&old_key, window, cx);
+            self.release_html_pane(&old_key, window, cx);
+            self.release_drawio_pane(&old_key, window, cx);
+            if remount && !new_kind.is_text() {
+                // Native viewers are path-bound, so release them before mounting the moved file.
+                self.mount_viewer_pane(&new_key, new_kind, full.clone(), window, cx);
             }
         }
         for path in self.documents.tabs.iter_mut().chain(self.documents.reading_panes.iter_mut()) {
@@ -2163,8 +2108,12 @@ impl Workspace {
             self.documents.active = renamed.clone();
             self.sync_graph_active_document(&renamed, cx);
         }
-        if self.documents.focused_markdown.as_deref() == Some(key) { self.documents.focused_markdown = Some(renamed.clone()); }
-        if self.documents.focused_reading_editor.as_deref() == Some(key) { self.documents.focused_reading_editor = Some(renamed.clone()); }
+        if self.documents.focused_markdown.as_deref() == Some(key) {
+            self.documents.focused_markdown = (new_kind == FileKind::Markdown).then(|| renamed.clone());
+        }
+        if self.documents.focused_reading_editor.as_deref() == Some(key) {
+            self.documents.focused_reading_editor = (new_kind == FileKind::Text).then(|| renamed.clone());
+        }
         if let Some(width) = self.documents.reading_pane_initial_widths.remove(key) {
             self.documents.reading_pane_initial_widths.insert(renamed.clone(), width);
         }
@@ -2213,11 +2162,11 @@ impl Workspace {
             return Some(key);
         }
         let key = PaneKey::reading(&file.path);
-        if let Err(error) = self.mount_document_pane(&key, file.kind, window, cx) {
+        if let Err(error) = self.mount_document_pane(&key, window, cx) {
             self.report(error, cx);
             return None;
         }
-        if self.projects.directory().is_none() && Self::is_markdown_path(&file.path) {
+        if self.projects.directory().is_none() && files::is_markdown(&file.path) {
             self.refresh_active_markdown_backlinks(cx);
         }
         if let Some(width) = initial_width {
@@ -2248,8 +2197,8 @@ impl Workspace {
     pub(super) fn render_reading_pane(&self, path: &str, cx: &mut Context<Self>) -> AnyElement {
         let palette = crate::theme::palette();
         let close = path.to_owned();
-        let is_pdf = path.to_ascii_lowercase().ends_with(".pdf");
         let key = PaneKey::reading(path);
+        let is_pdf = self.documents.pdf_panes.contains_key(&key);
         let markdown = self.documents.markdown_panes.get(&key);
         let html = self.documents.html_panes.get(&key);
         let canvas = self.documents.canvas_panes.get(&key);
@@ -2492,14 +2441,8 @@ impl Workspace {
         }
 
         pane = pane.child(titlebar);
-        if let Some(pdf) = self.documents.pdf_panes.get(&key) {
-            pane = pane.child(div().flex_1().min_h_0().child(pdf.clone()));
-        } else if let Some(html) = html {
-            pane = pane.child(div().flex_1().min_h_0().child(html.clone()));
-        } else if let Some(drawio) = self.documents.drawio_panes.get(&key) {
-            pane = pane.child(div().flex_1().min_h_0().child(drawio.clone()));
-        } else if let Some(image) = self.documents.image_panes.get(&key) {
-            pane = pane.child(div().flex_1().min_h_0().child(image.clone()));
+        if let Some(viewer) = self.documents.viewer(&key) {
+            pane = pane.child(div().flex_1().min_h_0().child(viewer));
         } else if let Some(markdown) = markdown {
             pane = pane.child(div().flex_1().min_h_0().child(markdown.clone()));
         } else if let Some(canvas) = canvas {

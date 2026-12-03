@@ -1,7 +1,7 @@
 //! Bidirectional navigation, backlink indexing, and path relocation for `.canvas` files.
 
 use super::{PaneKey, Workspace};
-use crate::{files::{self, ProjectFile}, storage, theme::color as rgb};
+use crate::{files::{self, FileKind, ProjectFile}, storage, theme::color as rgb};
 use gpui_kit::{assets::IconName, prelude::FluentBuilder, *};
 use std::{collections::BTreeSet, io, path::{Path, PathBuf}};
 use crate::canvas::{
@@ -16,7 +16,7 @@ impl Workspace {
     pub(in crate::workspace) fn sync_canvas_index_from_text(
         &mut self, rel_path: &str, text: &str, cx: &mut Context<Self>,
     ) {
-        if !Self::is_canvas_path(rel_path) {
+        if !files::is_canvas(rel_path) {
             return;
         }
         let Some(db_path) = self.metadata_db_path() else {
@@ -45,7 +45,7 @@ impl Workspace {
         };
         let root = Path::new(&project.folder);
         let db_path = storage::project_metadata_path(root);
-        for file in self.tree.files().iter().filter(|f| Self::is_canvas_path(&f.path)) {
+        for file in self.tree.files().iter().filter(|f| f.kind == FileKind::Canvas) {
             match files::read_document(root, &file.path) {
                 Ok(disk) => match CanvasDocument::from_json_str(&disk.text) {
                     Ok(doc) => canvas_index::sync_canvas_links(&db_path, &file.path, &doc)?,
@@ -63,7 +63,7 @@ impl Workspace {
     }
 
     pub(in crate::workspace) fn remove_canvas_index(&mut self, rel_path: &str, cx: &mut Context<Self>) {
-        if !Self::is_canvas_path(rel_path) {
+        if !files::is_canvas(rel_path) {
             return;
         }
         if let Some(db_path) = self.metadata_db_path()
@@ -77,7 +77,7 @@ impl Workspace {
     }
 
     pub(in crate::workspace) fn refresh_active_canvas_backlinks(&mut self) {
-        if self.documents.active.is_empty() || Self::is_canvas_path(&self.documents.active) {
+        if self.documents.active.is_empty() || files::is_canvas(&self.documents.active) {
             self.documents.active_canvas_backlinks.clear();
             return;
         }
@@ -114,7 +114,7 @@ impl Workspace {
             return;
         }
         let file = ProjectFile {
-            kind: Self::file_kind(&full),
+            kind: FileKind::for_open_path(&full),
             path: backlink.canvas_path.clone(),
         };
         if let Err(error) = self.open_file(&file, window, cx) {
@@ -235,7 +235,7 @@ impl Workspace {
             .reading_panes
             .iter()
             .rev()
-            .find(|p| Self::is_canvas_path(p))
+            .find(|p| files::is_canvas(p))
             .cloned()
         {
             self.insert_anchor_into_canvas(&open_split, preview, anchor, window, cx);
@@ -279,7 +279,7 @@ impl Workspace {
     ) {
         let full = self.document_path(target_canvas);
         let file = ProjectFile {
-            kind: Self::file_kind(&full),
+            kind: FileKind::for_open_path(&full),
             path: target_canvas.to_owned(),
         };
         let target_key = if self.documents.tabs.contains(&file.path)
@@ -345,7 +345,7 @@ impl Workspace {
             .tree
             .files()
             .iter()
-            .filter(|f| Self::is_canvas_path(&f.path))
+            .filter(|f| f.kind == FileKind::Canvas)
             .map(|f| {
                 let is_open = self.documents.tabs.contains(&f.path);
                 let same_dir = source_folder.is_some_and(|dir| {
@@ -588,7 +588,7 @@ impl Workspace {
             && let Ok(relative) = resolved.strip_prefix(&canonical_root)
         {
             ProjectFile {
-                kind: Self::file_kind(&resolved),
+                kind: FileKind::for_open_path(&resolved),
                 path: relative.to_string_lossy().replace('\\', "/"),
             }
         } else {
@@ -750,7 +750,7 @@ impl Workspace {
                 .tree
                 .files()
                 .iter()
-                .filter(|f| Self::is_canvas_path(&f.path) && !open_canvases.contains(&f.path))
+                .filter(|f| f.kind == FileKind::Canvas && !open_canvases.contains(&f.path))
                 .map(|f| f.path.clone())
                 .collect();
             for rel_path in canvas_files {

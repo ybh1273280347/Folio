@@ -25,7 +25,7 @@ use crate::math::MathRenderer;
 use crate::preferences::{Preferences, SettingsChanged};
 use crate::terminal::{TerminalPane, TerminalPaneEvent};
 use crate::{
-    files::{self, ProjectFile},
+    files::{self, FileKind, ProjectFile},
     model::{AppSettings, Engine, Project, WorkspaceLocation},
 };
 use crate::ui::{FolioContextMenuExt, FolioDropdownMenuExt, FolioMenuItem};
@@ -646,7 +646,7 @@ impl Workspace {
         {
             let key = relative.to_string_lossy().replace('\\', "/");
             let file = ProjectFile {
-                kind: Self::file_kind(&resolved),
+                kind: FileKind::for_open_path(&resolved),
                 path: key,
             };
             if let Err(error) = self.open_file(&file, window, cx) {

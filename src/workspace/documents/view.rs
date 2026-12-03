@@ -2,7 +2,7 @@
 
 use super::{OpenDocument, PaneKey, Workspace};
 use crate::{
-    markdown::MarkdownPane, model::AppSettings, theme::color as rgb,
+    files, markdown::MarkdownPane, model::AppSettings, theme::color as rgb,
     ui::{FolioContextMenuExt, FolioDropdownMenuExt, FolioMenuItem},
 };
 use crate::workspace::{MUTED, button, panels::RightPanelView};
@@ -411,7 +411,7 @@ impl Workspace {
                 "md-tab-source", palette, cx,
             );
         } else if !special_open
-            && Self::is_canvas_path(&self.documents.active)
+            && files::is_canvas(&self.documents.active)
             && let Some(canvas_pane) = self.documents.canvas_panes.get(&PaneKey::tab(&self.documents.active))
         {
             let copy_pane = canvas_pane.clone();
@@ -483,27 +483,9 @@ impl Workspace {
                     cx,
                 ));
             }
-        } else if !self.documents.active.is_empty() {
-            let full = self.document_path(&self.documents.active);
-            let tab = PaneKey::tab(&self.documents.active);
-            if let Some(pane) = self.documents.html_panes.get(&tab) {
-                area = area.child(div().flex_1().min_h_0().child(pane.clone()));
-            } else if let Some(pane) = self.documents.drawio_panes.get(&tab) {
-                area = area.child(div().flex_1().min_h_0().child(pane.clone()));
-            } else if let Some(pane) = self.documents.pdf_panes.get(&tab) {
-                area = area.child(div().flex_1().min_h_0().child(pane.clone()));
-            } else if let Some(pane) = self.documents.image_panes.get(&tab) {
-                area = area.child(div().flex_1().min_h_0().child(pane.clone()));
-            } else {
-                area = area.child(
-                    div()
-                        .flex_1()
-                        .min_h_0()
-                        .p_6()
-                        .child(img(full).size_full().object_fit(ObjectFit::Contain)),
-                );
-            }
-        } else {
+        } else if let Some(viewer) = self.documents.viewer(&PaneKey::tab(&self.documents.active)) {
+            area = area.child(div().flex_1().min_h_0().child(viewer));
+        } else if self.documents.active.is_empty() {
             area = area.child(
                 div()
                     .flex_1()

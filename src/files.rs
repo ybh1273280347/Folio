@@ -11,7 +11,23 @@ use sha2::{Digest, Sha256};
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum FileKind {
     Text,
-    Asset,
+    Markdown,
+    Canvas,
+    Pdf,
+    Html,
+    Drawio,
+    Image,
+}
+
+impl FileKind {
+    pub(crate) fn is_text(self) -> bool {
+        matches!(self, Self::Text | Self::Markdown | Self::Canvas)
+    }
+
+    /// An already open source remains editable if its custom extension is removed.
+    pub(crate) fn for_open_path(path: &Path) -> Self {
+        relevant_kind(path).unwrap_or(Self::Text)
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -29,28 +45,58 @@ pub struct DiskDocument {
 
 const MAX_TEXT_DOCUMENT_BYTES: u64 = 4 * 1024 * 1024;
 
-const DOCUMENT_TEXT_EXTENSIONS: &[&str] = &[
-    "tex", "ltx", "bib", "sty", "cls", "bst", "bbx", "cbx", "cfg", "def", "clo", "ist", "glsdefs",
-    "txt", "md", "mdx", "rst", "adoc", "org", "canvas", "csv", "tsv", "dat", "tikz", "pgf", "asy",
-    "json", "jsonc", "json5", "yaml", "yml", "toml", "eps", "ini", "conf", "env", "properties",
-    "xml", "xsl", "xsd", "diff", "patch", "log",
+const SOURCE_FORMATS: &[(&str, &[&str])] = &[
+    ("latex", &["tex", "ltx", "sty", "cls", "bib"]),
+    ("markdown", &["mdx"]),
+    ("json", &["json", "jsonc", "json5"]),
+    ("yaml", &["yaml", "yml"]),
+    ("toml", &["toml"]),
+    ("typescript", &["ts", "mts", "cts"]),
+    ("tsx", &["tsx"]),
+    ("javascript", &["js", "mjs", "cjs"]),
+    ("jsx", &["jsx"]),
+    ("rust", &["rs"]),
+    ("python", &["py", "pyi"]),
+    ("go", &["go"]),
+    ("java", &["java"]),
+    ("kotlin", &["kt", "kts"]),
+    ("c", &["c", "h"]),
+    ("cpp", &["cpp", "cc", "cxx", "hpp", "hh", "hxx"]),
+    ("csharp", &["cs"]),
+    ("swift", &["swift"]),
+    ("ruby", &["rb"]),
+    ("php", &["php"]),
+    ("lua", &["lua"]),
+    ("scala", &["scala"]),
+    ("dart", &["dart"]),
+    ("css", &["css"]),
+    ("scss", &["scss", "sass"]),
+    ("less", &["less"]),
+    ("bash", &["sh", "bash", "zsh", "fish"]),
+    ("powershell", &["ps1", "psm1"]),
+    ("batch", &["bat", "cmd"]),
+    ("sql", &["sql"]),
+    ("graphql", &["graphql", "gql"]),
+    ("xml", &["xml", "xsl", "xsd"]),
+    ("ini", &["ini", "conf", "cfg", "properties"]),
+    ("diff", &["diff", "patch"]),
+    ("makefile", &["mk"]),
+    ("dockerfile", &["dockerfile"]),
+    ("plaintext", &[
+        "bst", "bbx", "cbx", "def", "clo", "ist", "glsdefs", "txt", "rst", "adoc", "org",
+        "csv", "tsv", "dat", "tikz", "pgf", "asy", "eps", "env", "log",
+        "vue", "svelte", "astro", "zig", "ex", "exs", "erl", "hs", "ml", "mli", "r", "jl",
+        "proto", "cmake", "gradle", "tf", "hcl", "nix", "prisma",
+    ]),
 ];
 
-const CODE_EXTENSIONS: &[&str] = &[
-    "ts", "tsx", "mts", "cts", "js", "jsx", "mjs", "cjs", "css", "scss", "sass", "less", "vue",
-    "svelte", "astro", "rs", "py", "pyi", "go", "java", "kt", "kts", "c", "h", "cpp", "cc", "cxx",
-    "hpp", "hh", "hxx", "cs", "swift", "rb", "php", "lua", "zig", "scala", "dart", "ex", "exs",
-    "erl", "hs", "ml", "mli", "r", "jl", "sh", "bash", "zsh", "fish", "ps1", "psm1", "bat", "cmd",
-    "sql", "graphql", "gql", "proto", "cmake", "mk", "gradle", "dockerfile", "tf", "hcl", "nix",
-    "prisma",
+const NAMED_SOURCE_FORMATS: &[(&str, &[&str])] = &[
+    ("makefile", &["Makefile", "GNUmakefile"]),
+    ("dockerfile", &["Dockerfile", "Containerfile"]),
 ];
 
 const SPECIAL_TEXT_FILENAMES: &[&str] = &[
     ".latexmkrc",
-    "Makefile",
-    "GNUmakefile",
-    "Dockerfile",
-    "Containerfile",
     "Justfile",
     "Procfile",
     "LICENSE",
@@ -73,8 +119,13 @@ const SPECIAL_TEXT_FILENAMES: &[&str] = &[
     ".env.local",
 ];
 
-const ASSET_EXTENSIONS: &[&str] = &[
-    "png", "jpg", "jpeg", "webp", "gif", "svg", "pdf", "html", "htm", "drawio",
+const DOCUMENT_FORMATS: &[(FileKind, &[&str])] = &[
+    (FileKind::Markdown, &["md"]),
+    (FileKind::Canvas, &["canvas"]),
+    (FileKind::Pdf, &["pdf"]),
+    (FileKind::Html, &["html", "htm"]),
+    (FileKind::Drawio, &["drawio"]),
+    (FileKind::Image, &["png", "jpg", "jpeg", "webp", "gif", "svg"]),
 ];
 
 pub const EXCLUDED_DIRECTORIES: &[&str] = &[
@@ -112,7 +163,7 @@ fn normalize_extra_extension(raw: &str) -> Option<String> {
         || !ext
             .bytes()
             .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'+' | b'-' | b'_'))
-        || ASSET_EXTENSIONS.contains(&ext.as_str())
+        || DOCUMENT_FORMATS.iter().any(|(kind, extensions)| !kind.is_text() && extensions.contains(&ext.as_str()))
     {
         return None;
     }
@@ -150,10 +201,9 @@ pub fn set_extra_text_extensions(extensions: &[String]) {
 
 pub fn supported_dialog_extensions() -> Vec<String> {
     let mut set = BTreeSet::new();
-    for ext in ASSET_EXTENSIONS
-        .iter()
-        .chain(DOCUMENT_TEXT_EXTENSIONS.iter())
-        .chain(CODE_EXTENSIONS.iter())
+    for ext in DOCUMENT_FORMATS.iter()
+        .flat_map(|(_, extensions)| extensions.iter())
+        .chain(SOURCE_FORMATS.iter().flat_map(|(_, extensions)| extensions.iter()))
     {
         set.insert((*ext).to_owned());
     }
@@ -196,25 +246,47 @@ fn hex_digit(byte: u8) -> Option<u8> {
 }
 
 pub fn is_drawio(path: &Path) -> bool {
-    let lower = path.to_string_lossy().to_ascii_lowercase();
-    lower.ends_with(".drawio") || lower.ends_with(".drawio.svg")
+    document_kind(path) == Some(FileKind::Drawio)
+}
+
+pub(crate) fn is_markdown(path: &str) -> bool {
+    document_kind(Path::new(path)) == Some(FileKind::Markdown)
+}
+
+pub(crate) fn is_canvas(path: &str) -> bool {
+    document_kind(Path::new(path)) == Some(FileKind::Canvas)
+}
+
+pub(crate) fn is_drawio_svg(path: &Path) -> bool {
+    path.file_name().is_some_and(|name| name.to_string_lossy().to_ascii_lowercase().ends_with(".drawio.svg"))
 }
 
 pub fn is_relevant(path: &Path) -> bool {
     relevant_kind(path).is_some()
 }
 
-pub(crate) fn relevant_kind(path: &Path) -> Option<FileKind> {
+pub(crate) fn document_kind(path: &Path) -> Option<FileKind> {
     let name = path.file_name().and_then(|name| name.to_str()).unwrap_or_default();
     let extension = path.extension().and_then(|extension| extension.to_str()).unwrap_or_default();
     let extension = extension.to_ascii_lowercase();
     let extension = extension.as_str();
-    if ASSET_EXTENSIONS.contains(&extension) || name.eq_ignore_ascii_case(".drawio") {
-        return Some(FileKind::Asset);
+    // Draw.io's embedded SVG format shares the ordinary SVG extension.
+    if name.eq_ignore_ascii_case(".drawio") || (extension == "svg" && is_drawio_svg(path)) {
+        return Some(FileKind::Drawio);
     }
+    DOCUMENT_FORMATS.iter().find_map(|(kind, extensions)| extensions.contains(&extension).then_some(*kind))
+}
+
+pub(crate) fn relevant_kind(path: &Path) -> Option<FileKind> {
+    if let Some(kind) = document_kind(path) {
+        return Some(kind);
+    }
+    let name = path.file_name().and_then(|name| name.to_str()).unwrap_or_default();
+    let extension = path.extension().and_then(|ext| ext.to_str()).unwrap_or_default().to_ascii_lowercase();
+    let extension = extension.as_str();
     (SPECIAL_TEXT_FILENAMES.contains(&name)
-        || DOCUMENT_TEXT_EXTENSIONS.contains(&extension)
-        || CODE_EXTENSIONS.contains(&extension)
+        || NAMED_SOURCE_FORMATS.iter().any(|(_, names)| names.contains(&name))
+        || SOURCE_FORMATS.iter().any(|(_, extensions)| extensions.contains(&extension))
         || (!extension.is_empty()
             && extra_text_extensions_store()
                 .read()
@@ -223,25 +295,27 @@ pub(crate) fn relevant_kind(path: &Path) -> Option<FileKind> {
     .then_some(FileKind::Text)
 }
 
-fn extension_in(path: &Path, extensions: &[&str]) -> bool {
-    path.extension()
-        .and_then(|extension| extension.to_str())
-        .is_some_and(|extension| {
-            let extension = extension.to_ascii_lowercase();
-            extensions.contains(&extension.as_str())
-        })
+pub(crate) fn editor_language(path: &Path, kind: FileKind) -> &'static str {
+    if kind == FileKind::Markdown {
+        return "markdown";
+    }
+    let name = path.file_name().and_then(|name| name.to_str()).unwrap_or_default();
+    let ext = path.extension().and_then(|ext| ext.to_str()).unwrap_or_default().to_ascii_lowercase();
+    NAMED_SOURCE_FORMATS.iter().find(|(_, names)| names.contains(&name))
+        .or_else(|| SOURCE_FORMATS.iter().find(|(_, extensions)| extensions.contains(&ext.as_str())))
+        .map_or("plaintext", |(language, _)| *language)
 }
 
 pub(crate) fn is_text(path: &Path) -> bool {
-    matches!(relevant_kind(path), Some(FileKind::Text))
+    relevant_kind(path).is_some_and(FileKind::is_text)
 }
 
 pub(crate) fn is_asset(path: &Path) -> bool {
-    extension_in(path, ASSET_EXTENSIONS)
+    relevant_kind(path).is_some_and(|kind| !kind.is_text())
 }
 
 pub fn is_creatable(path: &Path) -> bool {
-    is_text(path) || is_drawio(path)
+    relevant_kind(path).is_some_and(|kind| kind.is_text() || kind == FileKind::Drawio)
 }
 
 pub(crate) fn remap_project_path(
@@ -526,11 +600,7 @@ pub fn create_untitled_in(
         match create_file(root, &relative) {
             Ok(()) => {
                 return Ok(ProjectFile {
-                    kind: if is_text(Path::new(&relative)) {
-                        FileKind::Text
-                    } else {
-                        FileKind::Asset
-                    },
+                    kind: FileKind::for_open_path(Path::new(&relative)),
                     path: relative,
                 });
             }
@@ -574,7 +644,7 @@ pub fn create_named_canvas_in(
             crate::i18n::workspace::ERR_INVALID_FILENAME_EXT.get(),
         ));
     }
-    let filename = if trimmed.to_ascii_lowercase().ends_with(".canvas") {
+    let filename = if is_canvas(trimmed) {
         trimmed.to_owned()
     } else {
         format!("{trimmed}.canvas")
@@ -595,7 +665,7 @@ pub fn create_named_canvas_in(
         None => filename,
     };
     Ok(ProjectFile {
-        kind: FileKind::Text,
+        kind: FileKind::Canvas,
         path: rel,
     })
 }
@@ -865,6 +935,12 @@ mod tests {
         fs::write(temp.path().join("image.png"), "asset").unwrap();
         fs::write(temp.path().join("build/ignored.tex"), "generated").unwrap();
         fs::write(temp.path().join("notes.exe"), "unsupported").unwrap();
+        fs::write(temp.path().join("note.MD"), "markdown").unwrap();
+        fs::write(temp.path().join("note.mdx"), "source").unwrap();
+        fs::write(temp.path().join("board.canvas"), "{}").unwrap();
+        fs::write(temp.path().join("diagram.svg"), "<svg/>").unwrap();
+        let diagram = rename_file(temp.path(), "diagram.svg", "diagram.DRAWIO.SVG").unwrap();
+        assert_eq!(diagram, "diagram.DRAWIO.SVG");
 
         let (files, folders) = list_project(temp.path()).unwrap();
         assert_eq!(folders, ["Appendices", "Appendices/empty", "chapters"]);
@@ -874,8 +950,12 @@ mod tests {
                 .map(|file| (file.path.as_str(), file.kind))
                 .collect::<Vec<_>>(),
             [
+                ("board.canvas", FileKind::Canvas),
                 ("chapters/intro.tex", FileKind::Text),
-                ("image.png", FileKind::Asset),
+                ("diagram.DRAWIO.SVG", FileKind::Drawio),
+                ("image.png", FileKind::Image),
+                ("note.MD", FileKind::Markdown),
+                ("note.mdx", FileKind::Text),
             ]
         );
     }
@@ -948,7 +1028,7 @@ mod tests {
     fn drawio_and_drawio_svg_are_relevant_assets() {
         let temp = tempdir().unwrap();
         let created = create_drawio_in(temp.path(), None).unwrap();
-        assert_eq!(created.kind, FileKind::Asset);
+        assert_eq!(created.kind, FileKind::Drawio);
         assert!(created.path.ends_with(".drawio"));
         assert!(is_relevant(Path::new("diagram.drawio")));
         assert!(is_relevant(Path::new("diagram.drawio.svg")));

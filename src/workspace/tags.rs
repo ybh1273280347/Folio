@@ -258,7 +258,7 @@ impl Workspace {
         let affected_md: Vec<String> = match change {
             Change::Create { paths, .. } | Change::Assign { paths, .. } => paths
                 .iter()
-                .filter(|path| Self::is_markdown_path(path))
+                .filter(|path| files::is_markdown(path))
                 .cloned()
                 .collect(),
             Change::Rename { tag, .. } | Change::Delete(tag) => self
@@ -267,7 +267,7 @@ impl Workspace {
                 .assigned
                 .iter()
                 .filter(|(path, ids)| {
-                    Self::is_markdown_path(path) && ids.iter().any(|id| id == tag)
+                    files::is_markdown(path) && ids.iter().any(|id| id == tag)
                 })
                 .map(|(path, _)| path.clone())
                 .collect(),
@@ -307,7 +307,7 @@ impl Workspace {
         text: &str,
         cx: &mut Context<Self>,
     ) {
-        if !Self::is_markdown_path(path) {
+        if !files::is_markdown(path) {
             return;
         }
         let Some(tag_names) = crate::markdown::frontmatter::extract_tags(text) else {
@@ -329,7 +329,7 @@ impl Workspace {
     ) {
         let paths: Vec<_> = paths
             .iter()
-            .filter(|path| Self::is_markdown_path(path))
+            .filter(|path| files::is_markdown(path))
             .collect();
         if paths.is_empty() {
             return;

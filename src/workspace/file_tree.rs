@@ -6,7 +6,7 @@ use super::{
     dialogs::{Dialog, DialogButtons},
 };
 use crate::{
-    files::{self, FileKind, ProjectFile},
+    files::{self, ProjectFile},
     model::AppSettings,
     theme::color as rgb,
     ui::{FolioContextMenuExt, FolioDropdownMenuExt, FolioMenuItem},
@@ -1928,7 +1928,7 @@ impl Workspace {
                                             tags_app.update(cx, |app, cx| app.edit_file_tags(vec![tag_path.clone()], window, cx));
                                         }),
                                 )
-                                .when(path.to_lowercase().ends_with(".md"), |menu| {
+                                .when(files::is_markdown(&path), |menu| {
                                     menu.separator().item(
                                         FolioMenuItem::new(crate::i18n::workspace::MENU_RENAME.get())
                                             .icon(IconName::PencilLine)
@@ -2287,7 +2287,7 @@ impl Workspace {
                     )
                     .child(crate::ui::file_icon(
                         &file.path,
-                        file.kind == FileKind::Asset,
+                        !file.kind.is_text(),
                         self.projects.directory()
                             .is_some_and(|project| project.main_file == file.path),
                     ))

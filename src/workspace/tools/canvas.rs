@@ -461,7 +461,7 @@ impl Workspace {
         // Resolve case and filesystem aliases before looking up the open draft on Windows.
         let full = existing_canvas_path(root, &rel)?;
         let rel = project_relative_canvas_path(root, &full);
-        if !Self::is_canvas_path(&rel) {
+        if !files::is_canvas(&rel) {
             return Err(Failure::new(
                 "unsupported_format",
                 "画布工具只支持 .canvas 文件。",

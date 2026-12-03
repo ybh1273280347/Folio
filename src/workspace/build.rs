@@ -311,7 +311,7 @@ mod tests {
 use super::{Workspace, Compile, MUTED, button, rgb};
 use gpui_kit::base::StyledExt;
 use gpui_kit::component::{Sizable, button::{Button, ButtonVariants}};
-use crate::{model::{Engine, Project}, storage};
+use crate::{files::{self, FileKind}, model::{Engine, Project}, storage};
 use sha2::Digest;
 use std::{collections::BTreeSet, path::Path, thread};
 
@@ -472,7 +472,8 @@ impl Workspace {
             .iter()
             .filter(|path| {
                 let lower = path.to_lowercase();
-                lower.ends_with(".tex") || lower.ends_with(".md") || Self::is_image_path(&lower)
+                lower.ends_with(".tex") || files::is_markdown(&lower)
+                    || files::document_kind(Path::new(&lower)) == Some(FileKind::Image)
             })
             .cloned()
             .collect();
@@ -521,9 +522,9 @@ impl Workspace {
     pub(super) fn compile_target(&self) -> Option<&str> {
         let focused = self.documents.focused_markdown().unwrap_or(self.documents.active());
         let lower = focused.to_lowercase();
-        if lower.ends_with(".md")
+        if files::is_markdown(&lower)
             || (self.documents.focused_markdown().is_none()
-                && Self::is_image_path(self.documents.active()))
+                && files::document_kind(Path::new(self.documents.active())) == Some(FileKind::Image))
             || (self.projects.active_id().is_none() && lower.ends_with(".tex"))
         {
             Some(focused)
@@ -598,11 +599,9 @@ impl Workspace {
                 .collect();
             build_root = build_root.join(format!("batch-{hash}"));
         }
-        let markdown = target
-            .to_lowercase()
-            .ends_with(".md")
-            .then(|| target.clone());
-        let is_image = Self::is_image_path(&target);
+        let kind = FileKind::for_open_path(Path::new(&target));
+        let markdown = (kind == FileKind::Markdown).then(|| target.clone());
+        let is_image = kind == FileKind::Image;
         if markdown.is_none() && !is_image && self.projects.directory().is_some() {
             project.main_file = target.clone();
         }
