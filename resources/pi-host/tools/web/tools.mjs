@@ -168,7 +168,7 @@ export function webTools(getSettings, cwd, dataRoot) {
         return runWebTool(() => searchBaidu(params, { ...getSettings() }, signal), signal);
       },
     },
-    { name: 'web_fetch', label: 'Web Fetch', description: 'Fetch a URL as Markdown. PDFs are detected before HTML parsing. Use mode=dynamic explicitly for JavaScript sites. Scanned PDF results include a local file and OCR page numbers; continue with the independent PaddleOCR MCP tool or render selected pages.',
+    { name: 'web_fetch', label: 'Web Fetch', description: 'Fetch a URL as Markdown. PDFs are detected before HTML parsing. Use mode=dynamic explicitly for JavaScript sites. Scanned PDF results include a local file and OCR page numbers; pass pdf_path to folio_ocr_parse or render selected pages.',
       parameters: Type.Object({ url: Type.String({ format: 'uri' }),
         mode: Type.Optional(Type.Union([Type.Literal('http'), Type.Literal('dynamic')])),
         pages: Type.Optional(Type.String({ description: '1-based PDF pages, e.g. 1,3-5' })) }),

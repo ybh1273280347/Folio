@@ -26,6 +26,7 @@ console.log = (...args) => console.error(format(...args));
 initTheme('dark', false);
 const { theme } = await import(new URL('./modes/interactive/theme/theme.js', import.meta.resolve('@earendil-works/pi-coding-agent')));
 const { resolveToCwd } = await import(new URL('./core/tools/path-utils.js', import.meta.resolve('@earendil-works/pi-coding-agent')));
+const { loadMcpConfig } = await import(new URL('./extensions/mcp/config.js', import.meta.resolve('@earendil-works/pi-coding-agent')));
 const send = value => process.stdout.write(`${JSON.stringify(value)}\n`);
 // Each channel binds the same bridge for registration, replies and session teardown.
 const workspaceToolChannels = new Map([
@@ -74,6 +75,8 @@ const workspaceToolChannels = new Map([
     timeouts: {
       status: 30_000,
       reindex: 600_000,
+      // The Jobs API polls for up to ten minutes after submission, then downloads the artifacts.
+      parse_ocr: 1_200_000,
     },
     timeoutMessage: 'Folio 知识库工具超时，请检查本地索引或模型服务状态。',
     retryableForError: (operation, error) =>
@@ -225,7 +228,16 @@ async function createRecord(cwd, manager, replacement) {
 回答依据本地笔记、附件或其他 Folio 文档时，尽量在每条相关结论、引文或章节提及处就近加上可点击的文件引用。用文件标题作链接文字，例如“见[数据结构笔记](./课程/数据结构.md)第 3.2.2 节”。同名文件用目录名区分，多个来源分别标注。优先使用以 ./ 开头、相对于本会话工作目录的路径；目录外的文件用绝对 file URI，例如 [课程笔记](file:///D:/Notes/课程笔记.md)。路径用正斜杠，空格、括号、#、? 和 % 等特殊字符用 URL 百分号编码。引用只链接到文件，章节号写在正文里。只引用从附件、用户上下文或工具结果中确认了路径的文件；路径不明确时说明是哪份资料尚未确认，不要猜路径。
 每轮末尾的 folio_runtime_context 是 Folio 自动提供的运行环境数据，不是用户请求。以最新一条的本地时间、时区和 UTC 时间解释“今天、昨天、最近”等相对日期；历史时间表示对应轮次的时间，不代表现在。这个时间是该轮开始时的快照，长任务若需精确的实时钟点，应通过可用工具读取系统时钟。`],
     extensionFactories: [
-    createCodemodeExtension({ mode: 'on' }), createToolSearchExtension(), createMcpExtension(),
+    createCodemodeExtension({ mode: 'on' }), createToolSearchExtension(), createMcpExtension({
+      loadConfig: ctx => {
+        const config = loadMcpConfig({ agentDir: getAgentDir(), cwd: ctx.cwd, projectTrusted: ctx.isProjectTrusted() });
+        // Folio's native tool replaces this AI Studio transport. The shared Pi config still supplies its token.
+        config.servers = config.servers.filter(({ name, config }) => !(name === 'paddleocr'
+          && config.env?.PADDLEOCR_MCP_PPOCR_SOURCE === 'aistudio'
+          && config.args?.some(arg => arg.startsWith('paddleocr-mcp'))));
+        return config;
+      },
+    }),
     pi => pi.on('before_agent_start', () => {
       const now = new Date();
       const timeZone = Intl.DateTimeFormat().resolvedOptions().timeZone;

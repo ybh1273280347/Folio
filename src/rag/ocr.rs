@@ -1,5 +1,9 @@
 //! PaddleOCR-VL async Jobs API (`paddleocr.aistudio-app.com`) and `.folio/pdf-cache/<sha256>/` persistence.
 
+mod document;
+
+pub use document::parse_document;
+
 use super::{
     AccuratePdfMode, PdfPageMarkdown, PdfReadResult, RagConfig, RagError,
     chunker::{chunk_pdf_pages, chunk_text_document, extract_pdf_pages},
@@ -10,7 +14,7 @@ use crate::export_provenance::record_derived_markdown;
 use crate::files::sha256_hex;
 use crate::http::{self, RequestOptions};
 use serde::{Deserialize, Serialize};
-use serde_json::{Value, json};
+use serde_json::Value;
 use std::{
     fs,
     io::{BufReader, Read},
@@ -24,7 +28,8 @@ use std::{
 
 const PADDLEOCR_HOST: &str = "paddleocr.aistudio-app.com";
 const PADDLEOCR_JOBS_PATH: &str = "/api/v2/ocr/jobs";
-const PADDLEOCR_MODEL: &str = "PaddleOCR-VL-1.6";
+const PADDLEOCR_MODEL: &str = "PaddleOCR-VL-1.8";
+const OPTIONAL_PAYLOAD: &str = r#"{"useDocOrientationClassify":false,"useDocUnwarping":false,"useChartRecognition":false}"#;
 const POLL_TIMEOUT: Duration = Duration::from_secs(600);
 
 #[derive(Clone, Debug)]
@@ -72,8 +77,11 @@ pub fn resolve_ocr_token(config: &RagConfig) -> String {
             }
         }
     }
-    if let Some(home) = dirs::home_dir() {
-        let mcp_path = home.join(".pi").join("agent").join("mcp.json");
+    let agent_dir = std::env::var_os("PI_CODING_AGENT_DIR")
+        .map(PathBuf::from)
+        .or_else(|| dirs::home_dir().map(|home| home.join(".pi").join("agent")));
+    if let Some(agent_dir) = agent_dir {
+        let mcp_path = agent_dir.join("mcp.json");
         if let Ok(bytes) = fs::read(mcp_path)
             && let Ok(val) = serde_json::from_slice::<Value>(&bytes)
             && let Some(token) = val
@@ -551,64 +559,21 @@ fn process_single_pdf(
         .map(|n| n.to_string_lossy().into_owned())
         .unwrap_or_else(|| format!("{}.pdf", &hash[..8.min(hash.len())]));
 
-    let optional_payload = json!({
-        "useDocOrientationClassify": false,
-        "useDocUnwarping": false,
-        "useChartRecognition": false,
-    })
-    .to_string();
     let boundary = format!("----FolioPaddleOcr{}", &hash[..12.min(hash.len())]);
     let (prefix, suffix) = multipart_envelope(
         &boundary,
-        &optional_payload,
         page_ranges_arg.as_deref(),
         &file_name,
+        "application/pdf",
     );
     let content_type = format!("multipart/form-data; boundary={boundary}");
     let auth = format!("bearer {token}");
-
-    let resp = http::send(RequestOptions {
-        https: true,
-        host: PADDLEOCR_HOST,
-        port: 443,
-        method: "POST",
-        path: PADDLEOCR_JOBS_PATH,
-        headers: &[
-            ("Authorization", &auth),
-            ("Content-Type", &content_type),
-        ],
-        body: &[prefix.as_bytes(), bytes.as_slice(), suffix.as_bytes()],
-        connect_timeout_ms: 10_000,
-        receive_timeout_ms: 180_000,
-        use_system_proxy: true,
-        use_env_proxy: true,
-        max_response_bytes: 4 * 1024 * 1024,
-        label: "PaddleOCR",
-    })
-    .map_err(|e| RagError::new("ocr_network", e))?;
+    let job_id = submit_job(
+        &auth,
+        &content_type,
+        &[prefix.as_bytes(), bytes.as_slice(), suffix.as_bytes()],
+    )?;
     drop(bytes);
-
-    if !(200..300).contains(&resp.status) {
-        let preview = String::from_utf8_lossy(&resp.body);
-        let snippet: String = preview.chars().take(200).collect();
-        return Err(RagError::new(
-            "ocr_http",
-            format!("提交 OCR 任务失败 (HTTP {}): {snippet}", resp.status),
-        ));
-    }
-
-    let parsed: SubmitJobResponse = serde_json::from_slice(&resp.body)
-        .map_err(|e| RagError::new("ocr_parse", format!("解析 OCR 响应失败: {e}")))?;
-    let job_id = parsed
-        .data
-        .map(|d| d.job_id)
-        .filter(|id| !id.is_empty())
-        .ok_or_else(|| {
-            let msg = parsed
-                .msg
-                .unwrap_or_else(|| "OCR 响应缺少 jobId".to_owned());
-            RagError::new("ocr_api", msg)
-        })?;
 
     store
         .upsert_ocr_job(hash, rel_path, Some(&job_id), "polling", None)
@@ -656,15 +621,15 @@ fn process_single_pdf(
 
 fn multipart_envelope(
     boundary: &str,
-    optional_payload_json: &str,
     page_ranges: Option<&str>,
     file_name: &str,
+    file_content_type: &str,
 ) -> (String, String) {
     use std::fmt::Write as _;
-    let safe_name = file_name.replace('"', "_");
+    let safe_name = file_name.replace(['"', '\r', '\n'], "_");
     let mut prefix = format!(
         "--{boundary}\r\nContent-Disposition: form-data; name=\"model\"\r\n\r\n{PADDLEOCR_MODEL}\r\n\
-         --{boundary}\r\nContent-Disposition: form-data; name=\"optionalPayload\"\r\n\r\n{optional_payload_json}\r\n"
+         --{boundary}\r\nContent-Disposition: form-data; name=\"optionalPayload\"\r\n\r\n{OPTIONAL_PAYLOAD}\r\n"
     );
     if let Some(ranges) = page_ranges.filter(|r| !r.is_empty()) {
         write!(
@@ -675,10 +640,43 @@ fn multipart_envelope(
     }
     write!(
         prefix,
-        "--{boundary}\r\nContent-Disposition: form-data; name=\"file\"; filename=\"{safe_name}\"\r\nContent-Type: application/pdf\r\n\r\n"
+        "--{boundary}\r\nContent-Disposition: form-data; name=\"file\"; filename=\"{safe_name}\"\r\nContent-Type: {file_content_type}\r\n\r\n"
     )
     .expect("writing to a String");
     (prefix, format!("\r\n--{boundary}--\r\n"))
+}
+
+/// Both upload modes return the same job ID and use the same polling endpoint.
+fn submit_job(auth: &str, content_type: &str, body: &[&[u8]]) -> Result<String, RagError> {
+    let resp = http::send(RequestOptions {
+        https: true,
+        host: PADDLEOCR_HOST,
+        port: 443,
+        method: "POST",
+        path: PADDLEOCR_JOBS_PATH,
+        headers: &[("Authorization", auth), ("Content-Type", content_type)],
+        body,
+        connect_timeout_ms: 10_000,
+        receive_timeout_ms: 180_000,
+        use_system_proxy: true,
+        use_env_proxy: true,
+        max_response_bytes: 4 * 1024 * 1024,
+        label: "PaddleOCR",
+    })
+    .map_err(|e| RagError::new("ocr_network", e))?;
+    if !(200..300).contains(&resp.status) {
+        let preview = String::from_utf8_lossy(&resp.body);
+        let snippet: String = preview.chars().take(200).collect();
+        return Err(RagError::new(
+            "ocr_http",
+            format!("提交 OCR 任务失败 (HTTP {}): {snippet}", resp.status),
+        ));
+    }
+    let parsed: SubmitJobResponse = serde_json::from_slice(&resp.body)
+        .map_err(|e| RagError::new("ocr_parse", format!("解析 OCR 响应失败: {e}")))?;
+    parsed.data.map(|data| data.job_id).filter(|id| !id.is_empty()).ok_or_else(|| {
+        RagError::new("ocr_api", parsed.msg.unwrap_or_else(|| "OCR 响应缺少 jobId".to_owned()))
+    })
 }
 
 fn poll_job_until_done(
@@ -752,13 +750,18 @@ fn poll_job_until_done(
 }
 
 fn download_ocr_pages(url: &str) -> Result<Vec<String>, RagError> {
+    with_ocr_download(url, |body| extract_jsonl_page_markdowns(body).map_err(jsonl_error))
+}
+
+/// The service supplies download URLs separately. Only submission and polling use its bearer token.
+fn with_ocr_download<T>(url: &str, consume: impl FnOnce(&mut dyn Read) -> Result<T, RagError>) -> Result<T, RagError> {
     let ep = Endpoint::parse(url).map_err(|e| RagError::new("ocr_url", e))?;
     let parsed = url::Url::parse(url).map_err(|e| RagError::new("ocr_url", e.to_string()))?;
     let path_and_query = match parsed.query() {
         Some(q) => format!("{}?{q}", parsed.path()),
         None => parsed.path().to_owned(),
     };
-    let (status, body) = http::open(RequestOptions {
+    let (status, mut body) = http::open(RequestOptions {
         https: ep.https,
         host: &ep.host,
         port: ep.port,
@@ -781,24 +784,26 @@ fn download_ocr_pages(url: &str) -> Result<Vec<String>, RagError> {
             format!("下载 OCR 结果失败 (HTTP {status})"),
         ));
     }
-    extract_jsonl_page_markdowns(body).map_err(|error| {
-        if error.is_io() {
-            RagError::new("ocr_download", error.to_string())
-        } else {
-            RagError::new("ocr_parse", format!("解析 OCR JSONL 失败: {error}"))
-        }
-    })
+    consume(&mut body)
+}
+
+fn jsonl_error(error: serde_json::Error) -> RagError {
+    if error.is_io() {
+        RagError::new("ocr_download", error.to_string())
+    } else {
+        RagError::new("ocr_parse", format!("解析 OCR JSONL 失败: {error}"))
+    }
 }
 
 #[derive(Deserialize)]
-struct OcrRecord {
-    result: Option<OcrLayoutResult>,
+struct OcrRecord<Page> {
+    result: Option<OcrLayoutResult<Page>>,
 }
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
-struct OcrLayoutResult {
-    layout_parsing_results: Option<Vec<OcrLayoutPage>>,
+struct OcrLayoutResult<Page> {
+    layout_parsing_results: Option<Vec<Page>>,
 }
 
 #[derive(Deserialize)]
@@ -814,7 +819,8 @@ struct OcrMarkdown {
 fn extract_jsonl_page_markdowns(body: impl Read) -> serde_json::Result<Vec<String>> {
     // Deserialize only the fields that enter the page cache. The decoder skips
     // other response fields in place and never allocates a complete JSONL record.
-    let records = serde_json::Deserializer::from_reader(BufReader::new(body)).into_iter::<OcrRecord>();
+    let records = serde_json::Deserializer::from_reader(BufReader::new(body))
+        .into_iter::<OcrRecord<OcrLayoutPage>>();
     let mut page_texts = Vec::new();
     for record in records {
         let Some(pages) = record?
@@ -1133,6 +1139,7 @@ struct PollResultUrl {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::json;
     use tempfile::tempdir;
 
     #[test]
@@ -1194,14 +1201,14 @@ mod tests {
     fn multipart_body_contains_model_payload_and_pdf_bytes() {
         let (prefix, suffix) = multipart_envelope(
             "B123",
-            r#"{"useDocUnwarping":false}"#,
             Some("2,4-6"),
             "scan.pdf",
+            "application/pdf",
         );
         let body = [prefix.as_bytes(), b"%PDF-1.4", suffix.as_bytes()].concat();
         let text = String::from_utf8_lossy(&body);
-        assert!(text.contains("name=\"model\"\r\n\r\nPaddleOCR-VL-1.6"));
-        assert!(text.contains("name=\"optionalPayload\"\r\n\r\n{\"useDocUnwarping\":false}"));
+        assert!(text.contains("name=\"model\"\r\n\r\nPaddleOCR-VL-1.8"));
+        assert!(text.contains(concat!("name=\"optionalPayload\"\r\n\r\n", r#"{"useDocOrientationClassify":false,"useDocUnwarping":false,"useChartRecognition":false}"#)));
         assert!(text.contains("name=\"pageRanges\"\r\n\r\n2,4-6"));
         assert!(text.contains("filename=\"scan.pdf\""));
         assert!(text.ends_with("\r\n\r\n%PDF-1.4\r\n--B123--\r\n"));
