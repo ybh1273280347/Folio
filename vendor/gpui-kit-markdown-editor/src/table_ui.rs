@@ -34,6 +34,8 @@ const REACH: f32 = 28.;
 const ROW_GRIP_X: f32 = 8.;
 /// Pointer movement threshold before a press on a table grip becomes a reorder drag.
 const TABLE_DRAG_SLOP: f32 = 4.;
+/// Hitbox dilation around dashed `+` add areas.
+pub(crate) const TABLE_ADD_HIT_DILATE: f32 = 2.;
 
 const ICON_ALIGN_LEFT: &[u8] = include_bytes!("../assets/icons/text-align-start.svg");
 const ICON_ALIGN_CENTER: &[u8] = include_bytes!("../assets/icons/text-align-center.svg");
@@ -388,20 +390,27 @@ impl BlockEditorState {
             {
                 continue;
             }
-            // Bottom edge bar: append a new row below the table.
+            // Bottom centered pill: append a new row below the table without
+            // intruding into the text block immediately underneath.
             let near_bottom = at.x >= b.left() - px(4.)
                 && at.x <= b.right() + px(4.)
-                && at.y >= b.bottom() - px(14.)
-                && at.y <= b.bottom() + px(28.);
+                && at.y >= b.bottom() - px(12.)
+                && at.y <= b.bottom() + px(14.);
             if near_bottom {
+                let pill_w = px(76.).min(b.size.width);
+                let pill_h = px(18.);
+                let pill_x = b.left() + (b.size.width - pill_w) / 2.;
                 out.push(TableAddArea {
                     table: g.table,
                     kind: TableAddKind::Row(g.rows.len()),
                     bounds: Bounds::new(
-                        point(b.left(), b.bottom() + px(4.)),
-                        size(b.size.width, px(22.)),
+                        point(pill_x, b.bottom() - px(6.)),
+                        size(pill_w, pill_h),
                     ),
-                    guide: None,
+                    guide: Some(Bounds::new(
+                        point(b.left(), b.bottom() - px(1.)),
+                        size(b.size.width, px(2.)),
+                    )),
                     compact: false,
                 });
             }
@@ -474,7 +483,7 @@ impl BlockEditorState {
     pub(crate) fn table_add_area_hit(&self, at: Point<Pixels>) -> Option<TableAddArea> {
         self.table_add_areas_at(at)
             .into_iter()
-            .find(|area| area.bounds.dilate(px(3.)).contains(&at))
+            .find(|area| area.bounds.dilate(px(TABLE_ADD_HIT_DILATE)).contains(&at))
     }
 
     pub(crate) fn click_table_add_area(&mut self, at: Point<Pixels>, cx: &mut Context<Self>) -> bool {

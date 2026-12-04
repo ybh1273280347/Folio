@@ -4728,3 +4728,52 @@ fn code_preview_registration_and_shift_selection_keep_preview_state(cx: &mut Tes
             && matches!(editor.model().selection(), BlockSelection::Blocks { .. })
     }));
 }
+
+#[gpui::test]
+fn table_bottom_add_row_pill_does_not_overlap_following_paragraph(cx: &mut TestAppContext) {
+    let (editor, cx) = open(
+        cx,
+        "| A | B |\n| --- | --- |\n| 1 | 2 |\n\nFollowing paragraph line.",
+    );
+    let (grid, next_para_bounds) = editor.read_with(cx, |e, _| {
+        let f = e.frame.borrow();
+        let grid = f.grids[0].clone();
+        let root_children = e.model.doc.children(e.model.doc.root());
+        let para_id = root_children[1];
+        let para_bounds = f.leaf(para_id).expect("following paragraph leaf").bounds();
+        (grid, para_bounds)
+    });
+
+    // Hovering near the bottom border reveals the centered compact pill without
+    // intruding into the paragraph line below.
+    let near_bottom = gpui::point(grid.bounds.center().x, grid.bounds.bottom() + px(2.));
+    let areas = editor.read_with(cx, |e, _| e.table_add_areas_at(near_bottom));
+    assert_eq!(areas.len(), 1);
+    let pill = areas[0];
+    assert!(
+        pill.bounds.bottom() < next_para_bounds.top(),
+        "pill bottom {:?} should stay above following paragraph top {:?}",
+        pill.bounds.bottom(),
+        next_para_bounds.top()
+    );
+    assert!(pill.bounds.size.width <= px(76.));
+    assert!(pill.guide.is_some());
+
+    // Hovering over the following paragraph must neither trigger the add-row pill
+    // nor steal clicks from the paragraph.
+    let on_para = next_para_bounds.center();
+    editor.read_with(cx, |e, _| {
+        assert!(
+            e.table_add_areas_at(on_para).is_empty(),
+            "hovering following paragraph should not show table add-row pill"
+        );
+        assert!(e.table_add_area_hit(on_para).is_none());
+    });
+
+    // Clicking the centered pill appends a new row.
+    let rows_before = editor.read_with(cx, |e, _| e.model.doc.children(grid.table).len());
+    let clicked = editor.update(cx, |e, cx| e.click_table_add_area(pill.bounds.center(), cx));
+    assert!(clicked);
+    let rows_after = editor.read_with(cx, |e, _| e.model.doc.children(grid.table).len());
+    assert_eq!(rows_after, rows_before + 1);
+}

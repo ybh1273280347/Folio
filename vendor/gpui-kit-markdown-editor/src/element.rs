@@ -1725,7 +1725,10 @@ impl Element for EditorRoot {
                 .table_add_areas_at(mouse)
                 .into_iter()
                 .map(|area| {
-                    window.insert_hitbox(area.bounds.dilate(px(3.)), HitboxBehavior::Normal)
+                    window.insert_hitbox(
+                        area.bounds.dilate(px(super::table_ui::TABLE_ADD_HIT_DILATE)),
+                        HitboxBehavior::Normal,
+                    )
                 })
                 .collect();
             (image_handles, table_add_handles)
@@ -2128,9 +2131,15 @@ impl Element for EditorRoot {
                 } else {
                     colors.border
                 };
+                let radius = if area.compact { px(4.) } else { px(9.) };
+                if !area.compact {
+                    // Opaque backing keeps the table bottom border and guide
+                    // hairline from showing through the centered pill label.
+                    window.paint_quad(fill(area.bounds, colors.surface).corner_radii(radius));
+                }
                 window.paint_quad(gpui::quad(
                     area.bounds,
-                    if area.compact { px(4.) } else { px(5.) },
+                    radius,
                     bg,
                     px(1.),
                     border,
