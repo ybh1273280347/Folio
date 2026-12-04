@@ -15,6 +15,20 @@ pub(super) const PANEL_WIDTH: f32 = 225.0;
 pub(super) const AUTO_OPEN_WIDTH: f32 = 1080.0;
 pub(super) const OVERLAY_WIDTH: f32 = 940.0;
 pub(super) const ANIMATION_MS: u64 = 200;
+const ROW_PX: f32 = 6.0;
+const CHEVRON_SLOT_W: f32 = 14.0;
+const ROW_GAP: f32 = 4.0;
+
+/// Horizontal `(ml, pl)` around the `1px` vertical guide line for a child group at `depth`.
+/// Keeps the guide line aligned under the parent's chevron slot and ensures each tree
+/// level indents strictly further right than its parent.
+fn child_guide_insets(depth: usize) -> (f32, f32) {
+    if depth < 3 {
+        (12.0, 1.0)
+    } else {
+        (10.0, 0.0)
+    }
+}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct OutlineNode {
@@ -602,6 +616,7 @@ fn render_panel_body(
             .child(render_nodes(
                 tree,
                 0,
+                has_any_parents,
                 pane.active_heading,
                 &pane.outline_collapsed,
                 colors,
@@ -686,13 +701,13 @@ fn render_panel_body(
 fn render_nodes(
     nodes: &[OutlineNode],
     depth: usize,
+    reserve_chevron_slot: bool,
     active_heading: Option<usize>,
     collapsed: &BTreeSet<usize>,
     colors: OutlineColors,
     window: &mut Window,
     cx: &mut Context<MarkdownPane>,
 ) -> Div {
-    let any_has_children = nodes.iter().any(|n| !n.children.is_empty());
     let list_gap = if depth == 0 { px(4.) } else { px(2.) };
     let mut list = div().flex().flex_col().gap(list_gap).w_full().min_w_0();
 
@@ -738,10 +753,10 @@ fn render_nodes(
             .relative()
             .flex()
             .items_start()
-            .gap(px(4.))
+            .gap(px(ROW_GAP))
             .w_full()
             .min_w_0()
-            .px(px(8.))
+            .px(px(ROW_PX))
             .py(row_py)
             .rounded(px(6.))
             .cursor_pointer()
@@ -767,12 +782,12 @@ fn render_nodes(
                 })
                 .active(move |s| s.bg(colors.item_bg_pressed))
             })
-            .when(any_has_children, |row| {
+            .when(reserve_chevron_slot, |row| {
                 if let Some(chev) = fold_chevron {
                     row.child(
                         div()
                             .id(("md-outline-fold", index))
-                            .w(px(14.))
+                            .w(px(CHEVRON_SLOT_W))
                             .h(line_height)
                             .flex_shrink_0()
                             .flex()
@@ -792,7 +807,7 @@ fn render_nodes(
                             .child(chev),
                     )
                 } else {
-                    row.child(div().w(px(14.)).h(line_height).flex_shrink_0())
+                    row.child(div().w(px(CHEVRON_SLOT_W)).h(line_height).flex_shrink_0())
                 }
             })
             .child(
@@ -811,17 +826,10 @@ fn render_nodes(
         list = list.child(row);
 
         if has_children && (!is_collapsed || fold_progress > 0.001) {
-            let guide_ml = if depth == 0 {
-                px(11.)
-            } else if depth < 3 {
-                px(9.)
-            } else {
-                px(7.)
-            };
-            let guide_pl = if depth < 3 { px(8.) } else { px(6.) };
+            let (guide_ml, guide_pl) = child_guide_insets(depth);
             let child_group = div()
-                .ml(guide_ml)
-                .pl(guide_pl)
+                .ml(px(guide_ml))
+                .pl(px(guide_pl))
                 .mt(px(2.))
                 .mb(px(4.))
                 .border_l_1()
@@ -829,6 +837,7 @@ fn render_nodes(
                 .child(render_nodes(
                     &node.children,
                     depth + 1,
+                    reserve_chevron_slot,
                     active_heading,
                     collapsed,
                     colors,
@@ -1057,5 +1066,38 @@ mod tests {
         assert!(parents.contains(&1));
         assert!(parents.contains(&2));
         assert!(!parents.contains(&0));
+    }
+
+    #[test]
+    fn outline_indentation_is_strictly_hierarchical_by_depth() {
+        let text_x = |depth: usize, reserve_chevron: bool| -> f32 {
+            let group_offset: f32 = (0..depth)
+                .map(|d| {
+                    let (ml, pl) = super::child_guide_insets(d);
+                    ml + 1.0 + pl
+                })
+                .sum();
+            let row_prefix = super::ROW_PX
+                + if reserve_chevron {
+                    super::CHEVRON_SLOT_W + super::ROW_GAP
+                } else {
+                    0.0
+                };
+            group_offset + row_prefix
+        };
+
+        // Every nested level strictly indents beyond its parent, regardless of
+        // whether a sibling group has grandchildren.
+        for d in 0..5 {
+            assert!(
+                text_x(d + 1, true) > text_x(d, true),
+                "depth {} should indent beyond depth {}",
+                d + 1,
+                d
+            );
+        }
+        // Guide line at depth 0 sits under the parent's chevron slot.
+        let (ml0, _) = super::child_guide_insets(0);
+        assert!(ml0 >= super::ROW_PX && ml0 <= super::ROW_PX + super::CHEVRON_SLOT_W);
     }
 }
