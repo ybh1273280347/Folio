@@ -76,7 +76,7 @@ pub(crate) struct TableAddArea {
     pub(crate) bounds: Bounds<Pixels>,
     /// Optional dashed guide hairline drawn across the table for between-line inserts.
     pub(crate) guide: Option<Bounds<Pixels>>,
-    /// Compact pill (`+`) vs full edge bar (`+ 添加行`).
+    /// Compact gutter/edge pill vs centered bottom pill (`+` with opaque backing).
     pub(crate) compact: bool,
 }
 
@@ -365,7 +365,7 @@ impl BlockEditorState {
     }
 
     /// Dashed `+` insertion areas visible for the pointer at `at`:
-    /// - bottom edge bar (`+ 添加行`) when near or over the table's foot;
+    /// - bottom centered pill (`+`) when near or over the table's foot;
     /// - right edge bar (`+`) when near or over the table's right side;
     /// - between-row `+` pill in the left gutter when near an internal row boundary;
     /// - between-column `+` pill in the top gutter when near an internal column boundary.
@@ -397,7 +397,7 @@ impl BlockEditorState {
                 && at.y >= b.bottom() - px(12.)
                 && at.y <= b.bottom() + px(14.);
             if near_bottom {
-                let pill_w = px(76.).min(b.size.width);
+                let pill_w = px(28.).min(b.size.width);
                 let pill_h = px(18.);
                 let pill_x = b.left() + (b.size.width - pill_w) / 2.;
                 out.push(TableAddArea {
@@ -876,7 +876,7 @@ pub(crate) fn render_menu(
     )
 }
 
-/// Floating labels (`+` / `+ 添加行`) inside visible dashed add areas.
+/// Floating `+` labels inside visible dashed add areas.
 pub(crate) fn render_overlays(
     state: &Entity<BlockEditorState>,
     window: &Window,
@@ -896,11 +896,7 @@ pub(crate) fn render_overlays(
         } else {
             theme.muted_foreground
         };
-        let label = match (area.compact, area.kind) {
-            (false, TableAddKind::Row(_)) => "+ 添加行",
-            (false, TableAddKind::Column(_)) => "+ 添加列",
-            (true, _) => "+",
-        };
+        let label = "+";
         out.push(
             deferred(
                 anchored()

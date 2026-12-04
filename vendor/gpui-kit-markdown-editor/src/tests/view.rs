@@ -4756,7 +4756,7 @@ fn table_bottom_add_row_pill_does_not_overlap_following_paragraph(cx: &mut TestA
         pill.bounds.bottom(),
         next_para_bounds.top()
     );
-    assert!(pill.bounds.size.width <= px(76.));
+    assert!(pill.bounds.size.width <= px(28.));
     assert!(pill.guide.is_some());
 
     // Hovering over the following paragraph must neither trigger the add-row pill
