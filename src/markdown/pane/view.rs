@@ -129,9 +129,17 @@ impl Render for MarkdownPane {
                 // row and a definite height inside the scrollable document.
                 .flex()
                 .w_full()
-                .h(px(80.))
+                .h(px(56.))
+                .mb_6()
                 .flex_shrink_0()
-                .pb_6()
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(|pane, _, _, cx| {
+                        pane.block_menu_for = None;
+                        pane.block_menu_turn_open = false;
+                        cx.stop_propagation();
+                    }),
+                )
                 .on_key_down(cx.listener(|pane, event: &KeyDownEvent, window, cx| {
                     if event.keystroke.key == "escape" {
                         let path = pane.path.clone();
@@ -364,7 +372,11 @@ impl Render for MarkdownPane {
                         }
                     }))
                     .on_mouse_down(MouseButton::Left, cx.listener(|pane, ev: &MouseDownEvent, window, cx| {
-                        if pane.source || ev.modifiers.shift || ev.click_count != 1 {
+                        if pane.source
+                            || ev.modifiers.shift
+                            || ev.click_count != 1
+                            || window.default_prevented()
+                        {
                             return;
                         }
                         let armed = pane.visual_editor.update(cx, |editor, _| {
