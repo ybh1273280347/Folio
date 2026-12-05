@@ -900,14 +900,12 @@ impl Workspace {
                 IconName::FolderOpen,
                 rp::KB_OPEN_PROJECT_HINT.get(),
                 None,
-                None,
                 false,
             )
         } else if !enabled && !syncing {
             self.render_kb_centered_state(
                 IconName::Library,
                 rp::KB_ENABLE_TITLE.get(),
-                Some(rp::KB_ENABLE_DESC.get()),
                 Some(
                     Button::new("kb-enable-btn")
                         .custom(
@@ -957,7 +955,6 @@ impl Workspace {
         &self,
         icon: IconName,
         title: &'static str,
-        subtitle: Option<&'static str>,
         action: Option<AnyElement>,
         spin: bool,
     ) -> AnyElement {
@@ -1013,15 +1010,6 @@ impl Workspace {
                     .text_center()
                     .child(title),
             )
-            .when_some(subtitle, |col, subtitle| {
-                col.child(
-                    div()
-                        .text_size(px(t.body))
-                        .text_color(gpui_kit::rgb(palette.muted))
-                        .text_center()
-                        .child(subtitle),
-                )
-            })
             .when_some(action, |col, btn| col.child(div().pt_1().child(btn)))
             .into_any_element()
     }
@@ -1203,13 +1191,11 @@ impl Workspace {
         let content: AnyElement = if has_submitted_search {
             self.render_kb_search_results(groups, window, cx)
         } else {
-            self.render_kb_centered_state(
-                IconName::Search,
-                rp::KB_EMPTY_HINT.get(),
-                None,
-                None,
-                false,
-            )
+            div()
+                .flex_1()
+                .min_h_0()
+                .bg(kb_desk_bg(palette))
+                .into_any_element()
         };
 
         div()
@@ -1318,7 +1304,6 @@ impl Workspace {
                 IconName::LoaderCircle,
                 rp::KB_SEARCHING.get(),
                 None,
-                None,
                 true,
             );
         }
@@ -1326,7 +1311,6 @@ impl Workspace {
             return self.render_kb_centered_state(
                 IconName::Search,
                 rp::KB_NO_RESULTS.get(),
-                None,
                 None,
                 false,
             );
@@ -2265,7 +2249,6 @@ impl Workspace {
                 } else {
                     rp::KB_PDF_EMPTY.get()
                 },
-                None,
                 None,
                 false,
             )

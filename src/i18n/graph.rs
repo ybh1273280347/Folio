@@ -38,10 +38,6 @@ pub const MENU_COPY_LINK: BiText = BiText::new("复制链接", "Copy Link");
 pub const MENU_CONNECT_TO: BiText = BiText::new("连接到…（文末补链）", "Link to… (Append)");
 pub const MENU_REVEAL_IN_TREE: BiText = BiText::new("在文件树中定位", "Reveal in File Tree");
 pub const MENU_EDGE_JUMP: BiText = BiText::new("跳转到引用位置", "Jump to Reference");
-pub const LOCAL_EMPTY_HINT: BiText = BiText::new(
-    "打开一篇 Markdown 或 Canvas 文档即可在此查看其 1~2 跳关联网络",
-    "Open a Markdown note or Canvas to view its 1–2 hop neighborhood here",
-);
 pub const ERR_APPEND_CONFLICT: BiText = BiText::new(
     "文件刚在外部被修改，请刷新后再试",
     "File was modified externally, please refresh and retry",
@@ -50,10 +46,6 @@ pub const ERR_APPEND_CONFLICT: BiText = BiText::new(
 pub const EDGE_CANVAS_ANCHOR: BiText = BiText::new("画布锚点", "Canvas anchor");
 
 pub const EMPTY_TITLE: BiText = BiText::new("当前空间暂无可展示的图谱节点", "No graph nodes in this workspace");
-pub const EMPTY_HINT: BiText = BiText::new(
-    "在 Markdown 中使用 [[双链]] 或在知识画布中添加文档锚点后，节点关系会自动出现在这里",
-    "Add [[wikilinks]] in Markdown or document anchors in a Canvas to build your knowledge graph",
-);
 
 pub fn search_matches_summary(count: usize) -> String {
     match locale() {

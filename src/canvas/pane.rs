@@ -2084,20 +2084,6 @@ impl Render for CanvasPane {
             );
         }
 
-        if self.document.nodes.is_empty() && self.parse_error.is_none() {
-            viewport = viewport.child(
-                div()
-                    .absolute()
-                    .inset_0()
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .text_sm()
-                    .text_color(gpui_kit::rgb(palette.muted))
-                    .child(i18n_canvas::EMPTY_CANVAS_HINT.get()),
-            );
-        }
-
         // Docked top toolbar strip below tabs matching tab-bar color family.
         let view_mode = self.document.view_mode();
         let tree_mode = self.document.tree_mode();

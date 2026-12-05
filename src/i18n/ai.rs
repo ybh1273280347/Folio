@@ -20,7 +20,6 @@ pub const PROMPT_EDIT: BiText = BiText::new("编辑内容", "Edit content");
 pub const DETACH_CURRENT_CTX_TITLE: BiText = BiText::new("取消当前上下文", "Detach current context");
 pub const ATTACH_CURRENT_CTX_TITLE: BiText = BiText::new("附加当前上下文", "Attach current context");
 pub const COMPACT_TITLE: BiText = BiText::new("压缩", "Compact");
-pub const COMPACT_SUBTITLE_DEFAULT: BiText = BiText::new("压缩此聊天的上下文", "Compact this chat's context");
 pub const DIALOG_PICK_ATTACHMENT: BiText = BiText::new("选择附加文件", "Select Attachment");
 pub const PREVIEW_FIRST_120_LINES: BiText = BiText::new("仅显示前 120 行预览", "Showing first 120 lines preview");
 pub const ERR_RESOLVE_FILE_REF: BiText = BiText::new("无法解析文件引用", "Unable to resolve file reference");
@@ -101,12 +100,6 @@ pub fn edited_diff(path: &str, added: usize, removed: usize) -> String {
     match locale() {
         Locale::ZhCn => format!("已编辑 {path} +{added} -{removed}"),
         Locale::En => format!("Edited {path} +{added} -{removed}"),
-    }
-}
-pub fn compact_subtitle_used(pct: u64) -> String {
-    match locale() {
-        Locale::ZhCn => format!("压缩此聊天的上下文（已使用 {pct}%）"),
-        Locale::En => format!("Compact this chat's context ({pct}% used)"),
     }
 }
 pub fn send_failed(err: &dyn std::fmt::Display) -> String {
@@ -190,18 +183,6 @@ pub fn attach_current_file_tooltip(display: &str) -> String {
     match locale() {
         Locale::ZhCn => format!("附加当前文件 @{display}"),
         Locale::En => format!("Attach current file @{display}"),
-    }
-}
-pub fn detach_ctx_subtitle(display: &str) -> String {
-    match locale() {
-        Locale::ZhCn => format!("移除 @{display}"),
-        Locale::En => format!("Remove @{display}"),
-    }
-}
-pub fn attach_ctx_subtitle(display: &str) -> String {
-    match locale() {
-        Locale::ZhCn => format!("附加 @{display}"),
-        Locale::En => format!("Attach @{display}"),
     }
 }
 pub fn format_duration_zh_en(total_secs: u64) -> String {

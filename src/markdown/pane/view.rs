@@ -1465,7 +1465,7 @@ impl Render for MarkdownPane {
                 // Block the underlying editor's mouse handler while the formula input is open.
                 pane.child(crate::ui::modal_overlay(
                     crate::i18n::markdown::EDIT_FORMULA_TITLE.get(),
-                    crate::i18n::markdown::EDIT_FORMULA_HINT.get().to_owned(),
+                    None,
                     div()
                         .flex()
                         .flex_col()
@@ -1526,7 +1526,7 @@ impl Render for MarkdownPane {
             .when_some(self.pending_image.clone(), |pane, (_, destination)| {
                 pane.child(crate::ui::modal_overlay(
                     crate::i18n::markdown::OVERWRITE_IMAGE_TITLE.get(),
-                    destination.to_string_lossy().into_owned(),
+                    Some(destination.to_string_lossy().into_owned()),
                     div()
                         .flex()
                         .justify_end()
@@ -1553,7 +1553,7 @@ impl Render for MarkdownPane {
             .when_some(self.image_error.clone(), |pane, error| {
                 pane.child(crate::ui::modal_overlay(
                     crate::i18n::markdown::IMAGE_IMPORT_FAILED.get(),
-                    error,
+                    Some(error),
                     div().flex().justify_end().child(
                         crate::ui::button_primary(
                             "dismiss-image-error",

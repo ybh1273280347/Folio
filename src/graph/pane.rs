@@ -1906,18 +1906,6 @@ impl Render for GraphPane {
                             } else {
                                 i18n_graph::EMPTY_TITLE.get()
                             }),
-                    )
-                    .child(
-                        div()
-                            .max_w(px(360.))
-                            .text_center()
-                            .text_xs()
-                            .text_color(gpui_kit::rgb(palette.muted))
-                            .child(if self.local_mode {
-                                i18n_graph::LOCAL_EMPTY_HINT.get()
-                            } else {
-                                i18n_graph::EMPTY_HINT.get()
-                            }),
                     ),
             );
         }

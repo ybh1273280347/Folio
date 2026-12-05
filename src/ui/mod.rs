@@ -872,7 +872,7 @@ pub fn modal_shell<E: Styled + IntoElement + 'static>(
 
 pub fn modal_overlay(
     title: impl IntoElement,
-    description: impl IntoElement,
+    description: Option<String>,
     actions: impl IntoElement,
 ) -> impl IntoElement {
     let palette = crate::theme::palette();
@@ -888,7 +888,9 @@ pub fn modal_overlay(
         .flex_col()
         .gap_4()
         .child(div().font_semibold().text_color(gpui_kit::rgb(palette.text)).child(title))
-        .child(div().text_color(gpui_kit::rgb(palette.muted)).child(description))
+        .when_some(description.filter(|d| !d.is_empty()), |card, desc| {
+            card.child(div().text_color(gpui_kit::rgb(palette.muted)).child(desc))
+        })
         .child(actions);
     modal_shell("modal-backdrop", card)
 }

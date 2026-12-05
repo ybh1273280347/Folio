@@ -706,7 +706,7 @@ impl Workspace {
         match self.ask(
             Dialog::Drafts,
             crate::i18n::workspace::DIALOG_UNSAVED_ALL_TITLE.get().into(),
-            crate::i18n::workspace::DIALOG_UNSAVED_ALL_BODY.get().into(),
+            String::new(),
             DialogButtons::SaveDiscardCancel,
             cx,
             retry,

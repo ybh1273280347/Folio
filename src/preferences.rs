@@ -865,10 +865,8 @@ impl Preferences {
         let custom_selected = !matches!(self.settings.theme.active.as_str(), "浅色" | "深色")
             && self.settings.theme.saved.contains_key(&self.settings.theme.active);
         div().flex().flex_col().gap_3()
-            .child(div().font_semibold().child(p::THEME_SECTION_TITLE.get()))
             .child(div().flex().flex_wrap().gap_2().children(choices))
-            .child(div().flex().items_center().justify_between()
-                .child(p::current_theme(&self.settings.theme.active))
+            .child(div().flex().justify_start()
                 .child(crate::ui::button_secondary("edit-theme", if self.editing_theme { p::COLLAPSE_COLORS.get() } else { p::EDIT_COLORS.get() })
                     .on_click(cx.listener(|panel, _, _, cx| { panel.editing_theme = !panel.editing_theme; cx.notify(); }))))
             .when(self.editing_theme, |section| section
@@ -938,8 +936,6 @@ impl Preferences {
             .with_inline_code_style(crate::ui::inline_code_style(settings, markdown_size))
             .with_code_block(crate::ui::block_code_style(settings, markdown_size));
         let shared = section(p::SECTION_SHARED_TYPOGRAPHY.get())
-            .child(div().text_sm().text_color(rgb(palette.muted))
-                .child(p::SHARED_TYPOGRAPHY_HINT.get()))
             .child(div().flex().gap_4()
                 .child(div().flex_1().min_w_0().flex().flex_col().gap_2()
                     .child(p::INLINE_CODE_FONT.get())
@@ -964,18 +960,13 @@ impl Preferences {
                     .flex_1().min_w_0()));
 
         let fallback = section(p::SECTION_FONT_FALLBACK.get())
-            .child(div().flex().flex_col().gap_2()
-                .child(Select::new(&self.cjk_fallback_font).w_full())
-                .child(div().text_sm().text_color(rgb(palette.muted))
-                    .child(p::FONT_FALLBACK_HINT.get())))
+            .child(Select::new(&self.cjk_fallback_font).w_full())
             .child(div().flex().flex_col().gap_2()
                 .child(slider_row(
                     p::CJK_FONT_SCALE.get(),
                     format!("{:.0}%", settings.cjk_font_scale * 100.),
                     &self.cjk_font_scale,
                 ))
-                .child(div().text_sm().text_color(rgb(palette.muted))
-                    .child(p::CJK_FONT_SCALE_HINT.get()))
                 .child(div().p_3().rounded(px(5.)).bg(rgb(palette.background))
                     .child(p::FALLBACK_FONT_SAMPLE.get())));
         div().flex().flex_col().gap_5()
@@ -1156,55 +1147,42 @@ impl Preferences {
             .child(
                 div()
                     .flex()
-                    .flex_col()
-                    .gap_1p5()
+                    .items_center()
+                    .justify_between()
+                    .gap_3()
+                    .child(div().flex_1().min_w_0().child(p::INTERNAL_LINK_TARGET.get()))
                     .child(
                         div()
+                            .flex_shrink_0()
                             .flex()
                             .items_center()
-                            .justify_between()
-                            .gap_3()
-                            .child(div().flex_1().min_w_0().child(p::INTERNAL_LINK_TARGET.get()))
+                            .gap_1()
                             .child(
-                                div()
-                                    .flex_shrink_0()
-                                    .flex()
-                                    .items_center()
-                                    .gap_1()
-                                    .child(
-                                        choice_button(
-                                            "link-target-main",
-                                            p::TARGET_MAIN_EDITOR.get(),
-                                            self.settings.internal_link_open_target
-                                                == InternalLinkOpenTarget::MainEditor,
-                                        )
-                                        .on_click(cx.listener(|panel, _, _, cx| {
-                                            panel.settings.internal_link_open_target =
-                                                InternalLinkOpenTarget::MainEditor;
-                                            panel.changed(cx);
-                                        })),
-                                    )
-                                    .child(
-                                        choice_button(
-                                            "link-target-split",
-                                            p::TARGET_SPLIT_PANE.get(),
-                                            self.settings.internal_link_open_target
-                                                == InternalLinkOpenTarget::SplitPane,
-                                        )
-                                        .on_click(cx.listener(|panel, _, _, cx| {
-                                            panel.settings.internal_link_open_target =
-                                                InternalLinkOpenTarget::SplitPane;
-                                            panel.changed(cx);
-                                        })),
-                                    ),
+                                choice_button(
+                                    "link-target-main",
+                                    p::TARGET_MAIN_EDITOR.get(),
+                                    self.settings.internal_link_open_target
+                                        == InternalLinkOpenTarget::MainEditor,
+                                )
+                                .on_click(cx.listener(|panel, _, _, cx| {
+                                    panel.settings.internal_link_open_target =
+                                        InternalLinkOpenTarget::MainEditor;
+                                    panel.changed(cx);
+                                })),
+                            )
+                            .child(
+                                choice_button(
+                                    "link-target-split",
+                                    p::TARGET_SPLIT_PANE.get(),
+                                    self.settings.internal_link_open_target
+                                        == InternalLinkOpenTarget::SplitPane,
+                                )
+                                .on_click(cx.listener(|panel, _, _, cx| {
+                                    panel.settings.internal_link_open_target =
+                                        InternalLinkOpenTarget::SplitPane;
+                                    panel.changed(cx);
+                                })),
                             ),
-                    )
-                    .child(
-                        div()
-                            .w_full()
-                            .text_xs()
-                            .text_color(rgb(0x787774))
-                            .child(p::INTERNAL_LINK_HINT.get()),
                     ),
             )
             .child(
@@ -1213,14 +1191,7 @@ impl Preferences {
                     .flex_col()
                     .gap_2()
                     .child(p::EXTRA_TEXT_EXTENSIONS.get())
-                    .child(crate::ui::TextField::new(&self.extra_text_extensions))
-                    .child(
-                        div()
-                            .w_full()
-                            .text_xs()
-                            .text_color(rgb(0x787774))
-                            .child(p::EXTRA_TEXT_EXTENSIONS_HINT.get()),
-                    ),
+                    .child(crate::ui::TextField::new(&self.extra_text_extensions)),
             )
             .into_any_element()
     }
@@ -1237,13 +1208,7 @@ impl Preferences {
                     .flex_col()
                     .gap_2()
                     .child(p::TERMINAL_SHELL.get())
-                    .child(crate::ui::TextField::new(&self.terminal_shell))
-                    .child(
-                        div()
-                            .text_xs()
-                            .text_color(rgb(0x787774))
-                            .child(p::TERMINAL_SHELL_HINT.get()),
-                    ),
+                    .child(crate::ui::TextField::new(&self.terminal_shell)),
             )
             .child(
                 div()
@@ -1251,13 +1216,7 @@ impl Preferences {
                     .flex_col()
                     .gap_2()
                     .child(p::TERMINAL_ARGS.get())
-                    .child(crate::ui::TextAreaField::new(&self.terminal_args).h(px(112.)))
-                    .child(
-                        div()
-                            .text_xs()
-                            .text_color(rgb(0x787774))
-                            .child(p::TERMINAL_ARGS_HINT.get()),
-                    ),
+                    .child(crate::ui::TextAreaField::new(&self.terminal_args).h(px(112.))),
             )
             .child(
                 div()
@@ -1353,20 +1312,7 @@ impl Preferences {
                             .items_center()
                             .justify_between()
                             .gap_3()
-                            .child(
-                                div()
-                                    .flex()
-                                    .flex_col()
-                                    .gap_0p5()
-                                    .min_w_0()
-                                    .child(div().font_semibold().child(p::AI_SERVICE_TITLE.get()))
-                                    .child(
-                                        div()
-                                            .text_xs()
-                                            .text_color(rgb(0x787774))
-                                    .child(p::AI_SERVICE_DESC.get()),
-                                    ),
-                            )
+                            .child(div().min_w_0().font_semibold().child(p::AI_SERVICE_TITLE.get()))
                             .child(
                                 div()
                                     .flex_shrink_0()
@@ -1448,15 +1394,7 @@ impl Preferences {
                             .items_center()
                             .justify_between()
                             .gap_3()
-                            .child(
-                                div()
-                                    .flex()
-                                    .flex_col()
-                                    .gap_0p5()
-                                    .min_w_0()
-                                    .child(div().font_semibold().child(p::RAG_SERVICE_TITLE.get()))
-                                    .child(div().text_xs().text_color(rgb(0x787774)).child(p::RAG_SERVICE_DESC.get())),
-                            )
+                            .child(div().min_w_0().font_semibold().child(p::RAG_SERVICE_TITLE.get()))
                             .child(
                                 div()
                                     .flex_shrink_0()
@@ -1552,20 +1490,7 @@ impl Preferences {
                     .bg(rgb(0xfafaf8))
                     .border_1()
                     .border_color(rgb(0xe8e7e3))
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .justify_between()
-                            .gap_3()
-                            .child(div().font_semibold().child(p::TRANSLATE_SERVICE_TITLE.get()))
-                            .child(
-                                div()
-                                    .text_xs()
-                                    .text_color(rgb(0x787774))
-                                    .child(p::TRANSLATE_SERVICE_DESC.get()),
-                            ),
-                    )
+                    .child(div().font_semibold().child(p::TRANSLATE_SERVICE_TITLE.get()))
                     .child(div().h(px(1.)).bg(rgb(0xebebe6)))
                     .child(
                         div()
@@ -1573,20 +1498,7 @@ impl Preferences {
                             .items_center()
                             .justify_between()
                             .gap_3()
-                            .child(
-                                div()
-                                    .flex()
-                                    .flex_col()
-                                    .gap_0p5()
-                                    .min_w_0()
-                                    .child(div().font_medium().child(p::GOOGLE_TRANSLATE_TITLE.get()))
-                                    .child(
-                                        div()
-                                            .text_xs()
-                                            .text_color(rgb(0x787774))
-                                            .child(p::GOOGLE_TRANSLATE_DESC.get()),
-                                    ),
-                            )
+                            .child(div().min_w_0().font_medium().child(p::GOOGLE_TRANSLATE_TITLE.get()))
                             .child(
                                 div()
                                     .flex_shrink_0()
@@ -1613,20 +1525,7 @@ impl Preferences {
                                     .items_center()
                                     .justify_between()
                                     .gap_3()
-                                    .child(
-                                        div()
-                                            .flex()
-                                            .flex_col()
-                                            .gap_0p5()
-                                            .min_w_0()
-                                            .child(div().font_medium().child(p::BAIDU_TRANSLATE_TITLE.get()))
-                                            .child(
-                                                div()
-                                                    .text_xs()
-                                                    .text_color(rgb(0x787774))
-                                                    .child(p::BAIDU_TRANSLATE_DESC.get()),
-                                            ),
-                                    )
+                                    .child(div().min_w_0().font_medium().child(p::BAIDU_TRANSLATE_TITLE.get()))
                                     .child(
                                         div()
                                             .flex_shrink_0()
@@ -1857,12 +1756,6 @@ impl Preferences {
                             },
                         )),
                     ),
-            )
-            .child(
-                div()
-                    .text_xs()
-                    .text_color(rgb(0x787774))
-                    .child(p::SHORTCUTS_HINT.get()),
             )
             .children(sections)
             .into_any_element()

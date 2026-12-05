@@ -450,37 +450,9 @@ pub(crate) fn render_hub(
         div()
             .flex()
             .flex_col()
-            .gap(px(18.))
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap(px(10.))
-                    .child(
-                        div()
-                            .px(px(2.))
-                            .text_size(px(12.5))
-                            .font_medium()
-                            .text_color(gpui_kit::rgb(palette.muted))
-                            .child(rp::HUB_SECTION_OPEN.get()),
-                    )
-                    .child(cards_row),
-            )
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap(px(10.))
-                    .child(
-                        div()
-                            .px(px(2.))
-                            .text_size(px(12.5))
-                            .font_medium()
-                            .text_color(gpui_kit::rgb(palette.muted))
-                            .child(rp::HUB_SECTION_CREATE.get()),
-                    )
-                    .child(new_page_card),
-            )
+            .gap(px(10.))
+            .child(cards_row)
+            .child(new_page_card)
             .into_any_element()
     } else if items.is_empty() {
         div()

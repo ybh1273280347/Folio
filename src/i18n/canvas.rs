@@ -64,10 +64,6 @@ pub const TOOLTIP_ZOOM_100: BiText = BiText::new("一键恢复 100% 缩放", "Re
 
 // Canvas hints & inline placeholders
 pub const NODE_DOUBLE_CLICK_EDIT: BiText = BiText::new("双击编辑内容…", "Double-click to edit…");
-pub const EMPTY_CANVAS_HINT: BiText = BiText::new(
-    "双击空白处或点击左上「+」新建 · 右键拖动画布 · 左键框选 · 拖拽圆点连线 · Ctrl+V 粘贴图片",
-    "Double-click or click '+' to add · Right-drag to pan · Left-drag to select · Drag ports to connect · Ctrl+V pastes images",
-);
 
 // Image dialog
 pub const DIALOG_INSERT_IMAGE: BiText = BiText::new("插入图片到画布", "Insert Image to Canvas");
@@ -209,15 +205,7 @@ pub fn err_cycle_detected(id: &str) -> String {
 
 // Target canvas picker (from Markdown / PDF)
 pub const PICKER_TITLE: BiText = BiText::new("发送到画布", "Send to Canvas");
-pub const PICKER_SUBTITLE: BiText = BiText::new(
-    "选择已有画布，或在当前文档目录新建画布",
-    "Choose an existing canvas or create one alongside this file",
-);
 pub const PICKER_OPEN_TAB_BADGE: BiText = BiText::new("已打开", "Open");
-pub const PICKER_EMPTY_LIST: BiText = BiText::new(
-    "当前项目中暂无 .canvas 画布文件，可在下方新建。",
-    "No .canvas files in this project yet. Create one below.",
-);
 pub const PICKER_NEW_PLACEHOLDER: BiText = BiText::new("输入新画布文件名…", "New canvas filename…");
 pub const PICKER_BTN_CREATE_AND_ADD: BiText = BiText::new("新建并添加", "Create & Add");
 

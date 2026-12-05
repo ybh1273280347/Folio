@@ -1630,7 +1630,7 @@ impl Workspace {
             match self.ask(
                 Dialog::CloseTab,
                 crate::i18n::workspace::dialog_close_unsaved_title(path),
-                crate::i18n::workspace::DIALOG_UNSAVED_FILE_BODY.get().into(),
+                String::new(),
                 DialogButtons::SaveDiscardCancel,
                 cx,
                 move |app, window, cx| app.close_document_pane(&retry_path, role, window, cx),

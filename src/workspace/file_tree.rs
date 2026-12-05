@@ -385,14 +385,6 @@ impl Workspace {
                     ),
             )
             .child(crate::ui::TextField::new(&self.tree.name_input))
-            .when(matches!(action, NameAction::Create), |modal| {
-                modal.child(
-                    div()
-                        .text_xs()
-                        .text_color(rgb(MUTED))
-                        .child(crate::i18n::workspace::CREATE_FILE_HINT.get()),
-                )
-            })
             .child(
                 div()
                     .flex()
@@ -2531,28 +2523,14 @@ impl Workspace {
             .child(
                 div()
                     .flex()
-                    .justify_between()
                     .items_center()
-                    .px_3p5()
-                    .pt_1p5()
+                    .px_2p5()
+                    .pt_1()
                     .flex_shrink_0()
                     .pb_2()
-                    .gap_1()
+                    .gap_0p5()
                     .text_color(rgb(MUTED))
-                    .child(
-                        div()
-                            .flex_shrink_0()
-                            .text_size(px(12.5))
-                            .font_medium()
-                            .child(crate::i18n::workspace::FILES_HEADER.get()),
-                    )
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap_0p5()
-                            .flex_shrink_0()
-                            .child(self.render_tag_toggle(cx))
+                    .child(self.render_tag_toggle(cx))
                             .child(self.render_new_file_split_button(cx))
                             .when(self.projects.directory().is_none(), |header| header.child(button("open-file", crate::i18n::workspace::OPEN_FILE.get()).on_click(
                                 cx.listener(|app, _, window, cx| app.open_file_dialog(window, cx)),
@@ -2580,7 +2558,6 @@ impl Workspace {
                             .child(button("find-file", "⌕").on_click(cx.listener(
                                 |app, _, window, cx| app.find_file(&FindFile, window, cx),
                             ))),
-                    ),
             )
             .when(
                 {

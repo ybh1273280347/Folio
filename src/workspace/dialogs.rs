@@ -160,7 +160,7 @@ impl Workspace {
                 });
         Some(crate::ui::modal_overlay(
             prompt.title.clone(),
-            prompt.description.clone(),
+            Some(prompt.description.clone()),
             div().flex().justify_end().gap_2().children(choices),
         ).into_any_element())
     }

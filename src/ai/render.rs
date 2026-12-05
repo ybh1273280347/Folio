@@ -1661,13 +1661,15 @@ impl ChatPane {
                                     .flex_shrink_0()
                                     .child(item.title),
                             )
-                            .child(
-                                div()
-                                    .text_size(typo.sm)
-                                    .text_color(gpui_kit::rgb(palette.muted))
-                                    .text_ellipsis()
-                                    .child(item.subtitle),
-                            ),
+                            .when(!item.subtitle.is_empty(), |row| {
+                                row.child(
+                                    div()
+                                        .text_size(typo.sm)
+                                        .text_color(gpui_kit::rgb(palette.muted))
+                                        .text_ellipsis()
+                                        .child(item.subtitle),
+                                )
+                            }),
                     )
             }))
             .with_animation(

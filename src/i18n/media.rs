@@ -174,10 +174,7 @@ pub const PDF_ANN_PLACEHOLDER: BiText = BiText::new("输入 PDF 批注内容（�
 pub const PDF_CLEAR_HIGHLIGHT: BiText = BiText::new("清除荧光", "Clear highlight");
 pub const PDF_ADD_NOTE: BiText = BiText::new("添加批注", "Add note");
 pub const PDF_DELETE_NOTE: BiText = BiText::new("删除批注", "Delete note");
-pub const PDF_ANN_EMPTY: BiText = BiText::new(
-    "暂无批注。选中文字或框选区域后，点击「批注」。",
-    "No notes yet. Select text or a region, then choose Add note.",
-);
+pub const PDF_ANN_EMPTY: BiText = BiText::new("暂无批注", "No annotations");
 pub const PDF_ANN_REGION_LABEL: BiText = BiText::new("框选区域", "Selected region");
 
 pub fn pdf_ann_count(count: usize) -> String {
@@ -317,7 +314,6 @@ pub const TERM_STARTING: BiText = BiText::new("正在启动…", "Starting…");
 pub const TERM_NEW_OR_AGENT: BiText = BiText::new("新建终端或启动 Agent", "New terminal or launch Agent");
 pub const TERM_MENU_SHELL: BiText = BiText::new("终端", "Terminal");
 pub const TERM_MENU_START_AGENT: BiText = BiText::new("启动 Agent", "Start an agent");
-pub const TERM_CLICK_PLUS_HINT: BiText = BiText::new("点击“+”新建终端", "Click \"+\" to start a terminal");
 
 pub fn term_exited_code(code: impl std::fmt::Display) -> String {
     match locale() {

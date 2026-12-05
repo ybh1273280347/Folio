@@ -3712,11 +3712,7 @@ impl MarkdownPane {
                 items,
             } => {
                 let header = if let Some(q) = query.strip_prefix(':') {
-                    if q.is_empty() {
-                        Some(crate::i18n::markdown::EMOJI_HEADER_EMPTY.get().to_owned())
-                    } else {
-                        Some(crate::i18n::markdown::emoji_header_query(q))
-                    }
+                    (!q.is_empty()).then(|| crate::i18n::markdown::emoji_header_query(q))
                 } else if query.is_empty() {
                     None
                 } else {
@@ -3819,11 +3815,8 @@ impl MarkdownPane {
                 items,
             } => {
                 let range = self.visual_editor.read(cx).capture_suffix(token_len).ok()?;
-                let header = if query.is_empty() {
-                    Some(crate::i18n::markdown::WIKILINK_HEADER_EMPTY.get().to_owned())
-                } else {
-                    Some(crate::i18n::markdown::wikilink_header_query(&query))
-                };
+                let header = (!query.is_empty())
+                    .then(|| crate::i18n::markdown::wikilink_header_query(&query));
                 let rows = items
                     .into_iter()
                     .enumerate()

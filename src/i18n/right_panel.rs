@@ -20,8 +20,6 @@ pub const STATUS_RUNNING: BiText = BiText::new("运行中", "Running");
 pub const STATUS_WAITING: BiText = BiText::new("等待操作", "Waiting");
 pub const STATUS_GENERATING: BiText = BiText::new("生成中", "Generating");
 pub const RUNNING_TASKS: BiText = BiText::new("运行中任务", "Running Tasks");
-pub const HUB_SECTION_OPEN: BiText = BiText::new("打开", "Open");
-pub const HUB_SECTION_CREATE: BiText = BiText::new("新建", "Create");
 pub const BADGE_SYNCING: BiText = BiText::new("整理中", "Syncing");
 
 pub const KB_OPEN_PROJECT_HINT: BiText = BiText::new(
@@ -29,12 +27,10 @@ pub const KB_OPEN_PROJECT_HINT: BiText = BiText::new(
     "Open a project folder to use Knowledge Base",
 );
 pub const KB_ENABLE_TITLE: BiText = BiText::new("项目知识库", "Project Knowledge Base");
-pub const KB_ENABLE_DESC: BiText = BiText::new("本地检索笔记与 PDF", "Search notes & PDFs locally");
 pub const KB_ENABLE_BTN: BiText = BiText::new("开启知识库", "Enable");
 pub const KB_SEARCH_PLACEHOLDER: BiText = BiText::new("搜索笔记或 PDF…", "Search notes or PDFs…");
 pub const KB_SEARCHING: BiText = BiText::new("检索中…", "Searching…");
 pub const KB_NO_RESULTS: BiText = BiText::new("未找到相关内容", "No matching results");
-pub const KB_EMPTY_HINT: BiText = BiText::new("回车检索项目文档", "Press Enter to search");
 pub const KB_SYNC_TOOLTIP: BiText = BiText::new("增量同步索引", "Incremental sync");
 pub const KB_PDF_MANAGER_TOOLTIP: BiText = BiText::new("PDF 管理器", "PDF Manager");
 pub const KB_PDF_MANAGER_TITLE: BiText = BiText::new("PDF 管理器", "PDF Manager");

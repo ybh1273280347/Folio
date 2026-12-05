@@ -59,12 +59,8 @@ pub const COLOR_PRESET_RESET: BiText = BiText::new("恢复默认", "Reset");
 pub const COLOR_HEX_PLACEHOLDER: BiText = BiText::new("#rrggbb 如 #dc2626", "#rrggbb e.g. #dc2626");
 pub const COLOR_HEX_INVALID: BiText = BiText::new("请输入 3 或 6 位十六进制色号", "Enter 3 or 6 hex digits");
 
-pub const EMOJI_HEADER_EMPTY: BiText = BiText::new("表情符号 · 输入中文或英文搜索", "Emoji · Type to search");
 pub fn emoji_header_query(query: &str) -> String {
-    match locale() {
-        Locale::ZhCn => format!("表情: {query} (↑↓选择 · Enter确认)"),
-        Locale::En => format!("Emoji: {query} (↑↓ select · Enter)"),
-    }
+    format!(":{query}")
 }
 pub fn slash_header_query(query: &str) -> String {
     match locale() {
@@ -73,15 +69,8 @@ pub fn slash_header_query(query: &str) -> String {
     }
 }
 
-pub const WIKILINK_HEADER_EMPTY: BiText = BiText::new(
-    "插入文件链接 · 输入文件名或 #标题 搜索",
-    "Insert File Link · Type filename or #heading",
-);
 pub fn wikilink_header_query(query: &str) -> String {
-    match locale() {
-        Locale::ZhCn => format!("链接: [[{query} (↑↓选择 · Enter确认)"),
-        Locale::En => format!("Link: [[{query} (↑↓ select · Enter)"),
-    }
+    format!("[[{query}")
 }
 pub const WIKILINK_CURRENT_DOC_BADGE: BiText = BiText::new("本文标题", "This doc");
 
@@ -140,7 +129,6 @@ pub const CTX_INSERT_TABLE: BiText = BiText::new("插入表格", "Insert Table")
 
 // Modals
 pub const EDIT_FORMULA_TITLE: BiText = BiText::new("编辑公式", "Edit Formula");
-pub const EDIT_FORMULA_HINT: BiText = BiText::new("输入 LaTeX 正文，无需添加分隔符。", "Enter LaTeX body without delimiters.");
 pub const OVERWRITE_IMAGE_TITLE: BiText = BiText::new("替换同名图片？", "Replace Existing Image?");
 pub const IMAGE_IMPORT_FAILED: BiText = BiText::new("图片导入失败", "Image Import Failed");
 

@@ -61,7 +61,6 @@ pub const ERR_TRASH_FILES_ONLY: BiText = BiText::new("只能将文件移入 Foli
 pub const DEFAULT_SPACE: BiText = BiText::new("默认空间", "Default Workspace");
 pub const LOOSE_FILES: BiText = BiText::new("独立文件", "Loose Files");
 pub const ADD_LOCAL_PROJECT: BiText = BiText::new("添加本地项目", "Add Local Project");
-pub const FILES_HEADER: BiText = BiText::new("文件", "Files");
 pub const OPEN_FILE: BiText = BiText::new("打开文件", "Open File");
 pub const REFRESH_FILES_TOOLTIP: BiText = BiText::new("刷新文件列表", "Refresh file list");
 pub const FILES_REFRESHED: BiText = BiText::new("已刷新文件列表。", "File list refreshed.");
@@ -86,10 +85,6 @@ pub fn selected_count(count: usize) -> String {
     }
 }
 
-pub const TRASH_SUBTITLE: BiText = BiText::new(
-    "删除的文件保留 7 天，到期自动清除",
-    "Deleted files are kept for 7 days before automatic removal",
-);
 pub const TRASH_SCOPE_CURRENT: BiText = BiText::new("当前项目", "Current Project");
 pub const TRASH_SCOPE_ALL: BiText = BiText::new("全部项目", "All Projects");
 pub const TRASH_SEARCH_PLACEHOLDER: BiText = BiText::new("筛选文件名或路径…", "Filter by file name or path…");
@@ -102,10 +97,6 @@ pub const TRASH_CLEAR_ALL: BiText = BiText::new("清空全部", "Empty All");
 pub const TRASH_CLEAR_GROUP: BiText = BiText::new("清空", "Empty");
 pub const TRASH_EMPTY: BiText = BiText::new("废纸篓为空", "Trash is empty");
 pub const TRASH_EMPTY_PROJECT: BiText = BiText::new("当前项目废纸篓为空", "Current project Trash is empty");
-pub const TRASH_EMPTY_SUBTITLE: BiText = BiText::new(
-    "删除的文件会在此保留 7 天，可随时恢复",
-    "Deleted files stay here for 7 days and can be restored anytime",
-);
 pub const TRASH_NO_MATCHES: BiText = BiText::new("没有匹配的已删除文件", "No matching deleted files");
 pub const TRASH_CLEAR_FILTER: BiText = BiText::new("清除筛选", "Clear Filter");
 pub const TRASH_VIEW_ALL_PROJECTS: BiText = BiText::new("查看全部项目", "View All Projects");
@@ -252,14 +243,6 @@ pub fn err_target_exists_unmoved(path: &Path) -> String {
 
 // Confirmation dialogs
 pub const DIALOG_UNSAVED_ALL_TITLE: BiText = BiText::new("处理未保存的修改", "Unsaved Changes");
-pub const DIALOG_UNSAVED_ALL_BODY: BiText = BiText::new(
-    "保存全部修改、放弃修改，或返回继续编辑。",
-    "Save all changes, discard them, or return to editing.",
-);
-pub const DIALOG_UNSAVED_FILE_BODY: BiText = BiText::new(
-    "保存文件、放弃修改，或返回继续编辑。",
-    "Save changes, discard them, or return to editing.",
-);
 pub fn dialog_close_unsaved_title(path: &str) -> String {
     match locale() {
         Locale::ZhCn => format!("关闭 {path} 前保存修改？"),
@@ -347,10 +330,6 @@ pub const MENU_NEW_FOLDER: BiText = BiText::new("新建文件夹…", "New Folde
 pub const TOOLTIP_NEW_FILE_MENU: BiText = BiText::new("新建", "New");
 pub const TOOLTIP_BATCH_COMPILE: BiText = BiText::new("编译所选文件", "Compile selected");
 pub const TOOLTIP_CLEAR_SELECTION: BiText = BiText::new("取消选择", "Clear selection");
-pub const CREATE_FILE_HINT: BiText = BiText::new(
-    "输入带受支持扩展名的文件名（如 styles.sty、config.yaml、data.csv）；不支持直接新建 PDF、图片或 HTML。",
-    "Enter a filename with a supported extension (e.g. styles.sty, config.yaml, data.csv). PDF, images, and HTML cannot be created directly.",
-);
 pub const MENU_BATCH_FOLDER_TAGS: BiText = BiText::new("批量编辑文件夹标签…", "Batch Edit Folder Tags…");
 pub const MENU_DELETE_FOLDER: BiText = BiText::new("删除文件夹…", "Delete Folder…");
 pub const MENU_BATCH_TAGS: BiText = BiText::new("批量编辑标签…", "Batch Edit Tags…");
@@ -374,17 +353,6 @@ pub const BANNER_FILE_DELETED: BiText = BiText::new("文件已从磁盘删除，
 pub const BANNER_DISK_MODIFIED: BiText = BiText::new("磁盘文件已被外部修改。", "File on disk was modified externally.");
 pub const BTN_LOAD_DISK: BiText = BiText::new("使用磁盘版本", "Load Disk Version");
 pub const BTN_OVERWRITE_DISK: BiText = BiText::new("保留草稿并覆盖", "Keep Draft & Overwrite");
-
-pub const EMPTY_LOOSE_HINT: BiText = BiText::new("打开文件，或点击上方新建按钮开始写作", "Open a file, or click the New button above to start writing");
-pub const EMPTY_PROJECT_HINT: BiText = BiText::new("选择文件，或点击上方新建按钮开始写作", "Select a file, or click the New button above to start writing");
-pub const SHORTCUTS_BAR_LOOSE: BiText = BiText::new(
-    "Ctrl+Shift+O 打开文件  ·  Ctrl+O 打开项目  ·  Ctrl+S 保存",
-    "Ctrl+Shift+O Open File  ·  Ctrl+O Open Project  ·  Ctrl+S Save",
-);
-pub const SHORTCUTS_BAR_PROJECT: BiText = BiText::new(
-    "Ctrl+O 打开项目  ·  Ctrl+S 保存",
-    "Ctrl+O Open Project  ·  Ctrl+S Save",
-);
 
 // Preview & compile toolbar
 pub const COMPILE_PREVIEW_TITLE: BiText = BiText::new("编译预览", "Build Preview");

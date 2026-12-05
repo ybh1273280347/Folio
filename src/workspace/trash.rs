@@ -708,7 +708,7 @@ impl Workspace {
                     t,
                     IconName::Trash,
                     text::TRASH_EMPTY.get().to_owned(),
-                    Some(text::TRASH_EMPTY_SUBTITLE.get().to_owned()),
+                    None,
                     None,
                 )
             }
@@ -983,22 +983,10 @@ impl Workspace {
                     .gap_4()
                     .child(
                         div()
-                            .flex()
-                            .flex_col()
-                            .gap(px(2.))
-                            .child(
-                                div()
-                                    .text_size(px(t.heading))
-                                    .font_semibold()
-                                    .text_color(gpui_kit::rgb(palette.text))
-                                    .child(text::TRASH_LABEL.get()),
-                            )
-                            .child(
-                                div()
-                                    .text_size(px(t.meta))
-                                    .text_color(gpui_kit::rgb(palette.muted))
-                                    .child(text::TRASH_SUBTITLE.get()),
-                            ),
+                            .text_size(px(t.heading))
+                            .font_semibold()
+                            .text_color(gpui_kit::rgb(palette.text))
+                            .child(text::TRASH_LABEL.get()),
                     )
                     .child(
                         div()

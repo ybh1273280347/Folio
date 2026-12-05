@@ -585,11 +585,6 @@ impl Render for TerminalPane {
                     .min_w_0()
                     .when_some(current.and_then(|tab| tab.view.clone()), |area, view| {
                         area.child(view)
-                    })
-                    .when(current.is_none(), |area| {
-                        area.p_4()
-                            .text_color(gpui_kit::rgb(palette.muted))
-                            .child(crate::i18n::media::TERM_CLICK_PLUS_HINT.get())
                     }),
             )
             .when_some(current, |area, tab| {

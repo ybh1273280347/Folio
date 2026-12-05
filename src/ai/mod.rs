@@ -830,8 +830,8 @@ impl ChatPane {
         let pct_label = self.session.borrow().context_usage
             .as_ref()
             .and_then(|cu| cu.percent)
-            .map(crate::i18n::ai::compact_subtitle_used)
-            .unwrap_or_else(|| crate::i18n::ai::COMPACT_SUBTITLE_DEFAULT.get().to_owned());
+            .map(|pct| format!("{pct}%"))
+            .unwrap_or_default();
 
         let mut items = Vec::new();
         if let Some(file) = &self.active_file {
@@ -839,7 +839,7 @@ impl ChatPane {
                 items.push(SlashItem {
                     id: "detach-active-context".into(),
                     title: crate::i18n::ai::DETACH_CURRENT_CTX_TITLE.get().into(),
-                    subtitle: crate::i18n::ai::detach_ctx_subtitle(&file.display),
+                    subtitle: format!("@{}", file.display),
                     icon: IconName::FileText,
                     action: SlashAction::ToggleActiveContext,
                 });
@@ -847,7 +847,7 @@ impl ChatPane {
                 items.push(SlashItem {
                     id: "attach-active-context".into(),
                     title: crate::i18n::ai::ATTACH_CURRENT_CTX_TITLE.get().into(),
-                    subtitle: crate::i18n::ai::attach_ctx_subtitle(&file.display),
+                    subtitle: format!("@{}", file.display),
                     icon: IconName::FileText,
                     action: SlashAction::ToggleActiveContext,
                 });
@@ -873,11 +873,7 @@ impl ChatPane {
             items.push(SlashItem {
                 id: cmd.name.clone(),
                 title: display_name,
-                subtitle: if cmd.description.is_empty() {
-                    "skill".to_owned()
-                } else {
-                    cmd.description.clone()
-                },
+                subtitle: cmd.description.clone(),
                 icon: IconName::Sparkles,
                 action: SlashAction::MountSkill(cmd.name.clone()),
             });

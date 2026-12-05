@@ -364,6 +364,7 @@ impl Workspace {
                 .then_with(|| a.0.to_lowercase().cmp(&b.0.to_lowercase()))
         });
 
+        let has_canvases = !canvases.is_empty();
         let mut list = div()
             .id("canvas-picker-list")
             .flex()
@@ -372,80 +373,69 @@ impl Workspace {
             .max_h(px(220.))
             .overflow_y_scroll();
 
-        if canvases.is_empty() {
+        for (idx, (path, is_open, _)) in canvases.into_iter().enumerate() {
+            let target_path = path.clone();
             list = list.child(
                 div()
+                    .id(("canvas-picker-item", idx))
                     .px_2p5()
-                    .py_3()
-                    .text_xs()
-                    .text_color(rgb(palette.muted))
-                    .child(crate::i18n::canvas::PICKER_EMPTY_LIST.get()),
-            );
-        } else {
-            for (idx, (path, is_open, _)) in canvases.into_iter().enumerate() {
-                let target_path = path.clone();
-                list = list.child(
-                    div()
-                        .id(("canvas-picker-item", idx))
-                        .px_2p5()
-                        .py_1p5()
-                        .rounded(px(6.))
-                        .flex()
-                        .items_center()
-                        .justify_between()
-                        .gap_2()
-                        .cursor_pointer()
-                        .hover(|s| s.bg(rgb(palette.hover)))
-                        .on_click(cx.listener(move |app, _, window, cx| {
-                            if let Some(pending) = app.documents.pending_canvas_insert.take() {
-                                app.insert_anchor_into_canvas(
-                                    &target_path,
-                                    pending.preview,
-                                    pending.anchor,
-                                    window,
-                                    cx,
-                                );
-                                cx.notify();
-                            }
-                        }))
-                        .child(
-                            div()
-                                .flex()
-                                .items_center()
-                                .gap_2()
-                                .flex_1()
-                                .min_w_0()
-                                .child(
-                                    crate::ui::icon(IconName::LayoutGrid)
-                                        .size(px(14.))
-                                        .text_color(rgb(palette.accent)),
-                                )
-                                .child(
-                                    div()
-                                        .flex_1()
-                                        .min_w_0()
-                                        .whitespace_nowrap()
-                                        .text_ellipsis()
-                                        .overflow_hidden()
-                                        .text_xs()
-                                        .text_color(rgb(palette.text))
-                                        .child(path),
-                                ),
-                        )
-                        .when(is_open, |row| {
-                            row.child(
-                                div()
-                                    .px_1p5()
-                                    .py(px(1.))
-                                    .rounded(px(4.))
-                                    .bg(rgb(palette.selection))
-                                    .text_xs()
-                                    .text_color(rgb(palette.accent))
-                                    .child(crate::i18n::canvas::PICKER_OPEN_TAB_BADGE.get()),
+                    .py_1p5()
+                    .rounded(px(6.))
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap_2()
+                    .cursor_pointer()
+                    .hover(|s| s.bg(rgb(palette.hover)))
+                    .on_click(cx.listener(move |app, _, window, cx| {
+                        if let Some(pending) = app.documents.pending_canvas_insert.take() {
+                            app.insert_anchor_into_canvas(
+                                &target_path,
+                                pending.preview,
+                                pending.anchor,
+                                window,
+                                cx,
+                            );
+                            cx.notify();
+                        }
+                    }))
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .flex_1()
+                            .min_w_0()
+                            .child(
+                                crate::ui::icon(IconName::LayoutGrid)
+                                    .size(px(14.))
+                                    .text_color(rgb(palette.accent)),
                             )
-                        }),
-                );
-            }
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .whitespace_nowrap()
+                                    .text_ellipsis()
+                                    .overflow_hidden()
+                                    .text_xs()
+                                    .text_color(rgb(palette.text))
+                                    .child(path),
+                            ),
+                    )
+                    .when(is_open, |row| {
+                        row.child(
+                            div()
+                                .px_1p5()
+                                .py(px(1.))
+                                .rounded(px(4.))
+                                .bg(rgb(palette.selection))
+                                .text_xs()
+                                .text_color(rgb(palette.accent))
+                                .child(crate::i18n::canvas::PICKER_OPEN_TAB_BADGE.get()),
+                        )
+                    }),
+            );
         }
 
         let card = div()
@@ -464,27 +454,15 @@ impl Workspace {
             .child(
                 div()
                     .flex()
-                    .items_start()
+                    .items_center()
                     .justify_between()
                     .gap_2()
                     .child(
                         div()
-                            .flex()
-                            .flex_col()
-                            .gap_0p5()
-                            .child(
-                                div()
-                                    .text_sm()
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .text_color(rgb(palette.text))
-                                    .child(crate::i18n::canvas::PICKER_TITLE.get()),
-                            )
-                            .child(
-                                div()
-                                    .text_xs()
-                                    .text_color(rgb(palette.muted))
-                                    .child(crate::i18n::canvas::PICKER_SUBTITLE.get()),
-                            ),
+                            .text_sm()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(rgb(palette.text))
+                            .child(crate::i18n::canvas::PICKER_TITLE.get()),
                     )
                     .child(
                         crate::ui::control_sized("canvas-picker-close", IconName::Close, 24., 13.)
@@ -494,12 +472,14 @@ impl Workspace {
                             })),
                     ),
             )
-            .child(list)
+            .when(has_canvases, |card| card.child(list))
             .child(
                 div()
-                    .pt_2p5()
-                    .border_t_1()
-                    .border_color(palette.divider())
+                    .when(has_canvases, |row| {
+                        row.pt_2p5()
+                            .border_t_1()
+                            .border_color(palette.divider())
+                    })
                     .flex()
                     .items_center()
                     .gap_2()
