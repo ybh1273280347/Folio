@@ -126,126 +126,311 @@ fn clip_offset(text: &str, offset: usize) -> usize {
     }
 }
 
+// ---- Physics primitives (critically damped spring & lens-focus glide) ----
+
+const SPRING_POS_EPS: f32 = 0.25;
+const SPRING_VEL_EPS: f32 = 8.0;
+const SPRING_MAX_DT: f32 = 0.05;
+
+/// Critically damped exponential spring that preserves velocity across retargeting.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Spring {
+    value: f32,
+    velocity: f32,
+    target: f32,
+    updated: std::time::Instant,
+}
+
+impl Spring {
+    pub(crate) fn new(value: f32, now: std::time::Instant) -> Self {
+        Self {
+            value,
+            velocity: 0.0,
+            target: value,
+            updated: now,
+        }
+    }
+
+    pub(crate) fn shift(&mut self, delta: f32) {
+        self.value += delta;
+        self.target += delta;
+    }
+
+    pub(crate) fn target(&self) -> f32 {
+        self.target
+    }
+
+    pub(crate) fn step(&mut self, target: f32, now: std::time::Instant, frequency: f32) -> f32 {
+        let dt = now
+            .saturating_duration_since(self.updated)
+            .as_secs_f32()
+            .clamp(0.0, SPRING_MAX_DT);
+        if dt > 0.0 {
+            let displacement = self.value - self.target;
+            let travel = (frequency * displacement + self.velocity) * dt;
+            let decay = (-frequency * dt).exp();
+            self.value = (displacement + travel) * decay + self.target;
+            self.velocity = (-frequency * travel + self.velocity) * decay;
+            self.updated = now;
+            if !self.is_moving() {
+                self.value = self.target;
+                self.velocity = 0.0;
+            }
+        }
+        self.target = target;
+        self.value
+    }
+
+    #[allow(dead_code)]
+    pub(crate) fn is_moving(&self) -> bool {
+        (self.value - self.target).abs() > SPRING_POS_EPS || self.velocity.abs() > SPRING_VEL_EPS
+    }
+}
+
+/// Critically damped lens-focus viewport glide for smooth wheel notches and
+/// navigation jumps (outline, search, annotation, caret reveal).
+///
+/// `x(t) = to + (lead + carry * t) * e^(-rate * t)` preserves velocity across
+/// retargeting so rapid wheel ticks or arrow navigation never stutter.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct ViewportGlide {
+    moving: bool,
+    to: f32,
+    lead: f32,
+    carry: f32,
+    rate: f32,
+    deadline: Duration,
+    started: Option<std::time::Instant>,
+    last_applied: Option<f32>,
+}
+
+impl ViewportGlide {
+    const FOCUS_SHARPNESS: f32 = 7.0;
+    const SETTLE_EPS: f32 = 0.35;
+    const STILL_EPS: f32 = 8.0;
+    /// Snappy follow for caret reveal while typing or arrowing.
+    pub(crate) const FOLLOW_DURATION: Duration = Duration::from_millis(210);
+    /// Lens-focus pull for explicit jumps (outline, search, annotations).
+    pub(crate) const JUMP_DURATION: Duration = Duration::from_millis(420);
+    /// Brisk critically-damped glide for discrete mouse-wheel notches.
+    pub(crate) const WHEEL_DURATION: Duration = Duration::from_millis(180);
+
+    #[allow(dead_code)]
+    pub(crate) fn is_moving(&self) -> bool {
+        self.moving
+    }
+
+    pub(crate) fn cancel(&mut self) {
+        self.moving = false;
+        self.last_applied = None;
+    }
+
+    /// Detects an external scroll change (touchpad pixel scroll or scrollbar drag)
+    /// and yields control immediately instead of fighting the user.
+    pub(crate) fn sync_external(&mut self, actual_y: f32) -> bool {
+        if let Some(last) = self.last_applied
+            && (actual_y - last).abs() > 1.5
+        {
+            self.cancel();
+            return true;
+        }
+        false
+    }
+
+    /// Starts or retargets a glide toward `target` over `duration`, carrying over
+    /// current position and velocity if already in flight.
+    pub(crate) fn to(&mut self, current: f32, target: f32, now: std::time::Instant, duration: Duration) {
+        let rate = Self::FOCUS_SHARPNESS * std::f32::consts::LN_2 / duration.as_secs_f32().max(0.05);
+        if self.moving && (self.to - target).abs() <= 0.25 {
+            return;
+        }
+        let mut lead = current - target;
+        let mut carry = 0.0_f32;
+        if self.moving {
+            let (pos, vel, moving) = self.sample(now);
+            lead = pos - target;
+            if moving {
+                carry = vel + rate * lead;
+            }
+        }
+        self.moving = true;
+        self.to = target;
+        self.lead = lead;
+        self.carry = carry;
+        self.rate = rate;
+        self.deadline = duration.mul_f32(1.5);
+        self.started = Some(now);
+        self.last_applied = Some(current);
+    }
+
+    /// Accumulates a discrete mouse-wheel delta onto the active target (or current
+    /// scroll offset if at rest) and glides smoothly within `[min_y, max_y]`.
+    pub(crate) fn wheel(
+        &mut self,
+        current: f32,
+        delta: f32,
+        min_y: f32,
+        max_y: f32,
+        now: std::time::Instant,
+    ) {
+        self.sync_external(current);
+        let base = if self.moving { self.to } else { current };
+        let target = (base + delta).clamp(min_y, max_y);
+        if (target - current).abs() <= 0.25 && !self.moving {
+            return;
+        }
+        self.to(current, target, now, Self::WHEEL_DURATION);
+    }
+
+    /// Advances the glide to `now`, clamping to `[min_y, max_y]`.
+    pub(crate) fn step(
+        &mut self,
+        current: f32,
+        min_y: f32,
+        max_y: f32,
+        now: std::time::Instant,
+        animate: bool,
+    ) -> (f32, bool) {
+        if !self.moving {
+            return (current, false);
+        }
+        if self.sync_external(current) {
+            return (current, false);
+        }
+        let clamped_to = self.to.clamp(min_y, max_y);
+        if (clamped_to - self.to).abs() > 0.25 {
+            self.to = clamped_to;
+        }
+        let (pos, _, moving) = if animate {
+            self.sample(now)
+        } else {
+            (self.to, 0.0, false)
+        };
+        let pos = pos.clamp(min_y, max_y);
+        self.moving = moving && (pos - self.to).abs() > Self::SETTLE_EPS;
+        if !self.moving {
+            self.last_applied = None;
+            return (self.to, false);
+        }
+        self.last_applied = Some(pos);
+        (pos, true)
+    }
+
+    fn sample(&self, now: std::time::Instant) -> (f32, f32, bool) {
+        let elapsed = self
+            .started
+            .map(|s| now.saturating_duration_since(s))
+            .unwrap_or_default();
+        let t = elapsed.as_secs_f32();
+        let decay = (-self.rate * t).exp();
+        let offset = (self.lead + self.carry * t) * decay;
+        let velocity = (self.carry - self.rate * (self.lead + self.carry * t)) * decay;
+        if elapsed >= self.deadline
+            || (offset.abs() < Self::SETTLE_EPS && velocity.abs() < Self::STILL_EPS && !elapsed.is_zero())
+        {
+            return (self.to, 0.0, false);
+        }
+        (self.to + offset, velocity, true)
+    }
+}
+
 // ---- Caret ----
 
-static INTERVAL: Duration = Duration::from_millis(500);
-static PAUSE_DELAY: Duration = Duration::from_millis(700);
+/// Solid hold after keyboard/pointer activity so the caret never flickers while typing.
+const CARET_SOLID: Duration = Duration::from_millis(450);
+/// Full cosine breathing period (opaque -> transparent -> opaque).
+const CARET_BREATH: Duration = Duration::from_millis(1200);
+/// Breathing repaint cadence (~30 fps, only while idle & focused).
+const CARET_BREATH_INTERVAL: Duration = Duration::from_millis(33);
 
 pub(crate) const CURSOR_WIDTH: Pixels = px(1.);
 
-/// To manage the Input cursor blinking.
-///
-/// It will start blinking with a interval of 500ms.
-/// Every loop will notify the view to update the `visible`, and Input will observe this update to touch repaint.
-///
-/// The input painter will check if this in visible state, then it will draw the cursor.
+/// Manages caret breathing opacity: solid for `CARET_SOLID` after any activity,
+/// then smoothly breathing via a cosine wave over `CARET_BREATH`.
 pub(crate) struct BlinkCursor {
-    visible: bool,
-    paused: bool,
+    active: bool,
+    last_activity: std::time::Instant,
     epoch: usize,
-
     _task: Task<()>,
 }
 
 impl BlinkCursor {
     pub(crate) fn new() -> Self {
         Self {
-            visible: false,
-            paused: false,
+            active: false,
+            last_activity: std::time::Instant::now(),
             epoch: 0,
             _task: Task::ready(()),
         }
     }
 
-    /// Start the blinking from a visible cursor.
-    ///
-    /// A single focus can start the cursor more than once: `InputState::focus`
-    /// starts it and then the focus observer starts it again, and window
-    /// activation starts it too. Resuming the running cycle would toggle the
-    /// cursor that was just shown off again, so every start restarts the cycle.
+    /// Start breathing from a solid caret.
     pub(crate) fn start(&mut self, cx: &mut Context<Self>) {
-        self.paused = false;
-        self.visible = false;
+        self.active = true;
+        self.last_activity = std::time::Instant::now();
         let epoch = self.next_epoch();
-        self.blink(epoch, cx);
+        cx.notify();
+        self.schedule_after(epoch, CARET_SOLID, cx);
     }
 
-    /// Stop the blinking and clear the blink state, so the next [`Self::start`]
-    /// begins from a visible cursor instead of resuming a stale pause.
+    /// Stop breathing when blurred so unfocused editors consume zero idle frames.
     pub(crate) fn stop(&mut self, cx: &mut Context<Self>) {
         self.epoch = 0;
-        self.paused = false;
-        self.visible = false;
+        self.active = false;
         self._task = Task::ready(());
         cx.notify();
     }
 
     fn next_epoch(&mut self) -> usize {
-        self.epoch += 1;
+        self.epoch = self.epoch.wrapping_add(1).max(1);
         self.epoch
     }
 
-    fn blink(&mut self, epoch: usize, cx: &mut Context<Self>) {
-        // A task from an earlier blink lifecycle must not mutate the current state.
-        if epoch != self.epoch {
-            return;
-        }
-
-        if self.paused {
-            self.visible = true;
-            return;
-        }
-
-        self.visible = !self.visible;
-        cx.notify();
-
-        // Schedule the next blink
-        let epoch = self.next_epoch();
+    fn schedule_after(&mut self, epoch: usize, delay: Duration, cx: &mut Context<Self>) {
         self._task = cx.spawn(async move |this, cx| {
-            cx.background_executor().timer(INTERVAL).await;
+            cx.background_executor().timer(delay).await;
             if let Some(this) = this.upgrade() {
-                this.update(cx, |this, cx| this.blink(epoch, cx));
+                this.update(cx, |this, cx| this.tick(epoch, cx));
             }
         });
+    }
+
+    fn tick(&mut self, epoch: usize, cx: &mut Context<Self>) {
+        if !self.active || epoch != self.epoch {
+            return;
+        }
+        cx.notify();
+        self.schedule_after(epoch, CARET_BREATH_INTERVAL, cx);
     }
 
     pub(crate) fn visible(&self) -> bool {
-        // Keep showing the cursor if paused
-        self.paused || self.visible
+        self.active
     }
 
-    /// Show the cursor immediately and restart the idle delay before blinking resumes.
-    ///
-    /// This is a no-op on a cursor that is not blinking. `epoch` is zero only
-    /// before the first [`Self::start`] and after [`Self::stop`], so a zero
-    /// epoch means the input is not focused, and there is no cursor on screen
-    /// to keep visible. Pausing it anyway would start a blink loop that no blur
-    /// is left to stop, and every blink repaints the view that the input is in.
+    /// Current caret opacity in `[0.0, 1.0]`. Solid during `CARET_SOLID` after
+    /// activity (or when `reduce_motion` is on), then smooth cosine breathing.
+    pub(crate) fn opacity(&self, animate: bool) -> f32 {
+        if !self.active {
+            return 0.0;
+        }
+        let elapsed = self.last_activity.elapsed();
+        if !animate || elapsed < CARET_SOLID {
+            return 1.0;
+        }
+        let phase =
+            (elapsed - CARET_SOLID).as_secs_f32() / CARET_BREATH.as_secs_f32() * std::f32::consts::TAU;
+        (0.5 + 0.5 * phase.cos()).clamp(0.0, 1.0)
+    }
+
+    /// Keep the caret solid immediately and restart the idle hold before breathing resumes.
     pub(crate) fn pause(&mut self, cx: &mut Context<Self>) {
-        if self.epoch == 0 {
+        if !self.active {
             return;
         }
-
-        self.paused = true;
-        self.visible = true;
-        cx.notify();
-
-        // Every pause replaces the pending timer, keeping repeated input visible.
+        self.last_activity = std::time::Instant::now();
         let epoch = self.next_epoch();
-        self._task = cx.spawn(async move |this, cx| {
-            cx.background_executor().timer(PAUSE_DELAY).await;
-
-            if let Some(this) = this.upgrade() {
-                this.update(cx, |this, cx| {
-                    if epoch != this.epoch {
-                        return;
-                    }
-
-                    this.paused = false;
-                    this.blink(epoch, cx);
-                });
-            }
-        });
+        cx.notify();
+        self.schedule_after(epoch, CARET_SOLID, cx);
     }
 }
 
@@ -259,33 +444,51 @@ pub(crate) fn snap_caret_to_device_pixels(
     Bounds::new(point(x, bounds.origin.y), size(width, bounds.size.height))
 }
 
-/// Per-editor frame interpolation state for smooth caret gliding.
+/// Velocity-preserving critically damped spring state for smooth caret gliding.
 #[derive(Clone, Debug)]
 pub(crate) struct SmoothCaretMotion {
     active: bool,
-    from: Bounds<Pixels>,
-    target: Bounds<Pixels>,
-    started_at: std::time::Instant,
+    axes: [Spring; 4],
     last_anchor: gpui::Point<Pixels>,
 }
 
 impl Default for SmoothCaretMotion {
     fn default() -> Self {
+        let now = std::time::Instant::now();
         Self {
             active: false,
-            from: Bounds::default(),
-            target: Bounds::default(),
-            started_at: std::time::Instant::now(),
+            axes: [
+                Spring::new(0.0, now),
+                Spring::new(0.0, now),
+                Spring::new(0.0, now),
+                Spring::new(0.0, now),
+            ],
             last_anchor: gpui::Point::default(),
         }
     }
 }
 
 impl SmoothCaretMotion {
-    const DURATION_SECS: f32 = 0.055;
+    /// Undamped period of the critically damped caret spring (~105 ms).
+    const PERIOD_SECS: f32 = 0.105;
+
+    fn frequency() -> f32 {
+        std::f32::consts::TAU / Self::PERIOD_SECS
+    }
 
     pub(crate) fn reset(&mut self) {
         self.active = false;
+    }
+
+    fn snap(&mut self, target: Bounds<Pixels>, anchor: gpui::Point<Pixels>, now: std::time::Instant) {
+        self.active = true;
+        self.axes = [
+            Spring::new(f32::from(target.origin.x), now),
+            Spring::new(f32::from(target.origin.y), now),
+            Spring::new(f32::from(target.size.width), now),
+            Spring::new(f32::from(target.size.height), now),
+        ];
+        self.last_anchor = anchor;
     }
 
     pub(crate) fn step(
@@ -294,74 +497,62 @@ impl SmoothCaretMotion {
         anchor: gpui::Point<Pixels>,
         animate: bool,
     ) -> (Bounds<Pixels>, bool) {
+        let now = std::time::Instant::now();
         if !animate {
             self.active = false;
             return (target, false);
         }
         if !self.active {
-            self.active = true;
-            self.from = target;
-            self.target = target;
-            self.started_at = std::time::Instant::now();
-            self.last_anchor = anchor;
+            self.snap(target, anchor, now);
             return (target, false);
         }
 
         let shift = anchor - self.last_anchor;
-        self.from.origin += shift;
-        self.target.origin += shift;
+        self.axes[0].shift(f32::from(shift.x));
+        self.axes[1].shift(f32::from(shift.y));
         self.last_anchor = anchor;
 
-        let changed = (target.origin.x - self.target.origin.x).abs() > px(0.25)
-            || (target.origin.y - self.target.origin.y).abs() > px(0.25)
-            || (target.size.height - self.target.size.height).abs() > px(0.25);
-
-        if changed {
-            let line_jump = (target.origin.y - self.target.origin.y).abs()
-                > target.size.height.max(px(16.)) * 8.;
-            if line_jump {
-                self.from = target;
-                self.target = target;
-                self.started_at = std::time::Instant::now();
-                return (target, false);
-            }
-            self.from = self.current_bounds();
-            self.target = target;
-            self.started_at = std::time::Instant::now();
+        let line_jump = (f32::from(target.origin.y) - self.axes[1].target()).abs()
+            > f32::from(target.size.height).max(16.0) * 8.0;
+        if line_jump {
+            self.snap(target, anchor, now);
+            return (target, false);
         }
 
-        let t = (self.started_at.elapsed().as_secs_f32() / Self::DURATION_SECS).clamp(0., 1.);
-        (self.lerp_bounds(t), t < 1.)
-    }
-
-    fn current_bounds(&self) -> Bounds<Pixels> {
-        let t = (self.started_at.elapsed().as_secs_f32() / Self::DURATION_SECS).clamp(0., 1.);
-        self.lerp_bounds(t)
-    }
-
-    fn lerp_bounds(&self, raw_t: f32) -> Bounds<Pixels> {
-        let ease = 1. - (1. - raw_t).powi(5);
-        let lerp = |a: Pixels, b: Pixels| a + (b - a) * ease;
-        Bounds::new(
-            point(
-                lerp(self.from.origin.x, self.target.origin.x),
-                lerp(self.from.origin.y, self.target.origin.y),
+        let freq = Self::frequency();
+        let vals = [
+            f32::from(target.origin.x),
+            f32::from(target.origin.y),
+            f32::from(target.size.width),
+            f32::from(target.size.height),
+        ];
+        let mut out = [0.0_f32; 4];
+        let mut moving = false;
+        for i in 0..4 {
+            out[i] = self.axes[i].step(vals[i], now, freq);
+            moving |= self.axes[i].is_moving();
+        }
+        (
+            Bounds::new(
+                point(px(out[0]), px(out[1])),
+                size(px(out[2].max(0.0)), px(out[3].max(0.0))),
             ),
-            size(
-                lerp(self.from.size.width, self.target.size.width),
-                lerp(self.from.size.height, self.target.size.height),
-            ),
+            moving,
         )
     }
 }
 
-/// Paints a rounded caret with a subtle theme-accent glow.
+/// Paints a rounded caret with a subtle theme-accent glow and breathing opacity.
 pub(crate) fn paint_smooth_caret(
     window: &mut gpui::Window,
     bounds: Bounds<Pixels>,
     caret_color: gpui::Hsla,
     accent: Option<gpui::Hsla>,
+    alpha: f32,
 ) {
+    if alpha <= 0.004 {
+        return;
+    }
     let scale = window.scale_factor();
     let x = (bounds.origin.x * scale).round() / scale;
     let width = (bounds.size.width.max(px(2.)) * scale).round().max(px(1.)) / scale;
@@ -369,10 +560,97 @@ pub(crate) fn paint_smooth_caret(
     let body = accent.unwrap_or(caret_color);
 
     window.paint_quad(
-        gpui::fill(pill.dilate(px(2.)), body.alpha(0.14)).corner_radii(px(3.)),
+        gpui::fill(pill.dilate(px(2.)), body.alpha(0.14 * alpha)).corner_radii(px(3.)),
     );
     window.paint_quad(
-        gpui::fill(pill.dilate(px(0.8)), body.alpha(0.28)).corner_radii(px(1.8)),
+        gpui::fill(pill.dilate(px(0.8)), body.alpha(0.28 * alpha)).corner_radii(px(1.8)),
     );
-    window.paint_quad(gpui::fill(pill, body).corner_radii(px(1.)));
+    window.paint_quad(gpui::fill(pill, body.alpha(alpha)).corner_radii(px(1.)));
+}
+
+// ---- Directional Edit Pulse (Undo / Redo / Paste / Jump feedback) ----
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum PulseDirection {
+    Forward,
+    Backward,
+}
+
+#[derive(Clone, Debug)]
+pub(crate) struct EditPulse {
+    pub(crate) spans: Vec<(super::id::BlockId, Range<usize>)>,
+    pub(crate) direction: PulseDirection,
+    pub(crate) started_at: std::time::Instant,
+}
+
+impl EditPulse {
+    pub(crate) const DURATION: Duration = Duration::from_millis(620);
+    pub(crate) const SWEEP: Duration = Duration::from_millis(95);
+
+    pub(crate) fn new(spans: Vec<(super::id::BlockId, Range<usize>)>, direction: PulseDirection) -> Option<Self> {
+        (!spans.is_empty()).then(|| Self {
+            spans,
+            direction,
+            started_at: std::time::Instant::now(),
+        })
+    }
+
+    pub(crate) fn is_finished(&self) -> bool {
+        self.started_at.elapsed() >= Self::DURATION
+    }
+
+    /// Fast cubic ease-out entrance (90ms), brief hold, and smooth cosine decay (280ms).
+    pub(crate) fn alpha(&self) -> f32 {
+        let age = self.started_at.elapsed();
+        if age >= Self::DURATION {
+            return 0.0;
+        }
+        let fade_in = Duration::from_millis(90);
+        let fade_out = Duration::from_millis(280);
+        let hold = Self::DURATION - fade_in - fade_out;
+        if age < fade_in {
+            let t = age.as_secs_f32() / fade_in.as_secs_f32();
+            let rest = 1.0 - t;
+            1.0 - rest * rest * rest
+        } else if age < fade_in + hold {
+            1.0
+        } else {
+            let t = ((age - fade_in - hold).as_secs_f32() / fade_out.as_secs_f32()).clamp(0.0, 1.0);
+            0.5 + 0.5 * (std::f32::consts::PI * t).cos()
+        }
+    }
+
+    /// Cubic ease-out directional sweep fraction in `[0.0, 1.0]`.
+    pub(crate) fn sweep(&self) -> f32 {
+        let t = (self.started_at.elapsed().as_secs_f32() / Self::SWEEP.as_secs_f32()).clamp(0.0, 1.0);
+        let rest = 1.0 - t;
+        1.0 - rest * rest * rest
+    }
+}
+
+// ---- Two-Step Armed Deletion (formulas, links, images, empty pairs) ----
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum ArmedTarget {
+    /// Inline atom (inline formula / image) or link/citation span.
+    InlineSpan {
+        block: super::id::BlockId,
+        range: Range<usize>,
+    },
+    /// Empty balanced delimiter pair around the caret (`(|)`).
+    EmptyPair {
+        block: super::id::BlockId,
+        range: Range<usize>,
+    },
+    /// Adjacent block-level formula / image / custom object.
+    AdjacentBlock {
+        block: super::id::BlockId,
+    },
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct ArmedDelete {
+    pub(crate) caret: super::position::BlockPosition,
+    pub(crate) forward: bool,
+    pub(crate) target: ArmedTarget,
 }

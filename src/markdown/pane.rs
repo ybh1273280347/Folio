@@ -5,8 +5,8 @@ use super::{
     pdf,
 };
 use crate::theme::color as rgb;
-use crate::math::{MathDisplaySize, MathReady, MathRenderer, formula_id};
-use std::sync::Arc;
+use crate::math::{MathDisplaySize, MathPreview, MathReady, MathRenderer, formula_id};
+use std::{sync::Arc, time::Duration};
 use crate::mermaid::{MermaidEvent, MermaidRenderer};
 use crate::annotations::{self, AnnotationItem, HIGHLIGHT_COLORS};
 use crate::files::{ProjectFile, line_byte_range, nonspace_char_count};
@@ -398,6 +398,19 @@ struct BlockMenuAnchor {
     indent_y: Option<Pixels>,
 }
 
+struct FormulaEditorSession {
+    editor: Entity<EditorState>,
+    display: bool,
+    last_good: Rc<RefCell<Option<Arc<crate::math_layout::MathLayout>>>>,
+    _observe: Subscription,
+}
+
+impl Clone for FormulaEditorSession {
+    fn clone(&self) -> Self {
+        unreachable!("use borrow on formula_editor")
+    }
+}
+
 pub struct MarkdownPane {
     export: Rc<RefCell<Option<pdf::ExportRequest>>>,
     export_width: Pixels,
@@ -448,14 +461,21 @@ pub struct MarkdownPane {
     settings: AppSettings,
     math: Entity<MathRenderer>,
     mermaid: Entity<MermaidRenderer>,
-    formula_editor: Option<(Entity<EditorState>, bool)>,
+    formula_editor: Option<FormulaEditorSession>,
     pending_image: Option<(PathBuf, PathBuf)>,
     image_error: Option<String>,
     // Slash menu state
     slash_index: usize,
     slash_scroll: ScrollHandle,
     dismissed_slash_prefix: Option<String>,
-    // Floating selection toolbar sub-popovers
+    // Floating selection toolbar sub-popovers, rest-debounce & keyboard navigation
+    toolbar_ready: bool,
+    toolbar_generation: u64,
+    toolbar_rest_task: Task<()>,
+    toolbar_keep_open: bool,
+    toolbar_nav_index: Option<usize>,
+    toolbar_color_nav: Option<(usize, usize)>,
+    shift_held: bool,
     show_color_picker: bool,
     active_highlight_color: String,
     color_preset_editing: bool,
@@ -501,6 +521,7 @@ pub struct MarkdownPane {
     _visual_subscription: Subscription,
     _math_subscription: Subscription,
     _mermaid_subscription: Subscription,
+    _keystroke_subscription: Subscription,
 }
 
 impl EventEmitter<MarkdownEvent> for MarkdownPane {}
@@ -1009,7 +1030,40 @@ impl MarkdownPane {
                                 .is_some_and(|block| matches!(block.kind(), BlockKind::ListItem { .. }))
                     });
                     pane.block_menu_turn_open = false;
-                    if editor.read(cx).selection_window_bounds().is_none() {
+                    let (has_selection, dragging, by_pointer) = {
+                        let ed = editor.read(cx);
+                        (
+                            ed.selection_window_bounds().is_some(),
+                            ed.is_pointer_dragging(),
+                            ed.selection_from_pointer(),
+                        )
+                    };
+                    if pane.toolbar_keep_open {
+                        pane.toolbar_keep_open = false;
+                        if !has_selection {
+                            pane.toolbar_ready = false;
+                            pane.toolbar_rest_task = Task::ready(());
+                            pane.clear_toolbar_nav();
+                        }
+                    } else {
+                        pane.clear_toolbar_nav();
+                        if !has_selection || dragging {
+                            pane.toolbar_ready = false;
+                            pane.toolbar_rest_task = Task::ready(());
+                        } else if by_pointer {
+                            pane.toolbar_ready = false;
+                            pane.schedule_toolbar_reveal(Duration::from_millis(45), cx);
+                        } else {
+                            // Keyboard selection adjustment: always hide immediately while Shift is
+                            // held or selection changes, then glide in cleanly after resting.
+                            pane.toolbar_ready = false;
+                            pane.toolbar_rest_task = Task::ready(());
+                            if !pane.shift_held {
+                                pane.schedule_toolbar_reveal(Duration::from_millis(160), cx);
+                            }
+                        }
+                    }
+                    if !has_selection {
                         pane.link_editing = false;
                         // If caret landed on an existing <mark> highlight, open either its saved
                         // annotation popover or a lightweight highlight card (matching PDF).
@@ -1101,17 +1155,29 @@ impl MarkdownPane {
                             editor.select_custom_node(|node| formula_id(node) == Some(*id), cx)
                         });
                         if selected {
+                            pane.toolbar_ready = false;
+                            pane.toolbar_rest_task = Task::ready(());
+                            pane.clear_toolbar_nav();
+                            pane.close_color_picker();
+                            pane.link_editing = false;
                             let editor = cx.new(|cx| {
                                 EditorState::new(window, cx)
                                     .line_number(false)
                                     .soft_wrap(true)
                                     .default_value(latex.clone())
                             });
+                            let initial_good = pane.math.read(cx).cached_layout(latex, *display);
+                            let observe = cx.observe(&editor, |_, _, cx| cx.notify());
                             let editor_focus = editor.clone();
                             window.defer(cx, move |window, cx| {
                                 editor_focus.update(cx, |editor, cx| editor.focus(window, cx));
                             });
-                            pane.formula_editor = Some((editor, *display));
+                            pane.formula_editor = Some(FormulaEditorSession {
+                                editor,
+                                display: *display,
+                                last_good: Rc::new(RefCell::new(initial_good)),
+                                _observe: observe,
+                            });
                         }
                     }
                 }
@@ -1130,6 +1196,18 @@ impl MarkdownPane {
                     });
                 }
             }
+        });
+        let weak_pane = cx.entity().downgrade();
+        let pane_window = window.window_handle();
+        let keystroke_subscription = cx.intercept_keystrokes(move |event, window, cx| {
+            if window.window_handle() != pane_window {
+                return;
+            }
+            let _ = weak_pane.update(cx, |pane, cx| {
+                if pane.handle_toolbar_keystroke(&event.keystroke, window, cx) {
+                    cx.stop_propagation();
+                }
+            });
         });
         let annotations = annotations::load_annotations(&path);
         let char_count = nonspace_char_count(&text);
@@ -1186,6 +1264,13 @@ impl MarkdownPane {
             slash_index: 0,
             slash_scroll: ScrollHandle::new(),
             dismissed_slash_prefix: None,
+            toolbar_ready: false,
+            toolbar_generation: 0,
+            toolbar_rest_task: Task::ready(()),
+            toolbar_keep_open: false,
+            toolbar_nav_index: None,
+            toolbar_color_nav: None,
+            shift_held: false,
             show_color_picker: false,
             active_highlight_color: "yellow".to_owned(),
             color_preset_editing: false,
@@ -1228,6 +1313,7 @@ impl MarkdownPane {
             _visual_subscription: visual_subscription,
             _math_subscription: math_subscription,
             _mermaid_subscription: mermaid_subscription,
+            _keystroke_subscription: keystroke_subscription,
         };
         pane.load_visual(false, cx);
         pane
@@ -2982,33 +3068,444 @@ impl MarkdownPane {
         cx.notify();
     }
 
+    pub(super) fn apply_formula_editor(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(session) = self.formula_editor.take() else {
+            return;
+        };
+        let latex = session.editor.read(cx).value().to_string();
+        let source = if session.display {
+            format!("$$\n{latex}\n$$")
+        } else {
+            format!("${latex}$")
+        };
+        self.visual_editor.update(cx, |editor, cx| {
+            editor.replace_selected_markdown(&source, cx);
+        });
+        self.defer_focus_visual(window, cx);
+        cx.notify();
+    }
+
+    pub(super) fn cancel_formula_editor(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.formula_editor.take().is_some() {
+            self.defer_focus_visual(window, cx);
+            cx.notify();
+        }
+    }
+
+    const TOOLBAR_ITEM_COUNT: usize = 12;
+
+    fn clear_toolbar_nav(&mut self) {
+        self.toolbar_nav_index = None;
+        self.toolbar_color_nav = None;
+    }
+
+    fn schedule_toolbar_reveal(&mut self, delay: Duration, cx: &mut Context<Self>) {
+        let editor_ref = self.visual_editor.clone();
+        self.toolbar_rest_task = cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(delay).await;
+            let _ = this.update(cx, |pane, cx| {
+                if pane.source || pane.formula_editor.is_some() || pane.shift_held {
+                    return;
+                }
+                let ed = editor_ref.read(cx);
+                if ed.selection_window_bounds().is_some() && !ed.is_pointer_dragging() {
+                    pane.toolbar_ready = true;
+                    pane.toolbar_generation = pane.toolbar_generation.wrapping_add(1);
+                    cx.notify();
+                }
+            });
+        });
+    }
+
+    pub(super) fn on_modifiers_changed(&mut self, modifiers: Modifiers, cx: &mut Context<Self>) {
+        let was_shift = self.shift_held;
+        self.shift_held = modifiers.shift;
+        if was_shift && !self.shift_held {
+            let ed = self.visual_editor.read(cx);
+            if !self.source
+                && self.formula_editor.is_none()
+                && !self.toolbar_ready
+                && ed.selection_window_bounds().is_some()
+                && !ed.is_pointer_dragging()
+            {
+                self.schedule_toolbar_reveal(Duration::from_millis(160), cx);
+            }
+        }
+    }
+
+    fn handle_toolbar_keystroke(
+        &mut self,
+        keystroke: &Keystroke,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if self.source
+            || self.formula_editor.is_some()
+            || !self.visual_editor.read(cx).focus_handle(cx).is_focused(window)
+        {
+            return false;
+        }
+        self.shift_held = keystroke.modifiers.shift;
+        if self.link_editing || self.color_hex_editing.is_some() || self.search_open {
+            return false;
+        }
+        let key = keystroke.key.as_str();
+        let mods = keystroke.modifiers;
+
+        // Alt+Up lifts keyboard focus into the floating selection toolbar without dropping selection.
+        if key == "up" && mods.alt && !mods.shift && !mods.control && !mods.platform {
+            if self.visual_editor.read(cx).selection_window_bounds().is_some() {
+                if !self.toolbar_ready {
+                    self.toolbar_ready = true;
+                    self.toolbar_generation = self.toolbar_generation.wrapping_add(1);
+                    self.toolbar_rest_task = Task::ready(());
+                }
+                if self.toolbar_nav_index.is_none() {
+                    self.toolbar_nav_index = Some(0);
+                }
+                self.toolbar_color_nav = None;
+                cx.notify();
+                return true;
+            }
+            return false;
+        }
+
+        let Some(ix) = self.toolbar_nav_index else {
+            return false;
+        };
+        if self.visual_editor.read(cx).selection_window_bounds().is_none() {
+            self.clear_toolbar_nav();
+            return false;
+        }
+
+        // Sub-navigation inside the color / highlight swatch grid.
+        if self.show_color_picker
+            && let Some((row, col)) = self.toolbar_color_nav
+        {
+            let text_len = self.settings.text_color_presets.len();
+            let hl_len = HIGHLIGHT_COLORS.len();
+            let row_len = if row == 0 { text_len } else { hl_len };
+            match key {
+                "left" => {
+                    if row_len > 0 {
+                        self.toolbar_color_nav = Some((row, (col + row_len - 1) % row_len));
+                        cx.notify();
+                    }
+                    return true;
+                }
+                "right" => {
+                    if row_len > 0 {
+                        self.toolbar_color_nav = Some((row, (col + 1) % row_len));
+                        cx.notify();
+                    }
+                    return true;
+                }
+                "tab" => {
+                    if row_len > 0 {
+                        let next = if mods.shift {
+                            (col + row_len - 1) % row_len
+                        } else {
+                            (col + 1) % row_len
+                        };
+                        self.toolbar_color_nav = Some((row, next));
+                        cx.notify();
+                    }
+                    return true;
+                }
+                "up" => {
+                    if row == 1 && text_len > 0 {
+                        self.toolbar_color_nav = Some((0, col.min(text_len - 1)));
+                    } else {
+                        self.toolbar_color_nav = None;
+                    }
+                    cx.notify();
+                    return true;
+                }
+                "down" => {
+                    if row == 0 && hl_len > 0 {
+                        self.toolbar_color_nav = Some((1, col.min(hl_len - 1)));
+                        cx.notify();
+                    }
+                    return true;
+                }
+                "enter" | "space" => {
+                    self.toolbar_keep_open = true;
+                    if row == 0 {
+                        if let Some(hex) = self.settings.text_color_presets.get(col).cloned() {
+                            self.apply_text_color(&hex, cx);
+                        }
+                    } else if let Some((name, _, _)) = HIGHLIGHT_COLORS.get(col) {
+                        self.apply_highlight_color(name, cx);
+                    }
+                    self.close_color_picker();
+                    self.toolbar_color_nav = None;
+                    cx.notify();
+                    return true;
+                }
+                "escape" => {
+                    self.close_color_picker();
+                    self.toolbar_color_nav = None;
+                    cx.notify();
+                    return true;
+                }
+                _ => {
+                    self.close_color_picker();
+                    self.clear_toolbar_nav();
+                    cx.notify();
+                    return false;
+                }
+            }
+        }
+
+        match key {
+            "left" => {
+                let next = (ix + Self::TOOLBAR_ITEM_COUNT - 1) % Self::TOOLBAR_ITEM_COUNT;
+                self.toolbar_nav_index = Some(next);
+                if next != 5 {
+                    self.close_color_picker();
+                }
+                cx.notify();
+                true
+            }
+            "right" => {
+                let next = (ix + 1) % Self::TOOLBAR_ITEM_COUNT;
+                self.toolbar_nav_index = Some(next);
+                if next != 5 {
+                    self.close_color_picker();
+                }
+                cx.notify();
+                true
+            }
+            "tab" => {
+                let next = if mods.shift {
+                    (ix + Self::TOOLBAR_ITEM_COUNT - 1) % Self::TOOLBAR_ITEM_COUNT
+                } else {
+                    (ix + 1) % Self::TOOLBAR_ITEM_COUNT
+                };
+                self.toolbar_nav_index = Some(next);
+                if next != 5 {
+                    self.close_color_picker();
+                }
+                cx.notify();
+                true
+            }
+            "home" => {
+                self.toolbar_nav_index = Some(0);
+                self.close_color_picker();
+                cx.notify();
+                true
+            }
+            "end" => {
+                self.toolbar_nav_index = Some(Self::TOOLBAR_ITEM_COUNT - 1);
+                self.close_color_picker();
+                cx.notify();
+                true
+            }
+            "up" => true,
+            "down" => {
+                if ix == 5 {
+                    self.show_color_picker = true;
+                    let first_row = if self.settings.text_color_presets.is_empty() { 1 } else { 0 };
+                    self.toolbar_color_nav = Some((first_row, 0));
+                } else {
+                    self.close_color_picker();
+                    self.clear_toolbar_nav();
+                }
+                cx.notify();
+                true
+            }
+            "enter" | "space" => {
+                self.activate_toolbar_item(ix, window, cx);
+                true
+            }
+            "escape" => {
+                if self.show_color_picker {
+                    self.close_color_picker();
+                } else {
+                    self.clear_toolbar_nav();
+                }
+                cx.notify();
+                true
+            }
+            _ => {
+                self.close_color_picker();
+                self.clear_toolbar_nav();
+                cx.notify();
+                false
+            }
+        }
+    }
+
+    fn activate_toolbar_item(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
+        match index {
+            0 => {
+                self.toolbar_keep_open = true;
+                self.run_command(EditorCommand::ToggleMark(MarkKind::Bold), cx);
+            }
+            1 => {
+                self.toolbar_keep_open = true;
+                self.run_command(EditorCommand::ToggleMark(MarkKind::Strikethrough), cx);
+            }
+            2 => {
+                self.toolbar_keep_open = true;
+                self.run_command(EditorCommand::ToggleMark(MarkKind::Italic), cx);
+            }
+            3 => {
+                self.toolbar_keep_open = true;
+                self.run_command(EditorCommand::ToggleMark(MarkKind::Underline), cx);
+            }
+            4 => {
+                self.toolbar_keep_open = true;
+                self.run_command(EditorCommand::ToggleMark(MarkKind::Code), cx);
+            }
+            5 => {
+                if self.show_color_picker {
+                    self.close_color_picker();
+                    self.toolbar_color_nav = None;
+                } else {
+                    self.show_color_picker = true;
+                    let first_row = if self.settings.text_color_presets.is_empty() { 1 } else { 0 };
+                    self.toolbar_color_nav = Some((first_row, 0));
+                }
+                cx.notify();
+            }
+            6 => {
+                self.clear_toolbar_nav();
+                self.link_editing = !self.link_editing;
+                if self.link_editing {
+                    let current = self
+                        .visual_editor
+                        .read(cx)
+                        .link_at_caret()
+                        .map(|u| u.to_string())
+                        .unwrap_or_default();
+                    let link_input = self.link_input.clone();
+                    window.defer(cx, move |window, cx| {
+                        link_input.update(cx, |input, cx| {
+                            input.set_value(current, window, cx);
+                            input.focus(window, cx);
+                        });
+                    });
+                }
+                cx.notify();
+            }
+            7 => {
+                self.clear_toolbar_nav();
+                self.open_search(window, cx);
+            }
+            8 => {
+                self.clear_toolbar_nav();
+                self.create_or_focus_annotation(window, cx);
+            }
+            9 => {
+                self.clear_toolbar_nav();
+                if let Some(text) = self.visual_editor.read(cx).selected_plain_text() {
+                    let pane_bounds = self.scroll.bounds();
+                    let anchor = self
+                        .visual_editor
+                        .read(cx)
+                        .selection_window_bounds()
+                        .map(|b| {
+                            let toolbar_w = px(420.);
+                            let rel_x = (b.center().x - pane_bounds.origin.x - toolbar_w / 2.)
+                                .max(px(12.))
+                                .min((pane_bounds.size.width - toolbar_w - px(12.)).max(px(12.)));
+                            let raw_y = b.origin.y - pane_bounds.origin.y - px(48.);
+                            let rel_y = if raw_y >= px(8.) {
+                                raw_y
+                            } else {
+                                b.bottom() - pane_bounds.origin.y + px(8.)
+                            };
+                            point(rel_x, rel_y + px(44.))
+                        });
+                    crate::translate::TranslatePopover::open_and_translate(
+                        self,
+                        text,
+                        anchor,
+                        cx,
+                        |this| &mut this.translate,
+                    );
+                }
+            }
+            10 => {
+                self.clear_toolbar_nav();
+                if let Some(text) = self.visual_editor.read(cx).selected_plain_text()
+                    && !text.trim().is_empty()
+                {
+                    cx.emit(MarkdownEvent::AskAi(text));
+                }
+            }
+            11 => {
+                self.clear_toolbar_nav();
+                let visual = self.visual_editor.read(cx);
+                let quote_pair = visual.selected_quote_and_occurrence().or_else(|| {
+                    visual
+                        .selected_plain_text()
+                        .filter(|s| !s.trim().is_empty())
+                        .map(|s| (s, 0))
+                });
+                if let Some((quote, occurrence)) = quote_pair {
+                    let (heading_path, line_hint) = self.active_heading_context();
+                    cx.emit(MarkdownEvent::SendToCanvas {
+                        quote,
+                        occurrence,
+                        heading_path,
+                        line_hint,
+                    });
+                }
+            }
+            _ => {}
+        }
+    }
+
     fn render_floating_selection_toolbar(
         &self,
         pane_origin: Point<Pixels>,
         pane_size: Size<Pixels>,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
-        if self.source {
+        if self.source || !self.toolbar_ready || self.formula_editor.is_some() {
             return None;
         }
         let editor = self.visual_editor.read(cx);
+        if editor.is_pointer_dragging() {
+            return None;
+        }
         let sel_bounds = editor.selection_window_bounds()?;
         let marks = editor.model().active_marks();
+        let palette = crate::theme::palette();
 
-        let rel_x = (sel_bounds.origin.x - pane_origin.x - px(40.))
+        let toolbar_w = px(420.);
+        let rel_x = (sel_bounds.center().x - pane_origin.x - toolbar_w / 2.)
             .max(px(12.))
-            .min((pane_size.width - px(560.)).max(px(12.)));
+            .min((pane_size.width - toolbar_w - px(12.)).max(px(12.)));
         let raw_y = sel_bounds.origin.y - pane_origin.y - px(48.);
-        let rel_y = if raw_y < px(8.) {
-            sel_bounds.bottom() - pane_origin.y + px(8.)
-        } else {
+        let placed_above = raw_y >= px(8.);
+        let rel_y = if placed_above {
             raw_y
+        } else {
+            sel_bounds.bottom() - pane_origin.y + px(8.)
         };
 
-        let tool_btn = |id: &'static str,
-                        active: bool,
-                        content: AnyElement,
-                        on_click: Box<dyn Fn(&ClickEvent, &mut Window, &mut App) + 'static>| {
+        let accent_bg = palette.accent_alpha(0.16);
+        let accent_hover = palette.accent_alpha(0.24);
+        let accent_active = palette.accent_alpha(0.32);
+        let accent_fg = gpui_kit::rgb(palette.accent);
+        let text_fg = gpui_kit::rgb(palette.text);
+        let hover_bg = gpui_kit::rgb(palette.hover);
+        let pressed_bg = gpui_kit::rgb(palette.pressed);
+        let nav_focus = if self.toolbar_color_nav.is_none() {
+            self.toolbar_nav_index
+        } else {
+            None
+        };
+
+        let tool_btn = move |id: &'static str,
+                             btn_idx: usize,
+                             active: bool,
+                             content: AnyElement,
+                             on_click: Box<dyn Fn(&ClickEvent, &mut Window, &mut App) + 'static>| {
+            let focused = nav_focus == Some(btn_idx);
             div()
                 .id(id)
                 .w(px(28.))
@@ -3019,22 +3516,29 @@ impl MarkdownPane {
                 .justify_center()
                 .cursor_pointer()
                 .when(active, |s| {
-                    s.bg(rgb(0xe0ecff))
-                        .text_color(rgb(0x1d4ed8))
-                        .hover(|h| h.bg(rgb(0xd0e6ff)))
-                        .active(|a| a.bg(rgb(0xb9d8fb)))
+                    s.bg(accent_bg)
+                        .text_color(accent_fg)
+                        .hover(move |h| h.bg(accent_hover))
+                        .active(move |a| a.bg(accent_active))
                 })
                 .when(!active, |s| {
-                    s.text_color(rgb(0x1f2328))
-                        .hover(|h| h.bg(rgb(0xf2f3f5)))
-                        .active(|a| a.bg(rgb(crate::ui::PRESSED_BG)))
+                    s.text_color(text_fg)
+                        .hover(move |h| h.bg(hover_bg))
+                        .active(move |a| a.bg(pressed_bg))
+                })
+                .when(focused, |s| {
+                    s.bg(accent_bg)
+                        .text_color(accent_fg)
+                        .border_1()
+                        .border_color(accent_fg)
                 })
                 .child(content)
                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                 .on_click(on_click)
         };
 
-        let sep = || div().w(px(1.)).h(px(16.)).mx_0p5().bg(rgb(0xe5e6eb));
+        let divider_color = palette.divider();
+        let sep = move || div().w(px(1.)).h(px(16.)).mx_0p5().bg(divider_color);
 
         let active_hl_rgb = HIGHLIGHT_COLORS
             .iter()
@@ -3047,10 +3551,10 @@ impl MarkdownPane {
             .h(px(38.))
             .px_2()
             .rounded(px(19.))
-            .bg(rgb(0xffffff))
+            .bg(palette.elevated_surface())
             .border_1()
-            .border_color(rgb(0xe2e4e8))
-            .shadow_md()
+            .border_color(palette.card_border())
+            .shadow(palette.popover_shadow())
             .flex()
             .items_center()
             .gap_0p5()
@@ -3058,45 +3562,55 @@ impl MarkdownPane {
             // 1. B / S / I / U / <>
             .child(tool_btn(
                 "ft-bold",
+                0,
                 marks.has(MarkKind::Bold),
                 crate::ui::icon(IconName::Bold).into_any_element(),
                 Box::new(cx.listener(|pane, _, window, cx| {
+                    pane.toolbar_keep_open = true;
                     pane.run_command(EditorCommand::ToggleMark(MarkKind::Bold), cx);
                     pane.defer_focus_visual(window, cx);
                 })),
             ))
             .child(tool_btn(
                 "ft-strike",
+                1,
                 marks.has(MarkKind::Strikethrough),
                 crate::ui::icon(IconName::Strikethrough).into_any_element(),
                 Box::new(cx.listener(|pane, _, window, cx| {
+                    pane.toolbar_keep_open = true;
                     pane.run_command(EditorCommand::ToggleMark(MarkKind::Strikethrough), cx);
                     pane.defer_focus_visual(window, cx);
                 })),
             ))
             .child(tool_btn(
                 "ft-italic",
+                2,
                 marks.has(MarkKind::Italic),
                 crate::ui::icon(IconName::Italic).into_any_element(),
                 Box::new(cx.listener(|pane, _, window, cx| {
+                    pane.toolbar_keep_open = true;
                     pane.run_command(EditorCommand::ToggleMark(MarkKind::Italic), cx);
                     pane.defer_focus_visual(window, cx);
                 })),
             ))
             .child(tool_btn(
                 "ft-underline",
+                3,
                 marks.has(MarkKind::Underline),
                 crate::ui::icon(IconName::Underline).into_any_element(),
                 Box::new(cx.listener(|pane, _, window, cx| {
+                    pane.toolbar_keep_open = true;
                     pane.run_command(EditorCommand::ToggleMark(MarkKind::Underline), cx);
                     pane.defer_focus_visual(window, cx);
                 })),
             ))
             .child(tool_btn(
                 "ft-code",
+                4,
                 marks.has(MarkKind::Code),
                 crate::ui::icon(IconName::Code).into_any_element(),
                 Box::new(cx.listener(|pane, _, window, cx| {
+                    pane.toolbar_keep_open = true;
                     pane.run_command(EditorCommand::ToggleMark(MarkKind::Code), cx);
                     pane.defer_focus_visual(window, cx);
                 })),
@@ -3109,13 +3623,16 @@ impl MarkdownPane {
                     .w(px(28.))
                     .h(px(26.))
                     .rounded(px(5.))
-                    .bg(if self.show_color_picker || marks.color().is_some() || marks.highlight().is_some() {
-                        rgb(0xe8f3ff)
+                    .bg(if self.show_color_picker || marks.color().is_some() || marks.highlight().is_some() || nav_focus == Some(5) {
+                        accent_bg
                     } else {
-                        rgb(0xf2f3f5)
+                        hover_bg
                     })
-                    .hover(|s| s.bg(rgb(0xd0e6ff)))
-                    .active(|s| s.bg(rgb(0xb9d8fb)))
+                    .when(nav_focus == Some(5), |s| {
+                        s.border_1().border_color(accent_fg)
+                    })
+                    .hover(move |s| s.bg(accent_hover))
+                    .active(move |s| s.bg(accent_active))
                     .flex()
                     .flex_col()
                     .items_center()
@@ -3125,7 +3642,7 @@ impl MarkdownPane {
                         div()
                             .text_xs()
                             .font_semibold()
-                            .text_color(marks.color().unwrap_or_else(|| rgb(0x165dff).into()))
+                            .text_color(marks.color().unwrap_or_else(|| accent_fg.into()))
                             .child("A"),
                     )
                     .child(
@@ -3148,9 +3665,11 @@ impl MarkdownPane {
             // 5. Link
             .child(tool_btn(
                 "ft-link",
+                6,
                 marks.has(MarkKind::Link) || self.link_editing,
                 crate::ui::icon(IconName::Link).into_any_element(),
                 Box::new(cx.listener(|pane, _, window, cx| {
+                    pane.clear_toolbar_nav();
                     pane.link_editing = !pane.link_editing;
                     if pane.link_editing {
                         let current = pane
@@ -3174,27 +3693,33 @@ impl MarkdownPane {
             // 6. Search selected text
             .child(tool_btn(
                 "ft-search",
+                7,
                 self.search_open,
                 crate::ui::icon(IconName::Search).into_any_element(),
                 Box::new(cx.listener(|pane, _, window, cx| {
+                    pane.clear_toolbar_nav();
                     pane.open_search(window, cx);
                 })),
             ))
             // 7. Add Comment / Annotation (💬+)
             .child(tool_btn(
                 "ft-comment",
+                8,
                 self.active_annotation_id.is_some(),
                 crate::ui::icon(IconName::MessageSquarePlus).into_any_element(),
                 Box::new(cx.listener(|pane, _, window, cx| {
+                    pane.clear_toolbar_nav();
                     pane.create_or_focus_annotation(window, cx);
                 })),
             ))
             // 9. Translate selection
             .child(tool_btn(
                 "ft-translate",
+                9,
                 self.translate.is_open(),
                 crate::ui::icon(IconName::Languages).into_any_element(),
                 Box::new(cx.listener(move |pane, _, window, cx| {
+                    pane.clear_toolbar_nav();
                     if let Some(text) = pane.visual_editor.read(cx).selected_plain_text() {
                         let anchor = point(rel_x, rel_y + px(44.));
                         crate::translate::TranslatePopover::open_and_translate(
@@ -3211,9 +3736,11 @@ impl MarkdownPane {
             // 10. Ask AI (问 AI)
             .child(tool_btn(
                 "ft-ask-ai",
+                10,
                 false,
                 crate::ui::icon(IconName::Sparkles).into_any_element(),
                 Box::new(cx.listener(move |pane, _, window, cx| {
+                    pane.clear_toolbar_nav();
                     if let Some(text) = pane.visual_editor.read(cx).selected_plain_text()
                         && !text.trim().is_empty()
                     {
@@ -3225,9 +3752,11 @@ impl MarkdownPane {
             // 11. Send to Canvas (添加到画布)
             .child(tool_btn(
                 "ft-send-to-canvas",
+                11,
                 false,
                 crate::ui::icon(IconName::LayoutGrid).into_any_element(),
                 Box::new(cx.listener(move |pane, _, _window, cx| {
+                    pane.clear_toolbar_nav();
                     let visual = pane.visual_editor.read(cx);
                     let quote_pair = visual
                         .selected_quote_and_occurrence()
@@ -3258,8 +3787,12 @@ impl MarkdownPane {
             .gap_1p5()
             .child(crate::ui::popover_enter(
                 pill,
-                "md-floating-toolbar-enter",
-                crate::ui::PopoverDirection::Fade,
+                ("md-floating-toolbar-enter", self.toolbar_generation),
+                if placed_above {
+                    crate::ui::PopoverDirection::Up
+                } else {
+                    crate::ui::PopoverDirection::Down
+                },
             ));
 
         if self.show_color_picker {
@@ -3273,12 +3806,15 @@ impl MarkdownPane {
                 let rgb_val = crate::model::parse_rgb_hex(hex).unwrap_or(0x1f2328);
                 let selected = current_text_hex.as_deref() == Some(hex.as_str());
                 let editing_this = self.color_hex_editing == Some(Some(ix));
-                let ring = if editing_this {
+                let kb_focused = self.toolbar_color_nav == Some((0, ix));
+                let ring = if kb_focused {
+                    accent_fg
+                } else if editing_this {
                     rgb(0x165dff)
                 } else if selected {
-                    rgb(0x1f2328)
+                    text_fg
                 } else {
-                    rgb(0xffffff)
+                    gpui_kit::rgb(palette.surface)
                 };
                 div()
                     .id(SharedString::from(format!("md-text-color-swatch-{ix}")))
@@ -3325,15 +3861,17 @@ impl MarkdownPane {
                         if pane.color_preset_editing {
                             pane.open_color_hex_editor(Some(ix), hex_owned.clone(), window, cx);
                         } else {
+                            pane.toolbar_keep_open = true;
                             pane.apply_text_color(&hex_owned, cx);
                             pane.defer_focus_visual(window, cx);
                         }
                     }))
             });
 
-            let hl_swatches = HIGHLIGHT_COLORS.iter().map(|(name, _, hex)| {
+            let hl_swatches = HIGHLIGHT_COLORS.iter().enumerate().map(|(ix, (name, _, hex))| {
                 let cname = (*name).to_owned();
                 let selected = self.active_highlight_color == *name;
+                let kb_focused = self.toolbar_color_nav == Some((1, ix));
                 div()
                     .id(SharedString::from(format!("md-hl-swatch-{name}")))
                     .w(px(22.))
@@ -3341,13 +3879,16 @@ impl MarkdownPane {
                     .rounded(px(11.))
                     .bg(gpui_kit::rgb(*hex))
                     .border_2()
-                    .border_color(if selected {
-                        rgb(0x1f2328)
+                    .border_color(if kb_focused {
+                        accent_fg
+                    } else if selected {
+                        text_fg
                     } else {
-                        rgb(0xffffff)
+                        gpui_kit::rgb(palette.surface)
                     })
                     .cursor_pointer()
                     .on_click(cx.listener(move |pane, _, window, cx| {
+                        pane.toolbar_keep_open = true;
                         pane.apply_highlight_color(&cname, cx);
                         pane.defer_focus_visual(window, cx);
                     }))
@@ -3362,10 +3903,10 @@ impl MarkdownPane {
                     .px_3()
                     .py_2p5()
                     .rounded(px(10.))
-                    .bg(rgb(0xffffff))
+                    .bg(palette.elevated_surface())
                     .border_1()
-                    .border_color(rgb(0xe2e4e8))
-                    .shadow_md()
+                    .border_color(palette.card_border())
+                    .shadow(palette.popover_shadow())
                     .flex()
                     .flex_col()
                     .gap_2()

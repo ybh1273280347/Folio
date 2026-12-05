@@ -13,11 +13,13 @@ use gpui::SharedString;
 use super::{
     command::CommandError,
     document::{DocumentRef, EditorDocument},
+    id::BlockId,
     import::parse_document,
     kind::BlockKind,
     marks::{MarkKind, MarkSet, MarkState},
     position::BlockPosition,
     selection::{BlockSelection, SelectionError},
+    step::{DetachedBlock, DetachedContent, Step},
     transaction::{EditOrigin, Transaction, TransactionBuilder},
     undo::BlockUndoManager,
 };
@@ -198,32 +200,48 @@ impl BlockEditorModel {
         self.history.can_redo()
     }
 
+    /// Compute the next strictly larger semantic selection rung (word -> pair ->
+    /// inline format -> sentence -> leaf -> ancestor container -> document).
+    pub fn next_expanded_selection(&self) -> Option<BlockSelection> {
+        crate::state::next_expanded_selection(&self.doc, &self.selection)
+    }
+
     /// Undo one group; returns whether anything changed.
     pub fn undo(&mut self) -> bool {
-        let Some(entry) = self.history.pop_undo() else {
-            return false;
-        };
+        self.undo_with_spans().is_some()
+    }
+
+    /// Undo one group and return the affected `(BlockId, byte_range)` spans in the
+    /// resulting document for directional visual feedback.
+    pub(crate) fn undo_with_spans(&mut self) -> Option<Vec<(BlockId, std::ops::Range<usize>)>> {
+        let entry = self.history.pop_undo()?;
         if Transaction::replay(&entry.inverse, &mut self.doc).is_err() {
-            return false;
+            return None;
         }
+        let spans = extract_step_spans(&entry.inverse, &self.doc);
         self.selection = self.valid_or_start(entry.selection_before.clone());
         self.stored_marks = None;
         self.history.push_redo(entry);
-        true
+        Some(spans)
     }
 
     /// Redo one group; returns whether anything changed.
     pub fn redo(&mut self) -> bool {
-        let Some(entry) = self.history.pop_redo() else {
-            return false;
-        };
+        self.redo_with_spans().is_some()
+    }
+
+    /// Redo one group and return the affected `(BlockId, byte_range)` spans in the
+    /// resulting document for directional visual feedback.
+    pub(crate) fn redo_with_spans(&mut self) -> Option<Vec<(BlockId, std::ops::Range<usize>)>> {
+        let entry = self.history.pop_redo()?;
         if Transaction::replay(&entry.steps, &mut self.doc).is_err() {
-            return false;
+            return None;
         }
+        let spans = extract_step_spans(&entry.steps, &self.doc);
         self.selection = self.valid_or_start(entry.selection_after.clone());
         self.stored_marks = None;
         self.history.push_undo(entry);
-        true
+        Some(spans)
     }
 
     fn valid_or_start(&self, selection: BlockSelection) -> BlockSelection {
@@ -277,4 +295,116 @@ impl BlockEditorModel {
     pub(crate) fn doc(&self) -> &EditorDocument {
         &self.doc
     }
+}
+
+/// Collect post-replay `(BlockId, byte_range)` spans touched by `steps` for
+/// directional pulse feedback. Pure deletion spans fall back to the surviving
+/// adjacent character so the user still sees where text disappeared.
+fn extract_step_spans(steps: &[Step], doc: &EditorDocument) -> Vec<(BlockId, std::ops::Range<usize>)> {
+    let mut out: Vec<(BlockId, std::ops::Range<usize>)> = Vec::new();
+    let push_merged = |out: &mut Vec<(BlockId, std::ops::Range<usize>)>, block: BlockId, range: std::ops::Range<usize>| {
+        if let Some((_, existing)) = out
+            .iter_mut()
+            .find(|(b, r)| *b == block && range.start <= r.end && r.start <= range.end)
+        {
+            existing.start = existing.start.min(range.start);
+            existing.end = existing.end.max(range.end);
+        } else {
+            out.push((block, range));
+        }
+    };
+    let collect_leaves = |block: BlockId, doc: &EditorDocument, out: &mut Vec<(BlockId, std::ops::Range<usize>)>| {
+        let mut stack = vec![block];
+        while let Some(id) = stack.pop() {
+            if let Some(text) = doc.leaf_text(id) {
+                push_merged(out, id, 0..text.len());
+            } else {
+                for &child in doc.children(id).iter().rev() {
+                    stack.push(child);
+                }
+            }
+        }
+    };
+    let collect_detached_leaves = |blocks: &[DetachedBlock], doc: &EditorDocument, out: &mut Vec<(BlockId, std::ops::Range<usize>)>| {
+        let mut stack: Vec<&DetachedBlock> = blocks.iter().rev().collect();
+        while let Some(b) = stack.pop() {
+            match &b.content {
+                DetachedContent::Leaf(_) => {
+                    if let Some(text) = doc.leaf_text(b.id) {
+                        push_merged(out, b.id, 0..text.len());
+                    }
+                }
+                DetachedContent::Children(children) => {
+                    for child in children.iter().rev() {
+                        stack.push(child);
+                    }
+                }
+            }
+        }
+    };
+    let clamp_or_neighbor = |text: &str, start: usize, end: usize| -> std::ops::Range<usize> {
+        let len = text.len();
+        let mut s = start.min(len);
+        while s > 0 && !text.is_char_boundary(s) {
+            s -= 1;
+        }
+        let mut e = end.min(len);
+        while e < len && !text.is_char_boundary(e) {
+            e += 1;
+        }
+        if s < e {
+            return s..e;
+        }
+        if s > 0
+            && let Some((prev, _)) = text[..s].char_indices().next_back()
+        {
+            return prev..s;
+        }
+        if s < len
+            && let Some(ch) = text[s..].chars().next()
+        {
+            return s..s + ch.len_utf8();
+        }
+        0..0
+    };
+
+    for step in steps {
+        match step {
+            Step::ReplaceText { block, range, insert } => {
+                if let Some(text) = doc.leaf_text(*block) {
+                    let span = clamp_or_neighbor(text, range.start, range.start + insert.len());
+                    push_merged(&mut out, *block, span);
+                }
+            }
+            Step::ReplacePlain { block, range, insert } => {
+                if let Some(text) = doc.leaf_text(*block) {
+                    let span = clamp_or_neighbor(text, range.start, range.start + insert.len());
+                    push_merged(&mut out, *block, span);
+                }
+            }
+            Step::InsertBlocks { blocks, .. } => {
+                collect_detached_leaves(blocks, doc, &mut out);
+            }
+            Step::SetKind { block, .. } => {
+                collect_leaves(*block, doc, &mut out);
+            }
+            Step::RemoveBlocks { parent, range } => {
+                let children = doc.children(*parent);
+                if let Some(&neighbor) = children
+                    .get(range.start)
+                    .or_else(|| range.start.checked_sub(1).and_then(|i| children.get(i)))
+                {
+                    let mut tmp = Vec::new();
+                    collect_leaves(neighbor, doc, &mut tmp);
+                    if let Some((leaf_id, _)) = tmp.first()
+                        && let Some(text) = doc.leaf_text(*leaf_id)
+                    {
+                        let span = clamp_or_neighbor(text, 0, 0);
+                        push_merged(&mut out, *leaf_id, span);
+                    }
+                }
+            }
+        }
+    }
+    out
 }

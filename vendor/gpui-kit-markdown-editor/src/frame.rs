@@ -141,6 +141,45 @@ impl LeafGeom {
     pub(crate) fn atom_bounds(&self, start: usize) -> Option<Bounds<Pixels>> {
         self.geometry.as_ref()?.atom_bounds(start)
     }
+
+    /// Visual line boxes covering `range` in window coordinates (for directional
+    /// pulse highlights and armed-structure outlines).
+    pub(crate) fn range_rects(&self, range: Range<usize>) -> Vec<Bounds<Pixels>> {
+        if self.info.atomic || self.geometry.is_none() {
+            return vec![self.bounds];
+        }
+        let line_h = self.line_height();
+        let caret_h = self.caret_height();
+        let y_pad = (line_h - caret_h) / 2.;
+        if range.is_empty() {
+            let p = self.caret_point(range.start);
+            return vec![Bounds::new(point(p.x, p.y + y_pad), size(px(4.), caret_h))];
+        }
+        let p0 = self.caret_point(range.start);
+        let p1 = self.caret_point(range.end);
+        if (p1.y - p0.y).abs() < line_h * 0.5 {
+            let left = p0.x.min(p1.x);
+            let width = (p1.x - p0.x).abs().max(px(6.));
+            return vec![Bounds::new(point(left, p0.y + y_pad), size(width, caret_h))];
+        }
+        let mut out = Vec::new();
+        let first_w = (self.bounds.right() - p0.x).max(px(6.));
+        out.push(Bounds::new(point(p0.x, p0.y + y_pad), size(first_w, caret_h)));
+        let mut y = p0.y + line_h;
+        while y + line_h * 0.5 < p1.y {
+            out.push(Bounds::new(
+                point(self.bounds.left(), y + y_pad),
+                size(self.bounds.size.width.max(px(6.)), caret_h),
+            ));
+            y += line_h;
+        }
+        let last_w = (p1.x - self.bounds.left()).max(px(6.));
+        out.push(Bounds::new(
+            point(self.bounds.left(), p1.y + y_pad),
+            size(last_w, caret_h),
+        ));
+        out
+    }
 }
 
 /// The last complete frame's leaf geometry, in document order.

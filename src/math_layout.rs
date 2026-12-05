@@ -259,7 +259,23 @@ impl MathLayout {
         });
     }
     pub fn paint(&self, origin: Point<Pixels>, scale: f32, window: &mut Window, cx: &App) {
+        self.paint_with_alpha(origin, scale, 1.0, window, cx);
+    }
+    pub fn paint_with_alpha(
+        &self,
+        origin: Point<Pixels>,
+        scale: f32,
+        alpha: f32,
+        window: &mut Window,
+        cx: &App,
+    ) {
         let main = cx.text_system().resolve_font(&font(self.font.family()));
+        let default_color = window.text_style().color;
+        let tint = |color: Option<Hsla>| {
+            let mut c = color.unwrap_or(default_color);
+            c.a *= alpha;
+            c
+        };
         for op in &self.operations {
             match *op {
                 Operation::Glyph {
@@ -281,7 +297,7 @@ impl MathLayout {
                             face,
                             GlyphId(id.into()),
                             px(size * scale),
-                            color.unwrap_or(window.text_style().color),
+                            tint(color),
                         )
                         .expect("native formula glyph paints");
                 }
@@ -296,7 +312,7 @@ impl MathLayout {
                         origin + point(px(x * scale), px(y * scale)),
                         size(px(width * scale), px(height * scale)),
                     ),
-                    color.unwrap_or(window.text_style().color),
+                    tint(color),
                 )),
                 Operation::Line {
                     x1,
@@ -309,7 +325,7 @@ impl MathLayout {
                     let mut path = PathBuilder::stroke(px(thickness * scale));
                     path.move_to(origin + point(px(x1 * scale), px(y1 * scale)));
                     path.line_to(origin + point(px(x2 * scale), px(y2 * scale)));
-                    window.paint_path(path.build().expect("formula line"), color.unwrap_or(window.text_style().color));
+                    window.paint_path(path.build().expect("formula line"), tint(color));
                 }
             }
         }
