@@ -1563,72 +1563,62 @@ impl Render for MarkdownPane {
                     let palette = crate::theme::palette();
                     let preview_bg = gpui_kit::rgb(palette.background);
                     let preview_border = palette.card_border();
-                    let muted_ink = gpui_kit::rgb(palette.muted);
-                    let accent_ink = gpui_kit::rgb(palette.accent);
                     let (preview_body, is_stale) = match preview {
                         MathPreview::Ready(layout) => {
-                            let width = (layout.width * scale).ceil() + 2.;
-                            let height = (layout.height * scale).ceil() + 2.;
+                            let width = (layout.width * scale).ceil() + 4.;
+                            let height = (layout.height * scale).ceil() + 6.;
                             (
-                                canvas(
-                                    |_, _, _| (),
-                                    move |bounds, _, window, cx| {
-                                        layout.paint_with_alpha(bounds.origin, scale, 1.0, window, cx)
-                                    },
-                                )
-                                .w(px(width))
-                                .h(px(height))
-                                .into_any_element(),
+                                Some(
+                                    canvas(
+                                        |_, _, _| (),
+                                        move |bounds, _, window, cx| {
+                                            layout.paint_with_alpha(
+                                                bounds.origin,
+                                                scale,
+                                                1.0,
+                                                window,
+                                                cx,
+                                            )
+                                        },
+                                    )
+                                    .w(px(width))
+                                    .h(px(height))
+                                    .into_any_element(),
+                                ),
                                 false,
                             )
                         }
                         MathPreview::Stale(layout) => {
-                            let width = (layout.width * scale).ceil() + 2.;
-                            let height = (layout.height * scale).ceil() + 2.;
+                            let width = (layout.width * scale).ceil() + 4.;
+                            let height = (layout.height * scale).ceil() + 6.;
                             (
-                                canvas(
-                                    |_, _, _| (),
-                                    move |bounds, _, window, cx| {
-                                        layout.paint_with_alpha(bounds.origin, scale, 0.42, window, cx)
-                                    },
-                                )
-                                .w(px(width))
-                                .h(px(height))
-                                .into_any_element(),
+                                Some(
+                                    canvas(
+                                        |_, _, _| (),
+                                        move |bounds, _, window, cx| {
+                                            layout.paint_with_alpha(
+                                                bounds.origin,
+                                                scale,
+                                                0.42,
+                                                window,
+                                                cx,
+                                            )
+                                        },
+                                    )
+                                    .w(px(width))
+                                    .h(px(height))
+                                    .into_any_element(),
+                                ),
                                 true,
                             )
                         }
-                        MathPreview::Empty => (
-                            div()
-                                .text_xs()
-                                .italic()
-                                .text_color(muted_ink)
-                                .child("输入 LaTeX 公式…")
-                                .into_any_element(),
-                            false,
-                        ),
-                        MathPreview::Pending => (
-                            div()
-                                .text_xs()
-                                .italic()
-                                .text_color(muted_ink)
-                                .child(crate::i18n::media::MATH_PENDING.get())
-                                .into_any_element(),
-                            false,
-                        ),
-                        MathPreview::Failed => (
-                            div()
-                                .text_xs()
-                                .italic()
-                                .text_color(muted_ink)
-                                .child("继续输入以完成公式语法…")
-                                .into_any_element(),
-                            true,
-                        ),
+                        MathPreview::Empty | MathPreview::Pending | MathPreview::Failed => {
+                            (None, false)
+                        }
                     };
-                    let editor_for_key = editor.clone();
-                    let editor_for_apply = editor.clone();
-                    // Block the underlying editor's mouse handler while the formula input is open.
+                    // Block the underlying editor's mouse handler while the formula input is open,
+                    // and intercept Escape / Ctrl+Enter in capture phase before Editor or Workspace
+                    // actions (Escape / Dismiss / Compile) can consume them.
                     pane.child(crate::ui::modal_overlay(
                         crate::i18n::markdown::EDIT_FORMULA_TITLE.get(),
                         None,
@@ -1636,38 +1626,52 @@ impl Render for MarkdownPane {
                             .flex()
                             .flex_col()
                             .gap_3()
-                            .on_key_down(cx.listener(move |pane, ev: &KeyDownEvent, window, cx| {
-                                if ev.keystroke.key == "escape" {
-                                    pane.formula_editor = None;
-                                    pane.defer_focus_visual(window, cx);
-                                    cx.notify();
+                            .capture_action(cx.listener(
+                                |pane, _: &gpui_kit::base::input::Escape, window, cx| {
+                                    pane.cancel_formula_editor(window, cx);
                                     cx.stop_propagation();
-                                } else if ev.keystroke.key == "enter"
-                                    && (ev.keystroke.modifiers.control || ev.keystroke.modifiers.platform)
-                                {
-                                    let latex = editor_for_key.read(cx).value().to_string();
-                                    let source = if display {
-                                        format!("$$\n{latex}\n$$")
-                                    } else {
-                                        format!("${latex}$")
-                                    };
-                                    pane.visual_editor.update(cx, |editor, cx| {
-                                        editor.replace_selected_markdown(&source, cx);
-                                    });
-                                    pane.defer_focus_visual(window, cx);
-                                    pane.formula_editor = None;
-                                    cx.notify();
+                                },
+                            ))
+                            .capture_action(cx.listener(
+                                |pane, _: &crate::workspace::Dismiss, window, cx| {
+                                    pane.cancel_formula_editor(window, cx);
                                     cx.stop_propagation();
-                                }
-                            }))
+                                },
+                            ))
+                            .capture_action(cx.listener(
+                                |pane, action: &gpui_kit::base::input::Enter, window, cx| {
+                                    if action.secondary {
+                                        pane.apply_formula_editor(window, cx);
+                                        cx.stop_propagation();
+                                    }
+                                },
+                            ))
+                            .capture_action(cx.listener(
+                                |pane, _: &crate::workspace::Compile, window, cx| {
+                                    pane.apply_formula_editor(window, cx);
+                                    cx.stop_propagation();
+                                },
+                            ))
+                            .capture_key_down(cx.listener(
+                                |pane, ev: &KeyDownEvent, window, cx| {
+                                    if ev.keystroke.key == "escape" {
+                                        pane.cancel_formula_editor(window, cx);
+                                        cx.stop_propagation();
+                                    } else if ev.keystroke.key == "enter"
+                                        && (ev.keystroke.modifiers.control
+                                            || ev.keystroke.modifiers.platform)
+                                    {
+                                        pane.apply_formula_editor(window, cx);
+                                        cx.stop_propagation();
+                                    }
+                                },
+                            ))
                             .child(
                                 div()
-                                    .relative()
                                     .w_full()
-                                    .min_h(px(76.))
-                                    .max_h(px(140.))
+                                    .min_h(px(96.))
                                     .px_4()
-                                    .py_3()
+                                    .py_4()
                                     .rounded(px(8.))
                                     .bg(preview_bg)
                                     .border_1()
@@ -1680,22 +1684,7 @@ impl Render for MarkdownPane {
                                     .items_center()
                                     .justify_center()
                                     .overflow_hidden()
-                                    .child(preview_body)
-                                    .when(is_stale, |stage| {
-                                        stage.child(
-                                            div()
-                                                .absolute()
-                                                .top_1p5()
-                                                .right_2()
-                                                .flex()
-                                                .items_center()
-                                                .gap_1()
-                                                .text_size(px(10.))
-                                                .text_color(muted_ink)
-                                                .child(div().size(px(5.)).rounded_full().bg(accent_ink.opacity(0.45)))
-                                                .child("保底预览"),
-                                        )
-                                    }),
+                                    .children(preview_body),
                             )
                             .child(
                                 div().h(px(140.)).w_full().child(
@@ -1711,57 +1700,25 @@ impl Render for MarkdownPane {
                                 div()
                                     .flex()
                                     .items_center()
-                                    .justify_between()
+                                    .justify_end()
                                     .gap_2()
                                     .child(
-                                        div()
-                                            .text_size(px(11.))
-                                            .text_color(muted_ink)
-                                            .child("Ctrl+Enter 应用 · Esc 取消"),
+                                        crate::ui::button_secondary(
+                                            "cancel-formula",
+                                            crate::i18n::common::CANCEL.get(),
+                                        )
+                                        .on_click(cx.listener(|pane, _, window, cx| {
+                                            pane.cancel_formula_editor(window, cx);
+                                        })),
                                     )
                                     .child(
-                                        div()
-                                            .flex()
-                                            .items_center()
-                                            .gap_2()
-                                            .child(
-                                                crate::ui::button_secondary(
-                                                    "cancel-formula",
-                                                    crate::i18n::common::CANCEL.get(),
-                                                )
-                                                .on_click(cx.listener(|pane, _, window, cx| {
-                                                    pane.formula_editor = None;
-                                                    pane.defer_focus_visual(window, cx);
-                                                    cx.notify();
-                                                })),
-                                            )
-                                            .child(
-                                                crate::ui::button_primary(
-                                                    "apply-formula",
-                                                    crate::i18n::common::APPLY.get(),
-                                                )
-                                                .on_click(cx.listener(
-                                                    move |pane, _, window, cx| {
-                                                        let latex = editor_for_apply
-                                                            .read(cx)
-                                                            .value()
-                                                            .to_string();
-                                                        let source = if display {
-                                                            format!("$$\n{latex}\n$$")
-                                                        } else {
-                                                            format!("${latex}$")
-                                                        };
-                                                        pane.visual_editor.update(cx, |editor, cx| {
-                                                            editor.replace_selected_markdown(
-                                                                &source, cx,
-                                                            );
-                                                        });
-                                                        pane.defer_focus_visual(window, cx);
-                                                        pane.formula_editor = None;
-                                                        cx.notify();
-                                                    },
-                                                )),
-                                            ),
+                                        crate::ui::button_primary(
+                                            "apply-formula",
+                                            crate::i18n::common::APPLY.get(),
+                                        )
+                                        .on_click(cx.listener(|pane, _, window, cx| {
+                                            pane.apply_formula_editor(window, cx);
+                                        })),
                                     ),
                             ),
                     ))

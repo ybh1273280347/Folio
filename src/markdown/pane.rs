@@ -1147,6 +1147,10 @@ impl MarkdownPane {
                             editor.select_custom_node(|node| formula_id(node) == Some(*id), cx)
                         });
                         if selected {
+                            pane.toolbar_ready = false;
+                            pane.toolbar_rest_task = Task::ready(());
+                            pane.close_color_picker();
+                            pane.link_editing = false;
                             let editor = cx.new(|cx| {
                                 EditorState::new(window, cx)
                                     .line_number(false)
@@ -3038,13 +3042,37 @@ impl MarkdownPane {
         cx.notify();
     }
 
+    pub(super) fn apply_formula_editor(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(session) = self.formula_editor.take() else {
+            return;
+        };
+        let latex = session.editor.read(cx).value().to_string();
+        let source = if session.display {
+            format!("$$\n{latex}\n$$")
+        } else {
+            format!("${latex}$")
+        };
+        self.visual_editor.update(cx, |editor, cx| {
+            editor.replace_selected_markdown(&source, cx);
+        });
+        self.defer_focus_visual(window, cx);
+        cx.notify();
+    }
+
+    pub(super) fn cancel_formula_editor(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.formula_editor.take().is_some() {
+            self.defer_focus_visual(window, cx);
+            cx.notify();
+        }
+    }
+
     fn render_floating_selection_toolbar(
         &self,
         pane_origin: Point<Pixels>,
         pane_size: Size<Pixels>,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
-        if self.source || !self.toolbar_ready {
+        if self.source || !self.toolbar_ready || self.formula_editor.is_some() {
             return None;
         }
         let editor = self.visual_editor.read(cx);

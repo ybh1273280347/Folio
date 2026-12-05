@@ -883,12 +883,36 @@ impl BlockEditorModel {
         Ok(true)
     }
 
-    /// Whether the caret is in the last row of a table.
-    pub(crate) fn in_last_table_row(&self) -> bool {
-        self.current_cell().is_some_and(|(table, cell)| {
-            cell_coords(&self.doc, table, cell)
-                .is_some_and(|(r, _)| r + 1 == self.doc.children(table).len())
-        })
+    /// Up past the first row of a table: move to the end of the text leaf
+    /// before the table, creating an empty paragraph (one undo step) when
+    /// the table is the first child of its parent.
+    pub(crate) fn exit_table_above(&mut self) -> Result<bool, CommandError> {
+        let Some((table, _)) = self.current_cell() else {
+            return Ok(false);
+        };
+        let Some((parent, index)) = self.doc.index_in_parent(table) else {
+            return Ok(false);
+        };
+        if index > 0 {
+            let prev = self.doc.children(parent)[index - 1];
+            let leaves = self.doc.walk_leaves();
+            if let Some(&last_leaf) = leaves
+                .iter()
+                .rev()
+                .find(|&&id| id == prev || self.doc.path(id).contains(&prev))
+            {
+                let end = self.doc.leaf_len(last_leaf).unwrap_or(0);
+                self.set_selection(BlockSelection::caret(BlockPosition::new(last_leaf, end)))?;
+                return Ok(true);
+            }
+        }
+        let para = empty_paragraph();
+        let target = para.id;
+        self.transact(EditOrigin::Command("table_exit_above"), |tx| {
+            tx.insert(parent, index, vec![para])?;
+            Ok(Some(BlockSelection::caret(BlockPosition::new(target, 0))))
+        })?;
+        Ok(true)
     }
 
     /// The table input rule (D13): a paragraph `| a | b |` becomes a table

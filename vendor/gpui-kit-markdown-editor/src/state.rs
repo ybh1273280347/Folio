@@ -1377,12 +1377,34 @@ impl BlockEditorState {
         self.frame.borrow().caret_bounds(pos, self.style.caret_width())
     }
 
+    /// Whether the current selection covers only a single inline atom (e.g., inline
+    /// math formula or inline image), which should not trigger text-formatting chrome.
+    fn is_single_inline_atom_selected(&self) -> bool {
+        let BlockSelection::Text { anchor, head } = self.model.selection else {
+            return false;
+        };
+        if anchor.block != head.block || anchor.offset == head.offset {
+            return false;
+        }
+        let Some(inline) = self.model.doc.inline(anchor.block) else {
+            return false;
+        };
+        let lo = anchor.offset.min(head.offset);
+        let hi = anchor.offset.max(head.offset);
+        let Some(slice) = inline.text().get(lo..hi) else {
+            return false;
+        };
+        let mut chars = slice.chars();
+        chars.next() == Some(super::inline::ATOM_CHAR) && chars.next().is_none()
+    }
+
     /// Window-space bounds of the selected text or table cells.
-    /// Returns `None` during image resize, bare image selection, or table grip
-    /// interactions so the inline text formatting toolbar never pops over them.
+    /// Returns `None` during image resize, bare image/formula atom selection, or
+    /// table grip interactions so the inline text formatting toolbar never pops over them.
     pub fn selection_window_bounds(&self) -> Option<Bounds<Pixels>> {
         if self.is_image_resizing()
             || self.selected_image().is_some()
+            || self.is_single_inline_atom_selected()
             || self.table_menu.is_some()
             || self.is_table_interacting()
         {
@@ -3165,10 +3187,11 @@ impl BlockEditorState {
         let laid_out = frame.caret_bounds(head, self.style.caret_width());
         let x = laid_out.map(|caret| *self.goal_x.get_or_insert(caret.origin.x));
         let visual = x.and_then(|x| frame.vertical(head, x, down));
+        let current_table = super::table::table_of(&self.model.doc, head.block);
         if matches!(self.model.doc.kind(head.block), Some(super::kind::BlockKindData::HtmlTableCell(_)))
             && !visual.is_some_and(|position| position.block == head.block)
         {
-            let table = self.model.table_of(head.block).expect("HTML cell parent table");
+            let table = current_table.expect("HTML cell parent table");
             let grid = super::html_table_model::Grid::new(&self.model.doc, table);
             if let Some(cell) = grid.neighbour(head.block, true, down) {
                 let offset = frame.leaf(cell).zip(x).map_or(0, |(leaf, x)| {
@@ -3179,32 +3202,64 @@ impl BlockEditorState {
                 });
                 drop(frame);
                 self.move_to(BlockPosition::new(cell, offset), extend, cx);
+                return;
             }
-            return;
+            // At the top or bottom edge of an HTML table: fall through to escape the table.
         }
+        // When inside a table, the true model-adjacent leaf outside the table skips
+        // sibling cells in the same table rather than jumping sideways to the previous/next cell.
+        let outside_table = current_table.and_then(|table| {
+            if down {
+                leaves[ix + 1..]
+                    .iter()
+                    .find(|l| super::table::table_of(&self.model.doc, l.block) != Some(table))
+            } else {
+                leaves[..ix]
+                    .iter()
+                    .rev()
+                    .find(|l| super::table::table_of(&self.model.doc, l.block) != Some(table))
+            }
+        });
         let target = match (visual, adjacent) {
             // Within the block, or into the laid-out adjacent leaf.
             (Some(t), _) if t.block == head.block => t,
-            // Down past a table's last row leaves the table (D13).
-            _ if down && !extend && self.model.in_last_table_row() => {
-                drop(frame);
-                self.edit(
-                    EditOrigin::Command("table_exit"),
-                    |m| m.exit_table().map(|_| ()),
-                    cx,
-                );
-                return;
-            }
-            (Some(t), Some(next)) if t.block == next.block => t,
-            // Up/down inside a table goes to the cell above/below (cells of
-            // one table are laid out together).
+            // Up/down inside the same table goes to the cell above/below.
             (Some(t), _)
-                if super::table::table_of(&self.model.doc, head.block).is_some_and(|table| {
-                    super::table::table_of(&self.model.doc, t.block) == Some(table)
-                }) =>
+                if current_table.is_some()
+                    && super::table::table_of(&self.model.doc, t.block) == current_table =>
             {
                 t
             }
+            // Escaping past the top or bottom row of a table (Markdown or HTML).
+            (vis, _) if current_table.is_some() => {
+                if let Some(t) = vis
+                    && outside_table.is_some_and(|o| o.block == t.block)
+                {
+                    t
+                } else if let Some(o) = outside_table {
+                    let offset = if down { 0 } else { o.len };
+                    BlockPosition::new(o.block, offset)
+                } else if !extend {
+                    drop(frame);
+                    if down {
+                        self.edit(
+                            EditOrigin::Command("table_exit"),
+                            |m| m.exit_table().map(|_| ()),
+                            cx,
+                        );
+                    } else {
+                        self.edit(
+                            EditOrigin::Command("table_exit_above"),
+                            |m| m.exit_table_above().map(|_| ()),
+                            cx,
+                        );
+                    }
+                    return;
+                } else {
+                    return;
+                }
+            }
+            (Some(t), Some(next)) if t.block == next.block => t,
             // Into a culled (or not yet laid-out) leaf: model fallback.
             (_, Some(next)) => {
                 let offset = if down { 0 } else { next.len };
@@ -4789,6 +4844,15 @@ impl BlockEditorState {
         if !self.selection_ranges().is_empty() || self.model.doc.plain(pos.block).is_some() {
             return None;
         }
+        // Caret directly on a block-level display formula / custom object:
+        // arm the formula block itself before removing it.
+        if matches!(self.model.doc.kind(pos.block), Some(BlockKindData::Custom)) {
+            return Some(crate::support::ArmedDelete {
+                caret: pos,
+                forward,
+                target: crate::support::ArmedTarget::AdjacentBlock { block: pos.block },
+            });
+        }
         let inline = self.model.doc.inline(pos.block)?;
         let text = inline.text();
 
@@ -4870,27 +4934,6 @@ impl BlockEditorState {
             }
         }
 
-        // 3. Adjacent block-level display formula / image / custom object at block edge.
-        let at_edge = (!forward && pos.offset == 0) || (forward && pos.offset == text.len());
-        if at_edge && !self.model.doc.kind(pos.block).is_some_and(BlockKindData::is_table_cell) {
-            let leaves = self.model.doc.walk_leaves();
-            if let Some(ix) = leaves.iter().position(|id| *id == pos.block) {
-                let neighbour = if forward {
-                    leaves.get(ix + 1).copied()
-                } else {
-                    ix.checked_sub(1).and_then(|i| leaves.get(i).copied())
-                };
-                if let Some(block) = neighbour
-                    && matches!(self.model.doc.kind(block), Some(BlockKindData::Custom))
-                {
-                    return Some(crate::support::ArmedDelete {
-                        caret: pos,
-                        forward,
-                        target: crate::support::ArmedTarget::AdjacentBlock { block },
-                    });
-                }
-            }
-        }
         None
     }
 
@@ -4918,7 +4961,11 @@ impl BlockEditorState {
                     self.edit(origin, |m| m.delete(forward), cx);
                 }
                 crate::support::ArmedTarget::AdjacentBlock { block } => {
-                    self.delete_block_target(block, cx);
+                    if self.model.caret().is_some_and(|c| c.block == block) {
+                        self.edit(origin, |m| m.delete(forward), cx);
+                    } else {
+                        self.delete_block_target(block, cx);
+                    }
                 }
             }
             return true;

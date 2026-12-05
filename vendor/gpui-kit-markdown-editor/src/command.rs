@@ -764,9 +764,35 @@ impl BlockEditorModel {
                 }
             }
             let Some(inline) = doc.inline(pos.block) else {
-                // Caret on an atom or code block: delete the block.
+                // Caret on an atom block: remove it cleanly and keep the caret on an
+                // immediate neighbour so deleting a formula never jumps to the top.
+                let leaves = doc.walk_leaves();
+                let ix = leaves.iter().position(|id| *id == pos.block);
+                let prev_leaf = ix.and_then(|i| i.checked_sub(1).and_then(|p| leaves.get(p).copied()));
+                let next_leaf = ix.and_then(|i| leaves.get(i + 1).copied());
                 tx.remove_block(pos.block)?;
-                return Ok(None);
+                tx.normalize()?;
+                let target = if forward {
+                    next_leaf
+                        .filter(|id| tx.doc.get(*id).is_some())
+                        .map(|id| BlockPosition::new(id, 0))
+                        .or_else(|| {
+                            prev_leaf
+                                .filter(|id| tx.doc.get(*id).is_some())
+                                .map(|id| BlockPosition::new(id, tx.doc.leaf_len(id).unwrap_or(0)))
+                        })
+                } else {
+                    prev_leaf
+                        .filter(|id| tx.doc.get(*id).is_some())
+                        .map(|id| BlockPosition::new(id, tx.doc.leaf_len(id).unwrap_or(0)))
+                        .or_else(|| {
+                            next_leaf
+                                .filter(|id| tx.doc.get(*id).is_some())
+                                .map(|id| BlockPosition::new(id, 0))
+                        })
+                }
+                .unwrap_or_else(|| tx.doc.first_leaf_in(tx.doc.root));
+                return Ok(caret(target));
             };
             if !forward && pos.offset > 0 {
                 let prev = inline.prev_grapheme(pos.offset).unwrap_or(0);
@@ -827,7 +853,16 @@ impl BlockEditorModel {
                 (Some(_), None) if doc.plain(second).is_some() => {
                     Ok(caret(BlockPosition::new(second, 0)))
                 }
-                // The neighbour is an atom: remove it.
+                // Never delete a display formula / custom block from an adjacent line's
+                // edge: step onto the custom block instead so deletion stays explicit.
+                (None, Some(_)) if matches!(doc.kind(first), Some(BlockKindData::Custom)) => {
+                    let len = doc.leaf_len(first).unwrap_or(0);
+                    Ok(caret(BlockPosition::new(first, len)))
+                }
+                (Some(_), None) if matches!(doc.kind(second), Some(BlockKindData::Custom)) => {
+                    Ok(caret(BlockPosition::new(second, 0)))
+                }
+                // The neighbour is another atom (e.g. horizontal rule): remove it.
                 _ => {
                     let other = if forward { second } else { first };
                     tx.remove_block(other)?;
