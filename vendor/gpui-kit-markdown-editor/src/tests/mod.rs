@@ -4,6 +4,7 @@ mod projection;
 mod props;
 mod repro;
 mod round_trip;
+mod silk_ux;
 mod undo;
 mod view;
 

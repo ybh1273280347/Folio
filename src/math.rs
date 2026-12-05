@@ -35,6 +35,13 @@ struct MathContent {
     latex: String,
     display: bool,
 }
+pub enum MathPreview {
+    Empty,
+    Ready(Arc<MathLayout>),
+    Stale(Arc<MathLayout>),
+    Pending,
+    Failed,
+}
 pub enum MathReady {
     Ready,
     Edit {
@@ -183,6 +190,79 @@ impl MathRenderer {
         }
         if previous != updated {
             cx.emit(MathReady::Ready);
+        }
+    }
+    pub fn cached_layout(&self, latex: &str, display: bool) -> Option<Arc<MathLayout>> {
+        let appearance = *self.appearance.lock().expect("math appearance lock");
+        match self
+            .assets
+            .lock()
+            .expect("math assets lock")
+            .get(&key(latex, display, appearance))
+        {
+            Some(Formula::Ready(layout)) => Some(layout.clone()),
+            _ => None,
+        }
+    }
+    pub fn preview_scale(&self, display: bool) -> f32 {
+        let appearance = *self.appearance.lock().expect("math appearance lock");
+        if display {
+            appearance.display_size / 10.
+        } else {
+            (appearance.display_size * 0.85 * appearance.inline_scale).max(16.) / 10.
+        }
+    }
+    /// Non-blocking live preview with Last-Good fallback: while a half-typed
+    /// LaTeX expression does not yet parse, hold the previous valid layout at
+    /// dimmed alpha (`Stale`) so the preview never flashes red or jumps height.
+    pub fn preview(
+        &self,
+        latex: &str,
+        display: bool,
+        last_good: &mut Option<Arc<MathLayout>>,
+    ) -> MathPreview {
+        if latex.trim().is_empty() {
+            *last_good = None;
+            return MathPreview::Empty;
+        }
+        let appearance = *self.appearance.lock().expect("math appearance lock");
+        let k = key(latex, display, appearance);
+        let cached = self
+            .assets
+            .lock()
+            .expect("math assets lock")
+            .get(&k)
+            .cloned();
+        match cached {
+            Some(Formula::Ready(layout)) => {
+                *last_good = Some(layout.clone());
+                MathPreview::Ready(layout)
+            }
+            Some(Formula::Failed(_)) => match last_good.clone() {
+                Some(good) => MathPreview::Stale(good),
+                None => MathPreview::Failed,
+            },
+            None => {
+                let fresh = self
+                    .pending
+                    .lock()
+                    .expect("math pending lock")
+                    .insert(k.clone(), (latex.to_owned(), display))
+                    .is_none();
+                if fresh {
+                    let _ = self.requests.send(MathRequest {
+                        key: k,
+                        latex: latex.to_owned(),
+                        display,
+                        font: appearance.font,
+                        fallback_font: appearance.fallback_font,
+                    });
+                }
+                match last_good.clone() {
+                    Some(good) => MathPreview::Ready(good),
+                    None => MathPreview::Pending,
+                }
+            }
         }
     }
     pub(crate) fn plugin(

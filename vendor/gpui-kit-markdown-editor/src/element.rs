@@ -1412,6 +1412,8 @@ impl RenderOnce for BlockEditor {
             .on_action(window.listener_for(s, BlockEditorState::on_select_doc_start))
             .on_action(window.listener_for(s, BlockEditorState::on_select_doc_end))
             .on_action(window.listener_for(s, BlockEditorState::on_select_all))
+            .on_action(window.listener_for(s, BlockEditorState::on_expand_selection))
+            .on_action(window.listener_for(s, BlockEditorState::on_shrink_selection))
             .on_action(window.listener_for(s, BlockEditorState::on_undo))
             .on_action(window.listener_for(s, BlockEditorState::on_redo))
             .on_action(window.listener_for(s, BlockEditorState::on_normal_text))
@@ -1507,60 +1509,101 @@ pub(crate) struct Prepaint {
 }
 
 impl EditorRoot {
-    /// Scroll the caret into view in the owner's scroll container, once its
-    /// block has been laid out (a culled block is pinned, so it is laid out
-    /// in the frame after the caret moved there).
-    fn reveal_caret(&self, bounds: Bounds<Pixels>, window: &Window, cx: &App) -> Pixels {
+    /// Scroll the caret into view in the owner's scroll container, or advance
+    /// any active smooth scroll glide (wheel notch / lens-focus jump).
+    fn reveal_caret(&self, bounds: Bounds<Pixels>, window: &Window, cx: &App) -> (Pixels, bool) {
         let state = self.state.read(cx);
-        if !state.reveal.get() {
-            return px(0.);
-        }
-        let (Some(handle), Some(pos)) = (state.scroll_handle.clone(), state.model.caret()) else {
+        let Some(handle) = state.scroll_handle.clone() else {
             state.reveal.set(false);
             state.navigation_jump.set(None);
-            return px(0.);
+            state.scroll_glide.borrow_mut().cancel();
+            return (px(0.), false);
         };
-        let Some(caret) = state
-            .frame
-            .borrow()
-            .caret_bounds(pos, self.style.caret_width())
-        else {
-            return px(0.);
-        };
-        // The scroll owner stays at the region edge; text and the revealed
-        // caret stay inside the root's presentation inset at either scroll end.
-        let padding = self
-            .padding
-            .to_pixels(bounds.size.map(Into::into), window.rem_size());
-        let mut view = handle.bounds();
-        view.origin.y += padding.top;
-        view.size.height = (view.size.height - padding.top - padding.bottom).max(Pixels::ZERO);
-        // Keep the entire caret visible even in a shallow split. Explicit jumps
-        // still position the target relative to the full visible viewport.
-        let caret_bottom_limit = view.bottom() - self.caret_bottom_margin
-            .min((view.size.height - caret.size.height).max(Pixels::ZERO));
-        let mut offset = handle.offset();
-        let correction = if state.navigation_jump.get() == Some(pos.block) {
-            view.top() + view.size.height * 0.25 - caret.top()
-        } else if caret.top() < view.top() {
-            view.top() - caret.top()
-        } else if caret.bottom() > caret_bottom_limit {
-            caret_bottom_limit - caret.bottom()
-        } else {
-            px(0.)
-        };
-        let previous_y = offset.y;
-        offset.y = (previous_y + correction).clamp(-handle.max_offset().y, px(0.));
-        let delta = offset.y - previous_y;
-        if delta.abs() <= px(0.5) {
+        let animate = !cx.reduce_motion();
+        let now = std::time::Instant::now();
+        let offset = handle.offset();
+        let current_y = f32::from(offset.y);
+        let max_y = f32::from(handle.max_offset().y).max(0.0);
+
+        if state.scroll_glide.borrow_mut().sync_external(current_y) {
             state.reveal.set(false);
             state.navigation_jump.set(None);
-            return px(0.);
         }
-        // A jump can replace estimated spacers with measured blocks. Keep the
-        // reveal pending until the caret is checked at the new scroll offset.
-        handle.set_offset(offset);
-        delta
+
+        if state.reveal.get() {
+            if let Some(pos) = state.model.caret() {
+                if let Some(caret) = state
+                    .frame
+                    .borrow()
+                    .caret_bounds(pos, self.style.caret_width())
+                {
+                    // The scroll owner stays at the region edge; text and the revealed
+                    // caret stay inside the root's presentation inset at either scroll end.
+                    let padding = self
+                        .padding
+                        .to_pixels(bounds.size.map(Into::into), window.rem_size());
+                    let mut view = handle.bounds();
+                    view.origin.y += padding.top;
+                    view.size.height =
+                        (view.size.height - padding.top - padding.bottom).max(Pixels::ZERO);
+                    // Keep the entire caret visible even in a shallow split. Explicit jumps
+                    // still position the target relative to the full visible viewport.
+                    let caret_bottom_limit = view.bottom()
+                        - self
+                            .caret_bottom_margin
+                            .min((view.size.height - caret.size.height).max(Pixels::ZERO));
+                    let is_jump = state.navigation_jump.get() == Some(pos.block);
+                    let correction = if is_jump {
+                        view.top() + view.size.height * 0.25 - caret.top()
+                    } else if caret.top() < view.top() {
+                        view.top() - caret.top()
+                    } else if caret.bottom() > caret_bottom_limit {
+                        caret_bottom_limit - caret.bottom()
+                    } else {
+                        px(0.)
+                    };
+                    let target_y = (current_y + f32::from(correction)).clamp(-max_y, 0.0);
+                    if (target_y - current_y).abs() <= 0.5 {
+                        state.reveal.set(false);
+                        state.navigation_jump.set(None);
+                    } else if animate {
+                        let duration = if is_jump {
+                            crate::support::ViewportGlide::JUMP_DURATION
+                        } else {
+                            crate::support::ViewportGlide::FOLLOW_DURATION
+                        };
+                        state
+                            .scroll_glide
+                            .borrow_mut()
+                            .to(current_y, target_y, now, duration);
+                        if !is_jump {
+                            state.reveal.set(false);
+                        }
+                    } else {
+                        state.scroll_glide.borrow_mut().cancel();
+                        handle.set_offset(point(offset.x, px(target_y)));
+                        return (px(target_y - current_y), true);
+                    }
+                }
+            } else {
+                state.reveal.set(false);
+                state.navigation_jump.set(None);
+            }
+        }
+
+        let (next_y, moving) = state
+            .scroll_glide
+            .borrow_mut()
+            .step(current_y, -max_y, 0.0, now, animate);
+        if !moving && state.navigation_jump.get().is_some() {
+            state.reveal.set(false);
+            state.navigation_jump.set(None);
+        }
+        let delta = px(next_y - current_y);
+        if delta.abs() > px(0.05) {
+            handle.set_offset(point(offset.x, px(next_y)));
+        }
+        (delta, moving)
     }
 }
 
@@ -1687,11 +1730,12 @@ impl Element for EditorRoot {
             );
             // Retain a visible caret or an existing reveal request, but do not
             // interrupt manual scrolling. Wait for fresh spacer positions.
-            let scroll_delta = if geometry_changed {
+            let (scroll_delta, scroll_moving) = if geometry_changed {
+                self.state.read(cx).scroll_glide.borrow_mut().cancel();
                 if self.caret_was_visible {
                     self.state.read(cx).reveal.set(true);
                 }
-                px(0.)
+                (px(0.), false)
             } else {
                 self.reveal_caret(bounds, window, cx)
             };
@@ -1699,7 +1743,7 @@ impl Element for EditorRoot {
             // measured blocks still use the pre-scroll content origin.
             mask.origin.y -= scroll_delta;
             let viewport_uncovered = cull.borrow_mut().finish_frame(content, mask, geometry_changed);
-            if geometry_changed || viewport_uncovered || scroll_delta != px(0.) {
+            if geometry_changed || viewport_uncovered || scroll_delta != px(0.) || scroll_moving {
                 // ScrollHandle changes made during prepaint take effect in the next layout.
                 let state = self.state.clone();
                 window.on_next_frame(move |_, cx| state.update(cx, |_, cx| cx.notify()));
@@ -2025,6 +2069,125 @@ impl Element for EditorRoot {
         let frame = frame.borrow();
         let style = &self.style;
         let state_ref = self.state.read(cx);
+        // Two-step armed deletion outline ring (shows exact structure next Backspace/Delete removes).
+        if let Some(armed) = &state_ref.armed_delete {
+            let theme = gpui_kit::base::Theme::global(cx);
+            let danger = theme.tokens.colors.destructive;
+            match &armed.target {
+                crate::support::ArmedTarget::InlineSpan { block, range }
+                | crate::support::ArmedTarget::EmptyPair { block, range } => {
+                    if let Some(leaf) = frame.leaf(*block) {
+                        let mask = frame
+                            .table_viewport_for_block(*block)
+                            .map(|bounds| ContentMask { bounds });
+                        let rects = if let Some(atom_rect) = leaf.atom_bounds(range.start)
+                            && range.len() == super::inline::ATOM_CHAR.len_utf8()
+                        {
+                            vec![atom_rect]
+                        } else {
+                            leaf.range_rects(range.clone())
+                        };
+                        window.with_content_mask(mask, |window| {
+                            for rect in rects {
+                                let ring = Bounds::new(
+                                    point(rect.origin.x - px(2.5), rect.origin.y - px(1.5)),
+                                    size(rect.size.width + px(5.), rect.size.height + px(3.)),
+                                );
+                                window.paint_quad(gpui::quad(
+                                    ring,
+                                    px(4.),
+                                    danger.opacity(0.09),
+                                    px(1.5),
+                                    danger.opacity(0.78),
+                                    gpui::BorderStyle::Solid,
+                                ));
+                            }
+                        });
+                    }
+                }
+                crate::support::ArmedTarget::AdjacentBlock { block } => {
+                    if let Some(leaf) = frame.leaf(*block) {
+                        let b = leaf.bounds();
+                        let ring = Bounds::new(
+                            point(b.origin.x - px(4.), b.origin.y - px(3.)),
+                            size(b.size.width + px(8.), b.size.height + px(6.)),
+                        );
+                        window.paint_quad(gpui::quad(
+                            ring,
+                            px(6.),
+                            danger.opacity(0.08),
+                            px(1.5),
+                            danger.opacity(0.78),
+                            gpui::BorderStyle::Solid,
+                        ));
+                    }
+                }
+            }
+        }
+        // Directional edit pulse sweep (Undo right-to-left, Redo/Paste left-to-right).
+        if !cx.reduce_motion()
+            && let Some(pulse) = &state_ref.edit_pulse
+            && !pulse.is_finished()
+        {
+            let alpha = pulse.alpha();
+            let sweep = pulse.sweep();
+            if alpha > 0.004 {
+                let theme = gpui_kit::base::Theme::global(cx);
+                let accent = theme.tokens.colors.primary;
+                let mut rows: Vec<(Bounds<Pixels>, Option<ContentMask<Pixels>>)> = Vec::new();
+                for (block, range) in &pulse.spans {
+                    let Some(leaf) = frame.leaf(*block) else {
+                        continue;
+                    };
+                    let mask = frame
+                        .table_viewport_for_block(*block)
+                        .map(|bounds| ContentMask { bounds });
+                    for rect in leaf.range_rects(range.clone()) {
+                        rows.push((rect, mask.clone()));
+                    }
+                }
+                let total_w: f32 = rows.iter().map(|(r, _)| f32::from(r.size.width)).sum();
+                if total_w > 0.0 {
+                    let mut remaining = total_w * sweep;
+                    let backward = pulse.direction == crate::support::PulseDirection::Backward;
+                    let indices: Vec<usize> = if backward {
+                        (0..rows.len()).rev().collect()
+                    } else {
+                        (0..rows.len()).collect()
+                    };
+                    for ix in indices {
+                        if remaining <= 0.0 {
+                            break;
+                        }
+                        let (mut r, mask) = rows[ix].clone();
+                        let rw = f32::from(r.size.width);
+                        let w = rw.min(remaining);
+                        if backward {
+                            r.origin.x += px(rw - w);
+                        }
+                        r.size.width = px(w);
+                        remaining -= w;
+                        let bg_rect = Bounds::new(
+                            point(r.origin.x - px(2.), r.origin.y - px(1.)),
+                            size(r.size.width + px(4.), r.size.height + px(2.)),
+                        );
+                        let underline = Bounds::new(
+                            point(r.origin.x, r.bottom() + px(0.5)),
+                            size(r.size.width, px(1.5)),
+                        );
+                        window.with_content_mask(mask, |window| {
+                            window.paint_quad(
+                                fill(bg_rect, accent.opacity(0.18 * alpha)).corner_radii(px(3.)),
+                            );
+                            window.paint_quad(
+                                fill(underline, accent.opacity(0.55 * alpha)).corner_radii(px(0.75)),
+                            );
+                        });
+                    }
+                }
+                window.request_animation_frame();
+            }
+        }
         // Draw against the new layout so line wrapping and hit testing settle
         // immediately. A code-line Tab leaves the leaf's column unchanged.
         if !cx.reduce_motion()
@@ -2236,9 +2399,11 @@ impl Element for EditorRoot {
             });
         }
         let smooth_cfg = gpui_kit::base::smooth_caret_settings(cx);
+        let caret_alpha = self.state.read(cx).caret_opacity(window, cx);
         if !focus.is_focused(window) {
             self.state.update(cx, |state, _| state.smooth_caret.reset());
         } else if show_caret
+            && caret_alpha > 0.004
             && let Some(pos) = caret
             && let Some(b) = frame.caret_bounds(pos, style.caret_width())
         {
@@ -2256,6 +2421,7 @@ impl Element for EditorRoot {
                         animated,
                         style.caret(),
                         smooth_cfg.accent,
+                        caret_alpha,
                     );
                 });
                 if needs_frame {
@@ -2266,7 +2432,7 @@ impl Element for EditorRoot {
                 // fractional x would blur over two pixels.
                 let b = crate::support::snap_caret_to_device_pixels(b, window.scale_factor());
                 window.with_content_mask(mask, |window| {
-                    window.paint_quad(fill(b, style.caret()));
+                    window.paint_quad(fill(b, style.caret().alpha(caret_alpha)));
                 });
             }
         }
@@ -2310,7 +2476,12 @@ impl Element for EditorRoot {
                 entity.update(cx, |state, cx| {
                     state.finish_image_resize(event.position, cx);
                     state.finish_table_line_drag(cx);
-                    state.dragging = false;
+                    let was_dragging = std::mem::take(&mut state.dragging);
+                    if was_dragging && !state.selection_ranges().is_empty() {
+                        state.selection_by_pointer = true;
+                        cx.emit(BlockEditorEvent::SelectionChanged);
+                        cx.notify();
+                    }
                 });
             }
         });

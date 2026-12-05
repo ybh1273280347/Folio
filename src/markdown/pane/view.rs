@@ -357,6 +357,53 @@ impl Render for MarkdownPane {
                 // Floating controls must be outside the scroll owner: their
                 // screen-relative positions otherwise enlarge its scroll bounds.
                 div().relative().flex_1().min_w_0().min_h_0()
+                .child({
+                    let editor = self.visual_editor.clone();
+                    let pane = cx.entity().downgrade();
+                    canvas(
+                        |bounds, window, _| window.insert_hitbox(bounds, HitboxBehavior::Normal),
+                        move |_, hitbox, window, _| {
+                            let editor = editor.clone();
+                            let pane = pane.clone();
+                            window.on_mouse_event(move |event: &ScrollEvent, phase, window, cx| {
+                                if phase != DispatchPhase::Capture
+                                    || event.modifiers.control
+                                    || event.modifiers.shift
+                                    || !hitbox.should_handle_scroll(window)
+                                {
+                                    return;
+                                }
+                                match event.delta {
+                                    ScrollDelta::Lines(delta)
+                                        if delta.y != 0.0 && delta.x == 0.0 && !cx.reduce_motion() =>
+                                    {
+                                        let pixel_y = event.delta.pixel_delta(window.line_height()).y;
+                                        let handled = editor.update(cx, |ed, cx| {
+                                            ed.smooth_wheel_scroll(pixel_y, cx)
+                                        });
+                                        if handled {
+                                            if let Some(pane) = pane.upgrade() {
+                                                pane.update(cx, |pane, cx| {
+                                                    if pane.block_menu_for.is_some_and(|m| m.indent_y.is_some()) {
+                                                        pane.block_menu_for = None;
+                                                    }
+                                                    pane.sync_active_heading(cx);
+                                                });
+                                            }
+                                            cx.stop_propagation();
+                                        }
+                                    }
+                                    ScrollDelta::Pixels(_) => {
+                                        editor.update(cx, |ed, _| ed.cancel_smooth_scroll());
+                                    }
+                                    _ => {}
+                                }
+                            });
+                        },
+                    )
+                    .absolute()
+                    .inset_0()
+                })
                 .child(div()
                     .id("markdown-content")
                     .size_full()
@@ -435,6 +482,43 @@ impl Render for MarkdownPane {
                                 )
                             }),
                     ))
+                    .when(!self.backdrop_visible, |area| {
+                        let offset_y = f32::from(self.scroll.offset().y);
+                        let max_y = f32::from(self.scroll.max_offset().y).max(0.0);
+                        let top_alpha = ((-offset_y - 4.0) / 24.0).clamp(0.0, 1.0);
+                        let bottom_alpha = (((max_y + offset_y) - 4.0) / 24.0).clamp(0.0, 1.0);
+                        let bg: Hsla = gpui_kit::rgb(crate::theme::palette().background).into();
+                        area.when(top_alpha > 0.01, |area| {
+                            area.child(
+                                div()
+                                    .absolute()
+                                    .top_0()
+                                    .left_0()
+                                    .right_0()
+                                    .h(px(22.))
+                                    .bg(gpui::linear_gradient(
+                                        180.,
+                                        gpui::linear_color_stop(bg.alpha(top_alpha), 0.),
+                                        gpui::linear_color_stop(bg.alpha(0.), 1.),
+                                    )),
+                            )
+                        })
+                        .when(bottom_alpha > 0.01, |area| {
+                            area.child(
+                                div()
+                                    .absolute()
+                                    .bottom_0()
+                                    .left_0()
+                                    .right_0()
+                                    .h(px(28.))
+                                    .bg(gpui::linear_gradient(
+                                        0.,
+                                        gpui::linear_color_stop(bg.alpha(bottom_alpha), 0.),
+                                        gpui::linear_color_stop(bg.alpha(0.), 1.),
+                                    )),
+                            )
+                        })
+                    })
                     .children(block_handle)
                     .children(note_badges)
                     .children(floating_toolbar)
@@ -1464,68 +1548,225 @@ impl Render for MarkdownPane {
                         Box::new(InsertTable),
                     )
             })
-            .when_some(self.formula_editor.clone(), |pane, (editor, display)| {
-                // Block the underlying editor's mouse handler while the formula input is open.
-                pane.child(crate::ui::modal_overlay(
-                    crate::i18n::markdown::EDIT_FORMULA_TITLE.get(),
-                    None,
-                    div()
-                        .flex()
-                        .flex_col()
-                        .gap_3()
-                        .child(
-                            div().h(px(180.)).w_full().child(
-                                Editor::new(&editor)
-                                    .appearance(false)
-                                    .bordered(true)
-                                    .size_full()
-                                    .font_family("Consolas")
-                                    .text_size(px(18.)),
-                            ),
-                        )
-                        .child(
-                            div()
-                                .flex()
-                                .justify_end()
-                                .gap_2()
-                                .child(
-                                    crate::ui::button_secondary(
-                                        "cancel-formula",
-                                        crate::i18n::common::CANCEL.get(),
-                                    )
-                                    .on_click(cx.listener(
-                                        |pane, _, window, cx| {
-                                            pane.formula_editor = None;
-                                            pane.defer_focus_visual(window, cx);
-                                            cx.notify();
-                                        },
-                                    )),
+            .when_some(
+                self.formula_editor
+                    .as_ref()
+                    .map(|session| (session.editor.clone(), session.display, session.last_good.clone())),
+                |pane, (editor, display, last_good)| {
+                    let latex_now = editor.read(cx).value().to_string();
+                    let math = self.math.read(cx);
+                    let scale = math.preview_scale(display);
+                    let preview = {
+                        let mut guard = last_good.borrow_mut();
+                        math.preview(&latex_now, display, &mut guard)
+                    };
+                    let palette = crate::theme::palette();
+                    let preview_bg = gpui_kit::rgb(palette.background);
+                    let preview_border = palette.card_border();
+                    let muted_ink = gpui_kit::rgb(palette.muted);
+                    let accent_ink = gpui_kit::rgb(palette.accent);
+                    let (preview_body, is_stale) = match preview {
+                        MathPreview::Ready(layout) => {
+                            let width = (layout.width * scale).ceil() + 2.;
+                            let height = (layout.height * scale).ceil() + 2.;
+                            (
+                                canvas(
+                                    |_, _, _| (),
+                                    move |bounds, _, window, cx| {
+                                        layout.paint_with_alpha(bounds.origin, scale, 1.0, window, cx)
+                                    },
                                 )
-                                .child(
-                                    crate::ui::button_primary(
-                                        "apply-formula",
-                                        crate::i18n::common::APPLY.get(),
-                                    )
-                                    .on_click(cx.listener(
-                                        move |pane, _, window, cx| {
-                                            let latex = editor.read(cx).value().to_string();
-                                            let source = if display {
-                                                format!("$$\n{latex}\n$$")
-                                            } else {
-                                                format!("${latex}$")
-                                            };
-                                            pane.visual_editor.update(cx, |editor, cx| {
-                                                editor.replace_selected_markdown(&source, cx);
-                                            });
-                                            pane.defer_focus_visual(window, cx);
-                                            pane.formula_editor = None;
-                                            cx.notify();
-                                        },
-                                    )),
-                                ),
+                                .w(px(width))
+                                .h(px(height))
+                                .into_any_element(),
+                                false,
+                            )
+                        }
+                        MathPreview::Stale(layout) => {
+                            let width = (layout.width * scale).ceil() + 2.;
+                            let height = (layout.height * scale).ceil() + 2.;
+                            (
+                                canvas(
+                                    |_, _, _| (),
+                                    move |bounds, _, window, cx| {
+                                        layout.paint_with_alpha(bounds.origin, scale, 0.42, window, cx)
+                                    },
+                                )
+                                .w(px(width))
+                                .h(px(height))
+                                .into_any_element(),
+                                true,
+                            )
+                        }
+                        MathPreview::Empty => (
+                            div()
+                                .text_xs()
+                                .italic()
+                                .text_color(muted_ink)
+                                .child("输入 LaTeX 公式…")
+                                .into_any_element(),
+                            false,
                         ),
-                ))
-            })
+                        MathPreview::Pending => (
+                            div()
+                                .text_xs()
+                                .italic()
+                                .text_color(muted_ink)
+                                .child(crate::i18n::media::MATH_PENDING.get())
+                                .into_any_element(),
+                            false,
+                        ),
+                        MathPreview::Failed => (
+                            div()
+                                .text_xs()
+                                .italic()
+                                .text_color(muted_ink)
+                                .child("继续输入以完成公式语法…")
+                                .into_any_element(),
+                            true,
+                        ),
+                    };
+                    let editor_for_key = editor.clone();
+                    let editor_for_apply = editor.clone();
+                    // Block the underlying editor's mouse handler while the formula input is open.
+                    pane.child(crate::ui::modal_overlay(
+                        crate::i18n::markdown::EDIT_FORMULA_TITLE.get(),
+                        None,
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap_3()
+                            .on_key_down(cx.listener(move |pane, ev: &KeyDownEvent, window, cx| {
+                                if ev.keystroke.key == "escape" {
+                                    pane.formula_editor = None;
+                                    pane.defer_focus_visual(window, cx);
+                                    cx.notify();
+                                    cx.stop_propagation();
+                                } else if ev.keystroke.key == "enter"
+                                    && (ev.keystroke.modifiers.control || ev.keystroke.modifiers.platform)
+                                {
+                                    let latex = editor_for_key.read(cx).value().to_string();
+                                    let source = if display {
+                                        format!("$$\n{latex}\n$$")
+                                    } else {
+                                        format!("${latex}$")
+                                    };
+                                    pane.visual_editor.update(cx, |editor, cx| {
+                                        editor.replace_selected_markdown(&source, cx);
+                                    });
+                                    pane.defer_focus_visual(window, cx);
+                                    pane.formula_editor = None;
+                                    cx.notify();
+                                    cx.stop_propagation();
+                                }
+                            }))
+                            .child(
+                                div()
+                                    .relative()
+                                    .w_full()
+                                    .min_h(px(76.))
+                                    .max_h(px(140.))
+                                    .px_4()
+                                    .py_3()
+                                    .rounded(px(8.))
+                                    .bg(preview_bg)
+                                    .border_1()
+                                    .border_color(if is_stale {
+                                        preview_border
+                                    } else {
+                                        palette.accent_alpha(0.28)
+                                    })
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .overflow_hidden()
+                                    .child(preview_body)
+                                    .when(is_stale, |stage| {
+                                        stage.child(
+                                            div()
+                                                .absolute()
+                                                .top_1p5()
+                                                .right_2()
+                                                .flex()
+                                                .items_center()
+                                                .gap_1()
+                                                .text_size(px(10.))
+                                                .text_color(muted_ink)
+                                                .child(div().size(px(5.)).rounded_full().bg(accent_ink.opacity(0.45)))
+                                                .child("保底预览"),
+                                        )
+                                    }),
+                            )
+                            .child(
+                                div().h(px(140.)).w_full().child(
+                                    Editor::new(&editor)
+                                        .appearance(false)
+                                        .bordered(true)
+                                        .size_full()
+                                        .font_family("Consolas")
+                                        .text_size(px(16.)),
+                                ),
+                            )
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .justify_between()
+                                    .gap_2()
+                                    .child(
+                                        div()
+                                            .text_size(px(11.))
+                                            .text_color(muted_ink)
+                                            .child("Ctrl+Enter 应用 · Esc 取消"),
+                                    )
+                                    .child(
+                                        div()
+                                            .flex()
+                                            .items_center()
+                                            .gap_2()
+                                            .child(
+                                                crate::ui::button_secondary(
+                                                    "cancel-formula",
+                                                    crate::i18n::common::CANCEL.get(),
+                                                )
+                                                .on_click(cx.listener(|pane, _, window, cx| {
+                                                    pane.formula_editor = None;
+                                                    pane.defer_focus_visual(window, cx);
+                                                    cx.notify();
+                                                })),
+                                            )
+                                            .child(
+                                                crate::ui::button_primary(
+                                                    "apply-formula",
+                                                    crate::i18n::common::APPLY.get(),
+                                                )
+                                                .on_click(cx.listener(
+                                                    move |pane, _, window, cx| {
+                                                        let latex = editor_for_apply
+                                                            .read(cx)
+                                                            .value()
+                                                            .to_string();
+                                                        let source = if display {
+                                                            format!("$$\n{latex}\n$$")
+                                                        } else {
+                                                            format!("${latex}$")
+                                                        };
+                                                        pane.visual_editor.update(cx, |editor, cx| {
+                                                            editor.replace_selected_markdown(
+                                                                &source, cx,
+                                                            );
+                                                        });
+                                                        pane.defer_focus_visual(window, cx);
+                                                        pane.formula_editor = None;
+                                                        cx.notify();
+                                                    },
+                                                )),
+                                            ),
+                                    ),
+                            ),
+                    ))
+                },
+            )
             .when_some(self.pending_image.clone(), |pane, (_, destination)| {
                 pane.child(crate::ui::modal_overlay(
                     crate::i18n::markdown::OVERWRITE_IMAGE_TITLE.get(),

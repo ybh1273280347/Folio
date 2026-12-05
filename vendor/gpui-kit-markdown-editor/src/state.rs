@@ -105,6 +105,8 @@ actions!(
         SelectParagraphEnd,
         ToggleToolbar,
         ExitCodeBlockSource,
+        ExpandSelection,
+        ShrinkSelection,
     ]
 );
 
@@ -202,6 +204,18 @@ pub(crate) fn init(cx: &mut App) {
         KeyBinding::new("ctrl-shift-down", SelectParagraphEnd, ctx),
         KeyBinding::new("tab", Indent, ctx),
         KeyBinding::new("shift-tab", Outdent, ctx),
+        #[cfg(not(target_os = "macos"))]
+        KeyBinding::new("alt-shift-up", ExpandSelection, ctx),
+        #[cfg(not(target_os = "macos"))]
+        KeyBinding::new("alt-shift-down", ShrinkSelection, ctx),
+        #[cfg(not(target_os = "macos"))]
+        KeyBinding::new("alt-shift-right", ExpandSelection, ctx),
+        #[cfg(not(target_os = "macos"))]
+        KeyBinding::new("alt-shift-left", ShrinkSelection, ctx),
+        #[cfg(target_os = "macos")]
+        KeyBinding::new("ctrl-shift-right", ExpandSelection, ctx),
+        #[cfg(target_os = "macos")]
+        KeyBinding::new("ctrl-shift-left", ShrinkSelection, ctx),
         KeyBinding::new(platform_key!("cmd", "a"), SelectAll, ctx),
         KeyBinding::new(platform_key!("cmd", "z"), Undo, ctx),
         KeyBinding::new(platform_key!("cmd", "shift-z"), Redo, ctx),
@@ -499,12 +513,23 @@ pub struct BlockEditorState {
     pub(crate) a11y_value: RefCell<Option<(u64, SharedString)>>,
     /// Scroll container to keep the caret in view (see `set_scroll_handle`).
     pub(crate) scroll_handle: Option<gpui::ScrollHandle>,
+    /// Unified critically-damped viewport glide (discrete wheel notches + caret/jump reveals).
+    pub(crate) scroll_glide: RefCell<crate::support::ViewportGlide>,
     /// The caret moved and should be scrolled into view after layout.
     pub(crate) reveal: std::cell::Cell<bool>,
     /// An explicit navigation target stays active until its caret has settled in the viewport.
     pub(crate) navigation_jump: std::cell::Cell<Option<BlockId>>,
     /// The range highlight and its cancellable reset task.
     pub(crate) heading_highlight: Option<(BlockId, gpui::Task<()>)>,
+    /// Transient directional sweep highlight for Undo/Redo/Paste/navigation feedback.
+    pub(crate) edit_pulse: Option<crate::support::EditPulse>,
+    /// Two-step armed structure target waiting for confirmation Backspace/Delete.
+    pub(crate) armed_delete: Option<crate::support::ArmedDelete>,
+    /// Selection ladder history for ShrinkSelection to step back down ExpandSelection rungs.
+    selection_ladder: Vec<BlockSelection>,
+    in_ladder: bool,
+    /// True when the latest selection change came from pointer interaction (shorter toolbar rest).
+    pub(crate) selection_by_pointer: bool,
     marked: Option<Marked>,
     /// An IME composition opened an undo group that is not committed yet.
     composition_open: bool,
@@ -613,9 +638,15 @@ impl BlockEditorState {
             content_folding: false,
             a11y_value: RefCell::default(),
             scroll_handle: Some(gpui::ScrollHandle::new()),
+            scroll_glide: RefCell::default(),
             reveal: Default::default(),
             navigation_jump: Default::default(),
             heading_highlight: None,
+            edit_pulse: None,
+            armed_delete: None,
+            selection_ladder: Vec::new(),
+            in_ladder: false,
+            selection_by_pointer: false,
             marked: None,
             composition_open: false,
             goal_x: None,
@@ -2448,8 +2479,9 @@ impl BlockEditorState {
         if self.readonly {
             return;
         }
-        if self.model.undo() {
+        if let Some(spans) = self.model.undo_with_spans() {
             self.after_edit(EditOrigin::Undo, cx);
+            self.edit_pulse = crate::support::EditPulse::new(spans, crate::support::PulseDirection::Backward);
         }
     }
 
@@ -2458,8 +2490,9 @@ impl BlockEditorState {
         if self.readonly {
             return;
         }
-        if self.model.redo() {
+        if let Some(spans) = self.model.redo_with_spans() {
             self.after_edit(EditOrigin::Redo, cx);
+            self.edit_pulse = crate::support::EditPulse::new(spans, crate::support::PulseDirection::Forward);
         }
     }
 
@@ -2691,8 +2724,56 @@ impl BlockEditorState {
         self.marked.as_ref().map(|m| (m.block, m.range.clone()))
     }
 
+    /// Smoothly glide discrete mouse-wheel notches along the vertical scroll handle.
+    pub fn smooth_wheel_scroll(&mut self, delta_y: Pixels, cx: &mut Context<Self>) -> bool {
+        let Some(handle) = self.scroll_handle.as_ref() else {
+            return false;
+        };
+        let max_y = f32::from(handle.max_offset().y).max(0.0);
+        if max_y <= 0.5 || delta_y.abs() <= px(0.01) {
+            return false;
+        }
+        let current_y = f32::from(handle.offset().y);
+        self.reveal.set(false);
+        self.navigation_jump.set(None);
+        self.scroll_glide.borrow_mut().wheel(
+            current_y,
+            f32::from(delta_y),
+            -max_y,
+            0.0,
+            std::time::Instant::now(),
+        );
+        cx.notify();
+        true
+    }
+
+    /// Whether the pointer is currently held in a text selection drag.
+    pub fn is_pointer_dragging(&self) -> bool {
+        self.dragging
+    }
+
+    /// Whether the most recent selection change originated from pointer input.
+    pub fn selection_from_pointer(&self) -> bool {
+        self.selection_by_pointer
+    }
+
+    /// Cancel any active smooth scroll glide (e.g., when precision touchpad or scrollbar takes over).
+    pub fn cancel_smooth_scroll(&mut self) {
+        self.scroll_glide.borrow_mut().cancel();
+    }
+
     pub(crate) fn show_caret(&self, window: &Window, cx: &App) -> bool {
         self.focus_handle.is_focused(window) && self.blink_cursor.read(cx).visible()
+    }
+
+    pub(crate) fn caret_opacity(&self, window: &Window, cx: &App) -> f32 {
+        if !self.focus_handle.is_focused(window) {
+            return 0.0;
+        }
+        if self.marked.is_some() || self.dragging || cx.reduce_motion() {
+            return 1.0;
+        }
+        self.blink_cursor.read(cx).opacity(true)
     }
 
     // ---- internal edit plumbing -------------------------------------------
@@ -2700,7 +2781,27 @@ impl BlockEditorState {
     fn after_edit(&mut self, origin: EditOrigin, cx: &mut Context<Self>) {
         self.list_indent_motion = None;
         self.image_resize = None;
+        self.armed_delete = None;
+        self.selection_ladder.clear();
         self.navigation_jump.set(None);
+        self.selection_by_pointer = false;
+        if !matches!(origin, EditOrigin::Undo | EditOrigin::Redo) {
+            self.edit_pulse = None;
+        }
+        if matches!(origin, EditOrigin::Paste)
+            && let Some(pos) = self.model.caret()
+            && let Some(text) = self.model.doc.leaf_text(pos.block)
+        {
+            let start = pos.offset.saturating_sub(1);
+            let mut s = start.min(text.len());
+            while s > 0 && !text.is_char_boundary(s) {
+                s -= 1;
+            }
+            self.edit_pulse = crate::support::EditPulse::new(
+                vec![(pos.block, s..pos.offset.min(text.len()))],
+                crate::support::PulseDirection::Forward,
+            );
+        }
         self.sanitize_code_preview_source();
         if self.code_preview_source.is_some() {
             self.code_preview_source = self.selection_preview_block();
@@ -2738,7 +2839,12 @@ impl BlockEditorState {
 
     fn selection_changed(&mut self, cx: &mut Context<Self>) {
         let prev_source = self.code_preview_source;
+        self.selection_by_pointer = self.dragging;
         self.image_resize = None;
+        self.armed_delete = None;
+        if !self.in_ladder {
+            self.selection_ladder.clear();
+        }
         self.navigation_jump.set(None);
         self.sanitize_code_preview_source();
         if let Some(block) = self.selection_preview_block() {
@@ -4678,6 +4784,157 @@ impl BlockEditorState {
 
     // ---- action handlers --------------------------------------------------
 
+    fn detect_armed_delete(&self, forward: bool) -> Option<crate::support::ArmedDelete> {
+        let pos = self.model.caret()?;
+        if !self.selection_ranges().is_empty() || self.model.doc.plain(pos.block).is_some() {
+            return None;
+        }
+        let inline = self.model.doc.inline(pos.block)?;
+        let text = inline.text();
+
+        // 1. Empty balanced delimiter pair around the caret on Backspace.
+        if !forward && let Some(range) = empty_pair_around(text, pos.offset) {
+            return Some(crate::support::ArmedDelete {
+                caret: pos,
+                forward,
+                target: crate::support::ArmedTarget::EmptyPair {
+                    block: pos.block,
+                    range,
+                },
+            });
+        }
+
+        // 2. Inline atom (inline formula / image) or outer edge of a link/citation.
+        if !forward && pos.offset > 0 {
+            if let Some((prev_ix, prev_ch)) = text[..pos.offset].char_indices().next_back() {
+                if prev_ch == super::inline::ATOM_CHAR {
+                    return Some(crate::support::ArmedDelete {
+                        caret: pos,
+                        forward,
+                        target: crate::support::ArmedTarget::InlineSpan {
+                            block: pos.block,
+                            range: prev_ix..pos.offset,
+                        },
+                    });
+                }
+                if let Some(url) = link_url_at(inline, prev_ix) {
+                    let inside_same = pos.offset < text.len()
+                        && link_url_at(inline, pos.offset).as_ref() == Some(&url);
+                    if !inside_same
+                        && let Some(range) = link_extent(inline, prev_ix, &url)
+                    {
+                        return Some(crate::support::ArmedDelete {
+                            caret: pos,
+                            forward,
+                            target: crate::support::ArmedTarget::InlineSpan {
+                                block: pos.block,
+                                range,
+                            },
+                        });
+                    }
+                }
+            }
+        } else if forward && pos.offset < text.len() {
+            if let Some(next_ch) = text[pos.offset..].chars().next() {
+                if next_ch == super::inline::ATOM_CHAR {
+                    return Some(crate::support::ArmedDelete {
+                        caret: pos,
+                        forward,
+                        target: crate::support::ArmedTarget::InlineSpan {
+                            block: pos.block,
+                            range: pos.offset..pos.offset + next_ch.len_utf8(),
+                        },
+                    });
+                }
+                if let Some(url) = link_url_at(inline, pos.offset) {
+                    let inside_same = pos.offset > 0
+                        && text[..pos.offset]
+                            .char_indices()
+                            .next_back()
+                            .and_then(|(ix, _)| link_url_at(inline, ix))
+                            .as_ref()
+                            == Some(&url);
+                    if !inside_same
+                        && let Some(range) = link_extent(inline, pos.offset, &url)
+                    {
+                        return Some(crate::support::ArmedDelete {
+                            caret: pos,
+                            forward,
+                            target: crate::support::ArmedTarget::InlineSpan {
+                                block: pos.block,
+                                range,
+                            },
+                        });
+                    }
+                }
+            }
+        }
+
+        // 3. Adjacent block-level display formula / image / custom object at block edge.
+        let at_edge = (!forward && pos.offset == 0) || (forward && pos.offset == text.len());
+        if at_edge && !self.model.doc.kind(pos.block).is_some_and(BlockKindData::is_table_cell) {
+            let leaves = self.model.doc.walk_leaves();
+            if let Some(ix) = leaves.iter().position(|id| *id == pos.block) {
+                let neighbour = if forward {
+                    leaves.get(ix + 1).copied()
+                } else {
+                    ix.checked_sub(1).and_then(|i| leaves.get(i).copied())
+                };
+                if let Some(block) = neighbour
+                    && matches!(self.model.doc.kind(block), Some(BlockKindData::Custom))
+                {
+                    return Some(crate::support::ArmedDelete {
+                        caret: pos,
+                        forward,
+                        target: crate::support::ArmedTarget::AdjacentBlock { block },
+                    });
+                }
+            }
+        }
+        None
+    }
+
+    fn try_armed_delete(&mut self, forward: bool, cx: &mut Context<Self>) -> bool {
+        if self.readonly {
+            return false;
+        }
+        let detected = self.detect_armed_delete(forward);
+        if self.armed_delete.is_some() && self.armed_delete == detected {
+            let Some(armed) = self.armed_delete.take() else {
+                return false;
+            };
+            let origin = if forward {
+                EditOrigin::DeleteForward
+            } else {
+                EditOrigin::Backspace
+            };
+            match armed.target {
+                crate::support::ArmedTarget::InlineSpan { block, range }
+                | crate::support::ArmedTarget::EmptyPair { block, range } => {
+                    let _ = self.model.set_selection(BlockSelection::Text {
+                        anchor: BlockPosition::new(block, range.start),
+                        head: BlockPosition::new(block, range.end),
+                    });
+                    self.edit(origin, |m| m.delete(forward), cx);
+                }
+                crate::support::ArmedTarget::AdjacentBlock { block } => {
+                    self.delete_block_target(block, cx);
+                }
+            }
+            return true;
+        }
+        if let Some(armed) = detected {
+            self.armed_delete = Some(armed);
+            self.pause_blink(cx);
+            cx.notify();
+            return true;
+        }
+        if self.armed_delete.take().is_some() {
+            cx.notify();
+        }
+        false
+    }
+
     pub(crate) fn on_backspace(&mut self, _: &Backspace, _: &mut Window, cx: &mut Context<Self>) {
         self.end_composition();
         if let Some(caret) = self.model.caret()
@@ -4687,11 +4944,13 @@ impl BlockEditorState {
             return;
         }
         if self.reveal_delete_neighbour(false) { cx.notify(); return; }
+        if self.try_armed_delete(false, cx) { return; }
         self.edit(EditOrigin::Backspace, |m| m.delete(false), cx);
     }
     pub(crate) fn on_delete(&mut self, _: &Delete, _: &mut Window, cx: &mut Context<Self>) {
         self.end_composition();
         if self.reveal_delete_neighbour(true) { cx.notify(); return; }
+        if self.try_armed_delete(true, cx) { return; }
         self.edit(EditOrigin::DeleteForward, |m| m.delete(true), cx);
     }
     pub(crate) fn on_enter(&mut self, _: &Enter, window: &mut Window, cx: &mut Context<Self>) {
@@ -4924,6 +5183,10 @@ impl BlockEditorState {
         _: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.armed_delete.take().is_some() {
+            cx.notify();
+            return;
+        }
         if self.code_preview_source.is_some() {
             self.exit_code_preview_source(cx);
         } else {
@@ -5038,6 +5301,42 @@ impl BlockEditorState {
         self.selection_changed(cx);
         // The selection head is at the end of the document. Keep the current viewport.
         self.reveal.set(false);
+    }
+    pub(crate) fn on_expand_selection(
+        &mut self,
+        _: &ExpandSelection,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.end_composition();
+        let current = self.model.selection().clone();
+        let Some(next) = next_expanded_selection(&self.model.doc, &current) else {
+            return;
+        };
+        if next == current {
+            return;
+        }
+        self.selection_ladder.push(current);
+        self.in_ladder = true;
+        let _ = self.model.set_selection(next);
+        self.selection_changed(cx);
+        self.in_ladder = false;
+    }
+    pub(crate) fn on_shrink_selection(
+        &mut self,
+        _: &ShrinkSelection,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.end_composition();
+        let Some(prev) = self.selection_ladder.pop() else {
+            return;
+        };
+        self.in_ladder = true;
+        if self.model.set_selection(prev).is_ok() {
+            self.selection_changed(cx);
+        }
+        self.in_ladder = false;
     }
     pub(crate) fn on_undo(&mut self, _: &Undo, _: &mut Window, cx: &mut Context<Self>) {
         self.end_composition();
@@ -5188,15 +5487,287 @@ impl BlockEditorState {
     ) {
         self.toggle_mark(MarkKind::Code, cx);
     }
+    fn try_tab_exit_scope(&mut self, cx: &mut Context<Self>) -> bool {
+        let Some(pos) = self.model.caret() else {
+            return false;
+        };
+        if !self.selection_ranges().is_empty()
+            || self.model.doc.plain(pos.block).is_some()
+            || self.model.doc.kind(pos.block).is_some_and(BlockKindData::is_table_cell)
+        {
+            return false;
+        }
+        let Some(inline) = self.model.doc.inline(pos.block) else {
+            return false;
+        };
+        // 1. Inside or at trailing edge of an inline format mark (code/bold/italic/link/etc.).
+        if let Some((_, scope_end)) =
+            active_inline_mark_scope(inline, pos.offset, self.model.stored_marks.as_ref())
+        {
+            if pos.offset < scope_end {
+                let _ = self
+                    .model
+                    .set_selection(BlockSelection::caret(BlockPosition::new(pos.block, scope_end)));
+                self.model.stored_marks = Some(gpui_kit::base::text::editor_host::TextMark::default());
+                self.selection_changed(cx);
+                return true;
+            }
+            if has_any_inline_mark(&self.model.active_marks()) {
+                self.model.stored_marks = Some(gpui_kit::base::text::editor_host::TextMark::default());
+                self.pause_blink(cx);
+                cx.notify();
+                return true;
+            }
+        }
+        // 2. Inside a balanced bracket/quote/inline-code pair: jump past closing delimiter.
+        let text = inline.text();
+        if let Some(pair) = enclosing_pair(text, pos.offset) {
+            let _ = self
+                .model
+                .set_selection(BlockSelection::caret(BlockPosition::new(pos.block, pair.outer_end)));
+            self.model.stored_marks = Some(gpui_kit::base::text::editor_host::TextMark::default());
+            self.selection_changed(cx);
+            return true;
+        }
+        false
+    }
+
+    fn try_shift_tab_enter_scope(&mut self, cx: &mut Context<Self>) -> bool {
+        let Some(pos) = self.model.caret() else {
+            return false;
+        };
+        if !self.selection_ranges().is_empty()
+            || self.model.doc.plain(pos.block).is_some()
+            || self.model.doc.kind(pos.block).is_some_and(BlockKindData::is_table_cell)
+        {
+            return false;
+        }
+        let Some(inline) = self.model.doc.inline(pos.block) else {
+            return false;
+        };
+        let text = inline.text();
+        if let Some(inner_end) = pair_ending_at(text, pos.offset) {
+            let _ = self
+                .model
+                .set_selection(BlockSelection::caret(BlockPosition::new(pos.block, inner_end)));
+            self.selection_changed(cx);
+            return true;
+        }
+        if pos.offset > 0
+            && self.model.stored_marks.is_some()
+            && let Some((prev_ix, _)) = text[..pos.offset].char_indices().next_back()
+            && inline_mark_at(inline, prev_ix).is_some()
+        {
+            self.model.stored_marks = None;
+            self.pause_blink(cx);
+            cx.notify();
+            return true;
+        }
+        false
+    }
+
+    fn try_smart_pair(&mut self, text: &str, cx: &mut Context<Self>) -> bool {
+        let mut chars = text.chars();
+        let (Some(ch), None) = (chars.next(), chars.next()) else {
+            return false;
+        };
+
+        // 1. Wrap a single-block non-empty text selection in a balanced pair.
+        if let BlockSelection::Text { anchor, head } = self.model.selection().clone()
+            && anchor.block == head.block
+            && anchor.offset != head.offset
+            && let Some(close) = wrap_pair_closer(ch)
+        {
+            let block = head.block;
+            let lo = anchor.offset.min(head.offset);
+            let hi = anchor.offset.max(head.offset);
+            let open = text;
+            let is_plain = self.model.doc.plain(block).is_some();
+            let math_wrap = !is_plain && ch == '$' && self.rule_on(RuleKind::Math);
+            let code_wrap = !is_plain && ch == '`' && self.rule_on(RuleKind::InlineMarks);
+            self.edit(
+                EditOrigin::Typing,
+                |model| {
+                    model.transact(EditOrigin::Typing, |tx| {
+                        if is_plain {
+                            tx.replace_plain(block, hi..hi, close)?;
+                            tx.replace_plain(block, lo..lo, open)?;
+                        } else {
+                            let mark_hi = tx
+                                .doc
+                                .inline(block)
+                                .and_then(|in_| in_.mark_after(hi).cloned())
+                                .unwrap_or_default();
+                            let mark_lo = tx
+                                .doc
+                                .inline(block)
+                                .and_then(|in_| in_.mark_after(lo).cloned())
+                                .unwrap_or_default();
+                            tx.replace_text(
+                                block,
+                                hi..hi,
+                                super::inline::InlineText::plain(close, mark_hi),
+                            )?;
+                            tx.replace_text(
+                                block,
+                                lo..lo,
+                                super::inline::InlineText::plain(open, mark_lo),
+                            )?;
+                        }
+                        let next_sel = if math_wrap || code_wrap {
+                            BlockSelection::caret(BlockPosition::new(
+                                block,
+                                hi + open.len() + close.len(),
+                            ))
+                        } else {
+                            BlockSelection::Text {
+                                anchor: BlockPosition::new(block, lo + open.len()),
+                                head: BlockPosition::new(block, hi + open.len()),
+                            }
+                        };
+                        Ok(Some(next_sel))
+                    })?;
+                    Ok(())
+                },
+                cx,
+            );
+            if math_wrap {
+                self.edit(EditOrigin::InputRule("math"), |m| m.apply_math_rule(), cx);
+            } else if code_wrap {
+                self.apply_mark_rule(cx);
+            }
+            return true;
+        }
+
+        // Remaining rules apply only at a collapsed caret.
+        let Some(pos) = self.model.caret().filter(|_| self.selection_ranges().is_empty()) else {
+            return false;
+        };
+        let is_plain = self.model.doc.plain(pos.block).is_some();
+        let Some(leaf_text) = self.model.doc.leaf_text(pos.block) else {
+            return false;
+        };
+        let before = &leaf_text[..pos.offset];
+        let after = &leaf_text[pos.offset..];
+        let prev_ch = before.chars().next_back();
+        let next_ch = after.chars().next();
+
+        // 2. Escape auto-closed `[|]` -> `[[|` (wiki-links) and `` `|` `` -> `` ``| `` (code fences).
+        if !is_plain
+            && ((ch == '[' && prev_ch == Some('[') && next_ch == Some(']'))
+                || (ch == '`' && prev_ch == Some('`') && next_ch == Some('`')))
+        {
+            let close_len = next_ch.map_or(0, char::len_utf8);
+            self.edit(
+                EditOrigin::Typing,
+                |model| {
+                    model.transact(EditOrigin::Typing, |tx| {
+                        let mark = tx
+                            .doc
+                            .inline(pos.block)
+                            .and_then(|in_| in_.mark_after(pos.offset).cloned())
+                            .unwrap_or_default();
+                        tx.replace_text(
+                            pos.block,
+                            pos.offset..pos.offset + close_len,
+                            super::inline::InlineText::plain(text, mark),
+                        )?;
+                        Ok(Some(BlockSelection::caret(BlockPosition::new(
+                            pos.block,
+                            pos.offset + text.len(),
+                        ))))
+                    })?;
+                    Ok(())
+                },
+                cx,
+            );
+            return true;
+        }
+
+        // 3. Overtype matching closer (including ASCII `)` over full-width `）`).
+        if let Some(next) = next_ch
+            && ((ch == next && matches!(ch, ')' | ']' | '}' | '"' | '”' | '」' | '）' | '`'))
+                || (ch == ')' && next == '）'))
+        {
+            let _ = self.model.set_selection(BlockSelection::caret(BlockPosition::new(
+                pos.block,
+                pos.offset + next.len_utf8(),
+            )));
+            self.selection_changed(cx);
+            if !is_plain && ch == '`' && self.rule_on(RuleKind::InlineMarks) {
+                self.apply_mark_rule(cx);
+            } else if !is_plain && ch == ')' && self.rule_on(RuleKind::Link) {
+                self.apply_link_rule(cx);
+            }
+            return true;
+        }
+
+        // 4. Auto-close opener when not followed by a word char.
+        // (`$` is intentionally excluded here so `apply_math_rule` won't fire on the first char.)
+        let close = match ch {
+            '(' => Some(")"),
+            '[' => Some("]"),
+            '{' => Some("}"),
+            '“' => Some("”"),
+            '「' => Some("」"),
+            '（' => Some("）"),
+            '"' => (!prev_ch.is_some_and(char::is_alphanumeric)).then_some("\""),
+            '`' if !is_plain => (!prev_ch.is_some_and(|c| c.is_alphanumeric() || c == '`')).then_some("`"),
+            _ => None,
+        };
+        if let Some(close) = close
+            && !next_ch.is_some_and(char::is_alphanumeric)
+        {
+            let pair_str = format!("{text}{close}");
+            let open_len = text.len();
+            self.edit(
+                EditOrigin::Typing,
+                |model| {
+                    model.transact(EditOrigin::Typing, |tx| {
+                        if is_plain {
+                            tx.replace_plain(pos.block, pos.offset..pos.offset, &pair_str)?;
+                        } else {
+                            let mark = model_or_inherited_mark(tx.doc, pos);
+                            tx.replace_text(
+                                pos.block,
+                                pos.offset..pos.offset,
+                                super::inline::InlineText::plain(&pair_str, mark),
+                            )?;
+                        }
+                        Ok(Some(BlockSelection::caret(BlockPosition::new(
+                            pos.block,
+                            pos.offset + open_len,
+                        ))))
+                    })?;
+                    Ok(())
+                },
+                cx,
+            );
+            return true;
+        }
+
+        false
+    }
+
     pub(crate) fn on_indent(&mut self, _: &Indent, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(h) = self.slash_key_handler.clone()
             && h(self, "tab", window, cx)
         {
             return;
         }
+        if self.try_tab_exit_scope(cx) {
+            return;
+        }
         let _ = self.run(EditorCommand::Indent, cx);
     }
     pub(crate) fn on_outdent(&mut self, _: &Outdent, _: &mut Window, cx: &mut Context<Self>) {
+        if self.model.can_outdent() {
+            let _ = self.run(EditorCommand::Outdent, cx);
+            return;
+        }
+        if self.try_shift_tab_enter_scope(cx) {
+            return;
+        }
         let _ = self.run(EditorCommand::Outdent, cx);
     }
     pub(crate) fn on_copy(&mut self, _: &Copy, _: &mut Window, cx: &mut Context<Self>) {
@@ -5690,7 +6261,12 @@ impl EntityInputHandler for BlockEditorState {
         }
         self.pause_blink(cx);
         let composing = self.marked.is_some();
+        let explicit_range = range16.is_some();
         self.select_marked_or(range16);
+        if !composing && !explicit_range && self.try_smart_pair(text, cx) {
+            self.end_composition();
+            return;
+        }
         let origin = if composing {
             EditOrigin::Ime
         } else {
@@ -5818,6 +6394,418 @@ impl EntityInputHandler for BlockEditorState {
         }
         Some(byte_to_utf16(self.ime_text(), pos.offset))
     }
+}
+
+/// The link URL covering `offset`, if any.
+fn link_url_at(inline: &super::inline::InlineText, offset: usize) -> Option<SharedString> {
+    inline.pieces().find_map(|(r, marks, _)| {
+        (r.start <= offset && offset < r.end)
+            .then(|| marks.link.as_ref().map(|l| l.url.clone()))
+            .flatten()
+    })
+}
+
+fn model_or_inherited_mark(
+    doc: &super::document::EditorDocument,
+    pos: BlockPosition,
+) -> gpui_kit::base::text::editor_host::TextMark {
+    doc.inline(pos.block)
+        .and_then(|in_| in_.mark_after(pos.offset).cloned())
+        .unwrap_or_default()
+}
+
+fn wrap_pair_closer(open: char) -> Option<&'static str> {
+    match open {
+        '(' => Some(")"),
+        '[' => Some("]"),
+        '{' => Some("}"),
+        '"' => Some("\""),
+        '“' => Some("”"),
+        '「' => Some("」"),
+        '（' => Some("）"),
+        '`' => Some("`"),
+        '$' => Some("$"),
+        _ => None,
+    }
+}
+
+fn has_any_inline_mark(marks: &super::MarkSet) -> bool {
+    marks.has(MarkKind::Bold)
+        || marks.has(MarkKind::Italic)
+        || marks.has(MarkKind::Code)
+        || marks.has(MarkKind::Strikethrough)
+        || marks.has(MarkKind::Underline)
+        || marks.has(MarkKind::Highlight)
+        || marks.has(MarkKind::Link)
+}
+
+fn text_mark_has_format(mark: &gpui_kit::base::text::editor_host::TextMark) -> bool {
+    mark.bold
+        || mark.italic
+        || mark.code
+        || mark.strikethrough
+        || mark.underline
+        || mark.highlight.is_some()
+        || mark.link.is_some()
+}
+
+fn inline_mark_at(
+    inline: &super::inline::InlineText,
+    offset: usize,
+) -> Option<gpui_kit::base::text::editor_host::TextMark> {
+    inline.pieces().find_map(|(r, marks, _)| {
+        (r.start <= offset && offset < r.end && text_mark_has_format(marks)).then(|| marks.clone())
+    })
+}
+
+/// Returns `(start, end)` of the contiguous inline-formatted run around `offset`, if any.
+fn active_inline_mark_scope(
+    inline: &super::inline::InlineText,
+    offset: usize,
+    stored: Option<&gpui_kit::base::text::editor_host::TextMark>,
+) -> Option<(usize, usize)> {
+    if let Some(m) = stored
+        && !text_mark_has_format(m)
+    {
+        return None;
+    }
+    let pieces: Vec<_> = inline
+        .pieces()
+        .map(|(r, m, _)| (r, m.clone()))
+        .collect();
+    if pieces.is_empty() {
+        return None;
+    }
+    let ix = pieces
+        .iter()
+        .position(|(r, m)| r.start <= offset && offset < r.end && text_mark_has_format(m))
+        .or_else(|| {
+            (offset > 0).then(|| {
+                pieces.iter().position(|(r, m)| r.end == offset && text_mark_has_format(m))
+            })?
+        })?;
+    let target = &pieces[ix].1;
+    let mut lo = ix;
+    while lo > 0 && pieces[lo - 1].1 == *target {
+        lo -= 1;
+    }
+    let mut hi = ix;
+    while hi + 1 < pieces.len() && pieces[hi + 1].1 == *target {
+        hi += 1;
+    }
+    Some((pieces[lo].0.start, pieces[hi].0.end))
+}
+
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct BalancedPair {
+    pub(crate) outer_start: usize,
+    pub(crate) inner_start: usize,
+    pub(crate) inner_end: usize,
+    pub(crate) outer_end: usize,
+}
+
+const PAIR_KINDS: &[(char, char)] = &[
+    ('(', ')'),
+    ('[', ']'),
+    ('{', '}'),
+    ('“', '”'),
+    ('「', '」'),
+    ('（', '）'),
+    ('"', '"'),
+    ('`', '`'),
+];
+
+fn all_balanced_pairs(text: &str) -> Vec<BalancedPair> {
+    let mut stack: Vec<(usize, usize)> = Vec::new();
+    let mut pairs = Vec::new();
+    for (byte_ix, ch) in text.char_indices() {
+        let mut handled = false;
+        for (kind_ix, &(open, close)) in PAIR_KINDS.iter().enumerate() {
+            if open == close && ch == open {
+                if let Some(pos) = stack.iter().rposition(|&(k, _)| k == kind_ix) {
+                    let (_, open_ix) = stack[pos];
+                    stack.truncate(pos);
+                    pairs.push(BalancedPair {
+                        outer_start: open_ix,
+                        inner_start: open_ix + open.len_utf8(),
+                        inner_end: byte_ix,
+                        outer_end: byte_ix + close.len_utf8(),
+                    });
+                } else {
+                    stack.push((kind_ix, byte_ix));
+                }
+                handled = true;
+                break;
+            }
+            if ch == open {
+                stack.push((kind_ix, byte_ix));
+                handled = true;
+                break;
+            }
+            if ch == close {
+                if let Some(pos) = stack.iter().rposition(|&(k, _)| k == kind_ix) {
+                    let (_, open_ix) = stack[pos];
+                    stack.truncate(pos);
+                    pairs.push(BalancedPair {
+                        outer_start: open_ix,
+                        inner_start: open_ix + open.len_utf8(),
+                        inner_end: byte_ix,
+                        outer_end: byte_ix + close.len_utf8(),
+                    });
+                }
+                handled = true;
+                break;
+            }
+        }
+        let _ = handled;
+    }
+    pairs
+}
+
+/// Innermost balanced pair enclosing `offset` (strictly inside delimiters).
+pub(crate) fn enclosing_pair(text: &str, offset: usize) -> Option<BalancedPair> {
+    all_balanced_pairs(text)
+        .into_iter()
+        .filter(|p| p.inner_start <= offset && offset <= p.inner_end)
+        .min_by_key(|p| p.outer_end - p.outer_start)
+}
+
+/// If a balanced pair ends right at `offset`, returns its `inner_end` for Shift+Tab re-entry.
+pub(crate) fn pair_ending_at(text: &str, offset: usize) -> Option<usize> {
+    all_balanced_pairs(text)
+        .into_iter()
+        .find(|p| p.outer_end == offset)
+        .map(|p| p.inner_end)
+}
+
+fn is_cjk_ideograph(c: char) -> bool {
+    matches!(
+        c as u32,
+        0x4E00..=0x9FFF | 0x3400..=0x4DBF | 0x3040..=0x30FF | 0xAC00..=0xD7AF
+    )
+}
+
+fn cjk_run_at(text: &str, offset: usize) -> Option<Range<usize>> {
+    if text.is_empty() {
+        return None;
+    }
+    let at = offset.min(text.len());
+    let anchor = if at < text.len() && text[at..].chars().next().is_some_and(is_cjk_ideograph) {
+        at
+    } else if at > 0
+        && let Some((prev, ch)) = text[..at].char_indices().next_back()
+        && is_cjk_ideograph(ch)
+    {
+        prev
+    } else {
+        return None;
+    };
+    let mut start = anchor;
+    for (ix, ch) in text[..anchor].char_indices().rev() {
+        if is_cjk_ideograph(ch) {
+            start = ix;
+        } else {
+            break;
+        }
+    }
+    let mut end = anchor;
+    for (rel, ch) in text[anchor..].char_indices() {
+        if is_cjk_ideograph(ch) {
+            end = anchor + rel + ch.len_utf8();
+        } else {
+            break;
+        }
+    }
+    (start < end).then_some(start..end)
+}
+
+pub(crate) fn sentence_range_around(text: &str, lo: usize, hi: usize) -> Option<Range<usize>> {
+    if text.is_empty() {
+        return None;
+    }
+    let is_end_punct = |c: char| matches!(c, '.' | '!' | '?' | '。' | '！' | '？' | '；' | '\n');
+    let mut start = 0;
+    for (ix, ch) in text[..lo.min(text.len())].char_indices().rev() {
+        if is_end_punct(ch) {
+            let after = ix + ch.len_utf8();
+            // Skip ASCII decimal like `3.14`.
+            if ch == '.'
+                && text[..ix].chars().next_back().is_some_and(|c| c.is_ascii_digit())
+                && text[after..].chars().next().is_some_and(|c| c.is_ascii_digit())
+            {
+                continue;
+            }
+            start = after;
+            break;
+        }
+    }
+    while start < lo && text[start..].chars().next().is_some_and(char::is_whitespace) {
+        start += text[start..].chars().next().map_or(0, char::len_utf8);
+    }
+
+    let mut end = text.len();
+    for (rel, ch) in text[hi.min(text.len())..].char_indices() {
+        if is_end_punct(ch) {
+            let abs = hi + rel;
+            let after = abs + ch.len_utf8();
+            if ch == '.'
+                && text[..abs].chars().next_back().is_some_and(|c| c.is_ascii_digit())
+                && text[after..].chars().next().is_some_and(|c| c.is_ascii_digit())
+            {
+                continue;
+            }
+            end = if ch == '\n' { abs } else { after };
+            break;
+        }
+    }
+    while end > hi && text[..end].chars().next_back().is_some_and(char::is_whitespace) {
+        if let Some((prev, _)) = text[..end].char_indices().next_back() {
+            end = prev;
+        } else {
+            break;
+        }
+    }
+    (start < end && (start < lo || end > hi)).then_some(start..end)
+}
+
+/// Computes the next strictly larger semantic selection rung:
+/// word/atom -> inner/outer balanced pair -> inline format run -> sentence ->
+/// leaf/paragraph -> ancestor container(s) -> full document.
+pub(crate) fn next_expanded_selection(
+    doc: &super::document::EditorDocument,
+    current: &BlockSelection,
+) -> Option<BlockSelection> {
+    let resolved = doc.resolve_selection(current).ok()?;
+    let mut candidates: Vec<(usize, BlockSelection)> = Vec::new();
+
+    if resolved.start.block == resolved.end.block {
+        let block = resolved.start.block;
+        let lo = resolved.start.offset;
+        let hi = resolved.end.offset;
+        if let Some(text) = doc.leaf_text(block) {
+            let mut push_range = |r: Range<usize>| {
+                if r.start <= lo && r.end >= hi && (r.start < lo || r.end > hi) {
+                    candidates.push((
+                        r.end - r.start,
+                        BlockSelection::Text {
+                            anchor: BlockPosition::new(block, r.start),
+                            head: BlockPosition::new(block, r.end),
+                        },
+                    ));
+                }
+            };
+            // 1. Word / inline atom / CJK phrase when collapsed.
+            if lo == hi {
+                if let Some((prev_ix, prev_ch)) = text[..lo].char_indices().next_back()
+                    && prev_ch == super::inline::ATOM_CHAR
+                {
+                    push_range(prev_ix..lo);
+                } else if let Some(next_ch) = text[lo..].chars().next()
+                    && next_ch == super::inline::ATOM_CHAR
+                {
+                    push_range(lo..lo + next_ch.len_utf8());
+                } else if let Some(cjk) = cjk_run_at(text, lo) {
+                    push_range(cjk);
+                } else if let Some(word) = crate::support::word_range_at(text, lo) {
+                    push_range(word);
+                }
+            }
+            // 2. Enclosing balanced pairs (inner then outer).
+            for pair in all_balanced_pairs(text) {
+                if pair.inner_start <= lo && hi <= pair.inner_end {
+                    push_range(pair.inner_start..pair.inner_end);
+                }
+                if pair.outer_start <= lo && hi <= pair.outer_end {
+                    push_range(pair.outer_start..pair.outer_end);
+                }
+            }
+            // 3. Contiguous inline format mark run.
+            if let Some(inline) = doc.inline(block)
+                && let Some((ms, me)) = active_inline_mark_scope(inline, lo, None)
+            {
+                push_range(ms..me);
+            }
+            // 4. Sentence around selection.
+            if let Some(sent) = sentence_range_around(text, lo, hi) {
+                push_range(sent);
+            }
+            // 5. Whole leaf.
+            push_range(0..text.len());
+        }
+    }
+
+    if let Some((_, best)) = candidates.into_iter().min_by_key(|(len, _)| *len) {
+        return Some(best);
+    }
+
+    // 6. Climb ancestor containers from the common ancestor up to the document root.
+    let leaves = doc.walk_leaves();
+    let subtree_selection = |container: BlockId| -> Option<BlockSelection> {
+        let mut first = None;
+        let mut last = None;
+        for &leaf in &leaves {
+            let inside = leaf == container || doc.path(leaf).contains(&container);
+            if inside {
+                if first.is_none() {
+                    first = Some(leaf);
+                }
+                last = Some(leaf);
+            }
+        }
+        let (first, last) = (first?, last?);
+        let end_len = doc.leaf_len(last).unwrap_or(0);
+        Some(BlockSelection::Text {
+            anchor: BlockPosition::new(first, 0),
+            head: BlockPosition::new(last, end_len),
+        })
+    };
+
+    let mut ancestor = Some(resolved.start.block);
+    while let Some(node) = ancestor {
+        if let Some(sel) = subtree_selection(node)
+            && let Ok(cand) = doc.resolve_selection(&sel)
+        {
+            let covers_start = doc.cmp_positions(cand.start, resolved.start).ok()
+                .is_some_and(|o| o != std::cmp::Ordering::Greater);
+            let covers_end = doc.cmp_positions(cand.end, resolved.end).ok()
+                .is_some_and(|o| o != std::cmp::Ordering::Less);
+            let strictly_larger = cand.start != resolved.start || cand.end != resolved.end;
+            if covers_start && covers_end && strictly_larger {
+                return Some(sel);
+            }
+        }
+        ancestor = doc.parent(node);
+    }
+
+    // 7. Full document fallback.
+    let full = BlockSelection::Text {
+        anchor: doc.first_caret(),
+        head: doc.last_caret(),
+    };
+    (full != *current).then_some(full)
+}
+
+/// If the characters immediately before and after `offset` form a balanced empty pair,
+/// returns the byte range covering both delimiters.
+pub(crate) fn empty_pair_around(text: &str, offset: usize) -> Option<Range<usize>> {
+    if offset == 0 || offset >= text.len() {
+        return None;
+    }
+    let (prev_ix, prev_ch) = text[..offset].char_indices().next_back()?;
+    let next_ch = text[offset..].chars().next()?;
+    let matched = matches!(
+        (prev_ch, next_ch),
+        ('(', ')')
+            | ('[', ']')
+            | ('{', '}')
+            | ('"', '"')
+            | ('“', '”')
+            | ('「', '」')
+            | ('（', '）')
+            | ('$', '$')
+            | ('`', '`')
+    );
+    matched.then_some(prev_ix..offset + next_ch.len_utf8())
 }
 
 /// The byte range of the contiguous run linking to `url` around `offset`.

@@ -5,8 +5,8 @@ use super::{
     pdf,
 };
 use crate::theme::color as rgb;
-use crate::math::{MathDisplaySize, MathReady, MathRenderer, formula_id};
-use std::sync::Arc;
+use crate::math::{MathDisplaySize, MathPreview, MathReady, MathRenderer, formula_id};
+use std::{sync::Arc, time::Duration};
 use crate::mermaid::{MermaidEvent, MermaidRenderer};
 use crate::annotations::{self, AnnotationItem, HIGHLIGHT_COLORS};
 use crate::files::{ProjectFile, line_byte_range, nonspace_char_count};
@@ -398,6 +398,19 @@ struct BlockMenuAnchor {
     indent_y: Option<Pixels>,
 }
 
+struct FormulaEditorSession {
+    editor: Entity<EditorState>,
+    display: bool,
+    last_good: Rc<RefCell<Option<Arc<crate::math_layout::MathLayout>>>>,
+    _observe: Subscription,
+}
+
+impl Clone for FormulaEditorSession {
+    fn clone(&self) -> Self {
+        unreachable!("use borrow on formula_editor")
+    }
+}
+
 pub struct MarkdownPane {
     export: Rc<RefCell<Option<pdf::ExportRequest>>>,
     export_width: Pixels,
@@ -448,14 +461,17 @@ pub struct MarkdownPane {
     settings: AppSettings,
     math: Entity<MathRenderer>,
     mermaid: Entity<MermaidRenderer>,
-    formula_editor: Option<(Entity<EditorState>, bool)>,
+    formula_editor: Option<FormulaEditorSession>,
     pending_image: Option<(PathBuf, PathBuf)>,
     image_error: Option<String>,
     // Slash menu state
     slash_index: usize,
     slash_scroll: ScrollHandle,
     dismissed_slash_prefix: Option<String>,
-    // Floating selection toolbar sub-popovers
+    // Floating selection toolbar sub-popovers & rest-debounce
+    toolbar_ready: bool,
+    toolbar_generation: u64,
+    toolbar_rest_task: Task<()>,
     show_color_picker: bool,
     active_highlight_color: String,
     color_preset_editing: bool,
@@ -1009,7 +1025,37 @@ impl MarkdownPane {
                                 .is_some_and(|block| matches!(block.kind(), BlockKind::ListItem { .. }))
                     });
                     pane.block_menu_turn_open = false;
-                    if editor.read(cx).selection_window_bounds().is_none() {
+                    let (has_selection, dragging, by_pointer) = {
+                        let ed = editor.read(cx);
+                        (
+                            ed.selection_window_bounds().is_some(),
+                            ed.is_pointer_dragging(),
+                            ed.selection_from_pointer(),
+                        )
+                    };
+                    if !has_selection || dragging {
+                        pane.toolbar_ready = false;
+                        pane.toolbar_rest_task = Task::ready(());
+                    } else if !pane.toolbar_ready {
+                        let delay = if by_pointer {
+                            Duration::from_millis(45)
+                        } else {
+                            Duration::from_millis(160)
+                        };
+                        let editor_ref = editor.clone();
+                        pane.toolbar_rest_task = cx.spawn(async move |this, cx| {
+                            cx.background_executor().timer(delay).await;
+                            let _ = this.update(cx, |pane, cx| {
+                                let ed = editor_ref.read(cx);
+                                if ed.selection_window_bounds().is_some() && !ed.is_pointer_dragging() {
+                                    pane.toolbar_ready = true;
+                                    pane.toolbar_generation = pane.toolbar_generation.wrapping_add(1);
+                                    cx.notify();
+                                }
+                            });
+                        });
+                    }
+                    if !has_selection {
                         pane.link_editing = false;
                         // If caret landed on an existing <mark> highlight, open either its saved
                         // annotation popover or a lightweight highlight card (matching PDF).
@@ -1107,11 +1153,18 @@ impl MarkdownPane {
                                     .soft_wrap(true)
                                     .default_value(latex.clone())
                             });
+                            let initial_good = pane.math.read(cx).cached_layout(latex, *display);
+                            let observe = cx.observe(&editor, |_, _, cx| cx.notify());
                             let editor_focus = editor.clone();
                             window.defer(cx, move |window, cx| {
                                 editor_focus.update(cx, |editor, cx| editor.focus(window, cx));
                             });
-                            pane.formula_editor = Some((editor, *display));
+                            pane.formula_editor = Some(FormulaEditorSession {
+                                editor,
+                                display: *display,
+                                last_good: Rc::new(RefCell::new(initial_good)),
+                                _observe: observe,
+                            });
                         }
                     }
                 }
@@ -1186,6 +1239,9 @@ impl MarkdownPane {
             slash_index: 0,
             slash_scroll: ScrollHandle::new(),
             dismissed_slash_prefix: None,
+            toolbar_ready: false,
+            toolbar_generation: 0,
+            toolbar_rest_task: Task::ready(()),
             show_color_picker: false,
             active_highlight_color: "yellow".to_owned(),
             color_preset_editing: false,
@@ -2988,27 +3044,40 @@ impl MarkdownPane {
         pane_size: Size<Pixels>,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
-        if self.source {
+        if self.source || !self.toolbar_ready {
             return None;
         }
         let editor = self.visual_editor.read(cx);
+        if editor.is_pointer_dragging() {
+            return None;
+        }
         let sel_bounds = editor.selection_window_bounds()?;
         let marks = editor.model().active_marks();
+        let palette = crate::theme::palette();
 
         let rel_x = (sel_bounds.origin.x - pane_origin.x - px(40.))
             .max(px(12.))
             .min((pane_size.width - px(560.)).max(px(12.)));
         let raw_y = sel_bounds.origin.y - pane_origin.y - px(48.);
-        let rel_y = if raw_y < px(8.) {
-            sel_bounds.bottom() - pane_origin.y + px(8.)
-        } else {
+        let placed_above = raw_y >= px(8.);
+        let rel_y = if placed_above {
             raw_y
+        } else {
+            sel_bounds.bottom() - pane_origin.y + px(8.)
         };
 
-        let tool_btn = |id: &'static str,
-                        active: bool,
-                        content: AnyElement,
-                        on_click: Box<dyn Fn(&ClickEvent, &mut Window, &mut App) + 'static>| {
+        let accent_bg = palette.accent_alpha(0.16);
+        let accent_hover = palette.accent_alpha(0.24);
+        let accent_active = palette.accent_alpha(0.32);
+        let accent_fg = gpui_kit::rgb(palette.accent);
+        let text_fg = gpui_kit::rgb(palette.text);
+        let hover_bg = gpui_kit::rgb(palette.hover);
+        let pressed_bg = gpui_kit::rgb(palette.pressed);
+
+        let tool_btn = move |id: &'static str,
+                             active: bool,
+                             content: AnyElement,
+                             on_click: Box<dyn Fn(&ClickEvent, &mut Window, &mut App) + 'static>| {
             div()
                 .id(id)
                 .w(px(28.))
@@ -3019,22 +3088,23 @@ impl MarkdownPane {
                 .justify_center()
                 .cursor_pointer()
                 .when(active, |s| {
-                    s.bg(rgb(0xe0ecff))
-                        .text_color(rgb(0x1d4ed8))
-                        .hover(|h| h.bg(rgb(0xd0e6ff)))
-                        .active(|a| a.bg(rgb(0xb9d8fb)))
+                    s.bg(accent_bg)
+                        .text_color(accent_fg)
+                        .hover(move |h| h.bg(accent_hover))
+                        .active(move |a| a.bg(accent_active))
                 })
                 .when(!active, |s| {
-                    s.text_color(rgb(0x1f2328))
-                        .hover(|h| h.bg(rgb(0xf2f3f5)))
-                        .active(|a| a.bg(rgb(crate::ui::PRESSED_BG)))
+                    s.text_color(text_fg)
+                        .hover(move |h| h.bg(hover_bg))
+                        .active(move |a| a.bg(pressed_bg))
                 })
                 .child(content)
                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                 .on_click(on_click)
         };
 
-        let sep = || div().w(px(1.)).h(px(16.)).mx_0p5().bg(rgb(0xe5e6eb));
+        let divider_color = palette.divider();
+        let sep = move || div().w(px(1.)).h(px(16.)).mx_0p5().bg(divider_color);
 
         let active_hl_rgb = HIGHLIGHT_COLORS
             .iter()
@@ -3047,10 +3117,10 @@ impl MarkdownPane {
             .h(px(38.))
             .px_2()
             .rounded(px(19.))
-            .bg(rgb(0xffffff))
+            .bg(palette.elevated_surface())
             .border_1()
-            .border_color(rgb(0xe2e4e8))
-            .shadow_md()
+            .border_color(palette.card_border())
+            .shadow(palette.popover_shadow())
             .flex()
             .items_center()
             .gap_0p5()
@@ -3110,12 +3180,12 @@ impl MarkdownPane {
                     .h(px(26.))
                     .rounded(px(5.))
                     .bg(if self.show_color_picker || marks.color().is_some() || marks.highlight().is_some() {
-                        rgb(0xe8f3ff)
+                        accent_bg
                     } else {
-                        rgb(0xf2f3f5)
+                        hover_bg
                     })
-                    .hover(|s| s.bg(rgb(0xd0e6ff)))
-                    .active(|s| s.bg(rgb(0xb9d8fb)))
+                    .hover(move |s| s.bg(accent_hover))
+                    .active(move |s| s.bg(accent_active))
                     .flex()
                     .flex_col()
                     .items_center()
@@ -3125,7 +3195,7 @@ impl MarkdownPane {
                         div()
                             .text_xs()
                             .font_semibold()
-                            .text_color(marks.color().unwrap_or_else(|| rgb(0x165dff).into()))
+                            .text_color(marks.color().unwrap_or_else(|| accent_fg.into()))
                             .child("A"),
                     )
                     .child(
@@ -3258,8 +3328,12 @@ impl MarkdownPane {
             .gap_1p5()
             .child(crate::ui::popover_enter(
                 pill,
-                "md-floating-toolbar-enter",
-                crate::ui::PopoverDirection::Fade,
+                ("md-floating-toolbar-enter", self.toolbar_generation),
+                if placed_above {
+                    crate::ui::PopoverDirection::Up
+                } else {
+                    crate::ui::PopoverDirection::Down
+                },
             ));
 
         if self.show_color_picker {
