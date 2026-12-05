@@ -25,6 +25,13 @@ pub(crate) struct Registration {
     pub(crate) renderer: Renderer,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Display {
+    Block,
+    Inline,
+    Document,
+}
+
 pub(crate) struct Data {
     pub(crate) state: Entity<BlockEditorState>,
     pub(crate) block: BlockId,
@@ -32,7 +39,7 @@ pub(crate) struct Data {
     pub(crate) code: CodeBlock,
     pub(crate) renderer: Renderer,
     pub(crate) bounds: Option<BoundsMap>,
-    pub(crate) toolbar: bool,
+    pub(crate) display: Display,
 }
 
 pub(crate) fn node(
@@ -42,9 +49,9 @@ pub(crate) fn node(
     code: CodeBlock,
     renderer: Renderer,
     bounds: Option<BoundsMap>,
-    toolbar: bool,
+    display: Display,
 ) -> MarkdownNode {
-    let text: SharedString = code.code();
+    let text = if display == Display::Inline { SharedString::default() } else { code.code() };
     MarkdownNode::new(
         NAME,
         Data {
@@ -54,7 +61,7 @@ pub(crate) fn node(
             code,
             renderer,
             bounds,
-            toolbar,
+            display,
         },
     )
     .text(text)
@@ -117,14 +124,30 @@ pub(crate) fn register_renderer(extensions: &mut MarkdownExtensions) {
 }
 
 fn render(data: &Data, window: &mut Window, cx: &mut App) -> AnyElement {
-    let chart = (data.renderer)(data.block, data.revision, &data.code, data.toolbar, window, cx);
+    let chart = (data.renderer)(
+        data.block, data.revision, &data.code, data.display != Display::Document, window, cx,
+    );
+    if data.display == Display::Inline {
+        // The source already reports this block's caret geometry. The diagram
+        // only consumes its own clicks so the editor doesn't hit-test them as text.
+        return div()
+            .id(("editor-code-preview-inline", data.block.as_u64() as usize))
+            .w_full()
+            .border_t_1()
+            .border_color(cx.theme().border.opacity(0.5))
+            .p_2()
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .child(chart)
+            .into_any_element();
+    }
+    let show_toolbar = data.display == Display::Block;
     let block = data.block;
     let chart = div().relative().w_full().child(chart);
     let bounds = data.bounds.clone();
 
     let state = data.state.clone();
     let readonly = state.read(cx).is_readonly();
-    let toolbar = if data.toolbar {
+    let toolbar = if show_toolbar {
         let edit_state = state.clone();
         let copy_state = state.clone();
         let mut actions = div().flex().items_center().gap(px(4.));
@@ -178,7 +201,7 @@ fn render(data: &Data, window: &mut Window, cx: &mut App) -> AnyElement {
     };
 
     let state = data.state.clone();
-    let double_click_edits = !data.toolbar;
+    let double_click_edits = !show_toolbar;
     div()
         .id(("editor-code-preview", block.as_u64() as usize))
         .relative()

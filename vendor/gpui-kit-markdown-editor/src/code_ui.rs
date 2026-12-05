@@ -154,8 +154,8 @@ pub(crate) fn header(
         actions = actions.child(
             Button::new(("code-preview", block.as_u64() as usize))
                 .ghost().compact().w(px(28.)).h(px(28.))
-                .icon(Icon::new(IconName::ChartNetwork).w(px(14.)).h(px(14.)))
-                .tooltip("显示图表")
+                .icon(Icon::new(IconName::Check).w(px(14.)).h(px(14.)))
+                .tooltip("完成编辑")
                 .on_click(move |_, _, cx| {
                     source_editor.update(cx, |state, cx| state.exit_code_preview_source(cx));
                 }),
