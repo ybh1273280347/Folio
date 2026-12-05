@@ -39,7 +39,7 @@ struct Diagram {
 enum Status {
     Pending,
     Empty,
-    Ready(Arc<Diagram>),
+    Ready,
     Failed(String),
 }
 
@@ -48,6 +48,8 @@ struct BlockState {
     appearance: Appearance,
     job: Option<u64>,
     status: Status,
+    // Live previews keep the last successful image through incomplete edits.
+    diagram: Option<Arc<Diagram>>,
 }
 
 impl BlockState {
@@ -60,6 +62,7 @@ impl BlockState {
             },
             job: None,
             status: Status::Pending,
+            diagram: None,
         }
     }
 
@@ -127,18 +130,29 @@ impl MermaidRenderer {
             .blocks
             .get(&id)
             .is_none_or(|state| !state.matches(revision, appearance));
-        if stale {
+        // Let the current layout finish. The next frame requests only the latest
+        // source, skipping intermediate revisions typed while it was running.
+        if stale && !self.jobs.contains_key(&id) {
             self.refresh(id, revision, appearance, density, &code.code(), cx);
         }
 
         let state = self.blocks.get(&id).expect("Mermaid block state");
-        match &state.status {
-            Status::Ready(diagram) => {
-                let diagram = Arc::clone(diagram);
-                self.diagram_element(id, &diagram, appearance, interactive, cx)
+        // Document capture needs the current revision. If its render fails, the
+        // exported error must describe that revision instead of an older image.
+        if state.appearance == appearance
+            && (interactive || (state.revision == revision && matches!(state.status, Status::Ready)))
+            && let Some(diagram) = &state.diagram
+        {
+            let chart = self.diagram_element(id, diagram, appearance, interactive, cx);
+            if matches!(state.status, Status::Failed(_)) {
+                return div()
+                    .child(chart)
+                    .child(status_element(&state.status, appearance.palette))
+                    .into_any_element();
             }
-            status => status_element(status, appearance.palette),
+            return chart;
         }
+        status_element(&state.status, appearance.palette)
     }
 
     pub fn retain_blocks(&mut self, ids: impl IntoIterator<Item = BlockId>) {
@@ -152,7 +166,7 @@ impl MermaidRenderer {
     }
 
     fn open_lightbox(&self, id: u64, cx: &mut Context<Self>) {
-        let Some(Status::Ready(diagram)) = self.blocks.get(&id).map(|state| &state.status) else {
+        let Some(diagram) = self.blocks.get(&id).and_then(|state| state.diagram.as_ref()) else {
             return;
         };
         cx.emit(MermaidEvent::OpenLightbox {
@@ -170,15 +184,17 @@ impl MermaidRenderer {
         source: &str,
         cx: &mut Context<Self>,
     ) {
-        self.jobs.remove(&id);
-
         let mut state = self.blocks.remove(&id).unwrap_or_else(BlockState::new);
+        if state.appearance != appearance {
+            state.diagram = None;
+        }
         state.revision = revision;
         state.appearance = appearance;
         state.job = None;
 
         if source.trim().is_empty() {
             state.status = Status::Empty;
+            state.diagram = None;
             self.blocks.insert(id, state);
             return;
         }
@@ -223,7 +239,10 @@ impl MermaidRenderer {
             }
             state.job = None;
             state.status = match result {
-                Ok(diagram) => Status::Ready(Arc::new(diagram)),
+                Ok(diagram) => {
+                    state.diagram = Some(Arc::new(diagram));
+                    Status::Ready
+                }
                 Err(error) => Status::Failed(error),
             };
         }
@@ -464,7 +483,7 @@ fn status_element(status: &Status, palette: Palette) -> AnyElement {
             .text_color(crate::theme::color(palette.danger))
             .child(crate::i18n::media::mermaid_render_failed(error))
             .into_any_element(),
-        Status::Ready(_) => unreachable!("ready diagrams render through diagram_element"),
+        Status::Ready => unreachable!("ready diagrams render through diagram_element"),
     }
 }
 

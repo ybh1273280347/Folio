@@ -148,27 +148,39 @@ fn with_live_surfaces(
                     .is_some_and(|language| language.eq_ignore_ascii_case(&registration.language))
             });
         let open = force_preview || state.is_fold_open(id);
-        if open && (force_preview || state.code_preview_source() != Some(id)) {
-            if let Some(registration) = preview {
-                return BlockNode::Custom {
-                    node: code_preview::node(
-                        editor.clone(),
-                        id,
-                        doc.block_revision(id),
-                        code.clone(),
-                        registration.renderer,
-                        live.map(|live| live.code_previews.clone()),
-                        !force_preview,
-                    ),
-                    state: BlockState::default(),
+        let mut inline_chart = None;
+        if open && let Some(registration) = preview {
+            let display = if force_preview {
+                code_preview::Display::Document
+            } else if state.code_preview_source() == Some(id) {
+                code_preview::Display::Inline
+            } else {
+                code_preview::Display::Block
+            };
+            let chart = BlockNode::Custom {
+                node: code_preview::node(
+                    editor.clone(),
+                    id,
+                    doc.block_revision(id),
+                    code.clone(),
+                    registration.renderer,
+                    live.filter(|_| display == code_preview::Display::Block)
+                        .map(|live| live.code_previews.clone()),
+                    display,
+                ),
+                state: BlockState::default(),
                 };
+            if display != code_preview::Display::Inline {
+                return chart;
             }
+            inline_chart = Some(chart);
         }
         if !force_preview {
+            let source = if open { node.clone() } else { noop_surface() };
             return BlockNode::Surface {
                 name: format!("editor-code-source-{}", id.as_u64()).into(),
                 // An empty surface would skip its header in the shared renderer.
-                children: vec![if open { node.clone() } else { noop_surface() }],
+                children: std::iter::once(source).chain(inline_chart).collect(),
                 span: None,
             };
         }
