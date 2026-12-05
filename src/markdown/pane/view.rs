@@ -1435,6 +1435,7 @@ impl Render for MarkdownPane {
                 MouseButton::Left,
                 cx.listener(|pane, _, _, cx| {
                     pane.close_color_picker();
+                    pane.clear_toolbar_nav();
                     pane.block_menu_for = None;
                     pane.block_menu_turn_open = false;
                     if pane.translate.is_open() {
@@ -1444,6 +1445,9 @@ impl Render for MarkdownPane {
                     cx.emit(MarkdownEvent::Focus);
                 }),
             )
+            .on_modifiers_changed(cx.listener(|pane, ev: &ModifiersChangedEvent, _, cx| {
+                pane.on_modifiers_changed(ev.modifiers, cx);
+            }))
             .on_action(cx.listener(|pane, _: &FindInDocument, window, cx| {
                 pane.open_search(window, cx);
             }))
