@@ -317,6 +317,25 @@ fn new_file_menu_item(label: &'static str, icon: impl Fn() -> AnyElement + 'stat
     FolioMenuItem::new(label).custom_icon(move |_, _| icon())
 }
 
+fn copy_file_contents_item(app: Entity<Workspace>, path: PathBuf) -> FolioMenuItem {
+    use crate::i18n::workspace::{MENU_COPY_FILE_CONTENTS, REPORT_COPIED_FILE_CONTENTS};
+
+    FolioMenuItem::new(MENU_COPY_FILE_CONTENTS.get())
+        .icon(IconName::FileText)
+        .on_click(move |_, _, cx| {
+            app.update(cx, |app, cx| {
+                // The file tree copies saved source even when the editor has a draft.
+                match files::read_document_at(&path) {
+                    Ok(document) => {
+                        cx.write_to_clipboard(ClipboardItem::new_string(document.text));
+                        app.report(REPORT_COPIED_FILE_CONTENTS.get(), cx);
+                    }
+                    Err(error) => app.report(error, cx),
+                }
+            });
+        })
+}
+
 impl Workspace {
     pub(super) fn apply_tree_filter(&mut self, cx: &App) {
         self.tree.tree_drag = None;
@@ -1898,6 +1917,7 @@ impl Workspace {
                             let name = rename_name.clone();
                             let reveal = reveal.clone();
                             let copy = copy.clone();
+                            let content_path = copy.clone();
                             let tags_app = tags_app.clone();
                             let tag_path = tag_path.clone();
                             menu.min_w(px(176.))
@@ -1913,6 +1933,9 @@ impl Workspace {
                                             cx.write_to_clipboard(ClipboardItem::new_string(copy.to_string_lossy().into_owned()));
                                         }),
                                 )
+                                .when(files::is_text(&content_path), |menu| {
+                                    menu.item(copy_file_contents_item(app.clone(), content_path))
+                                })
                                 .item(
                                     FolioMenuItem::new(crate::i18n::workspace::MENU_EDIT_TAGS.get())
                                         .icon(IconName::Tag)
@@ -2373,6 +2396,9 @@ impl Workspace {
                                         cx.write_to_clipboard(ClipboardItem::new_string(copied.clone()))
                                     }),
                             )
+                            .when(file.kind.is_text(), |menu| {
+                                menu.item(copy_file_contents_item(app.clone(), full.clone()))
+                            })
                             .item(
                                 FolioMenuItem::new(crate::i18n::workspace::MENU_PASTE_IMAGE.get())
                                     .icon(IconName::Image)

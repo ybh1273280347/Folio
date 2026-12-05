@@ -275,6 +275,7 @@ pub const DIALOG_TRASH_CONFIRM: BiText = BiText::new("移入废纸篓", "Move to
 pub const REPORT_MOVED_TO_TRASH: BiText = BiText::new("已移入废纸篓，按 Ctrl+Z 撤销。", "Moved to Trash. Press Ctrl+Z to undo.");
 pub const REPORT_REMOVED_EMPTY_FOLDER: BiText = BiText::new("已移除空文件夹。", "Empty folder removed.");
 pub const REPORT_COPIED_PATH: BiText = BiText::new("已复制完整路径。", "Copied full path.");
+pub const REPORT_COPIED_FILE_CONTENTS: BiText = BiText::new("已复制文件内容。", "Copied file contents.");
 pub const REPORT_COPIED_FOLDER_PATH: BiText = BiText::new("已复制文件夹完整路径。", "Copied folder full path.");
 pub fn report_copied_paths(count: usize) -> String {
     match locale() {
@@ -316,6 +317,7 @@ pub const MENU_REVEAL_IN_EXPLORER: BiText = BiText::new("在资源管理器中�
 pub const MENU_RENAME_PROJECT: BiText = BiText::new("重命名项目…", "Rename Project…");
 pub const MENU_REMOVE_PROJECT: BiText = BiText::new("移除项目…", "Remove Project…");
 pub const MENU_COPY_FULL_PATH: BiText = BiText::new("复制完整路径", "Copy Full Path");
+pub const MENU_COPY_FILE_CONTENTS: BiText = BiText::new("复制文件内容", "Copy File Contents");
 pub const MENU_EDIT_TAGS: BiText = BiText::new("编辑标签…", "Edit Tags…");
 pub const MENU_RENAME: BiText = BiText::new("重命名…", "Rename…");
 pub const MENU_NEW_MARKDOWN: BiText = BiText::new("新建 .md", "New .md");
