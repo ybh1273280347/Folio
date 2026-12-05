@@ -391,6 +391,13 @@ impl Render for AnnotationsDrawerResizeDrag {
     }
 }
 
+#[derive(Clone, Copy)]
+struct BlockMenuAnchor {
+    block: BlockId,
+    /// Keep the buttons under the pointer when changing list depth reflows the row.
+    indent_y: Option<Pixels>,
+}
+
 pub struct MarkdownPane {
     export: Rc<RefCell<Option<pdf::ExportRequest>>>,
     export_width: Pixels,
@@ -472,7 +479,7 @@ pub struct MarkdownPane {
     // Left gutter block handle & menu
     mouse_pos: Option<Point<Pixels>>,
     hovered_block_id: Option<BlockId>,
-    block_menu_for: Option<(BlockId, Point<Pixels>)>,
+    block_menu_for: Option<BlockMenuAnchor>,
     block_menu_turn_open: bool,
     // Annotations (Chrome-style highlights & comments)
     annotations: Vec<AnnotationItem>,
@@ -994,7 +1001,13 @@ impl MarkdownPane {
                 }
                 BlockEditorEvent::SelectionChanged => {
                     pane.close_color_picker();
-                    pane.block_menu_for = None;
+                    // Indenting also emits SelectionChanged. Keep the pinned menu
+                    // while its list item exists, including during undo.
+                    pane.block_menu_for = pane.block_menu_for.filter(|menu| {
+                        menu.indent_y.is_some()
+                            && editor.read(cx).model().document().block(menu.block)
+                                .is_some_and(|block| matches!(block.kind(), BlockKind::ListItem { .. }))
+                    });
                     pane.block_menu_turn_open = false;
                     if editor.read(cx).selection_window_bounds().is_none() {
                         pane.link_editing = false;
@@ -3970,8 +3983,11 @@ impl MarkdownPane {
         if self.source || editor.is_block_dragging() {
             return Vec::new();
         }
-        let locked_block = self.block_menu_for.map(|(id, _)| id);
+        let locked_block = self.block_menu_for.map(|menu| menu.block);
         let Some(target) = editor.block_handle_at_or_active(self.mouse_pos, locked_block) else {
+            return Vec::new();
+        };
+        let Some(content) = editor.content_window_bounds() else {
             return Vec::new();
         };
         let target_id = target.block;
@@ -4051,20 +4067,14 @@ impl MarkdownPane {
             }
         };
 
-        let gutter_offset = match target.kind {
-            BlockKind::Table => px(52.),
-            BlockKind::Blockquote => px(72.),
-            BlockKind::ListItem { .. } => px(58.),
-            _ => px(46.),
-        };
-        let anchor_bounds = target.first_line_bounds;
-        let rel_x = (anchor_bounds.origin.x - pane_origin.x - gutter_offset).max(px(4.));
-        let rel_y = anchor_bounds.origin.y - pane_origin.y + px(1.);
+        // The editor column owns the gutter; only the row's height follows the block.
+        let rel_x = (content.left() - pane_origin.x - px(46.)).max(px(4.));
+        let rel_y = target.first_line_bounds.top() - pane_origin.y + px(1.);
         if rel_y < px(-12.) || rel_y > pane_size.height - px(12.) {
             return Vec::new();
         }
 
-        let menu_open_here = self.block_menu_for.is_some_and(|(id, _)| id == target_id);
+        let open_menu = self.block_menu_for.filter(|menu| menu.block == target_id);
         let handle = div()
             .id("md-block-gutter-handle")
             .absolute()
@@ -4078,10 +4088,10 @@ impl MarkdownPane {
             .gap_0p5()
             .cursor(CursorStyle::OpenHand)
             .text_color(rgb(0x2b6cb0))
-            .when(menu_open_here, |s| s.bg(rgb(0xeef4fb)))
+            .when(open_menu.is_some(), |s| s.bg(rgb(0xeef4fb)))
             .hover(|s| s.bg(rgb(0xeef4fb)))
             .active(|s| s.bg(rgb(0xdde9f6)))
-            .child(badge_el)
+            .child(div().w(px(16.)).flex().justify_center().child(badge_el))
             .child(crate::ui::icon(IconName::GripVertical))
             .on_mouse_down(MouseButton::Left, cx.listener(move |pane, event: &MouseDownEvent, _, cx| {
                 // Only arm the drag here. A press below the drag threshold is still a menu click.
@@ -4090,41 +4100,58 @@ impl MarkdownPane {
                 });
                 cx.stop_propagation();
             }))
-            .on_click(cx.listener(move |pane, ev: &ClickEvent, _, cx| {
+            .on_click(cx.listener(move |pane, _, _, cx| {
                 if pane.visual_editor.read(cx).is_block_dragging() {
                     return;
                 }
-                if pane.block_menu_for.is_some_and(|(id, _)| id == target_id) {
+                if pane.block_menu_for.is_some_and(|menu| menu.block == target_id) {
                     pane.block_menu_for = None;
                     pane.block_menu_turn_open = false;
                 } else {
-                    pane.block_menu_for = Some((target_id, ev.mouse_position().unwrap_or_default()));
+                    pane.block_menu_for = Some(BlockMenuAnchor { block: target_id, indent_y: None });
                     pane.block_menu_turn_open = false;
                 }
                 cx.notify();
             }));
 
-        if menu_open_here {
+        if let Some(menu) = open_menu {
             let can_turn = current_turn.is_some();
             let is_list_item = matches!(target.kind, BlockKind::ListItem { .. });
             let can_indent = is_list_item && editor.can_indent_list_item(target_id);
             let turn_open = can_turn && self.block_menu_turn_open;
-            let primary_w = px(188.);
+            let button_size = px(30.);
+            let card_padding = px(4.);
+            let row_gap = px(2.);
+            let primary_w = button_size + card_padding * 2. + px(2.);
             let submenu_w = px(228.);
             let gap_w = px(6.);
+            let extra_buttons = u8::from(can_turn) + 2 * u8::from(is_list_item);
+            let primary_h = primary_w + (button_size + row_gap) * f32::from(extra_buttons);
+            let below_y = rel_y + px(26.);
+            let primary_y = menu.indent_y.map_or_else(
+                || {
+                    if below_y + primary_h <= pane_size.height - px(8.) {
+                        below_y
+                    } else {
+                        (rel_y - primary_h - px(4.)).max(px(8.))
+                    }
+                },
+                |y| y.min((pane_size.height - primary_h - px(8.)).max(px(8.))),
+            );
+            let menu_x = rel_x.min((pane_size.width - primary_w - px(12.)).max(px(8.)));
 
             let mut primary_card = div()
                 .id("md-block-action-menu")
                 .w(primary_w)
-                .p_1p5()
-                .rounded(px(12.))
+                .p(card_padding)
+                .rounded(px(10.))
                 .bg(rgb(0xffffff))
                 .border_1()
                 .border_color(rgb(0xeae9e5))
                 .shadow_lg()
                 .flex()
                 .flex_col()
-                .gap_0p5()
+                .gap(row_gap)
                 .occlude()
                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                 .on_scroll(|_, _, cx| cx.stop_propagation());
@@ -4134,39 +4161,24 @@ impl MarkdownPane {
                     .child(
                         div()
                             .id("block-menu-turn-into")
+                            .aria_label(crate::i18n::markdown::BLOCK_ACTION_TURN_INTO.get())
+                            .tooltip(|window, cx| {
+                                crate::ui::tooltip(crate::i18n::markdown::BLOCK_ACTION_TURN_INTO.get(), window, cx)
+                            })
                             .flex()
                             .items_center()
-                            .justify_between()
-                            .px_2p5()
-                            .h(px(34.))
-                            .rounded(px(8.))
+                            .justify_center()
+                            .size(button_size)
+                            .rounded(px(6.))
                             .cursor_pointer()
                             .when(turn_open, |s| s.bg(rgb(0xf2f2f0)))
                             .hover(|s| s.bg(rgb(0xf7f7f5)))
                             .active(|s| s.bg(rgb(0xeae9e6)))
                             .child(
-                                div()
-                                    .flex()
-                                    .items_center()
-                                    .gap_2p5()
-                                    .child(
-                                        crate::ui::icon(IconName::RefreshCw)
-                                            .w(px(15.))
-                                            .h(px(15.))
-                                            .text_color(rgb(0x5c5b57)),
-                                    )
-                                    .child(
-                                        div()
-                                            .text_size(px(13.))
-                                            .text_color(rgb(0x37352f))
-                                            .child(crate::i18n::markdown::BLOCK_ACTION_TURN_INTO.get()),
-                                    ),
-                            )
-                            .child(
-                                crate::ui::icon(IconName::ChevronRight)
-                                    .w(px(14.))
-                                    .h(px(14.))
-                                    .text_color(rgb(0x9b9a97)),
+                                crate::ui::icon(IconName::RefreshCw)
+                                    .w(px(15.))
+                                    .h(px(15.))
+                                    .text_color(rgb(0x5c5b57)),
                             )
                             .on_hover(cx.listener(|pane, hovered: &bool, _, cx| {
                                 if *hovered && !pane.block_menu_turn_open {
@@ -4178,8 +4190,7 @@ impl MarkdownPane {
                                 pane.block_menu_turn_open = !pane.block_menu_turn_open;
                                 cx.notify();
                             })),
-                    )
-                    .child(div().h(px(1.)).my_1().mx_1().bg(rgb(0xf1f0eb)));
+                    );
             }
 
             if is_list_item {
@@ -4204,23 +4215,18 @@ impl MarkdownPane {
                     .map(|(id, label, icon, outdent, enabled)| {
                         div()
                             .id(id)
+                            .aria_label(label)
+                            .tooltip(move |window, cx| crate::ui::tooltip(label, window, cx))
                             .flex()
                             .items_center()
-                            .gap_2p5()
-                            .px_2p5()
-                            .h(px(34.))
-                            .rounded(px(8.))
+                            .justify_center()
+                            .size(button_size)
+                            .rounded(px(6.))
                             .child(
                                 crate::ui::icon(icon)
                                     .w(px(15.))
                                     .h(px(15.))
                                     .text_color(rgb(0x5c5b57)),
-                            )
-                            .child(
-                                div()
-                                    .text_size(px(13.))
-                                    .text_color(rgb(0x37352f))
-                                    .child(label),
                             )
                             .on_hover(cx.listener(|pane, hovered: &bool, _, cx| {
                                 if *hovered && pane.block_menu_turn_open {
@@ -4234,7 +4240,10 @@ impl MarkdownPane {
                                     .hover(|s| s.bg(rgb(0xf7f7f5)))
                                     .active(|s| s.bg(rgb(0xeae9e6)))
                                     .on_click(cx.listener(move |pane, _, window, cx| {
-                                        pane.block_menu_for = None;
+                                        pane.block_menu_for = Some(BlockMenuAnchor {
+                                            block: target_id,
+                                            indent_y: Some(primary_y),
+                                        });
                                         pane.block_menu_turn_open = false;
                                         pane.visual_editor.update(cx, |editor, cx| {
                                             editor.change_list_item_indent(target_id, outdent, cx);
@@ -4250,12 +4259,15 @@ impl MarkdownPane {
             primary_card = primary_card.child(
                 div()
                     .id("block-menu-delete")
+                    .aria_label(crate::i18n::markdown::BLOCK_ACTION_DELETE.get())
+                    .tooltip(|window, cx| {
+                        crate::ui::tooltip(crate::i18n::markdown::BLOCK_ACTION_DELETE.get(), window, cx)
+                    })
                     .flex()
                     .items_center()
-                    .gap_2p5()
-                    .px_2p5()
-                    .h(px(34.))
-                    .rounded(px(8.))
+                    .justify_center()
+                    .size(button_size)
+                    .rounded(px(6.))
                     .cursor_pointer()
                     .hover(|s| s.bg(rgb(0xfff1f0)))
                     .active(|s| s.bg(rgb(0xffdcd8)))
@@ -4264,12 +4276,6 @@ impl MarkdownPane {
                             .w(px(15.))
                             .h(px(15.))
                             .text_color(rgb(0xd93025)),
-                    )
-                    .child(
-                        div()
-                            .text_size(px(13.))
-                            .text_color(rgb(0xd93025))
-                            .child(crate::i18n::markdown::BLOCK_ACTION_DELETE.get()),
                     )
                     .on_hover(cx.listener(|pane, hovered: &bool, _, cx| {
                         if *hovered && pane.block_menu_turn_open {
@@ -4453,18 +4459,6 @@ impl MarkdownPane {
                             .children(rows),
                     )
             });
-
-            let mut primary_h = if can_turn { px(88.) } else { px(46.) };
-            if is_list_item {
-                primary_h += px(72.);
-            }
-            let below_y = rel_y + px(26.);
-            let primary_y = if below_y + primary_h <= pane_size.height - px(8.) {
-                below_y
-            } else {
-                (rel_y - primary_h - px(4.)).max(px(8.))
-            };
-            let menu_x = rel_x.min((pane_size.width - primary_w - px(12.)).max(px(8.)));
 
             let mut out = vec![
                 handle.into_any_element(),

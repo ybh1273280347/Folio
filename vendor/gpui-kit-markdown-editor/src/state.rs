@@ -458,6 +458,18 @@ impl FoldMotion {
     }
 }
 
+/// The text leaf survives list reparenting and top-level unwrapping. Keep its
+/// old column relative to the editor so window movement does not affect the cue.
+pub(crate) struct ListIndentMotion {
+    pub(crate) leaf: BlockId,
+    pub(crate) from: Pixels,
+    pub(crate) started_at: Instant,
+}
+
+impl ListIndentMotion {
+    pub(crate) const DURATION: Duration = Duration::from_millis(170);
+}
+
 pub struct BlockEditorState {
     /// Hidden by [`ToggleToolbar`] / [`Self::set_toolbar_hidden`].
     pub(crate) toolbar_hidden: bool,
@@ -479,6 +491,7 @@ pub struct BlockEditorState {
     pub(crate) cull: Rc<RefCell<super::cull::CullState>>,
     pub(crate) fold_open: std::collections::HashMap<BlockId, bool>,
     pub(crate) fold_motion: std::collections::HashMap<BlockId, FoldMotion>,
+    pub(crate) list_indent_motion: Option<ListIndentMotion>,
     /// Natural body heights, shared with the block surface's prepaint callback.
     pub(crate) fold_body_heights: Arc<std::sync::Mutex<std::collections::HashMap<BlockId, Pixels>>>,
     pub(crate) content_folding: bool,
@@ -595,6 +608,7 @@ impl BlockEditorState {
             cull: Rc::default(),
             fold_open: Default::default(),
             fold_motion: Default::default(),
+            list_indent_motion: None,
             fold_body_heights: Default::default(),
             content_folding: false,
             a11y_value: RefCell::default(),
@@ -1319,6 +1333,11 @@ impl BlockEditorState {
     /// The headless model (document, selection, history).
     pub fn model(&self) -> &BlockEditorModel {
         &self.model
+    }
+
+    /// Window-space bounds of the editor column in the last completed layout.
+    pub fn content_window_bounds(&self) -> Option<Bounds<Pixels>> {
+        self.frame.borrow().content
     }
 
     /// Window-space bounds of the current caret, if the selection is a caret.
@@ -2083,6 +2102,8 @@ impl BlockEditorState {
         }
         self.end_composition();
         let origin = EditOrigin::Command(if outdent { "outdent" } else { "indent" });
+        let revision = self.model.revision();
+        let motion = self.list_indent_motion_from(self.model.doc.first_leaf_in(item).block, cx);
         self.edit(
             origin,
             |model| {
@@ -2095,6 +2116,22 @@ impl BlockEditorState {
             },
             cx,
         );
+        if self.model.revision() != revision {
+            self.list_indent_motion = motion;
+        }
+    }
+
+    /// Sample the last painted column before the structural edit.
+    fn list_indent_motion_from(&self, leaf: BlockId, cx: &App) -> Option<ListIndentMotion> {
+        if cx.reduce_motion() {
+            return None;
+        }
+        let frame = self.frame.borrow();
+        Some(ListIndentMotion {
+            leaf,
+            from: frame.leaf(leaf)?.bounds().left() - frame.content?.left(),
+            started_at: cx.background_executor().now(),
+        })
     }
 
     /// Duplicate `block` (a `ListItem` or top-level block) immediately below itself.
@@ -2388,9 +2425,17 @@ impl BlockEditorState {
         let name = command_name(&command);
         self.end_composition();
         let revision = self.model.revision();
+        let motion = if matches!(command, EditorCommand::Indent | EditorCommand::Outdent) {
+            self.model
+                .caret()
+                .and_then(|pos| self.list_indent_motion_from(pos.block, cx))
+        } else {
+            None
+        };
         let changed = self.model.run(command)?;
         if self.model.revision() != revision {
             self.after_edit(EditOrigin::Command(name), cx);
+            self.list_indent_motion = motion;
         } else {
             // Stored-mark toggles change no text but show in the toolbar.
             cx.notify();
@@ -2653,6 +2698,7 @@ impl BlockEditorState {
     // ---- internal edit plumbing -------------------------------------------
 
     fn after_edit(&mut self, origin: EditOrigin, cx: &mut Context<Self>) {
+        self.list_indent_motion = None;
         self.image_resize = None;
         self.navigation_jump.set(None);
         self.sanitize_code_preview_source();

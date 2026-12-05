@@ -2025,6 +2025,29 @@ impl Element for EditorRoot {
         let frame = frame.borrow();
         let style = &self.style;
         let state_ref = self.state.read(cx);
+        // Draw against the new layout so line wrapping and hit testing settle
+        // immediately. A code-line Tab leaves the leaf's column unchanged.
+        if !cx.reduce_motion()
+            && let Some(motion) = &state_ref.list_indent_motion
+            && let Some(leaf) = frame.leaf(motion.leaf)
+            && let Some(content) = frame.content
+        {
+            let t = cx.background_executor().now().saturating_duration_since(motion.started_at)
+                .as_secs_f32() / super::state::ListIndentMotion::DURATION.as_secs_f32();
+            let target = leaf.bounds();
+            let from = content.left() + motion.from;
+            let travel = target.left() - from;
+            if t < 1. && travel.abs() > px(1.) {
+                let slide = gpui_kit::base::animation::ease_in_out_cubic((t / 0.75).min(1.));
+                let x = from + travel * slide - px(6.);
+                let opacity = 0.72 * (1. - t.powi(3));
+                let height = leaf.line_height().min(px(18.));
+                let guide = Bounds::new(point(x, target.top() + px(2.)), size(px(3.), height));
+                let accent = gpui_kit::base::Theme::global(cx).tokens.colors.primary;
+                window.paint_quad(fill(guide, accent.opacity(opacity)).corner_radii(px(1.5)));
+                window.request_animation_frame();
+            }
+        }
         let resizing_image = state_ref.is_image_resizing();
         if let Some((_, image, both, active_ring)) = state_ref.active_image_for_grips() {
             let theme = gpui_kit::base::Theme::global(cx);

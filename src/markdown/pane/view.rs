@@ -366,6 +366,9 @@ impl Render for MarkdownPane {
                     .overflow_y_scroll()
                     .track_scroll(&self.scroll)
                     .on_scroll(cx.listener(|pane, _: &ScrollEvent, _, cx| {
+                        if pane.block_menu_for.is_some_and(|menu| menu.indent_y.is_some()) {
+                            pane.block_menu_for = None;
+                        }
                         pane.sync_active_heading(cx);
                         if !pane.source {
                             cx.notify();
@@ -392,7 +395,7 @@ impl Render for MarkdownPane {
                     }))
                     .on_mouse_move(cx.listener(|pane, ev: &MouseMoveEvent, _, cx| {
                         pane.mouse_pos = Some(ev.position);
-                        let locked = pane.block_menu_for.map(|(id, _)| id);
+                        let locked = pane.block_menu_for.map(|menu| menu.block);
                         let next_id = pane
                             .visual_editor
                             .read(cx)
