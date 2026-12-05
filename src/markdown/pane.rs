@@ -3132,27 +3132,7 @@ impl MarkdownPane {
                     })),
             )
             .child(sep())
-            // 5. Indent / Outdent
-            .child(tool_btn(
-                "ft-indent",
-                false,
-                crate::ui::icon(IconName::ListIndentIncrease).into_any_element(),
-                Box::new(cx.listener(|pane, _, window, cx| {
-                    pane.run_command(EditorCommand::Indent, cx);
-                    pane.defer_focus_visual(window, cx);
-                })),
-            ))
-            .child(tool_btn(
-                "ft-outdent",
-                false,
-                crate::ui::icon(IconName::ListIndentDecrease).into_any_element(),
-                Box::new(cx.listener(|pane, _, window, cx| {
-                    pane.run_command(EditorCommand::Outdent, cx);
-                    pane.defer_focus_visual(window, cx);
-                })),
-            ))
-            .child(sep())
-            // 6. Link
+            // 5. Link
             .child(tool_btn(
                 "ft-link",
                 marks.has(MarkKind::Link) || self.link_editing,
@@ -3178,7 +3158,7 @@ impl MarkdownPane {
                 })),
             ))
             .child(sep())
-            // 7. Search selected text
+            // 6. Search selected text
             .child(tool_btn(
                 "ft-search",
                 self.search_open,
@@ -3187,7 +3167,7 @@ impl MarkdownPane {
                     pane.open_search(window, cx);
                 })),
             ))
-            // 8. Add Comment / Annotation (💬+)
+            // 7. Add Comment / Annotation (💬+)
             .child(tool_btn(
                 "ft-comment",
                 self.active_annotation_id.is_some(),
@@ -4126,6 +4106,8 @@ impl MarkdownPane {
 
         if menu_open_here {
             let can_turn = current_turn.is_some();
+            let is_list_item = matches!(target.kind, BlockKind::ListItem { .. });
+            let can_indent = is_list_item && editor.can_indent_list_item(target_id);
             let turn_open = can_turn && self.block_menu_turn_open;
             let primary_w = px(188.);
             let submenu_w = px(228.);
@@ -4198,6 +4180,71 @@ impl MarkdownPane {
                             })),
                     )
                     .child(div().h(px(1.)).my_1().mx_1().bg(rgb(0xf1f0eb)));
+            }
+
+            if is_list_item {
+                primary_card = primary_card.children(
+                    [
+                        (
+                            "block-menu-indent",
+                            crate::i18n::markdown::BLOCK_ACTION_INDENT.get(),
+                            IconName::ListIndentIncrease,
+                            false,
+                            can_indent,
+                        ),
+                        (
+                            "block-menu-outdent",
+                            crate::i18n::markdown::BLOCK_ACTION_OUTDENT.get(),
+                            IconName::ListIndentDecrease,
+                            true,
+                            true,
+                        ),
+                    ]
+                    .into_iter()
+                    .map(|(id, label, icon, outdent, enabled)| {
+                        div()
+                            .id(id)
+                            .flex()
+                            .items_center()
+                            .gap_2p5()
+                            .px_2p5()
+                            .h(px(34.))
+                            .rounded(px(8.))
+                            .child(
+                                crate::ui::icon(icon)
+                                    .w(px(15.))
+                                    .h(px(15.))
+                                    .text_color(rgb(0x5c5b57)),
+                            )
+                            .child(
+                                div()
+                                    .text_size(px(13.))
+                                    .text_color(rgb(0x37352f))
+                                    .child(label),
+                            )
+                            .on_hover(cx.listener(|pane, hovered: &bool, _, cx| {
+                                if *hovered && pane.block_menu_turn_open {
+                                    pane.block_menu_turn_open = false;
+                                    cx.notify();
+                                }
+                            }))
+                            .when(!enabled, |row| row.opacity(0.4))
+                            .when(enabled, |row| {
+                                row.cursor_pointer()
+                                    .hover(|s| s.bg(rgb(0xf7f7f5)))
+                                    .active(|s| s.bg(rgb(0xeae9e6)))
+                                    .on_click(cx.listener(move |pane, _, window, cx| {
+                                        pane.block_menu_for = None;
+                                        pane.block_menu_turn_open = false;
+                                        pane.visual_editor.update(cx, |editor, cx| {
+                                            editor.change_list_item_indent(target_id, outdent, cx);
+                                        });
+                                        pane.defer_focus_visual(window, cx);
+                                        cx.notify();
+                                    }))
+                            })
+                    }),
+                );
             }
 
             primary_card = primary_card.child(
@@ -4407,7 +4454,10 @@ impl MarkdownPane {
                     )
             });
 
-            let primary_h = if can_turn { px(88.) } else { px(46.) };
+            let mut primary_h = if can_turn { px(88.) } else { px(46.) };
+            if is_list_item {
+                primary_h += px(72.);
+            }
             let below_y = rel_y + px(26.);
             let primary_y = if below_y + primary_h <= pane_size.height - px(8.) {
                 below_y

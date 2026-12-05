@@ -2069,6 +2069,34 @@ impl BlockEditorState {
         }
     }
 
+    /// Whether the handle's list item has a previous sibling to nest under.
+    pub fn can_indent_list_item(&self, item: BlockId) -> bool {
+        self.model.can_indent_list_item(item)
+    }
+
+    /// Adjust the handle's whole list item. Tab and Shift+Tab may instead edit
+    /// a code line or lift a trailing paragraph according to the caret.
+    pub fn change_list_item_indent(&mut self, item: BlockId, outdent: bool, cx: &mut Context<Self>) {
+        if self.readonly || !matches!(self.model.doc.kind(item), Some(BlockKindData::ListItem { .. }))
+        {
+            return;
+        }
+        self.end_composition();
+        let origin = EditOrigin::Command(if outdent { "outdent" } else { "indent" });
+        self.edit(
+            origin,
+            |model| {
+                if outdent {
+                    model.outdent_list_item(item, None)
+                } else {
+                    model.indent_list_item(item)
+                }
+                .map(|_| ())
+            },
+            cx,
+        );
+    }
+
     /// Duplicate `block` (a `ListItem` or top-level block) immediately below itself.
     pub fn duplicate_block(&mut self, block: BlockId, cx: &mut Context<Self>) {
         if self.readonly {

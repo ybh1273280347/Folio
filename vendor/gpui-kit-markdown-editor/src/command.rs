@@ -2180,8 +2180,11 @@ impl BlockEditorModel {
         };
         resolved
             .nearest(&self.doc, is_list_item)
-            .and_then(|item| self.doc.index_in_parent(item))
-            .is_some_and(|(_, index)| index > 0)
+            .is_some_and(|item| self.can_indent_list_item(item))
+    }
+
+    pub(crate) fn can_indent_list_item(&self, item: BlockId) -> bool {
+        self.doc.index_in_parent(item).is_some_and(|(_, index)| index > 0)
     }
 
     /// Whether [`EditorCommand::Outdent`] would lift the caret's list item
@@ -2231,6 +2234,10 @@ impl BlockEditorModel {
         let Some(item) = resolved.nearest(&self.doc, is_list_item) else {
             return Ok(false);
         };
+        self.indent_list_item(item)
+    }
+
+    pub(crate) fn indent_list_item(&mut self, item: BlockId) -> Result<bool, CommandError> {
         let Some((list, index)) = self.doc.index_in_parent(item) else {
             return Ok(false);
         };
@@ -2283,10 +2290,17 @@ impl BlockEditorModel {
         let Some(item) = resolved.nearest(&self.doc, is_list_item) else {
             return Ok(false);
         };
-        let pos = resolved.pos;
+        self.outdent_list_item(item, caret(resolved.pos))
+    }
+
+    pub(crate) fn outdent_list_item(
+        &mut self,
+        item: BlockId,
+        selection_after: Option<BlockSelection>,
+    ) -> Result<bool, CommandError> {
         self.transact(EditOrigin::Command("outdent"), |tx| {
             lift_list_item_one_level_in_tx(tx, item)?;
-            Ok(caret(pos))
+            Ok(selection_after)
         })
     }
 
