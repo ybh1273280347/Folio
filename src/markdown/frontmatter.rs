@@ -1602,6 +1602,184 @@ pub(crate) fn update_tags_in_markdown(
     Some(format!("{}{yaml}{ending}{}{}", header.opening, header.closing, header.body))
 }
 
+fn is_empty_frontmatter_value(value: &FrontMatterValue) -> bool {
+    match value {
+        FrontMatterValue::Text(text) => text.trim().is_empty(),
+        FrontMatterValue::List(items) => items.is_empty(),
+        FrontMatterValue::Bool(_) => false,
+        FrontMatterValue::Raw(raw) => raw.trim().is_empty(),
+    }
+}
+
+fn format_yaml_entry(key: &str, value: &FrontMatterValue) -> String {
+    let formatted_key = format_yaml_tag_item(key);
+    match value {
+        FrontMatterValue::Bool(b) => {
+            format!("{formatted_key}: {}", if *b { "true" } else { "false" })
+        }
+        FrontMatterValue::List(items) => {
+            let formatted: Vec<_> = items.iter().map(|item| format_yaml_tag_item(item)).collect();
+            format!("{formatted_key}: [{}]", formatted.join(", "))
+        }
+        FrontMatterValue::Text(text) => {
+            let formatted = format_yaml_scalar(text);
+            if formatted.is_empty() {
+                format!("{formatted_key}:")
+            } else {
+                format!("{formatted_key}: {formatted}")
+            }
+        }
+        FrontMatterValue::Raw(raw) => {
+            let trimmed = raw.trim();
+            if trimmed.is_empty() {
+                format!("{formatted_key}:")
+            } else {
+                format!("{formatted_key}: {trimmed}")
+            }
+        }
+    }
+}
+
+/// Extract all top-level YAML Front Matter entries from a Markdown document.
+pub(crate) fn extract_properties(source: &str) -> Vec<FrontMatterEntry> {
+    let Some(header) = split_frontmatter(source) else {
+        return Vec::new();
+    };
+    parse_entries(header.yaml)
+}
+
+/// Set or append a top-level YAML Front Matter property losslessly.
+/// Returns `None` if no change is needed (including when creating a header for an empty value).
+pub(crate) fn set_property_in_markdown(
+    source: &str,
+    key: &str,
+    value: &FrontMatterValue,
+) -> Option<String> {
+    let key = key.trim();
+    if key.is_empty() {
+        return None;
+    }
+    let Some(header) = split_frontmatter(source) else {
+        if is_empty_frontmatter_value(value) {
+            return None;
+        }
+        let body = source.strip_prefix('\u{feff}').unwrap_or(source);
+        let bom = &source[..source.len() - body.len()];
+        let newline = yaml_line_ending(body);
+        let line = format_yaml_entry(key, value);
+        return Some(format!("{bom}---{newline}{line}{newline}---{newline}{newline}{body}"));
+    };
+
+    let entries = parse_entries(header.yaml);
+    let existing = entries.iter().find(|entry| entry.key == key);
+    let newline = yaml_line_ending(header.opening);
+    let yaml = if let Some(entry) = existing {
+        match value {
+            FrontMatterValue::Bool(next) => {
+                if matches!(entry.value, FrontMatterValue::Bool(curr) if curr == *next) {
+                    return None;
+                }
+                let toggled = toggle_bool_in_yaml(header.yaml, &entry.key, *next);
+                if toggled != header.yaml {
+                    toggled
+                } else {
+                    set_text_value_in_yaml(
+                        header.yaml,
+                        &entry.key,
+                        if *next { "true" } else { "false" },
+                    )
+                }
+            }
+            FrontMatterValue::List(items) => set_list_in_yaml(header.yaml, &entry.key, items),
+            FrontMatterValue::Text(text) => set_text_value_in_yaml(header.yaml, &entry.key, text),
+            FrontMatterValue::Raw(raw) => set_text_value_in_yaml(header.yaml, &entry.key, raw),
+        }
+    } else {
+        if is_empty_frontmatter_value(value) {
+            return None;
+        }
+        let line = format_yaml_entry(key, value);
+        if header.yaml.is_empty() {
+            line
+        } else {
+            format!("{}{newline}{line}", header.yaml)
+        }
+    };
+
+    let ending = if header.yaml_ending.is_empty() {
+        newline
+    } else {
+        header.yaml_ending
+    };
+    let updated = format!("{}{yaml}{ending}{}{}", header.opening, header.closing, header.body);
+    if updated == source {
+        None
+    } else {
+        Some(updated)
+    }
+}
+
+/// Remove a top-level YAML Front Matter property losslessly.
+/// If removing the property leaves the YAML block completely empty, removes the fences as well.
+pub(crate) fn remove_property_in_markdown(source: &str, key: &str) -> Option<String> {
+    let key = key.trim();
+    if key.is_empty() {
+        return None;
+    }
+    let header = split_frontmatter(source)?;
+    let yaml = remove_key_in_yaml(header.yaml, key);
+    if yaml == header.yaml {
+        return None;
+    }
+    let updated = if yaml.trim().is_empty() {
+        let bom = if header.opening.starts_with('\u{feff}') {
+            "\u{feff}"
+        } else {
+            ""
+        };
+        format!("{bom}{}", header.body)
+    } else {
+        let newline = yaml_line_ending(header.opening);
+        let ending = if header.yaml_ending.is_empty() {
+            newline
+        } else {
+            header.yaml_ending
+        };
+        format!("{}{yaml}{ending}{}{}", header.opening, header.closing, header.body)
+    };
+    if updated == source {
+        None
+    } else {
+        Some(updated)
+    }
+}
+
+/// Build a new Markdown document with optional initial YAML Front Matter properties and `# <title>`.
+pub(crate) fn build_new_markdown_with_frontmatter(
+    title: &str,
+    properties: &[(String, FrontMatterValue)],
+) -> String {
+    let mut lines = Vec::new();
+    for (key, value) in properties {
+        let key = key.trim();
+        if key.is_empty() || is_empty_frontmatter_value(value) {
+            continue;
+        }
+        lines.push(format_yaml_entry(key, value));
+    }
+    let clean_title = title.trim();
+    let heading = if clean_title.is_empty() {
+        String::new()
+    } else {
+        format!("# {clean_title}\n")
+    };
+    if lines.is_empty() {
+        heading
+    } else {
+        format!("---\n{}\n---\n\n{heading}", lines.join("\n"))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1752,6 +1930,91 @@ mod tests {
         assert_eq!(
             append_key_in_yaml(yaml, "aliases", true),
             "name: folio\npublished: false\ntags: [Rust, GPUI]\naliases: []"
+        );
+    }
+
+    #[test]
+    fn document_property_writeback_is_lossless_and_idempotent() {
+        let plain = "\u{feff}# Note\r\n\r\nBody\r\n";
+        assert!(extract_properties(plain).is_empty());
+        assert_eq!(
+            set_property_in_markdown(plain, "status", &FrontMatterValue::Text(String::new())),
+            None
+        );
+        assert_eq!(
+            set_property_in_markdown(plain, "topics", &FrontMatterValue::List(Vec::new().into())),
+            None
+        );
+
+        let with_status = set_property_in_markdown(
+            plain,
+            "status",
+            &FrontMatterValue::Text("阅读中".into()),
+        )
+        .expect("creates frontmatter");
+        assert_eq!(
+            with_status,
+            "\u{feff}---\r\nstatus: 阅读中\r\n---\r\n\r\n# Note\r\n\r\nBody\r\n"
+        );
+        assert_eq!(
+            set_property_in_markdown(
+                &with_status,
+                "status",
+                &FrontMatterValue::Text("阅读中".into()),
+            ),
+            None
+        );
+
+        let rich = "\u{feff}---\r\nstatus: 待读 # 进度\r\ndone: false # 完成\r\nyear: 2024\r\ntopics:\r\n  - LLM\r\n---\r\n\r\n# Paper\r\n";
+        let updated = set_property_in_markdown(rich, "done", &FrontMatterValue::Bool(true))
+            .expect("toggle bool");
+        assert_eq!(
+            updated,
+            "\u{feff}---\r\nstatus: 待读 # 进度\r\ndone: true # 完成\r\nyear: 2024\r\ntopics:\r\n  - LLM\r\n---\r\n\r\n# Paper\r\n"
+        );
+        let updated = set_property_in_markdown(
+            &updated,
+            "topics",
+            &FrontMatterValue::List(vec!["LLM".into(), "Agent, Planning".into()].into()),
+        )
+        .expect("update block list");
+        assert!(updated.contains("  - LLM\r\n  - \"Agent, Planning\"\r\n"));
+        let updated =
+            set_property_in_markdown(&updated, "rating", &FrontMatterValue::Text("4.5".into()))
+                .expect("append rating");
+        assert!(updated.contains("rating: 4.5\r\n---"));
+
+        let extracted = extract_properties(&updated);
+        assert!(extracted.iter().any(|e| e.key == "rating" && e.value == FrontMatterValue::Text("4.5".into())));
+        assert!(extracted.iter().any(|e| e.key == "done" && e.value == FrontMatterValue::Bool(true)));
+
+        // Removing a property preserves others; removing the sole property removes fences.
+        let removed_one = remove_property_in_markdown(&updated, "rating").expect("remove rating");
+        assert!(!removed_one.contains("rating:"));
+        assert!(removed_one.contains("status: 待读 # 进度"));
+
+        let removed_sole = remove_property_in_markdown(&with_status, "status").expect("remove sole key");
+        assert_eq!(removed_sole, plain);
+        assert_eq!(remove_property_in_markdown(plain, "status"), None);
+    }
+
+    #[test]
+    fn builds_new_markdown_with_initial_frontmatter() {
+        assert_eq!(
+            build_new_markdown_with_frontmatter("New Note", &[]),
+            "# New Note\n"
+        );
+        let md = build_new_markdown_with_frontmatter(
+            "Paper A",
+            &[
+                ("status".into(), FrontMatterValue::Text("待读".into())),
+                ("done".into(), FrontMatterValue::Bool(false)),
+                ("empty".into(), FrontMatterValue::Text(String::new())),
+            ],
+        );
+        assert_eq!(
+            md,
+            "---\nstatus: 待读\ndone: false\n---\n\n# Paper A\n"
         );
     }
 }
