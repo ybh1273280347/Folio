@@ -1228,6 +1228,7 @@ impl DatabasePane {
         } else {
             div()
                 .id("db-new-note-row")
+                .relative()
                 .w_full()
                 .h(px(row_h))
                 .flex_shrink_0()
@@ -1242,8 +1243,10 @@ impl DatabasePane {
                 .text_color(muted)
                 .hover(move |s| s.bg(row_hover_bg).text_color(text_color))
                 .on_click(cx.listener(|this, _, window, cx| {
-                    this.start_new_note_inline(window, cx);
+                    cx.stop_propagation();
+                    this.open_new_note_overlay("db-new-note-row", window, cx);
                 }))
+                .child(self.anchor_marker("db-new-note-row"))
                 .child(crate::ui::icon(IconName::Plus).size(px(13.)))
                 .child(i18n_db::BTN_NEW_NOTE.get())
         };

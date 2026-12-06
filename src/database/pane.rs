@@ -1926,17 +1926,14 @@ impl DatabasePane {
             input.set_value(String::new(), window, cx);
             input.focus(window, cx);
         });
-        self.open_anchored_overlay(trigger_key, false, false, ActiveOverlay::NewNote, cx);
-    }
-
-    pub(crate) fn start_new_note_inline(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.new_note_active = true;
-        self.new_note_group = None;
-        self.new_note_input.update(cx, |input, cx| {
-            input.set_value(String::new(), window, cx);
-            input.focus(window, cx);
-        });
-        cx.notify();
+        let view_h = self.viewport_size.get().height;
+        let above = view_h > px(0.)
+            && self
+                .anchors
+                .borrow()
+                .get(trigger_key)
+                .is_some_and(|b| b.bottom() + px(260.) > view_h);
+        self.open_anchored_overlay(trigger_key, false, above, ActiveOverlay::NewNote, cx);
     }
 
     pub(crate) fn submit_new_note(&mut self, title: String, cx: &mut Context<Self>) {
