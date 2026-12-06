@@ -1,5 +1,8 @@
 use super::{BiText, Locale, locale};
-use crate::database::model::{BuiltInColumn, ColumnStat, FilterOp, PropertyType};
+use crate::database::{
+    model::{BuiltInColumn, ColumnStat, FilterOp, PropertyType},
+    query::DatePreset,
+};
 
 pub const TAB_TITLE: BiText = BiText::new("数据库视图", "Database View");
 pub const TOOLTIP_OPEN_PROJECT_DB: BiText =
@@ -60,6 +63,37 @@ pub const OPT_DELETE: BiText = BiText::new("删除选项", "Delete option");
 
 pub const EMPTY_ROWS: BiText = BiText::new("暂无文档", "No documents");
 pub const PARSE_ERROR_PREFIX: BiText = BiText::new("无法解析 .base 文件：", "Failed to parse .base file: ");
+
+pub const QF_TITLE: BiText = BiText::new("快捷筛选", "Quick Filter");
+pub const QF_CLEAR: BiText = BiText::new("清除", "Clear");
+pub const QF_CLEAR_ALL_TOOLTIP: BiText = BiText::new("清空全部快捷筛选", "Clear all quick filters");
+pub const QF_ALL_MODE: BiText = BiText::new("全部", "All");
+pub const QF_ANY_MODE: BiText = BiText::new("任一", "Any");
+pub const QF_UNSET: BiText = BiText::new("未设置（空）", "Unset (Empty)");
+pub const QF_ROOT_FOLDER: BiText = BiText::new("根目录", "Root");
+pub const QF_BOOL_ALL: BiText = BiText::new("全部", "All");
+pub const QF_BOOL_TRUE: BiText = BiText::new("已勾选", "Checked");
+pub const QF_BOOL_FALSE: BiText = BiText::new("未勾选", "Unchecked");
+pub const QF_EMPTY_ONLY: BiText = BiText::new("仅空值", "Empty only");
+pub const QF_TEXT_PLACEHOLDER: BiText = BiText::new("包含关键词…", "Contains…");
+pub const QF_OPTION_SEARCH: BiText = BiText::new("搜索选项…", "Search options…");
+pub const QF_MIN_PLACEHOLDER: BiText = BiText::new("最小", "Min");
+pub const QF_MAX_PLACEHOLDER: BiText = BiText::new("最大", "Max");
+
+pub fn date_preset_label(preset: DatePreset) -> &'static str {
+    match (locale(), preset) {
+        (Locale::ZhCn, DatePreset::Today) => "今天",
+        (Locale::ZhCn, DatePreset::Last7Days) => "近 7 天",
+        (Locale::ZhCn, DatePreset::Last30Days) => "近 30 天",
+        (Locale::ZhCn, DatePreset::OlderThan30Days) => "30 天前",
+        (Locale::ZhCn, DatePreset::Empty) => "未设置",
+        (Locale::En, DatePreset::Today) => "Today",
+        (Locale::En, DatePreset::Last7Days) => "Last 7 days",
+        (Locale::En, DatePreset::Last30Days) => "Last 30 days",
+        (Locale::En, DatePreset::OlderThan30Days) => "Older than 30d",
+        (Locale::En, DatePreset::Empty) => "Unset",
+    }
+}
 
 pub fn doc_count_label(shown: usize, total: usize) -> String {
     if shown == total {

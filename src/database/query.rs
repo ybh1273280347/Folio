@@ -5,6 +5,8 @@ use std::{
     collections::{BTreeMap, BTreeSet},
 };
 
+use chrono::{Duration, Local, NaiveDate};
+
 use super::model::{
     BaseDocument, BaseView, BuiltInColumn, CellValue, ColumnKey, ColumnStat, DocumentRow,
     FilterCondition, FilterLogic, FilterOp, PropertyType, SortRule, format_number,
@@ -30,11 +32,88 @@ pub struct QueryResult {
     pub stats: BTreeMap<ColumnKey, String>,
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum MultiFilterMode {
+    #[default]
+    All,
+    Any,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DatePreset {
+    Today,
+    Last7Days,
+    Last30Days,
+    OlderThan30Days,
+    Empty,
+}
+
+impl DatePreset {
+    pub const ALL: &'static [Self] = &[
+        Self::Today,
+        Self::Last7Days,
+        Self::Last30Days,
+        Self::OlderThan30Days,
+        Self::Empty,
+    ];
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum ColumnQuickFilter {
+    Multi {
+        values: BTreeSet<String>,
+        include_empty: bool,
+        mode: MultiFilterMode,
+    },
+    OneOf {
+        values: BTreeSet<String>,
+        include_empty: bool,
+    },
+    Bool(bool),
+    Date(DatePreset),
+    NumberRange {
+        min: Option<f64>,
+        max: Option<f64>,
+        empty_only: bool,
+    },
+    Text {
+        contains: String,
+        empty_only: bool,
+    },
+}
+
+impl ColumnQuickFilter {
+    pub fn is_empty(&self) -> bool {
+        match self {
+            Self::Multi {
+                values,
+                include_empty,
+                ..
+            }
+            | Self::OneOf {
+                values,
+                include_empty,
+            } => values.is_empty() && !*include_empty,
+            Self::Bool(_) | Self::Date(_) => false,
+            Self::NumberRange {
+                min,
+                max,
+                empty_only,
+            } => min.is_none() && max.is_none() && !*empty_only,
+            Self::Text {
+                contains,
+                empty_only,
+            } => contains.trim().is_empty() && !*empty_only,
+        }
+    }
+}
+
 pub fn execute_query(
     rows: &[DocumentRow],
     doc: &BaseDocument,
     view: &BaseView,
     search: &str,
+    quick_filters: &BTreeMap<ColumnKey, ColumnQuickFilter>,
 ) -> QueryResult {
     let source_indices: Vec<usize> = rows
         .iter()
@@ -44,6 +123,7 @@ pub fn execute_query(
         .collect();
     let total_rows = source_indices.len();
 
+    let today = Local::now().date_naive();
     let search_lower = search.trim().to_lowercase();
     let mut filtered_indices: Vec<usize> = source_indices
         .into_iter()
@@ -52,7 +132,12 @@ pub fn execute_query(
             if !search_lower.is_empty() && !row_matches_search(row, &search_lower) {
                 return false;
             }
-            row_matches_filters(row, doc, &view.filters)
+            if !row_matches_filters(row, doc, &view.filters) {
+                return false;
+            }
+            quick_filters
+                .iter()
+                .all(|(col, qf)| eval_quick_filter_with_today(row, doc, col, qf, today))
         })
         .collect();
     let filtered_rows = filtered_indices.len();
@@ -111,6 +196,133 @@ fn row_matches_filters(
             .conditions
             .iter()
             .any(|cond| eval_condition(row, doc, cond)),
+    }
+}
+
+fn eval_quick_filter_with_today(
+    row: &DocumentRow,
+    doc: &BaseDocument,
+    col: &ColumnKey,
+    filter: &ColumnQuickFilter,
+    today: NaiveDate,
+) -> bool {
+    if filter.is_empty() {
+        return true;
+    }
+    let ty = doc.column_type(col);
+    let cell = row.cell_value(col, Some(ty));
+    match filter {
+        ColumnQuickFilter::Multi {
+            values,
+            include_empty,
+            mode,
+        } => {
+            let actual: BTreeSet<String> = match &cell {
+                CellValue::List(items) => items.iter().map(|s| s.to_lowercase()).collect(),
+                CellValue::Empty => BTreeSet::new(),
+                other => {
+                    let t = other.as_plain_text();
+                    if t.is_empty() {
+                        BTreeSet::new()
+                    } else {
+                        [t.to_lowercase()].into_iter().collect()
+                    }
+                }
+            };
+            let targets: Vec<String> = values.iter().map(|s| s.to_lowercase()).collect();
+            match mode {
+                MultiFilterMode::All => {
+                    if *include_empty {
+                        actual.is_empty() && targets.is_empty()
+                    } else {
+                        targets.iter().all(|t| actual.contains(t))
+                    }
+                }
+                MultiFilterMode::Any => {
+                    (*include_empty && actual.is_empty())
+                        || targets.iter().any(|t| actual.contains(t))
+                }
+            }
+        }
+        ColumnQuickFilter::OneOf {
+            values,
+            include_empty,
+        } => {
+            let actual = cell.as_plain_text().trim().to_owned();
+            if actual.is_empty() {
+                *include_empty
+            } else {
+                values.iter().any(|v| v.eq_ignore_ascii_case(&actual))
+            }
+        }
+        ColumnQuickFilter::Bool(target) => {
+            if *target {
+                matches!(cell, CellValue::Bool(true))
+            } else {
+                matches!(cell, CellValue::Bool(false) | CellValue::Empty)
+            }
+        }
+        ColumnQuickFilter::Date(preset) => {
+            let text = cell.as_plain_text();
+            let trimmed = text.trim();
+            let parsed = trimmed
+                .get(..10)
+                .and_then(|s| NaiveDate::parse_from_str(s, "%Y-%m-%d").ok());
+            match preset {
+                DatePreset::Empty => parsed.is_none(),
+                DatePreset::Today => parsed.is_some_and(|d| d == today),
+                DatePreset::Last7Days => {
+                    let start = today - Duration::days(6);
+                    parsed.is_some_and(|d| d >= start && d <= today)
+                }
+                DatePreset::Last30Days => {
+                    let start = today - Duration::days(29);
+                    parsed.is_some_and(|d| d >= start && d <= today)
+                }
+                DatePreset::OlderThan30Days => {
+                    let cutoff = today - Duration::days(29);
+                    parsed.is_some_and(|d| d < cutoff)
+                }
+            }
+        }
+        ColumnQuickFilter::NumberRange {
+            min,
+            max,
+            empty_only,
+        } => {
+            let num = cell.as_number();
+            if *empty_only {
+                return num.is_none();
+            }
+            let Some(val) = num else {
+                return false;
+            };
+            if let Some(lo) = min
+                && val < *lo - 1e-9
+            {
+                return false;
+            }
+            if let Some(hi) = max
+                && val > *hi + 1e-9
+            {
+                return false;
+            }
+            true
+        }
+        ColumnQuickFilter::Text {
+            contains,
+            empty_only,
+        } => {
+            let text = cell.as_plain_text();
+            if *empty_only {
+                return text.trim().is_empty();
+            }
+            let needle = contains.trim().to_lowercase();
+            if needle.is_empty() {
+                return true;
+            }
+            text.to_lowercase().contains(&needle)
+        }
     }
 }
 
@@ -528,7 +740,7 @@ mod tests {
         }
         let view_clone = doc.active_view().clone();
 
-        let res = execute_query(&rows, &doc, &view_clone, "");
+        let res = execute_query(&rows, &doc, &view_clone, "", &BTreeMap::new());
         assert_eq!(res.total_rows, 2);
         assert_eq!(res.filtered_rows, 2);
         assert_eq!(res.groups.len(), 1);
@@ -557,7 +769,7 @@ mod tests {
         doc.active_view_mut().group_by = Some(ColumnKey::Property("status".into()));
         let view = doc.active_view().clone();
 
-        let res = execute_query(&rows, &doc, &view, "");
+        let res = execute_query(&rows, &doc, &view, "", &BTreeMap::new());
         let keys: Vec<&str> = res.groups.iter().map(|g| g.key.as_str()).collect();
         assert_eq!(keys, vec!["精读中", "已读"]);
         assert_eq!(res.groups[0].row_indices, vec![1]);
@@ -568,5 +780,97 @@ mod tests {
             defaults,
             vec![("status".into(), FrontMatterValue::Text("待读".into()))]
         );
+    }
+
+    #[test]
+    fn quick_filters_cover_all_categories_and_and_composition() {
+        let mut rows = sample_rows();
+        rows[0]
+            .properties
+            .insert("done".into(), CellValue::Bool(true));
+        // rows[1] has no "done" property (Empty) -> must match Bool(false)
+
+        let mut doc = BaseDocument::default_for_folder(Some("papers"));
+        doc.properties.push(PropertySchema {
+            key: "done".into(),
+            label: None,
+            ty: PropertyType::Bool,
+            options: Vec::new(),
+        });
+        doc.sync_discovered_properties(&rows);
+        let view = doc.active_view().clone();
+
+        // 1. Bool(false) includes Empty
+        let mut qf = BTreeMap::new();
+        qf.insert(
+            ColumnKey::Property("done".into()),
+            ColumnQuickFilter::Bool(false),
+        );
+        let res = execute_query(&rows, &doc, &view, "", &qf);
+        assert_eq!(res.groups[0].row_indices, vec![1]);
+
+        // 2. Multi All vs Any
+        qf.clear();
+        qf.insert(
+            ColumnKey::BuiltIn(BuiltInColumn::Tags),
+            ColumnQuickFilter::Multi {
+                values: ["Transformer".into(), "NLP".into()].into_iter().collect(),
+                include_empty: false,
+                mode: MultiFilterMode::All,
+            },
+        );
+        let res = execute_query(&rows, &doc, &view, "", &qf);
+        assert_eq!(res.groups[0].row_indices, vec![0]);
+
+        qf.insert(
+            ColumnKey::BuiltIn(BuiltInColumn::Tags),
+            ColumnQuickFilter::Multi {
+                values: ["Transformer".into(), "LLM".into()].into_iter().collect(),
+                include_empty: false,
+                mode: MultiFilterMode::Any,
+            },
+        );
+        let res = execute_query(&rows, &doc, &view, "", &qf);
+        assert_eq!(res.groups[0].row_indices, vec![1, 0]);
+
+        // 3. NumberRange closed bounds & multi-column AND composition
+        qf.insert(
+            ColumnKey::Property("year".into()),
+            ColumnQuickFilter::NumberRange {
+                min: Some(2020.0),
+                max: Some(2024.0),
+                empty_only: false,
+            },
+        );
+        let res = execute_query(&rows, &doc, &view, "", &qf);
+        assert_eq!(res.groups[0].row_indices, vec![1]);
+
+        // 4. DatePreset closed 7-day window [today - 6d, today]
+        doc.properties.push(PropertySchema {
+            key: "due".into(),
+            label: None,
+            ty: PropertyType::Date,
+            options: Vec::new(),
+        });
+        let today = NaiveDate::from_ymd_opt(2026, 12, 6).unwrap();
+        let mut drow = rows[0].clone();
+        drow.properties
+            .insert("due".into(), CellValue::Text("2026-11-30".into())); // today - 6d (inclusive)
+        assert!(eval_quick_filter_with_today(
+            &drow,
+            &doc,
+            &ColumnKey::Property("due".into()),
+            &ColumnQuickFilter::Date(DatePreset::Last7Days),
+            today,
+        ));
+        drow.properties
+            .insert("due".into(), CellValue::Text("2026-11-29".into())); // today - 7d (outside)
+        assert!(!eval_quick_filter_with_today(
+            &drow,
+            &doc,
+            &ColumnKey::Property("due".into()),
+            &ColumnQuickFilter::Date(DatePreset::Last7Days),
+            today,
+        ));
     }
 }

@@ -263,7 +263,7 @@ impl Workspace {
             view.sorts = sorts;
         }
 
-        let result = execute_query(&rows, &doc, &view, search);
+        let result = execute_query(&rows, &doc, &view, search, &std::collections::BTreeMap::new());
         let mut serialized_rows = Vec::new();
         let mut emitted = 0usize;
         for group in &result.groups {

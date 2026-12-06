@@ -663,11 +663,18 @@ impl DatabasePane {
                         .items_center()
                         .justify_between()
                         .child(
-                            Button::new("db-filter-add")
-                                .ghost()
-                                .compact()
-                                .with_size(px(12.))
-                                .label(i18n_db::BTN_ADD_FILTER.get())
+                            div()
+                                .id("db-filter-add")
+                                .h(px(26.))
+                                .px_2()
+                                .rounded(px(6.))
+                                .flex()
+                                .items_center()
+                                .cursor_pointer()
+                                .text_size(px(db_type.header))
+                                .font_medium()
+                                .text_color(accent)
+                                .hover(move |s| s.bg(hover_bg))
                                 .on_click(cx.listener(|this, _, window, cx| {
                                     this.dropdown = None;
                                     let col = ColumnKey::BuiltIn(BuiltInColumn::Title);
@@ -687,15 +694,15 @@ impl DatabasePane {
                                     this.recompute_query();
                                     this.emit_document_change(cx);
                                     cx.notify();
-                                })),
+                                }))
+                                .child(i18n_db::BTN_ADD_FILTER.get()),
                         )
                         .when(!filters.conditions.is_empty(), |row| {
                             row.child(
-                                Button::new("db-filter-clear")
-                                    .ghost()
-                                    .compact()
-                                    .with_size(px(12.))
-                                    .label(i18n_db::BTN_CLEAR_FILTERS.get())
+                                crate::ui::control_sized("db-filter-clear", IconName::Trash, 24., 13.)
+                                    .tooltip(|w, cx| {
+                                        crate::ui::tooltip(i18n_db::BTN_CLEAR_FILTERS.get(), w, cx)
+                                    })
                                     .on_click(cx.listener(|this, _, _, cx| {
                                         this.dropdown = None;
                                         this.document
@@ -992,11 +999,10 @@ impl DatabasePane {
                         })
                         .when(!sorts.is_empty(), |row| {
                             row.child(
-                                Button::new("db-sort-clear")
-                                    .ghost()
-                                    .compact()
-                                    .with_size(px(12.))
-                                    .label(i18n_db::BTN_CLEAR_SORTS.get())
+                                crate::ui::control_sized("db-sort-clear", IconName::Trash, 24., 13.)
+                                    .tooltip(|w, cx| {
+                                        crate::ui::tooltip(i18n_db::BTN_CLEAR_SORTS.get(), w, cx)
+                                    })
                                     .on_click(cx.listener(|this, _, _, cx| {
                                         this.dropdown = None;
                                         this.document.active_view_mut().sorts.clear();
@@ -1123,11 +1129,17 @@ impl DatabasePane {
                             .items_center()
                             .justify_between()
                             .child(
-                                Button::new("db-group-collapse-all")
-                                    .ghost()
-                                    .compact()
-                                    .with_size(px(12.))
-                                    .label(i18n_db::BTN_COLLAPSE_ALL.get())
+                                div()
+                                    .id("db-group-collapse-all")
+                                    .h(px(24.))
+                                    .px_2()
+                                    .rounded(px(5.))
+                                    .flex()
+                                    .items_center()
+                                    .cursor_pointer()
+                                    .text_size(px(db_type.meta))
+                                    .text_color(muted)
+                                    .hover(move |s| s.bg(hover_bg).text_color(text_color))
                                     .on_click(cx.listener(|this, _, _, cx| {
                                         let keys: Vec<String> = this
                                             .query_result
@@ -1138,19 +1150,27 @@ impl DatabasePane {
                                         this.document.active_view_mut().collapsed_groups = keys;
                                         this.emit_document_change(cx);
                                         cx.notify();
-                                    })),
+                                    }))
+                                    .child(i18n_db::BTN_COLLAPSE_ALL.get()),
                             )
                             .child(
-                                Button::new("db-group-expand-all")
-                                    .ghost()
-                                    .compact()
-                                    .with_size(px(12.))
-                                    .label(i18n_db::BTN_EXPAND_ALL.get())
+                                div()
+                                    .id("db-group-expand-all")
+                                    .h(px(24.))
+                                    .px_2()
+                                    .rounded(px(5.))
+                                    .flex()
+                                    .items_center()
+                                    .cursor_pointer()
+                                    .text_size(px(db_type.meta))
+                                    .text_color(muted)
+                                    .hover(move |s| s.bg(hover_bg).text_color(text_color))
                                     .on_click(cx.listener(|this, _, _, cx| {
                                         this.document.active_view_mut().collapsed_groups.clear();
                                         this.emit_document_change(cx);
                                         cx.notify();
-                                    })),
+                                    }))
+                                    .child(i18n_db::BTN_EXPAND_ALL.get()),
                             ),
                     );
                 }
@@ -1336,68 +1356,89 @@ impl DatabasePane {
                             .items_center()
                             .justify_between()
                             .child(
-                                Button::new("db-cols-show-all")
-                                    .ghost()
-                                    .compact()
-                                    .with_size(px(12.))
-                                    .label(i18n_db::BTN_SHOW_ALL.get())
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        for c in &mut this.document.active_view_mut().columns {
-                                            c.hidden = false;
-                                        }
-                                        this.recompute_query();
-                                        this.emit_document_change(cx);
-                                        cx.notify();
-                                    })),
+                                div()
+                                    .id("db-columns-add-prop")
+                                    .h(px(26.))
+                                    .px_2()
+                                    .rounded(px(6.))
+                                    .flex()
+                                    .items_center()
+                                    .gap_1p5()
+                                    .cursor_pointer()
+                                    .text_size(px(db_type.header))
+                                    .font_medium()
+                                    .text_color(accent)
+                                    .hover(move |s| s.bg(hover_bg))
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        this.open_add_property_overlay(
+                                            "db-btn-columns",
+                                            true,
+                                            None,
+                                            window,
+                                            cx,
+                                        );
+                                    }))
+                                    .child(
+                                        crate::ui::icon(IconName::Plus)
+                                            .size(px(12.5))
+                                            .text_color(accent),
+                                    )
+                                    .child(i18n_db::BTN_ADD_PROPERTY.get()),
                             )
                             .child(
-                                Button::new("db-cols-hide-all")
-                                    .ghost()
-                                    .compact()
-                                    .with_size(px(12.))
-                                    .label(i18n_db::BTN_HIDE_ALL.get())
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        for c in &mut this.document.active_view_mut().columns {
-                                            if !c.key.is_primary() {
-                                                c.hidden = true;
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap_0p5()
+                                    .child(
+                                        crate::ui::control_sized(
+                                            "db-cols-show-all",
+                                            IconName::Eye,
+                                            24.,
+                                            13.,
+                                        )
+                                        .tooltip(|w, cx| {
+                                            crate::ui::tooltip(i18n_db::BTN_SHOW_ALL.get(), w, cx)
+                                        })
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            for c in &mut this.document.active_view_mut().columns {
+                                                c.hidden = false;
                                             }
-                                        }
-                                        this.recompute_query();
-                                        this.emit_document_change(cx);
-                                        cx.notify();
-                                    })),
+                                            this.recompute_query();
+                                            this.emit_document_change(cx);
+                                            cx.notify();
+                                        })),
+                                    )
+                                    .child(
+                                        crate::ui::control_sized(
+                                            "db-cols-hide-all",
+                                            IconName::EyeOff,
+                                            24.,
+                                            13.,
+                                        )
+                                        .tooltip(|w, cx| {
+                                            crate::ui::tooltip(i18n_db::BTN_HIDE_ALL.get(), w, cx)
+                                        })
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            for c in &mut this.document.active_view_mut().columns {
+                                                if !c.key.is_primary() {
+                                                    c.hidden = true;
+                                                }
+                                            }
+                                            this.recompute_query();
+                                            this.emit_document_change(cx);
+                                            cx.notify();
+                                        })),
+                                    ),
                             ),
-                    )
-                    .child(div().h(px(1.)).bg(divider))
-                    .child(
-                        div()
-                            .id("db-columns-add-prop")
-                            .h(px(28.))
-                            .px_2()
-                            .rounded(px(6.))
-                            .flex()
-                            .items_center()
-                            .gap_1p5()
-                            .cursor_pointer()
-                            .text_size(px(db_type.header))
-                            .font_medium()
-                            .text_color(accent)
-                            .hover(move |s| s.bg(hover_bg))
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                this.open_add_property_overlay(
-                                    "db-btn-columns",
-                                    true,
-                                    window,
-                                    cx,
-                                );
-                            }))
-                            .child(crate::ui::icon(IconName::Plus).size(px(13.)).text_color(accent))
-                            .child(i18n_db::BTN_ADD_PROPERTY.get()),
                     );
 
                 Some(self.attach_dismiss_outside(card, cx).into_any_element())
             }
-            ActiveOverlay::AddProperty { selected_type } => {
+            ActiveOverlay::AddProperty {
+                selected_type,
+                insert_at,
+            } => {
                 let mut type_grid = div().flex().flex_wrap().gap_1();
                 for ty in PropertyType::ALL {
                     let t = *ty;
@@ -1422,7 +1463,10 @@ impl DatabasePane {
                             .text_size(px(db_type.meta))
                             .text_color(if active { accent } else { text_color })
                             .on_click(cx.listener(move |this, _, _, cx| {
-                                this.overlay = ActiveOverlay::AddProperty { selected_type: t };
+                                this.overlay = ActiveOverlay::AddProperty {
+                                    selected_type: t,
+                                    insert_at,
+                                };
                                 cx.notify();
                             }))
                             .child(crate::ui::icon(property_type_icon(t)).size(px(12.)))
@@ -1466,7 +1510,12 @@ impl DatabasePane {
                                             .value()
                                             .trim()
                                             .to_owned();
-                                        this.add_property_schema(&name, selected_type, cx);
+                                        this.add_property_schema(
+                                            &name,
+                                            selected_type,
+                                            insert_at,
+                                            cx,
+                                        );
                                         this.close_overlay(None, cx);
                                     })),
                             ),
@@ -1538,9 +1587,33 @@ impl DatabasePane {
         }
     }
 
-    pub(crate) fn ensure_view_has_column(&mut self, key: ColumnKey, width: f32) {
+    pub(crate) fn insert_view_column(
+        &mut self,
+        key: ColumnKey,
+        width: f32,
+        visible_insert_at: Option<usize>,
+    ) {
+        let active_id = self.document.active_view().id.clone();
         for view in &mut self.document.views {
-            if !view.columns.iter().any(|c| c.key == key) {
+            if view.id == active_id && let Some(vis_idx) = visible_insert_at {
+                let mut col_cfg = if let Some(pos) = view.columns.iter().position(|c| c.key == key) {
+                    let mut c = view.columns.remove(pos);
+                    c.hidden = false;
+                    c
+                } else {
+                    ColumnConfig::new(key.clone(), width)
+                };
+                col_cfg.hidden = false;
+                let phys_idx = view
+                    .columns
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, c)| !c.hidden)
+                    .nth(vis_idx)
+                    .map(|(i, _)| i)
+                    .unwrap_or(view.columns.len());
+                view.columns.insert(phys_idx, col_cfg);
+            } else if !view.columns.iter().any(|c| c.key == key) {
                 view.columns.push(ColumnConfig::new(key.clone(), width));
             }
         }
@@ -1550,6 +1623,7 @@ impl DatabasePane {
         &mut self,
         raw_name: &str,
         ty: PropertyType,
+        insert_at: Option<usize>,
         cx: &mut Context<Self>,
     ) {
         let key = raw_name.trim();
@@ -1563,7 +1637,7 @@ impl DatabasePane {
                 .properties
                 .push(PropertySchema::new(key.to_owned(), ty));
         }
-        self.ensure_view_has_column(ColumnKey::Property(key.to_owned()), 140.0);
+        self.insert_view_column(ColumnKey::Property(key.to_owned()), 140.0, insert_at);
         self.recompute_query();
         self.emit_document_change(cx);
     }

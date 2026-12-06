@@ -29,7 +29,7 @@ use super::{
         BaseDocument, BuiltInColumn, CellValue, ColumnKey, DocumentRow, FilterValue,
         PropertySchema, PropertyType, RowHeight,
     },
-    query::{QueryResult, default_properties_for_new_row, execute_query},
+    query::{ColumnQuickFilter, QueryResult, default_properties_for_new_row, execute_query},
 };
 use crate::{
     i18n::database as i18n_db,
@@ -138,6 +138,7 @@ pub(crate) enum ActiveOverlay {
     Columns,
     AddProperty {
         selected_type: PropertyType,
+        insert_at: Option<usize>,
     },
     ColumnMenu {
         col: ColumnKey,
@@ -159,6 +160,15 @@ pub(crate) enum ActiveOverlay {
         year: i32,
         month: u32,
     },
+}
+
+#[derive(Clone, Debug)]
+pub(crate) struct ColumnDragState {
+    pub col: ColumnKey,
+    pub from_visible_idx: usize,
+    pub start_x: f32,
+    pub active: bool,
+    pub target_slot: usize,
 }
 
 #[derive(Clone, Debug)]
@@ -190,6 +200,12 @@ pub struct DatabasePane {
     pub(crate) project_schemas: Vec<PropertySchema>,
     pub(crate) tag_snapshot: TagSnapshot,
     pub(crate) query_result: QueryResult,
+    pub(crate) quick_filters: BTreeMap<ColumnKey, ColumnQuickFilter>,
+    pub(crate) quick_filter_search: String,
+    pub(crate) quick_filter_search_input: Entity<InputState>,
+    pub(crate) quick_filter_text_input: Entity<InputState>,
+    pub(crate) quick_filter_min_input: Entity<InputState>,
+    pub(crate) quick_filter_max_input: Entity<InputState>,
     pub(crate) title_input: Entity<InputState>,
     pub(crate) search_input: Entity<InputState>,
     pub(crate) search_query: String,
@@ -212,6 +228,9 @@ pub struct DatabasePane {
     pub(crate) new_note_input: Entity<InputState>,
     pub(crate) col_resize: Option<(ColumnKey, f32, f32)>,
     pub(crate) col_resize_hover: Option<ColumnKey>,
+    pub(crate) col_drag: Option<ColumnDragState>,
+    pub(crate) suppress_next_th_click: bool,
+    pub(crate) col_insert_hover: Option<usize>,
     pub(crate) hscroll_drag: Option<(f32, f32, f32, f32)>,
     pub(crate) overlay: ActiveOverlay,
     pub(crate) overlay_anchor: Option<(Point<Pixels>, Anchor)>,
@@ -500,10 +519,13 @@ impl DatabasePane {
         });
         cx.subscribe_in(&prop_name_input, window, |this, state, event: &InputEvent, _window, cx| {
             if matches!(event, InputEvent::PressEnter { .. })
-                && let ActiveOverlay::AddProperty { selected_type } = this.overlay
+                && let ActiveOverlay::AddProperty {
+                    selected_type,
+                    insert_at,
+                } = this.overlay
             {
                 let name = state.read(cx).value().trim().to_owned();
-                this.add_property_schema(&name, selected_type, cx);
+                this.add_property_schema(&name, selected_type, insert_at, cx);
                 this.close_overlay(None, cx);
             }
         })
@@ -549,6 +571,110 @@ impl DatabasePane {
         })
         .detach();
 
+        let quick_filter_search_input = cx.new(|cx| {
+            InputState::new(window, cx).placeholder(i18n_db::QF_OPTION_SEARCH.get())
+        });
+        cx.subscribe(&quick_filter_search_input, |this, state, event: &InputEvent, cx| {
+            if matches!(event, InputEvent::Change) {
+                this.quick_filter_search = state.read(cx).value().to_string();
+                cx.notify();
+            }
+        })
+        .detach();
+
+        let quick_filter_text_input = cx.new(|cx| {
+            InputState::new(window, cx).placeholder(i18n_db::QF_TEXT_PLACEHOLDER.get())
+        });
+        cx.subscribe(&quick_filter_text_input, |this, state, event: &InputEvent, cx| {
+            if matches!(event, InputEvent::Change)
+                && let ActiveOverlay::ColumnMenu { col, renaming: false } = &this.overlay
+            {
+                let col = col.clone();
+                let contains = state.read(cx).value().to_string();
+                let empty_only = matches!(
+                    this.quick_filters.get(&col),
+                    Some(ColumnQuickFilter::Text {
+                        empty_only: true,
+                        ..
+                    })
+                );
+                let next = ColumnQuickFilter::Text {
+                    contains,
+                    empty_only,
+                };
+                if next.is_empty() {
+                    this.quick_filters.remove(&col);
+                } else {
+                    this.quick_filters.insert(col, next);
+                }
+                this.recompute_query();
+                cx.notify();
+            }
+        })
+        .detach();
+
+        let quick_filter_min_input = cx.new(|cx| {
+            InputState::new(window, cx).placeholder(i18n_db::QF_MIN_PLACEHOLDER.get())
+        });
+        cx.subscribe(&quick_filter_min_input, |this, state, event: &InputEvent, cx| {
+            if matches!(event, InputEvent::Change)
+                && let ActiveOverlay::ColumnMenu { col, renaming: false } = &this.overlay
+            {
+                let col = col.clone();
+                let min = state.read(cx).value().trim().parse::<f64>().ok();
+                let (max, empty_only) = match this.quick_filters.get(&col) {
+                    Some(ColumnQuickFilter::NumberRange {
+                        max, empty_only, ..
+                    }) => (*max, *empty_only),
+                    _ => (None, false),
+                };
+                let next = ColumnQuickFilter::NumberRange {
+                    min,
+                    max,
+                    empty_only,
+                };
+                if next.is_empty() {
+                    this.quick_filters.remove(&col);
+                } else {
+                    this.quick_filters.insert(col, next);
+                }
+                this.recompute_query();
+                cx.notify();
+            }
+        })
+        .detach();
+
+        let quick_filter_max_input = cx.new(|cx| {
+            InputState::new(window, cx).placeholder(i18n_db::QF_MAX_PLACEHOLDER.get())
+        });
+        cx.subscribe(&quick_filter_max_input, |this, state, event: &InputEvent, cx| {
+            if matches!(event, InputEvent::Change)
+                && let ActiveOverlay::ColumnMenu { col, renaming: false } = &this.overlay
+            {
+                let col = col.clone();
+                let max = state.read(cx).value().trim().parse::<f64>().ok();
+                let (min, empty_only) = match this.quick_filters.get(&col) {
+                    Some(ColumnQuickFilter::NumberRange {
+                        min, empty_only, ..
+                    }) => (*min, *empty_only),
+                    _ => (None, false),
+                };
+                let next = ColumnQuickFilter::NumberRange {
+                    min,
+                    max,
+                    empty_only,
+                };
+                if next.is_empty() {
+                    this.quick_filters.remove(&col);
+                } else {
+                    this.quick_filters.insert(col, next);
+                }
+                this.recompute_query();
+                cx.notify();
+            }
+        })
+        .detach();
+
         Self {
             mode,
             document,
@@ -558,6 +684,12 @@ impl DatabasePane {
             project_schemas: Vec::new(),
             tag_snapshot: TagSnapshot::default(),
             query_result: QueryResult::default(),
+            quick_filters: BTreeMap::new(),
+            quick_filter_search: String::new(),
+            quick_filter_search_input,
+            quick_filter_text_input,
+            quick_filter_min_input,
+            quick_filter_max_input,
             title_input,
             search_input,
             search_query: String::new(),
@@ -580,6 +712,9 @@ impl DatabasePane {
             new_note_input,
             col_resize: None,
             col_resize_hover: None,
+            col_drag: None,
+            suppress_next_th_click: false,
+            col_insert_hover: None,
             hscroll_drag: None,
             overlay: ActiveOverlay::None,
             overlay_anchor: None,
@@ -849,7 +984,62 @@ impl DatabasePane {
 
     pub(crate) fn recompute_query(&mut self) {
         let view = self.document.active_view().clone();
-        self.query_result = execute_query(&self.rows, &self.document, &view, &self.search_query);
+        self.query_result = execute_query(
+            &self.rows,
+            &self.document,
+            &view,
+            &self.search_query,
+            &self.quick_filters,
+        );
+    }
+
+    pub(crate) fn open_column_menu(
+        &mut self,
+        trigger_key: &str,
+        col: ColumnKey,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.overlay_trigger_key.as_deref() == Some(trigger_key)
+            && matches!(self.overlay, ActiveOverlay::ColumnMenu { .. })
+        {
+            self.close_overlay(None, cx);
+            return;
+        }
+        self.quick_filter_search.clear();
+        self.quick_filter_search_input.update(cx, |input, cx| {
+            input.set_value(String::new(), window, cx);
+        });
+        let text_val = match self.quick_filters.get(&col) {
+            Some(ColumnQuickFilter::Text { contains, .. }) => contains.clone(),
+            _ => String::new(),
+        };
+        self.quick_filter_text_input.update(cx, |input, cx| {
+            input.set_value(text_val, window, cx);
+        });
+        let (min_val, max_val) = match self.quick_filters.get(&col) {
+            Some(ColumnQuickFilter::NumberRange { min, max, .. }) => (
+                min.map(super::model::format_number).unwrap_or_default(),
+                max.map(super::model::format_number).unwrap_or_default(),
+            ),
+            _ => (String::new(), String::new()),
+        };
+        self.quick_filter_min_input.update(cx, |input, cx| {
+            input.set_value(min_val, window, cx);
+        });
+        self.quick_filter_max_input.update(cx, |input, cx| {
+            input.set_value(max_val, window, cx);
+        });
+        self.open_anchored_overlay(
+            trigger_key,
+            false,
+            false,
+            ActiveOverlay::ColumnMenu {
+                col,
+                renaming: false,
+            },
+            cx,
+        );
     }
 
     pub(crate) fn emit_document_change(&mut self, cx: &mut Context<Self>) {
@@ -1054,6 +1244,7 @@ impl DatabasePane {
         &mut self,
         trigger_key: &str,
         align_right: bool,
+        insert_at: Option<usize>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -1067,6 +1258,7 @@ impl DatabasePane {
             false,
             ActiveOverlay::AddProperty {
                 selected_type: PropertyType::Text,
+                insert_at,
             },
             cx,
         );
@@ -1654,6 +1846,7 @@ impl Render for DatabasePane {
         let filter_count = active_view.filters.conditions.len();
         let sort_count = active_view.sorts.len();
         let has_group = active_view.group_by.is_some();
+        let quick_filter_count = self.quick_filters.len();
 
         // 1. Folio Page Header
         let is_instant = matches!(self.mode, PaneMode::Instant { .. });
@@ -1784,14 +1977,6 @@ impl Render for DatabasePane {
                             .child(
                                 div()
                                     .flex_shrink_0()
-                                    .h(px(20.))
-                                    .px(px(7.))
-                                    .rounded_full()
-                                    .bg(palette.paper_surface())
-                                    .border_1()
-                                    .border_color(subtle_border)
-                                    .flex()
-                                    .items_center()
                                     .text_size(px(db_type.meta))
                                     .text_color(muted)
                                     .child(count_text),
@@ -1914,6 +2099,39 @@ impl Render for DatabasePane {
                     .flex()
                     .items_center()
                     .gap(px(3.))
+                    .when(quick_filter_count > 0, |bar| {
+                        bar.child(
+                            div()
+                                .id("db-btn-clear-quick-filters")
+                                .h(px(24.))
+                                .px(px(7.))
+                                .rounded(px(6.))
+                                .bg(palette.accent_alpha(0.11))
+                                .flex()
+                                .items_center()
+                                .gap(px(4.))
+                                .cursor_pointer()
+                                .text_size(px(db_type.meta))
+                                .font_medium()
+                                .text_color(accent)
+                                .hover(move |s| s.bg(palette.accent_alpha(0.17)))
+                                .tooltip(|w, cx| {
+                                    crate::ui::tooltip(i18n_db::QF_CLEAR_ALL_TOOLTIP.get(), w, cx)
+                                })
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.quick_filters.clear();
+                                    this.recompute_query();
+                                    cx.notify();
+                                }))
+                                .child(
+                                    crate::ui::icon(IconName::SlidersHorizontal)
+                                        .size(px(11.5))
+                                        .text_color(accent),
+                                )
+                                .child(format!("{quick_filter_count}"))
+                                .child(crate::ui::icon(IconName::X).size(px(11.)).text_color(accent)),
+                        )
+                    })
                     .child(tool_btn(
                         "db-btn-columns",
                         IconName::Columns2,

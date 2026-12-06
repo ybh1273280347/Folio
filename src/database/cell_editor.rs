@@ -1,5 +1,7 @@
 //! Cell rendering, inline editors, nested dropdowns, and anchored property/column/stat popovers.
 
+use std::collections::BTreeSet;
+
 use chrono::{Datelike, Duration, Local, NaiveDate};
 use gpui::{
     Anchor, ClickEvent, MouseButton, MouseDownEvent, Pixels, Point, ScrollDelta, ScrollEvent,
@@ -20,9 +22,10 @@ use gpui_kit::{
 use super::{
     model::{
         BuiltInColumn, CellValue, ColumnKey, ColumnStat, DocumentRow, PropertySchema,
-        PropertyType, SelectOption,
+        PropertyType, SelectOption, row_matches_source,
     },
     pane::{ActiveOverlay, DatabaseEvent, DatabasePane, DbType, DropdownItem},
+    query::{ColumnQuickFilter, DatePreset, MultiFilterMode},
 };
 use crate::{
     i18n::database as i18n_db,
@@ -1456,7 +1459,7 @@ impl DatabasePane {
                 let c_hide = col_key.clone();
 
                 let mut card = popover_card("db-col-menu-popover")
-                    .w(px(214.))
+                    .w(px(244.))
                     .p_1p5()
                     .flex()
                     .flex_col()
@@ -1653,6 +1656,10 @@ impl DatabasePane {
                         ));
                 }
 
+                card = card
+                    .child(div().h(px(1.)).my_1().bg(divider))
+                    .child(self.render_quick_filter_section(&col_key, db_type, cx));
+
                 Some(self.attach_dismiss_outside(card, cx).into_any_element())
             }
             ActiveOverlay::StatMenu(col_key) => {
@@ -1750,6 +1757,707 @@ impl DatabasePane {
             }))
             .child(crate::ui::icon(icon).size(px(13.)).text_color(muted))
             .child(label)
+            .into_any_element()
+    }
+
+    fn collect_quick_filter_candidates(
+        &self,
+        col_key: &ColumnKey,
+    ) -> (Vec<(String, String, Option<u8>)>, bool) {
+        let ty = self.document.column_type(col_key);
+        let schema = match col_key {
+            ColumnKey::Property(k) => self.document.property_schema(k),
+            _ => None,
+        };
+        let mut seen = BTreeSet::new();
+        let mut out = Vec::new();
+        let mut has_empty = false;
+
+        if let Some(s) = schema {
+            for opt in &s.options {
+                let lower = opt.value.to_lowercase();
+                if seen.insert(lower) {
+                    out.push((opt.value.clone(), opt.value.clone(), Some(opt.color)));
+                }
+            }
+        }
+
+        for row in self
+            .rows
+            .iter()
+            .filter(|r| row_matches_source(r, &self.document.source))
+        {
+            match col_key {
+                ColumnKey::BuiltIn(BuiltInColumn::Tags) => {
+                    if row.tags.is_empty() {
+                        has_empty = true;
+                    }
+                    for t in &row.tags {
+                        if seen.insert(t.to_lowercase()) {
+                            out.push((t.clone(), t.clone(), Some(self.tag_color_for_name(t))));
+                        }
+                    }
+                }
+                ColumnKey::BuiltIn(BuiltInColumn::Kind) => {
+                    let v = row.cell_value(col_key, Some(ty)).as_plain_text();
+                    if v.trim().is_empty() {
+                        has_empty = true;
+                    } else if seen.insert(v.to_lowercase()) {
+                        out.push((v.clone(), v.to_uppercase(), None));
+                    }
+                }
+                ColumnKey::BuiltIn(BuiltInColumn::Folder) => {
+                    let v = row.folder.trim();
+                    if v.is_empty() {
+                        has_empty = true;
+                    } else if seen.insert(v.to_lowercase()) {
+                        out.push((v.to_owned(), v.to_owned(), None));
+                    }
+                }
+                _ => match row.cell_value(col_key, Some(ty)) {
+                    CellValue::List(items) => {
+                        if items.is_empty() {
+                            has_empty = true;
+                        }
+                        for item in items {
+                            if seen.insert(item.to_lowercase()) {
+                                let color = schema.and_then(|s| s.option_color(&item));
+                                out.push((item.clone(), item, color));
+                            }
+                        }
+                    }
+                    CellValue::Empty => has_empty = true,
+                    other => {
+                        let v = other.as_plain_text().trim().to_owned();
+                        if v.is_empty() {
+                            has_empty = true;
+                        } else if seen.insert(v.to_lowercase()) {
+                            let color = schema.and_then(|s| s.option_color(&v));
+                            out.push((v.clone(), v, color));
+                        }
+                    }
+                },
+            }
+        }
+
+        (out, has_empty)
+    }
+
+    fn render_quick_filter_section(
+        &self,
+        col_key: &ColumnKey,
+        db_type: DbType,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let palette = active_palette();
+        let dark = palette.is_dark();
+        let text_color = gpui_kit::rgb(palette.text);
+        let muted = gpui_kit::rgb(palette.muted);
+        let accent = gpui_kit::rgb(palette.accent);
+        let hover_bg = gpui_kit::rgb(palette.hover);
+        let subtle_border = palette.subtle_border();
+
+        let ty = self.document.column_type(col_key);
+        let active_filter = self.quick_filters.get(col_key).cloned();
+        let has_active = active_filter.is_some();
+
+        let is_multi = matches!(col_key, ColumnKey::BuiltIn(BuiltInColumn::Tags))
+            || ty == PropertyType::MultiSelect;
+        let is_enum = matches!(
+            col_key,
+            ColumnKey::BuiltIn(BuiltInColumn::Kind | BuiltInColumn::Folder)
+        ) || ty == PropertyType::Select;
+
+        let clear_col = col_key.clone();
+        let mut header_row = div()
+            .px_1p5()
+            .pb_1()
+            .flex()
+            .items_center()
+            .justify_between()
+            .child(
+                div()
+                    .text_size(px(db_type.meta))
+                    .font_medium()
+                    .text_color(muted)
+                    .child(i18n_db::QF_TITLE.get()),
+            );
+
+        let mut right_actions = div().flex().items_center().gap_1p5();
+        if is_multi {
+            let mode_col = col_key.clone();
+            let cur_mode = match &active_filter {
+                Some(ColumnQuickFilter::Multi { mode, .. }) => *mode,
+                _ => MultiFilterMode::All,
+            };
+            let mode_pill = |label: &'static str, target: MultiFilterMode, id: &'static str| {
+                let selected = cur_mode == target;
+                let mc = mode_col.clone();
+                div()
+                    .id(id)
+                    .px_1p5()
+                    .py(px(1.))
+                    .rounded(px(4.))
+                    .cursor_pointer()
+                    .text_size(px(db_type.meta))
+                    .when(selected, |d| {
+                        d.bg(palette.accent_alpha(0.14))
+                            .text_color(accent)
+                            .font_medium()
+                    })
+                    .when(!selected, |d| {
+                        d.text_color(muted)
+                            .hover(move |s| s.bg(hover_bg).text_color(text_color))
+                    })
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        cx.stop_propagation();
+                        match this.quick_filters.get_mut(&mc) {
+                            Some(ColumnQuickFilter::Multi {
+                                values,
+                                include_empty,
+                                mode,
+                            }) => {
+                                *mode = target;
+                                if target == MultiFilterMode::All
+                                    && *include_empty
+                                    && !values.is_empty()
+                                {
+                                    *include_empty = false;
+                                }
+                            }
+                            _ => {
+                                this.quick_filters.insert(
+                                    mc.clone(),
+                                    ColumnQuickFilter::Multi {
+                                        values: BTreeSet::new(),
+                                        include_empty: false,
+                                        mode: target,
+                                    },
+                                );
+                            }
+                        }
+                        if this
+                            .quick_filters
+                            .get(&mc)
+                            .is_some_and(ColumnQuickFilter::is_empty)
+                        {
+                            this.quick_filters.remove(&mc);
+                        }
+                        this.recompute_query();
+                        cx.notify();
+                    }))
+                    .child(label)
+            };
+            right_actions = right_actions.child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(2.))
+                    .child(mode_pill(
+                        i18n_db::QF_ALL_MODE.get(),
+                        MultiFilterMode::All,
+                        "db-qf-mode-all",
+                    ))
+                    .child(mode_pill(
+                        i18n_db::QF_ANY_MODE.get(),
+                        MultiFilterMode::Any,
+                        "db-qf-mode-any",
+                    )),
+            );
+        }
+
+        if has_active {
+            right_actions = right_actions.child(
+                div()
+                    .id("db-qf-clear-col")
+                    .px_1()
+                    .rounded(px(4.))
+                    .cursor_pointer()
+                    .text_size(px(db_type.meta))
+                    .text_color(accent)
+                    .hover(move |s| s.bg(hover_bg))
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        cx.stop_propagation();
+                        this.quick_filters.remove(&clear_col);
+                        this.quick_filter_text_input.update(cx, |input, cx| {
+                            input.set_value(String::new(), window, cx);
+                        });
+                        this.quick_filter_min_input.update(cx, |input, cx| {
+                            input.set_value(String::new(), window, cx);
+                        });
+                        this.quick_filter_max_input.update(cx, |input, cx| {
+                            input.set_value(String::new(), window, cx);
+                        });
+                        this.recompute_query();
+                        cx.notify();
+                    }))
+                    .child(i18n_db::QF_CLEAR.get()),
+            );
+        }
+        header_row = header_row.child(right_actions);
+
+        let mut container = div().px_1().flex().flex_col().gap_1().child(header_row);
+
+        if is_multi || is_enum {
+            let (candidates, has_empty) = self.collect_quick_filter_candidates(col_key);
+            if candidates.len() > 8 {
+                container = container.child(
+                    div()
+                        .px_1()
+                        .child(Input::new(&self.quick_filter_search_input)),
+                );
+            }
+            let needle = self.quick_filter_search.trim().to_lowercase();
+            let mut list = div()
+                .id("db-qf-enum-list")
+                .max_h(px(180.))
+                .overflow_y_scroll()
+                .flex()
+                .flex_col()
+                .gap_0p5();
+
+            let (selected_vals, include_empty, cur_mode) = match &active_filter {
+                Some(ColumnQuickFilter::Multi {
+                    values,
+                    include_empty,
+                    mode,
+                }) => (values.clone(), *include_empty, *mode),
+                Some(ColumnQuickFilter::OneOf {
+                    values,
+                    include_empty,
+                }) => (values.clone(), *include_empty, MultiFilterMode::Any),
+                _ => (BTreeSet::new(), false, MultiFilterMode::All),
+            };
+
+            let prefix = matches!(col_key, ColumnKey::BuiltIn(BuiltInColumn::Tags)).then_some("#");
+            for (idx, (raw_val, display_label, color)) in candidates.into_iter().enumerate() {
+                if !needle.is_empty() && !display_label.to_lowercase().contains(&needle) {
+                    continue;
+                }
+                let checked = selected_vals.contains(&raw_val);
+                let toggle_col = col_key.clone();
+                let toggle_val = raw_val.clone();
+                list = list.child(
+                    div()
+                        .id(SharedString::from(format!("db-qf-opt-{idx}")))
+                        .h(px(26.))
+                        .px_1p5()
+                        .rounded(px(5.))
+                        .flex()
+                        .items_center()
+                        .gap_1p5()
+                        .cursor_pointer()
+                        .hover(move |s| s.bg(hover_bg))
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            cx.stop_propagation();
+                            if is_multi {
+                                let entry = this.quick_filters.entry(toggle_col.clone()).or_insert(
+                                    ColumnQuickFilter::Multi {
+                                        values: BTreeSet::new(),
+                                        include_empty: false,
+                                        mode: MultiFilterMode::All,
+                                    },
+                                );
+                                if let ColumnQuickFilter::Multi {
+                                    values,
+                                    include_empty,
+                                    mode,
+                                } = entry
+                                {
+                                    if !values.remove(&toggle_val) {
+                                        values.insert(toggle_val.clone());
+                                        if *mode == MultiFilterMode::All {
+                                            *include_empty = false;
+                                        }
+                                    }
+                                }
+                            } else {
+                                let entry = this.quick_filters.entry(toggle_col.clone()).or_insert(
+                                    ColumnQuickFilter::OneOf {
+                                        values: BTreeSet::new(),
+                                        include_empty: false,
+                                    },
+                                );
+                                if let ColumnQuickFilter::OneOf { values, .. } = entry
+                                    && !values.remove(&toggle_val)
+                                {
+                                    values.insert(toggle_val.clone());
+                                }
+                            }
+                            if this
+                                .quick_filters
+                                .get(&toggle_col)
+                                .is_some_and(ColumnQuickFilter::is_empty)
+                            {
+                                this.quick_filters.remove(&toggle_col);
+                            }
+                            this.recompute_query();
+                            cx.notify();
+                        }))
+                        .child(
+                            div()
+                                .size(px(14.))
+                                .rounded(px(3.))
+                                .border_1()
+                                .border_color(if checked { accent } else { subtle_border })
+                                .bg(if checked {
+                                    accent
+                                } else {
+                                    palette.paper_surface()
+                                })
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .flex_shrink_0()
+                                .children(checked.then(|| {
+                                    crate::ui::icon(IconName::Check)
+                                        .size(px(10.))
+                                        .text_color(gpui_kit::rgb(palette.on_accent))
+                                })),
+                        )
+                        .child(if let Some(c) = color {
+                            render_colored_pill(&display_label, c, prefix, dark, db_type.pill)
+                        } else {
+                            div()
+                                .min_w_0()
+                                .text_size(px(db_type.header))
+                                .text_color(text_color)
+                                .whitespace_nowrap()
+                                .overflow_hidden()
+                                .text_ellipsis()
+                                .child(display_label)
+                                .into_any_element()
+                        }),
+                );
+            }
+
+            if has_empty && needle.is_empty() {
+                let empty_label = if matches!(col_key, ColumnKey::BuiltIn(BuiltInColumn::Folder)) {
+                    i18n_db::QF_ROOT_FOLDER.get()
+                } else {
+                    i18n_db::QF_UNSET.get()
+                };
+                let empty_col = col_key.clone();
+                list = list.child(
+                    div()
+                        .id("db-qf-opt-empty")
+                        .h(px(26.))
+                        .px_1p5()
+                        .rounded(px(5.))
+                        .flex()
+                        .items_center()
+                        .gap_1p5()
+                        .cursor_pointer()
+                        .hover(move |s| s.bg(hover_bg))
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            cx.stop_propagation();
+                            if is_multi {
+                                let entry = this.quick_filters.entry(empty_col.clone()).or_insert(
+                                    ColumnQuickFilter::Multi {
+                                        values: BTreeSet::new(),
+                                        include_empty: false,
+                                        mode: cur_mode,
+                                    },
+                                );
+                                if let ColumnQuickFilter::Multi {
+                                    values,
+                                    include_empty,
+                                    mode,
+                                } = entry
+                                {
+                                    *include_empty = !*include_empty;
+                                    if *include_empty && *mode == MultiFilterMode::All {
+                                        values.clear();
+                                    }
+                                }
+                            } else {
+                                let entry = this.quick_filters.entry(empty_col.clone()).or_insert(
+                                    ColumnQuickFilter::OneOf {
+                                        values: BTreeSet::new(),
+                                        include_empty: false,
+                                    },
+                                );
+                                if let ColumnQuickFilter::OneOf { include_empty, .. } = entry {
+                                    *include_empty = !*include_empty;
+                                }
+                            }
+                            if this
+                                .quick_filters
+                                .get(&empty_col)
+                                .is_some_and(ColumnQuickFilter::is_empty)
+                            {
+                                this.quick_filters.remove(&empty_col);
+                            }
+                            this.recompute_query();
+                            cx.notify();
+                        }))
+                        .child(
+                            div()
+                                .size(px(14.))
+                                .rounded(px(3.))
+                                .border_1()
+                                .border_color(if include_empty { accent } else { subtle_border })
+                                .bg(if include_empty {
+                                    accent
+                                } else {
+                                    palette.paper_surface()
+                                })
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .flex_shrink_0()
+                                .children(include_empty.then(|| {
+                                    crate::ui::icon(IconName::Check)
+                                        .size(px(10.))
+                                        .text_color(gpui_kit::rgb(palette.on_accent))
+                                })),
+                        )
+                        .child(
+                            div()
+                                .text_size(px(db_type.header))
+                                .text_color(muted)
+                                .child(empty_label),
+                        ),
+                );
+            }
+
+            container = container.child(list);
+        } else if ty == PropertyType::Bool {
+            let cur_bool = match active_filter {
+                Some(ColumnQuickFilter::Bool(b)) => Some(b),
+                _ => None,
+            };
+            let bool_btn = |label: &'static str, target: Option<bool>, id: &'static str| {
+                let selected = cur_bool == target;
+                let bc = col_key.clone();
+                div()
+                    .id(id)
+                    .flex_1()
+                    .h(px(26.))
+                    .rounded(px(5.))
+                    .border_1()
+                    .border_color(if selected { accent } else { subtle_border })
+                    .bg(if selected {
+                        palette.accent_alpha(0.11)
+                    } else {
+                        palette.paper_surface()
+                    })
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .cursor_pointer()
+                    .text_size(px(db_type.meta))
+                    .text_color(if selected { accent } else { text_color })
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        cx.stop_propagation();
+                        match target {
+                            Some(b) => {
+                                this.quick_filters
+                                    .insert(bc.clone(), ColumnQuickFilter::Bool(b));
+                            }
+                            None => {
+                                this.quick_filters.remove(&bc);
+                            }
+                        }
+                        this.recompute_query();
+                        cx.notify();
+                    }))
+                    .child(label)
+            };
+            container = container.child(
+                div()
+                    .px_1()
+                    .flex()
+                    .items_center()
+                    .gap_1()
+                    .child(bool_btn(i18n_db::QF_BOOL_ALL.get(), None, "db-qf-bool-all"))
+                    .child(bool_btn(
+                        i18n_db::QF_BOOL_TRUE.get(),
+                        Some(true),
+                        "db-qf-bool-true",
+                    ))
+                    .child(bool_btn(
+                        i18n_db::QF_BOOL_FALSE.get(),
+                        Some(false),
+                        "db-qf-bool-false",
+                    )),
+            );
+        } else if ty == PropertyType::Date {
+            let cur_preset = match active_filter {
+                Some(ColumnQuickFilter::Date(p)) => Some(p),
+                _ => None,
+            };
+            let mut grid = div().px_1().flex().flex_wrap().gap_1();
+            for &preset in DatePreset::ALL {
+                let selected = cur_preset == Some(preset);
+                let dc = col_key.clone();
+                grid = grid.child(
+                    div()
+                        .id(SharedString::from(format!("db-qf-date-{preset:?}")))
+                        .px_2()
+                        .py_1()
+                        .rounded(px(5.))
+                        .border_1()
+                        .border_color(if selected { accent } else { subtle_border })
+                        .bg(if selected {
+                            palette.accent_alpha(0.11)
+                        } else {
+                            palette.paper_surface()
+                        })
+                        .cursor_pointer()
+                        .text_size(px(db_type.meta))
+                        .text_color(if selected { accent } else { text_color })
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            cx.stop_propagation();
+                            if selected {
+                                this.quick_filters.remove(&dc);
+                            } else {
+                                this.quick_filters
+                                    .insert(dc.clone(), ColumnQuickFilter::Date(preset));
+                            }
+                            this.recompute_query();
+                            cx.notify();
+                        }))
+                        .child(i18n_db::date_preset_label(preset)),
+                );
+            }
+            container = container.child(grid);
+        } else if ty == PropertyType::Number {
+            let empty_only = matches!(
+                active_filter,
+                Some(ColumnQuickFilter::NumberRange {
+                    empty_only: true,
+                    ..
+                })
+            );
+            let nc = col_key.clone();
+            container = container
+                .child(
+                    div()
+                        .px_1()
+                        .flex()
+                        .items_center()
+                        .gap_1p5()
+                        .child(div().flex_1().min_w_0().child(Input::new(&self.quick_filter_min_input)))
+                        .child(div().text_size(px(db_type.meta)).text_color(muted).child("~"))
+                        .child(div().flex_1().min_w_0().child(Input::new(&self.quick_filter_max_input))),
+                )
+                .child(self.quick_filter_empty_toggle(nc, empty_only, false, db_type, cx));
+        } else {
+            let empty_only = matches!(
+                active_filter,
+                Some(ColumnQuickFilter::Text {
+                    empty_only: true,
+                    ..
+                })
+            );
+            let tc = col_key.clone();
+            container = container
+                .child(
+                    div()
+                        .px_1()
+                        .child(Input::new(&self.quick_filter_text_input)),
+                )
+                .child(self.quick_filter_empty_toggle(tc, empty_only, true, db_type, cx));
+        }
+
+        container.into_any_element()
+    }
+
+    fn quick_filter_empty_toggle(
+        &self,
+        col_key: ColumnKey,
+        empty_only: bool,
+        is_text: bool,
+        db_type: DbType,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let palette = active_palette();
+        let muted = gpui_kit::rgb(palette.muted);
+        let accent = gpui_kit::rgb(palette.accent);
+        let hover_bg = gpui_kit::rgb(palette.hover);
+        let subtle_border = palette.subtle_border();
+
+        div()
+            .id("db-qf-empty-only")
+            .h(px(24.))
+            .px_1p5()
+            .rounded(px(5.))
+            .flex()
+            .items_center()
+            .gap_1p5()
+            .cursor_pointer()
+            .hover(move |s| s.bg(hover_bg))
+            .on_click(cx.listener(move |this, _, _, cx| {
+                cx.stop_propagation();
+                let next_empty = !empty_only;
+                if is_text {
+                    let contains = this.quick_filter_text_input.read(cx).value().to_string();
+                    let next = ColumnQuickFilter::Text {
+                        contains,
+                        empty_only: next_empty,
+                    };
+                    if next.is_empty() {
+                        this.quick_filters.remove(&col_key);
+                    } else {
+                        this.quick_filters.insert(col_key.clone(), next);
+                    }
+                } else {
+                    let min = this
+                        .quick_filter_min_input
+                        .read(cx)
+                        .value()
+                        .trim()
+                        .parse::<f64>()
+                        .ok();
+                    let max = this
+                        .quick_filter_max_input
+                        .read(cx)
+                        .value()
+                        .trim()
+                        .parse::<f64>()
+                        .ok();
+                    let next = ColumnQuickFilter::NumberRange {
+                        min,
+                        max,
+                        empty_only: next_empty,
+                    };
+                    if next.is_empty() {
+                        this.quick_filters.remove(&col_key);
+                    } else {
+                        this.quick_filters.insert(col_key.clone(), next);
+                    }
+                }
+                this.recompute_query();
+                cx.notify();
+            }))
+            .child(
+                div()
+                    .size(px(14.))
+                    .rounded(px(3.))
+                    .border_1()
+                    .border_color(if empty_only { accent } else { subtle_border })
+                    .bg(if empty_only {
+                        accent
+                    } else {
+                        palette.paper_surface()
+                    })
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .flex_shrink_0()
+                    .children(empty_only.then(|| {
+                        crate::ui::icon(IconName::Check)
+                            .size(px(10.))
+                            .text_color(gpui_kit::rgb(palette.on_accent))
+                    })),
+            )
+            .child(
+                div()
+                    .text_size(px(db_type.meta))
+                    .text_color(muted)
+                    .child(i18n_db::QF_EMPTY_ONLY.get()),
+            )
             .into_any_element()
     }
 }

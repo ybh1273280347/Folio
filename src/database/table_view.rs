@@ -37,6 +37,7 @@ const MIN_COL_W: f32 = 84.0;
 const FREEZE_MIN_VIEWPORT_W: f32 = 420.0;
 const HSCROLL_LANE_H: f32 = 14.0;
 const GROUP_GAP_H: f32 = 14.0;
+const COL_DRAG_SLOP: f32 = 5.0;
 
 enum TableEntry {
     GroupSpacer,
@@ -440,15 +441,32 @@ impl DatabasePane {
                 .iter()
                 .find(|s| s.column == col.key)
                 .map(|s| s.descending);
+            let has_quick_filter = self.quick_filters.contains_key(&col.key);
             let menu_col = col.key.clone();
             let resize_col = col.key.clone();
             let hover_col = col.key.clone();
+            let drag_col = col.key.clone();
             let th_key = format!("th:{}", col.key.as_str());
             let resize_active = self.col_resize_hover.as_ref() == Some(&col.key)
                 || self
                     .col_resize
                     .as_ref()
                     .is_some_and(|(k, _, _)| k == &col.key);
+            let drag_active_info = self.col_drag.as_ref().filter(|d| d.active);
+            let is_drag_source = drag_active_info.is_some_and(|d| d.col == col.key);
+            let drop_slot = drag_active_info.and_then(|d| {
+                let unchanged = d.target_slot == d.from_visible_idx
+                    || d.target_slot == d.from_visible_idx + 1;
+                (!unchanged).then_some(d.target_slot)
+            });
+            let show_drop_left = drop_slot == Some(idx);
+            let show_drop_right = drop_slot == Some(cols.len()) && idx + 1 == cols.len();
+            let insert_at = idx + 1;
+            let can_insert_after = insert_at < cols.len()
+                && self.col_drag.is_none()
+                && self.col_resize.is_none();
+            let insert_hovered = can_insert_after && self.col_insert_hover == Some(insert_at);
+            let insert_trigger_key = format!("db-th-insert-{insert_at}");
 
             div()
                 .id(SharedString::from(format!("db-th-{idx}")))
@@ -468,19 +486,33 @@ impl DatabasePane {
                 .justify_between()
                 .gap_1()
                 .cursor_pointer()
-                .hover(move |s| s.bg(row_hover_bg))
+                .when(is_drag_source, |d| {
+                    d.opacity(0.45).bg(palette.accent_alpha(0.08))
+                })
+                .when(!is_drag_source, |d| d.hover(move |s| s.bg(row_hover_bg)))
                 .child(self.anchor_marker(th_key.clone()))
-                .on_click(cx.listener(move |this, _, _, cx| {
+                .when(idx > 0, |d| {
+                    d.on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
+                            this.col_drag = Some(super::pane::ColumnDragState {
+                                col: drag_col.clone(),
+                                from_visible_idx: idx,
+                                start_x: f32::from(ev.position.x),
+                                active: false,
+                                target_slot: idx,
+                            });
+                            cx.notify();
+                        }),
+                    )
+                })
+                .on_click(cx.listener(move |this, _, window, cx| {
                     cx.stop_propagation();
-                    this.toggle_anchored_overlay(
-                        &th_key,
-                        false,
-                        ActiveOverlay::ColumnMenu {
-                            col: menu_col.clone(),
-                            renaming: false,
-                        },
-                        cx,
-                    );
+                    if this.suppress_next_th_click {
+                        this.suppress_next_th_click = false;
+                        return;
+                    }
+                    this.open_column_menu(&th_key, menu_col.clone(), window, cx);
                 }))
                 .child(
                     div()
@@ -508,6 +540,14 @@ impl DatabasePane {
                                 .child(label),
                         ),
                 )
+                .when(has_quick_filter, |d| {
+                    d.child(
+                        crate::ui::icon(IconName::SlidersHorizontal)
+                            .size(px(11.))
+                            .flex_shrink_0()
+                            .text_color(accent),
+                    )
+                })
                 .when_some(sort_dir, |d, desc| {
                     d.child(
                         crate::ui::icon(if desc {
@@ -524,7 +564,7 @@ impl DatabasePane {
                     div()
                         .id(SharedString::from(format!("db-th-resize-{idx}")))
                         .absolute()
-                        .top_0()
+                        .top(px(12.))
                         .bottom_0()
                         .right(px(-4.))
                         .w(px(8.))
@@ -553,6 +593,93 @@ impl DatabasePane {
                             grip.child(div().w(px(2.)).h_full().bg(accent))
                         }),
                 )
+                .when(can_insert_after, |d| {
+                    let trigger_key_click = insert_trigger_key.clone();
+                    d.child(
+                        div()
+                            .id(SharedString::from(format!("db-th-insert-{idx}")))
+                            .absolute()
+                            .top(px(1.))
+                            .right(px(-7.))
+                            .w(px(14.))
+                            .h(px(14.))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .cursor_pointer()
+                            .child(self.anchor_marker(insert_trigger_key))
+                            .on_hover(cx.listener(move |this, on: &bool, _, cx| {
+                                let next = on.then_some(insert_at);
+                                if this.col_insert_hover != next
+                                    && (*on || this.col_insert_hover == Some(insert_at))
+                                {
+                                    this.col_insert_hover = next;
+                                    cx.notify();
+                                }
+                            }))
+                            .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                                cx.stop_propagation();
+                            })
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                cx.stop_propagation();
+                                this.col_insert_hover = None;
+                                this.open_add_property_overlay(
+                                    &trigger_key_click,
+                                    false,
+                                    Some(insert_at),
+                                    window,
+                                    cx,
+                                );
+                            }))
+                            .when(insert_hovered, |btn| {
+                                btn.child(
+                                    div()
+                                        .size(px(14.))
+                                        .rounded_full()
+                                        .bg(accent)
+                                        .flex()
+                                        .items_center()
+                                        .justify_center()
+                                        .child(
+                                            crate::ui::icon(IconName::Plus)
+                                                .size(px(9.5))
+                                                .text_color(gpui_kit::rgb(palette.on_accent)),
+                                        ),
+                                )
+                                .child(
+                                    div()
+                                        .absolute()
+                                        .top(px(14.))
+                                        .left(px(6.))
+                                        .w(px(2.))
+                                        .h(px((header_h - 15.0).max(0.0)))
+                                        .bg(accent.opacity(0.45)),
+                                )
+                            }),
+                    )
+                })
+                .when(show_drop_left, |d| {
+                    d.child(
+                        div()
+                            .absolute()
+                            .top_0()
+                            .bottom_0()
+                            .left(px(-1.))
+                            .w(px(3.))
+                            .bg(accent),
+                    )
+                })
+                .when(show_drop_right, |d| {
+                    d.child(
+                        div()
+                            .absolute()
+                            .top_0()
+                            .bottom_0()
+                            .right(px(-1.))
+                            .w(px(3.))
+                            .bg(accent),
+                    )
+                })
                 .into_any_element()
         };
 
@@ -613,6 +740,7 @@ impl DatabasePane {
                                     this.open_add_property_overlay(
                                         "db-th-add-prop",
                                         true,
+                                        None,
                                         window,
                                         cx,
                                     );
@@ -679,6 +807,16 @@ impl DatabasePane {
                                 .col_resize
                                 .as_ref()
                                 .is_some_and(|(k, _, _)| k == &col.key);
+                        let drag_active_info = self.col_drag.as_ref().filter(|d| d.active);
+                        let is_drag_source = drag_active_info.is_some_and(|d| d.col == col.key);
+                        let drop_slot = drag_active_info.and_then(|d| {
+                            let unchanged = d.target_slot == d.from_visible_idx
+                                || d.target_slot == d.from_visible_idx + 1;
+                            (!unchanged).then_some(d.target_slot)
+                        });
+                        let show_drop_left = drop_slot == Some(abs_c_idx);
+                        let show_drop_right =
+                            drop_slot == Some(cols.len()) && abs_c_idx + 1 == cols.len();
                         div()
                             .relative()
                             .w(px(cw))
@@ -686,6 +824,9 @@ impl DatabasePane {
                             .flex_shrink_0()
                             .border_r_1()
                             .border_color(col_line)
+                            .when(is_drag_source, |d| {
+                                d.opacity(0.38).bg(palette.accent_alpha(0.05))
+                            })
                             .child(self.render_table_cell(
                                 &row,
                                 &col.key,
@@ -703,6 +844,28 @@ impl DatabasePane {
                                         .bottom_0()
                                         .right(px(-1.))
                                         .w(px(2.))
+                                        .bg(accent),
+                                )
+                            })
+                            .when(show_drop_left, |d| {
+                                d.child(
+                                    div()
+                                        .absolute()
+                                        .top_0()
+                                        .bottom_0()
+                                        .left(px(-1.))
+                                        .w(px(3.))
+                                        .bg(accent),
+                                )
+                            })
+                            .when(show_drop_right, |d| {
+                                d.child(
+                                    div()
+                                        .absolute()
+                                        .top_0()
+                                        .bottom_0()
+                                        .right(px(-1.))
+                                        .w(px(3.))
                                         .bg(accent),
                                 )
                             })
@@ -1188,7 +1351,8 @@ impl DatabasePane {
                 )
         });
 
-        let dragging_any = self.col_resize.is_some() || self.hscroll_drag.is_some();
+        let dragging_any =
+            self.col_resize.is_some() || self.hscroll_drag.is_some() || self.col_drag.is_some();
         let viewport_cell = self.viewport_size.clone();
         let last_view_w = self.last_measured_view_w;
         let weak_self = cx.weak_entity();
@@ -1270,6 +1434,7 @@ impl DatabasePane {
                                         let mx = f32::from(ev.position.x);
                                         this.update_column_resize(mx, cx);
                                         this.update_hscroll_drag(mx, cx);
+                                        this.update_column_drag(mx, cx);
                                     });
                                 }
                             });
@@ -1278,6 +1443,7 @@ impl DatabasePane {
                                     let _ = up_entity.update(cx, |this, cx| {
                                         this.finish_column_resize(cx);
                                         this.finish_hscroll_drag(cx);
+                                        this.finish_column_drag(cx);
                                     });
                                 }
                             });
@@ -1330,5 +1496,65 @@ impl DatabasePane {
             self.emit_document_change(cx);
             cx.notify();
         }
+    }
+
+    pub(crate) fn update_column_drag(&mut self, mouse_x: f32, cx: &mut Context<Self>) {
+        let Some(drag) = self.col_drag.as_mut() else {
+            return;
+        };
+        if !drag.active {
+            if (mouse_x - drag.start_x).abs() < COL_DRAG_SLOP {
+                return;
+            }
+            drag.active = true;
+            self.col_insert_hover = None;
+        }
+        let cols = self.visible_table_columns();
+        let anchors = self.anchors.borrow();
+        let slot = cols
+            .iter()
+            .skip(1)
+            .filter(|c| {
+                anchors
+                    .get(format!("th:{}", c.key.as_str()).as_str())
+                    .is_some_and(|b| f32::from(b.left() + b.size.width / 2.0) < mouse_x)
+            })
+            .count()
+            + 1;
+        if let Some(drag) = self.col_drag.as_mut() {
+            drag.target_slot = slot.clamp(1, cols.len());
+        }
+        cx.notify();
+    }
+
+    pub(crate) fn finish_column_drag(&mut self, cx: &mut Context<Self>) {
+        let Some(drag) = self.col_drag.take() else {
+            return;
+        };
+        if !drag.active {
+            return;
+        }
+        self.suppress_next_th_click = true;
+        let unchanged = drag.target_slot == drag.from_visible_idx
+            || drag.target_slot == drag.from_visible_idx + 1;
+        if !unchanged {
+            let visible_cols = self.visible_table_columns();
+            let view_cols = &mut self.document.active_view_mut().columns;
+            if let Some(from_phys) = view_cols.iter().position(|c| c.key == drag.col) {
+                let moved = view_cols.remove(from_phys);
+                let target_phys = if drag.target_slot >= visible_cols.len() {
+                    view_cols.len()
+                } else {
+                    let anchor_key = &visible_cols[drag.target_slot].key;
+                    view_cols
+                        .iter()
+                        .position(|c| &c.key == anchor_key)
+                        .unwrap_or(view_cols.len())
+                };
+                view_cols.insert(target_phys, moved);
+                self.emit_document_change(cx);
+            }
+        }
+        cx.notify();
     }
 }
