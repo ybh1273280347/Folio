@@ -3611,6 +3611,14 @@ impl Render for PdfView {
                     }
                 }),
             )
+            .on_mouse_up_out(
+                MouseButton::Right,
+                cx.listener(|this, _ev, _window, cx| {
+                    if this.pan_drag.take().is_some() {
+                        cx.notify();
+                    }
+                }),
+            )
             .on_mouse_up(
                 MouseButton::Left,
                 cx.listener(|this, _ev, _window, cx| {
