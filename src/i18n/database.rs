@@ -19,7 +19,6 @@ pub const BTN_GROUP: BiText = BiText::new("分组", "Group");
 pub const BTN_COLUMNS: BiText = BiText::new("字段", "Fields");
 pub const BTN_NEW_NOTE: BiText = BiText::new("新建文件", "New File");
 pub const BTN_ADD_PROPERTY: BiText = BiText::new("添加属性", "Add Property");
-pub const OPEN_TAB_TOOLTIP: BiText = BiText::new("在主标签页打开", "Open in Main Tab");
 
 pub const LOGIC_ALL: BiText = BiText::new("所有", "all");
 pub const LOGIC_ANY: BiText = BiText::new("任一", "any");

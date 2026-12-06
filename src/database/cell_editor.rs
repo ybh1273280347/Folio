@@ -340,7 +340,6 @@ impl DatabasePane {
 
         let inner: AnyElement = match col {
             ColumnKey::BuiltIn(BuiltInColumn::Title) => {
-                let tab_path = row.path.clone();
                 let menu_path = row.path.clone();
                 let menu_anchor_key = format!("row-menu:{}", row.path);
                 let click_title_path = row.path.clone();
@@ -380,38 +379,8 @@ impl DatabasePane {
                             .flex_shrink_0()
                             .flex()
                             .items_center()
-                            .gap_0p5()
                             .opacity(0.)
                             .group_hover(row_group, |s| s.opacity(1.))
-                            .child(
-                                div()
-                                    .id(SharedString::from(format!("db-open-tab-{row_idx}")))
-                                    .size(px(22.))
-                                    .rounded(px(5.))
-                                    .flex()
-                                    .items_center()
-                                    .justify_center()
-                                    .text_color(muted)
-                                    .hover(move |s| s.bg(hover_bg).text_color(text_color))
-                                    .active(move |s| s.bg(gpui_kit::rgb(palette.pressed)))
-                                    .cursor_pointer()
-                                    .tooltip(|w, cx| {
-                                        crate::ui::tooltip(i18n_db::OPEN_TAB_TOOLTIP.get(), w, cx)
-                                    })
-                                    .on_mouse_down(MouseButton::Left, |_, _, cx| {
-                                        cx.stop_propagation();
-                                    })
-                                    .on_click(cx.listener(move |_, _, _, cx| {
-                                        cx.stop_propagation();
-                                        cx.emit(DatabaseEvent::OpenDocument {
-                                            path: tab_path.clone(),
-                                            in_reading_pane: false,
-                                        });
-                                    }))
-                                    .child(
-                                        crate::ui::icon(IconName::ExternalLink).size(px(12.)),
-                                    ),
-                            )
                             .child(
                                 div()
                                     .id(SharedString::from(format!("db-row-menu-{row_idx}")))
@@ -2196,7 +2165,7 @@ impl DatabasePane {
                                 this.start_renaming_file(&p_rename, window, cx);
                             }))
                             .child(
-                                crate::ui::icon(IconName::Pencil)
+                                crate::ui::icon(IconName::PencilLine)
                                     .size(px(13.))
                                     .text_color(muted),
                             )
