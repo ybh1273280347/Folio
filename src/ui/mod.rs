@@ -640,6 +640,29 @@ pub fn popover_enter<E: Styled + IntoElement + 'static>(
     )
 }
 
+/// Animated height-clip progress for collapsible tree/group sections.
+#[derive(Clone, Copy, Debug)]
+pub struct FoldClip {
+    pub from: f32,
+    pub opening: bool,
+    pub started: std::time::Instant,
+}
+
+impl FoldClip {
+    pub fn sample(&self, now: std::time::Instant) -> (f32, bool) {
+        let target = if self.opening { 1.0 } else { 0.0 };
+        let distance = (target - self.from).abs();
+        let duration = if self.opening { 0.195 } else { 0.155 };
+        let t = (now.duration_since(self.started).as_secs_f32()
+            / (duration * distance.sqrt()).max(0.06))
+        .min(1.0);
+        (
+            self.from + (target - self.from) * (1.0 - (1.0 - t).powi(3)),
+            t < 1.0,
+        )
+    }
+}
+
 /// Shared 160ms rotating `ChevronRight` (0° closed ↔ 90° open) that adopts its
 /// initial state immediately without a mount-time spin and respects `reduce_motion`.
 pub fn fold_chevron(

@@ -1,7 +1,10 @@
 //! Cell rendering, inline editors, nested dropdowns, and anchored property/column/stat popovers.
 
 use chrono::{Datelike, Duration, Local, NaiveDate};
-use gpui::{Anchor, ClickEvent, MouseButton, MouseDownEvent, Pixels, Point};
+use gpui::{
+    Anchor, ClickEvent, MouseButton, MouseDownEvent, Pixels, Point, ScrollDelta, ScrollEvent,
+    ScrollHandle,
+};
 use gpui_kit::{
     assets::IconName,
     base::StyledExt,
@@ -26,6 +29,27 @@ use crate::{
     theme::palette as active_palette,
     ui::{TAG_COLORS, popover_card},
 };
+
+fn wrap_cell_hscroll(
+    content: AnyElement,
+    is_selected: bool,
+    scroll_id: SharedString,
+    scroll_handle: &ScrollHandle,
+) -> AnyElement {
+    if !is_selected {
+        return content;
+    }
+    div()
+        .id(scroll_id)
+        .w_full()
+        .min_w_0()
+        .overflow_x_scroll()
+        .track_scroll(scroll_handle)
+        .flex()
+        .items_center()
+        .child(content)
+        .into_any_element()
+}
 
 pub(crate) fn property_type_icon(ty: PropertyType) -> IconName {
     match ty {
@@ -310,7 +334,6 @@ impl DatabasePane {
 
         let inner: AnyElement = match col {
             ColumnKey::BuiltIn(BuiltInColumn::Title) => {
-                let split_path = row.path.clone();
                 let tab_path = row.path.clone();
                 let click_title_path = row.path.clone();
                 div()
@@ -328,73 +351,34 @@ impl DatabasePane {
                             .items_center()
                             .gap_2()
                             .child(crate::ui::file_icon(&row.path, false, false))
-                            .child(
+                            .child(wrap_cell_hscroll(
                                 div()
-                                    .flex_1()
-                                    .min_w_0()
+                                    .when(!is_selected, |d| {
+                                        d.flex_1().min_w_0().overflow_hidden().text_ellipsis()
+                                    })
                                     .text_size(px(db_type.body))
                                     .font_medium()
                                     .text_color(text_color)
                                     .whitespace_nowrap()
-                                    .overflow_hidden()
-                                    .text_ellipsis()
-                                    .child(row.title.clone()),
-                            ),
+                                    .child(row.title.clone())
+                                    .into_any_element(),
+                                is_selected,
+                                SharedString::from(format!("db-cell-scroll-{row_idx}-{col_idx}")),
+                                &self.selected_cell_scroll,
+                            )),
                     )
                     .child(
                         div()
                             .flex_shrink_0()
                             .flex()
                             .items_center()
-                            .gap_1()
                             .opacity(0.)
                             .group_hover(row_group, |s| s.opacity(1.))
-                            .child(
-                                div()
-                                    .id(SharedString::from(format!("db-open-split-{row_idx}")))
-                                    .h(px(22.))
-                                    .px(px(7.))
-                                    .rounded(px(5.))
-                                    .border_1()
-                                    .border_color(palette.paper_border())
-                                    .bg(palette.paper_surface())
-                                    .flex()
-                                    .items_center()
-                                    .gap(px(4.))
-                                    .text_size(px(db_type.meta))
-                                    .font_medium()
-                                    .text_color(text_color)
-                                    .hover(move |s| s.bg(hover_bg))
-                                    .active(move |s| s.bg(gpui_kit::rgb(palette.pressed)))
-                                    .cursor_pointer()
-                                    .tooltip(|w, cx| {
-                                        crate::ui::tooltip(i18n_db::OPEN_SPLIT_TOOLTIP.get(), w, cx)
-                                    })
-                                    .on_mouse_down(MouseButton::Left, |_, _, cx| {
-                                        cx.stop_propagation();
-                                    })
-                                    .on_click(cx.listener(move |_, _, _, cx| {
-                                        cx.stop_propagation();
-                                        cx.emit(DatabaseEvent::OpenDocument {
-                                            path: split_path.clone(),
-                                            in_reading_pane: true,
-                                        });
-                                    }))
-                                    .child(
-                                        crate::ui::icon(IconName::PanelRightOpen)
-                                            .size(px(11.5))
-                                            .text_color(muted),
-                                    )
-                                    .child(i18n_db::BTN_OPEN_SPLIT.get()),
-                            )
                             .child(
                                 div()
                                     .id(SharedString::from(format!("db-open-tab-{row_idx}")))
                                     .size(px(22.))
                                     .rounded(px(5.))
-                                    .border_1()
-                                    .border_color(palette.paper_border())
-                                    .bg(palette.paper_surface())
                                     .flex()
                                     .items_center()
                                     .justify_center()
@@ -416,7 +400,7 @@ impl DatabasePane {
                                         });
                                     }))
                                     .child(
-                                        crate::ui::icon(IconName::ExternalLink).size(px(11.5)),
+                                        crate::ui::icon(IconName::ExternalLink).size(px(12.)),
                                     ),
                             ),
                     )
@@ -454,16 +438,22 @@ impl DatabasePane {
                     .child(kind_str)
                     .into_any_element()
             }
-            ColumnKey::BuiltIn(BuiltInColumn::Folder | BuiltInColumn::Modified) => div()
-                .w_full()
-                .min_w_0()
-                .text_size(px(db_type.header))
-                .text_color(muted)
-                .whitespace_nowrap()
-                .overflow_hidden()
-                .text_ellipsis()
-                .child(cell_val.as_plain_text())
-                .into_any_element(),
+            ColumnKey::BuiltIn(BuiltInColumn::Folder | BuiltInColumn::Modified) => {
+                wrap_cell_hscroll(
+                    div()
+                        .when(!is_selected, |d| {
+                            d.w_full().min_w_0().overflow_hidden().text_ellipsis()
+                        })
+                        .text_size(px(db_type.header))
+                        .text_color(muted)
+                        .whitespace_nowrap()
+                        .child(cell_val.as_plain_text())
+                        .into_any_element(),
+                    is_selected,
+                    SharedString::from(format!("db-cell-scroll-{row_idx}-{col_idx}")),
+                    &self.selected_cell_scroll,
+                )
+            }
             ColumnKey::BuiltIn(BuiltInColumn::Backlinks) => div()
                 .w_full()
                 .text_size(px(db_type.header))
@@ -478,12 +468,10 @@ impl DatabasePane {
                 .into_any_element(),
             ColumnKey::BuiltIn(BuiltInColumn::Tags) => {
                 let mut row_div = div()
-                    .w_full()
-                    .min_w_0()
+                    .when(!is_selected, |d| d.w_full().min_w_0().overflow_hidden())
                     .flex()
                     .items_center()
-                    .gap_1()
-                    .overflow_hidden();
+                    .gap_1();
                 for tag in &row.tags {
                     row_div = row_div.child(render_colored_pill(
                         tag,
@@ -493,7 +481,12 @@ impl DatabasePane {
                         db_type.pill,
                     ));
                 }
-                row_div.into_any_element()
+                wrap_cell_hscroll(
+                    row_div.into_any_element(),
+                    is_selected,
+                    SharedString::from(format!("db-cell-scroll-{row_idx}-{col_idx}")),
+                    &self.selected_cell_scroll,
+                )
             }
             ColumnKey::Property(prop_key) => match ty {
                 PropertyType::Bool => {
@@ -566,12 +559,10 @@ impl DatabasePane {
                         }
                     };
                     let mut list = div()
-                        .w_full()
-                        .min_w_0()
+                        .when(!is_selected, |d| d.w_full().min_w_0().overflow_hidden())
                         .flex()
                         .items_center()
-                        .gap_1()
-                        .overflow_hidden();
+                        .gap_1();
                     for item in items {
                         let color = schema.and_then(|s| s.option_color(&item)).unwrap_or(0);
                         list = list.child(render_colored_pill(
@@ -582,7 +573,12 @@ impl DatabasePane {
                             db_type.pill,
                         ));
                     }
-                    list.into_any_element()
+                    wrap_cell_hscroll(
+                        list.into_any_element(),
+                        is_selected,
+                        SharedString::from(format!("db-cell-scroll-{row_idx}-{col_idx}")),
+                        &self.selected_cell_scroll,
+                    )
                 }
                 PropertyType::Number => div()
                     .w_full()
@@ -599,28 +595,36 @@ impl DatabasePane {
                     .into_any_element(),
                 PropertyType::Url => {
                     let url = cell_val.as_plain_text();
-                    div()
-                        .w_full()
-                        .min_w_0()
-                        .text_size(px(db_type.header))
-                        .text_color(palette.link_color())
-                        .underline()
-                        .whitespace_nowrap()
-                        .overflow_hidden()
-                        .text_ellipsis()
-                        .child(url)
-                        .into_any_element()
+                    wrap_cell_hscroll(
+                        div()
+                            .when(!is_selected, |d| {
+                                d.w_full().min_w_0().overflow_hidden().text_ellipsis()
+                            })
+                            .text_size(px(db_type.header))
+                            .text_color(palette.link_color())
+                            .underline()
+                            .whitespace_nowrap()
+                            .child(url)
+                            .into_any_element(),
+                        is_selected,
+                        SharedString::from(format!("db-cell-scroll-{row_idx}-{col_idx}")),
+                        &self.selected_cell_scroll,
+                    )
                 }
-                PropertyType::Text => div()
-                    .w_full()
-                    .min_w_0()
-                    .text_size(px(db_type.body))
-                    .text_color(text_color)
-                    .whitespace_nowrap()
-                    .overflow_hidden()
-                    .text_ellipsis()
-                    .child(cell_val.as_plain_text())
-                    .into_any_element(),
+                PropertyType::Text => wrap_cell_hscroll(
+                    div()
+                        .when(!is_selected, |d| {
+                            d.w_full().min_w_0().overflow_hidden().text_ellipsis()
+                        })
+                        .text_size(px(db_type.body))
+                        .text_color(text_color)
+                        .whitespace_nowrap()
+                        .child(cell_val.as_plain_text())
+                        .into_any_element(),
+                    is_selected,
+                    SharedString::from(format!("db-cell-scroll-{row_idx}-{col_idx}")),
+                    &self.selected_cell_scroll,
+                ),
             },
         };
 
@@ -636,9 +640,32 @@ impl DatabasePane {
             .items_center()
             .overflow_hidden()
             .when(is_selected, |d| {
+                let scroll_handle = self.selected_cell_scroll.clone();
                 d.border_2()
                     .border_color(accent)
                     .bg(palette.accent_alpha(0.05))
+                    .on_scroll(move |ev: &ScrollEvent, _, cx| {
+                        let (dx, dy) = match ev.delta {
+                            ScrollDelta::Pixels(d) => (f32::from(d.x), f32::from(d.y)),
+                            ScrollDelta::Lines(l) => (l.x * 36.0, l.y * 36.0),
+                        };
+                        let horiz = if dx.abs() > 0.01 {
+                            dx
+                        } else if ev.modifiers.shift {
+                            dy
+                        } else {
+                            0.0
+                        };
+                        if horiz.abs() > 0.01 {
+                            let max_x = f32::from(scroll_handle.max_offset().x).max(0.0);
+                            if max_x > 0.5 {
+                                let cur_x = f32::from(-scroll_handle.offset().x).max(0.0);
+                                let next_x = (cur_x - horiz).clamp(0.0, max_x);
+                                scroll_handle.set_offset(gpui::point(px(-next_x), px(0.)));
+                                cx.stop_propagation();
+                            }
+                        }
+                    })
             })
             .child(self.anchor_marker(cell_anchor))
             .child(inner);

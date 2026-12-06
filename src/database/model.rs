@@ -433,10 +433,6 @@ pub enum RowHeight {
     Comfortable,
 }
 
-impl RowHeight {
-    pub const ALL: &'static [Self] = &[Self::Compact, Self::Standard, Self::Comfortable];
-}
-
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct ColumnConfig {
     pub key: ColumnKey,
@@ -485,7 +481,6 @@ impl BaseView {
             ColumnConfig::new(ColumnKey::BuiltIn(BuiltInColumn::Tags), 180.0),
             ColumnConfig::new(ColumnKey::BuiltIn(BuiltInColumn::Folder), 140.0),
             ColumnConfig::new(ColumnKey::BuiltIn(BuiltInColumn::Modified), 130.0),
-            ColumnConfig::new(ColumnKey::BuiltIn(BuiltInColumn::Backlinks), 84.0),
         ]
     }
 

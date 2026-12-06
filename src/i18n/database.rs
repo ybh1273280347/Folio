@@ -1,5 +1,5 @@
 use super::{BiText, Locale, locale};
-use crate::database::model::{BuiltInColumn, ColumnStat, FilterOp, PropertyType, RowHeight};
+use crate::database::model::{BuiltInColumn, ColumnStat, FilterOp, PropertyType};
 
 pub const TAB_TITLE: BiText = BiText::new("数据库视图", "Database View");
 pub const TOOLTIP_OPEN_PROJECT_DB: BiText =
@@ -14,11 +14,8 @@ pub const BTN_FILTER: BiText = BiText::new("筛选", "Filter");
 pub const BTN_SORT: BiText = BiText::new("排序", "Sort");
 pub const BTN_GROUP: BiText = BiText::new("分组", "Group");
 pub const BTN_COLUMNS: BiText = BiText::new("字段", "Fields");
-pub const BTN_ROW_HEIGHT: BiText = BiText::new("行高", "Row Height");
 pub const BTN_NEW_NOTE: BiText = BiText::new("新建笔记", "New Note");
 pub const BTN_ADD_PROPERTY: BiText = BiText::new("添加属性", "Add Property");
-pub const BTN_OPEN_SPLIT: BiText = BiText::new("打开", "Open");
-pub const OPEN_SPLIT_TOOLTIP: BiText = BiText::new("在右侧分栏阅读", "Open in Split Pane");
 pub const OPEN_TAB_TOOLTIP: BiText = BiText::new("在主标签页打开", "Open in Main Tab");
 
 pub const LOGIC_ALL: BiText = BiText::new("所有", "all");
@@ -63,17 +60,6 @@ pub const OPT_DELETE: BiText = BiText::new("删除选项", "Delete option");
 
 pub const EMPTY_ROWS: BiText = BiText::new("暂无文档", "No documents");
 pub const PARSE_ERROR_PREFIX: BiText = BiText::new("无法解析 .base 文件：", "Failed to parse .base file: ");
-
-pub fn row_height_label(height: RowHeight) -> &'static str {
-    match (locale(), height) {
-        (Locale::ZhCn, RowHeight::Compact) => "紧凑",
-        (Locale::ZhCn, RowHeight::Standard) => "标准",
-        (Locale::ZhCn, RowHeight::Comfortable) => "舒适",
-        (Locale::En, RowHeight::Compact) => "Compact",
-        (Locale::En, RowHeight::Standard) => "Standard",
-        (Locale::En, RowHeight::Comfortable) => "Comfortable",
-    }
-}
 
 pub fn doc_count_label(shown: usize, total: usize) -> String {
     if shown == total {

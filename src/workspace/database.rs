@@ -382,7 +382,7 @@ impl Workspace {
                 DatabasePane::new_instant(scope_key, scope_label, normalized_folder, doc, window, cx)
             });
             cx.subscribe_in(&pane, window, move |app, _, event: &DatabaseEvent, window, cx| {
-                app.handle_database_event(event, None, window, cx);
+                app.handle_database_event(event, None, None, window, cx);
             })
             .detach();
             pane.update(cx, |pane, cx| pane.focus(window, cx));
@@ -449,11 +449,11 @@ impl Workspace {
     ) {
         cx.subscribe_in(pane, window, move |app, pane, event: &DatabaseEvent, window, cx| {
             let Some(full) = pane.read(cx).file_path().map(Path::to_path_buf) else {
-                app.handle_database_event(event, None, window, cx);
+                app.handle_database_event(event, None, Some(&pane), window, cx);
                 return;
             };
             let source_key = app.documents.path_for_full_path(&full);
-            app.handle_database_event(event, source_key.as_deref(), window, cx);
+            app.handle_database_event(event, source_key.as_deref(), Some(&pane), window, cx);
         })
         .detach();
     }
@@ -462,6 +462,7 @@ impl Workspace {
         &mut self,
         event: &DatabaseEvent,
         source_file: Option<&str>,
+        source_pane: Option<&Entity<DatabasePane>>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -527,6 +528,24 @@ impl Workspace {
                     cx,
                 ) {
                     self.report(error, cx);
+                }
+            }
+            DatabaseEvent::RenameTitle { title, focus_table } => {
+                if let Some(file) = source_file {
+                    let name = format!("{title}.base");
+                    if title.is_empty() {
+                        self.report(crate::i18n::workspace::ERR_EMPTY_TITLE.get(), cx);
+                        if let Some(pane) = source_pane {
+                            pane.update(cx, |pane, cx| pane.sync_title_input(window, cx));
+                        }
+                    } else if let Err(error) = self.rename_document(file, &name, window, cx) {
+                        self.report(error, cx);
+                        if let Some(pane) = source_pane {
+                            pane.update(cx, |pane, cx| pane.sync_title_input(window, cx));
+                        }
+                    } else if *focus_table && let Some(pane) = source_pane {
+                        pane.update(cx, |pane, cx| pane.focus(window, cx));
+                    }
                 }
             }
             DatabaseEvent::RequestRefresh => {

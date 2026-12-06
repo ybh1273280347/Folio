@@ -2,7 +2,7 @@
 
 use std::{
     cell::{Cell, RefCell},
-    collections::HashMap,
+    collections::{BTreeMap, HashMap},
     path::{Path, PathBuf},
     rc::Rc,
     sync::Arc,
@@ -18,7 +18,7 @@ use gpui_kit::{
     base::StyledExt,
     component::{
         Theme as ComponentTheme,
-        input::{InputEvent, InputState},
+        input::{Input, InputEvent, InputState},
     },
     prelude::FluentBuilder,
     *,
@@ -108,6 +108,10 @@ pub enum DatabaseEvent {
         properties: Vec<(String, FrontMatterValue)>,
         open_in_reading_pane: bool,
     },
+    RenameTitle {
+        title: String,
+        focus_table: bool,
+    },
     RequestRefresh,
     Focus,
 }
@@ -132,7 +136,6 @@ pub(crate) enum ActiveOverlay {
     Sort,
     Group,
     Columns,
-    RowHeight,
     AddProperty {
         selected_type: PropertyType,
     },
@@ -187,10 +190,13 @@ pub struct DatabasePane {
     pub(crate) project_schemas: Vec<PropertySchema>,
     pub(crate) tag_snapshot: TagSnapshot,
     pub(crate) query_result: QueryResult,
+    pub(crate) title_input: Entity<InputState>,
     pub(crate) search_input: Entity<InputState>,
     pub(crate) search_query: String,
     pub(crate) find_open: bool,
+    pub(crate) group_folds: BTreeMap<String, crate::ui::FoldClip>,
     pub(crate) table_scroll: ScrollHandle,
+    pub(crate) selected_cell_scroll: ScrollHandle,
     pub(crate) hx: f32,
     pub(crate) selected_cell: Option<(String, ColumnKey)>,
     pub(crate) editing_cell: Option<(String, ColumnKey)>,
@@ -283,6 +289,46 @@ impl DatabasePane {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
+        let initial_title = match &mode {
+            PaneMode::File(path) => path
+                .file_stem()
+                .and_then(|s| s.to_str())
+                .filter(|s| !s.is_empty())
+                .unwrap_or_else(|| i18n_db::TAB_TITLE.get())
+                .to_owned(),
+            PaneMode::Instant { scope_label, .. } => scope_label.clone(),
+        };
+        let title_input = cx.new(|cx| {
+            InputState::new(window, cx)
+                .placeholder(i18n_db::TAB_TITLE.get())
+                .default_value(initial_title)
+        });
+        cx.subscribe_in(&title_input, window, |this, input, event: &InputEvent, _, cx| {
+            if !matches!(this.mode, PaneMode::File(_)) {
+                return;
+            }
+            match event {
+                InputEvent::PressEnter { .. } => {
+                    cx.emit(DatabaseEvent::RenameTitle {
+                        title: input.read(cx).value().trim().to_owned(),
+                        focus_table: true,
+                    });
+                }
+                InputEvent::Blur => {
+                    let title = input.read(cx).value().trim().to_owned();
+                    let current = this.document_title();
+                    if title != current {
+                        cx.emit(DatabaseEvent::RenameTitle {
+                            title,
+                            focus_table: false,
+                        });
+                    }
+                }
+                _ => {}
+            }
+        })
+        .detach();
+
         let search_input = cx.new(|cx| {
             InputState::new(window, cx).placeholder(i18n_db::SEARCH_PLACEHOLDER.get())
         });
@@ -512,10 +558,13 @@ impl DatabasePane {
             project_schemas: Vec::new(),
             tag_snapshot: TagSnapshot::default(),
             query_result: QueryResult::default(),
+            title_input,
             search_input,
             search_query: String::new(),
             find_open: false,
+            group_folds: BTreeMap::new(),
             table_scroll: ScrollHandle::new(),
+            selected_cell_scroll: ScrollHandle::new(),
             hx: 0.0,
             selected_cell: None,
             editing_cell: None,
@@ -638,11 +687,19 @@ impl DatabasePane {
         }
     }
 
-    pub fn set_path(&mut self, path: PathBuf, cx: &mut Context<Self>) {
+    pub fn set_path(&mut self, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
         if let PaneMode::File(current) = &mut self.mode {
             *current = path;
+            self.sync_title_input(window, cx);
             cx.notify();
         }
+    }
+
+    pub fn sync_title_input(&self, window: &mut Window, cx: &mut App) {
+        let title = self.document_title();
+        self.title_input.update(cx, |input, cx| {
+            input.set_value(title, window, cx);
+        });
     }
 
     pub fn document(&self) -> &BaseDocument {
@@ -818,7 +875,14 @@ impl DatabasePane {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let changed = self
+            .selected_cell
+            .as_ref()
+            .is_none_or(|(p, c)| p != &path || c != &col);
         self.selected_cell = Some((path, col));
+        if changed {
+            self.selected_cell_scroll.set_offset(point(px(0.), px(0.)));
+        }
         self.focus_handle.focus(window, cx);
         cx.notify();
     }
@@ -1590,7 +1654,6 @@ impl Render for DatabasePane {
         let filter_count = active_view.filters.conditions.len();
         let sort_count = active_view.sorts.len();
         let has_group = active_view.group_by.is_some();
-        let has_custom_height = active_view.row_height != RowHeight::Standard;
 
         // 1. Folio Page Header
         let is_instant = matches!(self.mode, PaneMode::Instant { .. });
@@ -1685,11 +1748,12 @@ impl Render for DatabasePane {
                     )
                     .child(
                         div()
+                            .flex_1()
                             .min_w_0()
                             .flex()
                             .items_center()
                             .gap(px(8.))
-                            .child(
+                            .child(if is_instant {
                                 div()
                                     .min_w_0()
                                     .text_size(px(db_type.title))
@@ -1698,8 +1762,25 @@ impl Render for DatabasePane {
                                     .whitespace_nowrap()
                                     .overflow_hidden()
                                     .text_ellipsis()
-                                    .child(header_title),
-                            )
+                                    .child(header_title)
+                                    .into_any_element()
+                            } else {
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .child(
+                                        Input::new(&self.title_input)
+                                            .appearance(false)
+                                            .bordered(false)
+                                            .w_full()
+                                            .px_0()
+                                            .py_0()
+                                            .text_size(px(db_type.title))
+                                            .font_semibold()
+                                            .text_color(text_color),
+                                    )
+                                    .into_any_element()
+                            })
                             .child(
                                 div()
                                     .flex_shrink_0()
@@ -1867,15 +1948,6 @@ impl Render for DatabasePane {
                         sort_count > 0,
                         Some(sort_count),
                         ActiveOverlay::Sort,
-                        cx,
-                    ))
-                    .child(tool_btn(
-                        "db-btn-height",
-                        IconName::List,
-                        i18n_db::BTN_ROW_HEIGHT.get(),
-                        has_custom_height,
-                        None,
-                        ActiveOverlay::RowHeight,
                         cx,
                     ))
                     .child(div().w(px(1.)).h(px(14.)).mx(px(3.)).bg(divider))

@@ -2202,7 +2202,7 @@ impl Workspace {
             if let Some(pane) = self.documents.base_panes.remove(&old_key)
                 && new_kind == FileKind::Base
             {
-                pane.update(cx, |pane, cx| pane.set_path(full.clone(), cx));
+                pane.update(cx, |pane, cx| pane.set_path(full.clone(), window, cx));
                 self.documents.base_panes.insert(new_key.clone(), pane);
             }
             if let Some(pane) = self.documents.image_panes.remove(&old_key)

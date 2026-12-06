@@ -21,25 +21,10 @@ use std::{cell::RefCell, rc::Rc};
 use std::collections::HashMap;
 use std::sync::{Mutex, atomic::{AtomicBool, Ordering}};
 
+use crate::ui::FoldClip;
+
 const PROJECT_ROW_HEIGHT: f32 = 28.;
 const FOLDER_LANDING: Duration = Duration::from_millis(220);
-
-/// The fraction of the child rows visible inside a folder's animated clip.
-struct FolderFold {
-    from: f32,
-    opening: bool,
-    started: Instant,
-}
-
-impl FolderFold {
-    fn sample(&self, now: Instant) -> (f32, bool) {
-        let target = if self.opening { 1. } else { 0. };
-        let distance = (target - self.from).abs();
-        let duration = if self.opening { 0.195 } else { 0.155 };
-        let t = (now.duration_since(self.started).as_secs_f32() / (duration * distance.sqrt()).max(0.06)).min(1.);
-        (self.from + (target - self.from) * (1. - (1. - t).powi(3)), t < 1.)
-    }
-}
 
 struct TreeSelectionDrag {
     start: Point<Pixels>,
@@ -81,7 +66,7 @@ pub(super) struct FileTree {
     search_input: Entity<InputState>,
     collapsed_folders: BTreeSet<String>,
     tag_collapsed_folders: BTreeSet<String>,
-    folder_folds: BTreeMap<String, FolderFold>,
+    folder_folds: BTreeMap<String, FoldClip>,
     dragged_folder: Rc<RefCell<Option<String>>>,
     drop_hover: Rc<RefCell<Option<TreeDropHover>>>,
     folder_landing: Option<(String, Instant)>,
@@ -2068,7 +2053,7 @@ impl Workspace {
                                     !Path::new(path).starts_with(&toggled)
                                         && !Path::new(&toggled).starts_with(path)
                                 });
-                                app.tree.folder_folds.insert(toggled.clone(), FolderFold { from, opening, started: now });
+                                app.tree.folder_folds.insert(toggled.clone(), FoldClip { from, opening, started: now });
                             }
                             if !tag_filtered {
                                 let _ = app.remember_session();

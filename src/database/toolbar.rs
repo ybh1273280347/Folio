@@ -19,7 +19,7 @@ use super::{
     cell_editor::{column_icon, column_label, property_type_icon, render_colored_pill},
     model::{
         BuiltInColumn, ColumnConfig, ColumnKey, FilterCondition, FilterLogic, FilterOp,
-        FilterValue, PropertySchema, PropertyType, RowHeight, SortRule, file_kind_key,
+        FilterValue, PropertySchema, PropertyType, SortRule, file_kind_key,
     },
     pane::{ActiveOverlay, DatabasePane, DbType, DropdownItem},
 };
@@ -1394,49 +1394,6 @@ impl DatabasePane {
                             .child(crate::ui::icon(IconName::Plus).size(px(13.)).text_color(accent))
                             .child(i18n_db::BTN_ADD_PROPERTY.get()),
                     );
-
-                Some(self.attach_dismiss_outside(card, cx).into_any_element())
-            }
-            ActiveOverlay::RowHeight => {
-                let cur = self.document.active_view().row_height;
-                let mut card = popover_card("db-row-height-popover")
-                    .w(px(172.))
-                    .p_1p5()
-                    .flex()
-                    .flex_col()
-                    .gap_0p5();
-
-                for h in RowHeight::ALL {
-                    let h_val = *h;
-                    let active = h_val == cur;
-                    card = card.child(
-                        div()
-                            .id(SharedString::from(format!("db-rh-{h_val:?}")))
-                            .h(px(28.))
-                            .px_2()
-                            .rounded(px(5.))
-                            .flex()
-                            .items_center()
-                            .justify_between()
-                            .cursor_pointer()
-                            .text_size(px(db_type.header))
-                            .text_color(text_color)
-                            .hover(move |s| s.bg(hover_bg))
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                this.document.active_view_mut().row_height = h_val;
-                                this.emit_document_change(cx);
-                                this.close_overlay(None, cx);
-                            }))
-                            .child(i18n_db::row_height_label(h_val))
-                            .when(active, |d| {
-                                d.child(
-                                    crate::ui::icon(IconName::Check)
-                                        .size(px(13.))
-                                        .text_color(accent),
-                                )
-                            }),
-                    );
-                }
 
                 Some(self.attach_dismiss_outside(card, cx).into_any_element())
             }
