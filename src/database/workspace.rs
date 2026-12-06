@@ -638,31 +638,54 @@ impl Workspace {
                 Err(error) => return Err(error),
             }
         }
-        let clean_ext = ext.trim().trim_start_matches('.').to_ascii_lowercase();
-        let clean_ext = if clean_ext.is_empty() {
-            "md".to_owned()
-        } else {
-            clean_ext
-        };
-        let suffix = format!(".{clean_ext}");
+        let raw_ext = ext.trim().trim_start_matches('.').to_ascii_lowercase();
         let trimmed_title = title.trim();
-        let without_ext = if trimmed_title.len() > suffix.len()
-            && trimmed_title.get(trimmed_title.len() - suffix.len()..)
-                .is_some_and(|tail| tail.eq_ignore_ascii_case(&suffix))
-        {
-            &trimmed_title[..trimmed_title.len() - suffix.len()]
-        } else {
-            trimmed_title
+        let sanitize = |s: &str| -> String {
+            s.trim()
+                .chars()
+                .map(|ch| if ch == '/' || ch == '\\' || "<>:\"|?*".contains(ch) { '_' } else { ch })
+                .collect()
         };
-        let clean_title: String = without_ext
-            .trim()
-            .chars()
-            .map(|ch| if ch == '/' || ch == '\\' || "<>:\"|?*".contains(ch) { '_' } else { ch })
-            .collect();
-        let stem = if clean_title.is_empty() {
-            "Untitled".to_owned()
+        let (stem, clean_ext) = if raw_ext == "others" {
+            let (raw_stem, parsed_ext) = trimmed_title
+                .rsplit_once('.')
+                .filter(|(s, e)| {
+                    !s.trim().is_empty()
+                        && !e.trim().is_empty()
+                        && !e.contains(['/', '\\', ' '])
+                })
+                .map(|(s, e)| (s, e.trim().to_ascii_lowercase()))
+                .unwrap_or((trimmed_title, "txt".to_owned()));
+            let clean_title = sanitize(raw_stem);
+            let stem = if clean_title.is_empty() {
+                "Untitled".to_owned()
+            } else {
+                clean_title
+            };
+            (stem, parsed_ext)
         } else {
-            clean_title
+            let clean_ext = if raw_ext.is_empty() {
+                "md".to_owned()
+            } else {
+                raw_ext
+            };
+            let suffix = format!(".{clean_ext}");
+            let without_ext = if trimmed_title.len() > suffix.len()
+                && trimmed_title
+                    .get(trimmed_title.len() - suffix.len()..)
+                    .is_some_and(|tail| tail.eq_ignore_ascii_case(&suffix))
+            {
+                &trimmed_title[..trimmed_title.len() - suffix.len()]
+            } else {
+                trimmed_title
+            };
+            let clean_title = sanitize(without_ext);
+            let stem = if clean_title.is_empty() {
+                "Untitled".to_owned()
+            } else {
+                clean_title
+            };
+            (stem, clean_ext)
         };
         let file = files::create_untitled_in(&root, normalized_folder.as_deref(), |n| match n {
             None => format!("{stem}.{clean_ext}"),

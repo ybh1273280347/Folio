@@ -271,6 +271,18 @@ fn eval_quick_filter_with_today(
             let actual = cell.as_plain_text().trim().to_owned();
             if actual.is_empty() {
                 *include_empty
+            } else if matches!(col, ColumnKey::BuiltIn(BuiltInColumn::Kind)) {
+                values.iter().any(|v| {
+                    if v.eq_ignore_ascii_case("others") {
+                        row.kind == crate::files::FileKind::Text
+                    } else if v.starts_with('.') {
+                        row.kind == crate::files::FileKind::Text
+                            && super::model::file_ext_badge(&row.path)
+                                .is_some_and(|ext| ext.eq_ignore_ascii_case(v))
+                    } else {
+                        v.eq_ignore_ascii_case(&actual)
+                    }
+                })
             } else {
                 values.iter().any(|v| v.eq_ignore_ascii_case(&actual))
             }

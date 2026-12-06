@@ -5,7 +5,10 @@ use std::{
     collections::{BTreeMap, HashMap},
     path::{Path, PathBuf},
     rc::Rc,
-    sync::Arc,
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, Ordering},
+    },
 };
 
 use chrono::{Datelike, Local, NaiveDate};
@@ -195,6 +198,132 @@ pub(crate) struct ColumnDragState {
 }
 
 #[derive(Clone, Debug)]
+pub(crate) struct DatabaseRowDrag {
+    pub(crate) paths: Vec<String>,
+}
+
+pub(crate) struct DatabaseRowDragPreview {
+    pub(crate) count: usize,
+    pub(crate) path: String,
+    pub(crate) title: String,
+    pub(crate) offset: Point<Pixels>,
+    pub(crate) move_bounds: Arc<Mutex<Option<Bounds<Pixels>>>>,
+    pub(crate) trash_bounds: Arc<Mutex<Option<Bounds<Pixels>>>>,
+}
+
+impl Render for DatabaseRowDragPreview {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let palette = active_palette();
+        let ui_font = ComponentTheme::global(cx).font_family.clone();
+        let db_type = DbType::from_cx(cx);
+        let mouse = window.mouse_position();
+        let over_move = self
+            .move_bounds
+            .lock()
+            .expect("batch move bounds")
+            .is_some_and(|b| b.contains(&mouse));
+        let over_trash = self
+            .trash_bounds
+            .lock()
+            .expect("batch trash bounds")
+            .is_some_and(|b| b.contains(&mouse));
+        let (hint, is_danger) = if over_trash {
+            (Some(i18n_db::DRAG_TRASH.get()), true)
+        } else if over_move {
+            (Some(i18n_db::DRAG_MOVE_FOLDER.get()), false)
+        } else {
+            (None, false)
+        };
+        let shadow_strength = if palette.is_dark() { 2.0 } else { 1.0 };
+
+        div().child(
+            div()
+                .relative()
+                .left(self.offset.x + px(7.))
+                .top(self.offset.y + px(6.))
+                .flex()
+                .flex_col()
+                .items_start()
+                .gap(px(3.))
+                .font_family(ui_font)
+                .text_size(px(db_type.meta))
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(5.))
+                        .h(px(24.))
+                        .px_2()
+                        .max_w(px(240.))
+                        .rounded(px(7.))
+                        .border_1()
+                        .border_color(palette.paper_border())
+                        .bg(palette.paper_surface())
+                        .text_color(gpui_kit::rgb(palette.text))
+                        .shadow(vec![
+                            BoxShadow::new(
+                                px(0.),
+                                px(3.),
+                                hsla(0., 0., 0., 0.10 * shadow_strength),
+                            )
+                            .blur_radius(px(12.)),
+                            BoxShadow::new(
+                                px(0.),
+                                px(1.),
+                                hsla(0., 0., 0., 0.08 * shadow_strength),
+                            )
+                            .blur_radius(px(3.)),
+                        ])
+                        .child(
+                            div()
+                                .flex_shrink_0()
+                                .child(crate::ui::file_icon(&self.path, false, false)),
+                        )
+                        .child(
+                            div()
+                                .min_w_0()
+                                .text_ellipsis()
+                                .child(self.title.clone()),
+                        )
+                        .when(self.count > 1, |chip| {
+                            chip.child(
+                                div()
+                                    .flex_shrink_0()
+                                    .rounded(px(8.))
+                                    .px_1()
+                                    .bg(gpui_kit::rgb(palette.text).opacity(0.07))
+                                    .text_color(gpui_kit::rgb(palette.muted))
+                                    .child(self.count.to_string()),
+                            )
+                        }),
+                )
+                .when_some(hint, |preview, hint| {
+                    preview.child(
+                        div()
+                            .max_w(px(160.))
+                            .text_ellipsis()
+                            .px_2()
+                            .rounded(px(4.))
+                            .bg(palette.paper_surface())
+                            .border_1()
+                            .border_color(if is_danger {
+                                gpui_kit::rgb(palette.danger).opacity(0.35)
+                            } else {
+                                gpui_kit::rgb(palette.accent).opacity(0.35)
+                            })
+                            .text_color(gpui_kit::rgb(if is_danger {
+                                palette.danger
+                            } else {
+                                palette.accent
+                            }))
+                            .child(hint),
+                    )
+                }),
+        )
+    }
+}
+
+#[derive(Clone, Debug)]
 pub(crate) struct DropdownItem {
     pub label: String,
     pub icon: Option<IconName>,
@@ -228,6 +357,8 @@ pub struct DatabasePane {
     pub(crate) quick_filter_multi_modes: BTreeMap<ColumnKey, MultiFilterMode>,
     pub(crate) quick_filter_search: String,
     pub(crate) quick_filter_search_input: Entity<InputState>,
+    pub(crate) quick_filter_others_expanded: bool,
+    pub(crate) quick_filter_others_fold: Option<crate::ui::FoldClip>,
     pub(crate) quick_filter_text_input: Entity<InputState>,
     pub(crate) quick_filter_min_input: Entity<InputState>,
     pub(crate) quick_filter_max_input: Entity<InputState>,
@@ -262,6 +393,9 @@ pub struct DatabasePane {
     pub(crate) suppress_next_th_click: bool,
     pub(crate) col_insert_hover: Option<usize>,
     pub(crate) hscroll_drag: Option<(f32, f32, f32, f32)>,
+    pub(crate) dragging_rows: Arc<AtomicBool>,
+    pub(crate) batch_move_bounds: Arc<Mutex<Option<Bounds<Pixels>>>>,
+    pub(crate) batch_trash_bounds: Arc<Mutex<Option<Bounds<Pixels>>>>,
     pub(crate) overlay: ActiveOverlay,
     pub(crate) overlay_anchor: Option<(Point<Pixels>, Anchor)>,
     pub(crate) overlay_trigger_key: Option<SharedString>,
@@ -747,6 +881,8 @@ impl DatabasePane {
             quick_filter_multi_modes: BTreeMap::new(),
             quick_filter_search: String::new(),
             quick_filter_search_input,
+            quick_filter_others_expanded: false,
+            quick_filter_others_fold: None,
             quick_filter_text_input,
             quick_filter_min_input,
             quick_filter_max_input,
@@ -781,6 +917,9 @@ impl DatabasePane {
             suppress_next_th_click: false,
             col_insert_hover: None,
             hscroll_drag: None,
+            dragging_rows: Arc::new(AtomicBool::new(false)),
+            batch_move_bounds: Arc::new(Mutex::new(None)),
+            batch_trash_bounds: Arc::new(Mutex::new(None)),
             overlay: ActiveOverlay::None,
             overlay_anchor: None,
             overlay_trigger_key: None,
@@ -1463,11 +1602,7 @@ impl DatabasePane {
         let resolved_key = trigger_key.unwrap_or_else(|| {
             Self::cell_anchor_key(&paths[0], &ColumnKey::BuiltIn(BuiltInColumn::Folder))
         });
-        self.option_search_input.update(cx, |input, cx| {
-            input.set_placeholder(i18n_db::PLACEHOLDER_FOLDER_SEARCH.get(), window, cx);
-            input.set_value(String::new(), window, cx);
-            input.focus(window, cx);
-        });
+        self.prepare_folder_search_input(window, cx);
         self.open_anchored_overlay(
             &resolved_key,
             false,
@@ -1475,6 +1610,29 @@ impl DatabasePane {
             ActiveOverlay::FolderEditor { paths },
             cx,
         );
+    }
+
+    pub(crate) fn open_folder_editor_at(
+        &mut self,
+        paths: Vec<String>,
+        pos: Point<Pixels>,
+        anchor: Anchor,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if paths.is_empty() {
+            return;
+        }
+        self.prepare_folder_search_input(window, cx);
+        self.open_overlay_at(pos, anchor, ActiveOverlay::FolderEditor { paths }, cx);
+    }
+
+    fn prepare_folder_search_input(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.option_search_input.update(cx, |input, cx| {
+            input.set_placeholder(i18n_db::PLACEHOLDER_FOLDER_SEARCH.get(), window, cx);
+            input.set_value(String::new(), window, cx);
+            input.focus(window, cx);
+        });
     }
 
     pub(crate) fn open_date_editor(
@@ -2153,6 +2311,10 @@ impl DatabasePane {
 
 impl Render for DatabasePane {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if !cx.has_active_drag() {
+            self.dragging_rows.store(false, Ordering::Relaxed);
+        }
+        let is_dragging_rows = cx.has_active_drag() && self.dragging_rows.load(Ordering::Relaxed);
         let palette = active_palette();
         let db_type = DbType::from_cx(cx);
         let ui_font = ComponentTheme::global(cx).font_family.clone();
@@ -2608,24 +2770,54 @@ impl Render for DatabasePane {
                             div()
                                 .id("db-batch-move")
                                 .relative()
-                                .h(px(26.))
-                                .px_2p5()
-                                .rounded(px(6.))
-                                .bg(accent)
-                                .text_color(gpui_kit::rgb(palette.on_accent))
+                                .h(px(if is_dragging_rows { 38. } else { 26. }))
+                                .px(px(if is_dragging_rows { 14. } else { 10. }))
+                                .rounded(px(if is_dragging_rows { 8. } else { 6. }))
+                                .bg(if is_dragging_rows {
+                                    palette.accent_alpha(0.14)
+                                } else {
+                                    accent
+                                })
+                                .text_color(if is_dragging_rows {
+                                    accent
+                                } else {
+                                    gpui_kit::rgb(palette.on_accent)
+                                })
                                 .flex()
                                 .items_center()
                                 .gap(px(5.))
                                 .cursor_pointer()
                                 .text_size(px(db_type.meta))
                                 .font_medium()
-                                .hover(|s| s.opacity(0.90))
-                                .active(|s| s.opacity(0.82))
+                                .when(is_dragging_rows, |d| {
+                                    d.border_1().border_color(accent)
+                                })
+                                .when(!is_dragging_rows, |d| {
+                                    d.hover(|s| s.opacity(0.90)).active(|s| s.opacity(0.82))
+                                })
+                                .drag_over::<DatabaseRowDrag>(move |style, _, _, _| {
+                                    style.bg(palette.accent_alpha(0.24))
+                                })
+                                .child({
+                                    let bounds = self.batch_move_bounds.clone();
+                                    canvas(
+                                        move |area, _, _| {
+                                            *bounds.lock().expect("batch move bounds") = Some(area);
+                                        },
+                                        |_, _, _, _| {},
+                                    )
+                                    .absolute()
+                                    .size_full()
+                                })
                                 .child(self.anchor_marker("db-batch-move"))
                                 .child(
                                     crate::ui::icon(IconName::Folder)
-                                        .size(px(12.5))
-                                        .text_color(gpui_kit::rgb(palette.on_accent)),
+                                        .size(px(if is_dragging_rows { 14. } else { 12.5 }))
+                                        .text_color(if is_dragging_rows {
+                                            accent
+                                        } else {
+                                            gpui_kit::rgb(palette.on_accent)
+                                        }),
                                 )
                                 .child(i18n_db::BTN_BATCH_MOVE.get())
                                 .on_click(cx.listener(move |this, _, window, cx| {
@@ -2637,14 +2829,27 @@ impl Render for DatabasePane {
                                         window,
                                         cx,
                                     );
-                                })),
+                                }))
+                                .on_drop(cx.listener(
+                                    move |this, dragged: &DatabaseRowDrag, window, cx| {
+                                        this.dragging_rows.store(false, Ordering::Relaxed);
+                                        this.open_folder_editor(
+                                            dragged.paths.clone(),
+                                            Some("db-batch-move".to_owned()),
+                                            true,
+                                            window,
+                                            cx,
+                                        );
+                                    },
+                                )),
                         )
                         .child(
                             div()
                                 .id("db-batch-delete")
-                                .h(px(26.))
-                                .px_2p5()
-                                .rounded(px(6.))
+                                .relative()
+                                .h(px(if is_dragging_rows { 38. } else { 26. }))
+                                .px(px(if is_dragging_rows { 14. } else { 10. }))
+                                .rounded(px(if is_dragging_rows { 8. } else { 6. }))
                                 .flex()
                                 .items_center()
                                 .gap(px(5.))
@@ -2652,16 +2857,45 @@ impl Render for DatabasePane {
                                 .text_size(px(db_type.meta))
                                 .font_medium()
                                 .text_color(danger)
-                                .hover(move |s| s.bg(palette.danger_surface()))
+                                .when(is_dragging_rows, |d| {
+                                    d.bg(palette.danger_surface())
+                                        .border_1()
+                                        .border_color(danger)
+                                })
+                                .when(!is_dragging_rows, |d| {
+                                    d.hover(move |s| s.bg(palette.danger_surface()))
+                                })
+                                .drag_over::<DatabaseRowDrag>(move |style, _, _, _| {
+                                    style.bg(danger.opacity(0.20))
+                                })
+                                .child({
+                                    let bounds = self.batch_trash_bounds.clone();
+                                    canvas(
+                                        move |area, _, _| {
+                                            *bounds.lock().expect("batch trash bounds") = Some(area);
+                                        },
+                                        |_, _, _, _| {},
+                                    )
+                                    .absolute()
+                                    .size_full()
+                                })
                                 .on_click(cx.listener(move |_, _, _, cx| {
                                     cx.stop_propagation();
                                     cx.emit(DatabaseEvent::DeleteFiles {
                                         paths: delete_paths.clone(),
                                     });
                                 }))
+                                .on_drop(cx.listener(
+                                    move |this, dragged: &DatabaseRowDrag, _, cx| {
+                                        this.dragging_rows.store(false, Ordering::Relaxed);
+                                        cx.emit(DatabaseEvent::DeleteFiles {
+                                            paths: dragged.paths.clone(),
+                                        });
+                                    },
+                                ))
                                 .child(
                                     crate::ui::icon(IconName::Trash)
-                                        .size(px(12.5))
+                                        .size(px(if is_dragging_rows { 14. } else { 12.5 }))
                                         .text_color(danger),
                                 )
                                 .child(i18n_db::BTN_BATCH_DELETE.get()),

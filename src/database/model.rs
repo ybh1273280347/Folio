@@ -1053,6 +1053,25 @@ pub fn file_kind_key(kind: FileKind) -> &'static str {
     }
 }
 
+pub fn file_ext_badge(path: &str) -> Option<String> {
+    let ext = Path::new(path).extension()?.to_str()?.trim();
+    if ext.is_empty() {
+        None
+    } else {
+        Some(format!(".{}", ext.to_ascii_lowercase()))
+    }
+}
+
+pub fn row_kind_display(kind: FileKind, path: &str) -> String {
+    if kind == FileKind::Text {
+        file_ext_badge(path)
+            .map(|ext| ext.to_ascii_uppercase())
+            .unwrap_or_else(|| "OTHERS".to_owned())
+    } else {
+        file_kind_key(kind).to_ascii_uppercase()
+    }
+}
+
 pub fn title_from_rel_path(rel_path: &str) -> String {
     let path = Path::new(rel_path);
     let name = path.file_name().and_then(|s| s.to_str()).unwrap_or(rel_path);

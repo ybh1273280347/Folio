@@ -38,6 +38,7 @@ pub const SORT_DESC: BiText = BiText::new("降序", "Desc");
 pub const GROUP_NONE: BiText = BiText::new("不分组", "No grouping");
 
 pub const PLACEHOLDER_NOTE_TITLE: BiText = BiText::new("输入文件名，回车创建…", "File name, Enter to create…");
+pub const PLACEHOLDER_NOTE_TITLE_OTHERS: BiText = BiText::new("输入文件名（含后缀，如 main.cpp）…", "File name with extension (e.g. main.cpp)…");
 pub const LABEL_FILE_TYPE: BiText = BiText::new("类型", "Type");
 pub const LABEL_TARGET_FOLDER: BiText = BiText::new("目录", "Folder");
 pub const PLACEHOLDER_FOLDER_PATH: BiText = BiText::new("根目录（可输入新子目录）", "Root (or type new subfolder)");
@@ -52,6 +53,8 @@ pub const ROW_ACTIONS_TOOLTIP: BiText = BiText::new("文件操作", "File Action
 pub const CREATE_AND_MOVE_PREFIX: BiText = BiText::new("创建并移动到 ", "Create & move to ");
 pub const BTN_BATCH_MOVE: BiText = BiText::new("移动到目录…", "Move to Folder…");
 pub const BTN_BATCH_DELETE: BiText = BiText::new("移入回收站", "Move to Trash");
+pub const DRAG_MOVE_FOLDER: BiText = BiText::new("→ 移动到目录", "→ Move to Folder");
+pub const DRAG_TRASH: BiText = BiText::new("→ 移入回收站", "→ Move to Trash");
 pub const BTN_CLEAR_SELECTION: BiText = BiText::new("取消选择", "Clear selection");
 pub const TOOLTIP_SELECT_ALL: BiText = BiText::new("全选 / 取消全选", "Select / Deselect all");
 pub const PLACEHOLDER_PROP_NAME: BiText = BiText::new("属性名（如 status / year）", "Property name (e.g. status)");

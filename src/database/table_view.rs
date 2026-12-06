@@ -506,7 +506,7 @@ impl DatabasePane {
                                     .border_color(if checked_any {
                                         accent
                                     } else {
-                                        palette.subtle_border()
+                                        muted.opacity(0.45)
                                     })
                                     .bg(if checked_any {
                                         accent
@@ -907,9 +907,42 @@ impl DatabasePane {
                 let right_click_path = row.path.clone();
                 let is_row_selected = self.selected_rows.contains(&row.path);
                 let row_selected_bg = palette.accent_alpha(0.06);
+                let drag_paths = if is_row_selected {
+                    self.selected_paths_in_order()
+                } else {
+                    vec![row.path.clone()]
+                };
+                let drag_path = row.path.clone();
+                let drag_title = row.title.clone();
+                let drag_move_bounds = self.batch_move_bounds.clone();
+                let drag_trash_bounds = self.batch_trash_bounds.clone();
+                let pane_handle = cx.entity().downgrade();
                 div()
                     .id(SharedString::from(format!("db-row-{row_idx}")))
                     .group(row_group_name.clone())
+                    .on_drag(
+                        super::pane::DatabaseRowDrag { paths: drag_paths },
+                        move |dragged, offset, _, cx| {
+                            let _ = pane_handle.update(cx, |this, cx| {
+                                this.dragging_rows
+                                    .store(true, std::sync::atomic::Ordering::Relaxed);
+                                if !this.selected_rows.contains(&drag_path) {
+                                    this.selected_rows.clear();
+                                    this.selected_rows.insert(drag_path.clone());
+                                    this.selection_anchor = Some(drag_path.clone());
+                                }
+                                cx.notify();
+                            });
+                            cx.new(|_| super::pane::DatabaseRowDragPreview {
+                                count: dragged.paths.len(),
+                                path: drag_path.clone(),
+                                title: drag_title.clone(),
+                                offset,
+                                move_bounds: drag_move_bounds.clone(),
+                                trash_bounds: drag_trash_bounds.clone(),
+                            })
+                        },
+                    )
                     .w_full()
                     .h(px(row_h))
                     .flex_shrink_0()

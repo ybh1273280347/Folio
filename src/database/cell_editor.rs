@@ -370,7 +370,7 @@ impl DatabasePane {
                                     .border_color(if is_row_checked {
                                         accent
                                     } else {
-                                        palette.subtle_border()
+                                        muted.opacity(0.45)
                                     })
                                     .bg(if is_row_checked {
                                         accent
@@ -499,7 +499,7 @@ impl DatabasePane {
                     .into_any_element()
             }
             ColumnKey::BuiltIn(BuiltInColumn::Kind) => {
-                let kind_str = cell_val.as_plain_text().to_uppercase();
+                let kind_str = super::model::row_kind_display(row.kind, &row.path);
                 div()
                     .h(px(20.))
                     .px(px(6.))
@@ -1590,7 +1590,7 @@ impl DatabasePane {
                 let c_hide = col_key.clone();
 
                 let mut card = popover_card("db-col-menu-popover")
-                    .w(px(276.))
+                    .w(px(208.))
                     .p_2()
                     .flex()
                     .flex_col()
@@ -1880,7 +1880,7 @@ impl DatabasePane {
 
                 card = card
                     .child(div().h(px(1.)).my_1().bg(divider))
-                    .child(self.render_quick_filter_section(&col_key, db_type, cx));
+                    .child(self.render_quick_filter_section(&col_key, db_type, window, cx));
 
                 Some(self.attach_dismiss_outside(card, cx).into_any_element())
             }
@@ -2237,26 +2237,25 @@ impl DatabasePane {
                             .hover(move |s| s.bg(hover_bg))
                             .on_click(cx.listener(move |this, _, window, cx| {
                                 cx.stop_propagation();
-                                let fallback_anchor = Self::cell_anchor_key(
-                                    &p_move,
-                                    &ColumnKey::BuiltIn(BuiltInColumn::Folder),
-                                );
-                                let anchor = if this
-                                    .anchors
-                                    .borrow()
-                                    .contains_key(fallback_anchor.as_str())
+                                if this.overlay_trigger_key.is_none()
+                                    && let Some((pos, anchor)) = this.overlay_anchor
                                 {
-                                    Some(fallback_anchor)
+                                    this.open_folder_editor_at(
+                                        vec![p_move.clone()],
+                                        pos,
+                                        anchor,
+                                        window,
+                                        cx,
+                                    );
                                 } else {
-                                    Some(format!("row-menu:{p_move}"))
-                                };
-                                this.open_folder_editor(
-                                    vec![p_move.clone()],
-                                    anchor,
-                                    false,
-                                    window,
-                                    cx,
-                                );
+                                    this.open_folder_editor(
+                                        vec![p_move.clone()],
+                                        Some(format!("row-menu:{p_move}")),
+                                        false,
+                                        window,
+                                        cx,
+                                    );
+                                }
                             }))
                             .child(
                                 crate::ui::icon(IconName::Folder)
@@ -2372,11 +2371,17 @@ impl DatabasePane {
                     }
                 }
                 ColumnKey::BuiltIn(BuiltInColumn::Kind) => {
-                    let v = row.cell_value(col_key, Some(ty)).as_plain_text();
-                    if v.trim().is_empty() {
-                        has_empty = true;
-                    } else if seen.insert(v.to_lowercase()) {
-                        out.push((v.clone(), v.to_uppercase(), None));
+                    if row.kind == crate::files::FileKind::Text {
+                        if seen.insert("others".to_owned()) {
+                            out.push(("others".to_owned(), "OTHERS".to_owned(), None));
+                        }
+                    } else {
+                        let v = row.cell_value(col_key, Some(ty)).as_plain_text();
+                        if v.trim().is_empty() {
+                            has_empty = true;
+                        } else if seen.insert(v.to_lowercase()) {
+                            out.push((v.clone(), v.to_uppercase(), None));
+                        }
                     }
                 }
                 ColumnKey::BuiltIn(BuiltInColumn::Folder) => {
@@ -2413,6 +2418,13 @@ impl DatabasePane {
             }
         }
 
+        if *col_key == ColumnKey::BuiltIn(BuiltInColumn::Kind)
+            && let Some(pos) = out.iter().position(|(raw, _, _)| raw == "others")
+        {
+            let others_item = out.remove(pos);
+            out.push(others_item);
+        }
+
         if *col_key == ColumnKey::BuiltIn(BuiltInColumn::Folder) {
             let sorted = sort_folders_by_lca(out.into_iter().map(|(raw, _, _)| raw));
             out = sorted
@@ -2424,10 +2436,27 @@ impl DatabasePane {
         (out, has_empty)
     }
 
+    fn collect_other_file_extensions(&self) -> Vec<String> {
+        let mut exts = BTreeSet::new();
+        for row in self
+            .rows
+            .iter()
+            .filter(|r| row_matches_source(r, &self.document.source))
+        {
+            if row.kind == crate::files::FileKind::Text
+                && let Some(ext) = super::model::file_ext_badge(&row.path)
+            {
+                exts.insert(ext);
+            }
+        }
+        exts.into_iter().collect()
+    }
+
     fn render_quick_filter_section(
-        &self,
+        &mut self,
         col_key: &ColumnKey,
         db_type: DbType,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let palette = active_palette();
@@ -2449,13 +2478,14 @@ impl DatabasePane {
             ColumnKey::BuiltIn(BuiltInColumn::Kind | BuiltInColumn::Folder)
         ) || ty == PropertyType::Select;
 
+        let checkbox_border = muted.opacity(0.45);
         let clear_col = col_key.clone();
         let mut header_row = div()
             .px_1p5()
             .pb_1()
             .flex()
             .items_center()
-            .justify_between()
+            .gap_2()
             .child(
                 div()
                     .id("db-qf-icon")
@@ -2469,7 +2499,8 @@ impl DatabasePane {
                     ),
             );
 
-        let mut right_actions = div().flex().items_center().gap_1p5();
+        let mut left_mode_actions = div().flex().items_center().gap_1p5();
+        let mut right_actions = div().ml_auto().flex().items_center().gap_1p5();
         if is_multi {
             let mode_col = col_key.clone();
             let cur_mode = match &active_filter {
@@ -2528,7 +2559,7 @@ impl DatabasePane {
                     }))
                     .child(label)
             };
-            right_actions = right_actions.child(
+            left_mode_actions = left_mode_actions.child(
                 div()
                     .flex()
                     .items_center()
@@ -2574,7 +2605,7 @@ impl DatabasePane {
                     .child(i18n_db::QF_CLEAR.get()),
             );
         }
-        header_row = header_row.child(right_actions);
+        header_row = header_row.child(left_mode_actions).child(right_actions);
 
         let mut container = div().pt_1().px_1().flex().flex_col().gap_2().child(header_row);
 
@@ -2590,7 +2621,7 @@ impl DatabasePane {
             let needle = self.quick_filter_search.trim().to_lowercase();
             let mut list = div()
                 .id("db-qf-enum-list")
-                .max_h(px(196.))
+                .max_h(px(280.))
                 .overflow_y_scroll()
                 .flex()
                 .flex_col()
@@ -2609,9 +2640,303 @@ impl DatabasePane {
                 _ => (BTreeSet::new(), false, MultiFilterMode::All),
             };
 
+            let is_kind_col = matches!(col_key, ColumnKey::BuiltIn(BuiltInColumn::Kind));
+            let other_exts = if is_kind_col {
+                self.collect_other_file_extensions()
+            } else {
+                Vec::new()
+            };
             let prefix = matches!(col_key, ColumnKey::BuiltIn(BuiltInColumn::Tags)).then_some("#");
             for (idx, (raw_val, display_label, color)) in candidates.into_iter().enumerate() {
-                if !needle.is_empty() && !display_label.to_lowercase().contains(&needle) {
+                let is_others_group = is_kind_col && raw_val == "others" && !other_exts.is_empty();
+                let matched_sub_exts: Vec<String> = if is_others_group && !needle.is_empty() {
+                    other_exts
+                        .iter()
+                        .filter(|e| e.to_lowercase().contains(&needle))
+                        .cloned()
+                        .collect()
+                } else {
+                    other_exts.clone()
+                };
+                if !needle.is_empty()
+                    && !display_label.to_lowercase().contains(&needle)
+                    && matched_sub_exts.is_empty()
+                {
+                    continue;
+                }
+                if is_others_group {
+                    let all_others_checked = selected_vals.contains("others")
+                        || (!other_exts.is_empty()
+                            && other_exts.iter().all(|e| selected_vals.contains(e)));
+                    let partial_others_checked = !all_others_checked
+                        && other_exts.iter().any(|e| selected_vals.contains(e));
+                    let expanded = self.quick_filter_others_expanded
+                        || (!needle.is_empty() && !matched_sub_exts.is_empty());
+                    let mut fold_progress = if expanded { 1.0_f32 } else { 0.0_f32 };
+                    if needle.is_empty()
+                        && let Some(fold) = &self.quick_filter_others_fold
+                    {
+                        let (p, moving) = fold.sample(std::time::Instant::now());
+                        if moving && !cx.reduce_motion() {
+                            fold_progress = p;
+                            window.request_animation_frame();
+                        } else {
+                            self.quick_filter_others_fold = None;
+                        }
+                    }
+                    let toggle_col = col_key.clone();
+                    let all_exts_for_toggle = other_exts.clone();
+                    list = list.child(
+                        div()
+                            .id(SharedString::from(format!("db-qf-opt-{idx}")))
+                            .w_full()
+                            .h(px(28.))
+                            .px_2()
+                            .rounded(px(5.))
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .gap_1()
+                            .cursor_pointer()
+                            .hover(move |s| s.bg(hover_bg))
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                cx.stop_propagation();
+                                let entry = this.quick_filters.entry(toggle_col.clone()).or_insert(
+                                    ColumnQuickFilter::OneOf {
+                                        values: BTreeSet::new(),
+                                        include_empty: false,
+                                    },
+                                );
+                                if let ColumnQuickFilter::OneOf { values, .. } = entry {
+                                    let currently_all = values.contains("others")
+                                        || (!all_exts_for_toggle.is_empty()
+                                            && all_exts_for_toggle
+                                                .iter()
+                                                .all(|e| values.contains(e)));
+                                    values.remove("others");
+                                    for ext in &all_exts_for_toggle {
+                                        values.remove(ext);
+                                    }
+                                    if !currently_all {
+                                        values.insert("others".to_owned());
+                                    }
+                                }
+                                if this
+                                    .quick_filters
+                                    .get(&toggle_col)
+                                    .is_some_and(ColumnQuickFilter::is_empty)
+                                {
+                                    this.quick_filters.remove(&toggle_col);
+                                }
+                                this.recompute_query();
+                                cx.notify();
+                            }))
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap_2()
+                                    .min_w_0()
+                                    .child(
+                                        div()
+                                            .size(px(14.))
+                                            .rounded(px(3.))
+                                            .border_1()
+                                            .border_color(
+                                                if all_others_checked || partial_others_checked {
+                                                    accent
+                                                } else {
+                                                    checkbox_border
+                                                },
+                                            )
+                                            .bg(if all_others_checked {
+                                                accent
+                                            } else {
+                                                palette.paper_surface()
+                                            })
+                                            .flex()
+                                            .items_center()
+                                            .justify_center()
+                                            .flex_shrink_0()
+                                            .when(all_others_checked, |d| {
+                                                d.child(
+                                                    crate::ui::icon(IconName::Check)
+                                                        .size(px(10.))
+                                                        .text_color(gpui_kit::rgb(
+                                                            palette.on_accent,
+                                                        )),
+                                                )
+                                            })
+                                            .when(partial_others_checked, |d| {
+                                                d.child(
+                                                    div()
+                                                        .w(px(7.))
+                                                        .h(px(2.))
+                                                        .rounded(px(1.))
+                                                        .bg(accent),
+                                                )
+                                            }),
+                                    )
+                                    .child(
+                                        div()
+                                            .min_w_0()
+                                            .text_size(px(db_type.header))
+                                            .text_color(text_color)
+                                            .whitespace_nowrap()
+                                            .overflow_hidden()
+                                            .text_ellipsis()
+                                            .child(display_label),
+                                    ),
+                            )
+                            .child(
+                                div()
+                                    .id("db-qf-others-expand")
+                                    .size(px(20.))
+                                    .flex_shrink_0()
+                                    .rounded(px(4.))
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .text_color(muted)
+                                    .hover(move |s| s.bg(hover_bg).text_color(text_color))
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        cx.stop_propagation();
+                                        let opening = !this.quick_filter_others_expanded;
+                                        this.quick_filter_others_expanded = opening;
+                                        if !cx.reduce_motion() {
+                                            let now = std::time::Instant::now();
+                                            let from = this
+                                                .quick_filter_others_fold
+                                                .as_ref()
+                                                .map_or(
+                                                    if opening { 0.0 } else { 1.0 },
+                                                    |f| f.sample(now).0,
+                                                );
+                                            this.quick_filter_others_fold =
+                                                Some(crate::ui::FoldClip {
+                                                    from,
+                                                    opening,
+                                                    started: now,
+                                                });
+                                        }
+                                        cx.notify();
+                                    }))
+                                    .child(crate::ui::fold_chevron(
+                                        "db-qf-others-chev",
+                                        expanded,
+                                        px(12.),
+                                        muted,
+                                        window,
+                                        cx,
+                                    )),
+                            ),
+                    );
+                    if fold_progress > 0.0 && !matched_sub_exts.is_empty() {
+                        let sub_count = matched_sub_exts.len();
+                        let natural_h = (sub_count as f32) * 26.0 + ((sub_count - 1) as f32) * 2.0;
+                        let target_h = natural_h.min(140.0);
+                        let mut sub_list = div()
+                            .id("db-qf-others-sub-list")
+                            .w_full()
+                            .max_h(px(140.))
+                            .overflow_y_scroll()
+                            .flex()
+                            .flex_col()
+                            .gap(px(2.));
+                        for (sub_idx, ext) in matched_sub_exts.into_iter().enumerate() {
+                            let ext_checked = selected_vals.contains("others")
+                                || selected_vals.contains(&ext);
+                            let sub_col = col_key.clone();
+                            let sub_ext = ext.clone();
+                            let all_exts_for_split = other_exts.clone();
+                            sub_list = sub_list.child(
+                                div()
+                                    .id(SharedString::from(format!("db-qf-others-sub-{sub_idx}")))
+                                    .w_full()
+                                    .h(px(26.))
+                                    .pl(px(24.))
+                                    .pr_2()
+                                    .rounded(px(5.))
+                                    .flex()
+                                    .items_center()
+                                    .gap_2()
+                                    .cursor_pointer()
+                                    .hover(move |s| s.bg(hover_bg))
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        cx.stop_propagation();
+                                        let entry =
+                                            this.quick_filters.entry(sub_col.clone()).or_insert(
+                                                ColumnQuickFilter::OneOf {
+                                                    values: BTreeSet::new(),
+                                                    include_empty: false,
+                                                },
+                                            );
+                                        if let ColumnQuickFilter::OneOf { values, .. } = entry {
+                                            if values.remove("others") {
+                                                for candidate_ext in &all_exts_for_split {
+                                                    if candidate_ext != &sub_ext {
+                                                        values.insert(candidate_ext.clone());
+                                                    }
+                                                }
+                                            } else if !values.remove(&sub_ext) {
+                                                values.insert(sub_ext.clone());
+                                            }
+                                        }
+                                        if this
+                                            .quick_filters
+                                            .get(&sub_col)
+                                            .is_some_and(ColumnQuickFilter::is_empty)
+                                        {
+                                            this.quick_filters.remove(&sub_col);
+                                        }
+                                        this.recompute_query();
+                                        cx.notify();
+                                    }))
+                                    .child(
+                                        div()
+                                            .size(px(13.))
+                                            .rounded(px(3.))
+                                            .border_1()
+                                            .border_color(if ext_checked {
+                                                accent
+                                            } else {
+                                                checkbox_border
+                                            })
+                                            .bg(if ext_checked {
+                                                accent
+                                            } else {
+                                                palette.paper_surface()
+                                            })
+                                            .flex()
+                                            .items_center()
+                                            .justify_center()
+                                            .flex_shrink_0()
+                                            .children(ext_checked.then(|| {
+                                                crate::ui::icon(IconName::Check)
+                                                    .size(px(9.5))
+                                                    .text_color(gpui_kit::rgb(palette.on_accent))
+                                            })),
+                                    )
+                                    .child(
+                                        div()
+                                            .min_w_0()
+                                            .text_size(px(db_type.meta))
+                                            .text_color(text_color)
+                                            .whitespace_nowrap()
+                                            .overflow_hidden()
+                                            .text_ellipsis()
+                                            .child(ext),
+                                    ),
+                            );
+                        }
+                        list = list.child(
+                            div()
+                                .w_full()
+                                .h(px(target_h * fold_progress))
+                                .overflow_hidden()
+                                .child(sub_list),
+                        );
+                    }
                     continue;
                 }
                 let checked = selected_vals.contains(&raw_val);
@@ -2684,7 +3009,7 @@ impl DatabasePane {
                                 .size(px(14.))
                                 .rounded(px(3.))
                                 .border_1()
-                                .border_color(if checked { accent } else { subtle_border })
+                                .border_color(if checked { accent } else { checkbox_border })
                                 .bg(if checked {
                                     accent
                                 } else {
@@ -2787,7 +3112,7 @@ impl DatabasePane {
                                 .size(px(14.))
                                 .rounded(px(3.))
                                 .border_1()
-                                .border_color(if include_empty { accent } else { subtle_border })
+                                .border_color(if include_empty { accent } else { checkbox_border })
                                 .bg(if include_empty {
                                     accent
                                 } else {
@@ -2967,8 +3292,8 @@ impl DatabasePane {
         let muted = gpui_kit::rgb(palette.muted);
         let accent = gpui_kit::rgb(palette.accent);
         let hover_bg = gpui_kit::rgb(palette.hover);
-        let subtle_border = palette.subtle_border();
 
+        let checkbox_border = muted.opacity(0.45);
         div()
             .id("db-qf-empty-only")
             .h(px(24.))
@@ -3027,7 +3352,7 @@ impl DatabasePane {
                     .size(px(14.))
                     .rounded(px(3.))
                     .border_1()
-                    .border_color(if empty_only { accent } else { subtle_border })
+                    .border_color(if empty_only { accent } else { checkbox_border })
                     .bg(if empty_only {
                         accent
                     } else {
