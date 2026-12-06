@@ -1481,16 +1481,25 @@ impl DatabasePane {
                         .gap_1p5()
                         .child(div().flex_1().min_w_0().child(Input::new(&self.rename_input)))
                         .child(
-                            Button::new("db-col-rename-ok")
-                                .primary()
-                                .compact()
-                                .with_size(px(12.))
-                                .label(i18n_db::BTN_CONFIRM.get())
+                            div()
+                                .id("db-col-rename-ok")
+                                .h(px(26.))
+                                .px_2p5()
+                                .rounded(px(6.))
+                                .bg(accent)
+                                .flex()
+                                .items_center()
+                                .cursor_pointer()
+                                .text_size(px(db_type.meta))
+                                .font_medium()
+                                .text_color(gpui_kit::rgb(palette.on_accent))
+                                .hover(|s| s.opacity(0.9))
                                 .on_click(cx.listener(move |this, _, window, cx| {
                                     let val =
                                         this.rename_input.read(cx).value().trim().to_owned();
                                     this.rename_property_label(&confirm_key, &val, window, cx);
-                                })),
+                                }))
+                                .child(i18n_db::BTN_CONFIRM.get()),
                         );
                     return Some(self.attach_dismiss_outside(card, cx).into_any_element());
                 }

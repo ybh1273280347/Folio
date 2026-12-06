@@ -1488,21 +1488,36 @@ impl DatabasePane {
                             .justify_end()
                             .gap_1p5()
                             .child(
-                                Button::new("db-add-prop-cancel")
-                                    .ghost()
-                                    .compact()
-                                    .with_size(px(12.))
-                                    .label(i18n_db::BTN_CANCEL.get())
+                                div()
+                                    .id("db-add-prop-cancel")
+                                    .h(px(26.))
+                                    .px_2p5()
+                                    .rounded(px(6.))
+                                    .flex()
+                                    .items_center()
+                                    .cursor_pointer()
+                                    .text_size(px(db_type.meta))
+                                    .text_color(muted)
+                                    .hover(move |s| s.bg(hover_bg).text_color(text_color))
                                     .on_click(cx.listener(|this, _, _, cx| {
                                         this.close_overlay(None, cx);
-                                    })),
+                                    }))
+                                    .child(i18n_db::BTN_CANCEL.get()),
                             )
                             .child(
-                                Button::new("db-add-prop-confirm")
-                                    .primary()
-                                    .compact()
-                                    .with_size(px(12.))
-                                    .label(i18n_db::BTN_CREATE.get())
+                                div()
+                                    .id("db-add-prop-confirm")
+                                    .h(px(26.))
+                                    .px_3()
+                                    .rounded(px(6.))
+                                    .bg(accent)
+                                    .flex()
+                                    .items_center()
+                                    .cursor_pointer()
+                                    .text_size(px(db_type.meta))
+                                    .font_medium()
+                                    .text_color(gpui_kit::rgb(palette.on_accent))
+                                    .hover(|s| s.opacity(0.9))
                                     .on_click(cx.listener(move |this, _, _, cx| {
                                         let name = this
                                             .prop_name_input
@@ -1517,7 +1532,64 @@ impl DatabasePane {
                                             cx,
                                         );
                                         this.close_overlay(None, cx);
-                                    })),
+                                    }))
+                                    .child(i18n_db::BTN_CREATE.get()),
+                            ),
+                    );
+
+                Some(self.attach_dismiss_outside(card, cx).into_any_element())
+            }
+            ActiveOverlay::NewNote => {
+                let card = popover_card("db-new-note-popover")
+                    .w(px(284.))
+                    .p_2p5()
+                    .flex()
+                    .flex_col()
+                    .gap_2()
+                    .child(Input::new(&self.new_note_input))
+                    .child(
+                        div()
+                            .flex()
+                            .justify_end()
+                            .gap_1p5()
+                            .child(
+                                div()
+                                    .id("db-new-note-cancel")
+                                    .h(px(26.))
+                                    .px_2p5()
+                                    .rounded(px(6.))
+                                    .flex()
+                                    .items_center()
+                                    .cursor_pointer()
+                                    .text_size(px(db_type.meta))
+                                    .text_color(muted)
+                                    .hover(move |s| s.bg(hover_bg).text_color(text_color))
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.close_overlay(None, cx);
+                                    }))
+                                    .child(i18n_db::BTN_CANCEL.get()),
+                            )
+                            .child(
+                                div()
+                                    .id("db-new-note-confirm")
+                                    .h(px(26.))
+                                    .px_3()
+                                    .rounded(px(6.))
+                                    .bg(accent)
+                                    .flex()
+                                    .items_center()
+                                    .cursor_pointer()
+                                    .text_size(px(db_type.meta))
+                                    .font_medium()
+                                    .text_color(gpui_kit::rgb(palette.on_accent))
+                                    .hover(|s| s.opacity(0.9))
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        let title =
+                                            this.new_note_input.read(cx).value().trim().to_owned();
+                                        this.submit_new_note(title, cx);
+                                        this.close_overlay(None, cx);
+                                    }))
+                                    .child(i18n_db::BTN_CREATE.get()),
                             ),
                     );
 

@@ -143,6 +143,7 @@ pub(crate) enum ActiveOverlay {
         selected_type: PropertyType,
         insert_at: Option<usize>,
     },
+    NewNote,
     ColumnMenu {
         col: ColumnKey,
         renaming: bool,
@@ -568,9 +569,12 @@ impl DatabasePane {
             InputState::new(window, cx).placeholder(i18n_db::PLACEHOLDER_NOTE_TITLE.get())
         });
         cx.subscribe_in(&new_note_input, window, |this, state, event: &InputEvent, _window, cx| {
-            if matches!(event, InputEvent::PressEnter { .. }) && this.new_note_active {
+            if matches!(event, InputEvent::PressEnter { .. })
+                && (this.new_note_active || matches!(this.overlay, ActiveOverlay::NewNote))
+            {
                 let title = state.read(cx).value().trim().to_owned();
                 this.submit_new_note(title, cx);
+                this.close_overlay(None, cx);
             }
         })
         .detach();
@@ -1485,6 +1489,21 @@ impl DatabasePane {
         self.close_overlay(None, cx);
     }
 
+    pub(crate) fn open_new_note_overlay(
+        &mut self,
+        trigger_key: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.new_note_active = false;
+        self.new_note_group = None;
+        self.new_note_input.update(cx, |input, cx| {
+            input.set_value(String::new(), window, cx);
+            input.focus(window, cx);
+        });
+        self.open_anchored_overlay(trigger_key, false, false, ActiveOverlay::NewNote, cx);
+    }
+
     pub(crate) fn start_new_note_inline(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.new_note_active = true;
         self.new_note_group = None;
@@ -2083,6 +2102,7 @@ impl Render for DatabasePane {
             .child(
                 div()
                     .id("db-btn-new-note")
+                    .relative()
                     .h(px(26.))
                     .px(if ultra_compact { px(8.) } else { px(10.) })
                     .rounded(px(6.))
@@ -2098,11 +2118,13 @@ impl Render for DatabasePane {
                     .text_color(accent)
                     .hover(move |s| s.bg(palette.accent_alpha(0.17)))
                     .active(move |s| s.bg(palette.accent_alpha(0.22)))
+                    .child(self.anchor_marker("db-btn-new-note"))
                     .child(crate::ui::icon(IconName::Plus).size(px(13.)).text_color(accent))
                     .when(!ultra_compact, |d| d.child(i18n_db::BTN_NEW_NOTE.get()))
                     .tooltip(|w, cx| crate::ui::tooltip(i18n_db::BTN_NEW_NOTE.get(), w, cx))
                     .on_click(cx.listener(|this, _, window, cx| {
-                        this.start_new_note_inline(window, cx);
+                        cx.stop_propagation();
+                        this.open_new_note_overlay("db-btn-new-note", window, cx);
                     })),
             )
             .child(
