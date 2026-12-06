@@ -521,6 +521,66 @@ impl DatabasePane {
                         .flex()
                         .items_center()
                         .gap_1p5()
+                        .when(idx == 0, |d| {
+                            let visible_flat = self.visible_row_indices_flat();
+                            let visible_total = visible_flat.len();
+                            let visible_selected = visible_flat
+                                .iter()
+                                .filter(|&&i| self.selected_rows.contains(&self.rows[i].path))
+                                .count();
+                            let all_selected =
+                                visible_total > 0 && visible_selected == visible_total;
+                            let partial = visible_selected > 0 && !all_selected;
+                            let checked_any = all_selected || partial;
+                            d.child(
+                                div()
+                                    .id("db-th-select-all")
+                                    .size(px(14.))
+                                    .flex_shrink_0()
+                                    .rounded(px(4.))
+                                    .border_1()
+                                    .border_color(if checked_any {
+                                        accent
+                                    } else {
+                                        palette.subtle_border()
+                                    })
+                                    .bg(if checked_any {
+                                        accent
+                                    } else {
+                                        gpui::transparent_black().into()
+                                    })
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .cursor_pointer()
+                                    .tooltip(|w, cx| {
+                                        crate::ui::tooltip(i18n_db::TOOLTIP_SELECT_ALL.get(), w, cx)
+                                    })
+                                    .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                                        cx.stop_propagation();
+                                    })
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        cx.stop_propagation();
+                                        this.toggle_select_all_visible(cx);
+                                    }))
+                                    .when(all_selected, |box_div| {
+                                        box_div.child(
+                                            crate::ui::icon(IconName::Check)
+                                                .size(px(10.))
+                                                .text_color(gpui_kit::rgb(palette.on_accent)),
+                                        )
+                                    })
+                                    .when(partial, |box_div| {
+                                        box_div.child(
+                                            div()
+                                                .w(px(7.))
+                                                .h(px(1.5))
+                                                .rounded(px(1.))
+                                                .bg(gpui_kit::rgb(palette.on_accent)),
+                                        )
+                                    }),
+                            )
+                        })
                         .child(
                             crate::ui::icon(column_icon(&col.key, ty))
                                 .size(px(12.5))
@@ -881,6 +941,8 @@ impl DatabasePane {
                             .is_some_and(|(k, _, _)| k == &cols[0].key));
 
                 let right_click_path = row.path.clone();
+                let is_row_selected = self.selected_rows.contains(&row.path);
+                let row_selected_bg = palette.accent_alpha(0.06);
                 div()
                     .id(SharedString::from(format!("db-row-{row_idx}")))
                     .group(row_group_name.clone())
@@ -889,6 +951,7 @@ impl DatabasePane {
                     .flex_shrink_0()
                     .border_b_1()
                     .border_color(divider)
+                    .when(is_row_selected, |d| d.bg(row_selected_bg))
                     .flex()
                     .items_center()
                     .hover(move |s| s.bg(row_hover_bg))
@@ -933,7 +996,12 @@ impl DatabasePane {
                                 .border_r_1()
                                 .border_color(if hx > 0.5 { divider } else { col_line })
                                 .shadow(frozen_seam_shadow(hx > 0.5))
-                                .child(frozen_cell)
+                                .child(
+                                    div()
+                                        .size_full()
+                                        .when(is_row_selected, |d| d.bg(row_selected_bg))
+                                        .child(frozen_cell),
+                                )
                                 .when(primary_resize_line, |d| {
                                     d.child(
                                         div()

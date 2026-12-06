@@ -50,6 +50,10 @@ pub const ROW_MENU_MOVE_FOLDER: BiText = BiText::new("移动到目录…", "Move
 pub const ROW_MENU_DELETE: BiText = BiText::new("移入回收站", "Move to Trash");
 pub const ROW_ACTIONS_TOOLTIP: BiText = BiText::new("文件操作", "File Actions");
 pub const CREATE_AND_MOVE_PREFIX: BiText = BiText::new("创建并移动到 ", "Create & move to ");
+pub const BTN_BATCH_MOVE: BiText = BiText::new("移动到目录…", "Move to Folder…");
+pub const BTN_BATCH_DELETE: BiText = BiText::new("移入回收站", "Move to Trash");
+pub const BTN_CLEAR_SELECTION: BiText = BiText::new("取消选择", "Clear selection");
+pub const TOOLTIP_SELECT_ALL: BiText = BiText::new("全选 / 取消全选", "Select / Deselect all");
 pub const PLACEHOLDER_PROP_NAME: BiText = BiText::new("属性名（如 status / year）", "Property name (e.g. status)");
 pub const PLACEHOLDER_OPTION_SEARCH: BiText = BiText::new("搜索或输入新选项…", "Search or create option…");
 pub const PLACEHOLDER_TAG_SEARCH: BiText = BiText::new("搜索或新建标签…", "Search or create tag…");
@@ -106,6 +110,13 @@ pub fn date_preset_label(preset: DatePreset) -> &'static str {
         (Locale::En, DatePreset::Last30Days) => "Last 30 days",
         (Locale::En, DatePreset::OlderThan30Days) => "Older than 30d",
         (Locale::En, DatePreset::Empty) => "Unset",
+    }
+}
+
+pub fn selected_count(count: usize) -> String {
+    match locale() {
+        Locale::ZhCn => format!("已选 {count} 项"),
+        Locale::En => format!("{count} selected"),
     }
 }
 

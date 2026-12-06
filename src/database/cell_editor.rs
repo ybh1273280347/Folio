@@ -341,8 +341,12 @@ impl DatabasePane {
         let inner: AnyElement = match col {
             ColumnKey::BuiltIn(BuiltInColumn::Title) => {
                 let menu_path = row.path.clone();
+                let check_path = row.path.clone();
                 let menu_anchor_key = format!("row-menu:{}", row.path);
                 let click_title_path = row.path.clone();
+                let is_row_checked = self.selected_rows.contains(&row.path);
+                let has_any_selection = !self.selected_rows.is_empty();
+                let row_group_cb = row_group.clone();
                 div()
                     .id(SharedString::from(format!("db-title-inner-{row_idx}")))
                     .size_full()
@@ -357,6 +361,50 @@ impl DatabasePane {
                             .flex()
                             .items_center()
                             .gap_2()
+                            .child(
+                                div()
+                                    .id(SharedString::from(format!("db-row-check-{row_idx}")))
+                                    .size(px(14.))
+                                    .flex_shrink_0()
+                                    .rounded(px(4.))
+                                    .border_1()
+                                    .border_color(if is_row_checked {
+                                        accent
+                                    } else {
+                                        palette.subtle_border()
+                                    })
+                                    .bg(if is_row_checked {
+                                        accent
+                                    } else {
+                                        gpui::transparent_black().into()
+                                    })
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .cursor_pointer()
+                                    .when(!is_row_checked && !has_any_selection, |d| {
+                                        d.opacity(0.)
+                                            .group_hover(row_group_cb, |s| s.opacity(1.))
+                                    })
+                                    .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                                        cx.stop_propagation();
+                                    })
+                                    .on_click(cx.listener(move |this, ev: &ClickEvent, _, cx| {
+                                        cx.stop_propagation();
+                                        this.toggle_row_selection(
+                                            &check_path,
+                                            ev.modifiers().shift,
+                                            cx,
+                                        );
+                                    }))
+                                    .when(is_row_checked, |d| {
+                                        d.child(
+                                            crate::ui::icon(IconName::Check)
+                                                .size(px(10.))
+                                                .text_color(gpui_kit::rgb(palette.on_accent)),
+                                        )
+                                    }),
+                            )
                             .child(crate::ui::file_icon(&row.path, false, false))
                             .child(wrap_cell_hscroll(
                                 div()
@@ -759,8 +807,9 @@ impl DatabasePane {
                 match &click_col {
                     ColumnKey::BuiltIn(BuiltInColumn::Folder) => {
                         this.open_folder_editor(
-                            &click_path,
+                            vec![click_path.clone()],
                             Some(trigger_key_for_click.clone()),
+                            false,
                             window,
                             cx,
                         );
@@ -1898,13 +1947,14 @@ impl DatabasePane {
 
                 Some(self.attach_dismiss_outside(card, cx).into_any_element())
             }
-            ActiveOverlay::FolderEditor { path } => {
-                let current_folder = self
-                    .rows
-                    .iter()
-                    .find(|r| r.path == path)
-                    .map(|r| r.folder.clone())
-                    .unwrap_or_default();
+            ActiveOverlay::FolderEditor { paths } => {
+                let single_current_folder = (paths.len() == 1).then(|| {
+                    self.rows
+                        .iter()
+                        .find(|r| r.path == paths[0])
+                        .map(|r| r.folder.clone())
+                        .unwrap_or_default()
+                });
                 let query = self
                     .option_search_input
                     .read(cx)
@@ -1929,8 +1979,8 @@ impl DatabasePane {
 
                 let root_label = i18n_db::QF_ROOT_FOLDER.get();
                 if query_lc.is_empty() || root_label.to_lowercase().contains(&query_lc) {
-                    let is_cur = current_folder.is_empty();
-                    let p = path.clone();
+                    let is_cur = single_current_folder.as_deref() == Some("");
+                    let p = paths.clone();
                     list = list.child(
                         div()
                             .id("db-folder-opt-root")
@@ -1946,10 +1996,11 @@ impl DatabasePane {
                             .on_click(cx.listener(move |this, _, window, cx| {
                                 cx.stop_propagation();
                                 if !is_cur {
-                                    cx.emit(DatabaseEvent::MoveFile {
-                                        path: p.clone(),
+                                    cx.emit(DatabaseEvent::MoveFiles {
+                                        paths: p.clone(),
                                         target_folder: String::new(),
                                     });
+                                    this.clear_row_selection(cx);
                                 }
                                 this.close_overlay(Some(window), cx);
                             }))
@@ -1981,8 +2032,8 @@ impl DatabasePane {
                     if !query_lc.is_empty() && !folder.to_lowercase().contains(&query_lc) {
                         continue;
                     }
-                    let is_cur = current_folder == *folder;
-                    let p = path.clone();
+                    let is_cur = single_current_folder.as_deref() == Some(folder.as_str());
+                    let p = paths.clone();
                     let target = folder.clone();
                     list = list.child(
                         div()
@@ -1999,10 +2050,11 @@ impl DatabasePane {
                             .on_click(cx.listener(move |this, _, window, cx| {
                                 cx.stop_propagation();
                                 if !is_cur {
-                                    cx.emit(DatabaseEvent::MoveFile {
-                                        path: p.clone(),
+                                    cx.emit(DatabaseEvent::MoveFiles {
+                                        paths: p.clone(),
                                         target_folder: target.clone(),
                                     });
+                                    this.clear_row_selection(cx);
                                 }
                                 this.close_overlay(Some(window), cx);
                             }))
@@ -2052,7 +2104,7 @@ impl DatabasePane {
                     .child(list);
 
                 if !exact_match {
-                    let p = path.clone();
+                    let p = paths.clone();
                     let target = query.clone();
                     card = card.child(
                         div()
@@ -2074,10 +2126,11 @@ impl DatabasePane {
                                     .hover(move |s| s.bg(palette.accent_alpha(0.10)))
                                     .on_click(cx.listener(move |this, _, window, cx| {
                                         cx.stop_propagation();
-                                        cx.emit(DatabaseEvent::MoveFile {
-                                            path: p.clone(),
+                                        cx.emit(DatabaseEvent::MoveFiles {
+                                            paths: p.clone(),
                                             target_folder: target.clone(),
                                         });
+                                        this.clear_row_selection(cx);
                                         this.close_overlay(Some(window), cx);
                                     }))
                                     .child(
@@ -2199,7 +2252,13 @@ impl DatabasePane {
                                 } else {
                                     Some(format!("row-menu:{p_move}"))
                                 };
-                                this.open_folder_editor(&p_move, anchor, window, cx);
+                                this.open_folder_editor(
+                                    vec![p_move.clone()],
+                                    anchor,
+                                    false,
+                                    window,
+                                    cx,
+                                );
                             }))
                             .child(
                                 crate::ui::icon(IconName::Folder)
@@ -2225,8 +2284,8 @@ impl DatabasePane {
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 cx.stop_propagation();
                                 this.close_overlay(None, cx);
-                                cx.emit(DatabaseEvent::DeleteFile {
-                                    path: p_delete.clone(),
+                                cx.emit(DatabaseEvent::DeleteFiles {
+                                    paths: vec![p_delete.clone()],
                                 });
                             }))
                             .child(

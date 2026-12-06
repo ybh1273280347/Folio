@@ -542,16 +542,16 @@ impl Workspace {
                     self.report(error, cx);
                 }
             }
-            DatabaseEvent::MoveFile {
-                path,
+            DatabaseEvent::MoveFiles {
+                paths,
                 target_folder,
             } => {
-                if let Err(error) = self.move_project_file(path, target_folder, window, cx) {
+                if let Err(error) = self.move_project_files(paths, target_folder, window, cx) {
                     self.report(error, cx);
                 }
             }
-            DatabaseEvent::DeleteFile { path } => {
-                self.delete_file(path, window, cx);
+            DatabaseEvent::DeleteFiles { paths } => {
+                self.delete_files(paths.clone(), window, cx);
             }
             DatabaseEvent::RenameTitle { title, focus_table } => {
                 if let Some(file) = source_file {

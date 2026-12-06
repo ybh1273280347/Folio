@@ -449,7 +449,10 @@ impl Workspace {
         cx.notify();
     }
 
-    pub(super) fn move_project_file(&mut self, relative: &str, folder: &str, window: &mut Window, cx: &mut Context<Self>) -> io::Result<()> {
+    pub(super) fn move_project_files(&mut self, relatives: &[String], folder: &str, window: &mut Window, cx: &mut Context<Self>) -> io::Result<()> {
+        if relatives.is_empty() {
+            return Ok(());
+        }
         let project = self.projects.directory().ok_or_else(|| io::Error::other(crate::i18n::workspace::ERR_SELECT_SOURCE_PROJECT.get()))?;
         if self.build.is_busy() {
             return Err(io::Error::other(crate::i18n::workspace::ERR_WAIT_BUILD_MOVE_FILE.get()));
@@ -463,8 +466,11 @@ impl Workspace {
                 Err(error) => return Err(error),
             }
         }
-        let source = files::project_path(&root, relative)?;
-        let dragged = crate::terminal::DraggedPaths(vec![source], Some(project.id.clone()));
+        let mut sources = Vec::with_capacity(relatives.len());
+        for relative in relatives {
+            sources.push(files::project_path(&root, relative)?);
+        }
+        let dragged = crate::terminal::DraggedPaths(sources, Some(project.id.clone()));
         self.move_tree_files(&dragged, &folder, window, cx)
     }
 
@@ -1000,6 +1006,10 @@ impl Workspace {
         cx.notify();
         Ok(())
     }
+    pub(super) fn delete_files(&mut self, paths: Vec<String>, window: &mut Window, cx: &mut Context<Self>) {
+        self.confirm_trash(paths, None, window, cx);
+    }
+
     pub(super) fn delete_file(&mut self, path: &str, window: &mut Window, cx: &mut Context<Self>) {
         self.confirm_trash(vec![path.to_owned()], None, window, cx);
     }
