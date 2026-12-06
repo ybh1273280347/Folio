@@ -1310,7 +1310,7 @@ impl RenderOnce for BlockEditor {
                     .child(
                         div().flex().items_center().gap_1p5().max_w(px(300.))
                             .px_2().py_1().rounded(px(6.)).shadow_sm()
-                            .bg(colors.surface).border_1().border_color(colors.border)
+                            .bg(colors.surface.opacity(0.65)).border_1().border_color(colors.border)
                             .text_color(colors.surface_foreground)
                             .text_size(typography.font_size.to_pixels(window.rem_size()))
                             .when(!marker.is_empty(), |this| {
