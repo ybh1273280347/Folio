@@ -1000,7 +1000,7 @@ impl PdfView {
             collapsed_outline: std::collections::BTreeSet::new(),
             toc_scroll: ScrollHandle::new(),
             toc_scrollbar_drag: None,
-            toc_width: 225.0,
+            toc_width: 156.0,
             toc_drag: None,
             links: Vec::new(),
             #[cfg(feature = "forms")]
@@ -4093,7 +4093,7 @@ impl Render for PdfView {
                     |this, e: &gpui::DragMoveEvent<TocResizeDrag>, _window, cx| {
                         if let Some((start_x, start_w)) = this.toc_drag {
                             let delta = f32::from(e.event.position.x) - start_x;
-                            this.toc_width = (start_w + delta).clamp(160.0, 420.0);
+                            this.toc_width = (start_w + delta).clamp(140.0, 420.0);
                             cx.notify();
                         }
                     },
