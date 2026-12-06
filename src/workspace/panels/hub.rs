@@ -300,6 +300,56 @@ pub(crate) fn render_hub(
 
     let main_section = if !has_query {
         let card_gap = if compact { 8.0 } else { 10.0 };
+        let render_card = |id: SharedString,
+                           action: RightPanelAction,
+                           icon: IconName,
+                           label: &'static str,
+                           icon_color: gpui::Rgba,
+                           status_el: Option<AnyElement>| {
+            let trigger = on_action.clone();
+            div()
+                .id(id)
+                .flex_1()
+                .min_w_0()
+                .h(px(92.))
+                .p(px(14.))
+                .rounded(px(12.))
+                .bg(card_bg)
+                .border_1()
+                .border_color(card_border)
+                .flex()
+                .flex_col()
+                .justify_between()
+                .cursor_pointer()
+                .hover(move |s| s.bg(card_hover))
+                .on_click(move |_, window, cx| trigger(action.clone(), window, cx))
+                .child(
+                    div()
+                        .w_full()
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .gap_2()
+                        .child(
+                            crate::ui::icon(icon)
+                                .w(px(18.))
+                                .h(px(18.))
+                                .flex_shrink_0()
+                                .text_color(icon_color),
+                        )
+                        .children(status_el),
+                )
+                .child(
+                    div()
+                        .w_full()
+                        .text_size(px(13.5))
+                        .font_medium()
+                        .text_color(gpui_kit::rgb(palette.text))
+                        .text_ellipsis()
+                        .child(label),
+                )
+        };
+
         let cards_row = div()
             .w_full()
             .flex()
@@ -307,7 +357,6 @@ pub(crate) fn render_hub(
             .gap(px(card_gap))
             .children(items.into_iter().enumerate().map(|(idx, item)| {
                 let action = item.action.clone();
-                let trigger = on_action.clone();
                 let icon_color = if item.danger {
                     gpui_kit::rgb(palette.danger)
                 } else if item.active {
@@ -353,106 +402,38 @@ pub(crate) fn render_hub(
                     _ => None,
                 };
 
-                div()
-                    .id(SharedString::from(format!("right-hub-card-{idx}")))
-                    .flex_1()
-                    .min_w_0()
-                    .h(px(92.))
-                    .p(px(14.))
-                    .rounded(px(12.))
-                    .bg(card_bg)
-                    .border_1()
-                    .border_color(card_border)
-                    .flex()
-                    .flex_col()
-                    .justify_between()
-                    .cursor_pointer()
-                    .hover(move |s| s.bg(card_hover))
-                    .on_click(move |_, window, cx| trigger(action.clone(), window, cx))
-                    .child(
-                        div()
-                            .w_full()
-                            .flex()
-                            .items_center()
-                            .justify_between()
-                            .gap_2()
-                            .child(
-                                crate::ui::icon(item.icon)
-                                    .w(px(18.))
-                                    .h(px(18.))
-                                    .flex_shrink_0()
-                                    .text_color(icon_color),
-                            )
-                            .children(status_el),
-                    )
-                    .child(
-                        div()
-                            .w_full()
-                            .text_size(px(13.5))
-                            .font_medium()
-                            .text_color(gpui_kit::rgb(palette.text))
-                            .text_ellipsis()
-                            .child(item.label),
-                    )
+                render_card(
+                    SharedString::from(format!("right-hub-card-{idx}")),
+                    action,
+                    item.icon,
+                    item.label,
+                    icon_color,
+                    status_el,
+                )
             }));
 
-        let new_page_trigger = on_action.clone();
-        let new_page_card = div()
-            .id("right-hub-new-split-page")
+        let second_row = div()
             .w_full()
-            .px(px(14.))
-            .py(px(12.))
-            .rounded(px(12.))
-            .bg(card_bg)
-            .border_1()
-            .border_color(card_border)
             .flex()
-            .items_center()
-            .justify_between()
-            .gap(px(12.))
-            .cursor_pointer()
-            .hover(move |s| s.bg(card_hover))
-            .on_click(move |_, window, cx| {
-                new_page_trigger(RightPanelAction::NewSplitPage, window, cx)
-            })
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(px(12.))
-                    .min_w_0()
-                    .child(
-                        crate::ui::icon(IconName::NotebookPen)
-                            .w(px(18.))
-                            .h(px(18.))
-                            .flex_shrink_0()
-                            .text_color(gpui_kit::rgb(palette.accent)),
-                    )
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .text_size(px(13.5))
-                            .font_medium()
-                            .text_color(gpui_kit::rgb(palette.text))
-                            .text_ellipsis()
-                            .child(rp::ACTION_NEW_PAGE.get()),
-                    ),
-            )
-            .child(
-                crate::ui::icon(IconName::Columns2)
-                    .w(px(15.))
-                    .h(px(15.))
-                    .flex_shrink_0()
-                    .text_color(gpui_kit::rgb(palette.muted)),
-            );
+            .items_stretch()
+            .gap(px(card_gap))
+            .child(render_card(
+                SharedString::from("right-hub-new-split-page"),
+                RightPanelAction::NewSplitPage,
+                IconName::NotebookPen,
+                rp::ACTION_NEW_PAGE.get(),
+                gpui_kit::rgb(palette.accent),
+                None,
+            ))
+            .child(div().flex_1().min_w_0())
+            .child(div().flex_1().min_w_0());
 
         div()
             .flex()
             .flex_col()
-            .gap(px(10.))
+            .gap(px(card_gap))
             .child(cards_row)
-            .child(new_page_card)
+            .child(second_row)
             .into_any_element()
     } else if items.is_empty() {
         div()
