@@ -1031,7 +1031,7 @@ impl Workspace {
                 .into_any_element(),
             );
         }
-        let (limit, max_chip_width) = if width >= 305. { (2, 56.) } else { (1, 42.) };
+        let (limit, max_chip_width) = if width >= 305. { (2, 64.) } else { (1, 56.) };
         let overflow = tags.len().saturating_sub(limit);
         let mut chips = div()
             .id(SharedString::from(format!("file-tags-{path}")))
@@ -1053,6 +1053,8 @@ impl Workspace {
                     .rounded(px(8.))
                     .bg(rgb(bg))
                     .text_color(rgb(fg))
+                    .whitespace_nowrap()
+                    .overflow_hidden()
                     .text_ellipsis()
                     .hover(|style| style.opacity(0.8))
                     .tooltip(move |window, cx| Tooltip::new(title.clone()).build(window, cx))
@@ -1073,6 +1075,7 @@ impl Workspace {
                     .rounded(px(6.))
                     .bg(gpui_kit::rgb(palette.hover))
                     .text_color(gpui_kit::rgb(palette.muted))
+                    .whitespace_nowrap()
                     .child(format!("+{overflow}"))
                     .tooltip(move |window, cx| Tooltip::new(full.clone()).build(window, cx))
                     .on_click(cx.listener(move |app, _, window, cx| {

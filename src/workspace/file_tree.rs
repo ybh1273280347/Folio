@@ -1890,7 +1890,15 @@ impl Workspace {
                         .hover(move |style| style.bg(gpui_kit::rgb(drag_palette.hover)))
                         .active(move |style| style.bg(gpui_kit::rgb(drag_palette.pressed)))
                         .child(crate::ui::file_icon(&key, false, false))
-                        .child(div().flex_1().min_w_0().text_ellipsis().child(name))
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .whitespace_nowrap()
+                                .overflow_hidden()
+                                .text_ellipsis()
+                                .child(name),
+                        )
                         .children(self.render_file_tags(&key, depth, cx))
                         .when(is_open, |row| row.child(
                             crate::ui::control(close_id, IconName::Close)
@@ -2020,7 +2028,13 @@ impl Workspace {
                             IconName::FolderOpen
                         }))
                         .child(
-                            div().flex_1().min_w_0().text_ellipsis().child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .whitespace_nowrap()
+                                .overflow_hidden()
+                                .text_ellipsis()
+                                .child(
                                 Path::new(path)
                                     .file_name()
                                     .expect("folder has name")
@@ -2325,6 +2339,8 @@ impl Workspace {
                         div()
                             .flex_1()
                             .min_w_0()
+                            .whitespace_nowrap()
+                            .overflow_hidden()
                             .text_ellipsis()
                             .when(
                                 self.projects.directory()
