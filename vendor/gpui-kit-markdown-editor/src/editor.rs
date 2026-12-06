@@ -49,7 +49,7 @@ impl BlockEditorModel {
     ) -> Result<Self, SharedString> {
         let extensions = super::import::preserve_source_extensions(extensions);
         let doc = parse_document(source, Arc::new(extensions))?;
-        let selection = BlockSelection::caret(doc.first_caret());
+        let selection = BlockSelection::caret(doc.first_body_caret());
         Ok(Self {
             doc,
             owner: NEXT_EDITOR_OWNER.fetch_add(1, Ordering::Relaxed),
@@ -78,7 +78,7 @@ impl BlockEditorModel {
         self.source_cache.borrow_mut().take();
         self.block_source_cache.borrow_mut().clear();
         self.prefix_cache.borrow_mut().take();
-        self.selection = BlockSelection::caret(self.doc.first_caret());
+        self.selection = BlockSelection::caret(self.doc.first_body_caret());
         self.stored_marks = None;
         self.history.clear();
         Ok(())

@@ -2934,7 +2934,12 @@ impl BlockEditorState {
 
     fn reset_code_preview_selection(&mut self) {
         self.code_preview_source = None;
-        if let Some(block) = self.selection_preview_block() {
+        if let Some(block) = self.selection_preview_block()
+            && !matches!(
+                self.model.doc.kind(block),
+                Some(super::kind::BlockKindData::FrontMatter { .. })
+            )
+        {
             let _ = self.model.set_selection(BlockSelection::Blocks {
                 anchor: block,
                 head: block,

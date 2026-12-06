@@ -4733,6 +4733,32 @@ fn code_preview_registration_and_shift_selection_keep_preview_state(cx: &mut Tes
 }
 
 #[gpui::test]
+fn frontmatter_preview_does_not_auto_select_on_open(cx: &mut TestAppContext) {
+    let (editor, cx) = open(cx, "---\ntags: [a]\n---\n\nHello body");
+    editor.update(cx, |editor, cx| {
+        editor.set_frontmatter_preview(
+            |_, _, _, _, _, _| div().h(px(48.)).into_any_element(),
+            cx,
+        );
+    });
+    let (first_body_leaf, selection) = editor.read_with(cx, |editor, _| {
+        let leaves: Vec<_> = editor.model().document().leaves().map(|l| l.id()).collect();
+        (leaves[1], editor.model().selection().clone())
+    });
+    assert_eq!(
+        selection,
+        BlockSelection::caret(BlockPosition::new(first_body_leaf, 0))
+    );
+
+    editor.update(cx, |editor, cx| {
+        editor.set_source("---\ntags: [a]\n---\n", cx).unwrap();
+    });
+    assert!(editor.read_with(cx, |editor, _| {
+        !matches!(editor.model().selection(), BlockSelection::Blocks { .. })
+    }));
+}
+
+#[gpui::test]
 fn table_bottom_add_row_pill_does_not_overlap_following_paragraph(cx: &mut TestAppContext) {
     let (editor, cx) = open(
         cx,

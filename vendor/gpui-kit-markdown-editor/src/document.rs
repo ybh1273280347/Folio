@@ -307,6 +307,17 @@ impl EditorDocument {
         BlockPosition::new(self.root, 0)
     }
 
+    pub(crate) fn first_body_caret(&self) -> BlockPosition {
+        if !self.structure_dirty
+            && let Some(&leaf) = self.order.leaves().iter().find(|&&id| {
+                !matches!(self.kind(id), Some(super::kind::BlockKindData::FrontMatter { .. }))
+            })
+        {
+            return BlockPosition::new(leaf, 0);
+        }
+        self.first_caret()
+    }
+
     pub(crate) fn last_caret(&self) -> BlockPosition {
         if !self.structure_dirty
             && let Some(&leaf) = self.order.leaves().last()
