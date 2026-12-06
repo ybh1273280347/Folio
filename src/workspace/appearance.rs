@@ -199,6 +199,7 @@ impl Workspace {
             self.documents.refresh_locale(window, cx);
             self.build.refresh_locale(window, cx);
             self.graph.refresh_locale(window, cx);
+            self.database.refresh_locale(window, cx);
         }
         if locale_changed || fallback_changed || cjk_scale_changed {
             window.refresh();

@@ -1,6 +1,7 @@
 //! Window composition, actions and orchestration across Workspace submodules.
 mod appearance;
 mod build;
+mod database;
 mod dialogs;
 mod documents;
 mod file_tree;
@@ -11,6 +12,7 @@ mod tags;
 mod tools;
 mod trash;
 use build::{Build, BuildPanelVisibility};
+use database::DatabaseViews;
 use dialogs::{Dialog, DialogButtons, Dialogs};
 use documents::Documents;
 use file_tree::FileTree;
@@ -246,6 +248,7 @@ pub struct Workspace {
     tree: FileTree,
     trash: TrashView,
     graph: GraphViews,
+    database: DatabaseViews,
     documents: Documents,
     build: Build,
     zen_mode: bool,
@@ -324,6 +327,7 @@ impl Workspace {
         let tree = FileTree::new(window, cx);
         let trash = TrashView::new(window, cx);
         let graph = GraphViews::new(window, cx);
+        let database = DatabaseViews::default();
         let project_menu = ProjectMenu::new(window, cx);
         let right_panel = RightPanel::new(window, cx);
         let tags = tags::TagPanel::new(window, cx);
@@ -392,6 +396,7 @@ impl Workspace {
             tree,
             trash,
             graph,
+            database,
             documents: Documents::default(),
             build: Build::default(),
             zen_mode: false,
@@ -866,7 +871,8 @@ impl Render for Workspace {
             .collect();
         let trash_open = self.trash.is_open();
         let graph_open = self.graph.is_open();
-        let modal_open = trash_open || graph_open || self.show_preferences
+        let database_open = self.database.is_open();
+        let modal_open = trash_open || graph_open || database_open || self.show_preferences
             || self.is_project_menu_open()
             || self.tags.is_editing()
             || self.tree.name_dialog_open()
@@ -883,9 +889,9 @@ impl Render for Workspace {
         }
         // Native WebView2 child windows sit above GPUI and would intercept the drop.
         self.documents.sync_pane_visibility(
-            self.zen_mode, trash_open || graph_open, modal_open || show_work_area_drop, window, cx,
+            self.zen_mode, trash_open || graph_open || database_open, modal_open || show_work_area_drop, window, cx,
         );
-        self.build.sync_preview_visibility(!self.zen_mode && !trash_open && !graph_open, window, cx);
+        self.build.sync_preview_visibility(!self.zen_mode && !trash_open && !graph_open && !database_open, window, cx);
         let engine = self.projects.directory().map(|project| project.engine);
         let engine_app = cx.entity();
         let main_app = cx.entity();

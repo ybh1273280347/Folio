@@ -1070,6 +1070,13 @@ pub fn file_icon(path: &str, asset: bool, main: bool) -> AnyElement {
             .child(icon(IconName::ListTree))
             .into_any_element();
     }
+    if kind == Some(FileKind::Base) {
+        return div()
+            .flex_shrink_0()
+            .text_color(rgb(0x2563eb))
+            .child(icon(IconName::Table2))
+            .into_any_element();
+    }
     if kind == Some(FileKind::Drawio) {
         return div()
             .flex_shrink_0()

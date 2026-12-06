@@ -322,6 +322,9 @@ pub const MENU_EDIT_TAGS: BiText = BiText::new("编辑标签…", "Edit Tags…"
 pub const MENU_RENAME: BiText = BiText::new("重命名…", "Rename…");
 pub const MENU_NEW_MARKDOWN: BiText = BiText::new("新建 .md", "New .md");
 pub const MENU_NEW_CANVAS: BiText = BiText::new("新建 .canvas", "New .canvas");
+pub const MENU_NEW_BASE: BiText = BiText::new("新建数据库视图 (.base)", "New Database (.base)");
+pub const MENU_OPEN_FOLDER_DATABASE: BiText = BiText::new("以数据库视图浏览", "Open as Database View");
+pub const MENU_OPEN_PROJECT_DATABASE: BiText = BiText::new("以数据库视图浏览项目", "Browse Project as Database");
 pub const MENU_NEW_TEX: BiText = BiText::new("新建 .tex", "New .tex");
 pub const MENU_NEW_DRAWIO: BiText = BiText::new("新建 .drawio", "New .drawio");
 pub const MENU_NEW_BIB: BiText = BiText::new("新建 .bib", "New .bib");
@@ -438,6 +441,15 @@ pub fn untitled_canvas(number: Option<usize>) -> String {
         (Locale::ZhCn, Some(n)) => format!("未命名画布 {n}.canvas"),
         (Locale::En, None) => "Untitled.canvas".to_owned(),
         (Locale::En, Some(n)) => format!("Untitled {n}.canvas"),
+    }
+}
+
+pub fn untitled_base(number: Option<usize>) -> String {
+    match (locale(), number) {
+        (Locale::ZhCn, None) => "未命名数据库.base".to_owned(),
+        (Locale::ZhCn, Some(n)) => format!("未命名数据库 {n}.base"),
+        (Locale::En, None) => "Untitled.base".to_owned(),
+        (Locale::En, Some(n)) => format!("Untitled {n}.base"),
     }
 }
 

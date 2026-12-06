@@ -1083,6 +1083,7 @@ pub fn file_kind_key(kind: FileKind) -> &'static str {
         FileKind::Html => "html",
         FileKind::Image => "image",
         FileKind::Text => "text",
+        FileKind::Base => "base",
     }
 }
 

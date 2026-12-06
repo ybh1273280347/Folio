@@ -339,6 +339,7 @@ impl Workspace {
         self.refresh_active_backlinks(cx);
         self.reset_rag_sync_on_project_switch(cx);
         self.reset_graph_after_project_switch(cx);
+        self.reset_database_after_project_switch(cx);
         cx.notify();
         Ok(())
     }
@@ -427,6 +428,7 @@ impl Workspace {
         self.refresh_active_canvas_backlinks();
         self.reset_rag_sync_on_project_switch(cx);
         self.reset_graph_after_project_switch(cx);
+        self.reset_database_after_project_switch(cx);
         cx.notify();
         Ok(())
     }

@@ -214,6 +214,9 @@ pub(crate) fn scan_workspace_with_db(
     let mut rows = Vec::with_capacity(files.len());
 
     for file in files {
+        if file.kind == FileKind::Base {
+            continue;
+        }
         let rel = file.path.replace('\\', "/");
         let full = root.join(&rel);
         let (mtime_ms, file_size) = file_stamp(&full);

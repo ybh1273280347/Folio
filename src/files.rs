@@ -13,6 +13,7 @@ pub enum FileKind {
     Text,
     Markdown,
     Canvas,
+    Base,
     Pdf,
     Html,
     Drawio,
@@ -21,7 +22,7 @@ pub enum FileKind {
 
 impl FileKind {
     pub(crate) fn is_text(self) -> bool {
-        matches!(self, Self::Text | Self::Markdown | Self::Canvas)
+        matches!(self, Self::Text | Self::Markdown | Self::Canvas | Self::Base)
     }
 
     /// An already open source remains editable if its custom extension is removed.
@@ -122,6 +123,7 @@ const SPECIAL_TEXT_FILENAMES: &[&str] = &[
 const DOCUMENT_FORMATS: &[(FileKind, &[&str])] = &[
     (FileKind::Markdown, &["md"]),
     (FileKind::Canvas, &["canvas"]),
+    (FileKind::Base, &["base"]),
     (FileKind::Pdf, &["pdf"]),
     (FileKind::Html, &["html", "htm"]),
     (FileKind::Drawio, &["drawio"]),
@@ -254,6 +256,10 @@ pub(crate) fn is_canvas(path: &str) -> bool {
     document_kind(Path::new(path)) == Some(FileKind::Canvas)
 }
 
+pub(crate) fn is_base(path: &str) -> bool {
+    document_kind(Path::new(path)) == Some(FileKind::Base)
+}
+
 pub(crate) fn is_drawio_svg(path: &Path) -> bool {
     path.file_name().is_some_and(|name| name.to_string_lossy().to_ascii_lowercase().ends_with(".drawio.svg"))
 }
@@ -295,6 +301,9 @@ pub(crate) fn relevant_kind(path: &Path) -> Option<FileKind> {
 pub(crate) fn editor_language(path: &Path, kind: FileKind) -> &'static str {
     if kind == FileKind::Markdown {
         return "markdown";
+    }
+    if kind == FileKind::Base {
+        return "json";
     }
     let name = path.file_name().and_then(|name| name.to_str()).unwrap_or_default();
     let ext = path.extension().and_then(|ext| ext.to_str()).unwrap_or_default().to_ascii_lowercase();
@@ -619,6 +628,43 @@ pub fn create_canvas_in(root: &Path, folder: Option<&str>) -> io::Result<Project
     let created = create_untitled_in(root, folder, crate::i18n::workspace::untitled_canvas)?;
     if let Ok(path) = project_path(root, &created.path) {
         let _ = fs::write(path, "{\n  \"nodes\": [],\n  \"edges\": []\n}\n");
+    }
+    Ok(created)
+}
+
+pub fn create_base_in(root: &Path, folder: Option<&str>) -> io::Result<ProjectFile> {
+    let created = create_untitled_in(root, folder, crate::i18n::workspace::untitled_base)?;
+    if let Ok(path) = project_path(root, &created.path)
+        && let Ok(json) = crate::database::model::BaseDocument::default_for_folder(folder).to_json()
+    {
+        let _ = fs::write(path, json);
+    }
+    Ok(created)
+}
+
+pub fn create_unique_base_in(
+    root: &Path,
+    folder: Option<&str>,
+    stem: &str,
+    json: &str,
+) -> io::Result<ProjectFile> {
+    let clean_stem = stem
+        .trim()
+        .trim_end_matches(".base")
+        .chars()
+        .map(|ch| if ch == '/' || ch == '\\' || "<>:\"|?*".contains(ch) { '_' } else { ch })
+        .collect::<String>();
+    let base_stem = if clean_stem.is_empty() {
+        "database".to_owned()
+    } else {
+        clean_stem
+    };
+    let created = create_untitled_in(root, folder, |n| match n {
+        None => format!("{base_stem}.base"),
+        Some(num) => format!("{base_stem} {num}.base"),
+    })?;
+    if let Ok(path) = project_path(root, &created.path) {
+        fs::write(path, json)?;
     }
     Ok(created)
 }
