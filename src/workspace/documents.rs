@@ -108,7 +108,6 @@ pub(super) struct Documents {
     html_panes: BTreeMap<PaneKey, Entity<HtmlPane>>,
     drawio_panes: BTreeMap<PaneKey, Entity<DrawioPane>>,
     image_panes: BTreeMap<PaneKey, Entity<crate::image::ImagePane>>,
-    markdown_changed: BTreeSet<String>,
     canvas_changed: BTreeSet<String>,
     base_changed: BTreeSet<String>,
     active_canvas_backlinks: Vec<crate::canvas::CanvasBacklink>,
@@ -356,8 +355,6 @@ impl Documents {
             self.canvas_changed.insert(path.to_owned());
         } else if files::is_base(path) {
             self.base_changed.insert(path.to_owned());
-        } else if files::is_markdown(path) {
-            self.markdown_changed.insert(path.to_owned());
         }
         self.source_version += 1;
     }
@@ -394,54 +391,67 @@ impl DocumentWatch {
 impl Workspace {
     /// Materialize any debounced visual Markdown edits for `path` into its shared `DocumentBuffer`.
     pub(in crate::workspace) fn flush_markdown_pane(&mut self, path: &str, cx: &mut Context<Self>) {
-        let mut flushed = None;
-        for role in [PaneRole::Tab, PaneRole::Reading] {
-            if let Some(pane) = self
-                .documents
-                .markdown_panes
-                .get(&PaneKey::new(path, role))
-                .cloned()
-                && let Some(text) = pane.update(cx, |pane, cx| pane.flush_pending_text(cx))
-            {
-                flushed = Some(text);
-            }
-        }
+        // Paired panes publish synchronously. Only a lone pane can have a pending draft.
+        let flushed = [PaneRole::Tab, PaneRole::Reading].into_iter().find_map(|role| {
+            self.documents.markdown_panes.get(&PaneKey::new(path, role))
+                .and_then(|pane| pane.update(cx, |pane, cx| pane.flush_pending_text(cx)))
+        });
         if let Some(text) = flushed {
-            self.edit_document(path, text);
+            self.edit_document(path, text, cx);
+            cx.notify();
         }
     }
 
     /// Materialize all debounced visual Markdown edits across open panes.
     pub(in crate::workspace) fn flush_all_markdown_panes(&mut self, cx: &mut Context<Self>) {
-        let paths: Vec<String> = self
+        let drafts: Vec<_> = self
             .documents
             .markdown_panes
-            .keys()
-            .map(|key| key.path.clone())
+            .iter()
+            .filter_map(|(key, pane)| {
+                pane.update(cx, |pane, cx| pane.flush_pending_text(cx))
+                    .map(|text| (key.path.clone(), text))
+            })
             .collect();
-        for path in paths {
-            self.flush_markdown_pane(&path, cx);
+        if !drafts.is_empty() {
+            for (path, text) in drafts {
+                self.edit_document(&path, text, cx);
+            }
+            cx.notify();
         }
     }
 
     /// Editable document panes and the plain editor submit to the shared draft.
-    pub(super) fn edit_document(&mut self, path: &str, text: String) {
+    pub(super) fn edit_document(&mut self, path: &str, text: String, cx: &mut Context<Self>) {
         let document = self.documents.open.get_mut(path).expect("editor owns an open document");
-        if document.buffer.text() != text {
-            if files::is_markdown(path)
-                && markdown_editor::split_frontmatter(document.buffer.text()).map(|header| header.yaml)
-                    != markdown_editor::split_frontmatter(&text).map(|header| header.yaml)
-            {
-                self.database.invalidate_rows();
-            }
-            document.buffer.set_text(text);
+        let properties_changed = files::is_markdown(path)
+            && markdown_editor::split_frontmatter(document.buffer.text()).map(|header| header.yaml)
+                != markdown_editor::split_frontmatter(&text).map(|header| header.yaml);
+        if document.buffer.set_text(text) {
             document.last_edit = Instant::now();
             self.documents.source_changed(path);
         }
+        if properties_changed {
+            self.mark_database_dirty(cx);
+        }
+    }
+
+    /// Draft writers without a window publish to both panes in the current GPUI
+    /// effect cycle, before either editor can receive another input event.
+    pub(super) fn edit_markdown_draft(&mut self, path: &str, text: String, cx: &mut Context<Self>) {
+        self.edit_document(path, text, cx);
+        let workspace = cx.weak_entity();
+        let window = self.window_handle;
+        let path = path.to_owned();
+        cx.defer(move |cx| {
+            let _ = window.update(cx, |_, window, cx| {
+                let _ = workspace.update(cx, |app, cx| app.sync_markdown_panes(&path, window, cx));
+            });
+        });
     }
 
     pub(super) fn edit_canvas_document(&mut self, path: &str, text: String, cx: &mut Context<Self>) {
-        self.edit_document(path, text);
+        self.edit_document(path, text, cx);
         self.documents.canvas_changed.remove(path);
         self.sync_canvas_panes(path, cx);
     }
@@ -457,7 +467,7 @@ impl Workspace {
     }
 
     pub(super) fn edit_base_document(&mut self, path: &str, text: String, cx: &mut Context<Self>) {
-        self.edit_document(path, text);
+        self.edit_document(path, text, cx);
         self.documents.base_changed.remove(path);
         self.sync_base_panes(path, cx);
     }
@@ -480,12 +490,11 @@ impl Workspace {
     }
 
     pub(in crate::workspace) fn sync_markdown_panes(
-        &mut self,
+        &self,
         path: &str,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.documents.markdown_changed.remove(path);
         if let Some(document) = self.documents.open.get(path) {
             for role in [PaneRole::Tab, PaneRole::Reading] {
                 if let Some(pane) = self.documents.markdown_panes.get(&PaneKey::new(path, role)) {
@@ -708,7 +717,6 @@ impl Workspace {
         self.documents.tabs.retain(|tab| tab != path);
         self.documents.canvas_changed.remove(path);
         self.documents.base_changed.remove(path);
-        self.documents.markdown_changed.remove(path);
         self.documents.clear_reading_focus_for(path);
         if files::is_canvas(path) {
             self.refresh_active_canvas_backlinks();
@@ -748,7 +756,6 @@ impl Workspace {
         self.documents.canvas_panes.clear();
         self.documents.base_panes.clear();
         self.documents.clear_reading_focus();
-        self.documents.markdown_changed.clear();
         self.documents.canvas_changed.clear();
         self.documents.base_changed.clear();
     }
@@ -892,7 +899,7 @@ impl Workspace {
                     if text == app.documents.open[&path].buffer.text() {
                         return;
                     }
-                    app.edit_document(&path, text.to_string());
+                    app.edit_document(&path, text.to_string(), cx);
                     let document = &app.documents.open[&path];
                     let peer = match role {
                         PaneRole::Tab => app.documents.reading_editors.get(&path).map(|(editor, _)| editor),
@@ -1337,6 +1344,7 @@ impl Workspace {
             let full = pane.read(cx).path().to_path_buf();
             let file = app.documents.open.iter().find(|(_, doc)| doc.path == full)
                 .expect("Markdown pane owns open document").0.clone();
+            let peer_role = if reading { PaneRole::Tab } else { PaneRole::Reading };
             match event {
                 MarkdownEvent::RenameTitle { title, focus_editor } => {
                     let name = format!("{title}.md");
@@ -1349,20 +1357,27 @@ impl Workspace {
                     }
                 }
                 MarkdownEvent::VisualDirty => {
-                    let became_dirty = if let Some(document) = app.documents.open.get_mut(&file) {
-                        let was = document.buffer.is_dirty();
+                    if let Some(peer) = app.documents.markdown_panes.get(&PaneKey::new(&file, peer_role)).cloned() {
+                        // Flush before a second editor can edit a stale copy.
+                        if let Some(text) = pane.update(cx, |pane, cx| pane.flush_pending_text(cx)) {
+                            app.edit_document(&file, text, cx);
+                            peer.update(cx, |pane, cx| pane.sync(app.documents.open[&file].buffer.text(), None, window, cx));
+                        }
+                    } else {
+                        let document = app.documents.open.get_mut(&file).expect("Markdown pane owns open document");
+                        let was_dirty = document.buffer.is_dirty();
                         document.buffer.mark_dirty_pending();
                         document.last_edit = Instant::now();
-                        !was
-                    } else {
-                        false
-                    };
-                    if !became_dirty {
-                        return;
+                        if was_dirty {
+                            return;
+                        }
                     }
                 }
                 MarkdownEvent::Change(text) => {
-                    app.edit_document(&file, text.clone());
+                    app.edit_document(&file, text.clone(), cx);
+                    if let Some(peer) = app.documents.markdown_panes.get(&PaneKey::new(&file, peer_role)) {
+                        peer.update(cx, |pane, cx| pane.sync(text, None, window, cx));
+                    }
                 }
                 MarkdownEvent::PickTags => {
                     app.pick_markdown_tags(file, window, cx);
@@ -1568,6 +1583,9 @@ impl Workspace {
         if let Some(item) = item
             && path.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("md"))
         {
+            if let Some((key, _)) = self.documents.open_buffer_at(path) {
+                self.flush_markdown_pane(&key.to_owned(), cx);
+            }
             let disk;
             let (open_key, source, revision) = if let Some((key, buffer)) = self.documents.open_buffer_at(path) {
                 if buffer.conflict().is_some() || buffer.is_deleted() {
@@ -1858,6 +1876,7 @@ impl Workspace {
                     document.reload_editors(self.documents.reading_editors.get(path), window, cx);
                 }
                 self.documents.source_changed(path);
+                self.sync_markdown_panes(path, window, cx);
                 cx.notify();
             }
             Err(error) => self.report(error, cx),
@@ -1961,13 +1980,15 @@ impl Workspace {
         }
         self.documents.document_watch.tree = false;
         let mut updated_sources = Vec::new();
-        for (path, document) in &mut self.documents.open {
-            let disk = match indexed_open_documents.remove(path) {
+        let open_paths: Vec<_> = self.documents.open.keys().cloned().collect();
+        for path in open_paths {
+            let document = &self.documents.open[&path];
+            let disk = match indexed_open_documents.remove(&path) {
                 Some(disk) => disk,
                 // Folder notifications can omit files. Those identified by their change in the
                 // tree have already been read above.
                 None if !changed.is_empty() && !changed.contains(&document.path) => continue,
-                None if let Some(root) = &root => files::read_document(root, path),
+                None if let Some(root) = &root => files::read_document(root, &path),
                 None => files::read_document_at(&document.path),
             };
             let disk = match disk {
@@ -1975,15 +1996,22 @@ impl Workspace {
                 Err(error) if error.kind() == io::ErrorKind::NotFound => None,
                 Err(error) => return Err(error),
             };
+            if files::is_markdown(&path) {
+                self.flush_markdown_pane(&path, cx);
+            }
+            let document = self.documents.open.get_mut(&path).expect("open document was just selected");
             if document.buffer.observe_disk(disk) {
-                if !files::is_markdown(path) && !files::is_canvas(path) && !files::is_base(path) {
-                    document.reload_editors(self.documents.reading_editors.get(path), window, cx);
+                if !files::is_markdown(&path) && !files::is_canvas(&path) && !files::is_base(&path) {
+                    document.reload_editors(self.documents.reading_editors.get(&path), window, cx);
                 }
-                updated_sources.push(path.clone());
+                updated_sources.push(path);
             }
         }
         for path in updated_sources {
             self.documents.source_changed(&path);
+            if files::is_markdown(&path) {
+                self.sync_markdown_panes(&path, window, cx);
+            }
         }
         let pdf_keys: Vec<_> = self.documents.pdf_panes
             .keys()
@@ -2032,12 +2060,6 @@ impl Workspace {
     }
 
     pub(super) fn poll_documents(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if !self.documents.markdown_changed.is_empty() {
-            self.schedule_database_refresh(cx);
-        }
-        for path in std::mem::take(&mut self.documents.markdown_changed) {
-            self.sync_markdown_panes(&path, window, cx);
-        }
         for path in std::mem::take(&mut self.documents.canvas_changed) {
             self.sync_canvas_panes(&path, cx);
         }
@@ -2294,9 +2316,6 @@ impl Workspace {
         }
         if let Some(width) = self.documents.reading_pane_initial_widths.remove(key) {
             self.documents.reading_pane_initial_widths.insert(renamed.clone(), width);
-        }
-        if self.documents.markdown_changed.remove(key) {
-            self.documents.markdown_changed.insert(renamed.clone());
         }
         if self.documents.canvas_changed.remove(key) {
             self.documents.canvas_changed.insert(renamed.clone());

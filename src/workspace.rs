@@ -251,6 +251,7 @@ pub struct Workspace {
     graph: GraphViews,
     database: DatabaseViews,
     documents: Documents,
+    window_handle: AnyWindowHandle,
     build: Build,
     zen_mode: bool,
     zen_snapshot: Option<ZenSnapshot>,
@@ -399,6 +400,7 @@ impl Workspace {
             graph,
             database,
             documents: Documents::default(),
+            window_handle: window.window_handle(),
             build: Build::default(),
             zen_mode: false,
             zen_snapshot: None,
@@ -704,6 +706,7 @@ impl Workspace {
         cx: &mut Context<Self>,
         retry: impl FnOnce(&mut Self, &mut Window, &mut Context<Self>) + 'static,
     ) -> bool {
+        self.flush_all_markdown_panes(cx);
         if !self.documents.open_buffers().any(|(_, buffer)| buffer.is_dirty())
             && !self.dialogs.has_response(Dialog::Drafts)
         {

@@ -328,7 +328,7 @@ impl Workspace {
         if let Some(buffer) = self.documents.open_buffer(source_rel) {
             let was_dirty = buffer.is_dirty();
             let next_text = append_entry(buffer.text());
-            self.edit_document(source_rel, next_text);
+            self.edit_document(source_rel, next_text, cx);
             self.sync_markdown_panes(source_rel, window, cx);
             if !was_dirty {
                 match self.save_file(source_rel, false, cx) {

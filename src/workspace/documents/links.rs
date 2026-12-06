@@ -269,7 +269,7 @@ impl Workspace {
                     moves,
                     is_folder,
                 ) {
-                    self.edit_document(&current_path, next_text);
+                    self.edit_document(&current_path, next_text, cx);
                     self.sync_markdown_panes(&current_path, window, cx);
                     updated_files += 1;
                     updated_links += count;

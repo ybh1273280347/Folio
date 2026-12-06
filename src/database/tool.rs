@@ -171,9 +171,10 @@ impl Workspace {
                 sorts,
                 search.as_deref().unwrap_or(""),
                 limit.unwrap_or(100).clamp(1, 500),
+                cx,
             ),
             DatabaseToolRequest::GetProperties { paths } => {
-                self.tool_database_get_properties(&paths)
+                self.tool_database_get_properties(&paths, cx)
             }
             DatabaseToolRequest::SetProperties { updates } => {
                 self.tool_database_set_properties(&root, &updates, cx)
@@ -198,7 +199,7 @@ impl Workspace {
 
     #[allow(clippy::too_many_arguments)]
     fn tool_database_query(
-        &self,
+        &mut self,
         root: &Path,
         base_path: Option<&str>,
         view_id: Option<&str>,
@@ -211,6 +212,7 @@ impl Workspace {
         sorts: Vec<SortRule>,
         search: &str,
         limit: usize,
+        cx: &mut Context<Self>,
     ) -> Result<Value, Failure> {
         let mut doc = if let Some(raw_base) = base_path {
             let rel = normalize_base_rel_path(raw_base)?;
@@ -238,7 +240,7 @@ impl Workspace {
         };
 
         let rows = self
-            .scan_database_rows()
+            .scan_database_rows(cx)
             .map_err(|e| Failure::new("scan_failed", e))?;
         doc.sync_discovered_properties_with_project(&rows, &self.project_property_schemas());
 
@@ -294,11 +296,12 @@ impl Workspace {
     }
 
     fn tool_database_get_properties(
-        &self,
+        &mut self,
         paths: &[String],
+        cx: &mut Context<Self>,
     ) -> Result<Value, Failure> {
         let rows = self
-            .scan_database_rows()
+            .scan_database_rows(cx)
             .map_err(|e| Failure::new("scan_failed", e))?;
         let by_path: HashMap<String, &crate::database::model::DocumentRow> = rows
             .iter()
