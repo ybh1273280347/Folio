@@ -3,6 +3,7 @@
 mod annotations;
 mod canvas;
 mod compile;
+mod database;
 mod drawio;
 mod graph;
 mod rag;
@@ -93,6 +94,7 @@ impl Workspace {
             "annotation" => self.annotation_request(request, window, cx),
             "canvas" => self.canvas_request(request, cx),
             "compile" => self.compile_request(request, window, cx),
+            "database" => self.database_request(request, window, cx),
             "drawio" => self.drawio_request(request, cx),
             "graph" => self.graph_request(request, cx),
             "rag" => self.rag_request(request, cx),

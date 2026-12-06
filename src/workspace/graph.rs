@@ -54,6 +54,7 @@ impl GraphViews {
 impl Workspace {
     pub(super) fn open_graph(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.trash.dismiss();
+        self.database.dismiss();
         self.graph.open = true;
         let active = self.documents.active().to_owned();
         self.graph.global.update(cx, |pane, cx| {

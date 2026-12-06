@@ -5,6 +5,7 @@ mod ai;
 mod annotations;
 mod build;
 mod canvas;
+mod database;
 mod drawio;
 mod export_provenance;
 mod files;

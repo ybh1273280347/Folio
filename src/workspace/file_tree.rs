@@ -288,6 +288,12 @@ const CREATABLE_PRESETS: &[CreatablePreset] = &[
         folder_label: crate::i18n::workspace::MENU_NEW_CANVAS,
     },
     CreatablePreset {
+        ext: "base",
+        sample_path: "untitled.base",
+        menu_label: ".base",
+        folder_label: crate::i18n::workspace::MENU_NEW_BASE,
+    },
+    CreatablePreset {
         ext: "tex",
         sample_path: "untitled.tex",
         menu_label: ".tex",
@@ -801,6 +807,7 @@ impl Workspace {
         let file = match ext {
             "md" => files::create_markdown_in(&root, folder)?,
             "canvas" => files::create_canvas_in(&root, folder)?,
+            "base" => files::create_base_in(&root, folder)?,
             "drawio" => files::create_drawio_in(&root, folder)?,
             _ => files::create_untitled_in(&root, folder, |n| {
                 crate::i18n::workspace::untitled_ext(ext, n)
@@ -1562,6 +1569,17 @@ impl Workspace {
                 app.toggle_graph(window, cx);
             }));
 
+        let database_btn = rail_btn("rail-database-view", IconName::Table2, self.database.is_open(), false)
+            .tooltip(|window, cx| {
+                gpui_kit::component::tooltip::Tooltip::new(
+                    crate::i18n::database::TOOLTIP_OPEN_PROJECT_DB.get(),
+                )
+                .build(window, cx)
+            })
+            .on_click(cx.listener(|app, _, window, cx| {
+                app.toggle_project_database(window, cx);
+            }));
+
         let trash_bounds = self.tree.trash_bounds.clone();
         let trash_btn = div()
             .id("trash-entry")
@@ -1682,6 +1700,7 @@ impl Workspace {
                     .child(default_space_btn)
                     .child(loose_files_btn)
                     .child(graph_btn)
+                    .child(database_btn)
                     .child(div().w(px(20.)).h(px(1.)).my_1p5().bg(rgb(BORDER)))
                     .child(open_file_btn)
                     .child(zen_btn),
@@ -2076,6 +2095,8 @@ impl Workspace {
                             let paste_folder = deleted.clone();
                             let tag_folder = deleted.clone();
                             let tags_app = app.clone();
+                            let db_folder = deleted.clone();
+                            let db_app = app.clone();
                             let menu = CREATABLE_PRESETS.iter().fold(menu.min_w(px(184.)), |menu, preset| {
                                 let preset_app = app.clone();
                                 let preset_folder = deleted.clone();
@@ -2147,6 +2168,15 @@ impl Workspace {
                                         .icon(IconName::Tag)
                                         .on_click(move |_, window, cx| {
                                             tags_app.update(cx, |app, cx| app.edit_folder_tags(&tag_folder, window, cx));
+                                        }),
+                                )
+                                .item(
+                                    FolioMenuItem::new(crate::i18n::workspace::MENU_OPEN_FOLDER_DATABASE.get())
+                                        .icon(IconName::Table2)
+                                        .on_click(move |_, window, cx| {
+                                            db_app.update(cx, |app, cx| {
+                                                app.open_instant_folder_database(Some(&db_folder), window, cx);
+                                            });
                                         }),
                                 )
                                 .separator()
@@ -2851,8 +2881,18 @@ impl Workspace {
                             }))
                             .folio_context_menu(move |menu, _, _| {
                                 let paste_app = root_menu_app.clone();
+                                let db_app = root_menu_app.clone();
                                 Self::populate_new_menu(menu, root_menu_app.clone(), None, true)
                                     .separator()
+                                    .item(
+                                        FolioMenuItem::new(crate::i18n::workspace::MENU_OPEN_PROJECT_DATABASE.get())
+                                            .icon(IconName::Table2)
+                                            .on_click(move |_, window, cx| {
+                                                db_app.update(cx, |app, cx| {
+                                                    app.open_instant_folder_database(None, window, cx);
+                                                });
+                                            }),
+                                    )
                                     .item(
                                         FolioMenuItem::new(crate::i18n::workspace::MENU_PASTE_IMAGE.get())
                                             .icon(IconName::Image)

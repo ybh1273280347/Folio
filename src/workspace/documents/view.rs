@@ -85,7 +85,8 @@ impl Workspace {
         let palette = crate::theme::palette();
         let trash_open = self.trash.is_open();
         let graph_open = self.graph.is_open();
-        let special_open = trash_open || graph_open;
+        let database_open = self.database.is_open();
+        let special_open = trash_open || graph_open || database_open;
         let active_tab_bg = if palette.is_dark() {
             gpui_kit::rgb(palette.selection)
         } else {
@@ -283,6 +284,36 @@ impl Workspace {
                                 })),
                         ),
                     )
+                })
+                .when(database_open, |strip| {
+                    strip.child(
+                        tab_shell(
+                            SharedString::from("editor-tab-database"),
+                            crate::i18n::database::TAB_TITLE.get().to_owned(),
+                            true,
+                        )
+                        .tooltip(|window, cx| {
+                            gpui_kit::component::tooltip::Tooltip::new(
+                                crate::i18n::database::TAB_TITLE.get(),
+                            )
+                            .build(window, cx)
+                        })
+                        .child(
+                            Button::new("close-editor-tab-database")
+                                .ghost()
+                                .compact()
+                                .with_size(px(16.))
+                                .w(px(18.))
+                                .h(px(18.))
+                                .flex_shrink_0()
+                                .icon(crate::ui::icon(IconName::Close).size(px(12.)))
+                                .tooltip(crate::i18n::workspace::TOOLTIP_CLOSE_TAB.get())
+                                .on_click(cx.listener(|app, _, window, cx| {
+                                    cx.stop_propagation();
+                                    app.close_database(window, cx);
+                                })),
+                        ),
+                    )
                 }),
         );
 
@@ -420,6 +451,15 @@ impl Workspace {
                 move |cx| copy_pane.read(cx).document().to_json_pretty().unwrap_or_default(),
             ));
         } else if !special_open
+            && files::is_base(&self.documents.active)
+            && let Some(base_pane) = self.documents.base_panes.get(&PaneKey::tab(&self.documents.active))
+        {
+            let copy_pane = base_pane.clone();
+            bar = bar.child(crate::ui::copy_document_button(
+                SharedString::from(format!("base-copy-document:{}", self.documents.active)),
+                move |cx| copy_pane.read(cx).document().to_json().unwrap_or_default(),
+            ));
+        } else if !special_open
             && let Some(document) = self.documents.open.get(&self.documents.active)
         {
             let editor = document.editor.clone();
@@ -435,9 +475,11 @@ impl Workspace {
     pub(in crate::workspace) fn render_editor(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let trash_open = self.trash.is_open();
         let graph_open = self.graph.is_open();
+        let database_open = self.database.is_open();
         let document = self.documents.open.get(&self.documents.active);
         let show_background = !trash_open
             && !graph_open
+            && !database_open
             && self.has_visible_background()
             && (self.documents.active.is_empty() || document.is_some());
         let mut area = div()
@@ -452,13 +494,17 @@ impl Workspace {
                 MouseButton::Left,
                 cx.listener(|app, _, _, _| app.documents.clear_reading_focus()),
             );
-        if !self.zen_mode && (!self.documents.tabs.is_empty() || trash_open || graph_open) {
+        if !self.zen_mode && (!self.documents.tabs.is_empty() || trash_open || graph_open || database_open) {
             area = area.child(self.render_editor_tab_bar(show_background, cx));
         }
         if trash_open {
             area = area.child(div().flex_1().min_h_0().child(self.render_trash(window, cx)));
         } else if graph_open {
             area = area.child(div().flex_1().min_h_0().min_w_0().overflow_hidden().child(self.graph.render_global()));
+        } else if database_open {
+            if let Some(instant) = self.database.render_instant() {
+                area = area.child(div().flex_1().min_h_0().min_w_0().overflow_hidden().child(instant));
+            }
         } else if let Some(document) = document {
             if let Some(banner) = self.render_document_status_banner(&self.documents.active, document, cx) {
                 area = area.child(banner);
@@ -473,6 +519,15 @@ impl Workspace {
                         .min_h_0()
                         .overflow_hidden()
                         .child(canvas.clone()),
+                );
+            } else if let Some(base) = self.documents.base_panes.get(&PaneKey::tab(&self.documents.active)) {
+                area = area.child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .min_h_0()
+                        .overflow_hidden()
+                        .child(base.clone()),
                 );
             } else {
                 area = area.child(self.render_code_editor_surface(

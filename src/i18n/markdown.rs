@@ -83,9 +83,6 @@ pub const SAVE_ANNOTATION: BiText = BiText::new("保存批注", "Save annotation
 pub const LOADING_MORE_CONTENT: BiText = BiText::new("正在加载后续内容…", "Loading remaining content…");
 
 // Front Matter inline editing
-pub const FM_TYPE_TEXT: BiText = BiText::new("文本", "Text");
-pub const FM_TYPE_LIST: BiText = BiText::new("列表", "List");
-pub const FM_TYPE_BOOL: BiText = BiText::new("复选框", "Checkbox");
 pub const FM_DELETE_ROW: BiText = BiText::new("删除该行", "Delete property");
 pub const FM_ADD_PROPERTY: BiText = BiText::new("添加属性", "Add property");
 pub const FM_ADD_ITEM_PLACEHOLDER: BiText = BiText::new("添加…", "Add…");

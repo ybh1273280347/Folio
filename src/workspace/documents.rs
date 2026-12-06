@@ -18,6 +18,7 @@ use gpui_kit::{
 use std::{collections::{BTreeMap, BTreeSet}, io, path::{Path, PathBuf}, time::{Duration, Instant}};
 use crate::annotations::{self, AnnotationItem, Failure};
 use crate::canvas::{CanvasEvent, CanvasPane};
+use crate::database::DatabasePane;
 use crate::drawio::{DrawioPane, DrawioPaneEvent};
 use crate::markdown::{MarkdownEvent, MarkdownPane};
 use crate::pdf::{PdfPane, PdfPaneEvent};
@@ -102,12 +103,14 @@ pub(super) struct Documents {
     reading_editors: BTreeMap<String, (Entity<EditorState>, Subscription)>,
     markdown_panes: BTreeMap<PaneKey, Entity<MarkdownPane>>,
     canvas_panes: BTreeMap<PaneKey, Entity<CanvasPane>>,
+    pub(super) base_panes: BTreeMap<PaneKey, Entity<DatabasePane>>,
     pdf_panes: BTreeMap<PaneKey, Entity<PdfPane>>,
     html_panes: BTreeMap<PaneKey, Entity<HtmlPane>>,
     drawio_panes: BTreeMap<PaneKey, Entity<DrawioPane>>,
     image_panes: BTreeMap<PaneKey, Entity<crate::image::ImagePane>>,
     markdown_changed: BTreeSet<String>,
     canvas_changed: BTreeSet<String>,
+    base_changed: BTreeSet<String>,
     active_canvas_backlinks: Vec<crate::canvas::CanvasBacklink>,
     active_markdown_backlinks: Vec<crate::markdown::links::MarkdownBacklink>,
     pending_canvas_insert: Option<PendingCanvasInsert>,
@@ -197,6 +200,19 @@ impl Documents {
             .or_else(|| self.canvas_panes.get(&PaneKey::reading(path)))
     }
 
+    pub(super) fn base_pane(&self, path: &str) -> Option<&Entity<DatabasePane>> {
+        self.base_panes
+            .get(&PaneKey::tab(path))
+            .or_else(|| self.base_panes.get(&PaneKey::reading(path)))
+    }
+
+    pub(super) fn path_for_full_path(&self, full: &Path) -> Option<String> {
+        self.open
+            .iter()
+            .find(|(_, doc)| doc.path == full)
+            .map(|(k, _)| k.clone())
+    }
+
     pub(super) fn active_canvas(&self) -> Option<(String, &Entity<CanvasPane>)> {
         if let Some(pane) = self.canvas_panes.get(&PaneKey::tab(&self.active)) {
             return Some((self.active.clone(), pane));
@@ -238,6 +254,12 @@ impl Documents {
         }
     }
 
+    pub(super) fn notify_markdown_panes(&self, cx: &mut App) {
+        for pane in self.markdown_panes.values() {
+            pane.update(cx, |_, cx| cx.notify());
+        }
+    }
+
     pub(super) fn apply_editor_appearance(&self, previous: &AppSettings, settings: &AppSettings, window: &mut Window, cx: &mut App) {
         if previous.show_line_numbers != settings.show_line_numbers {
             for document in self.open.values() {
@@ -268,6 +290,9 @@ impl Documents {
             pane.update(cx, |pane, cx| pane.refresh_locale(window, cx));
         }
         for pane in self.pdf_panes.values() {
+            pane.update(cx, |pane, cx| pane.refresh_locale(window, cx));
+        }
+        for pane in self.base_panes.values() {
             pane.update(cx, |pane, cx| pane.refresh_locale(window, cx));
         }
     }
@@ -335,6 +360,8 @@ impl Documents {
     fn source_changed(&mut self, path: &str) {
         if files::is_canvas(path) {
             self.canvas_changed.insert(path.to_owned());
+        } else if files::is_base(path) {
+            self.base_changed.insert(path.to_owned());
         } else if files::is_markdown(path) {
             self.markdown_changed.insert(path.to_owned());
         }
@@ -392,6 +419,22 @@ impl Workspace {
             for role in [PaneRole::Tab, PaneRole::Reading] {
                 if let Some(pane) = self.documents.canvas_panes.get(&PaneKey::new(path, role)) {
                     pane.update(cx, |pane, cx| pane.sync_text(document.buffer.text(), cx));
+                }
+            }
+        }
+    }
+
+    pub(super) fn edit_base_document(&mut self, path: &str, text: String, cx: &mut Context<Self>) {
+        self.edit_document(path, text);
+        self.documents.base_changed.remove(path);
+        self.sync_base_panes(path, cx);
+    }
+
+    fn sync_base_panes(&self, path: &str, cx: &mut Context<Self>) {
+        if let Some(document) = self.documents.open.get(path) {
+            for role in [PaneRole::Tab, PaneRole::Reading] {
+                if let Some(pane) = self.documents.base_panes.get(&PaneKey::new(path, role)) {
+                    pane.update(cx, |pane, cx| pane.sync_json(document.buffer.text(), cx));
                 }
             }
         }
@@ -609,6 +652,7 @@ impl Workspace {
         self.documents.image_panes.remove(key);
         self.documents.markdown_panes.remove(key);
         self.documents.canvas_panes.remove(key);
+        self.documents.base_panes.remove(key);
         if key.role == PaneRole::Reading {
             self.documents.reading_editors.remove(&key.path);
         }
@@ -624,11 +668,13 @@ impl Workspace {
         self.documents.reading_pane_initial_widths.remove(path);
         self.documents.tabs.retain(|tab| tab != path);
         self.documents.canvas_changed.remove(path);
+        self.documents.base_changed.remove(path);
         self.documents.markdown_changed.remove(path);
         self.documents.clear_reading_focus_for(path);
         if files::is_canvas(path) {
             self.refresh_active_canvas_backlinks();
         }
+        self.mark_database_dirty(cx);
     }
 
     pub(super) fn invalidate_document_tree(&mut self) {
@@ -661,9 +707,11 @@ impl Workspace {
         self.documents.reading_pane_initial_widths.clear();
         self.documents.markdown_panes.clear();
         self.documents.canvas_panes.clear();
+        self.documents.base_panes.clear();
         self.documents.clear_reading_focus();
         self.documents.markdown_changed.clear();
         self.documents.canvas_changed.clear();
+        self.documents.base_changed.clear();
     }
 
     pub(super) fn prepare_standalone_file(&mut self, path: &Path) -> io::Result<ProjectFile> {
@@ -839,6 +887,7 @@ impl Workspace {
     ) -> io::Result<()> {
         self.trash.dismiss();
         self.graph.dismiss();
+        self.database.dismiss();
         self.documents.clear_reading_focus();
         let tab = PaneKey::tab(&file.path);
         self.mount_document_pane(&tab, window, cx)?;
@@ -855,6 +904,8 @@ impl Workspace {
             if let Some(pane) = self.documents.markdown_panes.get(&tab) {
                 pane.update(cx, |pane, cx| pane.focus(window, cx));
             } else if let Some(pane) = self.documents.canvas_panes.get(&tab) {
+                pane.update(cx, |pane, cx| pane.focus(window, cx));
+            } else if let Some(pane) = self.documents.base_panes.get(&tab) {
                 pane.update(cx, |pane, cx| pane.focus(window, cx));
             } else if let Some(document) = self.documents.open.get(&file.path) {
                 document.editor.update(cx, |editor, cx| editor.focus(window, cx));
@@ -1070,6 +1121,9 @@ impl Workspace {
         if kind == FileKind::Canvas && !self.documents.canvas_panes.contains_key(key) {
             self.add_canvas_pane(path, key.role == PaneRole::Reading, window, cx);
         }
+        if kind == FileKind::Base && !self.documents.base_panes.contains_key(key) {
+            self.add_base_pane(path, key.role == PaneRole::Reading, window, cx);
+        }
         if kind == FileKind::Text
             && key.role == PaneRole::Reading
             && !self.documents.reading_editors.contains_key(path)
@@ -1156,6 +1210,34 @@ impl Workspace {
         self.sync_canvas_index_from_text(path, &saved_text, cx);
     }
 
+    fn add_base_pane(
+        &mut self,
+        path: &str,
+        reading: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let text = self.documents.open[path].buffer.text().to_owned();
+        let full = self.documents.open[path].path.clone();
+        let pane = cx.new(|cx| DatabasePane::new_file(&text, full, window, cx));
+        self.subscribe_base_pane(&pane, window, cx);
+        self.ensure_project_property_schemas_loaded();
+        let rows = self.database.cached_rows();
+        let schemas = self.database.cached_schemas();
+        let tags = self.tags.snapshot().clone();
+        pane.update(cx, |pane, cx| {
+            pane.set_project_schemas(schemas, cx);
+            if !rows.is_empty() {
+                pane.set_rows(rows, tags, cx);
+            }
+        });
+        self.documents.base_panes.insert(
+            PaneKey::new(path, if reading { PaneRole::Reading } else { PaneRole::Tab }),
+            pane,
+        );
+        self.mark_database_dirty(cx);
+    }
+
     fn add_markdown_pane(
         &mut self,
         path: &str,
@@ -1164,6 +1246,7 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         // Restored and newly opened tabs and reading panes all typeset the mounted document here.
+        self.ensure_project_property_schemas_loaded();
         let text = self.documents.open[path].buffer.text().to_owned();
         let full = self.documents.open[path].path.clone();
         let project_root = self.projects.directory().map(|project| PathBuf::from(&project.folder));
@@ -1171,6 +1254,8 @@ impl Workspace {
         let math = self.math.clone();
         let workspace = cx.weak_entity();
         let tag_workspace = cx.weak_entity();
+        let schema_list_ws = cx.weak_entity();
+        let schema_upsert_ws = cx.weak_entity();
         let pane = cx.new(|cx| {
             MarkdownPane::new(text, full, settings, math, reading, window, cx)
                 .with_project_files(project_root, Box::new(move |cx| {
@@ -1191,6 +1276,22 @@ impl Workspace {
                         .unwrap_or(crate::ui::TAG_COLORS[0]);
                     Some((bg, fg))
                 }))
+                .with_property_schemas(crate::markdown::frontmatter::PropertySchemaBridge {
+                    list: std::sync::Arc::new(move |cx| {
+                        schema_list_ws
+                            .upgrade()
+                            .map(|app| app.read(cx).project_property_schemas())
+                            .unwrap_or_default()
+                    }),
+                    upsert: std::sync::Arc::new(move |schema, cx| {
+                        let ws = schema_upsert_ws.clone();
+                        cx.defer(move |cx| {
+                            let _ = ws.update(cx, |app, cx| {
+                                app.upsert_project_property_schema(schema, cx);
+                            });
+                        });
+                    }),
+                })
         });
         if self.has_visible_background() {
             pane.update(cx, |pane, cx| pane.set_backdrop_visible(true, cx));
@@ -1340,6 +1441,7 @@ impl Workspace {
                     self.sync_markdown_links_from_text(path, &saved_text, cx);
                     self.sync_tags_from_markdown_text(path, &saved_text, cx);
                     self.refresh_active_markdown_backlinks(cx);
+                    self.mark_database_dirty(cx);
                 }
                 self.schedule_rag_sync();
                 cx.notify();
@@ -1516,6 +1618,8 @@ impl Workspace {
             pane.update(cx, |pane, cx| pane.focus(window, cx));
         } else if let Some(pane) = self.documents.canvas_panes.get(&PaneKey::tab(path)) {
             pane.update(cx, |pane, cx| pane.focus(window, cx));
+        } else if let Some(pane) = self.documents.base_panes.get(&PaneKey::tab(path)) {
+            pane.update(cx, |pane, cx| pane.focus(window, cx));
         } else if let Some(document) = self.documents.open.get(path) {
             document.editor.update(cx, |editor, cx| editor.focus(window, cx));
         } else {
@@ -1526,6 +1630,7 @@ impl Workspace {
 
     pub(super) fn select_tab_from_tree(&mut self, path: &str, focus_editor: bool, window: &mut Window, cx: &mut Context<Self>) {
         self.graph.dismiss();
+        self.database.dismiss();
         self.documents.active = path.to_owned();
         self.sync_graph_active_document(path, cx);
         self.refresh_active_backlinks(cx);
@@ -1541,11 +1646,16 @@ impl Workspace {
     }
 
     pub(super) fn activate_tab(&mut self, path: &str, window: &mut Window, cx: &mut Context<Self>) {
-        if self.documents.active == path && !self.trash.is_open() && !self.graph.is_open() {
+        if self.documents.active == path
+            && !self.trash.is_open()
+            && !self.graph.is_open()
+            && !self.database.is_open()
+        {
             return;
         }
         self.trash.dismiss();
         self.graph.dismiss();
+        self.database.dismiss();
         self.documents.clear_reading_focus();
         self.documents.active = path.to_owned();
         self.sync_graph_active_document(path, cx);
@@ -1793,6 +1903,7 @@ impl Workspace {
         }
         if refresh_tree || !changed.is_empty() {
             self.schedule_rag_sync();
+            self.mark_database_dirty(cx);
         }
         self.documents.document_watch.tree = false;
         let mut updated_sources = Vec::new();
@@ -1811,7 +1922,7 @@ impl Workspace {
                 Err(error) => return Err(error),
             };
             if document.buffer.observe_disk(disk) {
-                if !files::is_markdown(path) && !files::is_canvas(path) {
+                if !files::is_markdown(path) && !files::is_canvas(path) && !files::is_base(path) {
                     document.reload_editors(self.documents.reading_editors.get(path), window, cx);
                 }
                 updated_sources.push(path.clone());
@@ -1872,6 +1983,9 @@ impl Workspace {
         }
         for path in std::mem::take(&mut self.documents.canvas_changed) {
             self.sync_canvas_panes(&path, cx);
+        }
+        for path in std::mem::take(&mut self.documents.base_changed) {
+            self.sync_base_panes(&path, cx);
         }
         let events: Vec<_> = self.documents.document_watch.transport
             .iter()
@@ -2026,6 +2140,7 @@ impl Workspace {
         self.relocate_rag_paths(moves, is_folder, cx);
         self.relocate_canvas_links(moves, is_folder, cx);
         self.relocate_markdown_links(moves, is_folder, window, cx);
+        self.relocate_database_properties(moves, is_folder, cx);
     }
 
     pub(super) fn relocate_file_state(&mut self, key: &str, renamed: &str, window: &mut Window, cx: &mut Context<Self>) {
@@ -2044,7 +2159,7 @@ impl Workspace {
             && new_kind.is_text()
         {
             document.path = full.clone();
-            if matches!(old_kind, FileKind::Markdown | FileKind::Canvas)
+            if matches!(old_kind, FileKind::Markdown | FileKind::Canvas | FileKind::Base)
                 && new_kind == FileKind::Text
             {
                 // The dormant code editor must start from the live Markdown or canvas draft.
@@ -2084,6 +2199,12 @@ impl Workspace {
                 pane.update(cx, |pane, cx| pane.set_path(full.clone(), cx));
                 self.documents.canvas_panes.insert(new_key.clone(), pane);
             }
+            if let Some(pane) = self.documents.base_panes.remove(&old_key)
+                && new_kind == FileKind::Base
+            {
+                pane.update(cx, |pane, cx| pane.set_path(full.clone(), cx));
+                self.documents.base_panes.insert(new_key.clone(), pane);
+            }
             if let Some(pane) = self.documents.image_panes.remove(&old_key)
                 && new_kind == FileKind::Image
             {
@@ -2122,6 +2243,9 @@ impl Workspace {
         if self.documents.canvas_changed.remove(key) {
             self.documents.canvas_changed.insert(renamed.clone());
         }
+        if self.documents.base_changed.remove(key) {
+            self.documents.base_changed.insert(renamed.clone());
+        }
     }
 
     pub(super) fn open_reading_pane(
@@ -2154,6 +2278,8 @@ impl Workspace {
             if let Some(pane) = self.documents.markdown_panes.get(&key) {
                 pane.update(cx, |pane, cx| pane.focus(window, cx));
             } else if let Some(pane) = self.documents.canvas_panes.get(&key) {
+                pane.update(cx, |pane, cx| pane.focus(window, cx));
+            } else if let Some(pane) = self.documents.base_panes.get(&key) {
                 pane.update(cx, |pane, cx| pane.focus(window, cx));
             } else if let Some((editor, _)) = self.documents.reading_editors.get(&file.path) {
                 editor.update(cx, |editor, cx| editor.focus(window, cx));
@@ -2201,6 +2327,7 @@ impl Workspace {
         let markdown = self.documents.markdown_panes.get(&key);
         let html = self.documents.html_panes.get(&key);
         let canvas = self.documents.canvas_panes.get(&key);
+        let base = self.documents.base_panes.get(&key);
         let reading_editor = self.documents.reading_editors.get(path).map(|(editor, _)| editor);
         let document = self.documents.open.get(path);
         let show_background =
@@ -2431,6 +2558,12 @@ impl Workspace {
                 SharedString::from(format!("reading-canvas-copy-{path}")),
                 move |cx| copy_pane.read(cx).document().to_json_pretty().unwrap_or_default(),
             ));
+        } else if let Some(base_pane) = base {
+            let copy_pane = base_pane.clone();
+            titlebar = titlebar.child(crate::ui::copy_document_button(
+                SharedString::from(format!("reading-base-copy-{path}")),
+                move |cx| copy_pane.read(cx).document().to_json().unwrap_or_default(),
+            ));
         } else if let Some(editor) = reading_editor {
             let editor = editor.clone();
             titlebar = titlebar.child(crate::ui::copy_document_button(
@@ -2446,6 +2579,8 @@ impl Workspace {
             pane = pane.child(div().flex_1().min_h_0().child(markdown.clone()));
         } else if let Some(canvas) = canvas {
             pane = pane.child(div().flex_1().min_h_0().child(canvas.clone()));
+        } else if let Some(base) = base {
+            pane = pane.child(div().flex_1().min_h_0().child(base.clone()));
         } else if let (Some(editor), Some(document)) = (reading_editor, document) {
             if let Some(banner) = self.render_document_status_banner(path, document, cx) {
                 pane = pane.child(banner);

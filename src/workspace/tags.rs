@@ -138,7 +138,7 @@ fn tag_control(id: impl Into<ElementId>, icon: IconName, title: &'static str) ->
 }
 
 impl Workspace {
-    fn tag_store(&self) -> io::Result<Store> {
+    pub(super) fn tag_store(&self) -> io::Result<Store> {
         match self.projects.directory() {
             Some(project) => Ok(Store::project(Path::new(&project.folder))),
             None => Store::loose(),
@@ -206,6 +206,7 @@ impl Workspace {
     fn use_tag_snapshot(&mut self, snapshot: Snapshot, cx: &mut Context<Self>) {
         self.tags.snapshot = snapshot;
         self.mark_graph_dirty(cx);
+        self.mark_database_dirty(cx);
         if self.projects.directory().is_none() {
             // Tagged loose files remain discoverable after closing their tabs.
             let paths: Vec<_> = self
