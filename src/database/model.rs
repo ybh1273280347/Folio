@@ -628,24 +628,15 @@ impl BaseDocument {
     ) {
         for existing in &mut self.properties {
             if let Some(proj) = project_schemas.iter().find(|s| s.key == existing.key) {
-                for opt in &proj.options {
-                    if !existing.options.iter().any(|o| o.value == opt.value) {
-                        existing.options.push(opt.clone());
-                    }
-                }
+                *existing = proj.clone();
             }
         }
 
-        let matching_rows: Vec<&DocumentRow> = rows
-            .iter()
-            .filter(|row| row_matches_source(row, &self.source))
-            .collect();
-
-        let mut observed_by_key: BTreeMap<String, Vec<&CellValue>> = BTreeMap::new();
-        for row in &matching_rows {
+        let mut observed_by_key: BTreeMap<&str, Vec<&CellValue>> = BTreeMap::new();
+        for row in rows.iter().filter(|row| row_matches_source(row, &self.source)) {
             for (key, val) in &row.properties {
                 if !val.is_empty() {
-                    observed_by_key.entry(key.clone()).or_default().push(val);
+                    observed_by_key.entry(key).or_default().push(val);
                 }
             }
         }
@@ -653,7 +644,7 @@ impl BaseDocument {
         // First update options for existing Select/MultiSelect schemas.
         for schema in &mut self.properties {
             if matches!(schema.ty, PropertyType::Select | PropertyType::MultiSelect)
-                && let Some(vals) = observed_by_key.get(&schema.key)
+                && let Some(vals) = observed_by_key.remove(schema.key.as_str())
             {
                 for val in vals {
                     match val {
@@ -759,6 +750,10 @@ pub enum CellValue {
     List(Vec<String>),
 }
 
+fn parse_finite_number(text: &str) -> Option<f64> {
+    text.trim().parse::<f64>().ok().filter(|number| number.is_finite())
+}
+
 impl CellValue {
     pub fn is_empty(&self) -> bool {
         match self {
@@ -781,8 +776,8 @@ impl CellValue {
 
     pub fn as_number(&self) -> Option<f64> {
         match self {
-            Self::Number(n) => Some(*n),
-            Self::Text(s) => s.trim().parse::<f64>().ok(),
+            Self::Number(n) if n.is_finite() => Some(*n),
+            Self::Text(s) => parse_finite_number(s),
             _ => None,
         }
     }
@@ -812,10 +807,9 @@ impl CellValue {
                     return Self::Empty;
                 }
                 match hint {
-                    Some(PropertyType::Number) => trimmed
-                        .parse::<f64>()
+                    Some(PropertyType::Number) => parse_finite_number(trimmed)
                         .map(Self::Number)
-                        .unwrap_or_else(|_| Self::Text(trimmed.to_owned())),
+                        .unwrap_or_else(|| Self::Text(trimmed.to_owned())),
                     Some(PropertyType::Bool) => {
                         if trimmed.eq_ignore_ascii_case("true") {
                             Self::Bool(true)
@@ -870,10 +864,9 @@ impl CellValue {
         }
         match ty {
             PropertyType::Text | PropertyType::Select => Self::Text(trimmed.to_owned()),
-            PropertyType::Number => trimmed
-                .parse::<f64>()
+            PropertyType::Number => parse_finite_number(trimmed)
                 .map(Self::Number)
-                .unwrap_or_else(|_| Self::Text(trimmed.to_owned())),
+                .unwrap_or_else(|| Self::Text(trimmed.to_owned())),
             PropertyType::Bool => {
                 Self::Bool(trimmed.eq_ignore_ascii_case("true") || trimmed == "1" || trimmed == "是")
             }
@@ -955,11 +948,9 @@ pub fn coerce_cell_for_type(val: &CellValue, ty: Option<PropertyType>) -> CellVa
     match (val, ty) {
         (CellValue::Empty, _) => CellValue::Empty,
         (CellValue::Number(n), PropertyType::Number) => CellValue::Number(*n),
-        (CellValue::Text(s), PropertyType::Number) => s
-            .trim()
-            .parse::<f64>()
+        (CellValue::Text(s), PropertyType::Number) => parse_finite_number(s)
             .map(CellValue::Number)
-            .unwrap_or_else(|_| CellValue::Text(s.clone())),
+            .unwrap_or_else(|| CellValue::Text(s.clone())),
         (CellValue::Bool(b), PropertyType::Bool) => CellValue::Bool(*b),
         (CellValue::Text(s), PropertyType::Bool) => {
             if s.trim().eq_ignore_ascii_case("true") {
@@ -1131,7 +1122,7 @@ fn infer_property_type(key: &str, values: &[&CellValue]) -> PropertyType {
     if texts.iter().all(|t| looks_like_date(t)) {
         return PropertyType::Date;
     }
-    if texts.iter().all(|t| t.trim().parse::<f64>().is_ok()) {
+    if texts.iter().all(|t| parse_finite_number(t).is_some()) {
         return PropertyType::Number;
     }
     let lower = key.to_ascii_lowercase();

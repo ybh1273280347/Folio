@@ -611,8 +611,11 @@ fn compare_cells(a: &CellValue, b: &CellValue, ty: PropertyType) -> Ordering {
     }
     match ty {
         PropertyType::Number => match (a.as_number(), b.as_number()) {
-            (Some(x), Some(y)) => x.partial_cmp(&y).unwrap_or(Ordering::Equal),
-            _ => a
+            (Some(x), Some(y)) => x.partial_cmp(&y).expect("finite database numbers"),
+            // Compare numbers and text in separate ranges to preserve transitivity.
+            (Some(_), None) => Ordering::Less,
+            (None, Some(_)) => Ordering::Greater,
+            (None, None) => a
                 .as_plain_text()
                 .to_lowercase()
                 .cmp(&b.as_plain_text().to_lowercase()),
@@ -868,6 +871,20 @@ mod tests {
                 properties: BTreeMap::new(),
             },
         ]
+    }
+
+    #[test]
+    fn sorts_numbers_and_legacy_text_in_a_consistent_order() {
+        let key = ColumnKey::Property("rating".into());
+        let mut doc = BaseDocument::default();
+        doc.properties.push(PropertySchema::new("rating", PropertyType::Number));
+        doc.active_view_mut().sorts = vec![SortRule { column: key, descending: false }];
+        let mut rows = sample_rows();
+        rows[0].properties.insert("rating".into(), CellValue::Number(10.0));
+        rows[1].properties.insert("rating".into(), CellValue::Text("11x".into()));
+        rows[2].properties.insert("rating".into(), CellValue::Number(2.0));
+        let result = execute_query(&rows[..3], &doc, doc.active_view(), "", &BTreeMap::new());
+        assert_eq!(result.groups[0].row_indices, vec![2, 0, 1]);
     }
 
     #[test]

@@ -1,7 +1,7 @@
 //! SQLite property index (cache for Markdown Frontmatter + durable store for non-Markdown properties).
 
 use std::{
-    collections::{BTreeMap, HashMap, HashSet},
+    collections::{BTreeMap, HashMap},
     fs,
     path::Path,
     time::{SystemTime, UNIX_EPOCH},
@@ -35,8 +35,7 @@ fn ensure_tables(conn: &Connection) -> Result<(), String> {
              updated_at INTEGER NOT NULL,
              PRIMARY KEY (path, prop_key)
          );
-         CREATE INDEX IF NOT EXISTS idx_doc_custom_props_path
-             ON document_custom_properties(path);
+         DROP INDEX IF EXISTS idx_doc_custom_props_path;
          CREATE TABLE IF NOT EXISTS instant_base_views (
              scope_key TEXT PRIMARY KEY,
              doc_json TEXT NOT NULL,
@@ -62,14 +61,14 @@ fn file_stamp(full_path: &Path) -> (i64, i64) {
     let Ok(meta) = fs::metadata(full_path) else {
         return (0, 0);
     };
-    let mtime_ms = meta
+    let mtime_ns = meta
         .modified()
         .ok()
         .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
-        .map(|d| d.as_millis() as i64)
+        .map(|d| d.as_nanos() as i64)
         .unwrap_or(0);
     let size = meta.len() as i64;
-    (mtime_ms, size)
+    (mtime_ns, size)
 }
 
 fn properties_from_markdown_text(text: &str) -> BTreeMap<String, CellValue> {
@@ -133,30 +132,14 @@ fn load_backlink_counts(conn: &Connection) -> HashMap<String, usize> {
 
 /// Scan workspace files, reusing cached Frontmatter parses when mtime/size matches,
 /// reading live drafts for open Markdown editors, and merging non-Markdown custom properties.
-pub fn scan_workspace(
-    root: &Path,
-    files: &[ProjectFile],
-    live_drafts: &BTreeMap<String, String>,
-    tags: &TagSnapshot,
-) -> Result<Vec<DocumentRow>, String> {
-    scan_workspace_with_db(
-        root,
-        &project_metadata_path(root),
-        files,
-        live_drafts,
-        tags,
-    )
-}
-
-pub(crate) fn scan_workspace_with_db(
+pub(crate) fn scan_workspace(
     root: &Path,
     db_path: &Path,
     files: &[ProjectFile],
-    live_drafts: &BTreeMap<String, String>,
+    live_drafts: &BTreeMap<String, &str>,
     tags: &TagSnapshot,
 ) -> Result<Vec<DocumentRow>, String> {
-    let mut conn = open_metadata_index(db_path, true)?
-        .ok_or_else(|| "无法打开项目元数据索引".to_owned())?;
+    let mut conn = open_metadata_index(db_path, true)?.expect("create opens the metadata database");
     ensure_tables(&conn)?;
 
     let tag_names_by_id: HashMap<&str, &str> = tags
@@ -167,7 +150,7 @@ pub(crate) fn scan_workspace_with_db(
     let backlink_counts = load_backlink_counts(&conn);
 
     // Load cached Markdown Frontmatter properties.
-    let mut cached_md: HashMap<String, (i64, i64, BTreeMap<String, CellValue>)> = HashMap::new();
+    let mut cached_md = HashMap::new();
     {
         let mut stmt = conn
             .prepare("SELECT path, mtime_ms, file_size, props_json FROM document_properties_cache")
@@ -182,11 +165,9 @@ pub(crate) fn scan_workspace_with_db(
                 ))
             })
             .map_err(|e| e.to_string())?;
-        for item in rows.flatten() {
-            let (path, mtime_ms, file_size, props_json) = item;
-            if let Ok(props) = serde_json::from_str::<BTreeMap<String, CellValue>>(&props_json) {
-                cached_md.insert(path, (mtime_ms, file_size, props));
-            }
+        for item in rows {
+            let (path, mtime_ms, file_size, props_json) = item.map_err(|e| e.to_string())?;
+            cached_md.insert(path, (mtime_ms, file_size, props_json));
         }
     }
 
@@ -194,7 +175,7 @@ pub(crate) fn scan_workspace_with_db(
     let mut custom_props: HashMap<String, BTreeMap<String, CellValue>> = HashMap::new();
     {
         let mut stmt = conn
-            .prepare("SELECT path, prop_key, value_json FROM document_custom_properties")
+            .prepare("SELECT path, prop_key, value_json FROM document_custom_properties WHERE path NOT LIKE ':trash/%'")
             .map_err(|e| e.to_string())?;
         let rows = stmt
             .query_map([], |row| {
@@ -205,18 +186,21 @@ pub(crate) fn scan_workspace_with_db(
                 ))
             })
             .map_err(|e| e.to_string())?;
-        for item in rows.flatten() {
-            let (path, prop_key, value_json) = item;
-            if let Ok(val) = serde_json::from_str::<CellValue>(&value_json)
-                && !val.is_empty()
-            {
+        for item in rows {
+            let (path, prop_key, value_json) = item.map_err(|e| e.to_string())?;
+            // Older editors could serialize a non-finite number as JSON null.
+            if value_json == r#"{"type":"number","value":null}"# {
+                continue;
+            }
+            let val: CellValue = serde_json::from_str(&value_json)
+                .map_err(|e| format!("{path} / {prop_key}: {e}"))?;
+            if !val.is_empty() {
                 custom_props.entry(path).or_default().insert(prop_key, val);
             }
         }
     }
 
     let mut cache_updates: Vec<(String, i64, i64, String)> = Vec::new();
-    let mut active_md_paths: HashSet<String> = HashSet::new();
     let mut rows = Vec::with_capacity(files.len());
 
     for file in files {
@@ -225,24 +209,25 @@ pub(crate) fn scan_workspace_with_db(
         }
         let rel = file.path.replace('\\', "/");
         let full = root.join(&rel);
-        let (mtime_ms, file_size) = file_stamp(&full);
+        let (mtime_ns, file_size) = file_stamp(&full);
 
         let properties = if file.kind == FileKind::Markdown {
-            active_md_paths.insert(rel.clone());
-            if let Some(draft_text) = live_drafts.get(&rel).or_else(|| live_drafts.get(&file.path)) {
+            let cached = cached_md.remove(&rel);
+            if let Some(draft_text) = live_drafts.get(&rel) {
                 properties_from_markdown_text(draft_text)
-            } else if let Some((c_mtime, c_size, c_props)) = cached_md.get(&rel)
-                && *c_mtime == mtime_ms
-                && *c_size == file_size
+            } else if let Some((c_mtime, c_size, json)) = cached
+                && (c_mtime, c_size) == (mtime_ns, file_size)
+                && let Ok(props) = serde_json::from_str(&json)
             {
-                c_props.clone()
-            } else {
-                let text = fs::read_to_string(&full).unwrap_or_default();
+                props
+            } else if let Ok(text) = fs::read_to_string(&full) {
                 let parsed = properties_from_markdown_text(&text);
-                if let Ok(json) = serde_json::to_string(&parsed) {
-                    cache_updates.push((rel.clone(), mtime_ms, file_size, json));
-                }
+                let json = serde_json::to_string(&parsed).map_err(|e| e.to_string())?;
+                cache_updates.push((rel.clone(), mtime_ns, file_size, json));
                 parsed
+            } else {
+                // A temporarily unreadable file may become readable with the same stamp.
+                BTreeMap::new()
             }
         } else {
             custom_props.remove(&rel).unwrap_or_default()
@@ -268,32 +253,28 @@ pub(crate) fn scan_workspace_with_db(
             title: title_from_rel_path(&rel),
             folder: folder_from_rel_path(&rel),
             kind: file.kind,
-            modified_ms: mtime_ms,
+            modified_ms: mtime_ns / 1_000_000,
             tags: row_tags,
             backlinks,
             properties,
-            path: rel,
+            path: file.path.clone(),
         });
     }
 
-    let stale_cache_paths: Vec<String> = cached_md
-        .keys()
-        .filter(|path| !active_md_paths.contains(*path))
-        .cloned()
-        .collect();
-
-    if !cache_updates.is_empty() || !stale_cache_paths.is_empty() {
+    if !cache_updates.is_empty() || !cached_md.is_empty() {
         let tx = conn
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(|e| e.to_string())?;
-        for path in stale_cache_paths {
+        for path in cached_md.into_keys() {
             tx.execute(
                 "DELETE FROM document_properties_cache WHERE path = ?1",
                 params![path],
             )
             .map_err(|e| e.to_string())?;
         }
-        for (path, mtime_ms, file_size, props_json) in cache_updates {
+        // The legacy column name is retained. Old millisecond stamps miss once on the
+        // first scan, then use the file system's full modification-time precision.
+        for (path, mtime_ns, file_size, props_json) in cache_updates {
             tx.execute(
                 "INSERT INTO document_properties_cache (path, mtime_ms, file_size, props_json)
                  VALUES (?1, ?2, ?3, ?4)
@@ -301,7 +282,7 @@ pub(crate) fn scan_workspace_with_db(
                    mtime_ms = excluded.mtime_ms,
                    file_size = excluded.file_size,
                    props_json = excluded.props_json",
-                params![path, mtime_ms, file_size, props_json],
+                params![path, mtime_ns, file_size, props_json],
             )
             .map_err(|e| e.to_string())?;
         }
@@ -311,71 +292,42 @@ pub(crate) fn scan_workspace_with_db(
     Ok(rows)
 }
 
-/// Set or remove a custom property on a non-Markdown document inside `.folio/metadata.sqlite3`.
-pub fn set_non_md_property(
-    root: &Path,
-    rel_path: &str,
-    prop_key: &str,
-    value: Option<&CellValue>,
-) -> Result<(), String> {
-    set_non_md_property_with_db(&project_metadata_path(root), rel_path, prop_key, value)
-}
-
-pub(crate) fn set_non_md_property_with_db(
+/// Apply all changes for one non-Markdown document in one transaction.
+pub(crate) fn set_non_md_properties(
     db_path: &Path,
-    rel_path: &str,
-    prop_key: &str,
-    value: Option<&CellValue>,
+    path: &str,
+    changes: &[(&str, CellValue)],
 ) -> Result<(), String> {
-    let conn = open_metadata_index(db_path, true)?
-        .ok_or_else(|| "无法打开项目元数据索引".to_owned())?;
+    let mut conn = open_metadata_index(db_path, true)?.expect("create opens the metadata database");
     ensure_tables(&conn)?;
-    let path = rel_path.replace('\\', "/");
-    let key = prop_key.trim();
-    if key.is_empty() {
-        return Ok(());
-    }
-    match value {
-        None => {
-            conn.execute(
+    let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)
+        .map_err(|e| e.to_string())?;
+    let now = now_ms();
+    for (key, value) in changes {
+        if value.is_empty() {
+            tx.execute(
                 "DELETE FROM document_custom_properties WHERE path = ?1 AND prop_key = ?2",
                 params![path, key],
             )
             .map_err(|e| e.to_string())?;
-        }
-        Some(v) if v.is_empty() => {
-            conn.execute(
-                "DELETE FROM document_custom_properties WHERE path = ?1 AND prop_key = ?2",
-                params![path, key],
-            )
-            .map_err(|e| e.to_string())?;
-        }
-        Some(v) => {
-            let json = serde_json::to_string(v).map_err(|e| e.to_string())?;
-            conn.execute(
+        } else {
+            let json = serde_json::to_string(value).map_err(|e| e.to_string())?;
+            tx.execute(
                 "INSERT INTO document_custom_properties (path, prop_key, value_json, updated_at)
                  VALUES (?1, ?2, ?3, ?4)
                  ON CONFLICT(path, prop_key) DO UPDATE SET
                    value_json = excluded.value_json,
                    updated_at = excluded.updated_at",
-                params![path, key, json, now_ms()],
+                params![path, key, json, now],
             )
             .map_err(|e| e.to_string())?;
         }
     }
-    Ok(())
+    tx.commit().map_err(|e| e.to_string())
 }
 
 /// Relocate cached and durable custom properties when files or folders move/rename.
-pub fn relocate_paths(
-    root: &Path,
-    moves: &[(String, String)],
-    is_folder: bool,
-) -> Result<(), String> {
-    relocate_paths_with_db(&project_metadata_path(root), moves, is_folder)
-}
-
-pub(crate) fn relocate_paths_with_db(
+pub(crate) fn relocate_paths(
     db_path: &Path,
     moves: &[(String, String)],
     is_folder: bool,
@@ -391,7 +343,8 @@ pub(crate) fn relocate_paths_with_db(
         .transaction_with_behavior(TransactionBehavior::Immediate)
         .map_err(|e| e.to_string())?;
 
-    let cache_paths: Vec<String> = {
+    let exact_paths = || moves.iter().map(|(old, _)| old.replace('\\', "/")).collect::<Vec<_>>();
+    let cache_paths: Vec<String> = if is_folder {
         let mut stmt = tx
             .prepare("SELECT path FROM document_properties_cache")
             .map_err(|e| e.to_string())?;
@@ -401,23 +354,22 @@ pub(crate) fn relocate_paths_with_db(
         mapped
             .collect::<rusqlite::Result<Vec<_>>>()
             .map_err(|e| e.to_string())?
+    } else {
+        exact_paths()
     };
     for old_path in cache_paths {
-        if let Some(new_path) = files::remap_project_path(&old_path, moves, is_folder) {
+        if let Some(new_path) = files::remap_project_path(&old_path, moves, is_folder)
+            && new_path != old_path
+        {
             tx.execute(
-                "DELETE FROM document_properties_cache WHERE path = ?1",
-                params![new_path],
-            )
-            .map_err(|e| e.to_string())?;
-            tx.execute(
-                "UPDATE document_properties_cache SET path = ?1 WHERE path = ?2",
+                "UPDATE OR REPLACE document_properties_cache SET path = ?1 WHERE path = ?2",
                 params![new_path, old_path],
             )
             .map_err(|e| e.to_string())?;
         }
     }
 
-    let custom_paths: Vec<String> = {
+    let custom_paths: Vec<String> = if is_folder {
         let mut stmt = tx
             .prepare("SELECT DISTINCT path FROM document_custom_properties")
             .map_err(|e| e.to_string())?;
@@ -427,12 +379,17 @@ pub(crate) fn relocate_paths_with_db(
         mapped
             .collect::<rusqlite::Result<Vec<_>>>()
             .map_err(|e| e.to_string())?
+    } else {
+        exact_paths()
     };
     for old_path in custom_paths {
-        if let Some(new_path) = files::remap_project_path(&old_path, moves, is_folder) {
+        if let Some(new_path) = files::remap_project_path(&old_path, moves, is_folder)
+            && new_path != old_path
+        {
             tx.execute(
-                "DELETE FROM document_custom_properties WHERE path = ?1",
-                params![new_path],
+                "DELETE FROM document_custom_properties WHERE path = ?1
+                 AND EXISTS (SELECT 1 FROM document_custom_properties WHERE path = ?2)",
+                params![new_path, old_path],
             )
             .map_err(|e| e.to_string())?;
             tx.execute(
@@ -446,15 +403,17 @@ pub(crate) fn relocate_paths_with_db(
     tx.commit().map_err(|e| e.to_string())
 }
 
-/// Remove property records for permanently deleted files.
-pub fn delete_paths(root: &Path, paths: &[String]) -> Result<(), String> {
-    delete_paths_with_db(&project_metadata_path(root), paths)
+/// A trash key cannot be a real project path. Keep each copy independently of later files
+/// that occupy the same path, while retaining the existing custom property table format.
+pub(crate) fn trash_properties(db: &Path, path: &str, id: &str) -> Result<(), String> {
+    relocate_paths(db, &[(path.to_owned(), format!(":trash/{id}"))], false)
 }
 
-pub(crate) fn delete_paths_with_db(db_path: &Path, paths: &[String]) -> Result<(), String> {
-    if paths.is_empty() {
-        return Ok(());
-    }
+pub(crate) fn restore_trashed_properties(db: &Path, id: &str, path: &str) -> Result<(), String> {
+    relocate_paths(db, &[(format!(":trash/{id}"), path.to_owned())], false)
+}
+
+pub(crate) fn purge_trashed_properties(db_path: &Path, id: &str) -> Result<(), String> {
     let Some(mut conn) = open_metadata_index(db_path, false)? else {
         return Ok(());
     };
@@ -462,19 +421,11 @@ pub(crate) fn delete_paths_with_db(db_path: &Path, paths: &[String]) -> Result<(
     let tx = conn
         .transaction_with_behavior(TransactionBehavior::Immediate)
         .map_err(|e| e.to_string())?;
-    for raw in paths {
-        let path = raw.replace('\\', "/");
-        tx.execute(
-            "DELETE FROM document_properties_cache WHERE path = ?1",
-            params![path],
-        )
+    let path = format!(":trash/{id}");
+    tx.execute("DELETE FROM document_properties_cache WHERE path = ?1", [&path])
         .map_err(|e| e.to_string())?;
-        tx.execute(
-            "DELETE FROM document_custom_properties WHERE path = ?1",
-            params![path],
-        )
+    tx.execute("DELETE FROM document_custom_properties WHERE path = ?1", [&path])
         .map_err(|e| e.to_string())?;
-    }
     tx.commit().map_err(|e| e.to_string())
 }
 
@@ -506,19 +457,14 @@ pub(crate) fn load_instant_view_with_db(
     BaseDocument::from_json(&json).map(Some)
 }
 
-pub fn save_instant_view(root: &Path, scope_key: &str, doc: &BaseDocument) -> Result<(), String> {
-    save_instant_view_with_db(&project_metadata_path(root), scope_key, doc)
-}
-
-pub(crate) fn save_instant_view_with_db(
-    db_path: &Path,
+pub(crate) fn save_instant_view(
+    root: &Path,
     scope_key: &str,
-    doc: &BaseDocument,
+    json: &str,
 ) -> Result<(), String> {
-    let conn = open_metadata_index(db_path, true)?
-        .ok_or_else(|| "无法打开项目元数据索引".to_owned())?;
+    let conn = open_metadata_index(&project_metadata_path(root), true)?
+        .expect("create opens the metadata database");
     ensure_tables(&conn)?;
-    let json = doc.to_json()?;
     conn.execute(
         "INSERT INTO instant_base_views (scope_key, doc_json, updated_at)
          VALUES (?1, ?2, ?3)
@@ -549,16 +495,11 @@ pub(crate) fn load_project_schemas_from_db(db_path: &Path) -> Result<Vec<Propert
         .query_map([], |row| row.get::<_, String>(0))
         .map_err(|e| e.to_string())?;
     let mut schemas = Vec::new();
-    for raw in rows.flatten() {
-        if let Ok(schema) = serde_json::from_str::<PropertySchema>(&raw) {
-            schemas.push(schema);
-        }
+    for raw in rows {
+        let raw = raw.map_err(|e| e.to_string())?;
+        schemas.push(serde_json::from_str(&raw).map_err(|e| e.to_string())?);
     }
     Ok(schemas)
-}
-
-pub fn upsert_project_schema(root: &Path, schema: &PropertySchema) -> Result<(), String> {
-    upsert_project_schemas(root, std::slice::from_ref(schema))
 }
 
 pub fn upsert_project_schemas(root: &Path, schemas: &[PropertySchema]) -> Result<(), String> {
@@ -572,8 +513,7 @@ pub(crate) fn upsert_project_schemas_with_db(
     if schemas.is_empty() {
         return Ok(());
     }
-    let mut conn = open_metadata_index(db_path, true)?
-        .ok_or_else(|| "无法打开项目元数据索引".to_owned())?;
+    let mut conn = open_metadata_index(db_path, true)?.expect("create opens the metadata database");
     ensure_tables(&conn)?;
     let tx = conn
         .transaction_with_behavior(TransactionBehavior::Immediate)
@@ -616,15 +556,10 @@ mod tests {
         fs::write(root.join("papers/b.pdf"), b"%PDF-1.4").unwrap();
 
         let db = project_metadata_path(root);
-        set_non_md_property_with_db(
-            &db,
-            "papers/b.pdf",
-            "status",
-            Some(&CellValue::Text("待读".into())),
-        )
-        .unwrap();
-        set_non_md_property_with_db(&db, "papers/b.pdf", "year", Some(&CellValue::Number(2025.0)))
-            .unwrap();
+        set_non_md_properties(&db, "papers/b.pdf", &[
+            ("status", CellValue::Text("待读".into())),
+            ("year", CellValue::Number(2025.0)),
+        ]).unwrap();
 
         let files = vec![
             ProjectFile {
@@ -645,7 +580,7 @@ mod tests {
         tags.assigned
             .insert("papers/a.md".into(), vec!["t1".into()]);
 
-        let rows = scan_workspace_with_db(root, &db, &files, &BTreeMap::new(), &tags).unwrap();
+        let rows = scan_workspace(root, &db, &files, &BTreeMap::new(), &tags).unwrap();
         assert_eq!(rows.len(), 2);
         let row_a = rows.iter().find(|r| r.path == "papers/a.md").unwrap();
         assert_eq!(
@@ -663,13 +598,12 @@ mod tests {
         assert_eq!(row_b.properties.get("year"), Some(&CellValue::Number(2025.0)));
 
         // Live draft overrides disk Frontmatter without mutating disk cache.
-        let mut drafts = BTreeMap::new();
-        drafts.insert(
+        let drafts = BTreeMap::from([(
             "papers/a.md".into(),
-            "---\nstatus: 精读中\n---\n\n# A\n".into(),
-        );
+            "---\nstatus: 精读中\n---\n\n# A\n",
+        )]);
         let rows_with_draft =
-            scan_workspace_with_db(root, &db, &files, &drafts, &tags).unwrap();
+            scan_workspace(root, &db, &files, &drafts, &tags).unwrap();
         let row_a_draft = rows_with_draft
             .iter()
             .find(|r| r.path == "papers/a.md")
@@ -680,13 +614,13 @@ mod tests {
         );
 
         // Relocate folder updates non-MD custom properties cleanly.
-        relocate_paths_with_db(&db, &[("papers".into(), "archive".into())], true).unwrap();
+        relocate_paths(&db, &[("papers".into(), "archive".into())], true).unwrap();
         let moved_files = vec![ProjectFile {
             path: "archive/b.pdf".into(),
             kind: FileKind::Pdf,
         }];
         let moved_rows =
-            scan_workspace_with_db(root, &db, &moved_files, &BTreeMap::new(), &tags).unwrap();
+            scan_workspace(root, &db, &moved_files, &BTreeMap::new(), &tags).unwrap();
         assert_eq!(
             moved_rows[0].properties.get("status"),
             Some(&CellValue::Text("待读".into()))
@@ -695,7 +629,7 @@ mod tests {
         // Instant view round-trip.
         let mut instant = BaseDocument::default_for_folder(Some("archive"));
         instant.source.file_kinds = vec!["pdf".into()];
-        save_instant_view_with_db(&db, "folder:archive", &instant).unwrap();
+        save_instant_view(root, "folder:archive", &instant.to_json().unwrap()).unwrap();
         let loaded = load_instant_view_with_db(&db, "folder:archive")
             .unwrap()
             .unwrap();
@@ -708,5 +642,37 @@ mod tests {
         upsert_project_schemas_with_db(&db, &[status_schema.clone()]).unwrap();
         let loaded_schemas = load_project_schemas_from_db(&db).unwrap();
         assert_eq!(loaded_schemas, vec![status_schema]);
+    }
+
+    #[test]
+    fn trash_id_keeps_properties_separate_from_a_replacement_at_the_same_path() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let db = project_metadata_path(root);
+        let original = CellValue::Text("original".into());
+        let replacement = CellValue::Text("replacement".into());
+        let files = [ProjectFile { path: "note.pdf".into(), kind: FileKind::Pdf }];
+        let tags = TagSnapshot::default();
+        set_non_md_properties(&db, "note.pdf", &[("status", original.clone())]).unwrap();
+        trash_properties(&db, "note.pdf", "first").unwrap();
+        let rows = scan_workspace(root, &db, &files, &BTreeMap::new(), &tags).unwrap();
+        assert_eq!(rows[0].properties.get("status"), None);
+
+        set_non_md_properties(&db, "note.pdf", &[("status", replacement.clone())]).unwrap();
+        restore_trashed_properties(&db, "first", "note-restored.pdf").unwrap();
+        trash_properties(&db, "note-restored.pdf", "second").unwrap();
+        purge_trashed_properties(&db, "first").unwrap();
+        restore_trashed_properties(&db, "second", "note-restored.pdf").unwrap();
+        let restored = [files[0].clone(), ProjectFile { path: "note-restored.pdf".into(), kind: FileKind::Pdf }];
+        let rows = scan_workspace(root, &db, &restored, &BTreeMap::new(), &tags).unwrap();
+        assert_eq!(rows[0].properties.get("status"), Some(&replacement));
+        assert_eq!(rows[1].properties.get("status"), Some(&original));
+
+        trash_properties(&db, "note-restored.pdf", "third").unwrap();
+        purge_trashed_properties(&db, "third").unwrap();
+        restore_trashed_properties(&db, "third", "note-restored.pdf").unwrap();
+        let rows = scan_workspace(root, &db, &restored, &BTreeMap::new(), &tags).unwrap();
+        assert_eq!(rows[0].properties.get("status"), Some(&replacement));
+        assert_eq!(rows[1].properties.get("status"), None);
     }
 }

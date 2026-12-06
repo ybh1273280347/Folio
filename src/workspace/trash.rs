@@ -503,7 +503,6 @@ impl Workspace {
             return;
         }
         self.cancel_in_flight_sync();
-        let mut purged_paths = Vec::new();
         for id in ids {
             if let Some(entry) = self
                 .trash
@@ -516,15 +515,9 @@ impl Workspace {
                     self.report(error, cx);
                     return;
                 }
-                if self.projects.directory().is_some_and(|p| p.id == entry.project_id) {
-                    purged_paths.push(entry.relative.clone());
-                }
                 self.trash.entries.retain(|entry| entry.id != id);
                 self.trash.selected.remove(&id);
             }
-        }
-        if !purged_paths.is_empty() {
-            self.delete_database_properties_for_purged(&purged_paths, cx);
         }
         cx.notify();
     }

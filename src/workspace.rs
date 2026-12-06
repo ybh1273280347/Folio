@@ -1,6 +1,7 @@
 //! Window composition, actions and orchestration across Workspace submodules.
 mod appearance;
 mod build;
+#[path = "database/workspace.rs"]
 mod database;
 mod dialogs;
 mod documents;

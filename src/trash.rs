@@ -209,6 +209,8 @@ pub fn put(
         rag.trash_document(&entry.relative, &entry.id)?;
     }
     let meta_db = project_metadata_path(root);
+    crate::database::store::trash_properties(&meta_db, &entry.relative, &entry.id)
+        .map_err(io::Error::other)?;
     if crate::files::is_canvas(&entry.relative) {
         crate::canvas::index::trash_canvas_links(&meta_db, &entry.relative, &entry.id)?;
     } else if crate::files::is_markdown(&entry.relative) {
@@ -261,6 +263,8 @@ pub fn restore(entry: &TrashEntry, target: &Path) -> crate::tags::Result<()> {
         .to_string_lossy()
         .replace('\\', "/");
     let meta_db = project_metadata_path(&entry.project_root);
+    crate::database::store::restore_trashed_properties(&meta_db, &entry.id, &relative)
+        .map_err(io::Error::other)?;
     if crate::files::is_canvas(&relative) {
         crate::canvas::index::restore_canvas_links(&meta_db, &entry.id, &relative, target)?;
     } else if crate::files::is_markdown(&relative) {
@@ -290,6 +294,8 @@ pub fn purge(entry: &TrashEntry) -> crate::tags::Result<()> {
         remove()?;
     }
     let meta_db = project_metadata_path(&entry.project_root);
+    crate::database::store::purge_trashed_properties(&meta_db, &entry.id)
+        .map_err(io::Error::other)?;
     if crate::files::is_canvas(&entry.relative) {
         crate::canvas::index::purge_trashed_canvas_links(&meta_db, &entry.id)?;
     } else if crate::files::is_markdown(&entry.relative) {

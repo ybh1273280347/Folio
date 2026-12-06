@@ -37,7 +37,7 @@ use super::{
 use crate::{
     i18n::database as i18n_db,
     markdown::frontmatter::FrontMatterValue,
-    tags::Snapshot as TagSnapshot,
+    tags::Tag,
     theme::palette as active_palette,
     ui::popover_enter,
 };
@@ -82,6 +82,7 @@ impl DbType {
 
 #[derive(Clone, Debug)]
 pub enum DatabaseEvent {
+    SchemaChanged(PropertySchema),
     BaseJsonChanged(String),
     SaveInstantAsBase {
         suggested_name: String,
@@ -221,7 +222,7 @@ pub struct DatabasePane {
     pub(crate) rows: Arc<Vec<DocumentRow>>,
     pub(crate) project_folders: Vec<String>,
     pub(crate) project_schemas: Vec<PropertySchema>,
-    pub(crate) tag_snapshot: TagSnapshot,
+    pub(crate) tags: Vec<Tag>,
     pub(crate) query_result: QueryResult,
     pub(crate) quick_filters: BTreeMap<ColumnKey, ColumnQuickFilter>,
     pub(crate) quick_filter_multi_modes: BTreeMap<ColumnKey, MultiFilterMode>,
@@ -465,7 +466,6 @@ impl DatabasePane {
                                 .map(|r| r.tags.clone())
                                 .unwrap_or_default();
                             let matched_name = this
-                                .tag_snapshot
                                 .tags
                                 .iter()
                                 .find(|t| t.name.eq_ignore_ascii_case(&query))
@@ -741,7 +741,7 @@ impl DatabasePane {
             rows: Arc::new(Vec::new()),
             project_folders: Vec::new(),
             project_schemas: Vec::new(),
-            tag_snapshot: TagSnapshot::default(),
+            tags: Vec::new(),
             query_result: QueryResult::default(),
             quick_filters: BTreeMap::new(),
             quick_filter_multi_modes: BTreeMap::new(),
@@ -817,21 +817,28 @@ impl DatabasePane {
         self.overlay_trigger_key = None;
         self.editing_cell = None;
         self.selected_cell = None;
+        self.selected_rows.clear();
+        self.selection_anchor = None;
         self.document
             .sync_discovered_properties_with_project(&self.rows, &self.project_schemas);
         self.recompute_query();
         cx.notify();
     }
 
-    pub fn set_rows(
+    pub fn set_snapshot(
         &mut self,
         rows: Arc<Vec<DocumentRow>>,
-        tags: TagSnapshot,
+        tags: Vec<Tag>,
+        schemas: Vec<PropertySchema>,
+        folders: Vec<String>,
         cx: &mut Context<Self>,
     ) {
+        let query_changed = !Arc::ptr_eq(&self.rows, &rows) || self.project_schemas != schemas;
         self.rows = rows;
-        self.tag_snapshot = tags;
-        if !self.selected_rows.is_empty() {
+        self.tags = tags;
+        self.project_schemas = schemas;
+        self.project_folders = folders;
+        if query_changed && (!self.selected_rows.is_empty() || self.selection_anchor.is_some()) {
             let live: std::collections::HashSet<&str> =
                 self.rows.iter().map(|r| r.path.as_str()).collect();
             self.selected_rows.retain(|p| live.contains(p.as_str()));
@@ -841,7 +848,7 @@ impl DatabasePane {
                 self.selection_anchor = None;
             }
         }
-        if self.parse_error.is_none() {
+        if query_changed && self.parse_error.is_none() {
             self.document
                 .sync_discovered_properties_with_project(&self.rows, &self.project_schemas);
             self.recompute_query();
@@ -924,13 +931,6 @@ impl DatabasePane {
         out
     }
 
-    pub fn set_project_folders(&mut self, folders: Vec<String>, cx: &mut Context<Self>) {
-        if self.project_folders != folders {
-            self.project_folders = folders;
-            cx.notify();
-        }
-    }
-
     pub(crate) fn all_known_folders(&self) -> Vec<String> {
         let mut set = std::collections::BTreeSet::new();
         for f in &self.project_folders {
@@ -945,16 +945,6 @@ impl DatabasePane {
             }
         }
         super::query::sort_folders_by_lca(set)
-    }
-
-    pub fn set_project_schemas(&mut self, schemas: Vec<PropertySchema>, cx: &mut Context<Self>) {
-        self.project_schemas = schemas;
-        if self.parse_error.is_none() {
-            self.document
-                .sync_discovered_properties_with_project(&self.rows, &self.project_schemas);
-            self.recompute_query();
-        }
-        cx.notify();
     }
 
     pub fn apply_project_schema(&mut self, schema: &PropertySchema, cx: &mut Context<Self>) {
@@ -1174,11 +1164,10 @@ impl DatabasePane {
     }
 
     pub(crate) fn recompute_query(&mut self) {
-        let view = self.document.active_view().clone();
         self.query_result = execute_query(
             &self.rows,
             &self.document,
-            &view,
+            self.document.active_view(),
             &self.search_query,
             &self.quick_filters,
         );
@@ -1247,6 +1236,12 @@ impl DatabasePane {
                 });
             }
         }
+    }
+
+    pub(crate) fn emit_schema_change(&mut self, key: &str, cx: &mut Context<Self>) {
+        let schema = self.document.property_schema(key).expect("edited property schema");
+        cx.emit(DatabaseEvent::SchemaChanged(schema.clone()));
+        self.emit_document_change(cx);
     }
 
     pub(crate) fn select_cell(
@@ -1362,8 +1357,8 @@ impl DatabasePane {
                         Some(ext) if !ext.is_empty() => {
                             let suffix = format!(".{ext}");
                             if trimmed.len() > suffix.len()
-                                && trimmed[trimmed.len() - suffix.len()..]
-                                    .eq_ignore_ascii_case(&suffix)
+                                && trimmed.get(trimmed.len() - suffix.len()..)
+                                    .is_some_and(|tail| tail.eq_ignore_ascii_case(&suffix))
                             {
                                 trimmed.to_owned()
                             } else {
@@ -1592,7 +1587,7 @@ impl DatabasePane {
         }
         if let Some(schema) = self.document.property_schema_mut(key) {
             if schema.ensure_option(clean) {
-                self.emit_document_change(cx);
+                self.emit_schema_change(key, cx);
             }
         }
         self.toggle_select_option(path, key, clean, multi, current, cx);
@@ -1607,7 +1602,7 @@ impl DatabasePane {
         if let Some(schema) = self.document.property_schema_mut(key) {
             schema.options.retain(|o| o.value != option);
             self.recompute_query();
-            self.emit_document_change(cx);
+            self.emit_schema_change(key, cx);
             cx.notify();
         }
     }
@@ -1624,7 +1619,7 @@ impl DatabasePane {
         {
             opt.color = color;
             self.recompute_query();
-            self.emit_document_change(cx);
+            self.emit_schema_change(key, cx);
             cx.notify();
         }
     }
@@ -1683,7 +1678,7 @@ impl DatabasePane {
                     }
                 }
                 self.recompute_query();
-                self.emit_document_change(cx);
+                self.emit_schema_change(key, cx);
             }
         }
         if let ActiveOverlay::SelectEditor {
@@ -1712,7 +1707,7 @@ impl DatabasePane {
                 Some(trimmed.to_owned())
             };
             self.recompute_query();
-            self.emit_document_change(cx);
+            self.emit_schema_change(key, cx);
         }
         self.close_overlay(Some(window), cx);
     }

@@ -1,4 +1,4 @@
-use super::{BiText, Locale, locale};
+use crate::i18n::{BiText, Locale, locale};
 use crate::database::{
     model::{BuiltInColumn, ColumnStat, FilterOp, PropertyType},
     query::DatePreset,

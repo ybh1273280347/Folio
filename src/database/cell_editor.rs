@@ -137,8 +137,7 @@ pub(crate) fn render_colored_pill(
 
 impl DatabasePane {
     pub(crate) fn tag_color_for_name(&self, name: &str) -> u8 {
-        self.tag_snapshot
-            .tags
+        self.tags
             .iter()
             .find(|t| t.name.eq_ignore_ascii_case(name))
             .map(|t| t.color)
@@ -1217,7 +1216,6 @@ impl DatabasePane {
                 let filter_lower = filter.to_lowercase();
                 let exact_exists = !filter.is_empty()
                     && self
-                        .tag_snapshot
                         .tags
                         .iter()
                         .any(|t| t.name.eq_ignore_ascii_case(&filter));
@@ -1229,7 +1227,7 @@ impl DatabasePane {
                     .flex()
                     .flex_col()
                     .gap_0p5();
-                for (ix, tag) in self.tag_snapshot.tags.iter().enumerate() {
+                for (ix, tag) in self.tags.iter().enumerate() {
                     if !filter_lower.is_empty()
                         && !tag.name.to_lowercase().contains(&filter_lower)
                     {

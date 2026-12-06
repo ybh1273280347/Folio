@@ -5,6 +5,7 @@ pub mod model;
 pub mod pane;
 pub mod query;
 pub mod store;
+pub(crate) mod strings;
 pub mod table_view;
 pub mod toolbar;
 
