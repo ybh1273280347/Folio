@@ -496,7 +496,7 @@ pub struct BlockEditorState {
     block_code_style: gpui::StyleRefinement,
     pub(crate) callout_styles: std::collections::HashMap<SharedString, super::style::CalloutStyle>,
     pub(crate) projection: ProjectionCache,
-    heading_blocks: RefCell<Option<(u64, Vec<BlockId>)>>,
+    heading_blocks: RefCell<Option<(u64, Vec<(BlockId, Option<BlockId>)>)>>,
     pub(crate) code_preview: Option<Registration>,
     pub(crate) frontmatter_preview: Option<super::code_preview::Renderer>,
     pub(crate) code_preview_source: Option<BlockId>,
@@ -1290,6 +1290,11 @@ impl BlockEditorState {
         Ok(())
     }
 
+    /// Structural revision of the underlying document (unchanged by plain text edits).
+    pub fn structure_revision(&self) -> u64 {
+        self.model.structure_revision()
+    }
+
     fn refresh_heading_blocks(&self) {
         let revision = self.model.structure_revision();
         if self
@@ -1298,12 +1303,13 @@ impl BlockEditorState {
             .as_ref()
             .is_none_or(|(cached_revision, _)| *cached_revision != revision)
         {
-            let blocks = self
-                .model
-                .document()
+            let doc = &self.model.doc;
+            let blocks = doc
                 .leaves()
-                .filter(|block| matches!(block.kind(), BlockKind::Heading { .. }))
-                .map(|block| block.id())
+                .iter()
+                .copied()
+                .filter(|&id| matches!(doc.kind(id), Some(BlockKindData::Heading { .. })))
+                .map(|id| (id, doc.top_level_ancestor(id)))
                 .collect();
             *self.heading_blocks.borrow_mut() = Some((revision, blocks));
         }
@@ -1314,12 +1320,18 @@ impl BlockEditorState {
         self.heading_blocks
             .borrow()
             .as_ref()
-            .and_then(|(_, blocks)| blocks.get(index).copied())
+            .and_then(|(_, blocks)| blocks.get(index).map(|(id, _)| *id))
     }
 
     /// 0-based index among all heading blocks of the section currently at or above
     /// `viewport_top + trigger_offset`.
     pub fn active_heading_index(&self, trigger_offset: Pixels) -> Option<usize> {
+        self.refresh_heading_blocks();
+        let headings = self.heading_blocks.borrow();
+        let blocks = &headings.as_ref().expect("heading cache refreshed").1;
+        if blocks.is_empty() {
+            return None;
+        }
         let frame = self.frame.borrow();
         let cull = self.cull.borrow();
         let viewport_top = self
@@ -1329,29 +1341,22 @@ impl BlockEditorState {
             .filter(|b| b.size.height > gpui::px(0.))
             .map(|b| b.top());
         let vis_top = cull.visible.map(|(top, _)| top);
-        let mut active = None;
-        let mut any_heading = false;
-        self.refresh_heading_blocks();
-        let headings = self.heading_blocks.borrow();
-        let blocks = &headings.as_ref().expect("heading cache refreshed").1;
-        for (ix, block) in blocks.iter().enumerate() {
-            any_heading = true;
-            let passed = if let (Some(&leaf_ix), Some(vp_top)) =
-                (frame.index.get(block), viewport_top)
-            {
+        let passed = |(block, top): &(BlockId, Option<BlockId>)| -> bool {
+            if let (Some(&leaf_ix), Some(vp_top)) = (frame.index.get(block), viewport_top) {
                 frame.leaves[leaf_ix].bounds().top() <= vp_top + trigger_offset
-            } else if let (Some(&unit_ix), Some(local_top)) =
-                (cull.index.unit_of.get(block), vis_top)
-            {
-                cull.index.prefix(unit_ix) <= local_top + trigger_offset
+            } else if let Some(local_top) = vis_top {
+                let unit_ix = cull
+                    .index
+                    .unit_of
+                    .get(block)
+                    .or_else(|| top.and_then(|t| cull.index.unit_of.get(&t)));
+                unit_ix.is_some_and(|&ix| cull.index.prefix(ix) <= local_top + trigger_offset)
             } else {
                 false
-            };
-            if passed {
-                active = Some(ix);
             }
-        }
-        active.or(any_heading.then_some(0))
+        };
+        let count = blocks.partition_point(passed);
+        Some(count.saturating_sub(1))
     }
     /// Fence host callbacks on external owner changes without reparsing content.
     pub fn invalidate_captures(&mut self) {
@@ -1997,20 +2002,24 @@ impl BlockEditorState {
     }
 
     /// Target metadata for a left-gutter block handle (either a single `ListItem`
-    /// or a non-list top-level block).
+    /// or a non-list top-level block). Uses per-frame cached targets so mouse-move
+    /// hit testing performs zero allocations.
     pub fn block_handle_at_or_active(
         &self,
         mouse: Option<Point<Pixels>>,
         locked: Option<BlockId>,
     ) -> Option<BlockHandleTarget> {
         use gpui::px;
-        let targets = self.handle_targets();
+        let frame = self.frame.borrow();
+        self.ensure_handle_targets(&frame);
+        let targets_ref = frame.handle_targets_cache.borrow();
+        let targets = targets_ref.as_deref().unwrap_or(&[]);
         if let Some(locked_id) = locked {
             if let Some(found) = targets.iter().find(|t| t.block == locked_id) {
                 return Some(*found);
             }
         }
-        let content = self.frame.borrow().content;
+        let content = frame.content;
         let hovered = mouse.and_then(|at| {
             let x_ok = |b: Bounds<Pixels>| {
                 let (min_x, max_x) = match content {
@@ -2024,17 +2033,14 @@ impl BlockEditorState {
             };
             // First check exact vertical leaf containment so nested list items and
             // adjacent single-line blocks never bleed into one another.
-            {
-                let frame = self.frame.borrow();
-                for leaf in &frame.leaves {
-                    let b = leaf.bounds();
-                    if at.y >= b.top() && at.y <= b.bottom() && x_ok(b)
-                        && let Some(block) =
-                            super::command::actionable_block_for_leaf_in_doc(&self.model.doc, leaf.info.block)
-                        && let Some(found) = targets.iter().find(|t| t.block == block)
-                    {
-                        return Some(*found);
-                    }
+            for leaf in &frame.leaves {
+                let b = leaf.bounds();
+                if at.y >= b.top() && at.y <= b.bottom() && x_ok(b)
+                    && let Some(block) =
+                        super::command::actionable_block_for_leaf_in_doc(&self.model.doc, leaf.info.block)
+                    && let Some(found) = targets.iter().find(|t| t.block == block)
+                {
+                    return Some(*found);
                 }
             }
             // In an inter-block vertical gap, pick the nearest target within 6px.
@@ -2079,26 +2085,29 @@ impl BlockEditorState {
         None
     }
 
-    /// Viewport-local actionable block targets in document order: each visible
-    /// `ListItem` is its own target, while non-list blocks map to their top-level block.
-    pub(crate) fn handle_targets(&self) -> Vec<BlockHandleTarget> {
+    fn ensure_handle_targets(&self, frame: &FrameLayout) {
+        if frame.handle_targets_cache.borrow().is_some() {
+            return;
+        }
         let doc = &self.model.doc;
-        let frame = self.frame.borrow();
-        let mut out: Vec<BlockHandleTarget> = Vec::new();
+        let mut out: Vec<BlockHandleTarget> = Vec::with_capacity(frame.leaves.len());
+        let mut index_by_block: std::collections::HashMap<BlockId, usize> =
+            std::collections::HashMap::with_capacity(frame.leaves.len());
         for leaf in &frame.leaves {
             let Some(block) = super::command::actionable_block_for_leaf_in_doc(doc, leaf.info.block)
             else {
                 continue;
             };
             let b = leaf.bounds();
-            if let Some(existing) = out.iter_mut().find(|entry| entry.block == block) {
-                existing.bounds = existing.bounds.union(&b);
+            if let Some(&ix) = index_by_block.get(&block) {
+                out[ix].bounds = out[ix].bounds.union(&b);
             } else {
                 let kind = doc
                     .kind(block)
                     .map(super::kind::BlockKindData::public)
                     .unwrap_or(BlockKind::Paragraph);
                 let turn_kind = block_turn_target_in_doc(doc, block);
+                index_by_block.insert(block, out.len());
                 out.push(BlockHandleTarget {
                     block,
                     turn_kind,
@@ -2108,7 +2117,19 @@ impl BlockEditorState {
                 });
             }
         }
-        out
+        *frame.handle_targets_cache.borrow_mut() = Some(out);
+    }
+
+    /// Viewport-local actionable block targets in document order: each visible
+    /// `ListItem` is its own target, while non-list blocks map to their top-level block.
+    pub(crate) fn handle_targets(&self) -> Vec<BlockHandleTarget> {
+        let frame = self.frame.borrow();
+        self.ensure_handle_targets(&frame);
+        frame
+            .handle_targets_cache
+            .borrow()
+            .clone()
+            .unwrap_or_default()
     }
 
     /// Convert `block` (a `ListItem` or top-level block) to `to`.

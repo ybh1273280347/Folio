@@ -42,8 +42,8 @@ pub(crate) struct Snapshot {
     pub(crate) leaves: Rc<Vec<LeafInfo>>,
     /// Resolves renderer keys to document order without walking culled leaves.
     pub(crate) leaf_indices: Rc<HashMap<u64, usize>>,
-    /// Tables and their keyed cells, for node selection (no caret in cells).
-    pub(crate) tables: Rc<Vec<(BlockId, Vec<BlockId>)>>,
+    /// Maps each table cell leaf to its owning table block for O(V) frame layout.
+    pub(crate) cell_to_table: Rc<HashMap<BlockId, BlockId>>,
 }
 
 #[derive(Default)]
@@ -134,22 +134,18 @@ impl ProjectionCache {
             .iter()
             .filter_map(|id| leaf_info(doc, *id))
             .collect();
-        let mut tables: Vec<(BlockId, Vec<BlockId>)> = Vec::new();
+        let mut cell_to_table: HashMap<BlockId, BlockId> = HashMap::new();
         for id in doc.leaves() {
             if doc.kind(*id) != Some(&BlockKindData::TableCell) {
                 continue;
             }
-            let Some(table) = doc
-                .path(*id)
-                .into_iter()
-                .rev()
-                .find(|b| matches!(doc.kind(*b), Some(BlockKindData::Table { .. })))
-            else {
-                continue;
-            };
-            match tables.last_mut() {
-                Some((last, cells)) if *last == table => cells.push(*id),
-                _ => tables.push((table, vec![*id])),
+            let mut cur = doc.parent(*id);
+            while let Some(b) = cur {
+                if matches!(doc.kind(b), Some(BlockKindData::Table { .. })) {
+                    cell_to_table.insert(*id, b);
+                    break;
+                }
+                cur = doc.parent(b);
             }
         }
         self.by_id = by_id;
@@ -163,7 +159,7 @@ impl ProjectionCache {
             blocks,
             leaves: Rc::new(leaves),
             leaf_indices: Rc::new(leaf_indices),
-            tables: Rc::new(tables),
+            cell_to_table: Rc::new(cell_to_table),
         });
         self.revision = Some(doc.revision);
         self.structure_revision = Some(doc.structure_revision);

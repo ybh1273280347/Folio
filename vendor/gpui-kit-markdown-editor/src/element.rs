@@ -295,6 +295,7 @@ fn register_fold_surfaces(
     live: Option<(&AtomBounds, &AtomBounds, &FoldProgress)>,
     theme: &gpui_kit::base::Theme,
     paragraph_gap: Rems,
+    block_ids: impl IntoIterator<Item = BlockId>,
 ) {
     let accent = theme.tokens.colors.primary;
     let border = theme.tokens.colors.border;
@@ -307,7 +308,10 @@ fn register_fold_surfaces(
             .block_surface("editor-fold-natural-body", |_, _| div().w_full().flex_shrink_0());
     }
 
-    for (&id, entry) in &state.model.doc.blocks {
+    for id in block_ids {
+        let Some(entry) = state.model.doc.get(id) else {
+            continue;
+        };
         let super::kind::BlockKindData::Fold { syntax, .. } = &entry.kind else {
             continue;
         };
@@ -521,20 +525,20 @@ fn register_code_surfaces(
     editor: &Entity<BlockEditorState>,
     context: &RenderContext,
     live_bounds: Option<code_preview::BoundsMap>,
+    block_ids: &[BlockId],
     cx: &App,
 ) {
-    let ids: Vec<(BlockId, bool)> = editor
-        .read(cx)
-        .model
-        .doc
-        .blocks
-        .iter()
-        .filter_map(|(&id, entry)| match &entry.kind {
-            super::kind::BlockKindData::CodeBlock { .. } => Some((id, false)),
-            super::kind::BlockKindData::FrontMatter { .. } => Some((id, true)),
-            _ => None,
-        })
-        .collect();
+    let ids: Vec<(BlockId, bool)> = {
+        let doc = &editor.read(cx).model.doc;
+        block_ids
+            .iter()
+            .filter_map(|&id| match &doc.get(id)?.kind {
+                super::kind::BlockKindData::CodeBlock { .. } => Some((id, false)),
+                super::kind::BlockKindData::FrontMatter { .. } => Some((id, true)),
+                _ => None,
+            })
+            .collect()
+    };
     let frontmatter_renderer = editor.read(cx).frontmatter_preview_registration();
     let preview_bounds = live_bounds.clone();
     for (id, is_frontmatter) in ids {
@@ -592,19 +596,39 @@ fn register_code_surfaces(
     }
 }
 
-fn register_table_surfaces(extensions: &mut MarkdownExtensions, state: &Entity<BlockEditorState>, cx: &App) {
+fn register_table_surfaces(
+    extensions: &mut MarkdownExtensions,
+    state: &Entity<BlockEditorState>,
+    block_ids: &[BlockId],
+    cx: &App,
+) {
     let editor = state.read(cx);
     if !editor.content_folding {
         return;
     }
     let doc = &editor.model.doc;
-    for (&id, entry) in &doc.blocks {
+    for &id in block_ids {
+        let Some(entry) = doc.get(id) else {
+            continue;
+        };
         if matches!(entry.kind, super::kind::BlockKindData::Table { .. }) && doc.children(id).len() > 1 {
             let state = state.clone();
             *extensions = std::mem::take(extensions).block_surface(
                 format!("editor-table-{}", id.as_u64()),
                 move |window, cx| div().relative().children(super::table_ui::controls(&state, id, window, cx)),
             );
+        }
+    }
+}
+
+/// Collect `root_id` and every descendant block id in `doc` for visible surface registration.
+fn collect_subtree_ids(doc: &super::document::EditorDocument, root_id: BlockId, out: &mut Vec<BlockId>) {
+    let mut stack = vec![root_id];
+    while let Some(id) = stack.pop() {
+        out.push(id);
+        let children = doc.children(id);
+        if !children.is_empty() {
+            stack.extend(children.iter().copied());
         }
     }
 }
@@ -681,7 +705,14 @@ impl BlockEditor {
         let theme = gpui_kit::base::Theme::global(cx);
         let editor_state = state.read(cx);
         let context = editor_state.render_context(cx);
-        register_fold_surfaces(&mut extensions, editor_state, None, &theme, context.style().paragraph_gap());
+        register_fold_surfaces(
+            &mut extensions,
+            editor_state,
+            None,
+            &theme,
+            context.style().paragraph_gap(),
+            editor_state.model.doc.blocks.keys().copied(),
+        );
         let context = context
             .with_markdown_extensions(Arc::new(extensions))
             .with_body_font_size(window.text_style().font_size.to_pixels(window.rem_size()));
@@ -900,8 +931,8 @@ impl RenderOnce for BlockEditor {
                     backgrounds,
                     state.model.doc.extensions.clone(),
                     state.pinned_blocks(),
-                    // Only needed to rebuild the cached cull units.
-                    (!state.cull.borrow().index.is_current(state.model.revision())).then(|| {
+                    // Only needed to rebuild the cached cull units when structure changes.
+                    (!state.cull.borrow().index.is_current(state.model.structure_revision())).then(|| {
                         let doc = &state.model.doc;
                         doc.children(doc.root)
                             .iter()
@@ -925,54 +956,9 @@ impl RenderOnce for BlockEditor {
         // before deriving body-relative node metrics and culling geometry.
         let mut typography = window.text_style();
         typography.refine(&self.style.text);
-        let atom_bounds: AtomBounds = Arc::default();
-        let fold_bounds: AtomBounds = Arc::default();
-        let fold_body_bounds: AtomBounds = Arc::default();
-        let table_viewports: AtomBounds = Arc::default();
-        let html_tables: super::html_table::Layouts = Arc::default();
-        let code_preview_bounds: BoundsMap = Arc::default();
-        let mut extensions = (*extensions).clone();
-        let measured_html = html_tables.clone();
-        let state = self.state.read(cx);
-        let reveal = state.reveal.get().then(|| state.model.caret().map(|position| position.block)).flatten();
-        extensions = extensions.block_renderer(super::html_table::NAME, move |node, window, cx| {
-            super::html_table::render_live(node, Some(&measured_html), reveal, window, cx)
-        });
-        code_preview::register_renderer(&mut extensions);
-        register_code_surfaces(
-            &mut extensions,
-            &self.state,
-            &render_cx,
-            Some(code_preview_bounds.clone()),
-            cx,
-        );
-        register_table_surfaces(&mut extensions, &self.state, cx);
-        for leaf in snapshot.leaves.iter().filter(|leaf| leaf.atomic) {
-            let id = leaf.block;
-            let bounds = atom_bounds.clone();
-            extensions = extensions.block_surface(format!("editor-atom-{}", id.as_u64()), move |_, _| {
-                let bounds = bounds.clone();
-                div().relative().min_h(px(20.)).child(
-                    canvas(move |area, _, _| { bounds.lock().expect("atom bounds").insert(id, area); }, |_, _, _, _| {})
-                        .absolute().top_0().left_0().size_full(),
-                )
-            });
-        }
-        register_fold_surfaces(
-            &mut extensions, state, Some((&fold_bounds, &fold_body_bounds, &folds)), &theme, text_style.paragraph_gap(),
-        );
-        let live = LiveSurfaces { code_previews: &code_preview_bounds, folds: &folds };
-        // The outer surface paints the shared header and code background.
-        let code_body_style = text_style.code_block().clone()
-            .bg(gpui::transparent_black())
-            .border_0();
-        let node_cx = render_cx.clone()
-            .with_style(text_style.clone().with_code_block(code_body_style))
-            .with_markdown_extensions(Arc::new(extensions))
-            .with_body_font_size(typography.font_size.to_pixels(window.rem_size()));
-        let (cull, revision) = {
+        let (cull, structure_revision) = {
             let state = self.state.read(cx);
-            (state.cull.clone(), state.model.revision())
+            (state.cull.clone(), state.model.structure_revision())
         };
         let dragged_blocks: Vec<BlockId> = self
             .state
@@ -982,8 +968,11 @@ impl RenderOnce for BlockEditor {
             .filter(|drag| drag.active)
             .map(|drag| drag.blocks.clone())
             .unwrap_or_default();
-        let mut children: Vec<AnyElement> = Vec::new();
-        {
+
+        // Phase 1: Update cull units (only on structure_revision change) and
+        // determine the exact visible/pinned `wanted` units BEFORE registering
+        // per-block surfaces, keeping per-frame work O(visible) instead of O(doc).
+        let (wanted, visible_blocks) = {
             let mut cull_state = cull.borrow_mut();
             cull_state.measured.clear();
             let window_span = cull_state.visible.map(|(top, bottom)| {
@@ -997,7 +986,7 @@ impl RenderOnce for BlockEditor {
                 // Cull units: each top-level node, except that a long
                 // top-level list is split into chunks of `LIST_CHUNK` items,
                 // each rendered as a list of its own (continuing the
-                // numbering, no gap between chunks). Rebuilt per revision.
+                // numbering, no gap between chunks). Rebuilt per structure_revision.
                 let nodes: Vec<&BlockNode> = snapshot
                     .blocks
                     .iter()
@@ -1031,7 +1020,7 @@ impl RenderOnce for BlockEditor {
                     }
                 }
                 cull_state.index.rebuild(
-                    revision,
+                    structure_revision,
                     units.iter().map(|u| {
                         let covered: &[BlockId] = match &u.items {
                             Some((range, ids)) => &ids[range.clone()],
@@ -1045,7 +1034,6 @@ impl RenderOnce for BlockEditor {
                 cull_state.node_count = nodes.len();
             }
             let units = &cull_state.units;
-            let count = cull_state.node_count;
             let index = &cull_state.index;
             let n = units.len();
             // Units to lay out: the visible range (binary search over the
@@ -1093,6 +1081,88 @@ impl RenderOnce for BlockEditor {
             }
             wanted.sort_unstable();
             wanted.dedup();
+            let doc = &state.model.doc;
+            let mut visible_blocks = Vec::with_capacity(wanted.len() * 2);
+            for &unit_ix in &wanted {
+                let unit = &units[unit_ix];
+                match &unit.items {
+                    Some((range, ids)) => {
+                        for &item_id in &ids[range.clone()] {
+                            collect_subtree_ids(doc, item_id, &mut visible_blocks);
+                        }
+                    }
+                    None => collect_subtree_ids(doc, unit.id, &mut visible_blocks),
+                }
+            }
+            (wanted, visible_blocks)
+        };
+
+        // Phase 2: Register interactive surfaces ONLY for visible/pinned blocks.
+        let atom_bounds: AtomBounds = Arc::default();
+        let fold_bounds: AtomBounds = Arc::default();
+        let fold_body_bounds: AtomBounds = Arc::default();
+        let table_viewports: AtomBounds = Arc::default();
+        let html_tables: super::html_table::Layouts = Arc::default();
+        let code_preview_bounds: BoundsMap = Arc::default();
+        let mut extensions = (*extensions).clone();
+        let measured_html = html_tables.clone();
+        let state = self.state.read(cx);
+        let reveal = state.reveal.get().then(|| state.model.caret().map(|position| position.block)).flatten();
+        extensions = extensions.block_renderer(super::html_table::NAME, move |node, window, cx| {
+            super::html_table::render_live(node, Some(&measured_html), reveal, window, cx)
+        });
+        code_preview::register_renderer(&mut extensions);
+        register_code_surfaces(
+            &mut extensions,
+            &self.state,
+            &render_cx,
+            Some(code_preview_bounds.clone()),
+            &visible_blocks,
+            cx,
+        );
+        register_table_surfaces(&mut extensions, &self.state, &visible_blocks, cx);
+        {
+            let doc = &self.state.read(cx).model.doc;
+            for &id in &visible_blocks {
+                if matches!(doc.get(id).map(|e| &e.content), Some(super::document::BlockContent::Atom(_))) {
+                    let bounds = atom_bounds.clone();
+                    extensions = extensions.block_surface(format!("editor-atom-{}", id.as_u64()), move |_, _| {
+                        let bounds = bounds.clone();
+                        div().relative().min_h(px(20.)).child(
+                            canvas(move |area, _, _| { bounds.lock().expect("atom bounds").insert(id, area); }, |_, _, _, _| {})
+                                .absolute().top_0().left_0().size_full(),
+                        )
+                    });
+                }
+            }
+        }
+        register_fold_surfaces(
+            &mut extensions,
+            self.state.read(cx),
+            Some((&fold_bounds, &fold_body_bounds, &folds)),
+            &theme,
+            text_style.paragraph_gap(),
+            visible_blocks.iter().copied(),
+        );
+        let live = LiveSurfaces { code_previews: &code_preview_bounds, folds: &folds };
+        // The outer surface paints the shared header and code background.
+        let code_body_style = text_style.code_block().clone()
+            .bg(gpui::transparent_black())
+            .border_0();
+        let node_cx = render_cx.clone()
+            .with_style(text_style.clone().with_code_block(code_body_style))
+            .with_markdown_extensions(Arc::new(extensions))
+            .with_body_font_size(typography.font_size.to_pixels(window.rem_size()));
+
+        // Phase 3: Render only the `wanted` units with spacers between gaps.
+        let mut children: Vec<AnyElement> = Vec::new();
+        {
+            let mut cull_state = cull.borrow_mut();
+            let cull_state = &mut *cull_state;
+            let units = &cull_state.units;
+            let count = cull_state.node_count;
+            let index = &cull_state.index;
+            let n = units.len();
             let mut cursor = px(0.);
             let mut rendered = 0;
             for unit_ix in wanted {
@@ -1702,34 +1772,38 @@ impl Element for EditorRoot {
             let content = self.content_bounds.get();
             frame.content = Some(content);
             {
-                let state = self.state.read(cx);
-                let doc = &state.model.doc;
-                let shapes: Vec<super::frame::TableShape> = self
-                    .snapshot
-                    .tables
-                    .iter()
-                    .map(|(table, _)| super::frame::TableShape {
-                        table: *table,
-                        // Hidden rows have no hitboxes and must not suppress the header grid.
-                        grid: {
-                            let mut grid = super::table::grid(doc, *table);
-                            if !state.is_fold_open(*table) {
-                                grid.truncate(1);
-                            }
-                            grid
-                        },
-                        aligns: match doc.kind(*table) {
-                            Some(super::kind::BlockKindData::Table { aligns }) => aligns.clone(),
-                            _ => Vec::new(),
-                        },
-                    })
-                    .collect();
-                // gpui-kit's cell padding is `px_3`: 0.75rem.
-                let pad = window.rem_size() * 0.75;
-                let right = frame.content.map(|c| c.right());
-                let viewports = self.table_viewports.lock().expect("table viewports");
-                frame.layout_tables(&shapes, pad, right, &viewports);
-                frame.layout_html_tables(&self.html_tables.lock().expect("HTML table geometry"));
+                if !frame.tables.is_empty() {
+                    let state = self.state.read(cx);
+                    let doc = &state.model.doc;
+                    let shapes: Vec<super::frame::TableShape> = frame
+                        .tables
+                        .iter()
+                        .map(|(table, _)| super::frame::TableShape {
+                            table: *table,
+                            // Hidden rows have no hitboxes and must not suppress the header grid.
+                            grid: {
+                                let mut grid = super::table::grid(doc, *table);
+                                if !state.is_fold_open(*table) {
+                                    grid.truncate(1);
+                                }
+                                grid
+                            },
+                            aligns: match doc.kind(*table) {
+                                Some(super::kind::BlockKindData::Table { aligns }) => aligns.clone(),
+                                _ => Vec::new(),
+                            },
+                        })
+                        .collect();
+                    // gpui-kit's cell padding is `px_3`: 0.75rem.
+                    let pad = window.rem_size() * 0.75;
+                    let right = frame.content.map(|c| c.right());
+                    let viewports = self.table_viewports.lock().expect("table viewports");
+                    frame.layout_tables(&shapes, pad, right, &viewports);
+                }
+                let html_tables = self.html_tables.lock().expect("HTML table geometry");
+                if !html_tables.is_empty() {
+                    frame.layout_html_tables(&html_tables);
+                }
             }
             let state = self.state.read(cx);
             *state.frame.borrow_mut() = frame;
