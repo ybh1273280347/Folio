@@ -401,9 +401,11 @@ struct Slot {
 /// is a neutral dark palette.
 #[derive(Clone, Copy)]
 pub struct PdfStyle {
-    /// Viewer background.
+    /// Chrome background (view rail and side drawers).
     pub bg: Hsla,
-    /// Page-slot border and the header divider.
+    /// Reading-stage pasteboard background behind PDF pages.
+    pub canvas_bg: Hsla,
+    /// Page-slot subtle hairline and panel dividers.
     pub border: Hsla,
     /// Background of an unrendered page slot (placeholder).
     pub placeholder_bg: Hsla,
@@ -431,6 +433,7 @@ impl Default for PdfStyle {
     fn default() -> Self {
         Self {
             bg: hsla(0.0, 0.0, 0.12, 1.0),
+            canvas_bg: hsla(0.0, 0.0, 0.09, 1.0),
             border: hsla(0.0, 0.0, 1.0, 0.10),
             placeholder_bg: hsla(0.0, 0.0, 1.0, 0.04),
             placeholder_fg: hsla(0.0, 0.0, 1.0, 0.40),
@@ -462,6 +465,24 @@ impl PdfStyle {
                 hsla(0., 0., 0., if self.is_dark { 0.24 } else { 0.04 }),
             )
             .blur_radius(px(5.)),
+        ]
+    }
+
+    fn page_shadow(self) -> Vec<BoxShadow> {
+        vec![
+            BoxShadow::new(
+                px(0.),
+                px(4.),
+                hsla(0., 0., 0., if self.is_dark { 0.46 } else { 0.09 }),
+            )
+            .blur_radius(px(14.))
+            .spread_radius(px(-2.)),
+            BoxShadow::new(
+                px(0.),
+                px(1.),
+                hsla(0., 0., 0., if self.is_dark { 0.28 } else { 0.06 }),
+            )
+            .blur_radius(px(3.)),
         ]
     }
 
@@ -566,6 +587,11 @@ pub type ClearHighlightFn =
 #[cfg(feature = "markup")]
 pub type SendToCanvasFn =
     Rc<dyn Fn(usize, String, Vec<NormRect>, Option<NormRect>, &mut Window, &mut gpui::App)>;
+
+/// Optional host-rendered right side panel (e.g. annotations drawer) mounted directly
+/// to the left of the viewer's right-hand view rail. (`markup` feature.)
+#[cfg(feature = "markup")]
+pub type RenderSidePanelFn = Rc<dyn Fn(&mut Window, &mut gpui::App) -> Option<gpui::AnyElement>>;
 
 #[cfg(feature = "markup")]
 fn rects_overlap(a: NormRect, b: NormRect) -> bool {
@@ -686,6 +712,11 @@ pub struct PdfView {
     /// from the thumb's top at grab time, so the thumb tracks the cursor. `None` when
     /// not dragging the scrollbar.
     scrollbar_drag: Option<f32>,
+    /// Hand-pan mode: dragging on the reading stage pans the page viewport instead of
+    /// selecting text.
+    hand_mode: bool,
+    /// Active hand-pan drag `(start_mouse_pos, start_scroll_offset)`.
+    hand_drag: Option<(gpui::Point<gpui::Pixels>, gpui::Point<gpui::Pixels>)>,
     /// Active zoom-to-fit mode: re-fits on every viewport resize until a
     /// manual zoom clears it.
     fit: Option<FitMode>,
@@ -760,9 +791,26 @@ pub struct PdfView {
     /// Rich annotation creation callback (quote + rects + color + open_comment).
     #[cfg(feature = "markup")]
     on_create_annotation: Option<CreateAnnotationFn>,
-    /// Host action for opening the annotations drawer from the viewer toolbar.
+    /// Host action for opening the annotations drawer from the viewer rail.
     #[cfg(feature = "markup")]
     on_toggle_annotations: Option<OpenExternalFn>,
+    /// Host action invoked when the viewer opens an internal drawer (TOC/thumbnails)
+    /// so the host can close its own annotations drawer for mutual exclusion.
+    #[cfg(feature = "markup")]
+    on_close_annotations: Option<OpenExternalFn>,
+    /// Whether the host's annotations drawer is currently open (drives rail active state).
+    #[cfg(feature = "markup")]
+    annotations_open: bool,
+    /// Optional host callback returning the rendered annotations drawer element,
+    /// placed immediately to the left of the right-hand view rail.
+    #[cfg(feature = "markup")]
+    on_render_annotations_panel: Option<RenderSidePanelFn>,
+    /// Optional host observation subscription so host drawer updates re-render the viewer.
+    #[cfg(feature = "markup")]
+    _host_panel_subscription: Option<Subscription>,
+    /// Whether the floating left tool pill's highlight-color popover is open.
+    #[cfg(feature = "markup")]
+    tool_palette_open: bool,
     /// Host action for translating the selected text from the floating selection pill.
     #[cfg(feature = "markup")]
     on_translate: Option<TranslateSelectionFn>,
@@ -902,6 +950,8 @@ impl PdfView {
             document_generation: 0,
             scroll: ScrollHandle::new(),
             scrollbar_drag: None,
+            hand_mode: false,
+            hand_drag: None,
             fit: None,
             fit_viewport: (0.0, 0.0),
             zoom: 1.0,
@@ -944,6 +994,16 @@ impl PdfView {
             on_create_annotation: None,
             #[cfg(feature = "markup")]
             on_toggle_annotations: None,
+            #[cfg(feature = "markup")]
+            on_close_annotations: None,
+            #[cfg(feature = "markup")]
+            annotations_open: false,
+            #[cfg(feature = "markup")]
+            on_render_annotations_panel: None,
+            #[cfg(feature = "markup")]
+            _host_panel_subscription: None,
+            #[cfg(feature = "markup")]
+            tool_palette_open: false,
             #[cfg(feature = "markup")]
             on_translate: None,
             #[cfg(feature = "markup")]
@@ -1223,10 +1283,39 @@ impl PdfView {
         self.on_create_annotation = Some(handler);
     }
 
-    /// Add the host's annotations drawer action to the viewer toolbar.
+    /// Add the host's annotations drawer action to the viewer rail.
     #[cfg(feature = "markup")]
     pub fn set_on_toggle_annotations(&mut self, handler: OpenExternalFn) {
         self.on_toggle_annotations = Some(handler);
+    }
+
+    /// Invoked when the viewer opens TOC or thumbnails so the host can close its drawer.
+    #[cfg(feature = "markup")]
+    pub fn set_on_close_annotations(&mut self, handler: OpenExternalFn) {
+        self.on_close_annotations = Some(handler);
+    }
+
+    /// Supply the rendered host annotations drawer to mount beside the right view rail.
+    #[cfg(feature = "markup")]
+    pub fn set_on_render_annotations_panel(&mut self, handler: RenderSidePanelFn) {
+        self.on_render_annotations_panel = Some(handler);
+    }
+
+    /// Keep a host observation subscription alive so host drawer updates trigger re-render.
+    #[cfg(feature = "markup")]
+    pub fn set_host_panel_subscription(&mut self, sub: Subscription) {
+        self._host_panel_subscription = Some(sub);
+    }
+
+    /// Sync the host's annotations drawer open state with the right view rail.
+    #[cfg(feature = "markup")]
+    pub fn set_annotations_open(&mut self, open: bool, cx: &mut Context<Self>) {
+        self.annotations_open = open;
+        if open {
+            self.toc_open = false;
+            self.thumbnails_open = false;
+        }
+        cx.notify();
     }
 
     /// Add the host's selection translation action to the floating selection pill.
@@ -1722,6 +1811,7 @@ impl PdfView {
     /// (`markup` feature.)
     #[cfg(feature = "markup")]
     fn point_to_page(&self, pos: gpui::Point<gpui::Pixels>) -> Option<(usize, NormPoint)> {
+        let probe_x = f32::from(pos.x) - f32::from(self.scroll.offset().x);
         let probe = f32::from(pos.y) - f32::from(self.scroll.offset().y);
         for i in 0..self.dims.len() {
             let Some(cb) = self.scroll.bounds_for_item(i) else {
@@ -1735,7 +1825,7 @@ impl PdfView {
                 return Some((
                     i,
                     NormPoint {
-                        x: ((f32::from(pos.x) - left) / w).clamp(0.0, 1.0),
+                        x: ((probe_x - left) / w).clamp(0.0, 1.0),
                         y: ((probe - top) / h).clamp(0.0, 1.0),
                     },
                 ));
@@ -1952,13 +2042,46 @@ impl PdfView {
     }
 
     /// Toggle the table-of-contents (outline) panel.
-    pub fn toggle_toc(&mut self, cx: &mut Context<Self>) {
+    pub fn toggle_toc(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.toc_open = !self.toc_open;
+        if self.toc_open {
+            self.thumbnails_open = false;
+            #[cfg(feature = "markup")]
+            {
+                self.annotations_open = false;
+                if let Some(cb) = self.on_close_annotations.clone() {
+                    cb(window, cx);
+                }
+            }
+        }
         cx.notify();
     }
 
-    pub fn toggle_thumbnails(&mut self, cx: &mut Context<Self>) {
+    pub fn toggle_thumbnails(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.thumbnails_open = !self.thumbnails_open;
+        if self.thumbnails_open {
+            self.toc_open = false;
+            #[cfg(feature = "markup")]
+            {
+                self.annotations_open = false;
+                if let Some(cb) = self.on_close_annotations.clone() {
+                    cb(window, cx);
+                }
+            }
+        }
+        cx.notify();
+    }
+
+    pub fn set_hand_mode(&mut self, enabled: bool, cx: &mut Context<Self>) {
+        self.hand_mode = enabled;
+        self.hand_drag = None;
+        #[cfg(feature = "markup")]
+        if enabled {
+            self.area_mode = false;
+            self.text_sel = None;
+            self.palette_open = false;
+            self.tool_palette_open = false;
+        }
         cx.notify();
     }
 
@@ -2328,31 +2451,6 @@ impl PdfView {
         }
     }
 
-    /// One header text control button (clickable, hover/pressed feedback).
-    fn control(
-        &self,
-        id: &'static str,
-        label: impl Into<gpui::SharedString>,
-    ) -> gpui::Stateful<gpui::Div> {
-        let style = (self.style)();
-        div()
-            .id(id)
-            .flex()
-            .flex_shrink_0()
-            .items_center()
-            .justify_center()
-            .h(px(26.0))
-            .min_w(px(26.0))
-            .px(px(6.0))
-            .rounded(px(6.0))
-            .cursor_pointer()
-            .text_size(px(12.0))
-            .text_color(style.header_muted)
-            .hover(move |s| s.bg(style.hover).text_color(style.header_fg))
-            .active(move |s| s.bg(style.pressed).text_color(style.header_fg))
-            .child(label.into())
-    }
-
     /// Compact Lucide icon button matching Folio's toolbar controls.
     fn icon_control(
         &self,
@@ -2448,12 +2546,18 @@ impl Render for PdfView {
         // which `point_to_page` maps the cursor against, instead of re-summing
         // `display_height`. That sum drifts from gpui's pixel-snapped layout (~0.18px per
         // Letter page → ~2 text rows off by page 150 of a long PDF).
+        let page_hairline = Hsla {
+            a: if style.is_dark { 0.14 } else { 0.06 },
+            ..style.border
+        };
         let mut slots: Vec<gpui::AnyElement> = Vec::with_capacity(self.dims.len());
         for (i, dim) in self.dims.iter().enumerate() {
             let disp_h = display_height(*dim, page_width);
             let slot = div()
                 .relative()
-                .cursor_text()
+                .when(self.hand_mode && self.hand_drag.is_some(), |s| s.cursor_grabbing())
+                .when(self.hand_mode && self.hand_drag.is_none(), |s| s.cursor_grab())
+                .when(!self.hand_mode, |s| s.cursor_text())
                 // The scroll container is now a flex column, so pages must NOT shrink to
                 // fit the viewport — keep their full height and let the column overflow.
                 .flex_shrink_0()
@@ -2461,7 +2565,8 @@ impl Render for PdfView {
                 .h(px(disp_h))
                 .rounded(px(2.0))
                 .border_1()
-                .border_color(style.border)
+                .border_color(page_hairline)
+                .shadow(style.page_shadow())
                 .overflow_hidden();
             let slot = match self.pages.get(i).and_then(|s| s.image.as_ref()) {
                 Some(image) => slot.child(img(image.clone()).w(px(page_width)).h(px(disp_h))),
@@ -3045,42 +3150,38 @@ impl Render for PdfView {
             slots.push(slot.into_any_element());
         }
 
-        // Click-to-edit page counter: shows "N / total", or the typed digits with a
-        // visible cursor while editing (Enter jumps, Esc or outside click cancels).
-        let counter_label = match &self.page_input {
-            Some(buf) => format!("{buf}| / {total}"),
-            None => format!("{} / {total}", current + 1),
+        // Compact page-number input box in the right view rail: shows current page or typed
+        // digits with a cursor while editing (Enter jumps, Esc or outside click cancels).
+        let page_box_label = match &self.page_input {
+            Some(buf) => format!("{buf}|"),
+            None => format!("{}", current + 1),
         };
         let editing = self.page_input.is_some();
-        let counter = div()
+        let page_box = div()
             .id("pdf-page-counter")
+            .w(px(32.0))
             .h(px(24.0))
-            .min_w(px(72.0))
             .flex()
             .items_center()
             .justify_center()
-            .px(px(8.0))
             .rounded(px(6.0))
             .border_1()
             .border_color(if editing {
                 style.accent
             } else {
-                style.border
+                style.card_border
             })
             .bg(if editing {
                 style.surface
             } else {
-                Hsla { a: 0.0, ..style.bg }
+                style.surface
             })
-            .text_size(px(12.0))
-            .text_color(if editing {
-                style.header_fg
-            } else {
-                style.header_muted
-            })
+            .text_size(px(11.0))
+            .font_weight(FontWeight::MEDIUM)
+            .text_color(style.header_fg)
             .cursor_pointer()
-            .hover(move |s| s.bg(style.hover).text_color(style.header_fg))
-            .child(counter_label)
+            .hover(move |s| s.border_color(style.accent))
+            .child(page_box_label)
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(|_this, _ev, _window, cx| {
@@ -3094,72 +3195,139 @@ impl Render for PdfView {
             }))
             .tooltip(self.tip("点击输入页码跳转 (Enter 确认，Esc 取消)"));
 
-        let toc_toggle = self.has_outline().then(|| {
-            self.icon_control("pdf-toc", IconName::ListTree, self.toc_open)
-                .on_click(cx.listener(|this, _, _window, cx| this.toggle_toc(cx)))
-                .tooltip(self.tip("Table of contents"))
-        });
-        let thumbnail_toggle = self
-            .icon_control("pdf-thumbnails", IconName::Images, self.thumbnails_open)
-            .on_click(cx.listener(|this, _, _window, cx| this.toggle_thumbnails(cx)))
-            .tooltip(self.tip("Page thumbnails"));
+        let rail_sep = || div().w(px(20.0)).h(px(1.0)).my(px(3.0)).bg(style.border);
 
-        let sep = || div().w(px(1.0)).h(px(14.0)).mx(px(3.0)).bg(style.border);
-
-        // Header: [thumbnails] [toc] … (spacer) … page nav · zoom · fit · markup · search.
-        let header = div()
-            .id("pdf-toolbar")
-            .h(px(36.0))
-            .flex_shrink_0()
-            .min_w_0()
-            .overflow_x_scroll()
-            .px(px(10.0))
-            .border_b_1()
-            .border_color(style.border)
+        // Right-hand slim view rail (PdfCraft-inspired): panel toggles on top,
+        // compact page navigation + zoom + fit controls at the bottom.
+        let mut rail_top = div()
             .flex()
-            .flex_row()
+            .flex_col()
             .items_center()
-            .gap(px(4.0))
-            .text_size(px(12.0))
-            .text_color(style.header_fg)
-            .child(thumbnail_toggle)
-            .children(toc_toggle)
-            .child(div().flex_1().min_w(px(4.0)))
-            .child(
-                self.icon_control("pdf-prev", IconName::ChevronLeft, false)
-                    .on_click(cx.listener(|this, _, _window, cx| this.prev_page(cx)))
-                    .tooltip(self.tip("Previous page (PageUp)")),
-            )
-            .child(counter)
-            .child(
-                self.icon_control("pdf-next", IconName::ChevronRight, false)
-                    .on_click(cx.listener(|this, _, _window, cx| this.next_page(cx)))
-                    .tooltip(self.tip("Next page (PageDown)")),
-            )
-            .child(sep())
-            .child(
-                self.icon_control("pdf-zoom-out", IconName::Minus, false)
-                    .on_click(cx.listener(|this, _, _window, cx| this.zoom_out(cx)))
-                    .tooltip(self.tip("Zoom out (⌘−)")),
-            )
-            .child(
-                self.control(
-                    "pdf-zoom-reset",
-                    format!("{}%", (self.zoom * 100.0).round() as i32),
-                )
-                .on_click(cx.listener(|this, _, _window, cx| this.reset_zoom(cx)))
-                .tooltip(self.tip("Reset zoom (⌘0)")),
-            )
-            .child(
-                self.icon_control("pdf-zoom-in", IconName::Plus, false)
-                    .on_click(cx.listener(|this, _, _window, cx| this.zoom_in(cx)))
-                    .tooltip(self.tip(if cfg!(target_os = "macos") {
-                        "Zoom in (⌘+)"
+            .gap(px(4.0));
+
+        #[cfg(feature = "markup")]
+        if let Some(handler) = self.on_toggle_annotations.clone() {
+            let count = self
+                .highlights
+                .iter()
+                .filter(|highlight| highlight.has_note)
+                .count();
+            let active = self.annotations_open;
+            let accent_tint = style.accent_tint();
+            rail_top = rail_top.child(
+                div()
+                    .id("pdf-annotations")
+                    .relative()
+                    .size(px(28.0))
+                    .flex()
+                    .flex_shrink_0()
+                    .items_center()
+                    .justify_center()
+                    .rounded(px(7.0))
+                    .cursor_pointer()
+                    .when(active, move |s| {
+                        s.bg(accent_tint)
+                            .text_color(style.accent)
+                            .hover(move |h| h.bg(accent_tint))
+                            .active(move |a| a.bg(style.pressed))
+                    })
+                    .when(!active, move |s| {
+                        s.text_color(style.header_muted)
+                            .hover(move |h| h.bg(style.hover).text_color(style.header_fg))
+                            .active(move |a| a.bg(style.pressed).text_color(style.header_fg))
+                    })
+                    .child(Icon::new(IconName::MessageSquareText).size(px(15.0)))
+                    .when(count > 0, |el| {
+                        el.child(
+                            div()
+                                .absolute()
+                                .top(px(3.0))
+                                .right(px(3.0))
+                                .size(px(6.0))
+                                .rounded(px(3.0))
+                                .bg(style.accent),
+                        )
+                    })
+                    .on_click(move |_, window, cx| handler(window, cx))
+                    .tooltip(self.tip(if count > 0 {
+                        format!("批注 ({count})")
                     } else {
-                        "Zoom in (Ctrl+=)"
+                        "批注".to_string()
                     })),
+            );
+        }
+
+        if self.has_outline() {
+            rail_top = rail_top.child(
+                self.icon_control("pdf-toc", IconName::ListTree, self.toc_open)
+                    .size(px(28.0))
+                    .rounded(px(7.0))
+                    .on_click(cx.listener(|this, _, window, cx| this.toggle_toc(window, cx)))
+                    .tooltip(self.tip("目录大纲")),
+            );
+        }
+
+        rail_top = rail_top.child(
+            self.icon_control("pdf-thumbnails", IconName::Images, self.thumbnails_open)
+                .size(px(28.0))
+                .rounded(px(7.0))
+                .on_click(cx.listener(|this, _, window, cx| this.toggle_thumbnails(window, cx)))
+                .tooltip(self.tip("页面缩略图")),
+        );
+
+        #[cfg(feature = "search")]
+        {
+            rail_top = rail_top.child(
+                self.icon_control("pdf-find", IconName::Search, self.search_open)
+                    .size(px(28.0))
+                    .rounded(px(7.0))
+                    .on_click(cx.listener(|this, _, window, cx| this.toggle_search(window, cx)))
+                    .tooltip(self.tip("查找 (⌘F)")),
+            );
+        }
+
+        let rail_bottom = div()
+            .flex()
+            .flex_col()
+            .items_center()
+            .gap(px(2.0))
+            .child(page_box)
+            .child(
+                div()
+                    .text_size(px(10.5))
+                    .text_color(style.header_muted)
+                    .mb(px(2.0))
+                    .child(format!("{total}")),
             )
-            .child(sep())
+            .child(
+                self.icon_control("pdf-prev", IconName::ChevronUp, false)
+                    .on_click(cx.listener(|this, _, _window, cx| this.prev_page(cx)))
+                    .tooltip(self.tip("上一页 (PageUp)")),
+            )
+            .child(
+                self.icon_control("pdf-next", IconName::ChevronDown, false)
+                    .on_click(cx.listener(|this, _, _window, cx| this.next_page(cx)))
+                    .tooltip(self.tip("下一页 (PageDown)")),
+            )
+            .child(rail_sep())
+            .child(
+                div()
+                    .id("pdf-zoom-reset")
+                    .w(px(36.0))
+                    .h(px(22.0))
+                    .rounded(px(5.0))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .cursor_pointer()
+                    .text_size(px(10.5))
+                    .text_color(style.header_muted)
+                    .hover(move |s| s.bg(style.hover).text_color(style.header_fg))
+                    .active(move |s| s.bg(style.pressed).text_color(style.header_fg))
+                    .child(format!("{}%", (self.zoom * 100.0).round() as i32))
+                    .on_click(cx.listener(|this, _, _window, cx| this.reset_zoom(cx)))
+                    .tooltip(self.tip("重置缩放 (⌘0)")),
+            )
             .child(
                 self.icon_control(
                     "pdf-fit-width",
@@ -3167,7 +3335,7 @@ impl Render for PdfView {
                     self.fit == Some(FitMode::Width),
                 )
                 .on_click(cx.listener(|this, _, _window, cx| this.fit_width(cx)))
-                .tooltip(self.tip("Fit width")),
+                .tooltip(self.tip("适应宽度")),
             )
             .child(
                 self.icon_control(
@@ -3176,79 +3344,232 @@ impl Render for PdfView {
                     self.fit == Some(FitMode::Page),
                 )
                 .on_click(cx.listener(|this, _, _window, cx| this.fit_page(cx)))
-                .tooltip(self.tip("Fit page")),
+                .tooltip(self.tip("适应页面")),
+            )
+            .child(
+                self.icon_control("pdf-zoom-in", IconName::ZoomIn, false)
+                    .on_click(cx.listener(|this, _, _window, cx| this.zoom_in(cx)))
+                    .tooltip(self.tip(if cfg!(target_os = "macos") {
+                        "放大 (⌘+)"
+                    } else {
+                        "放大 (Ctrl+=)"
+                    })),
+            )
+            .child(
+                self.icon_control("pdf-zoom-out", IconName::ZoomOut, false)
+                    .on_click(cx.listener(|this, _, _window, cx| this.zoom_out(cx)))
+                    .tooltip(self.tip("缩小 (⌘−)")),
+            );
+
+        let view_rail = div()
+            .id("pdf-view-rail")
+            .w(px(42.0))
+            .h_full()
+            .flex_shrink_0()
+            .flex()
+            .flex_col()
+            .items_center()
+            .justify_between()
+            .py(px(8.0))
+            .bg(style.bg)
+            .border_l_1()
+            .border_color(style.border)
+            .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                cx.stop_propagation();
+            })
+            .child(rail_top)
+            .child(rail_bottom);
+
+        // Left floating quick-tool pill on the reading stage (Select / Hand / Area / Highlight color).
+        #[cfg(feature = "markup")]
+        let area_active = self.area_mode;
+        #[cfg(not(feature = "markup"))]
+        let area_active = false;
+        let select_active = !self.hand_mode && !area_active;
+
+        let mut floating_pill = div()
+            .id("pdf-floating-tools")
+            .w(px(38.0))
+            .py(px(5.0))
+            .rounded(px(12.0))
+            .bg(style.surface)
+            .border_1()
+            .border_color(style.card_border)
+            .shadow(style.popover_shadow())
+            .flex()
+            .flex_col()
+            .items_center()
+            .gap(px(3.0))
+            .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                cx.stop_propagation();
+            })
+            .child(
+                self.icon_control("pdf-tool-select", IconName::MousePointer2, select_active)
+                    .size(px(28.0))
+                    .rounded(px(7.0))
+                    .on_click(cx.listener(|this, _, _window, cx| {
+                        this.hand_mode = false;
+                        this.hand_drag = None;
+                        #[cfg(feature = "markup")]
+                        {
+                            this.area_mode = false;
+                            this.tool_palette_open = false;
+                        }
+                        cx.notify();
+                    }))
+                    .tooltip(self.tip("选择文本 (V)")),
+            )
+            .child(
+                self.icon_control("pdf-tool-hand", IconName::Hand, self.hand_mode)
+                    .size(px(28.0))
+                    .rounded(px(7.0))
+                    .on_click(cx.listener(|this, _, _window, cx| {
+                        let next = !this.hand_mode;
+                        this.set_hand_mode(next, cx);
+                    }))
+                    .tooltip(self.tip("抓手平移 (H)")),
             );
 
         #[cfg(feature = "markup")]
-        let header = header.child(sep()).child(
-            self.icon_control("pdf-area", IconName::SquareDashed, self.area_mode)
-                .on_click(cx.listener(|this, _, _window, cx| this.toggle_area_mode(cx)))
-                .tooltip(self.tip("框选区域 (Alt + 拖拽)")),
-        );
-
-        // The host action is part of the same layout as markup and search controls.
-        #[cfg(feature = "markup")]
-        let header = if let Some(handler) = self.on_toggle_annotations.clone() {
-            let count = self
-                .highlights
-                .iter()
-                .filter(|highlight| highlight.has_note)
-                .count();
-            header.child(
-                div()
-                    .id("pdf-annotations")
-                    .h(px(26.0))
-                    .min_w(px(26.0))
-                    .px(px(if count == 0 { 0.0 } else { 7.0 }))
-                    .flex()
-                    .flex_shrink_0()
-                    .items_center()
-                    .justify_center()
-                    .gap(px(4.0))
-                    .rounded(px(6.0))
-                    .cursor_pointer()
-                    .text_color(style.header_muted)
-                    .hover(move |s| s.bg(style.hover).text_color(style.header_fg))
-                    .active(move |s| s.bg(style.pressed).text_color(style.header_fg))
-                    .child(Icon::new(IconName::MessageSquareText).size(px(14.0)))
-                    .when(count > 0, |el| {
-                        el.child(
+        {
+            let active_hl_color = self.active_color_hsla();
+            let accent_tint = style.accent_tint();
+            floating_pill = floating_pill
+                .child(
+                    self.icon_control("pdf-area", IconName::SquareDashed, self.area_mode)
+                        .size(px(28.0))
+                        .rounded(px(7.0))
+                        .on_click(cx.listener(|this, _, _window, cx| {
+                            this.hand_mode = false;
+                            this.hand_drag = None;
+                            this.tool_palette_open = false;
+                            this.toggle_area_mode(cx);
+                        }))
+                        .tooltip(self.tip("框选区域 (Alt + 拖拽)")),
+                )
+                .child(div().w(px(18.0)).h(px(1.0)).my(px(2.0)).bg(style.border))
+                .child(
+                    div()
+                        .id("pdf-tool-hl-color")
+                        .size(px(28.0))
+                        .rounded(px(7.0))
+                        .flex()
+                        .flex_col()
+                        .items_center()
+                        .justify_center()
+                        .gap(px(1.5))
+                        .cursor_pointer()
+                        .when(self.tool_palette_open, move |s| {
+                            s.bg(accent_tint)
+                                .text_color(style.accent)
+                                .hover(move |h| h.bg(accent_tint))
+                                .active(move |a| a.bg(style.pressed))
+                        })
+                        .when(!self.tool_palette_open, move |s| {
+                            s.text_color(style.header_muted)
+                                .hover(move |h| h.bg(style.hover).text_color(style.header_fg))
+                                .active(move |a| a.bg(style.pressed).text_color(style.header_fg))
+                        })
+                        .child(Icon::new(IconName::Highlighter).size(px(13.0)))
+                        .child(
                             div()
-                                .text_size(px(11.0))
-                                .font_weight(FontWeight::MEDIUM)
-                                .child(count.to_string()),
+                                .w(px(14.0))
+                                .h(px(2.5))
+                                .rounded(px(1.5))
+                                .bg(active_hl_color),
                         )
-                    })
-                    .on_click(move |_, window, cx| handler(window, cx))
-                    .tooltip(self.tip("PDF 批注")),
-            )
-        } else {
-            header
-        };
+                        .on_click(cx.listener(|this, _, _window, cx| {
+                            this.tool_palette_open = !this.tool_palette_open;
+                            cx.notify();
+                        }))
+                        .tooltip(self.tip("默认荧光笔颜色")),
+                );
+        }
 
-        // Find toggle (search): a magnifier that opens the find bar.
-        #[cfg(feature = "search")]
-        let header = header.child(
-            self.icon_control("pdf-find", IconName::Search, self.search_open)
-                .on_click(cx.listener(|this, _, window, cx| this.toggle_search(window, cx)))
-                .tooltip(self.tip("Find (⌘F)")),
-        );
+        #[cfg(feature = "markup")]
+        let tool_palette_popover = (self.tool_palette_open && !self.palette.is_empty()).then(|| {
+            let mut row = div()
+                .id("pdf-tool-palette-popover")
+                .absolute()
+                .top(px(108.0))
+                .left(px(58.0))
+                .px(px(8.0))
+                .py(px(6.0))
+                .rounded(px(10.0))
+                .bg(style.surface)
+                .border_1()
+                .border_color(style.card_border)
+                .shadow(style.popover_shadow())
+                .flex()
+                .flex_row()
+                .items_center()
+                .gap(px(6.0))
+                .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                    cx.stop_propagation();
+                });
+            for (ci, (name, swatch)) in self.palette.iter().enumerate() {
+                let selected = ci == self.active_color;
+                let swatch = *swatch;
+                let name = name.clone();
+                row = row.child(
+                    div()
+                        .id(("pdf-tool-swatch", ci))
+                        .size(px(18.0))
+                        .rounded(px(9.0))
+                        .bg(swatch)
+                        .border_2()
+                        .border_color(if selected {
+                            style.header_fg
+                        } else {
+                            style.card_border
+                        })
+                        .cursor_pointer()
+                        .on_click(cx.listener(move |this, _, _window, cx| {
+                            this.active_color = ci;
+                            this.tool_palette_open = false;
+                            cx.notify();
+                        }))
+                        .tooltip(self.tip(name)),
+                );
+            }
+            row
+        });
+
+        let floating_tools = div()
+            .absolute()
+            .top(px(14.0))
+            .left(px(14.0))
+            .child(floating_pill);
 
         let root = div()
             .track_focus(&self.focus)
             .size_full()
             .flex()
-            .flex_col()
-            .bg(style.bg)
-            // Click the viewer to focus it (so keyboard shortcuts work); a mouse-down
-            // on a page also starts a drag selection — a highlight in highlight
-            // mode, else text to copy.
+            .flex_row()
+            .bg(style.canvas_bg)
+            // Click the viewer to focus it (so keyboard shortcuts work); in hand mode
+            // start a pan drag, otherwise start a text/area selection on a page.
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(|this, _ev: &MouseDownEvent, window, cx| {
                     if this.page_input.is_some() {
                         this.page_input = None;
                         cx.notify();
+                    }
+                    #[cfg(feature = "markup")]
+                    {
+                        this.tool_palette_open = false;
+                    }
+                    if this.hand_mode {
+                        #[cfg(feature = "markup")]
+                        {
+                            this.text_sel = None;
+                            this.palette_open = false;
+                        }
+                        window.focus(&this.focus, cx);
+                        this.hand_drag = Some((_ev.position, this.scroll.offset()));
+                        cx.notify();
+                        return;
                     }
                     #[cfg(feature = "markup")]
                     {
@@ -3377,7 +3698,25 @@ impl Render for PdfView {
                         return;
                     }
                 }
+                let no_mods = !ev.keystroke.modifiers.control
+                    && !ev.keystroke.modifiers.platform
+                    && !ev.keystroke.modifiers.alt
+                    && !ev.keystroke.modifiers.shift;
                 match key {
+                    "h" if no_mods => {
+                        let next = !this.hand_mode;
+                        this.set_hand_mode(next, cx);
+                    }
+                    "v" if no_mods => {
+                        this.hand_mode = false;
+                        this.hand_drag = None;
+                        #[cfg(feature = "markup")]
+                        {
+                            this.area_mode = false;
+                            this.tool_palette_open = false;
+                        }
+                        cx.notify();
+                    }
                     "pagedown" => this.next_page(cx),
                     "pageup" => this.prev_page(cx),
                     "home" => this.go_to_page(0, cx),
@@ -3392,19 +3731,32 @@ impl Render for PdfView {
                 }
             }));
 
-        // Highlight-mode drag handlers (markup): update the selection on move, and on
-        // release resolve it to a quote and hand it to the host to store.
-        #[cfg(feature = "markup")]
+        // Hand-pan + highlight-mode drag handlers.
         let root = root
             .on_mouse_move(cx.listener(|this, ev: &MouseMoveEvent, _window, cx| {
-                let Some((pg, start, _)) = this.sel_drag else {
-                    return;
-                };
-                if let Some((p, n)) = this.point_to_page(ev.position)
-                    && p == pg
-                {
-                    this.sel_drag = Some((pg, start, n));
+                if let Some((start_pos, start_offset)) = this.hand_drag {
+                    let dx = f32::from(ev.position.x - start_pos.x);
+                    let dy = f32::from(ev.position.y - start_pos.y);
+                    let max = this.scroll.max_offset();
+                    let next_x = (f32::from(start_offset.x) + dx)
+                        .clamp(-f32::from(max.x).max(0.0), 0.0);
+                    let next_y = (f32::from(start_offset.y) + dy)
+                        .clamp(-f32::from(max.y).max(0.0), 0.0);
+                    this.scroll.set_offset(point(px(next_x), px(next_y)));
                     cx.notify();
+                    return;
+                }
+                #[cfg(feature = "markup")]
+                {
+                    let Some((pg, start, _)) = this.sel_drag else {
+                        return;
+                    };
+                    if let Some((p, n)) = this.point_to_page(ev.position)
+                        && p == pg
+                    {
+                        this.sel_drag = Some((pg, start, n));
+                        cx.notify();
+                    }
                 }
             }))
             .on_mouse_up(
@@ -3413,20 +3765,28 @@ impl Render for PdfView {
                     this.scrollbar_drag = None;
                     this.thumbnail_scrollbar_drag = None;
                     this.toc_scrollbar_drag = None;
-                    let Some((pg, a, b)) = this.sel_drag.take() else {
-                        return;
-                    };
-                    // Require a real drag: a bare click (or tiny jitter) must not create a
-                    // highlight. Threshold is in normalized page coords (~a few pixels).
-                    const MIN_DRAG: f32 = 0.005;
-                    if (a.x - b.x).abs() < MIN_DRAG && (a.y - b.y).abs() < MIN_DRAG {
+                    this.toc_drag = None;
+                    if this.hand_drag.take().is_some() {
                         cx.notify();
                         return;
                     }
-                    this.area_mode = false;
-                    this.text_sel = Some((pg, a, b));
-                    this.text_sel_is_box = this.box_drag;
-                    cx.notify();
+                    #[cfg(feature = "markup")]
+                    {
+                        let Some((pg, a, b)) = this.sel_drag.take() else {
+                            return;
+                        };
+                        // Require a real drag: a bare click (or tiny jitter) must not create a
+                        // highlight. Threshold is in normalized page coords (~a few pixels).
+                        const MIN_DRAG: f32 = 0.005;
+                        if (a.x - b.x).abs() < MIN_DRAG && (a.y - b.y).abs() < MIN_DRAG {
+                            cx.notify();
+                            return;
+                        }
+                        this.area_mode = false;
+                        this.text_sel = Some((pg, a, b));
+                        this.text_sel_is_box = this.box_drag;
+                        cx.notify();
+                    }
                 }),
             );
 
@@ -3465,8 +3825,8 @@ impl Render for PdfView {
             root.child(deferred(
                 div()
                     .absolute()
-                    .top(px(44.0))
-                    .right(px(14.0))
+                    .top(px(14.0))
+                    .right(px(58.0))
                     .flex()
                     .flex_row()
                     .items_center()
@@ -3593,7 +3953,8 @@ impl Render for PdfView {
                                 let thumb_top =
                                     (pointer - m.track_top - grab).clamp(0.0, m.thumb_max_travel);
                                 let scroll_y = thumb_top / m.thumb_max_travel * m.max_scroll;
-                                this.scroll.set_offset(point(px(0.0), px(-scroll_y)));
+                                let cur_x = this.scroll.offset().x;
+                                this.scroll.set_offset(point(cur_x, px(-scroll_y)));
                                 cx.notify();
                             },
                         )),
@@ -3611,21 +3972,21 @@ impl Render for PdfView {
                     .absolute()
                     .bottom(px(16.0))
                     .right(px(SCROLLBAR_W + 10.0))
-                    .size(px(34.0))
-                    .rounded(px(17.0))
+                    .size(px(32.0))
+                    .rounded(px(16.0))
                     .flex()
                     .items_center()
                     .justify_center()
-                    .text_size(px(16.0))
-                    .bg(style.bg)
+                    .bg(style.surface)
                     .text_color(style.header_fg)
                     .border_1()
-                    .border_color(style.border)
-                    .shadow_md()
+                    .border_color(style.card_border)
+                    .shadow(style.popover_shadow())
                     .cursor_pointer()
-                    .hover(|s| s.bg(style.placeholder_bg))
-                    .child("↑")
-                    .tooltip(self.tip("Scroll to top (Home)"))
+                    .hover(|s| s.bg(style.hover))
+                    .child(Icon::new(IconName::ChevronUp).size(px(15.0)))
+                    .tooltip(self.tip("回到顶部 (Home)"))
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                     .on_click(cx.listener(|this, _, _window, cx| this.go_to_page(0, cx)))
             })
         };
@@ -3690,24 +4051,39 @@ impl Render for PdfView {
                 cx,
             );
             div()
-                .w(px(132.0))
+                .w(px(148.0))
                 .h_full()
                 .flex_shrink_0()
                 .flex()
                 .flex_col()
-                .border_r_1()
+                .border_l_1()
                 .border_color(style.border)
                 .bg(style.bg)
+                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                 .child(
                     div()
-                        .h(px(30.0))
+                        .h(px(38.0))
                         .flex_shrink_0()
                         .flex()
                         .items_center()
-                        .px(px(10.0))
-                        .text_size(px(11.0))
-                        .text_color(style.header_muted)
-                        .child("页面缩略图"),
+                        .justify_between()
+                        .px(px(12.0))
+                        .border_b_1()
+                        .border_color(style.border)
+                        .child(
+                            div()
+                                .text_size(px(13.0))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(style.header_fg)
+                                .child("缩略图"),
+                        )
+                        .child(
+                            self.icon_control("pdf-thumb-close", IconName::Close, false)
+                                .size(px(24.0))
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    this.toggle_thumbnails(window, cx);
+                                })),
+                        ),
                 )
                 .child(
                     div()
@@ -3750,15 +4126,16 @@ impl Render for PdfView {
                     cx.notify();
                 }))
                 .bg(style.bg)
+                .px(px(6.0))
                 .py(px(6.0));
             for (i, item) in self.outline.iter().enumerate() {
                 let page = item.page;
                 let muted = page.is_none();
                 let mut row = div()
                     .id(SharedString::from(format!("pdf-toc-{i}")))
-                    .pl(px(10.0 + item.level as f32 * 14.0))
-                    .pr(px(10.0))
-                    .py(px(3.0))
+                    .pl(px(8.0 + item.level as f32 * 14.0))
+                    .pr(px(8.0))
+                    .py(px(4.0))
                     .text_size(px(12.0))
                     .text_color(if muted {
                         style.header_muted
@@ -3770,9 +4147,9 @@ impl Render for PdfView {
                 // (named destinations) are shown muted and inert.
                 if !muted {
                     row = row
-                        .rounded(px(4.0))
+                        .rounded(px(5.0))
                         .cursor_pointer()
-                        .hover(|h| h.bg(style.placeholder_bg))
+                        .hover(|h| h.bg(style.hover))
                         .on_click(cx.listener(move |this, _, _window, cx| {
                             if let Some(p) = page {
                                 this.go_to_page(p, cx);
@@ -3786,8 +4163,43 @@ impl Render for PdfView {
                 .flex_shrink_0()
                 .w(px(self.toc_width))
                 .h_full()
-                .child(col)
-                .children(toc_scrollbar)
+                .flex()
+                .flex_col()
+                .bg(style.bg)
+                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                .child(
+                    div()
+                        .h(px(38.0))
+                        .flex_shrink_0()
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .px(px(12.0))
+                        .border_b_1()
+                        .border_color(style.border)
+                        .child(
+                            div()
+                                .text_size(px(13.0))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(style.header_fg)
+                                .child("目录大纲"),
+                        )
+                        .child(
+                            self.icon_control("pdf-toc-close", IconName::Close, false)
+                                .size(px(24.0))
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    this.toggle_toc(window, cx);
+                                })),
+                        ),
+                )
+                .child(
+                    div()
+                        .relative()
+                        .flex_1()
+                        .min_h_0()
+                        .child(col)
+                        .children(toc_scrollbar),
+                )
         });
 
         let toc_resize_handle = (self.toc_open && self.has_outline()).then(|| {
@@ -3798,8 +4210,9 @@ impl Render for PdfView {
                 .h_full()
                 .border_l_1()
                 .border_color(style.border)
+                .bg(style.bg)
                 .cursor_col_resize()
-                .hover(|s| s.bg(style.placeholder_bg))
+                .hover(|s| s.bg(style.hover))
                 .on_mouse_down(
                     MouseButton::Left,
                     cx.listener(|this, ev: &MouseDownEvent, _window, cx| {
@@ -3814,70 +4227,80 @@ impl Render for PdfView {
                 .on_drag_move(cx.listener(
                     |this, e: &gpui::DragMoveEvent<TocResizeDrag>, _window, cx| {
                         if let Some((start_x, start_w)) = this.toc_drag {
-                            let delta = f32::from(e.event.position.x) - start_x;
-                            this.toc_width = (start_w + delta).clamp(140.0, 520.0);
+                            // Right-docked TOC: dragging left widens the drawer.
+                            let delta = start_x - f32::from(e.event.position.x);
+                            this.toc_width = (start_w + delta).clamp(160.0, 520.0);
                             cx.notify();
                         }
                     },
                 ))
         });
 
-        root.child(header)
+        #[cfg(feature = "markup")]
+        let host_annotations_panel = self
+            .on_render_annotations_panel
+            .clone()
+            .and_then(|render_fn| render_fn(window, cx));
+        #[cfg(not(feature = "markup"))]
+        let host_annotations_panel: Option<gpui::AnyElement> = None;
+
+        let stage = div()
+            .relative()
+            .flex_1()
+            .min_w_0()
+            .min_h_0()
+            .h_full()
+            .bg(style.canvas_bg)
+            .when(self.hand_mode && self.hand_drag.is_some(), |s| s.cursor_grabbing())
+            .when(self.hand_mode && self.hand_drag.is_none(), |s| s.cursor_grab())
             .child(
-                // Content row: the optional TOC panel beside the scrollable page column.
                 div()
-                    .flex_1()
-                    .min_h_0()
+                    .id("pdf-scroll")
+                    .size_full()
+                    .overflow_scroll()
+                    .track_scroll(&self.scroll)
+                    // The page column lives directly on the scroll element
+                    // (not nested) so each page is a tracked scroll item —
+                    // `point_to_page` reads real bounds via `bounds_for_item`.
                     .flex()
-                    .flex_row()
-                    .children(thumbnail_panel)
-                    .children(toc_panel)
-                    .children(toc_resize_handle)
-                    .child(
-                        // A relative wrapper so the scrollbar can float over the scroll
-                        // area's right edge without taking layout space (overlay scrollbar).
-                        div()
-                            .relative()
-                            .flex_1()
-                            .min_h_0()
-                            .child(
-                                div()
-                                    .id("pdf-scroll")
-                                    .size_full()
-                                    .overflow_y_scroll()
-                                    .track_scroll(&self.scroll)
-                                    // The page column lives directly on the scroll element
-                                    // (not nested) so each page is a tracked scroll item —
-                                    // `point_to_page` reads real bounds via `bounds_for_item`.
-                                    .flex()
-                                    .flex_col()
-                                    .items_center()
-                                    .gap(px(PAGE_GAP))
-                                    .py(px(PAGE_PAD_Y))
-                                    // Scrolling doesn't re-run render on its own; notify so
-                                    // the next frame re-runs `ensure_window` + page counter.
-                                    .on_scroll(cx.listener(
-                                        |this, ev: &gpui::ScrollEvent, _window, cx| {
-                                            if ev.modifiers.control {
-                                                let delta =
-                                                    f32::from(ev.delta.pixel_delta(px(20.0)).y);
-                                                this.set_zoom(
-                                                    // GPUI reports upward wheel motion as positive.
-                                                    this.zoom * (delta * 0.001).exp(),
-                                                    cx,
-                                                );
-                                                cx.stop_propagation();
-                                            } else {
-                                                cx.notify();
-                                            }
-                                        },
-                                    ))
-                                    .children(slots),
-                            )
-                            .children(scrollbar)
-                            .children(scroll_top_btn),
-                    ),
+                    .flex_col()
+                    .items_center()
+                    .gap(px(PAGE_GAP))
+                    .py(px(PAGE_PAD_Y))
+                    // Scrolling doesn't re-run render on its own; notify so
+                    // the next frame re-runs `ensure_window` + page counter.
+                    .on_scroll(cx.listener(
+                        |this, ev: &gpui::ScrollEvent, _window, cx| {
+                            if ev.modifiers.control {
+                                let delta = f32::from(ev.delta.pixel_delta(px(20.0)).y);
+                                this.set_zoom(
+                                    // GPUI reports upward wheel motion as positive.
+                                    this.zoom * (delta * 0.001).exp(),
+                                    cx,
+                                );
+                                cx.stop_propagation();
+                            } else {
+                                cx.notify();
+                            }
+                        },
+                    ))
+                    .children(slots),
             )
+            .child(floating_tools);
+
+        #[cfg(feature = "markup")]
+        let stage = stage.children(tool_palette_popover);
+
+        let stage = stage
+            .children(scrollbar)
+            .children(scroll_top_btn);
+
+        root.child(stage)
+            .children(toc_resize_handle)
+            .children(toc_panel)
+            .children(thumbnail_panel)
+            .children(host_annotations_panel)
+            .child(view_rail)
             .into_any_element()
     }
 }
