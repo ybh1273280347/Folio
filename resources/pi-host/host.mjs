@@ -12,6 +12,7 @@ import { webTools } from './tools/web/tools.mjs';
 import { annotationTools } from './tools/workspace/annotation-tools.mjs';
 import { canvasTools } from './tools/workspace/canvas-tools.mjs';
 import { compileTools } from './tools/workspace/compile-tools.mjs';
+import { databaseTools } from './tools/workspace/database-tools.mjs';
 import { drawioTools } from './tools/workspace/drawio-tools.mjs';
 import { graphTools } from './tools/workspace/graph-tools.mjs';
 import { ragTools } from './tools/workspace/rag-tools.mjs';
@@ -51,6 +52,14 @@ const workspaceToolChannels = new Map([
     factory: compileTools,
     timeoutMs: 180_000,
     timeoutMessage: 'TeX 编译工具在 180 秒内没有响应。',
+  },
+  {
+    channel: 'database',
+    factory: databaseTools,
+    timeoutMs: 30_000,
+    timeoutMessage: 'Folio 数据库工具在 30 秒内没有响应。',
+    retryableForError: (operation, error) =>
+      error.code === 'workspace_tool_timeout' && ['query', 'get_properties'].includes(operation),
   },
   {
     channel: 'drawio',

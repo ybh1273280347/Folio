@@ -1,13 +1,11 @@
 use super::{BiText, Locale, locale};
-use crate::database::model::{BuiltInColumn, ColumnStat, FilterOp, PropertyType, ViewKind};
+use crate::database::model::{BuiltInColumn, ColumnStat, FilterOp, PropertyType};
 
 pub const TAB_TITLE: BiText = BiText::new("数据库视图", "Database View");
 pub const TOOLTIP_OPEN_PROJECT_DB: BiText =
     BiText::new("以数据库视图浏览项目", "Browse Project as Database View");
 pub const INSTANT_BANNER_PREFIX: BiText = BiText::new("即时视图：", "Instant view: ");
-pub const INSTANT_SCOPE_PROJECT: BiText = BiText::new("全部项目文件", "All project files");
 pub const BTN_SAVE_AS_BASE: BiText = BiText::new("保存为 .base", "Save as .base");
-pub const BTN_REFRESH: BiText = BiText::new("刷新", "Refresh");
 
 pub const VIEW_TABLE: BiText = BiText::new("表格", "Table");
 pub const VIEW_KANBAN: BiText = BiText::new("看板", "Kanban");
@@ -193,12 +191,5 @@ pub fn stat_label(stat: ColumnStat) -> &'static str {
         (Locale::En, ColumnStat::Avg) => "Avg",
         (Locale::En, ColumnStat::Min) => "Min",
         (Locale::En, ColumnStat::Max) => "Max",
-    }
-}
-
-pub fn view_kind_label(kind: ViewKind) -> &'static str {
-    match kind {
-        ViewKind::Table => VIEW_TABLE.get(),
-        ViewKind::Kanban => VIEW_KANBAN.get(),
     }
 }

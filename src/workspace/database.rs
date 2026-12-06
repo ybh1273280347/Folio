@@ -37,10 +37,6 @@ impl DatabaseViews {
         self.open
     }
 
-    pub(super) fn scope_key(&self) -> &str {
-        &self.scope_key
-    }
-
     pub(super) fn dismiss(&mut self) {
         self.open = false;
     }

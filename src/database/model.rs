@@ -100,10 +100,6 @@ impl BuiltInColumn {
     pub fn is_readonly(self) -> bool {
         !matches!(self, Self::Tags)
     }
-
-    pub fn is_numeric(self) -> bool {
-        matches!(self, Self::Backlinks)
-    }
 }
 
 /// Identifier for either a built-in metadata column (`$...`) or a document property key.
@@ -131,10 +127,6 @@ impl ColumnKey {
 
     pub fn is_primary(&self) -> bool {
         matches!(self, Self::BuiltIn(BuiltInColumn::Title))
-    }
-
-    pub fn is_built_in(&self) -> bool {
-        matches!(self, Self::BuiltIn(_))
     }
 
     pub fn is_writable(&self) -> bool {
@@ -582,12 +574,6 @@ impl BaseDocument {
             ],
             active_view_id: Some("table".to_owned()),
         }
-    }
-
-    pub fn default_for_tags(tags: Vec<String>) -> Self {
-        let mut doc = Self::default_for_folder(None);
-        doc.source.tags = tags;
-        doc
     }
 
     pub fn from_json(raw: &str) -> Result<Self, String> {

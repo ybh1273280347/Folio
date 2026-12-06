@@ -29,6 +29,7 @@ flowchart LR
 | Markdown 编辑、内容扩展与导出 | [markdown/](src/markdown/) | `pane` 管编辑、选区、大纲、`[[` 快捷插链与面板交互，`links` 负责 Markdown 链接提取、相对路径自动重构与 SQLite 反链索引，`extensions` 提供编辑器、AI 和批注共用的公式与 Callout 扩展，`pdf` 消费 GPUI 文档绘制操作。通用块模型与输入行为在 [vendored 编辑器](vendor/gpui-kit-markdown-editor/)。 |
 | 公式、Mermaid、SVG 和字体 | [math.rs](src/math.rs)、[math_layout.rs](src/math_layout.rs)、[mermaid.rs](src/mermaid.rs)、[svg/](src/svg/) | 公式排版和图表各自维护渲染生命周期。通用 SVG 字节清理、兼容预处理与 `usvg` 字体配置由 `svg` 提供，图片、Draw.io、Mermaid 与 PDF 出口按需要直接调用。 |
 | 原生知识画布 | [canvas/](src/canvas/)、[workspace/documents/canvas_links.rs](src/workspace/documents/canvas_links.rs) | `canvas` 管理 `.canvas` 模型、交互、树布局、撤销和导出。Workspace 管理共享草稿、文件移动、文档跳转和反链刷新。 |
+| 文档管理型数据库 | [database/](src/database/)、[workspace/database.rs](src/workspace/database.rs) | `database` 管理 `.base` 视图文件模型、查询引擎（筛选/排序/分组/统计）、虚拟化表格视图和跨列拖拽看板视图。Workspace 管理属性索引、Markdown Frontmatter 无损写回、非 Markdown 属性持久化、即时文件夹/项目视图与文档分栏联动。 |
 | 知识图谱 | [graph/](src/graph/)、[workspace/graph.rs](src/workspace/graph.rs) | 图谱从 Markdown 和画布各自的索引查询接口读取同一份 SQLite 快照，负责节点、边、过滤、布局和工具查询。工作区图谱模块统一维护全局与局部窗格，协调数据刷新和文档跳转。 |
 | 文件预览与 Draw.io | [pdf.rs](src/pdf.rs)、[image/](src/image/)、[drawio/](src/drawio/)、[web_view/](src/web_view/) | PDF 与图片各自管理查看器，Draw.io 拥有图表读写、画布通信与导出。WebView2 宿主与本地资源映射由 `web_view` 提供，轻量 HTML 预览也在这里。 |
 | 编译与构建预览 | [build/](src/build/)、[workspace/build.rs](src/workspace/build.rs) | `build` 提供公共的构建结果、LaTeX 执行和后台批量策略。Workspace 的构建模块协调草稿保存，管理前台任务、日志和已发布的 PDF 预览。Markdown、图片各自生成 PDF，通过共享的构建结果回到前台。 |
@@ -49,6 +50,7 @@ flowchart LR
 | 知识画布与反链 | 打开的画布以共享文档缓冲为准，关闭的画布以磁盘上的 `.canvas` 文件为准。文件采用 JSON Canvas 格式，Folio 扩展保存 `parentId`、视图模式、自由视图坐标和文档锚点等状态。SQLite 的 `canvas_links` 与 `markdown_links` 分别从已保存的画布和 Markdown 链接派生，Workspace 在打开项目、保存、重命名/移动、监测到外部改动和删除时同步反链并自动重构 Markdown 引用路径。项目及默认空间使用 `.folio/metadata.sqlite3`，独立文件使用应用数据目录的 `loose-metadata.sqlite3`。 |
 | 空间、标签页和设置 | 默认空间 `~/.Folio`、已登记项目和独立文件分别保存导航状态。`projects.json`、`workspace-sessions.json` 与 `preferences.json` 在 Folio 数据目录，默认 `%APPDATA%\folio-gpui`，可通过 `FOLIO_USER_DATA` 指定。打开的面板和文件树可从配置与磁盘重建。 |
 | 文件标签与批注 | 标签以 SQLite 数据库为准，项目及默认空间使用 `.folio/metadata.sqlite3`，独立文件使用应用数据目录的 `loose-metadata.sqlite3`。Markdown 批注保存在文件旁的 `.folio/annotations.json`，内联高亮写入正文。PDF 的荧光与批注保存在同目录的 `.folio/pdf-marks.json`，可独立修改和删除。 |
+| 文档数据库与属性 | `.base` 视图定义以纯文本 JSON 保存于原路径（打开时走 `DocumentBuffer`）。Markdown 文档的自定义属性以正文 YAML Frontmatter 为权威来源，`.folio/metadata.sqlite3` 中的 `document_properties_cache` 仅作增量扫描缓存；PDF/Canvas 等非 Markdown 文档的自定义属性持久化在 `.folio/metadata.sqlite3` 的 `document_custom_properties` 中，随文件路径搬移与彻底删除同步更新。 |
 | 元数据库与知识索引 | [storage](src/storage.rs) 定义项目与独立文件的元数据库位置，表结构由各功能模块维护。PDF OCR 提醒的忽略记录随项目元数据保存。[RagStore](src/rag/store.rs) 定义另一个可重建的 `.folio/rag.sqlite3`，供知识库、AI 查询和回收站共用。 |
 | AI 会话 | Pi JSONL 保存对话和会话名称。Folio 的 `ai-tabs.json` 与 `ai-session-metadata.json` 保存标签、置顶和标题来源等应用状态。面板切换只改变交互视图，运行中任务仍由原会话承接。 |
 | 构建产物、预览和缓存 | 成功的编译或导出发布 PDF，前台预览跟随成功结果。失败时保留上一份有效预览。PDF 页图、图表光栅图、导出布局和文件树索引可从源内容重建。 |
@@ -62,7 +64,7 @@ flowchart LR
 2. 界面交互放到拥有该面板的模块。若行为属于 Markdown 块模型、输入或通用选择，优先在 vendored 编辑器的已有接口处实现，然后由 Folio 接入。
 3. 用正常打开或编辑入口检查作用范围，特别是已打开文档与磁盘外部变化、保存后重新打开，以及适用时的阅读分栏。
 
-文件或目录完成重命名或拖放后，`Workspace::relocate_document_references` 依次调度标签、知识索引、画布和 Markdown 引用迁移。各模块根据自己的数据契约更新引用。[files.rs](src/files.rs) 定义完整路径分段匹配，Markdown 链接在 Windows 上另保留对手写路径大小写的兼容。
+文件或目录完成重命名或拖放后，`Workspace::relocate_document_references` 依次调度标签、知识索引、画布、Markdown 引用与文档数据库属性迁移。各模块根据自己的数据契约更新引用。[files.rs](src/files.rs) 定义完整路径分段匹配，Markdown 链接在 Windows 上另保留对手写路径大小写的兼容。
 
 ### 修改原生知识画布
 
@@ -81,7 +83,7 @@ flowchart LR
 
 1. **确认运行位置。** 独立联网或 Python 工具由 Node 宿主注册并执行。需要活动空间、未保存文档、画布或原生存储时，复用已有 workspace tool 通道，或在确有独立归属时登记一个新通道。
 2. **沿现有调用链。** Node 侧在 [host.mjs](resources/pi-host/host.mjs) 注册工具及超时，由现有 bridge 发送 `workspace_tool_request`。Rust RPC 解码，Workspace 按 `channel` 分派到 [workspace/tools/](src/workspace/tools/)，功能模块返回结果后，由 Rust AI 层发送 `workspace_tool_response`。
-3. **保持请求归属与错误语义。** 宿主以通道、请求 ID 和所属会话关联回复。七个 Workspace 通道共用 [活动项目解析](src/workspace/tools/mod.rs)，由各通道处理路径校验与错误映射。后台操作处理 `workspace_tool_cancel`，依赖活动文档版本的写入在提交前复核版本。编译和知识库工具完成时复核活动项目，再更新对应的前台状态。
+3. **保持请求归属与错误语义。** 宿主以通道、请求 ID 和所属会话关联回复。八个 Workspace 通道共用 [活动项目解析](src/workspace/tools/mod.rs)，由各通道处理路径校验与错误映射。后台操作处理 `workspace_tool_cancel`，依赖活动文档版本的写入在提交前复核版本。编译和知识库工具完成时复核活动项目，再更新对应的前台状态。
 4. **验证两端。** 用针对性宿主测试核对请求、响应和取消，有文档或画布状态的工具同时检查 Rust 入口和相关行为。开发版使用仓库中的资源，打包版使用可执行文件旁的 `pi-host/` 与 `drawio/`。资源改动需要用正确的版本验证。详见 [Pi 宿主扩展开发指南](resources/pi-host/README.md)。
 
 Pi 宿主的通道注册同时用于工具装配、回复分派和会话清理。[tool-result.mjs](resources/pi-host/tools/tool-result.mjs) 定义模型结果与 Pi 会话详情的封装。标签审批凭据放在会话详情中，供 Folio 恢复。
@@ -102,6 +104,7 @@ cargo test --locked --test fold_callouts
 cargo test --locked --test appearance
 cargo test --locked --bin folio-gpui-prototype canvas
 node --test resources/pi-host/test/canvas-tools.test.mjs
+node --test resources/pi-host/test/database-tools.test.mjs
 node --test resources/pi-host/test/drawio-plugin.test.mjs
 ```
 
