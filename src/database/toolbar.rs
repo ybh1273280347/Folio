@@ -1540,56 +1540,257 @@ impl DatabasePane {
                 Some(self.attach_dismiss_outside(card, cx).into_any_element())
             }
             ActiveOverlay::NewNote => {
+                const FILE_TYPES: &[&str] = &["md", "canvas", "tex", "drawio", "base", "txt"];
+                let active_ext = self.new_file_ext;
+                let open_preview = self.new_file_open_preview;
+                let known_folders = self.all_known_folders();
+                let current_folder = self
+                    .new_file_folder_input
+                    .read(cx)
+                    .value()
+                    .trim()
+                    .trim_matches(['/', '\\'])
+                    .replace('\\', "/");
+
+                let mut type_row = div().flex().flex_wrap().items_center().gap_1();
+                for &ext in FILE_TYPES {
+                    let selected = active_ext == ext;
+                    type_row = type_row.child(
+                        div()
+                            .id(SharedString::from(format!("db-new-file-ext-{ext}")))
+                            .h(px(22.))
+                            .px(px(7.))
+                            .rounded(px(5.))
+                            .border_1()
+                            .border_color(if selected {
+                                palette.accent_alpha(0.32)
+                            } else {
+                                subtle_border
+                            })
+                            .bg(if selected {
+                                palette.accent_alpha(0.14)
+                            } else {
+                                gpui::transparent_black().into()
+                            })
+                            .flex()
+                            .items_center()
+                            .cursor_pointer()
+                            .text_size(px(db_type.meta))
+                            .when(selected, |d| d.font_medium().text_color(accent))
+                            .when(!selected, |d| {
+                                d.text_color(muted)
+                                    .hover(move |s| s.bg(hover_bg).text_color(text_color))
+                            })
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                cx.stop_propagation();
+                                this.new_file_ext = ext;
+                                cx.notify();
+                            }))
+                            .child(format!(".{ext}")),
+                    );
+                }
+
+                let folders_for_drop = known_folders.clone();
+                let cur_folder_for_drop = current_folder.clone();
+                let folder_picker_btn = div()
+                    .id("db-new-file-folder-btn")
+                    .relative()
+                    .h(px(28.))
+                    .px_2()
+                    .rounded(px(6.))
+                    .border_1()
+                    .border_color(subtle_border)
+                    .bg(gpui_kit::rgb(palette.surface))
+                    .flex_shrink_0()
+                    .flex()
+                    .items_center()
+                    .gap_1()
+                    .cursor_pointer()
+                    .text_color(muted)
+                    .hover(move |s| s.bg(hover_bg).text_color(text_color))
+                    .child(self.anchor_marker("db-new-file-folder-btn"))
+                    .child(crate::ui::icon(IconName::Folder).size(px(13.)))
+                    .child(crate::ui::icon(IconName::ChevronDown).size(px(11.)))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        cx.stop_propagation();
+                        let mut items = Vec::with_capacity(folders_for_drop.len() + 1);
+                        items.push(DropdownItem {
+                            label: i18n_db::QF_ROOT_FOLDER.get().to_owned(),
+                            icon: Some(IconName::Folder),
+                            pill_color: None,
+                            pill_prefix: None,
+                            checked: cur_folder_for_drop.is_empty(),
+                        });
+                        for folder in &folders_for_drop {
+                            items.push(DropdownItem {
+                                label: folder.clone(),
+                                icon: Some(IconName::Folder),
+                                pill_color: None,
+                                pill_prefix: None,
+                                checked: cur_folder_for_drop == *folder,
+                            });
+                        }
+                        let picks = folders_for_drop.clone();
+                        this.open_dropdown_from_anchor(
+                            "db-new-file-folder-btn",
+                            240.0,
+                            true,
+                            items,
+                            move |this, ix, window, cx| {
+                                let next_val = if ix == 0 {
+                                    String::new()
+                                } else {
+                                    picks.get(ix - 1).cloned().unwrap_or_default()
+                                };
+                                this.new_file_folder_input.update(cx, |input, cx| {
+                                    input.set_value(next_val, window, cx);
+                                });
+                            },
+                            cx,
+                        );
+                    }));
+
+                let preview_toggle = div()
+                    .id("db-new-file-open-preview")
+                    .flex()
+                    .items_center()
+                    .gap_1p5()
+                    .cursor_pointer()
+                    .text_size(px(db_type.meta))
+                    .text_color(muted)
+                    .hover(move |s| s.text_color(text_color))
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        cx.stop_propagation();
+                        this.new_file_open_preview = !this.new_file_open_preview;
+                        cx.notify();
+                    }))
+                    .child(
+                        div()
+                            .size(px(14.))
+                            .rounded(px(4.))
+                            .border_1()
+                            .border_color(if open_preview { accent } else { subtle_border })
+                            .bg(if open_preview {
+                                accent
+                            } else {
+                                gpui::transparent_black().into()
+                            })
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .when(open_preview, |d| {
+                                d.child(
+                                    crate::ui::icon(IconName::Check)
+                                        .size(px(10.))
+                                        .text_color(gpui_kit::rgb(palette.on_accent)),
+                                )
+                            }),
+                    )
+                    .child(i18n_db::LABEL_OPEN_AFTER_CREATE.get());
+
                 let card = popover_card("db-new-note-popover")
-                    .w(px(284.))
-                    .p_2p5()
+                    .w(px(320.))
+                    .p_3()
                     .flex()
                     .flex_col()
-                    .gap_2()
+                    .gap_2p5()
                     .child(Input::new(&self.new_note_input))
                     .child(
                         div()
                             .flex()
-                            .justify_end()
-                            .gap_1p5()
+                            .flex_col()
+                            .gap_1()
                             .child(
                                 div()
-                                    .id("db-new-note-cancel")
-                                    .h(px(26.))
-                                    .px_2p5()
-                                    .rounded(px(6.))
-                                    .flex()
-                                    .items_center()
-                                    .cursor_pointer()
                                     .text_size(px(db_type.meta))
                                     .text_color(muted)
-                                    .hover(move |s| s.bg(hover_bg).text_color(text_color))
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        this.close_overlay(None, cx);
-                                    }))
-                                    .child(i18n_db::BTN_CANCEL.get()),
+                                    .child(i18n_db::LABEL_FILE_TYPE.get()),
+                            )
+                            .child(type_row),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap_1()
+                            .child(
+                                div()
+                                    .text_size(px(db_type.meta))
+                                    .text_color(muted)
+                                    .child(i18n_db::LABEL_TARGET_FOLDER.get()),
                             )
                             .child(
                                 div()
-                                    .id("db-new-note-confirm")
-                                    .h(px(26.))
-                                    .px_3()
-                                    .rounded(px(6.))
-                                    .bg(accent)
                                     .flex()
                                     .items_center()
-                                    .cursor_pointer()
-                                    .text_size(px(db_type.meta))
-                                    .font_medium()
-                                    .text_color(gpui_kit::rgb(palette.on_accent))
-                                    .hover(|s| s.opacity(0.9))
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        let title =
-                                            this.new_note_input.read(cx).value().trim().to_owned();
-                                        this.submit_new_note(title, cx);
-                                        this.close_overlay(None, cx);
-                                    }))
-                                    .child(i18n_db::BTN_CREATE.get()),
+                                    .gap_1p5()
+                                    .child(
+                                        div()
+                                            .flex_1()
+                                            .min_w_0()
+                                            .child(Input::new(&self.new_file_folder_input)),
+                                    )
+                                    .child(folder_picker_btn),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .pt_1()
+                            .border_t_1()
+                            .border_color(subtle_border)
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .gap_2()
+                            .child(preview_toggle)
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap_1p5()
+                                    .child(
+                                        div()
+                                            .id("db-new-note-cancel")
+                                            .h(px(26.))
+                                            .px_2p5()
+                                            .rounded(px(6.))
+                                            .flex()
+                                            .items_center()
+                                            .cursor_pointer()
+                                            .text_size(px(db_type.meta))
+                                            .text_color(muted)
+                                            .hover(move |s| s.bg(hover_bg).text_color(text_color))
+                                            .on_click(cx.listener(|this, _, _, cx| {
+                                                this.close_overlay(None, cx);
+                                            }))
+                                            .child(i18n_db::BTN_CANCEL.get()),
+                                    )
+                                    .child(
+                                        div()
+                                            .id("db-new-note-confirm")
+                                            .h(px(26.))
+                                            .px_3()
+                                            .rounded(px(6.))
+                                            .bg(accent)
+                                            .flex()
+                                            .items_center()
+                                            .cursor_pointer()
+                                            .text_size(px(db_type.meta))
+                                            .font_medium()
+                                            .text_color(gpui_kit::rgb(palette.on_accent))
+                                            .hover(|s| s.opacity(0.9))
+                                            .on_click(cx.listener(|this, _, _, cx| {
+                                                let title = this
+                                                    .new_note_input
+                                                    .read(cx)
+                                                    .value()
+                                                    .trim()
+                                                    .to_owned();
+                                                this.submit_new_note(title, cx);
+                                                this.close_overlay(None, cx);
+                                            }))
+                                            .child(i18n_db::BTN_CREATE.get()),
+                                    ),
                             ),
                     );
 

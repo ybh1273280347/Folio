@@ -340,8 +340,13 @@ impl DatabasePane {
 
         let inner: AnyElement = match col {
             ColumnKey::BuiltIn(BuiltInColumn::Title) => {
-                let tab_path = row.path.clone();
+                let menu_path = row.path.clone();
+                let check_path = row.path.clone();
+                let menu_anchor_key = format!("row-menu:{}", row.path);
                 let click_title_path = row.path.clone();
+                let is_row_checked = self.selected_rows.contains(&row.path);
+                let has_any_selection = !self.selected_rows.is_empty();
+                let row_group_cb = row_group.clone();
                 div()
                     .id(SharedString::from(format!("db-title-inner-{row_idx}")))
                     .size_full()
@@ -356,6 +361,50 @@ impl DatabasePane {
                             .flex()
                             .items_center()
                             .gap_2()
+                            .child(
+                                div()
+                                    .id(SharedString::from(format!("db-row-check-{row_idx}")))
+                                    .size(px(14.))
+                                    .flex_shrink_0()
+                                    .rounded(px(4.))
+                                    .border_1()
+                                    .border_color(if is_row_checked {
+                                        accent
+                                    } else {
+                                        palette.subtle_border()
+                                    })
+                                    .bg(if is_row_checked {
+                                        accent
+                                    } else {
+                                        gpui::transparent_black().into()
+                                    })
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .cursor_pointer()
+                                    .when(!is_row_checked && !has_any_selection, |d| {
+                                        d.opacity(0.)
+                                            .group_hover(row_group_cb, |s| s.opacity(1.))
+                                    })
+                                    .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                                        cx.stop_propagation();
+                                    })
+                                    .on_click(cx.listener(move |this, ev: &ClickEvent, _, cx| {
+                                        cx.stop_propagation();
+                                        this.toggle_row_selection(
+                                            &check_path,
+                                            ev.modifiers().shift,
+                                            cx,
+                                        );
+                                    }))
+                                    .when(is_row_checked, |d| {
+                                        d.child(
+                                            crate::ui::icon(IconName::Check)
+                                                .size(px(10.))
+                                                .text_color(gpui_kit::rgb(palette.on_accent)),
+                                        )
+                                    }),
+                            )
                             .child(crate::ui::file_icon(&row.path, false, false))
                             .child(wrap_cell_hscroll(
                                 div()
@@ -382,7 +431,8 @@ impl DatabasePane {
                             .group_hover(row_group, |s| s.opacity(1.))
                             .child(
                                 div()
-                                    .id(SharedString::from(format!("db-open-tab-{row_idx}")))
+                                    .id(SharedString::from(format!("db-row-menu-{row_idx}")))
+                                    .relative()
                                     .size(px(22.))
                                     .rounded(px(5.))
                                     .flex()
@@ -393,20 +443,29 @@ impl DatabasePane {
                                     .active(move |s| s.bg(gpui_kit::rgb(palette.pressed)))
                                     .cursor_pointer()
                                     .tooltip(|w, cx| {
-                                        crate::ui::tooltip(i18n_db::OPEN_TAB_TOOLTIP.get(), w, cx)
+                                        crate::ui::tooltip(
+                                            i18n_db::ROW_ACTIONS_TOOLTIP.get(),
+                                            w,
+                                            cx,
+                                        )
                                     })
+                                    .child(self.anchor_marker(menu_anchor_key.clone()))
                                     .on_mouse_down(MouseButton::Left, |_, _, cx| {
                                         cx.stop_propagation();
                                     })
-                                    .on_click(cx.listener(move |_, _, _, cx| {
+                                    .on_click(cx.listener(move |this, _, _, cx| {
                                         cx.stop_propagation();
-                                        cx.emit(DatabaseEvent::OpenDocument {
-                                            path: tab_path.clone(),
-                                            in_reading_pane: false,
-                                        });
+                                        this.toggle_anchored_overlay(
+                                            &menu_anchor_key,
+                                            true,
+                                            ActiveOverlay::RowMenu {
+                                                path: menu_path.clone(),
+                                            },
+                                            cx,
+                                        );
                                     }))
                                     .child(
-                                        crate::ui::icon(IconName::ExternalLink).size(px(12.)),
+                                        crate::ui::icon(IconName::Ellipsis).size(px(12.5)),
                                     ),
                             ),
                     )
@@ -746,6 +805,15 @@ impl DatabasePane {
 
                 this.select_cell(click_path.clone(), click_col.clone(), window, cx);
                 match &click_col {
+                    ColumnKey::BuiltIn(BuiltInColumn::Folder) => {
+                        this.open_folder_editor(
+                            vec![click_path.clone()],
+                            Some(trigger_key_for_click.clone()),
+                            false,
+                            window,
+                            cx,
+                        );
+                    }
                     ColumnKey::BuiltIn(BuiltInColumn::Tags) => {
                         this.open_tags_editor(
                             &click_path,
@@ -1876,6 +1944,357 @@ impl DatabasePane {
                             }),
                     );
                 }
+
+                Some(self.attach_dismiss_outside(card, cx).into_any_element())
+            }
+            ActiveOverlay::FolderEditor { paths } => {
+                let single_current_folder = (paths.len() == 1).then(|| {
+                    self.rows
+                        .iter()
+                        .find(|r| r.path == paths[0])
+                        .map(|r| r.folder.clone())
+                        .unwrap_or_default()
+                });
+                let query = self
+                    .option_search_input
+                    .read(cx)
+                    .value()
+                    .trim()
+                    .trim_matches(['/', '\\'])
+                    .replace('\\', "/");
+                let query_lc = query.to_lowercase();
+                let known_folders = self.all_known_folders();
+                let exact_match = query.is_empty()
+                    || known_folders
+                        .iter()
+                        .any(|f| f.eq_ignore_ascii_case(&query));
+
+                let mut list = div()
+                    .id("db-folder-editor-list")
+                    .max_h(px(240.))
+                    .overflow_y_scroll()
+                    .flex()
+                    .flex_col()
+                    .gap_0p5();
+
+                let root_label = i18n_db::QF_ROOT_FOLDER.get();
+                if query_lc.is_empty() || root_label.to_lowercase().contains(&query_lc) {
+                    let is_cur = single_current_folder.as_deref() == Some("");
+                    let p = paths.clone();
+                    list = list.child(
+                        div()
+                            .id("db-folder-opt-root")
+                            .h(px(28.))
+                            .px_2()
+                            .rounded(px(5.))
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .gap_2()
+                            .cursor_pointer()
+                            .hover(move |s| s.bg(hover_bg))
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                cx.stop_propagation();
+                                if !is_cur {
+                                    cx.emit(DatabaseEvent::MoveFiles {
+                                        paths: p.clone(),
+                                        target_folder: String::new(),
+                                    });
+                                    this.clear_row_selection(cx);
+                                }
+                                this.close_overlay(Some(window), cx);
+                            }))
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap_1p5()
+                                    .text_size(px(db_type.header))
+                                    .text_color(text_color)
+                                    .child(
+                                        crate::ui::icon(IconName::Folder)
+                                            .size(px(13.))
+                                            .text_color(muted),
+                                    )
+                                    .child(root_label),
+                            )
+                            .when(is_cur, |d| {
+                                d.child(
+                                    crate::ui::icon(IconName::Check)
+                                        .size(px(13.))
+                                        .text_color(accent),
+                                )
+                            }),
+                    );
+                }
+
+                for (ix, folder) in known_folders.iter().enumerate() {
+                    if !query_lc.is_empty() && !folder.to_lowercase().contains(&query_lc) {
+                        continue;
+                    }
+                    let is_cur = single_current_folder.as_deref() == Some(folder.as_str());
+                    let p = paths.clone();
+                    let target = folder.clone();
+                    list = list.child(
+                        div()
+                            .id(SharedString::from(format!("db-folder-opt-{ix}")))
+                            .h(px(28.))
+                            .px_2()
+                            .rounded(px(5.))
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .gap_2()
+                            .cursor_pointer()
+                            .hover(move |s| s.bg(hover_bg))
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                cx.stop_propagation();
+                                if !is_cur {
+                                    cx.emit(DatabaseEvent::MoveFiles {
+                                        paths: p.clone(),
+                                        target_folder: target.clone(),
+                                    });
+                                    this.clear_row_selection(cx);
+                                }
+                                this.close_overlay(Some(window), cx);
+                            }))
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .flex()
+                                    .items_center()
+                                    .gap_1p5()
+                                    .child(
+                                        crate::ui::icon(IconName::Folder)
+                                            .size(px(13.))
+                                            .flex_shrink_0()
+                                            .text_color(muted),
+                                    )
+                                    .child(
+                                        div()
+                                            .flex_1()
+                                            .min_w_0()
+                                            .overflow_hidden()
+                                            .text_ellipsis()
+                                            .whitespace_nowrap()
+                                            .text_size(px(db_type.header))
+                                            .text_color(text_color)
+                                            .child(folder.clone()),
+                                    ),
+                            )
+                            .when(is_cur, |d| {
+                                d.child(
+                                    crate::ui::icon(IconName::Check)
+                                        .size(px(13.))
+                                        .flex_shrink_0()
+                                        .text_color(accent),
+                                )
+                            }),
+                    );
+                }
+
+                let mut card = popover_card("db-folder-editor")
+                    .w(px(268.))
+                    .p_2()
+                    .flex()
+                    .flex_col()
+                    .gap_1p5()
+                    .child(Input::new(&self.option_search_input))
+                    .child(list);
+
+                if !exact_match {
+                    let p = paths.clone();
+                    let target = query.clone();
+                    card = card.child(
+                        div()
+                            .pt_1()
+                            .border_t_1()
+                            .border_color(palette.subtle_border())
+                            .child(
+                                div()
+                                    .id("db-folder-create-move")
+                                    .h(px(28.))
+                                    .px_2()
+                                    .rounded(px(5.))
+                                    .flex()
+                                    .items_center()
+                                    .gap_1p5()
+                                    .cursor_pointer()
+                                    .text_size(px(db_type.header))
+                                    .text_color(accent)
+                                    .hover(move |s| s.bg(palette.accent_alpha(0.10)))
+                                    .on_click(cx.listener(move |this, _, window, cx| {
+                                        cx.stop_propagation();
+                                        cx.emit(DatabaseEvent::MoveFiles {
+                                            paths: p.clone(),
+                                            target_folder: target.clone(),
+                                        });
+                                        this.clear_row_selection(cx);
+                                        this.close_overlay(Some(window), cx);
+                                    }))
+                                    .child(
+                                        crate::ui::icon(IconName::Plus)
+                                            .size(px(13.))
+                                            .flex_shrink_0()
+                                            .text_color(accent),
+                                    )
+                                    .child(
+                                        div()
+                                            .flex_1()
+                                            .min_w_0()
+                                            .overflow_hidden()
+                                            .text_ellipsis()
+                                            .whitespace_nowrap()
+                                            .child(format!(
+                                                "{}{query}",
+                                                i18n_db::CREATE_AND_MOVE_PREFIX.get()
+                                            )),
+                                    ),
+                            ),
+                    );
+                }
+
+                Some(self.attach_dismiss_outside(card, cx).into_any_element())
+            }
+            ActiveOverlay::RowMenu { path } => {
+                let p_tab = path.clone();
+                let p_split = path.clone();
+                let p_rename = path.clone();
+                let p_move = path.clone();
+                let p_delete = path.clone();
+
+                let card = popover_card("db-row-menu")
+                    .w(px(192.))
+                    .p_1p5()
+                    .flex()
+                    .flex_col()
+                    .gap_0p5()
+                    .child(self.menu_action_row(
+                        "db-row-act-open-tab",
+                        IconName::ExternalLink,
+                        i18n_db::ROW_MENU_OPEN_TAB.get(),
+                        db_type.header,
+                        move |this, cx| {
+                            cx.emit(DatabaseEvent::OpenDocument {
+                                path: p_tab.clone(),
+                                in_reading_pane: false,
+                            });
+                            this.close_overlay(None, cx);
+                        },
+                        cx,
+                    ))
+                    .child(self.menu_action_row(
+                        "db-row-act-open-split",
+                        IconName::Columns2,
+                        i18n_db::ROW_MENU_OPEN_SPLIT.get(),
+                        db_type.header,
+                        move |this, cx| {
+                            cx.emit(DatabaseEvent::OpenDocument {
+                                path: p_split.clone(),
+                                in_reading_pane: true,
+                            });
+                            this.close_overlay(None, cx);
+                        },
+                        cx,
+                    ))
+                    .child(div().my_1().h(px(1.)).bg(palette.subtle_border()))
+                    .child(
+                        div()
+                            .id("db-row-act-rename")
+                            .h(px(26.))
+                            .px_2()
+                            .rounded(px(5.))
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .cursor_pointer()
+                            .text_size(px(db_type.header))
+                            .text_color(text_color)
+                            .hover(move |s| s.bg(hover_bg))
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                cx.stop_propagation();
+                                this.close_overlay(None, cx);
+                                this.start_renaming_file(&p_rename, window, cx);
+                            }))
+                            .child(
+                                crate::ui::icon(IconName::PencilLine)
+                                    .size(px(13.))
+                                    .text_color(muted),
+                            )
+                            .child(i18n_db::ROW_MENU_RENAME.get()),
+                    )
+                    .child(
+                        div()
+                            .id("db-row-act-move")
+                            .h(px(26.))
+                            .px_2()
+                            .rounded(px(5.))
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .cursor_pointer()
+                            .text_size(px(db_type.header))
+                            .text_color(text_color)
+                            .hover(move |s| s.bg(hover_bg))
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                cx.stop_propagation();
+                                let fallback_anchor = Self::cell_anchor_key(
+                                    &p_move,
+                                    &ColumnKey::BuiltIn(BuiltInColumn::Folder),
+                                );
+                                let anchor = if this
+                                    .anchors
+                                    .borrow()
+                                    .contains_key(fallback_anchor.as_str())
+                                {
+                                    Some(fallback_anchor)
+                                } else {
+                                    Some(format!("row-menu:{p_move}"))
+                                };
+                                this.open_folder_editor(
+                                    vec![p_move.clone()],
+                                    anchor,
+                                    false,
+                                    window,
+                                    cx,
+                                );
+                            }))
+                            .child(
+                                crate::ui::icon(IconName::Folder)
+                                    .size(px(13.))
+                                    .text_color(muted),
+                            )
+                            .child(i18n_db::ROW_MENU_MOVE_FOLDER.get()),
+                    )
+                    .child(div().my_1().h(px(1.)).bg(palette.subtle_border()))
+                    .child(
+                        div()
+                            .id("db-row-act-delete")
+                            .h(px(26.))
+                            .px_2()
+                            .rounded(px(5.))
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .cursor_pointer()
+                            .text_size(px(db_type.header))
+                            .text_color(danger)
+                            .hover(move |s| s.bg(palette.danger_surface()))
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                cx.stop_propagation();
+                                this.close_overlay(None, cx);
+                                cx.emit(DatabaseEvent::DeleteFiles {
+                                    paths: vec![p_delete.clone()],
+                                });
+                            }))
+                            .child(
+                                crate::ui::icon(IconName::Trash)
+                                    .size(px(13.))
+                                    .text_color(danger),
+                            )
+                            .child(i18n_db::ROW_MENU_DELETE.get()),
+                    );
 
                 Some(self.attach_dismiss_outside(card, cx).into_any_element())
             }

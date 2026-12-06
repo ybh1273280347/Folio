@@ -1224,9 +1224,11 @@ impl Workspace {
         self.ensure_project_property_schemas_loaded();
         let rows = self.database.cached_rows();
         let schemas = self.database.cached_schemas();
+        let folders = self.tree.folders().to_vec();
         let tags = self.tags.snapshot().clone();
         pane.update(cx, |pane, cx| {
             pane.set_project_schemas(schemas, cx);
+            pane.set_project_folders(folders, cx);
             if !rows.is_empty() {
                 pane.set_rows(rows, tags, cx);
             }

@@ -245,15 +245,18 @@ impl Workspace {
         let rows = self.database.rows.clone();
         let tags = self.tags.snapshot().clone();
         let schemas = self.database.schemas.clone();
+        let folders = self.tree.folders().to_vec();
         if let Some(pane) = &self.database.instant {
             pane.update(cx, |pane, cx| {
                 pane.set_project_schemas(schemas.clone(), cx);
+                pane.set_project_folders(folders.clone(), cx);
                 pane.set_rows(rows.clone(), tags.clone(), cx);
             });
         }
         for pane in self.documents.base_panes.values() {
             pane.update(cx, |pane, cx| {
                 pane.set_project_schemas(schemas.clone(), cx);
+                pane.set_project_folders(folders.clone(), cx);
                 pane.set_rows(rows.clone(), tags.clone(), cx);
             });
         }
@@ -431,8 +434,10 @@ impl Workspace {
             let tags = self.tags.snapshot().clone();
             let rows = self.database.rows.clone();
             let schemas = self.database.schemas.clone();
+            let folders = self.tree.folders().to_vec();
             pane.update(cx, |pane, cx| {
                 pane.set_project_schemas(schemas, cx);
+                pane.set_project_folders(folders, cx);
                 pane.set_rows(rows, tags, cx);
             });
         }
@@ -513,15 +518,17 @@ impl Workspace {
             } => {
                 self.open_document_from_database(path, *in_reading_pane, window, cx);
             }
-            DatabaseEvent::CreateNote {
+            DatabaseEvent::CreateFile {
                 folder,
                 title,
+                ext,
                 properties,
                 open_in_reading_pane,
             } => {
-                if let Err(error) = self.create_note_from_database(
+                if let Err(error) = self.create_file_from_database(
                     folder.as_deref(),
                     title,
+                    ext,
                     properties,
                     *open_in_reading_pane,
                     window,
@@ -529,6 +536,22 @@ impl Workspace {
                 ) {
                     self.report(error, cx);
                 }
+            }
+            DatabaseEvent::RenameFile { path, new_name } => {
+                if let Err(error) = self.rename_document(path, new_name, window, cx) {
+                    self.report(error, cx);
+                }
+            }
+            DatabaseEvent::MoveFiles {
+                paths,
+                target_folder,
+            } => {
+                if let Err(error) = self.move_project_files(paths, target_folder, window, cx) {
+                    self.report(error, cx);
+                }
+            }
+            DatabaseEvent::DeleteFiles { paths } => {
+                self.delete_files(paths.clone(), window, cx);
             }
             DatabaseEvent::RenameTitle { title, focus_table } => {
                 if let Some(file) = source_file {
@@ -697,10 +720,11 @@ impl Workspace {
         }
     }
 
-    fn create_note_from_database(
+    fn create_file_from_database(
         &mut self,
         folder: Option<&str>,
         title: &str,
+        ext: &str,
         properties: &[(String, FrontMatterValue)],
         open_in_reading_pane: bool,
         window: &mut Window,
@@ -712,25 +736,75 @@ impl Workspace {
             ));
         };
         let root = PathBuf::from(&project.folder);
-        let clean_title = title
+        let normalized_folder = folder
+            .map(|f| f.trim().trim_matches(['/', '\\']).replace('\\', "/"))
+            .filter(|f| !f.is_empty());
+        if let Some(dir) = normalized_folder.as_deref() {
+            match files::create_folder(&root, dir) {
+                Ok(()) => {}
+                Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
+                Err(error) => return Err(error),
+            }
+        }
+        let clean_ext = ext.trim().trim_start_matches('.').to_ascii_lowercase();
+        let clean_ext = if clean_ext.is_empty() {
+            "md".to_owned()
+        } else {
+            clean_ext
+        };
+        let suffix = format!(".{clean_ext}");
+        let trimmed_title = title.trim();
+        let without_ext = if trimmed_title.len() > suffix.len()
+            && trimmed_title[trimmed_title.len() - suffix.len()..].eq_ignore_ascii_case(&suffix)
+        {
+            &trimmed_title[..trimmed_title.len() - suffix.len()]
+        } else {
+            trimmed_title
+        };
+        let clean_title: String = without_ext
             .trim()
-            .trim_end_matches(".md")
             .chars()
             .map(|ch| if ch == '/' || ch == '\\' || "<>:\"|?*".contains(ch) { '_' } else { ch })
-            .collect::<String>();
+            .collect();
         let stem = if clean_title.is_empty() {
             "Untitled".to_owned()
         } else {
             clean_title
         };
-        let file = files::create_untitled_in(&root, folder, |n| match n {
-            None => format!("{stem}.md"),
-            Some(num) => format!("{stem} {num}.md"),
+        let file = files::create_untitled_in(&root, normalized_folder.as_deref(), |n| match n {
+            None => format!("{stem}.{clean_ext}"),
+            Some(num) => format!("{stem} {num}.{clean_ext}"),
         })?;
         let display_title = title_from_rel_path(&file.path);
-        let content = build_new_markdown_with_frontmatter(&display_title, properties);
-        if let Ok(full) = files::project_path(&root, &file.path) {
-            fs::write(full, content)?;
+        match clean_ext.as_str() {
+            "md" => {
+                let content = build_new_markdown_with_frontmatter(&display_title, properties);
+                if let Ok(full) = files::project_path(&root, &file.path) {
+                    fs::write(full, content)?;
+                }
+            }
+            "canvas" => {
+                if let Ok(full) = files::project_path(&root, &file.path) {
+                    fs::write(full, "{\n  \"nodes\": [],\n  \"edges\": []\n}\n")?;
+                }
+            }
+            "base" => {
+                if let Ok(full) = files::project_path(&root, &file.path)
+                    && let Ok(json) =
+                        BaseDocument::default_for_folder(normalized_folder.as_deref()).to_json()
+                {
+                    fs::write(full, json)?;
+                }
+            }
+            _ => {}
+        }
+        if clean_ext != "md" && !properties.is_empty() {
+            for (key, fm_val) in properties {
+                let cell_val = CellValue::from_frontmatter(fm_val, None);
+                if !cell_val.is_empty() {
+                    let _ = store::set_non_md_property(&root, &file.path, key, Some(&cell_val));
+                }
+            }
         }
         self.tree.reload_files(&root)?;
         self.expand_ancestors(&file.path);
@@ -738,9 +812,6 @@ impl Workspace {
         self.mark_database_dirty(cx);
         if open_in_reading_pane {
             self.open_reading_pane(&file, window, cx);
-        } else {
-            self.database.dismiss();
-            self.open_file(&file, window, cx)?;
         }
         Ok(())
     }

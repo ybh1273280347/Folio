@@ -105,11 +105,23 @@ pub enum DatabaseEvent {
         path: String,
         in_reading_pane: bool,
     },
-    CreateNote {
+    CreateFile {
         folder: Option<String>,
         title: String,
+        ext: String,
         properties: Vec<(String, FrontMatterValue)>,
         open_in_reading_pane: bool,
+    },
+    RenameFile {
+        path: String,
+        new_name: String,
+    },
+    MoveFiles {
+        paths: Vec<String>,
+        target_folder: String,
+    },
+    DeleteFiles {
+        paths: Vec<String>,
     },
     RenameTitle {
         title: String,
@@ -158,6 +170,12 @@ pub(crate) enum ActiveOverlay {
     TagsEditor {
         path: String,
     },
+    FolderEditor {
+        paths: Vec<String>,
+    },
+    RowMenu {
+        path: String,
+    },
     DateEditor {
         path: String,
         key: String,
@@ -201,6 +219,7 @@ pub struct DatabasePane {
     pub(crate) last_synced_json: String,
     pub(crate) parse_error: Option<String>,
     pub(crate) rows: Arc<Vec<DocumentRow>>,
+    pub(crate) project_folders: Vec<String>,
     pub(crate) project_schemas: Vec<PropertySchema>,
     pub(crate) tag_snapshot: TagSnapshot,
     pub(crate) query_result: QueryResult,
@@ -220,6 +239,8 @@ pub struct DatabasePane {
     pub(crate) selected_cell_scroll: ScrollHandle,
     pub(crate) hx: f32,
     pub(crate) selected_cell: Option<(String, ColumnKey)>,
+    pub(crate) selected_rows: std::collections::BTreeSet<String>,
+    pub(crate) selection_anchor: Option<String>,
     pub(crate) editing_cell: Option<(String, ColumnKey)>,
     pub(crate) cell_input: Entity<InputState>,
     pub(crate) option_search_input: Entity<InputState>,
@@ -231,6 +252,9 @@ pub struct DatabasePane {
     pub(crate) new_note_active: bool,
     pub(crate) new_note_group: Option<String>,
     pub(crate) new_note_input: Entity<InputState>,
+    pub(crate) new_file_ext: &'static str,
+    pub(crate) new_file_folder_input: Entity<InputState>,
+    pub(crate) new_file_open_preview: bool,
     pub(crate) col_resize: Option<(ColumnKey, f32, f32)>,
     pub(crate) col_resize_hover: Option<ColumnKey>,
     pub(crate) col_drag: Option<ColumnDragState>,
@@ -463,6 +487,16 @@ impl DatabasePane {
                             state.update(cx, |i, cx| i.set_value(String::new(), window, cx));
                             cx.notify();
                         }
+                        ActiveOverlay::FolderEditor { paths } => {
+                            let target = query.trim().trim_matches(['/', '\\']).replace('\\', "/");
+                            cx.emit(DatabaseEvent::MoveFiles {
+                                paths,
+                                target_folder: target,
+                            });
+                            this.selected_rows.clear();
+                            this.selection_anchor = None;
+                            this.close_overlay(Some(window), cx);
+                        }
                         _ => {}
                     }
                 }
@@ -579,6 +613,22 @@ impl DatabasePane {
         })
         .detach();
 
+        let new_file_folder_input = cx.new(|cx| {
+            InputState::new(window, cx).placeholder(i18n_db::PLACEHOLDER_FOLDER_PATH.get())
+        });
+        cx.subscribe_in(&new_file_folder_input, window, |this, _state, event: &InputEvent, _window, cx| {
+            if matches!(event, InputEvent::PressEnter { .. })
+                && matches!(this.overlay, ActiveOverlay::NewNote)
+            {
+                let title = this.new_note_input.read(cx).value().trim().to_owned();
+                if !title.is_empty() {
+                    this.submit_new_note(title, cx);
+                    this.close_overlay(None, cx);
+                }
+            }
+        })
+        .detach();
+
         let quick_filter_search_input = cx.new(|cx| {
             InputState::new(window, cx).placeholder(i18n_db::QF_OPTION_SEARCH.get())
         });
@@ -689,6 +739,7 @@ impl DatabasePane {
             last_synced_json,
             parse_error,
             rows: Arc::new(Vec::new()),
+            project_folders: Vec::new(),
             project_schemas: Vec::new(),
             tag_snapshot: TagSnapshot::default(),
             query_result: QueryResult::default(),
@@ -708,6 +759,8 @@ impl DatabasePane {
             selected_cell_scroll: ScrollHandle::new(),
             hx: 0.0,
             selected_cell: None,
+            selected_rows: std::collections::BTreeSet::new(),
+            selection_anchor: None,
             editing_cell: None,
             cell_input,
             option_search_input,
@@ -719,6 +772,9 @@ impl DatabasePane {
             new_note_active: false,
             new_note_group: None,
             new_note_input,
+            new_file_ext: "md",
+            new_file_folder_input,
+            new_file_open_preview: false,
             col_resize: None,
             col_resize_hover: None,
             col_drag: None,
@@ -775,12 +831,120 @@ impl DatabasePane {
     ) {
         self.rows = rows;
         self.tag_snapshot = tags;
+        if !self.selected_rows.is_empty() {
+            let live: std::collections::HashSet<&str> =
+                self.rows.iter().map(|r| r.path.as_str()).collect();
+            self.selected_rows.retain(|p| live.contains(p.as_str()));
+            if let Some(anchor) = &self.selection_anchor
+                && !live.contains(anchor.as_str())
+            {
+                self.selection_anchor = None;
+            }
+        }
         if self.parse_error.is_none() {
             self.document
                 .sync_discovered_properties_with_project(&self.rows, &self.project_schemas);
             self.recompute_query();
         }
         cx.notify();
+    }
+
+    pub(crate) fn toggle_row_selection(
+        &mut self,
+        path: &str,
+        shift: bool,
+        cx: &mut Context<Self>,
+    ) {
+        if shift
+            && let Some(anchor) = self.selection_anchor.as_deref()
+        {
+            let flat = self.visible_row_indices_flat();
+            let a_pos = flat.iter().position(|&idx| self.rows[idx].path == anchor);
+            let b_pos = flat.iter().position(|&idx| self.rows[idx].path == path);
+            if let (Some(a), Some(b)) = (a_pos, b_pos) {
+                let (lo, hi) = if a <= b { (a, b) } else { (b, a) };
+                for &idx in &flat[lo..=hi] {
+                    self.selected_rows.insert(self.rows[idx].path.clone());
+                }
+                cx.notify();
+                return;
+            }
+        }
+        if !self.selected_rows.remove(path) {
+            self.selected_rows.insert(path.to_owned());
+        }
+        self.selection_anchor = Some(path.to_owned());
+        cx.notify();
+    }
+
+    pub(crate) fn toggle_select_all_visible(&mut self, cx: &mut Context<Self>) {
+        let flat = self.visible_row_indices_flat();
+        if flat.is_empty() {
+            self.selected_rows.clear();
+            self.selection_anchor = None;
+            cx.notify();
+            return;
+        }
+        let all_selected = flat
+            .iter()
+            .all(|&idx| self.selected_rows.contains(&self.rows[idx].path));
+        if all_selected {
+            self.selected_rows.clear();
+            self.selection_anchor = None;
+        } else {
+            for &idx in &flat {
+                self.selected_rows.insert(self.rows[idx].path.clone());
+            }
+        }
+        cx.notify();
+    }
+
+    pub(crate) fn clear_row_selection(&mut self, cx: &mut Context<Self>) {
+        if !self.selected_rows.is_empty() {
+            self.selected_rows.clear();
+            self.selection_anchor = None;
+            cx.notify();
+        }
+    }
+
+    pub(crate) fn selected_paths_in_order(&self) -> Vec<String> {
+        let mut out = Vec::with_capacity(self.selected_rows.len());
+        let mut seen = std::collections::HashSet::with_capacity(self.selected_rows.len());
+        for idx in self.visible_row_indices_flat() {
+            let p = &self.rows[idx].path;
+            if self.selected_rows.contains(p) && seen.insert(p.as_str()) {
+                out.push(p.clone());
+            }
+        }
+        for p in &self.selected_rows {
+            if seen.insert(p.as_str()) {
+                out.push(p.clone());
+            }
+        }
+        out
+    }
+
+    pub fn set_project_folders(&mut self, folders: Vec<String>, cx: &mut Context<Self>) {
+        if self.project_folders != folders {
+            self.project_folders = folders;
+            cx.notify();
+        }
+    }
+
+    pub(crate) fn all_known_folders(&self) -> Vec<String> {
+        let mut set = std::collections::BTreeSet::new();
+        for f in &self.project_folders {
+            let clean = f.trim().trim_matches(['/', '\\']).replace('\\', "/");
+            if !clean.is_empty() {
+                set.insert(clean);
+            }
+        }
+        for row in self.rows.iter() {
+            if !row.folder.is_empty() {
+                set.insert(row.folder.clone());
+            }
+        }
+        super::query::sort_folders_by_lca(set)
     }
 
     pub fn set_project_schemas(&mut self, schemas: Vec<PropertySchema>, cx: &mut Context<Self>) {
@@ -874,6 +1038,9 @@ impl DatabasePane {
         self.new_note_input.update(cx, |input, cx| {
             input.set_placeholder(i18n_db::PLACEHOLDER_NOTE_TITLE.get(), window, cx);
         });
+        self.new_file_folder_input.update(cx, |input, cx| {
+            input.set_placeholder(i18n_db::PLACEHOLDER_FOLDER_PATH.get(), window, cx);
+        });
         cx.notify();
     }
 
@@ -929,6 +1096,21 @@ impl DatabasePane {
         self.overlay = next;
         self.overlay_anchor = Some(anchor);
         self.overlay_trigger_key = Some(trigger_key.to_owned().into());
+        self.dropdown = None;
+        cx.notify();
+    }
+
+    pub(crate) fn open_overlay_at(
+        &mut self,
+        pos: Point<Pixels>,
+        anchor: Anchor,
+        next: ActiveOverlay,
+        cx: &mut Context<Self>,
+    ) {
+        self.overlay_seq = self.overlay_seq.wrapping_add(1);
+        self.overlay = next;
+        self.overlay_anchor = Some((pos, anchor));
+        self.overlay_trigger_key = None;
         self.dropdown = None;
         cx.notify();
     }
@@ -1136,6 +1318,27 @@ impl DatabasePane {
         cx.notify();
     }
 
+    pub(crate) fn start_renaming_file(
+        &mut self,
+        path: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let initial = Path::new(path)
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .unwrap_or_default()
+            .to_owned();
+        let col = ColumnKey::BuiltIn(BuiltInColumn::Title);
+        self.selected_cell = Some((path.to_owned(), col.clone()));
+        self.editing_cell = Some((path.to_owned(), col));
+        self.cell_input.update(cx, |input, cx| {
+            input.set_value(initial, window, cx);
+            input.focus(window, cx);
+        });
+        cx.notify();
+    }
+
     pub(crate) fn commit_cell_edit(
         &mut self,
         raw: String,
@@ -1146,14 +1349,47 @@ impl DatabasePane {
         let Some((path, col)) = self.editing_cell.take() else {
             return;
         };
-        if let ColumnKey::Property(key) = &col {
-            let ty = self.document.column_type(&col);
-            let value = CellValue::parse_for_type(&raw, ty);
-            cx.emit(DatabaseEvent::SetProperty {
-                path: path.clone(),
-                key: key.clone(),
-                value,
-            });
+        match &col {
+            ColumnKey::BuiltIn(BuiltInColumn::Title) => {
+                let trimmed = raw.trim();
+                if !trimmed.is_empty() {
+                    let orig_name = Path::new(&path)
+                        .file_name()
+                        .and_then(|s| s.to_str())
+                        .unwrap_or_default();
+                    let orig_ext = Path::new(&path).extension().and_then(|s| s.to_str());
+                    let new_name = match orig_ext {
+                        Some(ext) if !ext.is_empty() => {
+                            let suffix = format!(".{ext}");
+                            if trimmed.len() > suffix.len()
+                                && trimmed[trimmed.len() - suffix.len()..]
+                                    .eq_ignore_ascii_case(&suffix)
+                            {
+                                trimmed.to_owned()
+                            } else {
+                                format!("{trimmed}.{ext}")
+                            }
+                        }
+                        _ => trimmed.to_owned(),
+                    };
+                    if new_name != orig_name {
+                        cx.emit(DatabaseEvent::RenameFile {
+                            path: path.clone(),
+                            new_name,
+                        });
+                    }
+                }
+            }
+            ColumnKey::Property(key) => {
+                let ty = self.document.column_type(&col);
+                let value = CellValue::parse_for_type(&raw, ty);
+                cx.emit(DatabaseEvent::SetProperty {
+                    path: path.clone(),
+                    key: key.clone(),
+                    value,
+                });
+            }
+            _ => {}
         }
         if move_down {
             self.move_selection(1, 0, window, cx);
@@ -1214,6 +1450,34 @@ impl DatabasePane {
             ActiveOverlay::TagsEditor {
                 path: path.to_owned(),
             },
+            cx,
+        );
+    }
+
+    pub(crate) fn open_folder_editor(
+        &mut self,
+        paths: Vec<String>,
+        trigger_key: Option<String>,
+        above: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if paths.is_empty() {
+            return;
+        }
+        let resolved_key = trigger_key.unwrap_or_else(|| {
+            Self::cell_anchor_key(&paths[0], &ColumnKey::BuiltIn(BuiltInColumn::Folder))
+        });
+        self.option_search_input.update(cx, |input, cx| {
+            input.set_placeholder(i18n_db::PLACEHOLDER_FOLDER_SEARCH.get(), window, cx);
+            input.set_value(String::new(), window, cx);
+            input.focus(window, cx);
+        });
+        self.open_anchored_overlay(
+            &resolved_key,
+            false,
+            above,
+            ActiveOverlay::FolderEditor { paths },
             cx,
         );
     }
@@ -1497,6 +1761,14 @@ impl DatabasePane {
     ) {
         self.new_note_active = false;
         self.new_note_group = None;
+        let default_folder = match &self.mode {
+            PaneMode::Instant { default_folder, .. } => default_folder.clone(),
+            PaneMode::File(_) => self.document.source.folder.clone(),
+        }
+        .unwrap_or_default();
+        self.new_file_folder_input.update(cx, |input, cx| {
+            input.set_value(default_folder, window, cx);
+        });
         self.new_note_input.update(cx, |input, cx| {
             input.set_value(String::new(), window, cx);
             input.focus(window, cx);
@@ -1515,6 +1787,7 @@ impl DatabasePane {
     }
 
     pub(crate) fn submit_new_note(&mut self, title: String, cx: &mut Context<Self>) {
+        let from_overlay = matches!(self.overlay, ActiveOverlay::NewNote);
         self.new_note_active = false;
         let group_val = self.new_note_group.take();
         if title.trim().is_empty() {
@@ -1527,15 +1800,37 @@ impl DatabasePane {
             &view,
             group_val.as_deref(),
         );
-        let folder = match &self.mode {
-            PaneMode::Instant { default_folder, .. } => default_folder.clone(),
-            PaneMode::File(_) => self.document.source.folder.clone(),
+        let folder = if from_overlay {
+            let typed = self
+                .new_file_folder_input
+                .read(cx)
+                .value()
+                .trim()
+                .trim_matches(['/', '\\'])
+                .replace('\\', "/");
+            (!typed.is_empty()).then_some(typed)
+        } else {
+            match &self.mode {
+                PaneMode::Instant { default_folder, .. } => default_folder.clone(),
+                PaneMode::File(_) => self.document.source.folder.clone(),
+            }
         };
-        cx.emit(DatabaseEvent::CreateNote {
+        let ext = if from_overlay {
+            self.new_file_ext.to_owned()
+        } else {
+            "md".to_owned()
+        };
+        let open_in_reading_pane = if from_overlay {
+            self.new_file_open_preview
+        } else {
+            false
+        };
+        cx.emit(DatabaseEvent::CreateFile {
             folder,
             title,
+            ext,
             properties,
-            open_in_reading_pane: true,
+            open_in_reading_pane,
         });
         cx.notify();
     }
@@ -1618,6 +1913,18 @@ impl DatabasePane {
             return;
         }
 
+        if (ev.keystroke.modifiers.control || ev.keystroke.modifiers.platform)
+            && key == "a"
+            && self.editing_cell.is_none()
+            && self.overlay == ActiveOverlay::None
+            && !self.new_note_active
+            && !self.find_open
+        {
+            cx.stop_propagation();
+            self.toggle_select_all_visible(cx);
+            return;
+        }
+
         if self.editing_cell.is_some() && key == "tab" {
             cx.stop_propagation();
             let val = self.cell_input.read(cx).value().to_string();
@@ -1658,6 +1965,11 @@ impl DatabasePane {
                 cx.stop_propagation();
                 return;
             }
+            if !self.selected_rows.is_empty() {
+                self.clear_row_selection(cx);
+                cx.stop_propagation();
+                return;
+            }
             if self.selected_cell.take().is_some() {
                 cx.stop_propagation();
                 cx.notify();
@@ -1693,9 +2005,18 @@ impl DatabasePane {
                 self.move_selection(0, d, window, cx);
             }
             "backspace" | "delete" => {
+                if key == "delete" && !self.selected_rows.is_empty() {
+                    cx.stop_propagation();
+                    let paths = self.selected_paths_in_order();
+                    cx.emit(DatabaseEvent::DeleteFiles { paths });
+                    return;
+                }
                 if let Some((path, col)) = self.selected_cell.clone() {
                     cx.stop_propagation();
                     match &col {
+                        ColumnKey::BuiltIn(BuiltInColumn::Title) if key == "delete" => {
+                            cx.emit(DatabaseEvent::DeleteFiles { paths: vec![path] });
+                        }
                         ColumnKey::Property(prop_key) => {
                             cx.emit(DatabaseEvent::SetProperty {
                                 path,
@@ -1719,10 +2040,17 @@ impl DatabasePane {
                     let ty = self.document.column_type(&col);
                     match &col {
                         ColumnKey::BuiltIn(BuiltInColumn::Title) => {
-                            cx.emit(DatabaseEvent::OpenDocument {
-                                path,
-                                in_reading_pane: true,
-                            });
+                            if key == "f2" {
+                                self.start_renaming_file(&path, window, cx);
+                            } else {
+                                cx.emit(DatabaseEvent::OpenDocument {
+                                    path,
+                                    in_reading_pane: true,
+                                });
+                            }
+                        }
+                        ColumnKey::BuiltIn(BuiltInColumn::Folder) => {
+                            self.open_folder_editor(vec![path], None, false, window, cx);
                         }
                         ColumnKey::BuiltIn(BuiltInColumn::Tags) => {
                             self.open_tags_editor(&path, None, window, cx);
@@ -2232,9 +2560,141 @@ impl Render for DatabasePane {
                     ),
             );
 
-        // 3. Table Content + Floating Find Bar
+        // 3. Table Content + Floating Find Bar + Floating Batch Bar
         let table_content = self.render_table_view(window, cx);
         let find_bar = self.render_floating_find_bar(db_type, cx);
+        let batch_bar = (!self.selected_rows.is_empty()).then(|| {
+            let selected_paths = self.selected_paths_in_order();
+            let count = selected_paths.len();
+            let move_paths = selected_paths.clone();
+            let delete_paths = selected_paths;
+            let dark = palette.is_dark();
+            let danger = gpui_kit::rgb(palette.danger);
+            let hover_bg = gpui_kit::rgb(palette.hover);
+            let shadow = vec![
+                gpui::BoxShadow::new(
+                    px(0.),
+                    px(6.),
+                    gpui::hsla(0., 0., 0., if dark { 0.35 } else { 0.10 }),
+                )
+                .blur_radius(px(16.)),
+            ];
+            div()
+                .absolute()
+                .bottom_4()
+                .left_0()
+                .right_0()
+                .flex()
+                .justify_center()
+                .child(
+                    div()
+                        .id("db-batch-bar")
+                        .rounded(px(10.))
+                        .bg(palette.paper_surface())
+                        .border_1()
+                        .border_color(palette.paper_border())
+                        .shadow(shadow)
+                        .px_3()
+                        .py(px(6.))
+                        .flex()
+                        .items_center()
+                        .gap_2()
+                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                        .child(
+                            div()
+                                .px_1()
+                                .text_size(px(db_type.meta))
+                                .font_medium()
+                                .text_color(text_color)
+                                .child(i18n_db::selected_count(count)),
+                        )
+                        .child(div().w(px(1.)).h(px(16.)).bg(palette.paper_border()))
+                        .child(
+                            div()
+                                .id("db-batch-move")
+                                .relative()
+                                .h(px(26.))
+                                .px_2p5()
+                                .rounded(px(6.))
+                                .bg(accent)
+                                .text_color(gpui_kit::rgb(palette.on_accent))
+                                .flex()
+                                .items_center()
+                                .gap(px(5.))
+                                .cursor_pointer()
+                                .text_size(px(db_type.meta))
+                                .font_medium()
+                                .hover(|s| s.opacity(0.90))
+                                .active(|s| s.opacity(0.82))
+                                .child(self.anchor_marker("db-batch-move"))
+                                .child(
+                                    crate::ui::icon(IconName::Folder)
+                                        .size(px(12.5))
+                                        .text_color(gpui_kit::rgb(palette.on_accent)),
+                                )
+                                .child(i18n_db::BTN_BATCH_MOVE.get())
+                                .on_click(cx.listener(move |this, _, window, cx| {
+                                    cx.stop_propagation();
+                                    this.open_folder_editor(
+                                        move_paths.clone(),
+                                        Some("db-batch-move".to_owned()),
+                                        true,
+                                        window,
+                                        cx,
+                                    );
+                                })),
+                        )
+                        .child(
+                            div()
+                                .id("db-batch-delete")
+                                .h(px(26.))
+                                .px_2p5()
+                                .rounded(px(6.))
+                                .flex()
+                                .items_center()
+                                .gap(px(5.))
+                                .cursor_pointer()
+                                .text_size(px(db_type.meta))
+                                .font_medium()
+                                .text_color(danger)
+                                .hover(move |s| s.bg(palette.danger_surface()))
+                                .on_click(cx.listener(move |_, _, _, cx| {
+                                    cx.stop_propagation();
+                                    cx.emit(DatabaseEvent::DeleteFiles {
+                                        paths: delete_paths.clone(),
+                                    });
+                                }))
+                                .child(
+                                    crate::ui::icon(IconName::Trash)
+                                        .size(px(12.5))
+                                        .text_color(danger),
+                                )
+                                .child(i18n_db::BTN_BATCH_DELETE.get()),
+                        )
+                        .child(div().w(px(1.)).h(px(16.)).bg(palette.paper_border()))
+                        .child(
+                            div()
+                                .id("db-batch-clear")
+                                .size(px(24.))
+                                .rounded(px(6.))
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .cursor_pointer()
+                                .text_color(muted)
+                                .hover(move |s| s.bg(hover_bg).text_color(text_color))
+                                .tooltip(|w, cx| {
+                                    crate::ui::tooltip(i18n_db::BTN_CLEAR_SELECTION.get(), w, cx)
+                                })
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    cx.stop_propagation();
+                                    this.clear_row_selection(cx);
+                                }))
+                                .child(crate::ui::icon(IconName::X).size(px(13.))),
+                        ),
+                )
+                .into_any_element()
+        });
 
         // 4. Anchored Popover Overlay
         let overlay = self.render_cell_overlay(window, cx).map(|card| {
@@ -2323,7 +2783,8 @@ impl Render for DatabasePane {
                     .flex_col()
                     .overflow_hidden()
                     .child(table_content)
-                    .when_some(find_bar, |container, bar| container.child(bar)),
+                    .when_some(find_bar, |container, bar| container.child(bar))
+                    .when_some(batch_bar, |container, bar| container.child(bar)),
             )
             .when_some(overlay, |root, modal| root.child(modal))
             .when_some(dropdown, |root, drop| root.child(drop))
