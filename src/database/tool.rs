@@ -1,8 +1,9 @@
-//! Structured workspace tool handler for document databases (`.base` views and properties).
+//! Workspace AI tool requests for `.base` views and document properties.
 
 use std::{
     collections::{BTreeMap, HashMap},
     fs,
+    io::{self, Write},
     path::{Component, Path, PathBuf},
 };
 
@@ -16,7 +17,7 @@ use crate::{
     database::{
         model::{
             BaseDocument, BaseSource, BaseView, CellValue, ColumnKey, FilterCondition,
-            FilterGroup, FilterLogic, PropertySchema, PropertyType, SortRule,
+            FilterGroup, FilterLogic, PropertySchema, SortRule,
             file_kind_key, format_timestamp_iso_date,
         },
         query::execute_query,
@@ -142,6 +143,7 @@ impl Workspace {
                 Failure::new(code, message)
             })?
             .root;
+        self.ensure_project_property_schemas_loaded(cx);
 
         match parsed {
             DatabaseToolRequest::Query {
@@ -171,7 +173,7 @@ impl Workspace {
                 limit.unwrap_or(100).clamp(1, 500),
             ),
             DatabaseToolRequest::GetProperties { paths } => {
-                self.tool_database_get_properties(&root, &paths)
+                self.tool_database_get_properties(&paths)
             }
             DatabaseToolRequest::SetProperties { updates } => {
                 self.tool_database_set_properties(&root, &updates, cx)
@@ -212,15 +214,16 @@ impl Workspace {
     ) -> Result<Value, Failure> {
         let mut doc = if let Some(raw_base) = base_path {
             let rel = normalize_base_rel_path(raw_base)?;
-            let text = if let Some(buf) = self.documents.open_buffer(&rel) {
+            let full = files::project_path(root, &rel)
+                .map_err(|e| Failure::new("not_found", e.to_string()))?;
+            let text = if let Some((_, buf)) = self.documents.open_buffer_at(&full) {
                 if buf.is_deleted() {
                     return Err(Failure::new("file_deleted", "数据库视图文件已被删除。"));
                 }
                 buf.text().to_owned()
             } else {
-                let full = files::project_path(root, &rel)
-                    .map_err(|e| Failure::new("not_found", e.to_string()))?;
-                fs::read_to_string(full).map_err(|e| Failure::new("read_failed", e.to_string()))?
+                files::read_document_at(&full)
+                    .map_err(|e| Failure::new("read_failed", e.to_string()))?.text
             };
             BaseDocument::from_json(&text)
                 .map_err(|e| Failure::new("parse_error", format!(".base 解析失败：{e}")))?
@@ -237,7 +240,7 @@ impl Workspace {
         let rows = self
             .scan_database_rows()
             .map_err(|e| Failure::new("scan_failed", e))?;
-        doc.sync_discovered_properties(&rows);
+        doc.sync_discovered_properties_with_project(&rows, &self.project_property_schemas());
 
         let mut view = if let Some(vid) = view_id {
             doc.views
@@ -264,17 +267,11 @@ impl Workspace {
         }
 
         let result = execute_query(&rows, &doc, &view, search, &std::collections::BTreeMap::new());
-        let mut serialized_rows = Vec::new();
-        let mut emitted = 0usize;
-        for group in &result.groups {
-            for &row_idx in &group.row_indices {
-                if emitted >= limit {
-                    break;
-                }
-                serialized_rows.push(serialize_document_row(&rows[row_idx], &doc, Some(&group.key)));
-                emitted += 1;
-            }
-        }
+        let serialized_rows: Vec<_> = result.groups.iter()
+            .flat_map(|group| group.row_indices.iter().map(move |&idx| (idx, group.key.as_str())))
+            .take(limit)
+            .map(|(idx, group)| serialize_document_row(&rows[idx], &doc, Some(group)))
+            .collect();
 
         Ok(json!({
             "status": "ok",
@@ -298,7 +295,6 @@ impl Workspace {
 
     fn tool_database_get_properties(
         &self,
-        root: &Path,
         paths: &[String],
     ) -> Result<Value, Failure> {
         let rows = self
@@ -308,14 +304,13 @@ impl Workspace {
             .iter()
             .map(|r| (normalize_cmp_path(&r.path), r))
             .collect();
-        let doc = BaseDocument::default();
+        let mut doc = BaseDocument::default();
+        doc.sync_discovered_properties_with_project(&rows, &self.project_property_schemas());
 
         let mut documents = Vec::new();
         let mut missing = Vec::new();
         for raw in paths {
             let rel = normalize_project_rel_path(raw)?;
-            let _ = files::project_path(root, &rel)
-                .map_err(|_| Failure::new("not_found", format!("找不到文件：{rel}")));
             if let Some(row) = by_path.get(&normalize_cmp_path(&rel)) {
                 documents.push(serialize_document_row(row, &doc, None));
             } else {
@@ -347,56 +342,48 @@ impl Workspace {
                     continue;
                 }
             };
-            if files::project_path(root, &rel).is_err() {
-                errors.push(json!({ "path": rel, "error": "文件不存在或超出项目目录" }));
-                continue;
-            }
-
-            let mut item_failed = false;
-            for key in &item.remove {
-                if let Err(err) = self.apply_database_property_write(&rel, key, &CellValue::Empty, cx)
-                {
-                    errors.push(json!({ "path": rel, "key": key, "error": err }));
-                    item_failed = true;
-                    break;
-                }
-            }
-            if item_failed {
-                continue;
-            }
-
-            for (key, json_val) in &item.set {
-                if key.eq_ignore_ascii_case("tags") {
-                    let list = json_value_to_string_list(json_val);
-                    if let Err(err) = self.sync_tags_from_tool(&rel, &list, cx) {
-                        errors.push(json!({ "path": rel, "key": key, "error": err }));
-                        item_failed = true;
-                        break;
-                    }
+            let full = match files::project_path(root, &rel) {
+                Ok(full) if full.is_file() && !files::is_base(&full.to_string_lossy()) => full,
+                _ => {
+                    errors.push(json!({ "path": rel, "error": "找不到可编辑属性的项目文件" }));
                     continue;
                 }
-                let cell = json_value_to_cell(json_val);
-                if let Err(err) = self.apply_database_property_write(&rel, key, &cell, cx) {
-                    errors.push(json!({ "path": rel, "key": key, "error": err }));
-                    item_failed = true;
-                    break;
+            };
+            let rel = full.strip_prefix(root).expect("resolved project file").to_string_lossy().replace('\\', "/");
+            let mut changes = Vec::new();
+            let mut tags = None;
+            for key in &item.remove {
+                if key.trim().eq_ignore_ascii_case("tags") {
+                    tags = Some(Vec::new());
+                } else {
+                    changes.push((key.trim(), CellValue::Empty));
                 }
             }
-            if item_failed {
+            for (key, value) in &item.set {
+                if key.trim().eq_ignore_ascii_case("tags") {
+                    tags = Some(json_value_to_string_list(value));
+                } else {
+                    changes.push((key.trim(), json_value_to_cell(value)));
+                }
+            }
+            if let Some((key, _)) = changes.iter().find(|(key, _)| key.is_empty() || key.starts_with('$')) {
+                errors.push(json!({ "path": rel, "key": key, "error": "无效的自定义属性名" }));
                 continue;
             }
-
-            if let Some(tag_list) = &item.tags
-                && let Err(err) = self.sync_tags_from_tool(&rel, tag_list, cx)
+            if let Err(err) = self.apply_database_property_changes(&rel, &changes, cx) {
+                errors.push(json!({ "path": rel, "error": err }));
+                continue;
+            }
+            if let Some(tag_list) = item.tags.as_ref().or(tags.as_ref())
+                && let Err(err) = self.apply_database_tags_write(&rel, tag_list, cx)
             {
-                errors.push(json!({ "path": rel, "key": "tags", "error": err }));
+                errors.push(json!({ "path": rel, "key": "tags", "error": err.to_string() }));
                 continue;
             }
 
             updated.push(rel);
         }
 
-        self.mark_database_dirty(cx);
         cx.notify();
 
         Ok(json!({
@@ -405,22 +392,6 @@ impl Workspace {
             "updated": updated,
             "errors": errors,
         }))
-    }
-
-    fn sync_tags_from_tool(
-        &mut self,
-        rel_path: &str,
-        next_tags: &[String],
-        cx: &mut Context<Self>,
-    ) -> Result<(), String> {
-        let store = self.tag_store().map_err(|e| e.to_string())?;
-        if let Some(snapshot) = store
-            .sync_file_tags(rel_path, next_tags)
-            .map_err(|e| e.to_string())?
-        {
-            self.publish_tag_edit(snapshot, &[rel_path.to_owned()], cx);
-        }
-        Ok(())
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -435,17 +406,12 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) -> Result<Value, Failure> {
         let rel = normalize_base_rel_path(raw_path)?;
-        let canonical_root =
-            dunce::canonicalize(root).map_err(|e| Failure::new("io_error", e.to_string()))?;
-        let full = resolve_creatable_target(&canonical_root, &rel)?;
-        if full.exists() && !overwrite {
-            return Err(Failure::new(
-                "already_exists",
-                format!("目标 .base 文件已存在：{rel}（如需覆盖请传 overwrite=true）"),
-            ));
+        let full = resolve_creatable_target(root, &rel)?;
+        if !files::is_base(&full.to_string_lossy()) {
+            return Err(Failure::new("invalid_path", "目标文件必须使用 .base 扩展名。"));
         }
-        if let Some(parent) = full.parent() {
-            fs::create_dir_all(parent).map_err(|e| Failure::new("io_error", e.to_string()))?;
+        if self.documents.open_buffer(&rel).is_some_and(|buffer| buffer.is_deleted()) {
+            return Err(Failure::new("file_deleted", "数据库视图文件已被删除。"));
         }
 
         let mut doc = BaseDocument::default_for_folder(source.as_ref().and_then(|s| s.folder.as_deref()));
@@ -462,13 +428,36 @@ impl Workspace {
         let json = doc
             .to_json()
             .map_err(|e| Failure::new("serialize_error", e))?;
-        fs::write(&full, &json).map_err(|e| Failure::new("write_failed", e.to_string()))?;
-
-        if let Some(buf) = self.documents.open_buffer(&rel) {
-            let _ = buf;
-            self.edit_base_document(&rel, json.clone(), cx);
+        let write_error = |error: io::Error| Failure::new("write_failed", error.to_string());
+        if overwrite && full.exists() {
+            let open = self.documents.open_buffer_at(&full);
+            let revision = if let Some((_, buffer)) = open {
+                if buffer.is_dirty() || buffer.is_deleted() || buffer.conflict().is_some() {
+                    return Err(Failure::new("document_conflict", "请先处理已打开 .base 文件的草稿或冲突。"));
+                }
+                buffer.saved().revision.clone()
+            } else {
+                files::read_document_at(&full).map_err(write_error)?.revision
+            };
+            let saved = files::save_document_at(&full, &json, &revision).map_err(write_error)?
+                .map_err(|_| Failure::new("document_changed", "磁盘文件已变化，请重新读取后再试。"))?;
+            if let Some((key, _)) = open {
+                let key = key.to_owned();
+                self.replace_saved_base_document(&key, saved, cx);
+            }
+        } else {
+            fs::create_dir_all(full.parent().expect(".base file has a parent")).map_err(write_error)?;
+            let mut file = fs::OpenOptions::new().write(true).create_new(true).open(&full)
+                .map_err(|error| {
+                    if error.kind() == io::ErrorKind::AlreadyExists {
+                        Failure::new("already_exists", format!("目标 .base 文件已存在：{rel}（如需覆盖请传 overwrite=true）"))
+                    } else {
+                        write_error(error)
+                    }
+                })?;
+            file.write_all(json.as_bytes()).map_err(write_error)?;
         }
-        let _ = self.tree.reload_files(root);
+        self.tree.reload_files(root).map_err(|e| Failure::new("refresh_failed", e.to_string()))?;
         self.expand_ancestors(&rel);
         self.mark_database_dirty(cx);
         cx.notify();
@@ -490,7 +479,7 @@ fn serialize_document_row(
     for (k, v) in &row.properties {
         let ty = doc.column_type(&ColumnKey::Property(k.clone()));
         let coerced = crate::database::model::coerce_cell_for_type(v, Some(ty));
-        props.insert(k.clone(), cell_to_json(&coerced, ty));
+        props.insert(k.clone(), cell_to_json(&coerced));
     }
     json!({
         "path": row.path,
@@ -505,7 +494,7 @@ fn serialize_document_row(
     })
 }
 
-fn cell_to_json(cell: &CellValue, _ty: PropertyType) -> Value {
+fn cell_to_json(cell: &CellValue) -> Value {
     match cell {
         CellValue::Empty => Value::Null,
         CellValue::Text(s) | CellValue::Date(s) | CellValue::Url(s) => Value::String(s.clone()),
@@ -602,16 +591,22 @@ fn normalize_base_rel_path(raw: &str) -> Result<String, Failure> {
 
 fn resolve_creatable_target(canonical_root: &Path, rel: &str) -> Result<PathBuf, Failure> {
     let target = canonical_root.join(rel);
-    if let Some(parent) = target.parent()
-        && parent.exists()
-    {
-        let canonical_parent =
-            dunce::canonicalize(parent).map_err(|e| Failure::new("io_error", e.to_string()))?;
-        if !canonical_parent.starts_with(canonical_root) {
-            return Err(Failure::new("invalid_path", "目标路径超出项目根目录。"));
+    for ancestor in target.ancestors() {
+        match fs::symlink_metadata(ancestor) {
+            Ok(_) => {
+                let resolved = dunce::canonicalize(ancestor)
+                    .map_err(|e| Failure::new("io_error", e.to_string()))?;
+                if !resolved.starts_with(canonical_root) {
+                    return Err(Failure::new("invalid_path", "目标路径超出项目根目录。"));
+                }
+                let suffix = target.strip_prefix(ancestor).expect("ancestor");
+                return if suffix.as_os_str().is_empty() { Ok(resolved) } else { Ok(resolved.join(suffix)) };
+            }
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+            Err(error) => return Err(Failure::new("io_error", error.to_string())),
         }
     }
-    Ok(target)
+    Err(Failure::new("invalid_path", "项目目录已不存在。"))
 }
 
 #[cfg(test)]

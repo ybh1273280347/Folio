@@ -200,12 +200,6 @@ impl Documents {
             .or_else(|| self.canvas_panes.get(&PaneKey::reading(path)))
     }
 
-    pub(super) fn base_pane(&self, path: &str) -> Option<&Entity<DatabasePane>> {
-        self.base_panes
-            .get(&PaneKey::tab(path))
-            .or_else(|| self.base_panes.get(&PaneKey::reading(path)))
-    }
-
     pub(super) fn path_for_full_path(&self, full: &Path) -> Option<String> {
         self.open
             .iter()
@@ -402,6 +396,12 @@ impl Workspace {
     pub(super) fn edit_document(&mut self, path: &str, text: String) {
         let document = self.documents.open.get_mut(path).expect("editor owns an open document");
         if document.buffer.text() != text {
+            if files::is_markdown(path)
+                && markdown_editor::split_frontmatter(document.buffer.text()).map(|header| header.yaml)
+                    != markdown_editor::split_frontmatter(&text).map(|header| header.yaml)
+            {
+                self.database.invalidate_rows();
+            }
             document.buffer.set_text(text);
             document.last_edit = Instant::now();
             self.documents.source_changed(path);
@@ -426,6 +426,13 @@ impl Workspace {
 
     pub(super) fn edit_base_document(&mut self, path: &str, text: String, cx: &mut Context<Self>) {
         self.edit_document(path, text);
+        self.documents.base_changed.remove(path);
+        self.sync_base_panes(path, cx);
+    }
+
+    pub(super) fn replace_saved_base_document(&mut self, path: &str, saved: files::DiskDocument, cx: &mut Context<Self>) {
+        self.documents.open.get_mut(path).expect("opened .base document").buffer.replace_from_disk(saved);
+        self.documents.source_changed(path);
         self.documents.base_changed.remove(path);
         self.sync_base_panes(path, cx);
     }
@@ -898,6 +905,7 @@ impl Workspace {
         self.sync_graph_active_document(&file.path, cx);
         if self.projects.directory().is_none() {
             self.mark_graph_dirty(cx);
+            self.mark_database_dirty(cx);
         }
         self.refresh_active_backlinks(cx);
         if focus_editor {
@@ -1221,23 +1229,13 @@ impl Workspace {
         let full = self.documents.open[path].path.clone();
         let pane = cx.new(|cx| DatabasePane::new_file(&text, full, window, cx));
         self.subscribe_base_pane(&pane, window, cx);
-        self.ensure_project_property_schemas_loaded();
-        let rows = self.database.cached_rows();
-        let schemas = self.database.cached_schemas();
-        let folders = self.tree.folders().to_vec();
-        let tags = self.tags.snapshot().clone();
-        pane.update(cx, |pane, cx| {
-            pane.set_project_schemas(schemas, cx);
-            pane.set_project_folders(folders, cx);
-            if !rows.is_empty() {
-                pane.set_rows(rows, tags, cx);
-            }
-        });
+        self.ensure_project_property_schemas_loaded(cx);
+        self.publish_database_snapshot(&pane, cx);
         self.documents.base_panes.insert(
             PaneKey::new(path, if reading { PaneRole::Reading } else { PaneRole::Tab }),
             pane,
         );
-        self.mark_database_dirty(cx);
+        self.schedule_database_refresh(cx);
     }
 
     fn add_markdown_pane(
@@ -1248,7 +1246,7 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         // Restored and newly opened tabs and reading panes all typeset the mounted document here.
-        self.ensure_project_property_schemas_loaded();
+        self.ensure_project_property_schemas_loaded(cx);
         let text = self.documents.open[path].buffer.text().to_owned();
         let full = self.documents.open[path].path.clone();
         let project_root = self.projects.directory().map(|project| PathBuf::from(&project.folder));
@@ -1769,6 +1767,11 @@ impl Workspace {
         }
         self.release_document_pane(&PaneKey::new(path, role), window, cx);
         if !has_other_pane {
+            if self.projects.directory().is_none()
+                || (files::is_markdown(path) && self.documents.needs_save_before_removal(path))
+            {
+                self.mark_database_dirty(cx);
+            }
             self.documents.open.remove(path);
         }
         if role == PaneRole::Tab && self.documents.active == path {
@@ -1980,6 +1983,9 @@ impl Workspace {
     }
 
     pub(super) fn poll_documents(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.documents.markdown_changed.is_empty() {
+            self.schedule_database_refresh(cx);
+        }
         for path in std::mem::take(&mut self.documents.markdown_changed) {
             self.sync_markdown_panes(&path, window, cx);
         }
@@ -2302,6 +2308,9 @@ impl Workspace {
                 .insert(file.path.clone(), width);
         }
         self.documents.reading_panes.push(file.path.clone());
+        if self.projects.directory().is_none() {
+            self.mark_database_dirty(cx);
+        }
         self.documents.clear_reading_focus();
         if let Some(pane) = self.documents.markdown_panes.get(&key) {
             pane.update(cx, |pane, cx| pane.focus(window, cx));

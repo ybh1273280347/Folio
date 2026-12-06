@@ -254,7 +254,6 @@ impl DatabasePane {
                         let candidates: Vec<(String, u8, Option<&'static str>)> =
                             match &cond.column {
                                 ColumnKey::BuiltIn(BuiltInColumn::Tags) => self
-                                    .tag_snapshot
                                     .tags
                                     .iter()
                                     .map(|t| (t.name.clone(), t.color, Some("#")))
@@ -1912,7 +1911,7 @@ impl DatabasePane {
         }
         self.insert_view_column(ColumnKey::Property(key.to_owned()), 140.0, insert_at);
         self.recompute_query();
-        self.emit_document_change(cx);
+        self.emit_schema_change(key, cx);
     }
 
     pub(crate) fn change_property_type(
@@ -1930,6 +1929,6 @@ impl DatabasePane {
         }
         self.document.sync_discovered_properties(&self.rows);
         self.recompute_query();
-        self.emit_document_change(cx);
+        self.emit_schema_change(key, cx);
     }
 }

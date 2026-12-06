@@ -39,22 +39,18 @@ const HSCROLL_LANE_H: f32 = 14.0;
 const GROUP_GAP_H: f32 = 14.0;
 const COL_DRAG_SLOP: f32 = 5.0;
 
-enum TableEntry {
+enum TableEntry<'a> {
     GroupSpacer,
     GroupHeader {
-        key: String,
-        label: String,
+        key: &'a str,
+        label: &'a str,
         color: Option<u8>,
         count: usize,
         collapsed: bool,
     },
-    GroupDrawer {
-        row_indices: Vec<usize>,
-        progress: f32,
-        opening: bool,
-    },
-    DataRow {
-        row_idx: usize,
+    Rows {
+        row_indices: &'a [usize],
+        fold: Option<(f32, bool)>,
     },
 }
 
@@ -342,43 +338,28 @@ impl DatabasePane {
                     entries.push(TableEntry::GroupSpacer);
                 }
                 entries.push(TableEntry::GroupHeader {
-                    key: group.key.clone(),
-                    label: group.label.clone(),
+                    key: &group.key,
+                    label: &group.label,
                     color: group.color,
                     count: group.row_indices.len(),
                     collapsed,
                 });
             }
-            if show_groups {
-                if let Some(&(progress, opening)) = active_folds.get(&group.key) {
-                    if !group.row_indices.is_empty() {
-                        entries.push(TableEntry::GroupDrawer {
-                            row_indices: group.row_indices.clone(),
-                            progress,
-                            opening,
-                        });
-                    }
-                    continue;
-                }
-            }
-            if !collapsed {
-                for &row_idx in &group.row_indices {
-                    entries.push(TableEntry::DataRow { row_idx });
-                }
+            let fold = active_folds.get(&group.key).copied();
+            if (!collapsed || fold.is_some()) && !group.row_indices.is_empty() {
+                entries.push(TableEntry::Rows { row_indices: &group.row_indices, fold });
             }
         }
 
-        // Virtualized row slice using exact per-entry height
-        let entry_height = |entry: &TableEntry| -> f32 {
+        // Track one height per group section. Scroll and fold animation only build
+        // rows that intersect the viewport plus a small overscan window.
+        let entry_height = |entry: &TableEntry<'_>| -> f32 {
             match entry {
                 TableEntry::GroupSpacer => GROUP_GAP_H,
                 TableEntry::GroupHeader { .. } => group_h,
-                TableEntry::GroupDrawer {
-                    row_indices,
-                    progress,
-                    ..
-                } => row_indices.len() as f32 * row_h * *progress,
-                TableEntry::DataRow { .. } => row_h,
+                TableEntry::Rows { row_indices, fold } => {
+                    row_indices.len() as f32 * row_h * fold.map_or(1.0, |(progress, _)| progress)
+                }
             }
         };
         let scroll_y = f32::from(-self.table_scroll.offset().y).max(0.0);
@@ -388,29 +369,9 @@ impl DatabasePane {
         } else {
             f32::from(self.table_scroll.bounds().size.height).max(400.0)
         };
-        let overscan = 8usize;
-        let total_entries = entries.len();
-        let mut first_visible = total_entries;
-        let mut y_acc = 0.0_f32;
-        for (idx, entry) in entries.iter().enumerate() {
-            let h = entry_height(entry);
-            if y_acc + h > scroll_y {
-                first_visible = idx;
-                break;
-            }
-            y_acc += h;
-        }
-        let start_idx = first_visible.saturating_sub(overscan);
-        let top_spacer_h: f32 = entries[..start_idx].iter().map(entry_height).sum();
-        let mut end_idx = first_visible;
-        let mut visible_y = y_acc;
-        let viewport_bottom = scroll_y + viewport_h;
-        while end_idx < total_entries && visible_y < viewport_bottom {
-            visible_y += entry_height(&entries[end_idx]);
-            end_idx += 1;
-        }
-        let end_idx = (end_idx + overscan).min(total_entries);
-        let bottom_spacer_h: f32 = entries[end_idx..].iter().map(entry_height).sum();
+        let overscan = 8.0 * row_h;
+        let viewport_top = (scroll_y - overscan).max(0.0);
+        let viewport_bottom = scroll_y + viewport_h + overscan;
 
         let frozen_seam_shadow = |show: bool| -> Vec<BoxShadow> {
             if !show {
@@ -522,14 +483,17 @@ impl DatabasePane {
                         .items_center()
                         .gap_1p5()
                         .when(idx == 0, |d| {
-                            let visible_flat = self.visible_row_indices_flat();
-                            let visible_total = visible_flat.len();
-                            let visible_selected = visible_flat
-                                .iter()
-                                .filter(|&&i| self.selected_rows.contains(&self.rows[i].path))
-                                .count();
-                            let all_selected =
-                                visible_total > 0 && visible_selected == visible_total;
+                            let (visible_total, visible_selected) = if self.selected_rows.is_empty() {
+                                (0, 0)
+                            } else {
+                                self.query_result.groups.iter()
+                                    .filter(|group| !show_groups || !active_view.collapsed_groups.contains(&group.key))
+                                    .flat_map(|group| &group.row_indices)
+                                    .fold((0, 0), |(total, selected), &idx| {
+                                        (total + 1, selected + usize::from(self.selected_rows.contains(&self.rows[idx].path)))
+                                    })
+                            };
+                            let all_selected = visible_total > 0 && visible_selected == visible_total;
                             let partial = visible_selected > 0 && !all_selected;
                             let checked_any = all_selected || partial;
                             d.child(
@@ -813,7 +777,7 @@ impl DatabasePane {
 
         // Table Body (virtualized)
         let mut body_list = div().w_full().flex().flex_col();
-        if total_entries == 0 {
+        if entries.is_empty() {
             body_list = body_list.child(
                 div()
                     .w_full()
@@ -850,7 +814,7 @@ impl DatabasePane {
             );
         } else {
             let render_data_row = |row_idx: usize, cx: &mut Context<Self>| -> Stateful<Div> {
-                let row = self.rows[row_idx].clone();
+                let row = &self.rows[row_idx];
                 let row_group_name = SharedString::from(format!("db-row-grp-{row_idx}"));
                 let scroll_cells: Vec<AnyElement> = scroll_cols
                     .iter()
@@ -888,7 +852,7 @@ impl DatabasePane {
                                 d.opacity(0.38).bg(palette.accent_alpha(0.05))
                             })
                             .child(self.render_table_cell(
-                                &row,
+                                row,
                                 &col.key,
                                 row_idx,
                                 abs_c_idx,
@@ -977,7 +941,7 @@ impl DatabasePane {
                     )
                     .when(freeze_first, |row_div| {
                         let frozen_cell = self.render_table_cell(
-                            &row,
+                            row,
                             &cols[0].key,
                             row_idx,
                             0,
@@ -1027,11 +991,20 @@ impl DatabasePane {
                     )
             };
 
-            if top_spacer_h > 0.0 {
-                body_list = body_list.child(div().h(px(top_spacer_h)).flex_shrink_0());
-            }
-            for (slice_pos, entry) in entries[start_idx..end_idx].iter().enumerate() {
-                let entry_idx = start_idx + slice_pos;
+            let mut layout_y = 0.0;
+            let mut skipped_height = 0.0;
+            for (entry_idx, entry) in entries.into_iter().enumerate() {
+                let top = layout_y;
+                let height = entry_height(&entry);
+                layout_y += height;
+                if layout_y <= viewport_top || top >= viewport_bottom {
+                    skipped_height += height;
+                    continue;
+                }
+                if skipped_height > 0.0 {
+                    body_list = body_list.child(div().h(px(skipped_height)).flex_shrink_0());
+                    skipped_height = 0.0;
+                }
                 match entry {
                     TableEntry::GroupSpacer => {
                         body_list = body_list.child(
@@ -1049,12 +1022,12 @@ impl DatabasePane {
                         count,
                         collapsed,
                     } => {
-                        let toggle_key = key.clone();
+                        let toggle_key = key.to_owned();
                         let is_unset = key == UNSET_GROUP_KEY;
                         let display_label = if is_unset {
                             i18n_db::GROUP_NONE.get().to_owned()
                         } else {
-                            label.clone()
+                            label.to_owned()
                         };
                         body_list = body_list.child(
                             div()
@@ -1101,13 +1074,13 @@ impl DatabasePane {
                                 }))
                                 .child(crate::ui::fold_chevron(
                                     ("db-grp-chev", entry_idx),
-                                    !*collapsed,
+                                    !collapsed,
                                     px(13.),
                                     muted,
                                     window,
                                     cx,
                                 ))
-                                .when_some(*color, |d, c| {
+                                .when_some(color, |d, c| {
                                     d.child(render_colored_pill(
                                         &display_label,
                                         c,
@@ -1133,20 +1106,21 @@ impl DatabasePane {
                                 ),
                         );
                     }
-                    TableEntry::GroupDrawer {
-                        row_indices,
-                        progress,
-                        opening,
-                    } => {
-                        let height = row_indices.len() as f32 * row_h * *progress;
-                        let visible_count =
-                            ((height / row_h).ceil() as usize + 1).min(row_indices.len());
-                        let drawer_rows = row_indices[..visible_count]
+                    TableEntry::Rows { row_indices, fold } => {
+                        let start = ((viewport_top - top).max(0.0) / row_h).floor() as usize;
+                        let end = (((viewport_bottom - top).min(height) / row_h).ceil() as usize)
+                            .min(row_indices.len());
+                        let visible_rows = row_indices[start..end]
                             .iter()
                             .enumerate()
                             .map(|(i, &row_idx)| {
-                                let reveal = (height / row_h - i as f32).clamp(0.0, 1.0);
-                                render_data_row(row_idx, cx).opacity(0.55 + 0.45 * reveal)
+                                let row = render_data_row(row_idx, cx);
+                                if fold.is_some() {
+                                    let reveal = (height / row_h - (start + i) as f32).clamp(0.0, 1.0);
+                                    row.opacity(0.55 + 0.45 * reveal)
+                                } else {
+                                    row
+                                }
                             });
                         body_list = body_list.child(
                             div()
@@ -1158,8 +1132,11 @@ impl DatabasePane {
                                 .flex()
                                 .flex_col()
                                 .overflow_hidden()
-                                .children(drawer_rows)
-                                .when(!*opening, |clip| {
+                                .when(start > 0, |section| {
+                                    section.child(div().h(px(start as f32 * row_h)).flex_shrink_0())
+                                })
+                                .children(visible_rows)
+                                .when(fold.is_some_and(|(_, opening)| !opening), |clip| {
                                     clip.child(
                                         div()
                                             .absolute()
@@ -1169,13 +1146,10 @@ impl DatabasePane {
                                 }),
                         );
                     }
-                    TableEntry::DataRow { row_idx } => {
-                        body_list = body_list.child(render_data_row(*row_idx, cx));
-                    }
                 }
             }
-            if bottom_spacer_h > 0.0 {
-                body_list = body_list.child(div().h(px(bottom_spacer_h)).flex_shrink_0());
+            if skipped_height > 0.0 {
+                body_list = body_list.child(div().h(px(skipped_height)).flex_shrink_0());
             }
         }
 

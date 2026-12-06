@@ -1,8 +1,8 @@
 //! Workspace coordination for `.base` tabs, instant folder/project database views,
-//! bidirectional property write-back, and path relocation.
+//! property write-back, and path relocation.
 
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     fs, io,
     path::{Path, PathBuf},
     sync::Arc,
@@ -14,10 +14,7 @@ use super::Workspace;
 use crate::{
     database::{
         DatabaseEvent, DatabasePane,
-        model::{
-            BaseDocument, CellValue, DocumentRow, PropertySchema, folder_from_rel_path,
-            title_from_rel_path,
-        },
+        model::{BaseDocument, CellValue, DocumentRow, PropertySchema, title_from_rel_path},
         store,
     },
     files::{self, FileKind, ProjectFile},
@@ -30,7 +27,7 @@ pub(super) struct DatabaseViews {
     instant: Option<Entity<DatabasePane>>,
     open: bool,
     scope_key: String,
-    dirty: bool,
+    rows_current: bool,
     refresh_pending: bool,
     rows: Arc<Vec<DocumentRow>>,
     schemas: Vec<PropertySchema>,
@@ -38,6 +35,10 @@ pub(super) struct DatabaseViews {
 }
 
 impl DatabaseViews {
+    pub(super) fn invalidate_rows(&mut self) {
+        self.rows_current = false;
+    }
+
     pub(super) fn is_open(&self) -> bool {
         self.open
     }
@@ -52,14 +53,6 @@ impl DatabaseViews {
             .map(|pane| pane.clone().into_any_element())
     }
 
-    pub(super) fn cached_rows(&self) -> Arc<Vec<DocumentRow>> {
-        self.rows.clone()
-    }
-
-    pub(super) fn cached_schemas(&self) -> Vec<PropertySchema> {
-        self.schemas.clone()
-    }
-
     pub(super) fn refresh_locale(&self, window: &mut Window, cx: &mut App) {
         if let Some(pane) = &self.instant {
             pane.update(cx, |pane, cx| pane.refresh_locale(window, cx));
@@ -68,17 +61,14 @@ impl DatabaseViews {
 }
 
 impl Workspace {
-    pub(in crate::workspace) fn collect_live_markdown_drafts(&self) -> BTreeMap<String, String> {
-        self.documents
-            .open_buffers()
-            .filter(|(path, _)| files::is_markdown(path))
-            .map(|(path, buffer)| (path.replace('\\', "/"), buffer.text().to_owned()))
-            .collect()
+    pub(in crate::workspace) fn mark_database_dirty(&mut self, cx: &mut Context<Self>) {
+        self.database.invalidate_rows();
+        self.schedule_database_refresh(cx);
     }
 
-    pub(in crate::workspace) fn mark_database_dirty(&mut self, cx: &mut Context<Self>) {
-        self.database.dirty = true;
+    pub(super) fn schedule_database_refresh(&mut self, cx: &mut Context<Self>) {
         if self.database.refresh_pending
+            || self.database.rows_current
             || (!self.database.open && self.documents.base_panes.is_empty())
         {
             return;
@@ -88,7 +78,11 @@ impl Workspace {
         cx.defer(move |cx| {
             let _ = workspace.update(cx, |app, cx| {
                 app.database.refresh_pending = false;
-                app.refresh_database_data(cx);
+                if !app.database.rows_current
+                    && (app.database.open || !app.documents.base_panes.is_empty())
+                {
+                    app.refresh_database_data(cx);
+                }
             });
         });
     }
@@ -97,25 +91,25 @@ impl Workspace {
         self.database.schemas.clone()
     }
 
-    pub(in crate::workspace) fn ensure_project_property_schemas_loaded(&mut self) {
+    pub(in crate::workspace) fn ensure_project_property_schemas_loaded(&mut self, cx: &mut Context<Self>) {
         if !self.database.schemas_loaded {
-            self.reload_project_property_schemas();
+            match self.load_project_property_schemas() {
+                Ok(schemas) => {
+                    self.database.schemas = schemas;
+                    self.database.schemas_loaded = true;
+                }
+                Err(error) => self.report(error, cx),
+            }
         }
     }
 
-    pub(in crate::workspace) fn reload_project_property_schemas(&mut self) {
+    fn load_project_property_schemas(&self) -> Result<Vec<PropertySchema>, String> {
         let Some(project) = self.projects.directory() else {
-            self.database.schemas.clear();
-            self.database.schemas_loaded = true;
-            return;
+            return Ok(Vec::new());
         };
         let root = Path::new(&project.folder);
-        let mut by_key: BTreeMap<String, PropertySchema> = BTreeMap::new();
-        if let Ok(stored) = store::load_project_schemas(root) {
-            for s in stored {
-                by_key.insert(s.key.clone(), s);
-            }
-        }
+        let mut by_key: BTreeMap<_, _> = store::load_project_schemas(root)?.into_iter()
+            .map(|schema| (schema.key.clone(), schema)).collect();
         let mut newly_seeded = Vec::new();
         let base_files: Vec<String> = self
             .tree
@@ -144,11 +138,8 @@ impl Workspace {
                 }
             }
         }
-        if !newly_seeded.is_empty() {
-            let _ = store::upsert_project_schemas(root, &newly_seeded);
-        }
-        self.database.schemas = by_key.into_values().collect();
-        self.database.schemas_loaded = true;
+        store::upsert_project_schemas(root, &newly_seeded)?;
+        Ok(by_key.into_values().collect())
     }
 
     pub(in crate::workspace) fn upsert_project_property_schema(
@@ -156,22 +147,20 @@ impl Workspace {
         schema: PropertySchema,
         cx: &mut Context<Self>,
     ) {
-        if let Some(existing) = self
-            .database
-            .schemas
-            .iter_mut()
-            .find(|s| s.key == schema.key)
+        self.ensure_project_property_schemas_loaded(cx);
+        if !self.database.schemas_loaded || self.database.schemas.contains(&schema) {
+            return;
+        }
+        if let Some(project) = self.projects.directory()
+            && let Err(error) = store::upsert_project_schemas(Path::new(&project.folder), std::slice::from_ref(&schema))
         {
-            if *existing == schema {
-                return;
-            }
+            self.report(error, cx);
+            return;
+        }
+        if let Some(existing) = self.database.schemas.iter_mut().find(|s| s.key == schema.key) {
             *existing = schema.clone();
         } else {
             self.database.schemas.push(schema.clone());
-        }
-        self.database.schemas_loaded = true;
-        if let Some(project) = self.projects.directory() {
-            let _ = store::upsert_project_schema(Path::new(&project.folder), &schema);
         }
         if let Some(pane) = &self.database.instant {
             pane.update(cx, |pane, cx| pane.apply_project_schema(&schema, cx));
@@ -183,162 +172,70 @@ impl Workspace {
         cx.notify();
     }
 
-    fn sync_project_schemas_from_document(&mut self, doc: &BaseDocument, cx: &mut Context<Self>) {
-        if !self.database.schemas_loaded {
-            self.reload_project_property_schemas();
-        }
-        let mut changed = Vec::new();
-        for schema in &doc.properties {
-            if let Some(existing) = self
-                .database
-                .schemas
-                .iter_mut()
-                .find(|s| s.key == schema.key)
-            {
-                if existing != schema {
-                    *existing = schema.clone();
-                    changed.push(schema.clone());
-                }
-            } else {
-                self.database.schemas.push(schema.clone());
-                changed.push(schema.clone());
-            }
-        }
-        if changed.is_empty() {
-            return;
-        }
-        if let Some(project) = self.projects.directory() {
-            let _ = store::upsert_project_schemas(Path::new(&project.folder), &changed);
-        }
-        for schema in &changed {
-            if let Some(pane) = &self.database.instant {
-                pane.update(cx, |pane, cx| pane.apply_project_schema(schema, cx));
-            }
-            for pane in self.documents.base_panes.values() {
-                pane.update(cx, |pane, cx| pane.apply_project_schema(schema, cx));
-            }
-        }
-        self.documents.notify_markdown_panes(cx);
-    }
-
     pub(in crate::workspace) fn refresh_database_data(&mut self, cx: &mut Context<Self>) {
-        if !self.database.schemas_loaded {
-            self.reload_project_property_schemas();
-        }
-        if !self.database.dirty && !self.database.rows.is_empty() {
-            self.push_rows_to_database_panes(cx);
-            return;
-        }
-        let rows = match self.scan_database_rows() {
-            Ok(rows) => Arc::new(rows),
-            Err(error) => {
-                self.report(error, cx);
-                return;
+        self.ensure_project_property_schemas_loaded(cx);
+        if !self.database.rows_current {
+            match self.scan_database_rows() {
+                Ok(rows) => self.database.rows = Arc::new(rows),
+                Err(error) => {
+                    self.report(error, cx);
+                    return;
+                }
             }
-        };
-        self.database.rows = rows;
-        self.database.dirty = false;
-        self.push_rows_to_database_panes(cx);
+            self.database.rows_current = true;
+        }
+        for pane in self.database.instant.iter().filter(|_| self.database.open)
+            .chain(self.documents.base_panes.values())
+        {
+            self.publish_database_snapshot(pane, cx);
+        }
     }
 
-    fn push_rows_to_database_panes(&self, cx: &mut Context<Self>) {
-        let rows = self.database.rows.clone();
-        let tags = self.tags.snapshot().clone();
-        let schemas = self.database.schemas.clone();
-        let folders = self.tree.folders().to_vec();
-        if let Some(pane) = &self.database.instant {
-            pane.update(cx, |pane, cx| {
-                pane.set_project_schemas(schemas.clone(), cx);
-                pane.set_project_folders(folders.clone(), cx);
-                pane.set_rows(rows.clone(), tags.clone(), cx);
-            });
-        }
-        for pane in self.documents.base_panes.values() {
-            pane.update(cx, |pane, cx| {
-                pane.set_project_schemas(schemas.clone(), cx);
-                pane.set_project_folders(folders.clone(), cx);
-                pane.set_rows(rows.clone(), tags.clone(), cx);
-            });
-        }
+    pub(super) fn publish_database_snapshot(&self, pane: &Entity<DatabasePane>, cx: &mut Context<Self>) {
+        pane.update(cx, |pane, cx| {
+            pane.set_snapshot(
+                self.database.rows.clone(),
+                self.tags.snapshot().tags.clone(),
+                self.database.schemas.clone(),
+                self.tree.folders().to_vec(),
+                cx,
+            );
+        });
     }
 
     pub(in crate::workspace) fn scan_database_rows(&self) -> Result<Vec<DocumentRow>, String> {
-        let live_drafts = self.collect_live_markdown_drafts();
+        let live_drafts = self.documents.open_buffers()
+            .filter(|(path, buffer)| files::is_markdown(path) && buffer.is_dirty() && !buffer.is_deleted())
+            .map(|(path, buffer)| (path.replace('\\', "/"), buffer.text()))
+            .collect();
         let tags = self.tags.snapshot();
         if let Some(project) = self.projects.directory() {
+            let root = Path::new(&project.folder);
             return store::scan_workspace(
-                Path::new(&project.folder),
+                root,
+                &storage::project_metadata_path(root),
                 self.tree.files(),
                 &live_drafts,
                 tags,
             );
         }
 
-        // Loose files mode: synthesize rows from open tabs & loose metadata DB.
+        // Absolute file keys make Path::join independent of the current directory.
         let loose_db = storage::loose_metadata_path().map_err(|e| e.to_string())?;
         let loose_files: Vec<ProjectFile> = self
             .documents
             .tabs()
             .iter()
+            .chain(self.documents.reading_panes())
+            .filter(|path| self.documents.open_buffer(path).is_none_or(|buf| !buf.is_deleted()))
+            .collect::<BTreeSet<_>>()
+            .into_iter()
             .map(|path| ProjectFile {
                 path: path.clone(),
                 kind: FileKind::for_open_path(Path::new(path)),
             })
             .collect();
-        let mut rows = Vec::with_capacity(loose_files.len());
-        let tag_names_by_id: std::collections::HashMap<&str, &str> = tags
-            .tags
-            .iter()
-            .map(|t| (t.id.as_str(), t.name.as_str()))
-            .collect();
-        let _ = loose_db;
-        for file in loose_files {
-            if file.kind == FileKind::Base {
-                continue;
-            }
-            let properties = if file.kind == FileKind::Markdown {
-                let text = live_drafts
-                    .get(&file.path.replace('\\', "/"))
-                    .cloned()
-                    .or_else(|| fs::read_to_string(&file.path).ok())
-                    .unwrap_or_default();
-                let mut map = BTreeMap::new();
-                for entry in crate::markdown::frontmatter::extract_properties(&text) {
-                    if entry.key.eq_ignore_ascii_case("tags")
-                        || matches!(entry.value, FrontMatterValue::Raw(_))
-                    {
-                        continue;
-                    }
-                    let cell = CellValue::from_frontmatter(&entry.value, None);
-                    if !cell.is_empty() {
-                        map.insert(entry.key, cell);
-                    }
-                }
-                map
-            } else {
-                BTreeMap::new()
-            };
-            let row_tags = tags
-                .assigned
-                .get(&file.path)
-                .map(|ids| {
-                    ids.iter()
-                        .filter_map(|id| tag_names_by_id.get(id.as_str()).map(|s| (*s).to_owned()))
-                        .collect()
-                })
-                .unwrap_or_default();
-            rows.push(DocumentRow {
-                title: title_from_rel_path(&file.path),
-                folder: folder_from_rel_path(&file.path),
-                kind: file.kind,
-                modified_ms: 0,
-                tags: row_tags,
-                backlinks: 0,
-                properties,
-                path: file.path,
-            });
-        }
-        Ok(rows)
+        store::scan_workspace(Path::new(""), &loose_db, &loose_files, &live_drafts, tags)
     }
 
     pub(super) fn open_instant_folder_database(
@@ -353,21 +250,20 @@ impl Workspace {
         let scope_key = format!("folder:{}", normalized_folder.as_deref().unwrap_or(""));
         let scope_label = crate::i18n::database::instant_folder_scope(normalized_folder.as_deref());
 
-        let doc = self
-            .projects
-            .directory()
-            .and_then(|project| {
-                store::load_instant_view(Path::new(&project.folder), &scope_key)
-                    .ok()
-                    .flatten()
-            })
-            .unwrap_or_else(|| BaseDocument::default_for_folder(normalized_folder.as_deref()));
+        let saved = self.projects.directory()
+            .map_or(Ok(None), |project| store::load_instant_view(Path::new(&project.folder), &scope_key));
+        let doc = match saved {
+            Ok(doc) => doc.unwrap_or_else(|| BaseDocument::default_for_folder(normalized_folder.as_deref())),
+            Err(error) => {
+                self.report(error, cx);
+                return;
+            }
+        };
 
         self.trash.dismiss();
         self.graph.dismiss();
         self.database.open = true;
         self.database.scope_key = scope_key.clone();
-        self.database.dirty = true;
 
         if let Some(pane) = self.database.instant.clone() {
             pane.update(cx, |pane, cx| {
@@ -426,21 +322,11 @@ impl Workspace {
     pub(super) fn reset_database_after_project_switch(&mut self, cx: &mut Context<Self>) {
         self.database.dismiss();
         self.database.scope_key.clear();
-        self.database.rows = Arc::new(Vec::new());
-        self.database.dirty = true;
+        self.database.instant = None;
+        self.database.rows = Arc::default();
+        self.database.rows_current = false;
+        self.database.schemas.clear();
         self.database.schemas_loaded = false;
-        self.reload_project_property_schemas();
-        if let Some(pane) = &self.database.instant {
-            let tags = self.tags.snapshot().clone();
-            let rows = self.database.rows.clone();
-            let schemas = self.database.schemas.clone();
-            let folders = self.tree.folders().to_vec();
-            pane.update(cx, |pane, cx| {
-                pane.set_project_schemas(schemas, cx);
-                pane.set_project_folders(folders, cx);
-                pane.set_rows(rows, tags, cx);
-            });
-        }
         if !self.documents.base_panes.is_empty() {
             self.refresh_database_data(cx);
         }
@@ -472,25 +358,19 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         match event {
+            DatabaseEvent::SchemaChanged(schema) => self.upsert_project_property_schema(schema.clone(), cx),
             DatabaseEvent::BaseJsonChanged(next_text) => {
-                if let Ok(doc) = BaseDocument::from_json(next_text) {
-                    self.sync_project_schemas_from_document(&doc, cx);
-                }
                 if let Some(file) = source_file
-                    && self
-                        .documents
-                        .base_pane(file)
-                        .is_some_and(|pane| pane.read(cx).is_current_draft(next_text))
+                    && source_pane.is_some_and(|pane| pane.read(cx).is_current_draft(next_text))
                 {
                     self.edit_base_document(file, next_text.clone(), cx);
                 }
             }
             DatabaseEvent::InstantDocumentChanged { scope_key, json } => {
                 if let Some(project) = self.projects.directory()
-                    && let Ok(doc) = BaseDocument::from_json(json)
+                    && let Err(error) = store::save_instant_view(Path::new(&project.folder), scope_key, json)
                 {
-                    let _ = store::save_instant_view(Path::new(&project.folder), scope_key, &doc);
-                    self.sync_project_schemas_from_document(&doc, cx);
+                    self.report(error, cx);
                 }
             }
             DatabaseEvent::SaveInstantAsBase {
@@ -505,12 +385,14 @@ impl Workspace {
                 }
             }
             DatabaseEvent::SetProperty { path, key, value } => {
-                if let Err(error) = self.apply_database_property_write(path, key, value, cx) {
+                if let Err(error) = self.apply_database_property_changes(path, &[(key, value.clone())], cx) {
                     self.report(error, cx);
                 }
             }
             DatabaseEvent::UpdateTags { path, next_tags } => {
-                self.apply_database_tags_write(path, next_tags, cx);
+                if let Err(error) = self.apply_database_tags_write(path, next_tags, cx) {
+                    self.report(crate::i18n::tags::err_save_tags(&error), cx);
+                }
             }
             DatabaseEvent::OpenDocument {
                 path,
@@ -551,7 +433,11 @@ impl Workspace {
                 }
             }
             DatabaseEvent::DeleteFiles { paths } => {
-                self.delete_files(paths.clone(), window, cx);
+                if self.projects.directory().is_some() {
+                    self.delete_files(paths.clone(), window, cx);
+                } else {
+                    self.report(crate::i18n::workspace::ERR_SELECT_PROJECT_FOLDER.get(), cx);
+                }
             }
             DatabaseEvent::RenameTitle { title, focus_table } => {
                 if let Some(file) = source_file {
@@ -572,7 +458,7 @@ impl Workspace {
                 }
             }
             DatabaseEvent::RequestRefresh => {
-                self.database.dirty = true;
+                self.database.rows_current = false;
                 self.refresh_database_data(cx);
             }
             DatabaseEvent::Focus => {
@@ -604,13 +490,15 @@ impl Workspace {
         self.open_file(&file, window, cx)
     }
 
-    pub(in crate::workspace) fn apply_database_property_write(
+    pub(in crate::workspace) fn apply_database_property_changes(
         &mut self,
         path: &str,
-        key: &str,
-        value: &CellValue,
+        changes: &[(&str, CellValue)],
         cx: &mut Context<Self>,
     ) -> Result<(), String> {
+        if changes.is_empty() {
+            return Ok(());
+        }
         let rel_path = path.replace('\\', "/");
         let root = self
             .projects
@@ -618,33 +506,40 @@ impl Workspace {
             .map(|project| PathBuf::from(&project.folder));
 
         if files::is_markdown(&rel_path) {
-            let fm_opt = value.to_frontmatter();
-            let update = |text: &str| match &fm_opt {
-                Some(fm) => set_property_in_markdown(text, key, fm),
-                None => remove_property_in_markdown(text, key),
+            let update = |text: &str| {
+                let mut next = None;
+                for (key, value) in changes {
+                    let current = next.as_deref().unwrap_or(text);
+                    let changed = match value.to_frontmatter() {
+                        Some(fm) => set_property_in_markdown(current, key, &fm),
+                        None => remove_property_in_markdown(current, key),
+                    };
+                    if changed.is_some() {
+                        next = changed;
+                    }
+                }
+                next
             };
-            let open_key = self
+            let open = self
                 .documents
                 .open_buffers()
-                .find(|(k, _)| k.replace('\\', "/") == rel_path)
-                .map(|(k, _)| k.to_owned());
-            if let Some(open_key) = open_key {
-                let current_text = self
-                    .documents
-                    .open_buffer(&open_key)
-                    .expect("open key exists")
-                    .text()
-                    .to_owned();
-                if let Some(next_text) = update(&current_text) {
-                    self.edit_document(&open_key, next_text);
+                .find(|(k, _)| k.replace('\\', "/") == rel_path);
+            if let Some((key, buffer)) = open {
+                if buffer.is_deleted() || buffer.conflict().is_some() {
+                    return Err(crate::i18n::tags::ERR_ANN_DOC_CONFLICT.get().to_owned());
+                }
+                if let Some(next_text) = update(buffer.text()) {
+                    let key = key.to_owned();
+                    self.edit_document(&key, next_text);
+                } else {
+                    return Ok(());
                 }
             } else {
                 let disk = if let Some(root) = &root {
                     files::read_document(root, &rel_path)
                 } else {
                     files::read_document_at(Path::new(&rel_path))
-                }
-                .map_err(|e| e.to_string())?;
+                }.map_err(|e| e.to_string())?;
                 if let Some(next_text) = update(&disk.text) {
                     let saved = if let Some(root) = &root {
                         files::save_document(root, &rel_path, &next_text, &disk.revision)
@@ -655,42 +550,36 @@ impl Workspace {
                     if saved.is_err() {
                         return Err(crate::i18n::tags::ERR_ANN_DISK_CHANGED.get().to_owned());
                     }
+                } else {
+                    return Ok(());
                 }
             }
         } else {
-            let val_opt = (!value.is_empty()).then_some(value);
-            if let Some(root) = &root {
-                store::set_non_md_property(root, &rel_path, key, val_opt)?;
+            let (full, db_path) = if let Some(root) = &root {
+                (files::project_path(root, &rel_path).map_err(|e| e.to_string())?, storage::project_metadata_path(root))
             } else {
-                let loose_db = storage::loose_metadata_path().map_err(|e| e.to_string())?;
-                store::set_non_md_property_with_db(&loose_db, &rel_path, key, val_opt)?;
+                (PathBuf::from(&rel_path), storage::loose_metadata_path().map_err(|e| e.to_string())?)
+            };
+            if !full.is_file() {
+                return Err(crate::i18n::workspace::err_file_not_found(&full));
             }
+            store::set_non_md_properties(&db_path, &rel_path, changes)?;
         }
 
         self.mark_database_dirty(cx);
         Ok(())
     }
 
-    fn apply_database_tags_write(
+    pub(in crate::workspace) fn apply_database_tags_write(
         &mut self,
         path: &str,
         next_tags: &[String],
         cx: &mut Context<Self>,
-    ) {
-        let store_res = self
-            .tag_store()
-            .map_err(Into::into)
-            .and_then(|tag_store| tag_store.sync_file_tags(path, next_tags));
-        match store_res {
-            Ok(Some(snapshot)) => {
-                self.publish_tag_edit(snapshot, &[path.to_owned()], cx);
-                self.mark_database_dirty(cx);
-            }
-            Ok(None) => {}
-            Err(error) => {
-                self.report(crate::i18n::tags::err_save_tags(&error), cx);
-            }
+    ) -> crate::tags::Result<()> {
+        if let Some(snapshot) = self.tag_store()?.sync_file_tags(path, next_tags)? {
+            self.publish_tag_edit(snapshot, &[path.to_owned()], cx);
         }
+        Ok(())
     }
 
     fn open_document_from_database(
@@ -755,7 +644,8 @@ impl Workspace {
         let suffix = format!(".{clean_ext}");
         let trimmed_title = title.trim();
         let without_ext = if trimmed_title.len() > suffix.len()
-            && trimmed_title[trimmed_title.len() - suffix.len()..].eq_ignore_ascii_case(&suffix)
+            && trimmed_title.get(trimmed_title.len() - suffix.len()..)
+                .is_some_and(|tail| tail.eq_ignore_ascii_case(&suffix))
         {
             &trimmed_title[..trimmed_title.len() - suffix.len()]
         } else {
@@ -776,40 +666,27 @@ impl Workspace {
             Some(num) => format!("{stem} {num}.{clean_ext}"),
         })?;
         let display_title = title_from_rel_path(&file.path);
-        match clean_ext.as_str() {
-            "md" => {
-                let content = build_new_markdown_with_frontmatter(&display_title, properties);
-                if let Ok(full) = files::project_path(&root, &file.path) {
-                    fs::write(full, content)?;
-                }
-            }
-            "canvas" => {
-                if let Ok(full) = files::project_path(&root, &file.path) {
-                    fs::write(full, "{\n  \"nodes\": [],\n  \"edges\": []\n}\n")?;
-                }
-            }
-            "base" => {
-                if let Ok(full) = files::project_path(&root, &file.path)
-                    && let Ok(json) =
-                        BaseDocument::default_for_folder(normalized_folder.as_deref()).to_json()
-                {
-                    fs::write(full, json)?;
-                }
-            }
-            _ => {}
-        }
-        if clean_ext != "md" && !properties.is_empty() {
-            for (key, fm_val) in properties {
-                let cell_val = CellValue::from_frontmatter(fm_val, None);
-                if !cell_val.is_empty() {
-                    let _ = store::set_non_md_property(&root, &file.path, key, Some(&cell_val));
-                }
-            }
+        let content = match clean_ext.as_str() {
+            "md" => Some(build_new_markdown_with_frontmatter(&display_title, properties)),
+            "canvas" => Some("{\n  \"nodes\": [],\n  \"edges\": []\n}\n".to_owned()),
+            "base" => Some(BaseDocument::default_for_folder(normalized_folder.as_deref())
+                .to_json().map_err(io::Error::other)?),
+            _ => None,
+        };
+        if let Some(content) = content {
+            fs::write(files::project_path(&root, &file.path)?, content)?;
         }
         self.tree.reload_files(&root)?;
         self.expand_ancestors(&file.path);
         self.mark_graph_dirty(cx);
         self.mark_database_dirty(cx);
+        if clean_ext != "md" && !properties.is_empty() {
+            let changes: Vec<_> = properties.iter()
+                .map(|(key, value)| (key.as_str(), CellValue::from_frontmatter(value, None)))
+                .collect();
+            store::set_non_md_properties(&storage::project_metadata_path(&root), &file.path, &changes)
+                .map_err(io::Error::other)?;
+        }
         if open_in_reading_pane {
             self.open_reading_pane(&file, window, cx);
         }
@@ -822,26 +699,14 @@ impl Workspace {
         is_folder: bool,
         cx: &mut Context<Self>,
     ) {
-        if let Some(project) = self.projects.directory() {
-            let root = PathBuf::from(&project.folder);
-            if let Err(error) = store::relocate_paths(&root, moves, is_folder) {
-                self.report(error, cx);
-            }
+        let db = match self.projects.directory() {
+            Some(project) => Ok(storage::project_metadata_path(Path::new(&project.folder))),
+            None => storage::loose_metadata_path().map_err(|error| error.to_string()),
+        };
+        if let Err(error) = db.and_then(|db| store::relocate_paths(&db, moves, is_folder)) {
+            self.report(error, cx);
         }
         self.mark_database_dirty(cx);
     }
 
-    pub(super) fn delete_database_properties_for_purged(
-        &mut self,
-        paths: &[String],
-        cx: &mut Context<Self>,
-    ) {
-        if let Some(project) = self.projects.directory() {
-            let root = PathBuf::from(&project.folder);
-            if let Err(error) = store::delete_paths(&root, paths) {
-                self.report(error, cx);
-            }
-        }
-        self.mark_database_dirty(cx);
-    }
 }
