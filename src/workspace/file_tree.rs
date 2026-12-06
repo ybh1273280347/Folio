@@ -449,6 +449,25 @@ impl Workspace {
         cx.notify();
     }
 
+    pub(super) fn move_project_file(&mut self, relative: &str, folder: &str, window: &mut Window, cx: &mut Context<Self>) -> io::Result<()> {
+        let project = self.projects.directory().ok_or_else(|| io::Error::other(crate::i18n::workspace::ERR_SELECT_SOURCE_PROJECT.get()))?;
+        if self.build.is_busy() {
+            return Err(io::Error::other(crate::i18n::workspace::ERR_WAIT_BUILD_MOVE_FILE.get()));
+        }
+        let root = PathBuf::from(&project.folder);
+        let folder = folder.trim().trim_matches(['/', '\\']).replace('\\', "/");
+        if !folder.is_empty() {
+            match files::create_folder(&root, &folder) {
+                Ok(()) => {}
+                Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
+                Err(error) => return Err(error),
+            }
+        }
+        let source = files::project_path(&root, relative)?;
+        let dragged = crate::terminal::DraggedPaths(vec![source], Some(project.id.clone()));
+        self.move_tree_files(&dragged, &folder, window, cx)
+    }
+
     fn move_tree_files(&mut self, dragged: &crate::terminal::DraggedPaths, folder: &str, window: &mut Window, cx: &mut Context<Self>) -> io::Result<()> {
         let project = self.projects.directory().ok_or_else(|| io::Error::other(crate::i18n::workspace::ERR_SELECT_SOURCE_PROJECT.get()))?;
         if dragged.1.as_deref() != Some(project.id.as_str()) {
@@ -981,7 +1000,7 @@ impl Workspace {
         cx.notify();
         Ok(())
     }
-    fn delete_file(&mut self, path: &str, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn delete_file(&mut self, path: &str, window: &mut Window, cx: &mut Context<Self>) {
         self.confirm_trash(vec![path.to_owned()], None, window, cx);
     }
 

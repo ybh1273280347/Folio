@@ -880,6 +880,7 @@ impl DatabasePane {
                             .as_ref()
                             .is_some_and(|(k, _, _)| k == &cols[0].key));
 
+                let right_click_path = row.path.clone();
                 div()
                     .id(SharedString::from(format!("db-row-{row_idx}")))
                     .group(row_group_name.clone())
@@ -891,6 +892,26 @@ impl DatabasePane {
                     .flex()
                     .items_center()
                     .hover(move |s| s.bg(row_hover_bg))
+                    .on_mouse_down(
+                        MouseButton::Right,
+                        cx.listener(move |this, ev: &MouseDownEvent, window, cx| {
+                            cx.stop_propagation();
+                            this.select_cell(
+                                right_click_path.clone(),
+                                ColumnKey::BuiltIn(BuiltInColumn::Title),
+                                window,
+                                cx,
+                            );
+                            this.open_overlay_at(
+                                ev.position,
+                                gpui::Anchor::TopLeft,
+                                ActiveOverlay::RowMenu {
+                                    path: right_click_path.clone(),
+                                },
+                                cx,
+                            );
+                        }),
+                    )
                     .when(freeze_first, |row_div| {
                         let frozen_cell = self.render_table_cell(
                             &row,
