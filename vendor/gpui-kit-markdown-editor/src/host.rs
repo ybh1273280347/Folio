@@ -1,7 +1,174 @@
 //! Host edits use editor-native positions, never canonical-Markdown offsets.
+use std::collections::HashMap;
 use gpui::SharedString;
 
-use super::{BlockEditorModel, BlockPosition, BlockSelection, CommandError, EditOrigin};
+use super::{BlockEditorModel, BlockId, BlockPosition, BlockSelection, CommandError, EditOrigin};
+use super::kind::BlockKindData;
+
+/// Per-top-level-block serialized Markdown cache keyed by `(structure_revision, block_revision)`.
+/// On non-structural edits (typing), only the dirty top-level block is re-serialized and
+/// spliced directly into the assembled document buffer without scanning other blocks.
+#[derive(Default)]
+pub(super) struct BlockSourceCache {
+    structure_revision: Option<u64>,
+    last_revision: Option<u64>,
+    /// Document-ordered top-level blocks: `(BlockId, block_revision, serialized_text)`.
+    ordered: Vec<(BlockId, u64, String)>,
+    /// Maps top-level `BlockId` -> index in `ordered`.
+    index: HashMap<BlockId, usize>,
+    /// Byte span `(start, end)` of each top-level block inside `assembled`.
+    spans: Vec<(usize, usize)>,
+    /// Assembled full canonical Markdown text matching `last_revision`.
+    assembled: String,
+}
+
+impl BlockSourceCache {
+    pub(super) fn clear(&mut self) {
+        self.structure_revision = None;
+        self.last_revision = None;
+        self.ordered.clear();
+        self.index.clear();
+        self.spans.clear();
+        self.assembled.clear();
+    }
+
+    fn serialize_doc(&mut self, doc: &super::document::EditorDocument) -> SharedString {
+        // Fast path: same structure_revision and we know the exact edited leaves since last_revision.
+        if let Some(prev_rev) = self.last_revision
+            && self.structure_revision == Some(doc.structure_revision)
+            && let Some(edited) = doc.edited_leaves_since(prev_rev)
+        {
+            let mut dirty_indices: Vec<usize> = Vec::new();
+            for leaf_id in edited {
+                if let Some(top_id) = doc.top_level_ancestor(leaf_id)
+                    && let Some(&ix) = self.index.get(&top_id)
+                    && !dirty_indices.contains(&ix)
+                {
+                    dirty_indices.push(ix);
+                }
+            }
+            if dirty_indices.len() == 1 {
+                let ix = dirty_indices[0];
+                let (id, cached_rev, _) = &self.ordered[ix];
+                let id = *id;
+                let rev = doc.block_revision(id);
+                if *cached_rev != rev {
+                    let new_text = super::serialize::block(doc, id);
+                    let (start, end) = self.spans[ix];
+                    let old_len = end - start;
+                    let new_len = new_text.len();
+                    self.assembled.replace_range(start..end, &new_text);
+                    self.ordered[ix].1 = rev;
+                    self.ordered[ix].2 = new_text;
+                    let delta = new_len as isize - old_len as isize;
+                    if delta != 0 {
+                        self.spans[ix].1 = (end as isize + delta) as usize;
+                        for (s, e) in &mut self.spans[ix + 1..] {
+                            *s = (*s as isize + delta) as usize;
+                            *e = (*e as isize + delta) as usize;
+                        }
+                    }
+                }
+            } else if !dirty_indices.is_empty() {
+                for ix in dirty_indices {
+                    let id = self.ordered[ix].0;
+                    let rev = doc.block_revision(id);
+                    if self.ordered[ix].1 != rev {
+                        self.ordered[ix].1 = rev;
+                        self.ordered[ix].2 = super::serialize::block(doc, id);
+                    }
+                }
+                self.rebuild_assembled(doc);
+            }
+            self.last_revision = Some(doc.revision);
+            return SharedString::from(self.assembled.clone());
+        }
+
+        // Full structural rebuild: still reuse unchanged top-level blocks by (BlockId, block_revision).
+        let top = doc.children(doc.root);
+        let prev_ordered = std::mem::take(&mut self.ordered);
+        let prev_index = std::mem::take(&mut self.index);
+        let mut prev_slots: Vec<Option<(u64, String)>> = prev_ordered
+            .into_iter()
+            .map(|(_, rev, text)| Some((rev, text)))
+            .collect();
+
+        let mut next_ordered = Vec::with_capacity(top.len());
+        let mut next_index = HashMap::with_capacity(top.len());
+        for (ix, &id) in top.iter().enumerate() {
+            let rev = doc.block_revision(id);
+            let text = if let Some(&old_ix) = prev_index.get(&id)
+                && let Some((old_rev, _)) = prev_slots[old_ix].as_ref()
+                && *old_rev == rev
+            {
+                prev_slots[old_ix].take().unwrap().1
+            } else {
+                super::serialize::block(doc, id)
+            };
+            next_index.insert(id, ix);
+            next_ordered.push((id, rev, text));
+        }
+
+        self.ordered = next_ordered;
+        self.index = next_index;
+        self.structure_revision = Some(doc.structure_revision);
+        self.last_revision = Some(doc.revision);
+        self.rebuild_assembled(doc);
+        SharedString::from(self.assembled.clone())
+    }
+
+    fn rebuild_assembled(&mut self, doc: &super::document::EditorDocument) {
+        self.spans.clear();
+        self.assembled.clear();
+        if self.ordered.is_empty() {
+            return;
+        }
+        let frontmatter_sep = if let Some((first_id, _, _)) = self.ordered.first()
+            && let Some(BlockKindData::FrontMatter { closing, .. }) = doc.kind(*first_id)
+        {
+            let sep = if self.ordered.len() <= 1 {
+                ""
+            } else {
+                super::serialize::frontmatter_body_separator(closing)
+            };
+            Some(sep)
+        } else {
+            None
+        };
+
+        let body_start_ix = usize::from(frontmatter_sep.is_some());
+        let mut total_len = 0usize;
+        if let Some(sep) = frontmatter_sep {
+            total_len += self.ordered[0].2.len() + sep.len();
+        }
+        let body_count = self.ordered.len() - body_start_ix;
+        if body_count > 0 {
+            total_len += (body_count - 1) * 2;
+            for (_, _, text) in &self.ordered[body_start_ix..] {
+                total_len += text.len();
+            }
+        }
+        self.assembled.reserve(total_len);
+        self.spans.reserve(self.ordered.len());
+
+        if let Some(sep) = frontmatter_sep {
+            let start = self.assembled.len();
+            self.assembled.push_str(&self.ordered[0].2);
+            let end = self.assembled.len();
+            self.spans.push((start, end));
+            self.assembled.push_str(sep);
+        }
+        for (ix, (_, _, text)) in self.ordered[body_start_ix..].iter().enumerate() {
+            if ix > 0 {
+                self.assembled.push_str("\n\n");
+            }
+            let start = self.assembled.len();
+            self.assembled.push_str(text);
+            let end = self.assembled.len();
+            self.spans.push((start, end));
+        }
+    }
+}
 
 /// Immutable canonical source derived once per document revision. Cloning this
 /// value shares the text; it is not another writable document owner.
@@ -55,9 +222,10 @@ impl BlockEditorModel {
         {
             return snapshot.clone();
         }
+        let serialized = self.block_source_cache.borrow_mut().serialize_doc(&self.doc);
         let snapshot = SourceSnapshot {
             revision,
-            text: super::serialize::serialize(&self.doc).to_owned().into(),
+            text: serialized,
         };
         *self.source_cache.borrow_mut() = Some(snapshot.clone());
         snapshot

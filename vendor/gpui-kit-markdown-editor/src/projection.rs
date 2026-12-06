@@ -35,22 +35,27 @@ pub(crate) struct LeafInfo {
     pub(crate) len: usize,
 }
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub(crate) struct Snapshot {
     pub(crate) blocks: Vec<Rc<ProjectedBlock>>,
     /// All caret leaves, including blocks without a text layout, in document order.
     pub(crate) leaves: Rc<Vec<LeafInfo>>,
     /// Resolves renderer keys to document order without walking culled leaves.
-    pub(crate) leaf_indices: HashMap<u64, usize>,
-    /// Tables and their keyed cells, for node selection (no caret in cells).
-    pub(crate) tables: Rc<Vec<(BlockId, Vec<BlockId>)>>,
+    pub(crate) leaf_indices: Rc<HashMap<u64, usize>>,
+    /// Maps each table cell leaf to its owning table block for O(V) frame layout.
+    pub(crate) cell_to_table: Rc<HashMap<BlockId, BlockId>>,
 }
 
 #[derive(Default)]
 pub(crate) struct ProjectionCache {
     revision: Option<u64>,
+    structure_revision: Option<u64>,
     snapshot: Rc<Snapshot>,
     by_id: HashMap<BlockId, Rc<ProjectedBlock>>,
+    /// Top-level block id -> index in `snapshot.blocks`, maintained per `structure_revision`.
+    top_index: HashMap<BlockId, usize>,
+    /// Top-level blocks invalidated by non-document changes (e.g. image resize override).
+    dirty_top: Vec<BlockId>,
     pub(crate) nodes: NodeCache,
     /// `cfg(test)`-checked perf counter (D9): snapshot rebuilds.
     pub(crate) rebuilds: usize,
@@ -58,14 +63,57 @@ pub(crate) struct ProjectionCache {
 
 impl ProjectionCache {
     pub(crate) fn snapshot(&mut self, doc: &EditorDocument) -> Rc<Snapshot> {
-        if self.revision == Some(doc.revision) {
+        if self.revision == Some(doc.revision) && self.dirty_top.is_empty() {
             return self.snapshot.clone();
         }
         self.rebuilds += 1;
+
+        // O(1) incremental path when block structure did not change and we know
+        // the exact leaves/top-blocks touched since our cached revision.
+        if let Some(prev_rev) = self.revision
+            && self.structure_revision == Some(doc.structure_revision)
+            && let Some(edited_leaves) = doc.edited_leaves_since(prev_rev)
+        {
+            let mut edited_leaves = edited_leaves.peekable();
+            let mut tops_to_update = std::mem::take(&mut self.dirty_top);
+            let snapshot = Rc::make_mut(&mut self.snapshot);
+            if edited_leaves.peek().is_some() {
+                let leaves = Rc::make_mut(&mut snapshot.leaves);
+                for leaf_id in edited_leaves {
+                    if let Some(&leaf_ix) = snapshot.leaf_indices.get(&leaf_id.as_u64())
+                        && let Some(info) = leaf_info(doc, leaf_id)
+                    {
+                        leaves[leaf_ix] = info;
+                    }
+                    if let Some(top_id) = doc.top_level_ancestor(leaf_id)
+                        && !tops_to_update.contains(&top_id)
+                    {
+                        tops_to_update.push(top_id);
+                    }
+                }
+            }
+            for top_id in tops_to_update {
+                if let Some(&top_ix) = self.top_index.get(&top_id) {
+                    let revision = doc.block_revision(top_id);
+                    let block = Rc::new(ProjectedBlock {
+                        id: top_id,
+                        revision,
+                        nodes: self.nodes.node(doc, top_id).into_iter().collect(),
+                    });
+                    self.by_id.insert(top_id, block.clone());
+                    snapshot.blocks[top_ix] = block;
+                }
+            }
+            self.revision = Some(doc.revision);
+            return self.snapshot.clone();
+        }
+
+        self.dirty_top.clear();
         let top = doc.children(doc.root);
         let mut blocks = Vec::with_capacity(top.len());
         let mut by_id = HashMap::with_capacity(top.len());
-        for id in top {
+        let mut top_index = HashMap::with_capacity(top.len());
+        for (ix, id) in top.iter().enumerate() {
             let revision = doc.block_revision(*id);
             let block = match self.by_id.get(id) {
                 Some(prev) if prev.revision == revision => prev.clone(),
@@ -76,6 +124,7 @@ impl ProjectionCache {
                 }),
             };
             by_id.insert(*id, block.clone());
+            top_index.insert(*id, ix);
             blocks.push(block);
         }
         self.nodes.collect_garbage(doc);
@@ -84,25 +133,22 @@ impl ProjectionCache {
             .iter()
             .filter_map(|id| leaf_info(doc, *id))
             .collect();
-        let mut tables: Vec<(BlockId, Vec<BlockId>)> = Vec::new();
+        let mut cell_to_table: HashMap<BlockId, BlockId> = HashMap::new();
         for id in doc.leaves() {
             if doc.kind(*id) != Some(&BlockKindData::TableCell) {
                 continue;
             }
-            let Some(table) = doc
-                .path(*id)
-                .into_iter()
-                .rev()
-                .find(|b| matches!(doc.kind(*b), Some(BlockKindData::Table { .. })))
-            else {
-                continue;
-            };
-            match tables.last_mut() {
-                Some((last, cells)) if *last == table => cells.push(*id),
-                _ => tables.push((table, vec![*id])),
+            let mut cur = doc.parent(*id);
+            while let Some(b) = cur {
+                if matches!(doc.kind(b), Some(BlockKindData::Table { .. })) {
+                    cell_to_table.insert(*id, b);
+                    break;
+                }
+                cur = doc.parent(b);
             }
         }
         self.by_id = by_id;
+        self.top_index = top_index;
         let leaf_indices = leaves
             .iter()
             .enumerate()
@@ -111,10 +157,11 @@ impl ProjectionCache {
         self.snapshot = Rc::new(Snapshot {
             blocks,
             leaves: Rc::new(leaves),
-            leaf_indices,
-            tables: Rc::new(tables),
+            leaf_indices: Rc::new(leaf_indices),
+            cell_to_table: Rc::new(cell_to_table),
         });
         self.revision = Some(doc.revision);
+        self.structure_revision = Some(doc.structure_revision);
         self.snapshot.clone()
     }
 
@@ -136,26 +183,29 @@ impl ProjectionCache {
         if self.nodes.image_override == next {
             return;
         }
-        for block in [
-            self.nodes.image_override.map(|o| o.block),
-            next.map(|o| o.block),
-        ]
-        .into_iter()
-        .flatten()
-        {
+        let previous = self.nodes.image_override.map(|preview| preview.block);
+        let next_block = next.map(|preview| preview.block);
+        for block in previous.into_iter().chain(next_block.filter(|block| Some(*block) != previous)) {
             let path = doc.path(block);
             self.nodes.invalidate_path(&path);
-            for id in &path {
-                self.by_id.remove(id);
+            if let Some(&top) = path.get(1) {
+                // A structural rebuild also consults by_id, including when the
+                // image preview changed without a document revision.
+                self.by_id.remove(&top);
+                if !self.dirty_top.contains(&top) {
+                    self.dirty_top.push(top);
+                }
             }
         }
         self.nodes.image_override = next;
-        self.revision = None;
     }
 
     pub(crate) fn invalidate(&mut self) {
         self.revision = None;
+        self.structure_revision = None;
         self.by_id.clear();
+        self.top_index.clear();
+        self.dirty_top.clear();
         self.nodes.clear();
     }
 

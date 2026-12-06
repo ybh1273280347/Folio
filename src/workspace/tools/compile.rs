@@ -102,6 +102,7 @@ impl Workspace {
     }
 
     fn save_open_buffers_silently(&mut self, cx: &mut Context<Self>) -> Result<(), Failure> {
+        self.flush_all_markdown_panes(cx);
         let mut dirty_paths = Vec::new();
         for (path, buffer) in self.documents.open_buffers() {
             if buffer.is_deleted() || buffer.conflict().is_some() {

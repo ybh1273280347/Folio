@@ -48,10 +48,19 @@ impl DocumentBuffer {
         self.char_count
     }
 
-    pub(super) fn set_text(&mut self, text: String) {
+    pub(super) fn mark_dirty_pending(&mut self) {
+        self.dirty = true;
+    }
+
+    /// Resolve the pending editor signal even when undo produced identical text.
+    pub(super) fn set_text(&mut self, text: String) -> bool {
         self.dirty = text != self.saved.text;
+        if self.text == text {
+            return false;
+        }
         self.char_count = nonspace_char_count(&text);
         self.text = text;
+        true
     }
 
     pub(super) fn replace_from_disk(&mut self, document: DiskDocument) {
@@ -94,6 +103,18 @@ impl DocumentBuffer {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn undo_before_pending_text_is_published_clears_dirty() {
+        let mut buffer = DocumentBuffer::from_disk(DiskDocument {
+            text: "saved".to_owned(),
+            revision: "original".to_owned(),
+        });
+        buffer.mark_dirty_pending();
+        assert!(buffer.is_dirty());
+        assert!(!buffer.set_text("saved".to_owned()));
+        assert!(!buffer.is_dirty());
+    }
 
     #[test]
     fn external_changes_and_deletion_preserve_the_unsaved_draft() {

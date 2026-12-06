@@ -107,6 +107,17 @@ impl MarkdownSource {
             self.push_marked(text, mark);
             return;
         }
+        // Fast path: most literal runs contain no Markdown-special ASCII bytes.
+        let needs_escape_or_url = text.bytes().any(|b| {
+            matches!(
+                b,
+                b'\n' | b'\\' | b'`' | b'*' | b'_' | b'[' | b']' | b'<' | b'>' | b'~' | b'$' | b'&' | b'|' | b':'
+            )
+        });
+        if !needs_escape_or_url {
+            self.push_marked(text, mark);
+            return;
+        }
         let mut escaped = String::with_capacity(text.len());
         let mut urls = url_spans(text).into_iter().peekable();
         let mut prev: Option<char> = None;
@@ -481,6 +492,9 @@ struct UrlSpan {
 /// autolink literals leave trailing punctuation as literal text that can only
 /// close emphasis that nothing opens.
 fn url_spans(text: &str) -> Vec<UrlSpan> {
+    if !text.contains("://") {
+        return Vec::new();
+    }
     let mut spans = Vec::new();
     let mut prev: Option<char> = None;
     let mut ix = 0;

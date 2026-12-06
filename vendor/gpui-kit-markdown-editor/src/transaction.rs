@@ -69,8 +69,9 @@ impl Transaction {
         for step in steps {
             step.apply(doc)?;
         }
-        doc.refresh_order();
         doc.revision += 1;
+        doc.refresh_order();
+        doc.finalize_leaf_edits();
         Ok(())
     }
 }
@@ -214,6 +215,10 @@ impl<'a> TransactionBuilder<'a> {
     ///   write them apart),
     /// - there is at least one caret leaf.
     pub(crate) fn normalize(&mut self) -> Result<(), StepError> {
+        // Pure leaf text/plain edits cannot violate structural invariants.
+        if !self.doc.structure_dirty {
+            return Ok(());
+        }
         loop {
             let Some(fix) = self.find_violation() else {
                 return Ok(());
@@ -258,6 +263,7 @@ impl<'a> TransactionBuilder<'a> {
 
     fn find_violation(&self) -> Option<Fix> {
         let doc = &*self.doc;
+        let mut has_leaf = false;
         let mut stack = vec![doc.root];
         while let Some(id) = stack.pop() {
             let entry = doc.get(id)?;
@@ -296,9 +302,11 @@ impl<'a> TransactionBuilder<'a> {
                     }
                 }
                 stack.extend(children.iter().copied());
+            } else {
+                has_leaf = true;
             }
         }
-        if doc.walk_leaves().is_empty() {
+        if !has_leaf {
             return Some(Fix::NoLeaf);
         }
         None
@@ -311,10 +319,11 @@ impl<'a> TransactionBuilder<'a> {
         selection_after: BlockSelection,
     ) -> Result<Transaction, StepError> {
         self.normalize()?;
-        self.doc.refresh_order();
         if !self.steps.is_empty() {
             self.doc.revision += 1;
         }
+        self.doc.refresh_order();
+        self.doc.finalize_leaf_edits();
         debug_assert_eq!(self.doc.check_invariants(), Ok(()));
         let mut inverse = self.inverse;
         inverse.reverse();
@@ -331,8 +340,9 @@ impl<'a> TransactionBuilder<'a> {
     /// Undo whatever was applied so far (used when a command fails halfway).
     pub(crate) fn rollback(self) {
         for step in self.inverse.iter().rev() {
-            let _ = step.apply(self.doc);
+            step.apply(self.doc).expect("recorded inverse restores the applied step");
         }
+        self.doc.pending_leaf_edits.clear();
         self.doc.refresh_order();
     }
 }

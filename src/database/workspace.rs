@@ -175,7 +175,7 @@ impl Workspace {
     pub(in crate::workspace) fn refresh_database_data(&mut self, cx: &mut Context<Self>) {
         self.ensure_project_property_schemas_loaded(cx);
         if !self.database.rows_current {
-            match self.scan_database_rows() {
+            match self.scan_database_rows(cx) {
                 Ok(rows) => self.database.rows = Arc::new(rows),
                 Err(error) => {
                     self.report(error, cx);
@@ -203,7 +203,8 @@ impl Workspace {
         });
     }
 
-    pub(in crate::workspace) fn scan_database_rows(&self) -> Result<Vec<DocumentRow>, String> {
+    pub(in crate::workspace) fn scan_database_rows(&mut self, cx: &mut Context<Self>) -> Result<Vec<DocumentRow>, String> {
+        self.flush_all_markdown_panes(cx);
         let live_drafts = self.documents.open_buffers()
             .filter(|(path, buffer)| files::is_markdown(path) && buffer.is_dirty() && !buffer.is_deleted())
             .map(|(path, buffer)| (path.replace('\\', "/"), buffer.text()))
@@ -523,14 +524,16 @@ impl Workspace {
             let open = self
                 .documents
                 .open_buffers()
-                .find(|(k, _)| k.replace('\\', "/") == rel_path);
-            if let Some((key, buffer)) = open {
+                .find(|(k, _)| k.replace('\\', "/") == rel_path)
+                .map(|(key, _)| key.to_owned());
+            if let Some(key) = open {
+                self.flush_markdown_pane(&key, cx);
+                let buffer = self.documents.open_buffer(&key).expect("open document was just selected");
                 if buffer.is_deleted() || buffer.conflict().is_some() {
                     return Err(crate::i18n::tags::ERR_ANN_DOC_CONFLICT.get().to_owned());
                 }
                 if let Some(next_text) = update(buffer.text()) {
-                    let key = key.to_owned();
-                    self.edit_document(&key, next_text);
+                    self.edit_markdown_draft(&key, next_text, cx);
                 } else {
                     return Ok(());
                 }

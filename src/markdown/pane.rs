@@ -47,6 +47,9 @@ pub enum MarkdownEvent {
         title: String,
         focus_editor: bool,
     },
+    /// Lightweight dirty signal emitted immediately on first visual keystroke
+    /// while full Markdown serialization is debounced.
+    VisualDirty,
     Change(String),
     PickTags,
     DeleteAnnotation(u64),
@@ -415,6 +418,14 @@ pub struct MarkdownPane {
     export: Rc<RefCell<Option<pdf::ExportRequest>>>,
     export_width: Pixels,
     text: String,
+    /// True when the visual editor has uncommitted edits not yet serialized into `text`.
+    visual_text_dirty: bool,
+    /// Source positions for visual navigation, computed only when needed.
+    source_outline: Option<Vec<OutlineHeading>>,
+    /// Last observed visual content and structure revisions.
+    last_visual_revision: (u64, u64),
+    /// Debounced visual -> `text` + Workspace buffer sync timer.
+    sync_debounce_task: Task<()>,
     /// Whitespace-free characters of `text`, kept current for the corner badge.
     char_count: usize,
     path: PathBuf,
@@ -1015,11 +1026,24 @@ impl MarkdownPane {
             window,
             |pane, editor, event: &BlockEditorEvent, window, cx| match event {
                 BlockEditorEvent::Changed { .. } => {
-                    pane.text = editor.read(cx).source();
-                    pane.char_count = nonspace_char_count(&pane.text);
+                    let ed = editor.read(cx);
+                    let (previous_revision, previous_structure) = pane.last_visual_revision;
+                    let structure = ed.structure_revision();
+                    let structure_changed = structure != previous_structure;
+                    let headings_changed = structure_changed
+                        || ed.edited_block_kinds_since(previous_revision).is_none_or(|mut kinds| {
+                            kinds.any(|kind| matches!(kind, BlockKind::Heading { .. }))
+                        });
+                    pane.last_visual_revision = (ed.revision(), structure);
                     pane.source_needs_sync = true;
-                    pane.retain_mermaid_blocks(cx);
-                    pane.parse_outline();
+                    let was_dirty = pane.visual_text_dirty;
+                    pane.visual_text_dirty = true;
+                    if structure_changed {
+                        pane.retain_mermaid_blocks(cx);
+                    }
+                    if headings_changed {
+                        pane.sync_outline_from_visual(cx);
+                    }
                     pane.slash_index = 0;
                     pane.slash_scroll.set_offset(point(px(0.), px(0.)));
                     if let Some(dismissed) = &pane.dismissed_slash_prefix
@@ -1027,7 +1051,10 @@ impl MarkdownPane {
                     {
                         pane.dismissed_slash_prefix = None;
                     }
-                    cx.emit(MarkdownEvent::Change(pane.text.clone()));
+                    if !was_dirty {
+                        cx.emit(MarkdownEvent::VisualDirty);
+                    }
+                    pane.schedule_visual_sync(cx);
                     cx.notify();
                 }
                 BlockEditorEvent::SelectionChanged => {
@@ -1225,6 +1252,10 @@ impl MarkdownPane {
             export: Rc::new(RefCell::new(None)),
             export_width: px(0.),
             text,
+            visual_text_dirty: false,
+            source_outline: None,
+            last_visual_revision: (0, 0),
+            sync_debounce_task: Task::ready(()),
             char_count,
             path,
             project_root: None,
@@ -1352,30 +1383,33 @@ impl MarkdownPane {
             self.retain_mermaid_blocks(cx);
         }
         if !long {
-            self.parse_outline();
+            if !self.source {
+                self.sync_outline_from_visual(cx);
+            }
             self.apply_pending_visual_jump(cx);
             return;
         }
-        if !preserve_viewport {
+        if !preserve_viewport && !self.source {
             self.set_outline_headings(Vec::new());
         }
         let text = self.text.clone();
         let extensions = self.extensions.clone();
         let prepared = cx.background_executor().spawn(async move {
-            let model = BlockEditorModel::from_markdown(&text, extensions)
-                .expect("full Markdown parses with the configured GPUI extensions");
-            (model, Self::outline_headings(&text))
+            BlockEditorModel::from_markdown(&text, extensions)
+                .expect("full Markdown parses with the configured GPUI extensions")
         });
         self.loading = Some(cx.spawn(async move |this, cx| {
-            let (model, headings) = prepared.await;
+            let model = prepared.await;
             let _ = this.update(cx, |pane, cx| {
                 pane.visual_editor.update(cx, |editor, cx| {
                     editor.set_model(model, cx);
                     editor.set_readonly(false, cx);
                 });
                 pane.retain_mermaid_blocks(cx);
-                pane.set_outline_headings(headings);
-                pane.reconcile_outline_state(cx);
+                if !pane.source {
+                    pane.sync_outline_from_visual(cx);
+                    pane.reconcile_outline_state(cx);
+                }
                 pane.loading = None;
                 pane.apply_pending_visual_jump(cx);
                 cx.notify();
@@ -1400,13 +1434,79 @@ impl MarkdownPane {
     }
 
     fn parse_outline(&mut self) {
-        self.set_outline_headings(Self::outline_headings(&self.text));
+        let headings = self.source_outline.take().unwrap_or_else(|| Self::outline_headings(&self.text));
+        self.set_outline_headings(headings);
+        self.clamp_outline_state();
+    }
+
+    /// Build outline headings directly from the visual editor's cached heading
+    /// blocks without serializing Markdown or running `comrak::parse_document`.
+    fn sync_outline_from_visual(&mut self, cx: &App) {
+        let editor = self.visual_editor.read(cx);
+        self.last_visual_revision = (editor.revision(), editor.structure_revision());
+        let summaries = editor.heading_summaries();
+        let headings = summaries
+            .into_iter()
+            .map(|(level, title)| {
+                let display_title = outline::clean_outline_title(&title);
+                OutlineHeading {
+                    range: 0..0,
+                    line: 0,
+                    level,
+                    title,
+                    display_title,
+                }
+            })
+            .collect();
+        self.set_outline_headings(headings);
+        self.clamp_outline_state();
+    }
+
+    fn clamp_outline_state(&mut self) {
         let len = self.headings.len();
         self.outline_collapsed.retain(|&ix| ix < len);
         if self.active_heading.is_some_and(|ix| ix >= len) {
             self.active_heading = (len > 0).then_some(0);
         } else if self.active_heading.is_none() && len > 0 {
             self.active_heading = Some(0);
+        }
+    }
+
+    /// Schedule a debounced flush from the visual editor into `self.text` and Workspace.
+    fn schedule_visual_sync(&mut self, cx: &mut Context<Self>) {
+        self.sync_debounce_task = cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(Duration::from_millis(180)).await;
+            let _ = this.update(cx, |pane, cx| {
+                pane.flush_visual_text_and_emit(cx);
+            });
+        });
+    }
+
+    /// Materialize any pending visual edits into `self.text` and return the new text
+    /// without emitting `MarkdownEvent::Change` (used by Workspace flush boundaries).
+    pub fn flush_pending_text(&mut self, cx: &mut Context<Self>) -> Option<String> {
+        if !self.visual_text_dirty {
+            return None;
+        }
+        self.sync_debounce_task = Task::ready(());
+        self.visual_text_dirty = false;
+        self.text = self.visual_editor.read(cx).source();
+        self.source_outline = None;
+        self.char_count = nonspace_char_count(&self.text);
+        cx.notify();
+        Some(self.text.clone())
+    }
+
+    fn flush_visual_text_and_emit(&mut self, cx: &mut Context<Self>) {
+        if let Some(text) = self.flush_pending_text(cx) {
+            cx.emit(MarkdownEvent::Change(text));
+        }
+    }
+
+    fn ensure_source_outline(&mut self, cx: &mut Context<Self>) {
+        self.flush_visual_text_and_emit(cx);
+        if !self.source && self.source_outline.is_none() {
+            self.source_outline = Some(Self::outline_headings(&self.text));
         }
     }
 
@@ -1487,8 +1587,12 @@ impl MarkdownPane {
         self.source
     }
 
-    pub fn source_text(&self) -> String {
-        self.text.clone()
+    pub fn source_text(&self, cx: &App) -> String {
+        if self.visual_text_dirty {
+            self.visual_editor.read(cx).source()
+        } else {
+            self.text.clone()
+        }
     }
 
     pub fn selected_text_for_ai(&self, cx: &App) -> String {
@@ -1691,6 +1795,7 @@ impl MarkdownPane {
     }
 
     pub(crate) fn jump_to_kb_hit(&mut self, hit: &SearchHit, window: &mut Window, cx: &mut Context<Self>) {
+        self.ensure_source_outline(cx);
         if self.source {
             if self.source_editor.read(cx).is_loading_wrapped_value() {
                 self.pending_source_jump = Some(PendingSourceJump::KbHit(hit.clone()));
@@ -1723,9 +1828,20 @@ impl MarkdownPane {
         let Some(range) = hit.source_keyword(&self.text) else {
             return false;
         };
-        let section = self.headings.partition_point(|heading| heading.range.start <= range.start);
+        let source_headings = self.source_outline.as_ref().expect("visual search has source positions");
+        let section = source_headings.partition_point(|heading| heading.range.start <= range.start);
         let start_heading = section.checked_sub(1);
-        let start = start_heading.map_or(0, |index| self.headings[index].range.start);
+        // Raw HTML can hide a header from the source parser while the visual
+        // model imports it inside a fold. Use whole-document context in that case.
+        let aligned = source_headings.len() == self.headings.len()
+            && [start_heading, Some(section)].into_iter().flatten().all(|index| {
+                source_headings.get(index).is_none_or(|source| {
+                    let visual = &self.headings[index];
+                    source.level == visual.level && source.display_title == visual.display_title
+                })
+            });
+        let start_heading = start_heading.filter(|_| aligned);
+        let start = start_heading.map_or(0, |index| source_headings[index].range.start);
         let keyword = self.text[range.clone()].to_ascii_lowercase();
         let occurrence = self.text[start..range.start]
             .to_ascii_lowercase()
@@ -1733,7 +1849,7 @@ impl MarkdownPane {
             .count();
         self.visual_editor.update(cx, |editor, cx| {
             let start_block = start_heading.and_then(|index| editor.heading_block_at(index));
-            let end_block = editor.heading_block_at(section);
+            let end_block = aligned.then(|| editor.heading_block_at(section)).flatten();
             // A snippet can include text from several leaves. Compare the context on each
             // side of the token and use its section-local ordinal when contexts tie.
             let selection = editor.model().document().leaves()
@@ -1921,11 +2037,20 @@ impl MarkdownPane {
         false
     }
 
-    fn active_heading_context(&self) -> (Vec<String>, Option<usize>) {
+    fn active_heading_context(&mut self, cx: &mut Context<Self>) -> (Vec<String>, Option<usize>) {
+        self.ensure_source_outline(cx);
         let Some(active_ix) = self.active_heading.filter(|ix| *ix < self.headings.len()) else {
             return (Vec::new(), None);
         };
-        let line_hint = Some(self.headings[active_ix].line + 1);
+        let active = &self.headings[active_ix];
+        let line_hint = if let Some(source) = &self.source_outline {
+            source.get(active_ix)
+                .filter(|heading| source.len() == self.headings.len()
+                    && heading.level == active.level && heading.display_title == active.display_title)
+                .map(|heading| heading.line + 1)
+        } else {
+            Some(active.line + 1)
+        };
         let mut chain = Vec::new();
         let mut current_level = self.headings[active_ix].level;
         chain.push(self.headings[active_ix].display_title.clone());
@@ -2446,9 +2571,13 @@ impl MarkdownPane {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.text == text {
+        // The workspace resolved pending edits before replacing the shared draft.
+        // A disk reload can explicitly discard the draft.
+        let had_pending = std::mem::take(&mut self.visual_text_dirty);
+        if self.text == text && !had_pending {
             return;
         }
+        self.sync_debounce_task = Task::ready(());
         // A fully loaded visual model can absorb this mark edit in place. A
         // preview or a model stale from source edits needs the saved snapshot.
         let applied_in_place = removed_annotation.is_some_and(|item| {
@@ -2459,15 +2588,17 @@ impl MarkdownPane {
                 })
         });
         self.text = text.to_owned();
+        self.source_outline = None;
         self.char_count = nonspace_char_count(text);
         self.source_needs_sync = true;
         self.pending_source_jump = None;
-        if applied_in_place {
-            self.parse_outline();
-        } else {
+        if applied_in_place && !self.source {
+            self.sync_outline_from_visual(cx);
+        } else if !applied_in_place {
             self.load_visual(true, cx);
         }
         if self.source {
+            self.parse_outline();
             self.load_source(true, window, cx);
         }
         cx.notify();
@@ -2528,8 +2659,17 @@ impl MarkdownPane {
         });
     }
 
-    pub(super) fn show_empty_templates(&self) -> bool {
-        !self.source && self.loading.is_none() && self.text.trim().is_empty()
+    pub(super) fn show_empty_templates(&self, cx: &App) -> bool {
+        if self.source || self.loading.is_some() {
+            return false;
+        }
+        if !self.visual_text_dirty {
+            return self.text.trim().is_empty();
+        }
+        self.visual_editor.read(cx).model().document().root().children().all(|block| {
+            matches!(block.kind(), BlockKind::Paragraph)
+                && block.text().is_some_and(|text| text.trim().is_empty())
+        })
     }
 
     pub(super) fn apply_empty_template(
@@ -2548,11 +2688,14 @@ impl MarkdownPane {
             Ok::<String, SharedString>(editor.source())
         });
         if let Ok(next_text) = synced {
+            self.visual_text_dirty = false;
+            self.sync_debounce_task = Task::ready(());
             self.text = next_text;
+            self.source_outline = None;
             self.char_count = nonspace_char_count(&self.text);
             self.source_needs_sync = true;
             self.retain_mermaid_blocks(cx);
-            self.parse_outline();
+            self.sync_outline_from_visual(cx);
             cx.emit(MarkdownEvent::Change(self.text.clone()));
             self.defer_focus_visual(window, cx);
             cx.notify();
@@ -2732,6 +2875,8 @@ impl MarkdownPane {
         self.source = !self.source;
         if self.source {
             self.hovered_link = None;
+            self.flush_visual_text_and_emit(cx);
+            self.parse_outline();
             if self.source_needs_sync {
                 self.load_source(false, window, cx);
             }
@@ -2741,6 +2886,8 @@ impl MarkdownPane {
             self.pending_source_jump = None;
             if self.visual_needs_sync {
                 self.load_visual(false, cx);
+            } else if self.loading.is_none() {
+                self.sync_outline_from_visual(cx);
             }
             self.defer_focus_visual(window, cx);
         }
@@ -3467,7 +3614,7 @@ impl MarkdownPane {
                         .map(|s| (s, 0))
                 });
                 if let Some((quote, occurrence)) = quote_pair {
-                    let (heading_path, line_hint) = self.active_heading_context();
+                    let (heading_path, line_hint) = self.active_heading_context(cx);
                     cx.emit(MarkdownEvent::SendToCanvas {
                         quote,
                         occurrence,
@@ -3789,7 +3936,7 @@ impl MarkdownPane {
                                 .map(|s| (s, 0))
                         });
                     if let Some((quote, occurrence)) = quote_pair {
-                        let (heading_path, line_hint) = pane.active_heading_context();
+                        let (heading_path, line_hint) = pane.active_heading_context(cx);
                         cx.emit(MarkdownEvent::SendToCanvas {
                             quote,
                             occurrence,
@@ -5173,7 +5320,7 @@ impl MarkdownPane {
                                     })
                                     .on_click(cx.listener(move |pane, _, _, cx| {
                                         let (heading_path, line_hint) =
-                                            pane.active_heading_context();
+                                            pane.active_heading_context(cx);
                                         pane.active_annotation_id = None;
                                         cx.emit(MarkdownEvent::SendToCanvas {
                                             quote: quote_for_canvas.clone(),
@@ -5358,7 +5505,7 @@ impl MarkdownPane {
                                 )
                                 .tooltip(|window, cx| crate::ui::tooltip("发送到画布", window, cx))
                                 .on_click(cx.listener(move |pane, _, _, cx| {
-                                    let (heading_path, line_hint) = pane.active_heading_context();
+                                    let (heading_path, line_hint) = pane.active_heading_context(cx);
                                     pane.active_highlight_span = None;
                                     cx.emit(MarkdownEvent::SendToCanvas {
                                         quote: quote_for_canvas.clone(),

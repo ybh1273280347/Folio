@@ -244,7 +244,7 @@ impl Render for MarkdownPane {
                 Vec::new()
             };
 
-            let show_templates = self.show_empty_templates();
+            let show_templates = self.show_empty_templates(cx);
             let template_pills = show_templates.then(|| {
                 div()
                     .id("md-empty-templates")

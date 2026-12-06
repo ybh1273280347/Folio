@@ -1061,6 +1061,7 @@ impl Workspace {
 
     pub(super) fn delete_paths(&mut self, paths: Vec<String>, folder: Option<&str>, window: &mut Window, cx: &mut Context<Self>) {
         for path in &paths {
+            self.flush_markdown_pane(path, cx);
             if self.documents.needs_save_before_removal(path) {
                 match self.save_file(path, false, cx) {
                     Ok(true) => {}

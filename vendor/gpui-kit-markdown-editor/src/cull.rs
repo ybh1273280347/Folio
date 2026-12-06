@@ -23,10 +23,10 @@ pub(crate) const ESTIMATE: Pixels = px(28.);
 /// Prefix sums of the cull units' heights (a Fenwick tree), so a frame
 /// finds the visible units and sizes the spacers in `O(log n)` instead of
 /// summing every unit (Phase 5, step 1). Rebuilt when the unit list changes
-/// (a new document revision); a measurement updates one entry.
+/// (a new structure revision); a measurement updates one entry.
 #[derive(Default)]
 pub(crate) struct HeightIndex {
-    /// Document revision the units were built for.
+    /// Structure revision the units were built for.
     revision: Option<u64>,
     /// Unit index of every block a unit covers (its id, or every item of a
     /// list chunk), for pinning and measurement updates.
@@ -164,8 +164,8 @@ pub(crate) struct CullState {
     pub(crate) visible: Option<(Pixels, Pixels)>,
     /// Blocks measured in the current frame: (id, index, top, bottom).
     pub(crate) measured: Vec<(BlockId, usize, Pixels, Pixels)>,
-    /// Editor-local y span that the current frame actually laid out.
-    pub(crate) rendered_span: Option<(Pixels, Pixels)>,
+    /// First unit in the contiguous viewport range, excluding distant pins.
+    pub(crate) first_viewport_unit: usize,
     /// Number of top-level blocks laid out in the last render (perf tests).
     pub(crate) rendered: usize,
     /// Layout metrics only: paint changes must not discard heights or scroll.
@@ -238,8 +238,8 @@ impl CullState {
         let top = (mask.top() - editor.top()).max(px(0.));
         let bottom = (mask.bottom() - editor.top()).min(editor.size.height);
         self.visible = Some((top, bottom.max(top)));
-        match (self.rendered_span, measured.first(), measured.last()) {
-            (_, Some(first), Some(last)) => {
+        match (measured.first(), measured.last()) {
+            (Some(first), Some(last)) => {
                 let span = (first.2 - editor.top(), last.3 - editor.top());
                 top < span.0 - px(1.) || bottom > span.1 + px(1.)
             }

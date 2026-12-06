@@ -361,9 +361,10 @@ impl Workspace {
                 continue;
             }
             let update = |text: &str| crate::markdown::frontmatter::update_tags_in_markdown(text, &before, &after);
+            self.flush_markdown_pane(path, cx);
             if let Some(buffer) = self.documents.open_buffer(path) {
                 if let Some(next_text) = update(buffer.text()) {
-                    self.edit_document(path, next_text);
+                    self.edit_markdown_draft(path, next_text, cx);
                     cx.notify();
                 }
                 continue;
@@ -702,13 +703,14 @@ impl Workspace {
             } if from_markdown && self.tags.snapshot.has(&paths[0], id) => {
                 // An unsaved YAML removal leaves SQLite membership intact until save.
                 let path = &paths[0];
+                self.flush_markdown_pane(path, cx);
                 let draft = self.documents.open_buffer(path).expect("tag picker owns an open Markdown document");
                 if let Some(text) = crate::markdown::frontmatter::update_tags_in_markdown(
                     draft.text(),
                     &[],
                     std::slice::from_ref(name),
                 ) {
-                    self.edit_document(path, text);
+                    self.edit_markdown_draft(path, text, cx);
                     cx.notify();
                 }
                 true

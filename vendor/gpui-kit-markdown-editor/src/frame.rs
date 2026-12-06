@@ -7,7 +7,7 @@
 //! frame. Everything here maps between the model's offsets and the leaf
 //! indices gpui-kit reports.
 
-use std::{collections::HashMap, ops::Range};
+use std::{cell::RefCell, collections::HashMap, ops::Range};
 
 use gpui::{Bounds, Pixels, Point, point, px, size};
 use gpui_kit::base::text::editor_host::{ColumnAlign, LeafGeometry};
@@ -26,14 +26,22 @@ pub(crate) fn into_frame(
     snapshot: &Snapshot,
 ) -> FrameLayout {
     let mut frame = FrameLayout::default();
-    for (table, cells) in snapshot.tables.iter() {
-        let bounds = cells
-            .iter()
-            .filter_map(|cell| geometries.get(&cell.as_u64()).map(|g| g.bounds()))
-            .reduce(|a, b| a.union(&b));
-        if let Some(bounds) = bounds {
-            frame.tables.push((*table, bounds));
+    if !snapshot.cell_to_table.is_empty() {
+        let mut table_bounds: HashMap<BlockId, Bounds<Pixels>> = HashMap::new();
+        for (&key, geometry) in &geometries {
+            let Some(&index) = snapshot.leaf_indices.get(&key) else {
+                continue;
+            };
+            let cell = snapshot.leaves[index].block;
+            if let Some(&table) = snapshot.cell_to_table.get(&cell) {
+                let b = geometry.bounds();
+                table_bounds
+                    .entry(table)
+                    .and_modify(|acc| *acc = acc.union(&b))
+                    .or_insert(b);
+            }
         }
+        frame.tables.extend(table_bounds);
     }
     // Only measured leaves enter the frame. Order by the snapshot rank so hit
     // testing and caret navigation still see text, atoms and previews in source order.
@@ -200,6 +208,8 @@ pub(crate) struct FrameLayout {
     /// The editor's content area: tables span its width, while their cells'
     /// text bounds only cover the text.
     pub(crate) content: Option<Bounds<Pixels>>,
+    /// Per-frame cached actionable block handle targets (built lazily once per frame).
+    pub(crate) handle_targets_cache: RefCell<Option<Vec<super::state::BlockHandleTarget>>>,
 }
 
 impl FrameLayout {

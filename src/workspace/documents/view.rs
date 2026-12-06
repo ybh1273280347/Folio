@@ -52,7 +52,7 @@ pub(super) fn markdown_toolbar_actions(
     let is_source = pane.read(cx).is_source();
     let copy_pane = pane.clone();
     let source_pane = pane.clone();
-    bar.child(crate::ui::copy_document_button(copy_id, move |cx| copy_pane.read(cx).source_text()))
+    bar.child(crate::ui::copy_document_button(copy_id, move |cx| copy_pane.read(cx).source_text(cx)))
         .child(
             Button::new(source_id)
                 .ghost()

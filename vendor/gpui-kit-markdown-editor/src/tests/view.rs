@@ -1531,7 +1531,10 @@ fn cull_units_are_cached_per_revision(cx: &mut TestAppContext) {
     assert_eq!(rebuilds(cx), steady, "selection changes do not rebuild");
     type_text(cx, "x");
     draw(cx);
-    assert_eq!(rebuilds(cx), steady + 1, "one rebuild per edit");
+    assert_eq!(rebuilds(cx), steady, "plain text edits reuse cull index");
+    keys(cx, "enter");
+    draw(cx);
+    assert_eq!(rebuilds(cx), steady + 1, "structural edit rebuilds once");
     let rendered = editor.read_with(cx, |e, _| e.cull.borrow().rendered);
     assert!(rendered < 400, "culled: {rendered} of 2000 laid out");
 }
