@@ -36,9 +36,15 @@ pub(crate) struct BlockEntry {
     pub(crate) content: BlockContent,
 }
 
+/// Maximum non-structural leaf edits retained in `EditorDocument` for O(1)
+/// incremental snapshot/cache updates before falling back to a full rebuild.
+const RECENT_LEAF_EDITS_CAP: usize = 64;
+
 /// The editing model: block tree with stable ids (design §4.2, D4).
 pub(crate) struct EditorDocument {
     pub(crate) revision: u64,
+    /// Bumped only when block tree structure or block kinds change (attach/detach/SetKind).
+    pub(crate) structure_revision: u64,
     pub(crate) root: BlockId,
     pub(crate) blocks: HashMap<BlockId, BlockEntry>,
     pub(crate) order: OrderIndex,
@@ -50,6 +56,13 @@ pub(crate) struct EditorDocument {
     /// re-projects a top-level block only when its revision changes.
     pub(crate) block_revisions: HashMap<BlockId, u64>,
     edit_counter: u64,
+    /// Leaves touched by non-structural steps (`ReplaceText`/`ReplacePlain`)
+    /// in the in-flight transaction.
+    pub(crate) pending_leaf_edits: Vec<BlockId>,
+    /// Revision-tagged leaf edits since the last `structure_revision` bump.
+    /// `(from_revision_exclusive, Vec<BlockId>)` — base revision is `recent_leaf_base_rev`.
+    recent_leaf_base_rev: u64,
+    recent_leaf_edits: Vec<(u64, BlockId)>,
 }
 
 impl EditorDocument {
@@ -76,6 +89,7 @@ impl EditorDocument {
         );
         let mut doc = Self {
             revision: 0,
+            structure_revision: 0,
             root,
             blocks,
             order: OrderIndex::default(),
@@ -83,8 +97,12 @@ impl EditorDocument {
             extensions,
             block_revisions: HashMap::new(),
             edit_counter: 0,
+            pending_leaf_edits: Vec::new(),
+            recent_leaf_base_rev: 0,
+            recent_leaf_edits: Vec::new(),
         };
         doc.refresh_order();
+        doc.structure_revision = 0;
         doc
     }
 
@@ -100,6 +118,56 @@ impl EditorDocument {
 
     pub(crate) fn block_revision(&self, id: BlockId) -> u64 {
         self.block_revisions.get(&id).copied().unwrap_or(0)
+    }
+
+    pub(crate) fn record_leaf_edit(&mut self, id: BlockId) {
+        if !self.pending_leaf_edits.contains(&id) {
+            self.pending_leaf_edits.push(id);
+        }
+    }
+
+    /// Flush pending leaf edits under the current `revision` after a commit/replay.
+    pub(crate) fn finalize_leaf_edits(&mut self) {
+        if self.pending_leaf_edits.is_empty() {
+            return;
+        }
+        let rev = self.revision;
+        if self.recent_leaf_edits.len() + self.pending_leaf_edits.len() > RECENT_LEAF_EDITS_CAP {
+            self.recent_leaf_edits.clear();
+            self.recent_leaf_base_rev = rev;
+            self.pending_leaf_edits.clear();
+            return;
+        }
+        for id in self.pending_leaf_edits.drain(..) {
+            self.recent_leaf_edits.push((rev, id));
+        }
+    }
+
+    /// Returns the leaves edited strictly after `since_revision` (within the
+    /// current `structure_revision`), or `None` if history overflowed and a
+    /// full scan is required.
+    pub(crate) fn edited_leaves_since(&self, since_revision: u64) -> Option<impl Iterator<Item = BlockId> + '_> {
+        if since_revision < self.recent_leaf_base_rev {
+            return None;
+        }
+        Some(
+            self.recent_leaf_edits
+                .iter()
+                .filter(move |(rev, _)| *rev > since_revision)
+                .map(|(_, id)| *id),
+        )
+    }
+
+    /// Returns the direct child of `root` that contains (or is) `id`.
+    pub(crate) fn top_level_ancestor(&self, id: BlockId) -> Option<BlockId> {
+        let mut current = id;
+        while let Some(parent) = self.parent(current) {
+            if parent == self.root {
+                return Some(current);
+            }
+            current = parent;
+        }
+        None
     }
 
     /// Number of blocks, including the root.
@@ -209,6 +277,10 @@ impl EditorDocument {
         if self.structure_dirty {
             self.order = OrderIndex::build(self);
             self.structure_dirty = false;
+            self.structure_revision += 1;
+            self.recent_leaf_edits.clear();
+            self.pending_leaf_edits.clear();
+            self.recent_leaf_base_rev = self.revision;
         }
     }
 
@@ -219,13 +291,37 @@ impl EditorDocument {
     }
 
     pub(crate) fn first_caret(&self) -> BlockPosition {
-        let leaf = self.walk_leaves().first().copied().unwrap_or(self.root);
-        BlockPosition::new(leaf, 0)
+        if !self.structure_dirty
+            && let Some(&leaf) = self.order.leaves().first()
+        {
+            return BlockPosition::new(leaf, 0);
+        }
+        let mut stack = vec![self.root];
+        while let Some(id) = stack.pop() {
+            match self.blocks.get(&id).map(|entry| &entry.content) {
+                Some(BlockContent::Children(children)) => stack.extend(children.iter().rev()),
+                Some(_) => return BlockPosition::new(id, 0),
+                None => {}
+            }
+        }
+        BlockPosition::new(self.root, 0)
     }
 
     pub(crate) fn last_caret(&self) -> BlockPosition {
-        let leaf = self.walk_leaves().last().copied().unwrap_or(self.root);
-        BlockPosition::new(leaf, self.leaf_len(leaf).unwrap_or(0))
+        if !self.structure_dirty
+            && let Some(&leaf) = self.order.leaves().last()
+        {
+            return BlockPosition::new(leaf, self.leaf_len(leaf).unwrap_or(0));
+        }
+        let mut stack = vec![self.root];
+        while let Some(id) = stack.pop() {
+            match self.blocks.get(&id).map(|entry| &entry.content) {
+                Some(BlockContent::Children(children)) => stack.extend(children.iter()),
+                Some(_) => return BlockPosition::new(id, self.leaf_len(id).unwrap_or(0)),
+                None => {}
+            }
+        }
+        BlockPosition::new(self.root, 0)
     }
 
     /// Insert a detached subtree (keeping its ids) under `parent` at `index`.

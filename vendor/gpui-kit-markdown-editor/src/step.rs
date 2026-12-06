@@ -138,9 +138,11 @@ impl Step {
     pub(crate) fn apply(&self, doc: &mut EditorDocument) -> Result<(Step, StepMap), StepError> {
         let result = self.apply_inner(doc)?;
         let touched = match self {
-            Self::ReplaceText { block, .. }
-            | Self::SetKind { block, .. }
-            | Self::ReplacePlain { block, .. } => *block,
+            Self::ReplaceText { block, .. } | Self::ReplacePlain { block, .. } => {
+                doc.record_leaf_edit(*block);
+                *block
+            }
+            Self::SetKind { block, .. } => *block,
             Self::InsertBlocks { parent, .. } | Self::RemoveBlocks { parent, .. } => *parent,
         };
         doc.touch(touched);

@@ -69,8 +69,10 @@ impl BlockEditorModel {
     /// `UnknownBlock`), history cleared.
     pub fn set_source(&mut self, source: &str) -> Result<(), SharedString> {
         let revision = self.doc.revision;
+        let structure_revision = self.doc.structure_revision;
         self.doc = parse_document(source, self.doc.extensions.clone())?;
         self.doc.revision = revision + 1;
+        self.doc.structure_revision = structure_revision + 1;
         self.selection = BlockSelection::caret(self.doc.first_caret());
         self.stored_marks = None;
         self.history.clear();
@@ -85,6 +87,12 @@ impl BlockEditorModel {
     /// Document revision; bumped by every committed transaction.
     pub fn revision(&self) -> u64 {
         self.doc.revision
+    }
+
+    /// Structural revision; bumped only when blocks are inserted, removed, or
+    /// change kind. Plain text edits leave this unchanged.
+    pub fn structure_revision(&self) -> u64 {
+        self.doc.structure_revision
     }
 
     /// Read-only view of the block tree.

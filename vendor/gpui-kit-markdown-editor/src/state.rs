@@ -1108,6 +1108,7 @@ impl BlockEditorState {
     /// Advance the local revision so geometry from the previous model expires.
     pub fn set_model(&mut self, mut model: BlockEditorModel, cx: &mut Context<Self>) {
         model.doc.revision = self.model.revision() + 1;
+        model.doc.structure_revision = self.model.structure_revision() + 1;
         model.callout_names = std::mem::take(&mut self.model.callout_names);
         self.model = model;
         self.reveal.set(false);
@@ -1290,7 +1291,7 @@ impl BlockEditorState {
     }
 
     fn refresh_heading_blocks(&self) {
-        let revision = self.model.revision();
+        let revision = self.model.structure_revision();
         if self
             .heading_blocks
             .borrow()

@@ -48,17 +48,25 @@ impl InlineText {
     /// Plain text with one set of marks. Stray U+FFFC characters are dropped,
     /// because that character is reserved for atoms.
     pub(crate) fn plain(text: &str, marks: TextMark) -> Self {
-        let text: String = text.chars().filter(|ch| *ch != ATOM_CHAR).collect();
-        let mut out = Self {
+        if text.is_empty() {
+            return Self::new();
+        }
+        let text = if text.contains(ATOM_CHAR) {
+            text.chars().filter(|ch| *ch != ATOM_CHAR).collect::<String>()
+        } else {
+            text.to_owned()
+        };
+        if text.is_empty() {
+            return Self::new();
+        }
+        Self {
             runs: vec![MarkRun {
                 len: text.len(),
                 marks,
             }],
             text,
             atoms: Vec::new(),
-        };
-        out.normalize();
-        out
+        }
     }
 
     pub(crate) fn atom(atom: InlineAtom, marks: TextMark) -> Self {
@@ -99,14 +107,25 @@ impl InlineText {
         &self,
     ) -> impl Iterator<Item = (Range<usize>, &TextMark, Option<&InlineAtom>)> {
         let mut start = 0;
+        let mut atom_ix = 0;
+        let atoms = &self.atoms;
         self.runs.iter().map(move |run| {
             let range = start..start + run.len;
             start += run.len;
-            let atom = self
-                .atoms
-                .iter()
-                .find(|(offset, _)| *offset == range.start && run.len == ATOM_LEN)
-                .map(|(_, atom)| atom);
+            let atom = if atoms.is_empty() || run.len != ATOM_LEN {
+                None
+            } else {
+                while atom_ix < atoms.len() && atoms[atom_ix].0 < range.start {
+                    atom_ix += 1;
+                }
+                if atom_ix < atoms.len() && atoms[atom_ix].0 == range.start {
+                    let found = &atoms[atom_ix].1;
+                    atom_ix += 1;
+                    Some(found)
+                } else {
+                    None
+                }
+            };
             (range, &run.marks, atom)
         })
     }
@@ -154,6 +173,70 @@ impl InlineText {
 
     /// Replace `range` with `insert` and return what was removed.
     pub(crate) fn replace(&mut self, range: Range<usize>, insert: InlineText) -> InlineText {
+        // Fast path: pure text insertion of a single non-atom mark run (typing).
+        if range.is_empty() && insert.atoms.is_empty() && insert.runs.len() <= 1 {
+            let add_len = insert.text.len();
+            if add_len == 0 {
+                return InlineText::new();
+            }
+            let pos = range.start;
+            let insert_run = insert.runs.into_iter().next().unwrap();
+            self.text.insert_str(pos, &insert.text);
+            let is_atom_at = |offset: usize, len: usize| -> bool {
+                len == ATOM_LEN && self.atoms.binary_search_by_key(&offset, |(o, _)| *o).is_ok()
+            };
+            if self.runs.is_empty() {
+                self.runs.push(insert_run);
+            } else {
+                let mut offset = 0usize;
+                let mut idx = 0usize;
+                while idx < self.runs.len() && offset + self.runs[idx].len <= pos {
+                    offset += self.runs[idx].len;
+                    idx += 1;
+                }
+                if idx < self.runs.len() && offset < pos {
+                    // Strictly inside run `idx` (cannot be an atom since pos is on a char boundary).
+                    if self.runs[idx].marks == insert_run.marks {
+                        self.runs[idx].len += add_len;
+                    } else {
+                        let left_len = pos - offset;
+                        let right_len = self.runs[idx].len - left_len;
+                        let orig_marks = self.runs[idx].marks.clone();
+                        self.runs[idx].len = left_len;
+                        self.runs.insert(idx + 1, insert_run);
+                        self.runs.insert(
+                            idx + 2,
+                            MarkRun {
+                                len: right_len,
+                                marks: orig_marks,
+                            },
+                        );
+                    }
+                } else {
+                    // Exactly on boundary between run `idx - 1` and run `idx`.
+                    let merged_left = idx > 0
+                        && !is_atom_at(offset - self.runs[idx - 1].len, self.runs[idx - 1].len)
+                        && self.runs[idx - 1].marks == insert_run.marks;
+                    if merged_left {
+                        self.runs[idx - 1].len += add_len;
+                    } else if idx < self.runs.len()
+                        && !is_atom_at(offset, self.runs[idx].len)
+                        && self.runs[idx].marks == insert_run.marks
+                    {
+                        self.runs[idx].len += add_len;
+                    } else {
+                        self.runs.insert(idx, insert_run);
+                    }
+                }
+            }
+            for (atom_offset, _) in &mut self.atoms {
+                if *atom_offset >= pos {
+                    *atom_offset += add_len;
+                }
+            }
+            debug_assert!(self.is_normalized(), "fast-path inline insert not normalized: {self:?}");
+            return InlineText::new();
+        }
         let removed = self.slice(range.clone());
         let mut out = self.slice(0..range.start);
         out.push(insert);
@@ -226,12 +309,44 @@ impl InlineText {
 
     /// Restore N1–N3.
     pub(crate) fn normalize(&mut self) {
+        if self.atoms.is_empty() {
+            let mut runs: Vec<MarkRun> = Vec::with_capacity(self.runs.len());
+            let mut start = 0;
+            for run in std::mem::take(&mut self.runs) {
+                if run.len == 0 {
+                    continue;
+                }
+                start += run.len;
+                match runs.last_mut() {
+                    Some(prev) if prev.marks == run.marks => prev.len += run.len,
+                    _ => runs.push(run),
+                }
+            }
+            if start < self.text.len() {
+                let tail = self.text.len() - start;
+                let default_marks = TextMark::default();
+                match runs.last_mut() {
+                    Some(prev) if prev.marks == default_marks => prev.len += tail,
+                    _ => runs.push(MarkRun {
+                        len: tail,
+                        marks: default_marks,
+                    }),
+                }
+            }
+            self.runs = runs;
+            debug_assert!(self.is_normalized(), "inline text not normalized: {self:?}");
+            return;
+        }
+        self.atoms.sort_by_key(|(offset, _)| *offset);
         let mut runs: Vec<MarkRun> = Vec::with_capacity(self.runs.len());
         let mut last_is_atom = false;
         let mut start = 0;
+        let mut cuts = Vec::with_capacity(8);
         for run in std::mem::take(&mut self.runs) {
             // Split runs at atom edges so every atom gets a run of its own.
-            let mut cuts = vec![start, start + run.len];
+            cuts.clear();
+            cuts.push(start);
+            cuts.push(start + run.len);
             for (offset, _) in &self.atoms {
                 for cut in [*offset, *offset + ATOM_LEN] {
                     if cut > start && cut < start + run.len {
@@ -246,7 +361,7 @@ impl InlineText {
                 if lo == hi {
                     continue;
                 }
-                let is_atom = self.atoms.iter().any(|(offset, _)| *offset == lo);
+                let is_atom = self.atoms.binary_search_by_key(&lo, |(o, _)| *o).is_ok();
                 match runs.last_mut() {
                     Some(prev) if !is_atom && !last_is_atom && prev.marks == run.marks => {
                         prev.len += hi - lo
@@ -268,7 +383,6 @@ impl InlineText {
             });
         }
         self.runs = runs;
-        self.atoms.sort_by_key(|(offset, _)| *offset);
         debug_assert!(self.is_normalized(), "inline text not normalized: {self:?}");
     }
 
