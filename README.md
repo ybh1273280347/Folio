@@ -146,7 +146,18 @@
 - **聚焦与右键**：节点右键可打开 / 分栏、聚焦 1~2 跳邻域（顶部出现「局部 · 名称」标签，可切换跳数或退出）、复制 Markdown 链接、在文件树中定位；悬空节点可直接「创建笔记」；连线右键可跳到引用位置；空白处右键提供自适应、重新整理与刷新（局部图谱为自适应、刷新与退出聚焦）。
 - **文末补链**：对 Markdown 节点选「连接到…」后点目标节点，会在源文档末尾追加一条 `- [标题](根相对链接)`；源文档没有未保存改动时立即写盘并刷新图谱，否则先写入草稿、保存后生效；磁盘文件刚被外部修改时提示刷新重试。
 
-### 13\. 个性化设置
+### 13\. 文档数据库（`.base` 视图与即时表格）
+
+把项目或目录中的 Markdown、PDF、Canvas 等文档汇总为响应式多维表格视图：
+
+- **两种入口与标题编辑**：可在项目内新建 `.base` 视图文件（纯文本 JSON 存储），也可直接对项目或目录「以数据库视图浏览」生成即时视图并按需另存为 `.base`；`.base` 视图顶部标题可直接点击编辑，回车或失焦自动重命名磁盘文件。
+- **属性体系与双向写回**：内置标题、类型、目录、标签、修改时间列，支持文本、数字、单选、多选、日期、复选框与链接 7 种自定义属性；Markdown 文档属性无损写回 YAML Frontmatter，非 Markdown 文档属性存储在 `.folio/metadata.sqlite3`。
+- **表格与单元格交互**：自适应冻结首列，支持列宽拖拽调整、按住非首列表头整列拖拽重排（整列半透明与贯穿插入线）、列分割线顶部悬停 `+` 中间插列；单元格**单击选中、再次单击取消、双击编辑**（`Ctrl+单击` 打开链接，选中的超长内容支持格内横向滑动查看）；标题列双击在右侧分栏阅读，悬停图标可在主标签页打开。
+- **分组、目录树序与相对时间**：支持按任意列分组，组间留白配极浅通栏背景区分，展开/收起复用文件树同款流畅高度裁剪动效；目录排序与分组统一按最近公共祖先树序（组内字符数从小到大、组间按最短路径排列）；日期列支持在列头切换「绝对 / 相对」时间格式（一周内精确到小时，其余显示 7 天前 / 30 天前）。
+- **视图筛选与列头快捷筛选**：顶部工具栏支持持久化的多条件筛选（AND/OR）、多级排序、分组与字段显隐，配合 `Ctrl+F` 表内搜索与底栏统计（总数 / 已填 / 未填 / 求和 / 均值 / 最小 / 最大）；点击任意列头还可使用独立的会话级「快捷筛选」（各列严格取交集叠加，不污染 `.base`），按多选（支持「全部 / 任一」切换）、枚举、布尔三态、动态日期预设、数字区间与文本包含分类过滤，工具栏提供一键清空计数徽章。
+- **视图内新建**：点击底部「新建笔记」可在当前视图或对应分组下直接创建 Markdown 文档并自动填充初始 Frontmatter 属性。
+
+### 14\. 个性化设置
 
 设置分为“外观（字体 / 主题 / 视图）”“快捷键”“终端”“API 服务”，改动即时应用并落盘：
 
@@ -239,14 +250,14 @@ cargo test                       # Rust：tests/fold_callouts.rs、tests/appeara
 npm test --prefix resources/pi-host   # AI 宿主 JSONL 协议、标签 / 批注 / 编译 / draw.io / RAG / 图谱工具（受控 OpenAI 兼容服务）
 ```
 
-Rust 集成测试覆盖折叠标注的 Markdown 往返与输入规则、主题/自定义配色持久化、块级代码随正文缩放、字符计数规则与缓冲更新、Front Matter 的字节级往返与首块位置约束，图谱模型、筛选与力导向布局，以及批注的 Markdown / PDF 定位、歧义拒绝与越界路径防护；RAG 解析、索引、去重与指纹过滤另有 `cargo test --bin folio-gpui-prototype rag::` 等二进制单元测试。AI 宿主测试覆盖多会话并行、实时快照、项目隔离、标题与删除保护、联网工具选项与取消，以及标签 / 批注 / RAG / 图谱工具的请求—应答往返与会话隔离，不使用固定等待。宿主流式协议性能可用 `node scripts/pi-host-stream-benchmark.mjs` 测量。打包脚本本身不运行测试。
+Rust 集成测试覆盖折叠标注的 Markdown 往返与输入规则、主题/自定义配色持久化、块级代码随正文缩放、字符计数规则与缓冲更新、Front Matter 的字节级往返与首块位置约束，图谱模型、筛选与力导向布局，以及批注的 Markdown / PDF 定位、歧义拒绝与越界路径防护；数据库查询（筛选、排序、目录 LCA 树序、快捷筛选与相对时间）、RAG 解析、索引、去重与指纹过滤另有 `cargo test --bin folio-gpui-prototype database::query`、`rag::` 等二进制单元测试。AI 宿主测试覆盖多会话并行、实时快照、项目隔离、标题与删除保护、联网工具选项与取消，以及标签 / 批注 / RAG / 图谱工具的请求—应答往返与会话隔离，不使用固定等待。宿主流式协议性能可用 `node scripts/pi-host-stream-benchmark.mjs` 测量。打包脚本本身不运行测试。
 
 ---
 
 ## 📌 说明
 
 - **自用分享**：按个人写作与排版习惯搭建，主要满足日常 LaTeX 编译与 Markdown 记笔记需求。
-- **数据存储**：配置保存在 `%APPDATA%\folio-gpui`（可用 `FOLIO_USER_DATA` 覆盖），含 `preferences.json`、`projects.json`、`workspace-sessions.json`、`ai-tabs.json`、`ai-session-metadata.json`、废纸篓与 WebView2 缓存；AI 对话原文由 Pi JSONL 管理，项目文件树永久忽略 `.pi/`；PDF 荧光与批注在目标目录下的 `.folio/pdf-marks.json`；标签库为项目下的 `.folio/metadata.sqlite3`（默认空间在 `~/.Folio/.folio/`，独立文件在应用数据目录 `loose-metadata.sqlite3`），Markdown 链接与画布反链索引（`markdown_links` / `canvas_links`）也在该库，知识图谱直接读取这两张表与文件树，不额外保存图谱数据；项目知识库索引在 `.folio/rag.sqlite3`，OCR 产物在 `.folio/pdf-cache/<sha256>/`，派生清单在 `.folio/derived-pdfs.json` 与 `.folio/derived-markdowns.json`；粘贴图片保存在文档目录 `images/<文档名>/`；文档源文件与编译 PDF 均留在项目本地目录，不改动用户文件结构。
+- **数据存储**：配置保存在 `%APPDATA%\folio-gpui`（可用 `FOLIO_USER_DATA` 覆盖），含 `preferences.json`、`projects.json`、`workspace-sessions.json`、`ai-tabs.json`、`ai-session-metadata.json`、废纸篓与 WebView2 缓存；AI 对话原文由 Pi JSONL 管理，项目文件树永久忽略 `.pi/`；PDF 荧光与批注在目标目录下的 `.folio/pdf-marks.json`；标签库与非 Markdown 数据库属性为项目下的 `.folio/metadata.sqlite3`（默认空间在 `~/.Folio/.folio/`，独立文件在应用数据目录 `loose-metadata.sqlite3`），Markdown 链接与画布反链索引（`markdown_links` / `canvas_links`）也在该库，知识图谱直接读取这两张表与文件树，不额外保存图谱数据；项目知识库索引在 `.folio/rag.sqlite3`，OCR 产物在 `.folio/pdf-cache/<sha256>/`，派生清单在 `.folio/derived-pdfs.json` 与 `.folio/derived-markdowns.json`；粘贴图片保存在文档目录 `images/<文档名>/`；文档源文件与编译 PDF 均留在项目本地目录，不改动用户文件结构。
 - **隐私**：划词翻译会把选中文本发送给 Google（或其百度回退）服务；AI 助手会把输入、附件与选区发送到所配置的网关及启用的联网搜索服务，Exa/千帆凭证只经私有环境变量传给宿主。知识库的扫描 PDF 精确解析会在显式触发后把文档内容发送到配置的 PaddleOCR 服务；本地向量模型路径由用户配置，按需启动。启用前请确认这符合你对相关内容的处理要求。
 - **参考文档**：Markdown 写作提示见 [FOLIO_MARKDOWN.md](FOLIO_MARKDOWN.md)，数学公式支持范围见 [LATEX_SUPPORT_BOUNDARIES.md](LATEX_SUPPORT_BOUNDARIES.md) 与 [LATEX_EXTENSION_GUIDE.md](LATEX_EXTENSION_GUIDE.md)。开发从 [ARCHITECTURE.md](ARCHITECTURE.md) 开始，前端布局与动效经验见 [FrontExperience.md](FrontExperience.md)，仓库协作约定见 [AGENTS.md](AGENTS.md)。
 
