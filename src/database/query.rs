@@ -74,11 +74,9 @@ pub enum ColumnQuickFilter {
     NumberRange {
         min: Option<f64>,
         max: Option<f64>,
-        empty_only: bool,
     },
     Text {
         contains: String,
-        empty_only: bool,
     },
 }
 
@@ -95,15 +93,8 @@ impl ColumnQuickFilter {
                 include_empty,
             } => values.is_empty() && !*include_empty,
             Self::Bool(_) | Self::Date(_) => false,
-            Self::NumberRange {
-                min,
-                max,
-                empty_only,
-            } => min.is_none() && max.is_none() && !*empty_only,
-            Self::Text {
-                contains,
-                empty_only,
-            } => contains.trim().is_empty() && !*empty_only,
+            Self::NumberRange { min, max } => min.is_none() && max.is_none(),
+            Self::Text { contains } => contains.trim().is_empty(),
         }
     }
 }
@@ -317,16 +308,8 @@ fn eval_quick_filter_with_today(
                 }
             }
         }
-        ColumnQuickFilter::NumberRange {
-            min,
-            max,
-            empty_only,
-        } => {
-            let num = cell.as_number();
-            if *empty_only {
-                return num.is_none();
-            }
-            let Some(val) = num else {
+        ColumnQuickFilter::NumberRange { min, max } => {
+            let Some(val) = cell.as_number() else {
                 return false;
             };
             if let Some(lo) = min
@@ -341,14 +324,8 @@ fn eval_quick_filter_with_today(
             }
             true
         }
-        ColumnQuickFilter::Text {
-            contains,
-            empty_only,
-        } => {
+        ColumnQuickFilter::Text { contains } => {
             let text = cell.as_plain_text();
-            if *empty_only {
-                return text.trim().is_empty();
-            }
             let needle = contains.trim().to_lowercase();
             if needle.is_empty() {
                 return true;
@@ -1032,7 +1009,6 @@ mod tests {
             ColumnQuickFilter::NumberRange {
                 min: Some(2020.0),
                 max: Some(2024.0),
-                empty_only: false,
             },
         );
         let res = execute_query(&rows, &doc, &view, "", &qf);

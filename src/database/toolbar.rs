@@ -656,6 +656,88 @@ impl DatabasePane {
                     );
                 }
 
+                if filters.conditions.is_empty() {
+                    let mut list = div()
+                        .id("db-filter-col-pick-list")
+                        .max_h(px(300.))
+                        .overflow_y_scroll()
+                        .flex()
+                        .flex_col()
+                        .gap_0p5();
+                    for (ix, col) in all_cols.iter().enumerate() {
+                        let ty = self.document.column_type(col);
+                        let schema = match col {
+                            ColumnKey::Property(k) => self.document.property_schema(k),
+                            _ => None,
+                        };
+                        let label = column_label(col, schema);
+                        let ck = col.clone();
+                        list = list.child(
+                            div()
+                                .id(SharedString::from(format!("db-filter-pick-{ix}")))
+                                .h(px(28.))
+                                .px_2()
+                                .rounded(px(5.))
+                                .flex()
+                                .items_center()
+                                .gap_1p5()
+                                .cursor_pointer()
+                                .text_size(px(db_type.header))
+                                .text_color(text_color)
+                                .hover(move |s| s.bg(hover_bg))
+                                .on_click(cx.listener(move |this, _, window, cx| {
+                                    this.dropdown = None;
+                                    let ty = this.document.column_type(&ck);
+                                    let default_op = FilterOp::for_type(ty)[0];
+                                    let default_val = match ty {
+                                        PropertyType::Bool => FilterValue::Bool(true),
+                                        PropertyType::MultiSelect => FilterValue::List(Vec::new()),
+                                        _ => FilterValue::Text(String::new()),
+                                    };
+                                    let idx =
+                                        this.document.active_view().filters.conditions.len();
+                                    this.document.active_view_mut().filters.conditions.push(
+                                        FilterCondition {
+                                            column: ck.clone(),
+                                            op: default_op,
+                                            value: default_val,
+                                        },
+                                    );
+                                    if matches!(
+                                        ty,
+                                        PropertyType::Text
+                                            | PropertyType::Number
+                                            | PropertyType::Date
+                                            | PropertyType::Url
+                                    ) {
+                                        this.filter_editing_idx = Some(idx);
+                                        this.filter_value_input.update(cx, |input, cx| {
+                                            input.set_value(String::new(), window, cx);
+                                            input.focus(window, cx);
+                                        });
+                                    } else {
+                                        this.filter_editing_idx = None;
+                                    }
+                                    this.recompute_query();
+                                    this.emit_document_change(cx);
+                                    cx.notify();
+                                }))
+                                .child(
+                                    crate::ui::icon(column_icon(col, ty))
+                                        .size(px(13.))
+                                        .text_color(muted),
+                                )
+                                .child(label),
+                        );
+                    }
+                    let card = popover_card("db-filter-popover")
+                        .w(px(236.))
+                        .p_1p5()
+                        .child(list);
+                    return Some(self.attach_dismiss_outside(card, cx).into_any_element());
+                }
+
+                let cols_for_add = all_cols.clone();
                 body = body.child(
                     div()
                         .flex()
@@ -664,6 +746,7 @@ impl DatabasePane {
                         .child(
                             div()
                                 .id("db-filter-add")
+                                .relative()
                                 .h(px(26.))
                                 .px_2()
                                 .rounded(px(6.))
@@ -674,57 +757,108 @@ impl DatabasePane {
                                 .font_medium()
                                 .text_color(accent)
                                 .hover(move |s| s.bg(hover_bg))
-                                .on_click(cx.listener(|this, _, window, cx| {
-                                    this.dropdown = None;
-                                    let col = ColumnKey::BuiltIn(BuiltInColumn::Title);
-                                    let idx = this.document.active_view().filters.conditions.len();
-                                    this.document.active_view_mut().filters.conditions.push(
-                                        FilterCondition {
-                                            column: col,
-                                            op: FilterOp::Contains,
-                                            value: FilterValue::Text(String::new()),
+                                .child(self.anchor_marker("db-filter-add"))
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    cx.stop_propagation();
+                                    let items = cols_for_add
+                                        .iter()
+                                        .map(|ck| {
+                                            let col_ty = this.document.column_type(ck);
+                                            let sch = match ck {
+                                                ColumnKey::Property(k) => {
+                                                    this.document.property_schema(k)
+                                                }
+                                                _ => None,
+                                            };
+                                            DropdownItem {
+                                                label: column_label(ck, sch),
+                                                icon: Some(column_icon(ck, col_ty)),
+                                                pill_color: None,
+                                                pill_prefix: None,
+                                                checked: false,
+                                            }
+                                        })
+                                        .collect();
+                                    let cols_pick = cols_for_add.clone();
+                                    this.open_dropdown_from_anchor(
+                                        "db-filter-add",
+                                        190.0,
+                                        false,
+                                        items,
+                                        move |this, picked_ix, window, cx| {
+                                            let Some(col) = cols_pick.get(picked_ix).cloned()
+                                            else {
+                                                return;
+                                            };
+                                            let ty = this.document.column_type(&col);
+                                            let default_op = FilterOp::for_type(ty)[0];
+                                            let default_val = match ty {
+                                                PropertyType::Bool => FilterValue::Bool(true),
+                                                PropertyType::MultiSelect => {
+                                                    FilterValue::List(Vec::new())
+                                                }
+                                                _ => FilterValue::Text(String::new()),
+                                            };
+                                            let idx = this
+                                                .document
+                                                .active_view()
+                                                .filters
+                                                .conditions
+                                                .len();
+                                            this.document
+                                                .active_view_mut()
+                                                .filters
+                                                .conditions
+                                                .push(FilterCondition {
+                                                    column: col,
+                                                    op: default_op,
+                                                    value: default_val,
+                                                });
+                                            if matches!(
+                                                ty,
+                                                PropertyType::Text
+                                                    | PropertyType::Number
+                                                    | PropertyType::Date
+                                                    | PropertyType::Url
+                                            ) {
+                                                this.filter_editing_idx = Some(idx);
+                                                this.filter_value_input.update(cx, |input, cx| {
+                                                    input.set_value(String::new(), window, cx);
+                                                    input.focus(window, cx);
+                                                });
+                                            } else {
+                                                this.filter_editing_idx = None;
+                                            }
+                                            this.recompute_query();
+                                            this.emit_document_change(cx);
                                         },
+                                        cx,
                                     );
-                                    this.filter_editing_idx = Some(idx);
-                                    this.filter_value_input.update(cx, |input, cx| {
-                                        input.set_value(String::new(), window, cx);
-                                        input.focus(window, cx);
-                                    });
-                                    this.recompute_query();
-                                    this.emit_document_change(cx);
-                                    cx.notify();
                                 }))
                                 .child(i18n_db::BTN_ADD_FILTER.get()),
                         )
-                        .when(!filters.conditions.is_empty(), |row| {
-                            row.child(
-                                crate::ui::control_sized("db-filter-clear", IconName::Trash, 24., 13.)
-                                    .tooltip(|w, cx| {
-                                        crate::ui::tooltip(i18n_db::BTN_CLEAR_FILTERS.get(), w, cx)
-                                    })
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        this.dropdown = None;
-                                        this.document
-                                            .active_view_mut()
-                                            .filters
-                                            .conditions
-                                            .clear();
-                                        this.filter_editing_idx = None;
-                                        this.recompute_query();
-                                        this.emit_document_change(cx);
-                                        cx.notify();
-                                    })),
-                            )
-                        }),
+                        .child(
+                            crate::ui::control_sized("db-filter-clear", IconName::Trash, 24., 13.)
+                                .tooltip(|w, cx| {
+                                    crate::ui::tooltip(i18n_db::BTN_CLEAR_FILTERS.get(), w, cx)
+                                })
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.dropdown = None;
+                                    this.document
+                                        .active_view_mut()
+                                        .filters
+                                        .conditions
+                                        .clear();
+                                    this.filter_editing_idx = None;
+                                    this.recompute_query();
+                                    this.emit_document_change(cx);
+                                    cx.notify();
+                                })),
+                        ),
                 );
 
-                let w = if filters.conditions.is_empty() {
-                    220.0
-                } else {
-                    496.0
-                };
                 let card = popover_card("db-filter-popover")
-                    .w(px(w))
+                    .w(px(496.))
                     .p_3()
                     .child(body);
                 Some(self.attach_dismiss_outside(card, cx).into_any_element())
@@ -1126,50 +1260,45 @@ impl DatabasePane {
                         div()
                             .flex()
                             .items_center()
-                            .justify_between()
+                            .justify_end()
+                            .gap_0p5()
                             .child(
-                                div()
-                                    .id("db-group-collapse-all")
-                                    .h(px(24.))
-                                    .px_2()
-                                    .rounded(px(5.))
-                                    .flex()
-                                    .items_center()
-                                    .cursor_pointer()
-                                    .text_size(px(db_type.meta))
-                                    .text_color(muted)
-                                    .hover(move |s| s.bg(hover_bg).text_color(text_color))
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        let keys: Vec<String> = this
-                                            .query_result
-                                            .groups
-                                            .iter()
-                                            .map(|g| g.key.clone())
-                                            .collect();
-                                        this.document.active_view_mut().collapsed_groups = keys;
-                                        this.emit_document_change(cx);
-                                        cx.notify();
-                                    }))
-                                    .child(i18n_db::BTN_COLLAPSE_ALL.get()),
+                                crate::ui::control_sized(
+                                    "db-group-collapse-all",
+                                    IconName::ChevronUp,
+                                    24.,
+                                    13.,
+                                )
+                                .tooltip(|w, cx| {
+                                    crate::ui::tooltip(i18n_db::BTN_COLLAPSE_ALL.get(), w, cx)
+                                })
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    let keys: Vec<String> = this
+                                        .query_result
+                                        .groups
+                                        .iter()
+                                        .map(|g| g.key.clone())
+                                        .collect();
+                                    this.document.active_view_mut().collapsed_groups = keys;
+                                    this.emit_document_change(cx);
+                                    cx.notify();
+                                })),
                             )
                             .child(
-                                div()
-                                    .id("db-group-expand-all")
-                                    .h(px(24.))
-                                    .px_2()
-                                    .rounded(px(5.))
-                                    .flex()
-                                    .items_center()
-                                    .cursor_pointer()
-                                    .text_size(px(db_type.meta))
-                                    .text_color(muted)
-                                    .hover(move |s| s.bg(hover_bg).text_color(text_color))
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        this.document.active_view_mut().collapsed_groups.clear();
-                                        this.emit_document_change(cx);
-                                        cx.notify();
-                                    }))
-                                    .child(i18n_db::BTN_EXPAND_ALL.get()),
+                                crate::ui::control_sized(
+                                    "db-group-expand-all",
+                                    IconName::ChevronDown,
+                                    24.,
+                                    13.,
+                                )
+                                .tooltip(|w, cx| {
+                                    crate::ui::tooltip(i18n_db::BTN_EXPAND_ALL.get(), w, cx)
+                                })
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.document.active_view_mut().collapsed_groups.clear();
+                                    this.emit_document_change(cx);
+                                    cx.notify();
+                                })),
                             ),
                     );
                 }
@@ -1438,28 +1567,23 @@ impl DatabasePane {
                 selected_type,
                 insert_at,
             } => {
-                let mut type_grid = div().flex().flex_wrap().gap_1();
+                let mut type_list = div().flex().flex_col().gap_0p5();
                 for ty in PropertyType::ALL {
                     let t = *ty;
                     let active = t == selected_type;
-                    type_grid = type_grid.child(
+                    type_list = type_list.child(
                         div()
                             .id(SharedString::from(format!("db-new-prop-ty-{t:?}")))
+                            .h(px(28.))
                             .px_2()
-                            .py_1()
-                            .rounded(px(6.))
-                            .border_1()
-                            .border_color(if active { accent } else { subtle_border })
-                            .bg(if active {
-                                palette.accent_alpha(0.11)
-                            } else {
-                                palette.paper_surface()
-                            })
+                            .rounded(px(5.))
+                            .when(active, |d| d.bg(palette.accent_alpha(0.11)))
+                            .when(!active, |d| d.hover(move |s| s.bg(hover_bg)))
                             .flex()
                             .items_center()
-                            .gap_1()
+                            .justify_between()
                             .cursor_pointer()
-                            .text_size(px(db_type.meta))
+                            .text_size(px(db_type.header))
                             .text_color(if active { accent } else { text_color })
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 this.overlay = ActiveOverlay::AddProperty {
@@ -1468,19 +1592,36 @@ impl DatabasePane {
                                 };
                                 cx.notify();
                             }))
-                            .child(crate::ui::icon(property_type_icon(t)).size(px(12.)))
-                            .child(i18n_db::property_type_label(t)),
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap_1p5()
+                                    .child(
+                                        crate::ui::icon(property_type_icon(t))
+                                            .size(px(13.))
+                                            .text_color(if active { accent } else { muted }),
+                                    )
+                                    .child(i18n_db::property_type_label(t)),
+                            )
+                            .when(active, |d| {
+                                d.child(
+                                    crate::ui::icon(IconName::Check)
+                                        .size(px(13.))
+                                        .text_color(accent),
+                                )
+                            }),
                     );
                 }
 
                 let card = popover_card("db-add-prop-popover")
-                    .w(px(304.))
-                    .p_3()
+                    .w(px(236.))
+                    .p_2p5()
                     .flex()
                     .flex_col()
-                    .gap_2p5()
+                    .gap_2()
                     .child(Input::new(&self.prop_name_input))
-                    .child(type_grid)
+                    .child(type_list)
                     .child(
                         div()
                             .flex()

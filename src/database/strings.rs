@@ -93,7 +93,6 @@ pub const QF_ROOT_FOLDER: BiText = BiText::new("根目录", "Root");
 pub const QF_BOOL_ALL: BiText = BiText::new("全部", "All");
 pub const QF_BOOL_TRUE: BiText = BiText::new("已勾选", "Checked");
 pub const QF_BOOL_FALSE: BiText = BiText::new("未勾选", "Unchecked");
-pub const QF_EMPTY_ONLY: BiText = BiText::new("仅空值", "Empty only");
 pub const QF_TEXT_PLACEHOLDER: BiText = BiText::new("包含关键词…", "Contains…");
 pub const QF_OPTION_SEARCH: BiText = BiText::new("搜索选项…", "Search options…");
 pub const QF_MIN_PLACEHOLDER: BiText = BiText::new("最小", "Min");

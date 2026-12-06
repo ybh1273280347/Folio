@@ -3372,142 +3372,25 @@ impl DatabasePane {
             }
             container = container.child(grid);
         } else if ty == PropertyType::Number {
-            let empty_only = matches!(
-                active_filter,
-                Some(ColumnQuickFilter::NumberRange {
-                    empty_only: true,
-                    ..
-                })
+            container = container.child(
+                div()
+                    .px_1()
+                    .flex()
+                    .items_center()
+                    .gap_1p5()
+                    .child(div().flex_1().min_w_0().child(Input::new(&self.quick_filter_min_input)))
+                    .child(div().text_size(px(db_type.meta)).text_color(muted).child("~"))
+                    .child(div().flex_1().min_w_0().child(Input::new(&self.quick_filter_max_input))),
             );
-            let nc = col_key.clone();
-            container = container
-                .child(
-                    div()
-                        .px_1()
-                        .flex()
-                        .items_center()
-                        .gap_1p5()
-                        .child(div().flex_1().min_w_0().child(Input::new(&self.quick_filter_min_input)))
-                        .child(div().text_size(px(db_type.meta)).text_color(muted).child("~"))
-                        .child(div().flex_1().min_w_0().child(Input::new(&self.quick_filter_max_input))),
-                )
-                .child(self.quick_filter_empty_toggle(nc, empty_only, false, db_type, cx));
         } else {
-            let empty_only = matches!(
-                active_filter,
-                Some(ColumnQuickFilter::Text {
-                    empty_only: true,
-                    ..
-                })
+            container = container.child(
+                div()
+                    .px_1()
+                    .child(Input::new(&self.quick_filter_text_input)),
             );
-            let tc = col_key.clone();
-            container = container
-                .child(
-                    div()
-                        .px_1()
-                        .child(Input::new(&self.quick_filter_text_input)),
-                )
-                .child(self.quick_filter_empty_toggle(tc, empty_only, true, db_type, cx));
         }
 
         container.into_any_element()
-    }
-
-    fn quick_filter_empty_toggle(
-        &self,
-        col_key: ColumnKey,
-        empty_only: bool,
-        is_text: bool,
-        db_type: DbType,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
-        let palette = active_palette();
-        let muted = gpui_kit::rgb(palette.muted);
-        let accent = gpui_kit::rgb(palette.accent);
-        let hover_bg = gpui_kit::rgb(palette.hover);
-
-        let checkbox_border = muted.opacity(0.45);
-        div()
-            .id("db-qf-empty-only")
-            .h(px(24.))
-            .px_1p5()
-            .rounded(px(5.))
-            .flex()
-            .items_center()
-            .gap_1p5()
-            .cursor_pointer()
-            .hover(move |s| s.bg(hover_bg))
-            .on_click(cx.listener(move |this, _, _, cx| {
-                cx.stop_propagation();
-                let next_empty = !empty_only;
-                if is_text {
-                    let contains = this.quick_filter_text_input.read(cx).value().to_string();
-                    let next = ColumnQuickFilter::Text {
-                        contains,
-                        empty_only: next_empty,
-                    };
-                    if next.is_empty() {
-                        this.quick_filters.remove(&col_key);
-                    } else {
-                        this.quick_filters.insert(col_key.clone(), next);
-                    }
-                } else {
-                    let min = this
-                        .quick_filter_min_input
-                        .read(cx)
-                        .value()
-                        .trim()
-                        .parse::<f64>()
-                        .ok();
-                    let max = this
-                        .quick_filter_max_input
-                        .read(cx)
-                        .value()
-                        .trim()
-                        .parse::<f64>()
-                        .ok();
-                    let next = ColumnQuickFilter::NumberRange {
-                        min,
-                        max,
-                        empty_only: next_empty,
-                    };
-                    if next.is_empty() {
-                        this.quick_filters.remove(&col_key);
-                    } else {
-                        this.quick_filters.insert(col_key.clone(), next);
-                    }
-                }
-                this.recompute_query();
-                cx.notify();
-            }))
-            .child(
-                div()
-                    .size(px(14.))
-                    .rounded(px(3.))
-                    .border_1()
-                    .border_color(if empty_only { accent } else { checkbox_border })
-                    .bg(if empty_only {
-                        accent
-                    } else {
-                        palette.paper_surface()
-                    })
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .flex_shrink_0()
-                    .children(empty_only.then(|| {
-                        crate::ui::icon(IconName::Check)
-                            .size(px(10.))
-                            .text_color(gpui_kit::rgb(palette.on_accent))
-                    })),
-            )
-            .child(
-                div()
-                    .text_size(px(db_type.meta))
-                    .text_color(muted)
-                    .child(i18n_db::QF_EMPTY_ONLY.get()),
-            )
-            .into_any_element()
     }
 }
 

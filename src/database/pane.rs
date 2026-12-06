@@ -796,17 +796,7 @@ impl DatabasePane {
             {
                 let col = col.clone();
                 let contains = state.read(cx).value().to_string();
-                let empty_only = matches!(
-                    this.quick_filters.get(&col),
-                    Some(ColumnQuickFilter::Text {
-                        empty_only: true,
-                        ..
-                    })
-                );
-                let next = ColumnQuickFilter::Text {
-                    contains,
-                    empty_only,
-                };
+                let next = ColumnQuickFilter::Text { contains };
                 if next.is_empty() {
                     this.quick_filters.remove(&col);
                 } else {
@@ -827,17 +817,11 @@ impl DatabasePane {
             {
                 let col = col.clone();
                 let min = state.read(cx).value().trim().parse::<f64>().ok();
-                let (max, empty_only) = match this.quick_filters.get(&col) {
-                    Some(ColumnQuickFilter::NumberRange {
-                        max, empty_only, ..
-                    }) => (*max, *empty_only),
-                    _ => (None, false),
+                let max = match this.quick_filters.get(&col) {
+                    Some(ColumnQuickFilter::NumberRange { max, .. }) => *max,
+                    _ => None,
                 };
-                let next = ColumnQuickFilter::NumberRange {
-                    min,
-                    max,
-                    empty_only,
-                };
+                let next = ColumnQuickFilter::NumberRange { min, max };
                 if next.is_empty() {
                     this.quick_filters.remove(&col);
                 } else {
@@ -858,17 +842,11 @@ impl DatabasePane {
             {
                 let col = col.clone();
                 let max = state.read(cx).value().trim().parse::<f64>().ok();
-                let (min, empty_only) = match this.quick_filters.get(&col) {
-                    Some(ColumnQuickFilter::NumberRange {
-                        min, empty_only, ..
-                    }) => (*min, *empty_only),
-                    _ => (None, false),
+                let min = match this.quick_filters.get(&col) {
+                    Some(ColumnQuickFilter::NumberRange { min, .. }) => *min,
+                    _ => None,
                 };
-                let next = ColumnQuickFilter::NumberRange {
-                    min,
-                    max,
-                    empty_only,
-                };
+                let next = ColumnQuickFilter::NumberRange { min, max };
                 if next.is_empty() {
                     this.quick_filters.remove(&col);
                 } else {
