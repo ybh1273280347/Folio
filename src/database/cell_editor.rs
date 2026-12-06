@@ -1,7 +1,7 @@
-//! Cell rendering, inline editors, and anchored property/column/stat popovers.
+//! Cell rendering, inline editors, nested dropdowns, and anchored property/column/stat popovers.
 
 use chrono::{Datelike, Duration, Local, NaiveDate};
-use gpui::{ClickEvent, MouseButton, MouseDownEvent};
+use gpui::{Anchor, ClickEvent, MouseButton, MouseDownEvent, Pixels, Point};
 use gpui_kit::{
     assets::IconName,
     base::StyledExt,
@@ -19,7 +19,7 @@ use super::{
         BuiltInColumn, CellValue, ColumnKey, ColumnStat, DocumentRow, PropertySchema,
         PropertyType, SelectOption,
     },
-    pane::{ActiveOverlay, DatabaseEvent, DatabasePane, DbType},
+    pane::{ActiveOverlay, DatabaseEvent, DatabasePane, DbType, DropdownItem},
 };
 use crate::{
     i18n::database as i18n_db,
@@ -123,6 +123,9 @@ impl DatabasePane {
         let anchors = self.anchors.clone();
         let trigger_key = self.overlay_trigger_key.clone();
         card.on_mouse_down_out(cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
+            if this.dropdown.is_some() {
+                return;
+            }
             if let Some(key) = &trigger_key
                 && let Some(b) = anchors.borrow().get(key)
                 && b.contains(&ev.position)
@@ -131,6 +134,117 @@ impl DatabasePane {
             }
             this.close_overlay(None, cx);
         }))
+    }
+
+    pub(crate) fn render_dropdown(
+        &self,
+        cx: &mut Context<Self>,
+    ) -> Option<(Point<Pixels>, Anchor, usize, AnyElement)> {
+        let d = self.dropdown.as_ref()?;
+        let palette = active_palette();
+        let dark = palette.is_dark();
+        let db_type = DbType::from_cx(cx);
+        let text_color = gpui_kit::rgb(palette.text);
+        let muted = gpui_kit::rgb(palette.muted);
+        let hover_bg = gpui_kit::rgb(palette.hover);
+        let accent = gpui_kit::rgb(palette.accent);
+
+        let anchors = self.anchors.clone();
+        let trigger_key = d.trigger_key.clone();
+        let keep_open = d.keep_open;
+        let on_pick = d.on_pick.clone();
+
+        let mut list = div()
+            .id("db-dropdown-list")
+            .max_h(px(260.))
+            .overflow_y_scroll()
+            .flex()
+            .flex_col()
+            .gap_0p5();
+
+        for (ix, item) in d.items.iter().enumerate() {
+            let pick = on_pick.clone();
+            list = list.child(
+                div()
+                    .id(SharedString::from(format!("db-drop-item-{ix}")))
+                    .h(px(28.))
+                    .px_2()
+                    .rounded(px(5.))
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap_2()
+                    .cursor_pointer()
+                    .hover(move |s| s.bg(hover_bg))
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        cx.stop_propagation();
+                        pick(this, ix, window, cx);
+                        if !keep_open {
+                            this.dropdown = None;
+                        }
+                        cx.notify();
+                    }))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .flex()
+                            .items_center()
+                            .gap_1p5()
+                            .when_some(item.icon, |row, ic| {
+                                row.child(
+                                    crate::ui::icon(ic)
+                                        .size(px(13.))
+                                        .flex_shrink_0()
+                                        .text_color(muted),
+                                )
+                            })
+                            .child(if let Some(color) = item.pill_color {
+                                render_colored_pill(
+                                    &item.label,
+                                    color,
+                                    item.pill_prefix,
+                                    dark,
+                                    db_type.pill,
+                                )
+                            } else {
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .overflow_hidden()
+                                    .text_ellipsis()
+                                    .whitespace_nowrap()
+                                    .text_size(px(db_type.header))
+                                    .text_color(text_color)
+                                    .child(item.label.clone())
+                                    .into_any_element()
+                            }),
+                    )
+                    .when(item.checked, |row| {
+                        row.child(
+                            crate::ui::icon(IconName::Check)
+                                .size(px(13.))
+                                .flex_shrink_0()
+                                .text_color(accent),
+                        )
+                    }),
+            );
+        }
+
+        let card = popover_card("db-dropdown")
+            .w(px(d.width))
+            .p_1()
+            .on_mouse_down_out(cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
+                if let Some(b) = anchors.borrow().get(&trigger_key)
+                    && b.contains(&ev.position)
+                {
+                    return;
+                }
+                this.close_dropdown(cx);
+            }))
+            .child(list);
+
+        Some((d.pos, d.corner, d.seq, card.into_any_element()))
     }
 
     pub(crate) fn render_table_cell(
@@ -609,10 +723,156 @@ impl DatabasePane {
         let muted = gpui_kit::rgb(palette.muted);
         let hover_bg = gpui_kit::rgb(palette.hover);
         let accent = gpui_kit::rgb(palette.accent);
+        let danger = gpui_kit::rgb(palette.danger);
         let divider = palette.divider();
 
         match self.overlay.clone() {
-            ActiveOverlay::SelectEditor { path, key, multi } => {
+            ActiveOverlay::SelectEditor {
+                path,
+                key,
+                multi,
+                editing_option,
+            } => {
+                if let Some(opt_name) = editing_option {
+                    let cur_color = self
+                        .document
+                        .property_schema(&key)
+                        .and_then(|s| s.option_color(&opt_name))
+                        .unwrap_or(0);
+                    let mut swatches = div().flex().flex_wrap().gap_1p5();
+                    for slot in 0..TAG_COLORS.len() as u8 {
+                        let (bg_s, fg_s) = pill_colors(slot, dark);
+                        let key_color = key.clone();
+                        let opt_color = opt_name.clone();
+                        let is_cur = cur_color == slot;
+                        swatches = swatches.child(
+                            div()
+                                .id(SharedString::from(format!("db-opt-swatch-{slot}")))
+                                .size(px(24.))
+                                .rounded(px(6.))
+                                .bg(bg_s)
+                                .border_1()
+                                .border_color(if is_cur {
+                                    fg_s
+                                } else {
+                                    fg_s.opacity(0.22)
+                                })
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .cursor_pointer()
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.set_schema_option_color(&key_color, &opt_color, slot, cx);
+                                }))
+                                .when(is_cur, |d| {
+                                    d.child(
+                                        crate::ui::icon(IconName::Check)
+                                            .size(px(12.))
+                                            .text_color(fg_s),
+                                    )
+                                }),
+                        );
+                    }
+
+                    let del_key = key.clone();
+                    let del_opt = opt_name.clone();
+                    let confirm_path = path.clone();
+                    let confirm_key = key.clone();
+                    let confirm_old = opt_name.clone();
+
+                    let card = popover_card("db-select-opt-edit")
+                        .w(px(248.))
+                        .p_2p5()
+                        .flex()
+                        .flex_col()
+                        .gap_2()
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap_1()
+                                .child(
+                                    crate::ui::control_sized(
+                                        "db-opt-edit-back",
+                                        IconName::ChevronLeft,
+                                        24.,
+                                        13.,
+                                    )
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        if let ActiveOverlay::SelectEditor {
+                                            editing_option, ..
+                                        } = &mut this.overlay
+                                        {
+                                            *editing_option = None;
+                                        }
+                                        this.option_search_input
+                                            .update(cx, |i, cx| i.focus(window, cx));
+                                        cx.notify();
+                                    })),
+                                )
+                                .child(div().flex_1().min_w_0().child(Input::new(&self.rename_input)))
+                                .child(
+                                    crate::ui::control_sized(
+                                        "db-opt-edit-save",
+                                        IconName::Check,
+                                        24.,
+                                        13.,
+                                    )
+                                    .on_click(cx.listener(move |this, _, window, cx| {
+                                        let next = this
+                                            .rename_input
+                                            .read(cx)
+                                            .value()
+                                            .trim()
+                                            .to_owned();
+                                        this.rename_schema_option(
+                                            &confirm_path,
+                                            &confirm_key,
+                                            &confirm_old,
+                                            &next,
+                                            window,
+                                            cx,
+                                        );
+                                    })),
+                                ),
+                        )
+                        .child(swatches)
+                        .child(div().h(px(1.)).bg(divider))
+                        .child(
+                            div()
+                                .id("db-opt-edit-delete")
+                                .h(px(28.))
+                                .px_2()
+                                .rounded(px(5.))
+                                .flex()
+                                .items_center()
+                                .gap_1p5()
+                                .cursor_pointer()
+                                .text_size(px(db_type.header))
+                                .text_color(danger)
+                                .hover(move |s| s.bg(palette.danger_surface()))
+                                .on_click(cx.listener(move |this, _, window, cx| {
+                                    this.delete_schema_option(&del_key, &del_opt, cx);
+                                    if let ActiveOverlay::SelectEditor { editing_option, .. } =
+                                        &mut this.overlay
+                                    {
+                                        *editing_option = None;
+                                    }
+                                    this.option_search_input
+                                        .update(cx, |i, cx| i.focus(window, cx));
+                                    cx.notify();
+                                }))
+                                .child(
+                                    crate::ui::icon(IconName::Trash)
+                                        .size(px(13.))
+                                        .text_color(danger),
+                                )
+                                .child(i18n_db::OPT_DELETE.get()),
+                        );
+
+                    return Some(self.attach_dismiss_outside(card, cx).into_any_element());
+                }
+
                 let row = self.rows.iter().find(|r| r.path == path).cloned();
                 let current_values: Vec<String> = row
                     .as_ref()
@@ -639,7 +899,13 @@ impl DatabasePane {
                         .iter()
                         .any(|o| o.value.eq_ignore_ascii_case(&filter));
 
-                let mut list = div().flex().flex_col().gap_0p5().max_h(px(220.)).overflow_hidden();
+                let mut list = div()
+                    .id("db-select-list")
+                    .max_h(px(230.))
+                    .overflow_y_scroll()
+                    .flex()
+                    .flex_col()
+                    .gap_0p5();
                 for (ix, opt) in options.iter().enumerate() {
                     if !filter_lower.is_empty()
                         && !opt.value.to_lowercase().contains(&filter_lower)
@@ -653,18 +919,19 @@ impl DatabasePane {
                     let p = path.clone();
                     let k = key.clone();
                     let cur = current_values.clone();
-                    let del_val = opt.value.clone();
-                    let del_key = key.clone();
+                    let edit_val = opt.value.clone();
+                    let row_grp = SharedString::from(format!("db-opt-grp-{ix}"));
                     list = list.child(
                         div()
                             .id(SharedString::from(format!("db-opt-{ix}")))
+                            .group(row_grp.clone())
                             .h(px(28.))
                             .px_2()
                             .rounded(px(6.))
                             .flex()
                             .items_center()
                             .justify_between()
-                            .gap_2()
+                            .gap_1p5()
                             .cursor_pointer()
                             .hover(move |s| s.bg(hover_bg))
                             .on_click(cx.listener(move |this, _, _, cx| {
@@ -681,6 +948,7 @@ impl DatabasePane {
                                         d.child(
                                             crate::ui::icon(IconName::Check)
                                                 .size(px(13.))
+                                                .flex_shrink_0()
                                                 .text_color(accent),
                                         )
                                     })
@@ -694,16 +962,35 @@ impl DatabasePane {
                             )
                             .child(
                                 div()
-                                    .id(SharedString::from(format!("db-opt-del-{ix}")))
-                                    .p_0p5()
+                                    .id(SharedString::from(format!("db-opt-more-{ix}")))
+                                    .size(px(22.))
+                                    .flex_shrink_0()
                                     .rounded(px(4.))
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .opacity(0.)
+                                    .group_hover(row_grp, |s| s.opacity(1.))
                                     .text_color(muted)
-                                    .hover(move |s| s.text_color(text_color))
-                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                    .hover(move |s| s.bg(palette.paper_hover()).text_color(text_color))
+                                    .on_mouse_down(MouseButton::Left, |_, _, cx| {
                                         cx.stop_propagation();
-                                        this.delete_schema_option(&del_key, &del_val, cx);
+                                    })
+                                    .on_click(cx.listener(move |this, _, window, cx| {
+                                        cx.stop_propagation();
+                                        if let ActiveOverlay::SelectEditor {
+                                            editing_option, ..
+                                        } = &mut this.overlay
+                                        {
+                                            *editing_option = Some(edit_val.clone());
+                                        }
+                                        this.rename_input.update(cx, |input, cx| {
+                                            input.set_value(edit_val.clone(), window, cx);
+                                            input.focus(window, cx);
+                                        });
+                                        cx.notify();
                                     }))
-                                    .child(crate::ui::icon(IconName::Close).size(px(11.))),
+                                    .child(crate::ui::icon(IconName::Ellipsis).size(px(12.5))),
                             ),
                     );
                 }
@@ -781,7 +1068,13 @@ impl DatabasePane {
                         .iter()
                         .any(|t| t.name.eq_ignore_ascii_case(&filter));
 
-                let mut list = div().flex().flex_col().gap_0p5().max_h(px(220.)).overflow_hidden();
+                let mut list = div()
+                    .id("db-tags-list")
+                    .max_h(px(230.))
+                    .overflow_y_scroll()
+                    .flex()
+                    .flex_col()
+                    .gap_0p5();
                 for (ix, tag) in self.tag_snapshot.tags.iter().enumerate() {
                     if !filter_lower.is_empty()
                         && !tag.name.to_lowercase().contains(&filter_lower)
@@ -802,6 +1095,7 @@ impl DatabasePane {
                             .rounded(px(6.))
                             .flex()
                             .items_center()
+                            .justify_between()
                             .gap_1p5()
                             .cursor_pointer()
                             .hover(move |s| s.bg(hover_bg))
@@ -820,20 +1114,21 @@ impl DatabasePane {
                                 });
                                 cx.notify();
                             }))
-                            .when(assigned, |d| {
-                                d.child(
-                                    crate::ui::icon(IconName::Check)
-                                        .size(px(13.))
-                                        .text_color(accent),
-                                )
-                            })
                             .child(render_colored_pill(
                                 &tag.name,
                                 tag.color,
                                 Some("#"),
                                 dark,
                                 db_type.pill,
-                            )),
+                            ))
+                            .when(assigned, |d| {
+                                d.child(
+                                    crate::ui::icon(IconName::Check)
+                                        .size(px(13.))
+                                        .flex_shrink_0()
+                                        .text_color(accent),
+                                )
+                            }),
                     );
                 }
 
@@ -890,8 +1185,6 @@ impl DatabasePane {
             } => {
                 let current_date_str = self.date_input.read(cx).value().trim().to_owned();
                 let today = Local::now().date_naive();
-                let tomorrow = today + Duration::days(1);
-                let next_week = today + Duration::days(7);
 
                 let first_of_month =
                     NaiveDate::from_ymd_opt(year, month, 1).unwrap_or(today);
@@ -1006,6 +1299,7 @@ impl DatabasePane {
                         }))
                 };
 
+                let _ = Duration::zero();
                 let card = popover_card("db-date-popover")
                     .w(px(238.))
                     .p_2p5()
@@ -1076,22 +1370,6 @@ impl DatabasePane {
                                 cx,
                             ))
                             .child(quick_btn(
-                                "db-date-tomorrow",
-                                i18n_db::BTN_TOMORROW.get(),
-                                Some(tomorrow),
-                                path.clone(),
-                                key.clone(),
-                                cx,
-                            ))
-                            .child(quick_btn(
-                                "db-date-next-week",
-                                i18n_db::BTN_NEXT_WEEK.get(),
-                                Some(next_week),
-                                path.clone(),
-                                key.clone(),
-                                cx,
-                            ))
-                            .child(quick_btn(
                                 "db-date-clear",
                                 i18n_db::BTN_CLEAR.get(),
                                 None,
@@ -1103,13 +1381,51 @@ impl DatabasePane {
 
                 Some(self.attach_dismiss_outside(card, cx).into_any_element())
             }
-            ActiveOverlay::ColumnMenu(col_key) => {
+            ActiveOverlay::ColumnMenu {
+                col: col_key,
+                renaming,
+            } => {
+                if renaming && let ColumnKey::Property(prop_key) = col_key {
+                    let confirm_key = prop_key.clone();
+                    let card = popover_card("db-col-rename-popover")
+                        .w(px(232.))
+                        .p_2()
+                        .flex()
+                        .items_center()
+                        .gap_1p5()
+                        .child(div().flex_1().min_w_0().child(Input::new(&self.rename_input)))
+                        .child(
+                            Button::new("db-col-rename-ok")
+                                .primary()
+                                .compact()
+                                .with_size(px(12.))
+                                .label(i18n_db::BTN_CONFIRM.get())
+                                .on_click(cx.listener(move |this, _, window, cx| {
+                                    let val =
+                                        this.rename_input.read(cx).value().trim().to_owned();
+                                    this.rename_property_label(&confirm_key, &val, window, cx);
+                                })),
+                        );
+                    return Some(self.attach_dismiss_outside(card, cx).into_any_element());
+                }
+
                 let is_primary = col_key.is_primary();
-                let is_prop = matches!(col_key, ColumnKey::Property(_));
                 let cur_ty = self.document.column_type(&col_key);
+                let col_idx = self
+                    .document
+                    .active_view()
+                    .columns
+                    .iter()
+                    .position(|c| c.key == col_key);
+                let total_cols = self.document.active_view().columns.len();
+                let can_move_left = col_idx.is_some_and(|i| i > 1);
+                let can_move_right = col_idx.is_some_and(|i| i > 0 && i + 1 < total_cols);
+
                 let c_asc = col_key.clone();
                 let c_desc = col_key.clone();
                 let c_grp = col_key.clone();
+                let c_left = col_key.clone();
+                let c_right = col_key.clone();
                 let c_hide = col_key.clone();
 
                 let mut card = popover_card("db-col-menu-popover")
@@ -1152,24 +1468,16 @@ impl DatabasePane {
                         cx,
                     ));
 
-                if is_prop {
+                if let ColumnKey::Property(prop_key) = &col_key {
+                    let type_key = prop_key.clone();
+                    let rename_col = col_key.clone();
+                    let cur_label = column_label(&col_key, self.document.property_schema(prop_key));
                     card = card
                         .child(div().h(px(1.)).my_1().bg(divider))
                         .child(
                             div()
-                                .px_2()
-                                .py_0p5()
-                                .text_size(px(db_type.meta))
-                                .text_color(muted)
-                                .child(i18n_db::COL_MENU_CHANGE_TYPE.get()),
-                        );
-                    for ty in PropertyType::ALL {
-                        let ck = col_key.clone();
-                        let t = *ty;
-                        let active = t == cur_ty;
-                        card = card.child(
-                            div()
-                                .id(SharedString::from(format!("db-col-type-{t:?}")))
+                                .id("db-col-type-btn")
+                                .relative()
                                 .h(px(26.))
                                 .px_2()
                                 .rounded(px(5.))
@@ -1177,41 +1485,125 @@ impl DatabasePane {
                                 .items_center()
                                 .justify_between()
                                 .cursor_pointer()
+                                .text_size(px(db_type.header))
+                                .text_color(text_color)
                                 .hover(move |s| s.bg(hover_bg))
+                                .child(self.anchor_marker("db-col-type-btn"))
                                 .on_click(cx.listener(move |this, _, _, cx| {
-                                    if let ColumnKey::Property(ref key) = ck {
-                                        this.change_property_type(key, t, cx);
-                                    }
-                                    this.close_overlay(None, cx);
+                                    cx.stop_propagation();
+                                    let items = PropertyType::ALL
+                                        .iter()
+                                        .map(|&t| DropdownItem {
+                                            label: i18n_db::property_type_label(t).to_owned(),
+                                            icon: Some(property_type_icon(t)),
+                                            pill_color: None,
+                                            pill_prefix: None,
+                                            checked: t == cur_ty,
+                                        })
+                                        .collect();
+                                    let pk = type_key.clone();
+                                    this.open_dropdown_from_anchor(
+                                        "db-col-type-btn",
+                                        160.0,
+                                        false,
+                                        items,
+                                        move |this, idx, _, cx| {
+                                            if let Some(&ty) = PropertyType::ALL.get(idx) {
+                                                this.change_property_type(&pk, ty, cx);
+                                            }
+                                            this.close_overlay(None, cx);
+                                        },
+                                        cx,
+                                    );
                                 }))
                                 .child(
                                     div()
                                         .flex()
                                         .items_center()
-                                        .gap_1p5()
-                                        .text_size(px(db_type.header))
-                                        .text_color(text_color)
+                                        .gap_2()
                                         .child(
-                                            crate::ui::icon(property_type_icon(t))
+                                            crate::ui::icon(property_type_icon(cur_ty))
                                                 .size(px(13.))
                                                 .text_color(muted),
                                         )
-                                        .child(i18n_db::property_type_label(t)),
+                                        .child(i18n_db::COL_MENU_TYPE.get()),
                                 )
-                                .when(active, |d| {
-                                    d.child(
-                                        crate::ui::icon(IconName::Check)
-                                            .size(px(13.))
-                                            .text_color(accent),
-                                    )
-                                }),
+                                .child(
+                                    div()
+                                        .flex()
+                                        .items_center()
+                                        .gap_1()
+                                        .text_size(px(db_type.meta))
+                                        .text_color(muted)
+                                        .child(i18n_db::property_type_label(cur_ty))
+                                        .child(crate::ui::icon(IconName::ChevronRight).size(px(12.))),
+                                ),
+                        )
+                        .child(
+                            div()
+                                .id("db-col-rename")
+                                .h(px(26.))
+                                .px_2()
+                                .rounded(px(5.))
+                                .flex()
+                                .items_center()
+                                .gap_2()
+                                .cursor_pointer()
+                                .text_size(px(db_type.header))
+                                .text_color(text_color)
+                                .hover(move |s| s.bg(hover_bg))
+                                .on_click(cx.listener(move |this, _, window, cx| {
+                                    cx.stop_propagation();
+                                    this.dropdown = None;
+                                    this.overlay = ActiveOverlay::ColumnMenu {
+                                        col: rename_col.clone(),
+                                        renaming: true,
+                                    };
+                                    this.rename_input.update(cx, |input, cx| {
+                                        input.set_value(cur_label.clone(), window, cx);
+                                        input.focus(window, cx);
+                                    });
+                                    cx.notify();
+                                }))
+                                .child(
+                                    crate::ui::icon(IconName::PencilLine)
+                                        .size(px(13.))
+                                        .text_color(muted),
+                                )
+                                .child(i18n_db::COL_MENU_RENAME.get()),
                         );
-                    }
                 }
 
                 if !is_primary {
-                    card = card.child(div().h(px(1.)).my_1().bg(divider)).child(
-                        self.menu_action_row(
+                    card = card
+                        .child(div().h(px(1.)).my_1().bg(divider))
+                        .when(can_move_left, |c| {
+                            c.child(self.menu_action_row(
+                                "db-col-move-left",
+                                IconName::ChevronLeft,
+                                i18n_db::COL_MENU_MOVE_LEFT.get(),
+                                db_type.header,
+                                move |this, cx| {
+                                    this.move_column_relative(&c_left, -1, cx);
+                                    this.close_overlay(None, cx);
+                                },
+                                cx,
+                            ))
+                        })
+                        .when(can_move_right, |c| {
+                            c.child(self.menu_action_row(
+                                "db-col-move-right",
+                                IconName::ChevronRight,
+                                i18n_db::COL_MENU_MOVE_RIGHT.get(),
+                                db_type.header,
+                                move |this, cx| {
+                                    this.move_column_relative(&c_right, 1, cx);
+                                    this.close_overlay(None, cx);
+                                },
+                                cx,
+                            ))
+                        })
+                        .child(self.menu_action_row(
                             "db-col-hide",
                             IconName::Close,
                             i18n_db::COL_MENU_HIDE.get(),
@@ -1231,8 +1623,7 @@ impl DatabasePane {
                                 this.close_overlay(None, cx);
                             },
                             cx,
-                        ),
-                    );
+                        ));
                 }
 
                 Some(self.attach_dismiss_outside(card, cx).into_any_element())

@@ -136,12 +136,16 @@ pub(crate) enum ActiveOverlay {
     AddProperty {
         selected_type: PropertyType,
     },
-    ColumnMenu(ColumnKey),
+    ColumnMenu {
+        col: ColumnKey,
+        renaming: bool,
+    },
     StatMenu(ColumnKey),
     SelectEditor {
         path: String,
         key: String,
         multi: bool,
+        editing_option: Option<String>,
     },
     TagsEditor {
         path: String,
@@ -152,6 +156,26 @@ pub(crate) enum ActiveOverlay {
         year: i32,
         month: u32,
     },
+}
+
+#[derive(Clone, Debug)]
+pub(crate) struct DropdownItem {
+    pub label: String,
+    pub icon: Option<IconName>,
+    pub pill_color: Option<u8>,
+    pub pill_prefix: Option<&'static str>,
+    pub checked: bool,
+}
+
+pub(crate) struct ActiveDropdown {
+    pub pos: Point<Pixels>,
+    pub corner: Anchor,
+    pub width: f32,
+    pub trigger_key: SharedString,
+    pub seq: usize,
+    pub keep_open: bool,
+    pub items: Vec<DropdownItem>,
+    pub on_pick: Rc<dyn Fn(&mut DatabasePane, usize, &mut Window, &mut Context<DatabasePane>)>,
 }
 
 pub struct DatabasePane {
@@ -171,6 +195,7 @@ pub struct DatabasePane {
     pub(crate) editing_cell: Option<(String, ColumnKey)>,
     pub(crate) cell_input: Entity<InputState>,
     pub(crate) option_search_input: Entity<InputState>,
+    pub(crate) rename_input: Entity<InputState>,
     pub(crate) date_input: Entity<InputState>,
     pub(crate) prop_name_input: Entity<InputState>,
     pub(crate) filter_value_input: Entity<InputState>,
@@ -185,6 +210,8 @@ pub struct DatabasePane {
     pub(crate) overlay_anchor: Option<(Point<Pixels>, Anchor)>,
     pub(crate) overlay_trigger_key: Option<SharedString>,
     pub(crate) overlay_seq: usize,
+    pub(crate) dropdown: Option<ActiveDropdown>,
+    pub(crate) dropdown_seq: usize,
     pub(crate) anchors: Rc<RefCell<HashMap<SharedString, Bounds<Pixels>>>>,
     pub(crate) viewport_size: Rc<Cell<Size<Pixels>>>,
     pub(crate) pane_width: Rc<Cell<f32>>,
@@ -290,9 +317,110 @@ impl DatabasePane {
         let option_search_input = cx.new(|cx| {
             InputState::new(window, cx).placeholder(i18n_db::PLACEHOLDER_OPTION_SEARCH.get())
         });
-        cx.subscribe(&option_search_input, |_, _, event: &InputEvent, cx| {
-            if matches!(event, InputEvent::Change) {
-                cx.notify();
+        cx.subscribe_in(&option_search_input, window, |this, state, event: &InputEvent, window, cx| {
+            match event {
+                InputEvent::Change => cx.notify(),
+                InputEvent::PressEnter { .. } => {
+                    let query = state.read(cx).value().trim().to_owned();
+                    if query.is_empty() {
+                        return;
+                    }
+                    match this.overlay.clone() {
+                        ActiveOverlay::SelectEditor {
+                            path,
+                            key,
+                            multi,
+                            editing_option: None,
+                        } => {
+                            let row = this.rows.iter().find(|r| r.path == path);
+                            let current: Vec<String> = row
+                                .and_then(|r| r.properties.get(&key))
+                                .map(|val| match val {
+                                    CellValue::List(items) => items.clone(),
+                                    CellValue::Empty => Vec::new(),
+                                    other => {
+                                        let s = other.as_plain_text();
+                                        if s.is_empty() { Vec::new() } else { vec![s] }
+                                    }
+                                })
+                                .unwrap_or_default();
+                            let existing = this
+                                .document
+                                .property_schema(&key)
+                                .and_then(|s| {
+                                    s.options
+                                        .iter()
+                                        .find(|o| o.value.eq_ignore_ascii_case(&query))
+                                        .map(|o| o.value.clone())
+                                });
+                            if let Some(opt) = existing {
+                                this.toggle_select_option(&path, &key, &opt, multi, &current, cx);
+                            } else {
+                                this.create_and_pick_select_option(
+                                    &path, &key, &query, multi, &current, cx,
+                                );
+                            }
+                            state.update(cx, |i, cx| i.set_value(String::new(), window, cx));
+                        }
+                        ActiveOverlay::TagsEditor { path } => {
+                            let current = this
+                                .rows
+                                .iter()
+                                .find(|r| r.path == path)
+                                .map(|r| r.tags.clone())
+                                .unwrap_or_default();
+                            let matched_name = this
+                                .tag_snapshot
+                                .tags
+                                .iter()
+                                .find(|t| t.name.eq_ignore_ascii_case(&query))
+                                .map(|t| t.name.clone())
+                                .unwrap_or(query);
+                            let mut next = current;
+                            if let Some(pos) = next
+                                .iter()
+                                .position(|t| t.eq_ignore_ascii_case(&matched_name))
+                            {
+                                next.remove(pos);
+                            } else {
+                                next.push(matched_name);
+                            }
+                            cx.emit(DatabaseEvent::UpdateTags {
+                                path,
+                                next_tags: next,
+                            });
+                            state.update(cx, |i, cx| i.set_value(String::new(), window, cx));
+                            cx.notify();
+                        }
+                        _ => {}
+                    }
+                }
+                _ => {}
+            }
+        })
+        .detach();
+
+        let rename_input = cx.new(|cx| InputState::new(window, cx));
+        cx.subscribe_in(&rename_input, window, |this, state, event: &InputEvent, window, cx| {
+            if matches!(event, InputEvent::PressEnter { .. }) {
+                let raw = state.read(cx).value().trim().to_owned();
+                match this.overlay.clone() {
+                    ActiveOverlay::SelectEditor {
+                        path,
+                        key,
+                        editing_option: Some(old_val),
+                        ..
+                    } => {
+                        this.rename_schema_option(&path, &key, &old_val, &raw, window, cx);
+                    }
+                    ActiveOverlay::ColumnMenu {
+                        col: ColumnKey::Property(key),
+                        renaming: true,
+                    } => {
+                        this.rename_property_label(&key, &raw, window, cx);
+                    }
+                    _ => {}
+                }
             }
         })
         .detach();
@@ -391,6 +519,7 @@ impl DatabasePane {
             editing_cell: None,
             cell_input,
             option_search_input,
+            rename_input,
             date_input,
             prop_name_input,
             filter_value_input,
@@ -405,6 +534,8 @@ impl DatabasePane {
             overlay_anchor: None,
             overlay_trigger_key: None,
             overlay_seq: 0,
+            dropdown: None,
+            dropdown_seq: 0,
             anchors: Rc::new(RefCell::new(HashMap::new())),
             viewport_size: Rc::new(Cell::new(Size::default())),
             pane_width: Rc::new(Cell::new(0.0)),
@@ -571,6 +702,7 @@ impl DatabasePane {
         self.overlay = next;
         self.overlay_anchor = Some(anchor);
         self.overlay_trigger_key = Some(trigger_key.to_owned().into());
+        self.dropdown = None;
         cx.notify();
     }
 
@@ -578,11 +710,58 @@ impl DatabasePane {
         self.overlay = ActiveOverlay::None;
         self.overlay_anchor = None;
         self.overlay_trigger_key = None;
+        self.dropdown = None;
         self.filter_editing_idx = None;
         if let Some(window) = window {
             self.focus_handle.focus(window, cx);
         }
         cx.notify();
+    }
+
+    pub(crate) fn open_dropdown_from_anchor(
+        &mut self,
+        trigger_key: &str,
+        min_width: f32,
+        keep_open: bool,
+        items: Vec<DropdownItem>,
+        on_pick: impl Fn(&mut Self, usize, &mut Window, &mut Context<Self>) + 'static,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(existing) = &self.dropdown
+            && existing.trigger_key.as_ref() == trigger_key
+        {
+            self.dropdown = None;
+            cx.notify();
+            return;
+        }
+        let (pos, corner, width) = if let Some(b) = self.anchors.borrow().get(trigger_key).copied()
+        {
+            (
+                point(b.left(), b.bottom() + px(4.)),
+                Anchor::TopLeft,
+                f32::from(b.size.width).max(min_width),
+            )
+        } else {
+            (point(px(180.), px(140.)), Anchor::TopLeft, min_width)
+        };
+        self.dropdown_seq = self.dropdown_seq.wrapping_add(1);
+        self.dropdown = Some(ActiveDropdown {
+            pos,
+            corner,
+            width,
+            trigger_key: trigger_key.to_owned().into(),
+            seq: self.dropdown_seq,
+            keep_open,
+            items,
+            on_pick: Rc::new(on_pick),
+        });
+        cx.notify();
+    }
+
+    pub(crate) fn close_dropdown(&mut self, cx: &mut Context<Self>) {
+        if self.dropdown.take().is_some() {
+            cx.notify();
+        }
     }
 
     pub(crate) fn recompute_query(&mut self) {
@@ -629,16 +808,30 @@ impl DatabasePane {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.start_editing_cell_with_initial(path, col, None, window, cx);
+    }
+
+    pub(crate) fn start_editing_cell_with_initial(
+        &mut self,
+        path: &str,
+        col: &ColumnKey,
+        initial_override: Option<String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if !col.is_writable() || matches!(col, ColumnKey::BuiltIn(BuiltInColumn::Tags)) {
             return;
         }
         let ty = self.document.column_type(col);
-        let initial = self
-            .rows
-            .iter()
-            .find(|r| r.path == path)
-            .map(|r| r.cell_value(col, Some(ty)).as_plain_text())
-            .unwrap_or_default();
+        let initial = match initial_override {
+            Some(s) => s,
+            None => self
+                .rows
+                .iter()
+                .find(|r| r.path == path)
+                .map(|r| r.cell_value(col, Some(ty)).as_plain_text())
+                .unwrap_or_default(),
+        };
         self.editing_cell = Some((path.to_owned(), col.clone()));
         self.cell_input.update(cx, |input, cx| {
             input.set_value(initial, window, cx);
@@ -698,6 +891,7 @@ impl DatabasePane {
                 path: path.to_owned(),
                 key: key.to_owned(),
                 multi,
+                editing_option: None,
             },
             cx,
         );
@@ -856,6 +1050,132 @@ impl DatabasePane {
         }
     }
 
+    pub(crate) fn set_schema_option_color(
+        &mut self,
+        key: &str,
+        option: &str,
+        color: u8,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(schema) = self.document.property_schema_mut(key)
+            && let Some(opt) = schema.options.iter_mut().find(|o| o.value == option)
+        {
+            opt.color = color;
+            self.recompute_query();
+            self.emit_document_change(cx);
+            cx.notify();
+        }
+    }
+
+    pub(crate) fn rename_schema_option(
+        &mut self,
+        path: &str,
+        key: &str,
+        old_val: &str,
+        new_val: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let trimmed = new_val.trim();
+        if !trimmed.is_empty()
+            && trimmed != old_val
+            && let Some(schema) = self.document.property_schema_mut(key)
+        {
+            let dup = schema
+                .options
+                .iter()
+                .any(|o| o.value != old_val && o.value.eq_ignore_ascii_case(trimmed));
+            if !dup {
+                if let Some(opt) = schema.options.iter_mut().find(|o| o.value == old_val) {
+                    opt.value = trimmed.to_owned();
+                }
+                if let Some(row) = self.rows.iter().find(|r| r.path == path)
+                    && let Some(cur) = row.properties.get(key)
+                {
+                    match cur {
+                        CellValue::Text(s) if s == old_val => {
+                            cx.emit(DatabaseEvent::SetProperty {
+                                path: path.to_owned(),
+                                key: key.to_owned(),
+                                value: CellValue::Text(trimmed.to_owned()),
+                            });
+                        }
+                        CellValue::List(items) if items.iter().any(|x| x == old_val) => {
+                            let next: Vec<String> = items
+                                .iter()
+                                .map(|x| {
+                                    if x == old_val {
+                                        trimmed.to_owned()
+                                    } else {
+                                        x.clone()
+                                    }
+                                })
+                                .collect();
+                            cx.emit(DatabaseEvent::SetProperty {
+                                path: path.to_owned(),
+                                key: key.to_owned(),
+                                value: CellValue::List(next),
+                            });
+                        }
+                        _ => {}
+                    }
+                }
+                self.recompute_query();
+                self.emit_document_change(cx);
+            }
+        }
+        if let ActiveOverlay::SelectEditor {
+            editing_option, ..
+        } = &mut self.overlay
+        {
+            *editing_option = None;
+        }
+        self.option_search_input
+            .update(cx, |i, cx| i.focus(window, cx));
+        cx.notify();
+    }
+
+    pub(crate) fn rename_property_label(
+        &mut self,
+        key: &str,
+        new_label: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let trimmed = new_label.trim();
+        if let Some(schema) = self.document.property_schema_mut(key) {
+            schema.label = if trimmed.is_empty() || trimmed == schema.key {
+                None
+            } else {
+                Some(trimmed.to_owned())
+            };
+            self.recompute_query();
+            self.emit_document_change(cx);
+        }
+        self.close_overlay(Some(window), cx);
+    }
+
+    pub(crate) fn move_column_relative(
+        &mut self,
+        col: &ColumnKey,
+        delta: isize,
+        cx: &mut Context<Self>,
+    ) {
+        let cols = &mut self.document.active_view_mut().columns;
+        let Some(idx) = cols.iter().position(|c| &c.key == col) else {
+            return;
+        };
+        if idx == 0 {
+            return;
+        }
+        let target = (idx as isize + delta).clamp(1, cols.len().saturating_sub(1) as isize) as usize;
+        if target != idx {
+            cols.swap(idx, target);
+            self.emit_document_change(cx);
+            cx.notify();
+        }
+    }
+
     pub(crate) fn set_single_sort(
         &mut self,
         col: ColumnKey,
@@ -964,6 +1284,7 @@ impl DatabasePane {
         let next_path = self.rows[flat_rows[next_r]].path.clone();
         let next_col = cols[next_c].key.clone();
         self.reveal_column(next_c);
+        self.reveal_row(next_r, DbType::from_cx(cx));
         self.select_cell(next_path, next_col, window, cx);
     }
 
@@ -984,12 +1305,26 @@ impl DatabasePane {
             return;
         }
 
+        if self.editing_cell.is_some() && key == "tab" {
+            cx.stop_propagation();
+            let val = self.cell_input.read(cx).value().to_string();
+            self.commit_cell_edit(val, false, window, cx);
+            let d = if ev.keystroke.modifiers.shift { -1 } else { 1 };
+            self.move_selection(0, d, window, cx);
+            return;
+        }
+
         if key == "escape" {
             if self.editing_cell.is_some() {
                 self.editing_cell = None;
                 self.focus_handle.focus(window, cx);
                 cx.stop_propagation();
                 cx.notify();
+                return;
+            }
+            if self.dropdown.is_some() {
+                self.close_dropdown(cx);
+                cx.stop_propagation();
                 return;
             }
             if self.overlay != ActiveOverlay::None {
@@ -1043,6 +1378,27 @@ impl DatabasePane {
                 cx.stop_propagation();
                 let d = if ev.keystroke.modifiers.shift { -1 } else { 1 };
                 self.move_selection(0, d, window, cx);
+            }
+            "backspace" | "delete" => {
+                if let Some((path, col)) = self.selected_cell.clone() {
+                    cx.stop_propagation();
+                    match &col {
+                        ColumnKey::Property(prop_key) => {
+                            cx.emit(DatabaseEvent::SetProperty {
+                                path,
+                                key: prop_key.clone(),
+                                value: CellValue::Empty,
+                            });
+                        }
+                        ColumnKey::BuiltIn(BuiltInColumn::Tags) => {
+                            cx.emit(DatabaseEvent::UpdateTags {
+                                path,
+                                next_tags: Vec::new(),
+                            });
+                        }
+                        _ => {}
+                    }
+                }
             }
             "enter" | "f2" => {
                 if let Some((path, col)) = self.selected_cell.clone() {
@@ -1116,7 +1472,33 @@ impl DatabasePane {
                     }
                 }
             }
-            _ => {}
+            _ => {
+                if !ev.keystroke.modifiers.control
+                    && !ev.keystroke.modifiers.alt
+                    && !ev.keystroke.modifiers.platform
+                    && let Some(ch) = ev.keystroke.key_char.as_deref()
+                    && !ch.is_empty()
+                    && !ch.chars().all(char::is_control)
+                    && let Some((path, col)) = self.selected_cell.clone()
+                {
+                    let ty = self.document.column_type(&col);
+                    if matches!(col, ColumnKey::Property(_))
+                        && matches!(
+                            ty,
+                            PropertyType::Text | PropertyType::Number | PropertyType::Url
+                        )
+                    {
+                        cx.stop_propagation();
+                        self.start_editing_cell_with_initial(
+                            &path,
+                            &col,
+                            Some(ch.to_owned()),
+                            window,
+                            cx,
+                        );
+                    }
+                }
+            }
         }
     }
 
@@ -1524,6 +1906,23 @@ impl Render for DatabasePane {
             .into_any_element()
         });
 
+        // 5. Nested Dropdown Overlay (priority above popover)
+        let dropdown = self.render_dropdown(cx).map(|(pos, corner, seq, card)| {
+            deferred(
+                anchored()
+                    .position(pos)
+                    .anchor(corner)
+                    .snap_to_window_with_margin(px(8.))
+                    .child(popover_enter(
+                        div().child(card),
+                        ("db-drop-anim", seq),
+                        crate::ui::PopoverDirection::Down,
+                    )),
+            )
+            .with_priority(gpui_kit::base::POPUP_PRIORITY + 1)
+            .into_any_element()
+        });
+
         let pane_width_cell = self.pane_width.clone();
         let last_pane_w = self.last_measured_pane_w;
         let weak_pane = cx.weak_entity();
@@ -1577,6 +1976,7 @@ impl Render for DatabasePane {
                     .when_some(find_bar, |container, bar| container.child(bar)),
             )
             .when_some(overlay, |root, modal| root.child(modal))
+            .when_some(dropdown, |root, drop| root.child(drop))
             .into_any_element()
     }
 }

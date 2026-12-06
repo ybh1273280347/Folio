@@ -21,12 +21,19 @@ pub const BTN_OPEN_SPLIT: BiText = BiText::new("打开", "Open");
 pub const OPEN_SPLIT_TOOLTIP: BiText = BiText::new("在右侧分栏阅读", "Open in Split Pane");
 pub const OPEN_TAB_TOOLTIP: BiText = BiText::new("在主标签页打开", "Open in Main Tab");
 
-pub const FILTER_LOGIC_AND: BiText = BiText::new("满足所有条件 (且)", "Match all (AND)");
-pub const FILTER_LOGIC_OR: BiText = BiText::new("满足任一条件 (或)", "Match any (OR)");
-pub const BTN_ADD_FILTER: BiText = BiText::new("+ 添加筛选条件", "+ Add filter");
-pub const BTN_CLEAR_FILTERS: BiText = BiText::new("清空筛选", "Clear all");
-pub const BTN_ADD_SORT: BiText = BiText::new("+ 添加排序规则", "+ Add sort");
-pub const BTN_CLEAR_SORTS: BiText = BiText::new("清除排序", "Clear sorts");
+pub const LOGIC_ALL: BiText = BiText::new("所有", "all");
+pub const LOGIC_ANY: BiText = BiText::new("任一", "any");
+pub const BOOL_TRUE: BiText = BiText::new("已勾选", "Checked");
+pub const BOOL_FALSE: BiText = BiText::new("未勾选", "Unchecked");
+pub const PLACEHOLDER_PICK_OPTION: BiText = BiText::new("选择…", "Select…");
+pub const BTN_ADD_FILTER: BiText = BiText::new("+ 添加条件", "+ Add filter");
+pub const BTN_CLEAR_FILTERS: BiText = BiText::new("清空", "Clear");
+pub const BTN_ADD_SORT: BiText = BiText::new("+ 添加排序", "+ Add sort");
+pub const BTN_CLEAR_SORTS: BiText = BiText::new("清空", "Clear");
+pub const BTN_SHOW_ALL: BiText = BiText::new("全部显示", "Show all");
+pub const BTN_HIDE_ALL: BiText = BiText::new("全部隐藏", "Hide all");
+pub const BTN_COLLAPSE_ALL: BiText = BiText::new("全部折叠", "Collapse all");
+pub const BTN_EXPAND_ALL: BiText = BiText::new("全部展开", "Expand all");
 pub const SORT_ASC: BiText = BiText::new("升序", "Asc");
 pub const SORT_DESC: BiText = BiText::new("降序", "Desc");
 pub const GROUP_NONE: BiText = BiText::new("不分组", "No grouping");
@@ -39,23 +46,22 @@ pub const PLACEHOLDER_DATE: BiText = BiText::new("YYYY-MM-DD", "YYYY-MM-DD");
 pub const PLACEHOLDER_TEXT_EDIT: BiText = BiText::new("输入值，回车保存…", "Enter value…");
 
 pub const BTN_TODAY: BiText = BiText::new("今天", "Today");
-pub const BTN_TOMORROW: BiText = BiText::new("明天", "Tomorrow");
-pub const BTN_NEXT_WEEK: BiText = BiText::new("+7天", "+7d");
-pub const BTN_CLEAR: BiText = BiText::new("清空", "Clear");
+pub const BTN_CLEAR: BiText = BiText::new("清除", "Clear");
 pub const BTN_CREATE: BiText = BiText::new("创建", "Create");
+pub const BTN_CONFIRM: BiText = BiText::new("确认", "Done");
 pub const BTN_CANCEL: BiText = BiText::new("取消", "Cancel");
 
 pub const COL_MENU_SORT_ASC: BiText = BiText::new("升序排列", "Sort Ascending");
 pub const COL_MENU_SORT_DESC: BiText = BiText::new("降序排列", "Sort Descending");
 pub const COL_MENU_GROUP_BY: BiText = BiText::new("按此列分组", "Group by This Field");
+pub const COL_MENU_TYPE: BiText = BiText::new("类型", "Type");
+pub const COL_MENU_RENAME: BiText = BiText::new("重命名", "Rename");
+pub const COL_MENU_MOVE_LEFT: BiText = BiText::new("左移", "Move Left");
+pub const COL_MENU_MOVE_RIGHT: BiText = BiText::new("右移", "Move Right");
 pub const COL_MENU_HIDE: BiText = BiText::new("隐藏列", "Hide Field");
-pub const COL_MENU_CHANGE_TYPE: BiText = BiText::new("更改类型", "Change Type");
+pub const OPT_DELETE: BiText = BiText::new("删除选项", "Delete option");
 
-pub const EMPTY_ROWS: BiText = BiText::new("当前条件下暂无文档", "No matching documents");
-pub const EMPTY_ROWS_DESC: BiText = BiText::new(
-    "尝试调整筛选或搜索条件，或者直接新建一篇笔记。",
-    "Adjust your filters or search query, or create a new note.",
-);
+pub const EMPTY_ROWS: BiText = BiText::new("暂无文档", "No documents");
 pub const PARSE_ERROR_PREFIX: BiText = BiText::new("无法解析 .base 文件：", "Failed to parse .base file: ");
 
 pub fn row_height_label(height: RowHeight) -> &'static str {
@@ -70,25 +76,17 @@ pub fn row_height_label(height: RowHeight) -> &'static str {
 }
 
 pub fn doc_count_label(shown: usize, total: usize) -> String {
-    row_count_summary(shown, total)
+    if shown == total {
+        format!("{total}")
+    } else {
+        format!("{shown}/{total}")
+    }
 }
 
-pub fn row_count_summary(filtered: usize, total: usize) -> String {
+pub fn filter_logic_sentence() -> (&'static str, &'static str) {
     match locale() {
-        Locale::ZhCn => {
-            if filtered == total {
-                format!("{total} 篇文档")
-            } else {
-                format!("{filtered} / {total} 篇文档")
-            }
-        }
-        Locale::En => {
-            if filtered == total {
-                format!("{total} docs")
-            } else {
-                format!("{filtered} / {total} docs")
-            }
-        }
+        Locale::ZhCn => ("符合以下", "条件"),
+        Locale::En => ("Match", "of"),
     }
 }
 

@@ -146,6 +146,47 @@ impl DatabasePane {
         self.hx = self.hx.clamp(0.0, max_hx);
     }
 
+    pub(crate) fn reveal_row(&mut self, flat_row_idx: usize, db_type: DbType) {
+        let view = self.document.active_view();
+        let row_h = db_type.row_h(view.row_height);
+        let group_h = db_type.group_h;
+        let show_groups = view.group_by.is_some() || self.query_result.groups.len() > 1;
+
+        let mut y = 0.0_f32;
+        let mut seen = 0usize;
+        let mut target_top = None;
+        for group in &self.query_result.groups {
+            if show_groups {
+                if view.collapsed_groups.contains(&group.key) {
+                    y += group_h;
+                    continue;
+                }
+                y += group_h;
+            }
+            if flat_row_idx < seen + group.row_indices.len() {
+                target_top = Some(y + (flat_row_idx - seen) as f32 * row_h);
+                break;
+            }
+            seen += group.row_indices.len();
+            y += group.row_indices.len() as f32 * row_h;
+        }
+        let Some(top) = target_top else {
+            return;
+        };
+        let scroll_y = f32::from(-self.table_scroll.offset().y).max(0.0);
+        let viewport_h = f32::from(self.table_scroll.bounds().size.height);
+        if viewport_h <= 1.0 {
+            return;
+        }
+        if top < scroll_y {
+            self.table_scroll.set_offset(gpui::point(px(0.), px(-top)));
+        } else if top + row_h > scroll_y + viewport_h {
+            let next_y = (top + row_h - viewport_h).max(0.0);
+            self.table_scroll
+                .set_offset(gpui::point(px(0.), px(-next_y)));
+        }
+    }
+
     pub(crate) fn render_floating_find_bar(
         &self,
         db_type: DbType,
@@ -367,7 +408,10 @@ impl DatabasePane {
                     this.toggle_anchored_overlay(
                         &th_key,
                         false,
-                        ActiveOverlay::ColumnMenu(menu_col.clone()),
+                        ActiveOverlay::ColumnMenu {
+                            col: menu_col.clone(),
+                            renaming: false,
+                        },
                         cx,
                     );
                 }))
@@ -545,14 +589,8 @@ impl DatabasePane {
                         div()
                             .text_size(px(db_type.body))
                             .font_medium()
-                            .text_color(text_color)
-                            .child(i18n_db::EMPTY_ROWS.get()),
-                    )
-                    .child(
-                        div()
-                            .text_size(px(db_type.meta))
                             .text_color(muted)
-                            .child(i18n_db::EMPTY_ROWS_DESC.get()),
+                            .child(i18n_db::EMPTY_ROWS.get()),
                     ),
             );
         } else {
@@ -834,22 +872,14 @@ impl DatabasePane {
         let render_stat_cell = |col: &ColumnConfig,
                                 idx: usize,
                                 col_w: f32,
-                                is_primary: bool,
                                 cx: &mut Context<Self>|
          -> AnyElement {
             let stat_val = self.query_result.stats.get(&col.key).cloned();
             let stat_col = col.key.clone();
             let stat_key = format!("stat:{}", col.key.as_str());
-            let label = if let Some(val) = stat_val {
-                format!("{} {val}", i18n_db::stat_label(col.stat))
-            } else if is_primary {
-                i18n_db::row_count_summary(
-                    self.query_result.filtered_rows,
-                    self.query_result.total_rows,
-                )
-            } else {
-                String::new()
-            };
+            let label = stat_val
+                .map(|val| format!("{} {val}", i18n_db::stat_label(col.stat)))
+                .unwrap_or_default();
             div()
                 .id(SharedString::from(format!("db-stat-{idx}")))
                 .relative()
@@ -897,7 +927,7 @@ impl DatabasePane {
                         .flex_shrink_0()
                         .bg(header_bg)
                         .shadow(frozen_seam_shadow(hx > 0.5))
-                        .child(render_stat_cell(&cols[0], 0, frozen_w, true, cx)),
+                        .child(render_stat_cell(&cols[0], 0, frozen_w, cx)),
                 )
             })
             .child(
@@ -908,13 +938,12 @@ impl DatabasePane {
                         .items_center()
                         .ml(px(-hx))
                         .children(scroll_cols.iter().enumerate().map(|(i, col)| {
-                            let is_prim = !freeze_first && i == 0;
-                            let w = if is_prim {
+                            let w = if !freeze_first && i == 0 {
                                 col.width.max(140.0)
                             } else {
                                 col.width.max(MIN_COL_W)
                             };
-                            render_stat_cell(col, i + scroll_start, w, is_prim, cx)
+                            render_stat_cell(col, i + scroll_start, w, cx)
                         })),
                 ),
             );
