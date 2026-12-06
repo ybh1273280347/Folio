@@ -1,28 +1,25 @@
 use super::{BiText, Locale, locale};
-use crate::database::model::{BuiltInColumn, ColumnStat, FilterOp, PropertyType};
+use crate::database::model::{BuiltInColumn, ColumnStat, FilterOp, PropertyType, RowHeight};
 
 pub const TAB_TITLE: BiText = BiText::new("数据库视图", "Database View");
 pub const TOOLTIP_OPEN_PROJECT_DB: BiText =
     BiText::new("以数据库视图浏览项目", "Browse Project as Database View");
-pub const INSTANT_BANNER_PREFIX: BiText = BiText::new("即时视图：", "Instant view: ");
 pub const BTN_SAVE_AS_BASE: BiText = BiText::new("保存为 .base", "Save as .base");
 
-pub const VIEW_TABLE: BiText = BiText::new("表格", "Table");
-pub const VIEW_KANBAN: BiText = BiText::new("看板", "Kanban");
-pub const BTN_ADD_VIEW: BiText = BiText::new("+ 视图", "+ View");
-pub const BTN_ADD_VIEW_TABLE: BiText = BiText::new("新建表格视图", "New Table View");
-pub const BTN_ADD_VIEW_KANBAN: BiText = BiText::new("新建看板视图", "New Kanban View");
-pub const BTN_DELETE_VIEW: BiText = BiText::new("删除当前视图", "Delete Current View");
-
 pub const SEARCH_PLACEHOLDER: BiText = BiText::new("搜索文档或属性…", "Search documents or properties…");
+pub const BTN_SEARCH_TOOLTIP: BiText = BiText::new("表内搜索 (Ctrl+F)", "Find in Table (Ctrl+F)");
+pub const FIND_NO_RESULTS: BiText = BiText::new("无结果", "No matches");
+pub const BTN_REFRESH: BiText = BiText::new("刷新数据", "Refresh");
 pub const BTN_FILTER: BiText = BiText::new("筛选", "Filter");
 pub const BTN_SORT: BiText = BiText::new("排序", "Sort");
 pub const BTN_GROUP: BiText = BiText::new("分组", "Group");
 pub const BTN_COLUMNS: BiText = BiText::new("字段", "Fields");
+pub const BTN_ROW_HEIGHT: BiText = BiText::new("行高", "Row Height");
 pub const BTN_NEW_NOTE: BiText = BiText::new("新建笔记", "New Note");
-pub const BTN_ADD_PROPERTY: BiText = BiText::new("+ 添加属性", "+ Add Property");
-pub const BTN_OPEN_SPLIT: BiText = BiText::new("分栏", "Split");
-pub const BTN_OPEN_TAB: BiText = BiText::new("打开", "Open");
+pub const BTN_ADD_PROPERTY: BiText = BiText::new("添加属性", "Add Property");
+pub const BTN_OPEN_SPLIT: BiText = BiText::new("打开", "Open");
+pub const OPEN_SPLIT_TOOLTIP: BiText = BiText::new("在右侧分栏阅读", "Open in Split Pane");
+pub const OPEN_TAB_TOOLTIP: BiText = BiText::new("在主标签页打开", "Open in Main Tab");
 
 pub const FILTER_LOGIC_AND: BiText = BiText::new("满足所有条件 (且)", "Match all (AND)");
 pub const FILTER_LOGIC_OR: BiText = BiText::new("满足任一条件 (或)", "Match any (OR)");
@@ -54,25 +51,27 @@ pub const COL_MENU_GROUP_BY: BiText = BiText::new("按此列分组", "Group by T
 pub const COL_MENU_HIDE: BiText = BiText::new("隐藏列", "Hide Field");
 pub const COL_MENU_CHANGE_TYPE: BiText = BiText::new("更改类型", "Change Type");
 
-pub const KANBAN_GROUP_FIELD: BiText = BiText::new("分栏字段", "Group By");
-pub const KANBAN_EMPTY_NO_SELECT_TITLE: BiText =
-    BiText::new("当前还没有用于看板分栏的单选/状态字段", "No Select/Status field for Kanban yet");
-pub const KANBAN_EMPTY_NO_SELECT_DESC: BiText = BiText::new(
-    "你可以一键创建标准「status」状态列（待办 / 进行中 / 已完成），或按文件夹 / 文件类型分栏。",
-    "Create a standard 'status' field (To Do / In Progress / Done), or group by Folder / Type.",
-);
-pub const KANBAN_CREATE_STATUS_BTN: BiText =
-    BiText::new("创建状态列（待办 / 进行中 / 已完成）", "Create Status Field (To Do / In Progress / Done)");
-pub const KANBAN_ADD_GROUP: BiText = BiText::new("+ 新建分组", "+ Add Group");
-pub const KANBAN_READONLY_DRAG_HINT: BiText = BiText::new(
-    "当前按只读内置字段分栏，不支持拖拽改值",
-    "Grouping by a read-only field; drag-to-move is disabled",
-);
-pub const KANBAN_CARD_FIELDS: BiText = BiText::new("卡片字段", "Card Fields");
-pub const KANBAN_UNSET: BiText = BiText::new("未设置", "Unset");
-
 pub const EMPTY_ROWS: BiText = BiText::new("当前条件下暂无文档", "No matching documents");
+pub const EMPTY_ROWS_DESC: BiText = BiText::new(
+    "尝试调整筛选或搜索条件，或者直接新建一篇笔记。",
+    "Adjust your filters or search query, or create a new note.",
+);
 pub const PARSE_ERROR_PREFIX: BiText = BiText::new("无法解析 .base 文件：", "Failed to parse .base file: ");
+
+pub fn row_height_label(height: RowHeight) -> &'static str {
+    match (locale(), height) {
+        (Locale::ZhCn, RowHeight::Compact) => "紧凑",
+        (Locale::ZhCn, RowHeight::Standard) => "标准",
+        (Locale::ZhCn, RowHeight::Comfortable) => "舒适",
+        (Locale::En, RowHeight::Compact) => "Compact",
+        (Locale::En, RowHeight::Standard) => "Standard",
+        (Locale::En, RowHeight::Comfortable) => "Comfortable",
+    }
+}
+
+pub fn doc_count_label(shown: usize, total: usize) -> String {
+    row_count_summary(shown, total)
+}
 
 pub fn row_count_summary(filtered: usize, total: usize) -> String {
     match locale() {

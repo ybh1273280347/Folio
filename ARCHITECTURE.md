@@ -29,7 +29,7 @@ flowchart LR
 | Markdown 编辑、内容扩展与导出 | [markdown/](src/markdown/) | `pane` 管编辑、选区、大纲、`[[` 快捷插链与面板交互，`links` 负责 Markdown 链接提取、相对路径自动重构与 SQLite 反链索引，`extensions` 提供编辑器、AI 和批注共用的公式与 Callout 扩展，`pdf` 消费 GPUI 文档绘制操作。通用块模型与输入行为在 [vendored 编辑器](vendor/gpui-kit-markdown-editor/)。 |
 | 公式、Mermaid、SVG 和字体 | [math.rs](src/math.rs)、[math_layout.rs](src/math_layout.rs)、[mermaid.rs](src/mermaid.rs)、[svg/](src/svg/) | 公式排版和图表各自维护渲染生命周期。通用 SVG 字节清理、兼容预处理与 `usvg` 字体配置由 `svg` 提供，图片、Draw.io、Mermaid 与 PDF 出口按需要直接调用。 |
 | 原生知识画布 | [canvas/](src/canvas/)、[workspace/documents/canvas_links.rs](src/workspace/documents/canvas_links.rs) | `canvas` 管理 `.canvas` 模型、交互、树布局、撤销和导出。Workspace 管理共享草稿、文件移动、文档跳转和反链刷新。 |
-| 文档管理型数据库 | [database/](src/database/)、[workspace/database.rs](src/workspace/database.rs) | `database` 管理 `.base` 视图文件模型、查询引擎（筛选/排序/分组/统计）、虚拟化表格视图和跨列拖拽看板视图。Workspace 管理属性索引、Markdown Frontmatter 无损写回、非 Markdown 属性持久化、即时文件夹/项目视图与文档分栏联动。 |
+| 文档管理型数据库 | [database/](src/database/)、[workspace/database.rs](src/workspace/database.rs) | `database` 管理 `.base` 视图文件模型、查询引擎（筛选/排序/分组/统计）和响应式表格视图。Workspace 管理属性索引、Markdown Frontmatter 无损写回、非 Markdown 属性持久化、即时文件夹/项目视图与文档分栏联动。 |
 | 知识图谱 | [graph/](src/graph/)、[workspace/graph.rs](src/workspace/graph.rs) | 图谱从 Markdown 和画布各自的索引查询接口读取同一份 SQLite 快照，负责节点、边、过滤、布局和工具查询。工作区图谱模块统一维护全局与局部窗格，协调数据刷新和文档跳转。 |
 | 文件预览与 Draw.io | [pdf.rs](src/pdf.rs)、[image/](src/image/)、[drawio/](src/drawio/)、[web_view/](src/web_view/) | PDF 与图片各自管理查看器，Draw.io 拥有图表读写、画布通信与导出。WebView2 宿主与本地资源映射由 `web_view` 提供，轻量 HTML 预览也在这里。 |
 | 编译与构建预览 | [build/](src/build/)、[workspace/build.rs](src/workspace/build.rs) | `build` 提供公共的构建结果、LaTeX 执行和后台批量策略。Workspace 的构建模块协调草稿保存，管理前台任务、日志和已发布的 PDF 预览。Markdown、图片各自生成 PDF，通过共享的构建结果回到前台。 |

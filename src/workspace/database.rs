@@ -379,9 +379,6 @@ impl Workspace {
             DatabaseEvent::Focus => {
                 self.documents.clear_reading_focus();
             }
-            DatabaseEvent::Notice(msg) => {
-                self.report(msg.clone(), cx);
-            }
         }
         cx.notify();
     }

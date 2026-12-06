@@ -1,9 +1,12 @@
-//! Virtualized GPUI table grid with frozen primary column, column resizing,
-//! collapsible groups, bottom stat bar, and inline note creation.
+//! Virtualized GPUI table grid with adaptive frozen primary column,
+//! interactive horizontal scrollbar, column resizing, animated collapsible groups,
+//! bottom stat bar, floating find bar, and inline note creation.
+
+use std::{cell::Cell, rc::Rc};
 
 use gpui::{
-    DispatchPhase, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ScrollDelta,
-    ScrollEvent, canvas,
+    Bounds, BoxShadow, DispatchPhase, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
+    Pixels, ScrollDelta, ScrollEvent, canvas, hsla,
 };
 use gpui_kit::{
     assets::IconName,
@@ -20,20 +23,19 @@ use gpui_kit::{
 use super::{
     cell_editor::{column_icon, column_label, render_colored_pill},
     model::{BuiltInColumn, ColumnConfig, ColumnKey},
-    pane::{ActiveOverlay, DatabasePane},
+    pane::{ActiveOverlay, DatabasePane, DbType},
     query::UNSET_GROUP_KEY,
 };
 use crate::{
     i18n::database as i18n_db,
     theme::palette as active_palette,
-    ui::scrollbar_vertical,
+    ui::{popover_card, popover_enter, scrollbar_vertical},
 };
 
-const ROW_H: f32 = 34.0;
-const HEADER_H: f32 = 34.0;
-const FOOTER_H: f32 = 30.0;
-const ADD_PROP_W: f32 = 108.0;
-const MIN_COL_W: f32 = 80.0;
+const ADD_PROP_W: f32 = 112.0;
+const MIN_COL_W: f32 = 84.0;
+const FREEZE_MIN_VIEWPORT_W: f32 = 420.0;
+const HSCROLL_LANE_H: f32 = 14.0;
 
 enum TableEntry {
     GroupHeader {
@@ -80,38 +82,195 @@ impl DatabasePane {
         out
     }
 
+    fn measured_viewport_width(&self) -> f32 {
+        let w = f32::from(self.viewport_size.get().width);
+        if w > 1.0 {
+            return w;
+        }
+        let pw = self.pane_width.get();
+        if pw > 1.0 {
+            return pw;
+        }
+        640.0
+    }
+
+    fn compute_table_layout(
+        &self,
+        cols: &[ColumnConfig],
+        viewport_w: f32,
+    ) -> (bool, f32, usize, f32, f32, f32) {
+        let freeze_first = viewport_w >= FREEZE_MIN_VIEWPORT_W && !cols.is_empty();
+        let (frozen_w, scroll_start) = if freeze_first {
+            let max_frozen = (viewport_w * 0.44).max(150.0);
+            let fw = cols[0].width.max(140.0).min(max_frozen);
+            (fw, 1usize)
+        } else {
+            (0.0, 0usize)
+        };
+        let scroll_cols = &cols[scroll_start..];
+        let total_scroll_w: f32 =
+            scroll_cols.iter().map(|c| c.width.max(MIN_COL_W)).sum::<f32>() + ADD_PROP_W;
+        let avail_scroll_w = (viewport_w - frozen_w).max(80.0);
+        let max_hx = (total_scroll_w - avail_scroll_w).max(0.0);
+        (
+            freeze_first,
+            frozen_w,
+            scroll_start,
+            total_scroll_w,
+            avail_scroll_w,
+            max_hx,
+        )
+    }
+
+    pub(crate) fn reveal_column(&mut self, col_idx: usize) {
+        let cols = self.visible_table_columns();
+        if col_idx >= cols.len() {
+            return;
+        }
+        let viewport_w = self.measured_viewport_width();
+        let (freeze_first, _, scroll_start, _, avail_scroll_w, max_hx) =
+            self.compute_table_layout(&cols, viewport_w);
+        if freeze_first && col_idx == 0 {
+            return;
+        }
+        let mut x = 0.0_f32;
+        for col in &cols[scroll_start..col_idx] {
+            x += col.width.max(MIN_COL_W);
+        }
+        let w = cols[col_idx].width.max(MIN_COL_W);
+        if x < self.hx {
+            self.hx = x;
+        } else if x + w > self.hx + avail_scroll_w {
+            self.hx = x + w - avail_scroll_w;
+        }
+        self.hx = self.hx.clamp(0.0, max_hx);
+    }
+
+    pub(crate) fn render_floating_find_bar(
+        &self,
+        db_type: DbType,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        if !self.find_open {
+            return None;
+        }
+        let palette = active_palette();
+        let text_color = gpui_kit::rgb(palette.text);
+        let muted = gpui_kit::rgb(palette.muted);
+        let danger = gpui_kit::rgb(palette.danger);
+        let viewport_w = self.measured_viewport_width();
+        let bar_w = (viewport_w - 24.0).clamp(200.0, 290.0);
+        let has_query = !self.search_query.trim().is_empty();
+        let count_text = if !has_query {
+            String::new()
+        } else if self.query_result.filtered_rows == 0 {
+            i18n_db::FIND_NO_RESULTS.get().to_owned()
+        } else {
+            format!(
+                "{}/{}",
+                self.query_result.filtered_rows, self.query_result.total_rows
+            )
+        };
+        let count_color = if has_query && self.query_result.filtered_rows == 0 {
+            danger
+        } else {
+            muted
+        };
+
+        let bar = popover_card("db-findbar")
+            .w(px(bar_w))
+            .h(px(36.))
+            .px(px(10.))
+            .flex()
+            .items_center()
+            .gap(px(6.))
+            .child(
+                crate::ui::icon(IconName::Search)
+                    .size(px(13.))
+                    .flex_shrink_0()
+                    .text_color(muted),
+            )
+            .child(
+                Input::new(&self.search_input)
+                    .appearance(false)
+                    .bordered(false)
+                    .flex_1()
+                    .min_w_0()
+                    .px_0()
+                    .py_0()
+                    .text_size(px(db_type.body))
+                    .text_color(text_color),
+            )
+            .when(!count_text.is_empty(), |d| {
+                d.child(
+                    div()
+                        .flex_shrink_0()
+                        .text_size(px(db_type.meta))
+                        .text_color(count_color)
+                        .child(count_text),
+                )
+            })
+            .child(
+                crate::ui::control_sized("db-find-close", IconName::Close, 22., 12.)
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.close_find_bar(true, window, cx);
+                    })),
+            );
+
+        Some(
+            div()
+                .absolute()
+                .top(px(8.))
+                .right(px(12.))
+                .child(popover_enter(
+                    bar,
+                    "db-findbar-enter",
+                    crate::ui::PopoverDirection::Down,
+                ))
+                .into_any_element(),
+        )
+    }
+
     pub(crate) fn render_table_view(
         &mut self,
-        _window: &mut Window,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let palette = active_palette();
         let dark = palette.is_dark();
+        let db_type = DbType::from_cx(cx);
         let bg = gpui_kit::rgb(palette.surface);
-        let header_bg = gpui_kit::rgb(palette.background);
-        let border = gpui_kit::rgb(palette.border);
+        let header_bg = palette.paper_header();
+        let subtle_border = palette.subtle_border();
+        let divider = palette.divider();
+        let col_line = Rgba {
+            a: if dark { 0.32 } else { 0.48 },
+            ..subtle_border
+        };
+        let row_hover_bg = palette.paper_hover();
         let hover_bg = gpui_kit::rgb(palette.hover);
         let text_color = gpui_kit::rgb(palette.text);
         let muted = gpui_kit::rgb(palette.muted);
         let accent = gpui_kit::rgb(palette.accent);
 
         let cols = self.visible_table_columns();
-        let frozen_col = cols[0].clone();
-        let frozen_w = frozen_col.width.max(140.0);
-        let scroll_cols = &cols[1..];
-        let total_scroll_w: f32 =
-            scroll_cols.iter().map(|c| c.width.max(MIN_COL_W)).sum::<f32>() + ADD_PROP_W;
-        let viewport_w = f32::from(self.table_scroll.bounds().size.width).max(700.0);
-        let avail_scroll_w = (viewport_w - frozen_w).max(160.0);
-        let max_hx = (total_scroll_w - avail_scroll_w).max(0.0);
+        let viewport_w = self.measured_viewport_width();
+        let (freeze_first, frozen_w, scroll_start, total_scroll_w, avail_scroll_w, max_hx) =
+            self.compute_table_layout(&cols, viewport_w);
+        let scroll_cols = &cols[scroll_start..];
         self.hx = self.hx.clamp(0.0, max_hx);
         let hx = self.hx;
 
-        let view = self.document.active_view();
-        let show_groups = view.group_by.is_some() || self.query_result.groups.len() > 1;
+        let active_view = self.document.active_view();
+        let row_h = db_type.row_h(active_view.row_height);
+        let header_h = db_type.header_h;
+        let footer_h = db_type.footer_h;
+        let group_h = db_type.group_h;
+
+        let show_groups = active_view.group_by.is_some() || self.query_result.groups.len() > 1;
         let mut entries = Vec::new();
         for group in &self.query_result.groups {
-            let collapsed = show_groups && view.collapsed_groups.contains(&group.key);
+            let collapsed = show_groups && active_view.collapsed_groups.contains(&group.key);
             if show_groups {
                 entries.push(TableEntry::GroupHeader {
                     key: group.key.clone(),
@@ -128,27 +287,38 @@ impl DatabasePane {
             }
         }
 
-        // Virtualized row slice
+        // Virtualized row slice using live row_h
         let scroll_y = f32::from(-self.table_scroll.offset().y).max(0.0);
-        let viewport_h = f32::from(self.table_scroll.bounds().size.height).max(520.0);
+        let measured_view_h = f32::from(self.viewport_size.get().height);
+        let viewport_h = if measured_view_h > 1.0 {
+            measured_view_h
+        } else {
+            f32::from(self.table_scroll.bounds().size.height).max(400.0)
+        };
         let overscan = 8usize;
         let total_entries = entries.len();
-        let start_idx = ((scroll_y / ROW_H).floor() as usize).saturating_sub(overscan);
+        let start_idx = ((scroll_y / row_h).floor() as usize).saturating_sub(overscan);
         let end_idx =
-            (((scroll_y + viewport_h) / ROW_H).ceil() as usize + overscan).min(total_entries);
-        let top_spacer_h = start_idx as f32 * ROW_H;
-        let bottom_spacer_h = total_entries.saturating_sub(end_idx) as f32 * ROW_H;
+            (((scroll_y + viewport_h) / row_h).ceil() as usize + overscan).min(total_entries);
+        let top_spacer_h = start_idx as f32 * row_h;
+        let bottom_spacer_h = total_entries.saturating_sub(end_idx) as f32 * row_h;
+
+        let frozen_seam_shadow = |show: bool| -> Vec<BoxShadow> {
+            if !show {
+                return Vec::new();
+            }
+            vec![
+                BoxShadow::new(px(3.), px(0.), hsla(0., 0., 0., if dark { 0.28 } else { 0.06 }))
+                    .blur_radius(px(6.)),
+            ]
+        };
 
         let render_header_cell = |col: &ColumnConfig,
                                   idx: usize,
-                                  is_frozen: bool,
+                                  col_w: f32,
+                                  is_last_frozen: bool,
                                   cx: &mut Context<Self>|
          -> AnyElement {
-            let w = if is_frozen {
-                frozen_w
-            } else {
-                col.width.max(MIN_COL_W)
-            };
             let ty = self.document.column_type(&col.key);
             let schema = match &col.key {
                 ColumnKey::Property(k) => self.document.property_schema(k),
@@ -164,28 +334,42 @@ impl DatabasePane {
                 .map(|s| s.descending);
             let menu_col = col.key.clone();
             let resize_col = col.key.clone();
-            let col_group = SharedString::from(format!("db-hdr-{idx}"));
+            let hover_col = col.key.clone();
+            let th_key = format!("th:{}", col.key.as_str());
+            let resize_active = self.col_resize_hover.as_ref() == Some(&col.key)
+                || self
+                    .col_resize
+                    .as_ref()
+                    .is_some_and(|(k, _, _)| k == &col.key);
 
             div()
                 .id(SharedString::from(format!("db-th-{idx}")))
-                .group(col_group.clone())
                 .relative()
-                .w(px(w))
-                .h(px(HEADER_H))
+                .w(px(col_w))
+                .h(px(header_h))
                 .flex_shrink_0()
-                .px_2()
+                .px_2p5()
                 .border_r_1()
-                .border_color(border)
+                .border_color(if is_last_frozen && hx > 0.5 {
+                    divider
+                } else {
+                    col_line
+                })
                 .flex()
                 .items_center()
                 .justify_between()
                 .gap_1()
                 .cursor_pointer()
-                .hover(move |s| s.bg(hover_bg))
+                .hover(move |s| s.bg(row_hover_bg))
+                .child(self.anchor_marker(th_key.clone()))
                 .on_click(cx.listener(move |this, _, _, cx| {
                     cx.stop_propagation();
-                    this.overlay = ActiveOverlay::ColumnMenu(menu_col.clone());
-                    cx.notify();
+                    this.toggle_anchored_overlay(
+                        &th_key,
+                        false,
+                        ActiveOverlay::ColumnMenu(menu_col.clone()),
+                        cx,
+                    );
                 }))
                 .child(
                     div()
@@ -196,14 +380,15 @@ impl DatabasePane {
                         .gap_1p5()
                         .child(
                             crate::ui::icon(column_icon(&col.key, ty))
-                                .size(px(13.))
+                                .size(px(12.5))
+                                .flex_shrink_0()
                                 .text_color(muted),
                         )
                         .child(
                             div()
                                 .flex_1()
                                 .min_w_0()
-                                .text_size(px(12.))
+                                .text_size(px(db_type.header))
                                 .font_medium()
                                 .text_color(muted)
                                 .whitespace_nowrap()
@@ -220,6 +405,7 @@ impl DatabasePane {
                             IconName::ArrowUp
                         })
                         .size(px(11.5))
+                        .flex_shrink_0()
                         .text_color(accent),
                     )
                 })
@@ -229,41 +415,57 @@ impl DatabasePane {
                         .absolute()
                         .top_0()
                         .bottom_0()
-                        .right(px(-3.))
-                        .w(px(6.))
+                        .right(px(-4.))
+                        .w(px(8.))
+                        .flex()
+                        .justify_center()
                         .cursor(gpui::CursorStyle::ResizeLeftRight)
-                        .hover(move |s| s.bg(accent.opacity(0.6)))
+                        .on_hover(cx.listener(move |this, on: &bool, _, cx| {
+                            let next = on.then(|| hover_col.clone());
+                            if this.col_resize_hover != next
+                                && (*on || this.col_resize_hover.as_ref() == Some(&hover_col))
+                            {
+                                this.col_resize_hover = next;
+                                cx.notify();
+                            }
+                        }))
                         .on_mouse_down(
                             MouseButton::Left,
                             cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
                                 cx.stop_propagation();
                                 this.col_resize =
-                                    Some((resize_col.clone(), f32::from(ev.position.x), w));
+                                    Some((resize_col.clone(), f32::from(ev.position.x), col_w));
                                 cx.notify();
                             }),
-                        ),
+                        )
+                        .when(resize_active, |grip| {
+                            grip.child(div().w(px(2.)).h_full().bg(accent))
+                        }),
                 )
                 .into_any_element()
         };
 
         // Table Header Row
         let header_row = div()
-            .h(px(HEADER_H))
+            .h(px(header_h))
             .w_full()
             .flex_shrink_0()
             .bg(header_bg)
             .border_b_1()
-            .border_color(border)
+            .border_color(divider)
             .flex()
             .items_center()
-            .child(
-                div()
-                    .w(px(frozen_w))
-                    .h_full()
-                    .flex_shrink_0()
-                    .bg(header_bg)
-                    .child(render_header_cell(&frozen_col, 0, true, cx)),
-            )
+            .when(freeze_first, |row| {
+                row.child(
+                    div()
+                        .w(px(frozen_w))
+                        .h_full()
+                        .flex_shrink_0()
+                        .bg(header_bg)
+                        .shadow(frozen_seam_shadow(hx > 0.5))
+                        .child(render_header_cell(&cols[0], 0, frozen_w, true, cx)),
+                )
+            })
             .child(
                 div().flex_1().min_w_0().h_full().overflow_hidden().child(
                     div()
@@ -271,30 +473,40 @@ impl DatabasePane {
                         .flex()
                         .items_center()
                         .ml(px(-hx))
-                        .children(
-                            scroll_cols
-                                .iter()
-                                .enumerate()
-                                .map(|(i, col)| render_header_cell(col, i + 1, false, cx)),
-                        )
+                        .children(scroll_cols.iter().enumerate().map(|(i, col)| {
+                            let w = if !freeze_first && i == 0 {
+                                col.width.max(140.0)
+                            } else {
+                                col.width.max(MIN_COL_W)
+                            };
+                            render_header_cell(col, i + scroll_start, w, false, cx)
+                        }))
                         .child(
                             div()
                                 .id("db-th-add-prop")
+                                .relative()
                                 .w(px(ADD_PROP_W))
                                 .h_full()
                                 .flex_shrink_0()
-                                .px_2()
+                                .px_2p5()
                                 .flex()
                                 .items_center()
                                 .gap_1()
                                 .cursor_pointer()
-                                .text_size(px(12.))
+                                .text_size(px(db_type.header))
                                 .text_color(muted)
-                                .hover(move |s| s.bg(hover_bg).text_color(text_color))
+                                .hover(move |s| s.bg(row_hover_bg).text_color(text_color))
+                                .child(self.anchor_marker("db-th-add-prop"))
                                 .on_click(cx.listener(|this, _, window, cx| {
                                     cx.stop_propagation();
-                                    this.open_add_property_overlay(window, cx);
+                                    this.open_add_property_overlay(
+                                        "db-th-add-prop",
+                                        true,
+                                        window,
+                                        cx,
+                                    );
                                 }))
+                                .child(crate::ui::icon(IconName::Plus).size(px(12.)).text_color(muted))
                                 .child(i18n_db::BTN_ADD_PROPERTY.get()),
                         ),
                 ),
@@ -306,13 +518,42 @@ impl DatabasePane {
             body_list = body_list.child(
                 div()
                     .w_full()
-                    .py_8()
+                    .py_12()
+                    .px_4()
                     .flex()
+                    .flex_col()
                     .items_center()
                     .justify_center()
-                    .text_size(px(13.))
-                    .text_color(muted)
-                    .child(i18n_db::EMPTY_ROWS.get()),
+                    .gap_2p5()
+                    .child(
+                        div()
+                            .size(px(40.))
+                            .rounded(px(10.))
+                            .bg(header_bg)
+                            .border_1()
+                            .border_color(subtle_border)
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .child(
+                                crate::ui::icon(IconName::Table2)
+                                    .size(px(18.))
+                                    .text_color(muted),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(db_type.body))
+                            .font_medium()
+                            .text_color(text_color)
+                            .child(i18n_db::EMPTY_ROWS.get()),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(db_type.meta))
+                            .text_color(muted)
+                            .child(i18n_db::EMPTY_ROWS_DESC.get()),
+                    ),
             );
         } else {
             if top_spacer_h > 0.0 {
@@ -330,7 +571,7 @@ impl DatabasePane {
                     } => {
                         let toggle_key = key.clone();
                         let display_label = if key == UNSET_GROUP_KEY {
-                            i18n_db::KANBAN_UNSET.get().to_owned()
+                            i18n_db::GROUP_NONE.get().to_owned()
                         } else {
                             label.clone()
                         };
@@ -338,17 +579,17 @@ impl DatabasePane {
                             div()
                                 .id(SharedString::from(format!("db-grp-hdr-{entry_idx}")))
                                 .w_full()
-                                .h(px(ROW_H))
+                                .h(px(group_h))
                                 .flex_shrink_0()
                                 .px_3()
                                 .bg(header_bg)
                                 .border_b_1()
-                                .border_color(border)
+                                .border_color(divider)
                                 .flex()
                                 .items_center()
                                 .gap_2()
                                 .cursor_pointer()
-                                .hover(move |s| s.bg(hover_bg))
+                                .hover(move |s| s.bg(row_hover_bg))
                                 .on_click(cx.listener(move |this, _, _, cx| {
                                     let collapsed_vec =
                                         &mut this.document.active_view_mut().collapsed_groups;
@@ -362,22 +603,27 @@ impl DatabasePane {
                                     this.emit_document_change(cx);
                                     cx.notify();
                                 }))
-                                .child(
-                                    crate::ui::icon(if *collapsed {
-                                        IconName::ChevronRight
-                                    } else {
-                                        IconName::ChevronDown
-                                    })
-                                    .size(px(13.))
-                                    .text_color(muted),
-                                )
+                                .child(crate::ui::fold_chevron(
+                                    ("db-grp-chev", entry_idx),
+                                    !*collapsed,
+                                    px(13.),
+                                    muted,
+                                    window,
+                                    cx,
+                                ))
                                 .when_some(*color, |d, c| {
-                                    d.child(render_colored_pill(&display_label, c, None, dark))
+                                    d.child(render_colored_pill(
+                                        &display_label,
+                                        c,
+                                        None,
+                                        dark,
+                                        db_type.pill,
+                                    ))
                                 })
                                 .when(color.is_none(), |d| {
                                     d.child(
                                         div()
-                                            .text_size(px(12.5))
+                                            .text_size(px(db_type.body))
                                             .font_medium()
                                             .text_color(text_color)
                                             .child(display_label),
@@ -385,7 +631,13 @@ impl DatabasePane {
                                 })
                                 .child(
                                     div()
-                                        .text_size(px(11.5))
+                                        .px_1p5()
+                                        .py(px(1.))
+                                        .rounded(px(4.))
+                                        .bg(palette.paper_surface())
+                                        .border_1()
+                                        .border_color(subtle_border)
+                                        .text_size(px(db_type.meta))
                                         .text_color(muted)
                                         .child(format!("{count}")),
                                 ),
@@ -393,51 +645,109 @@ impl DatabasePane {
                     }
                     TableEntry::DataRow { row_idx } => {
                         let row = self.rows[*row_idx].clone();
-                        let frozen_cell =
-                            self.render_table_cell(&row, &frozen_col.key, *row_idx, 0, cx);
+                        let row_group_name = SharedString::from(format!("db-row-grp-{row_idx}"));
                         let scroll_cells: Vec<AnyElement> = scroll_cols
                             .iter()
                             .enumerate()
                             .map(|(c_idx, col)| {
-                                let cw = col.width.max(MIN_COL_W);
+                                let abs_c_idx = c_idx + scroll_start;
+                                let cw = if !freeze_first && c_idx == 0 {
+                                    col.width.max(140.0)
+                                } else {
+                                    col.width.max(MIN_COL_W)
+                                };
+                                let resize_line = self.col_resize_hover.as_ref() == Some(&col.key)
+                                    || self
+                                        .col_resize
+                                        .as_ref()
+                                        .is_some_and(|(k, _, _)| k == &col.key);
                                 div()
+                                    .relative()
                                     .w(px(cw))
                                     .h_full()
                                     .flex_shrink_0()
                                     .border_r_1()
-                                    .border_color(border)
+                                    .border_color(col_line)
                                     .child(self.render_table_cell(
                                         &row,
                                         &col.key,
                                         *row_idx,
-                                        c_idx + 1,
+                                        abs_c_idx,
+                                        db_type,
+                                        row_group_name.clone(),
                                         cx,
                                     ))
+                                    .when(resize_line, |d| {
+                                        d.child(
+                                            div()
+                                                .absolute()
+                                                .top_0()
+                                                .bottom_0()
+                                                .right(px(-1.))
+                                                .w(px(2.))
+                                                .bg(accent),
+                                        )
+                                    })
                                     .into_any_element()
                             })
                             .collect();
 
+                        let primary_resize_line = freeze_first
+                            && (self.col_resize_hover.as_ref() == Some(&cols[0].key)
+                                || self
+                                    .col_resize
+                                    .as_ref()
+                                    .is_some_and(|(k, _, _)| k == &cols[0].key));
+
                         body_list = body_list.child(
                             div()
                                 .id(SharedString::from(format!("db-row-{row_idx}")))
+                                .group(row_group_name.clone())
                                 .w_full()
-                                .h(px(ROW_H))
+                                .h(px(row_h))
                                 .flex_shrink_0()
                                 .border_b_1()
-                                .border_color(border)
+                                .border_color(divider)
                                 .flex()
                                 .items_center()
-                                .hover(move |s| s.bg(hover_bg.opacity(0.45)))
-                                .child(
-                                    div()
-                                        .w(px(frozen_w))
-                                        .h_full()
-                                        .flex_shrink_0()
-                                        .bg(bg)
-                                        .border_r_1()
-                                        .border_color(border)
-                                        .child(frozen_cell),
-                                )
+                                .hover(move |s| s.bg(row_hover_bg))
+                                .when(freeze_first, |row_div| {
+                                    let frozen_cell = self.render_table_cell(
+                                        &row,
+                                        &cols[0].key,
+                                        *row_idx,
+                                        0,
+                                        db_type,
+                                        row_group_name.clone(),
+                                        cx,
+                                    );
+                                    row_div.child(
+                                        div()
+                                            .relative()
+                                            .w(px(frozen_w))
+                                            .h_full()
+                                            .flex_shrink_0()
+                                            .bg(bg)
+                                            .group_hover(row_group_name.clone(), move |s| {
+                                                s.bg(row_hover_bg)
+                                            })
+                                            .border_r_1()
+                                            .border_color(if hx > 0.5 { divider } else { col_line })
+                                            .shadow(frozen_seam_shadow(hx > 0.5))
+                                            .child(frozen_cell)
+                                            .when(primary_resize_line, |d| {
+                                                d.child(
+                                                    div()
+                                                        .absolute()
+                                                        .top_0()
+                                                        .bottom_0()
+                                                        .right(px(-1.))
+                                                        .w(px(2.))
+                                                        .bg(accent),
+                                                )
+                                            }),
+                                    )
+                                })
                                 .child(
                                     div().flex_1().min_w_0().h_full().overflow_hidden().child(
                                         div()
@@ -462,16 +772,29 @@ impl DatabasePane {
             div()
                 .id("db-new-note-editing")
                 .w_full()
-                .h(px(ROW_H))
+                .h(px(row_h))
                 .flex_shrink_0()
                 .px_3()
                 .border_b_1()
-                .border_color(border)
+                .border_color(divider)
+                .bg(palette.accent_alpha(0.04))
                 .flex()
                 .items_center()
                 .gap_2()
                 .child(crate::ui::icon(IconName::Plus).size(px(13.)).text_color(accent))
-                .child(div().w(px(280.)).child(Input::new(&self.new_note_input)))
+                .child(
+                    div()
+                        .flex_1()
+                        .max_w(px(320.))
+                        .child(
+                            Input::new(&self.new_note_input)
+                                .appearance(false)
+                                .bordered(false)
+                                .px_0()
+                                .py_0()
+                                .text_size(px(db_type.body)),
+                        ),
+                )
                 .child(
                     Button::new("db-new-note-cancel")
                         .ghost()
@@ -487,18 +810,18 @@ impl DatabasePane {
             div()
                 .id("db-new-note-row")
                 .w_full()
-                .h(px(ROW_H))
+                .h(px(row_h))
                 .flex_shrink_0()
                 .px_3()
                 .border_b_1()
-                .border_color(border)
+                .border_color(divider)
                 .flex()
                 .items_center()
                 .gap_1p5()
                 .cursor_pointer()
-                .text_size(px(12.5))
+                .text_size(px(db_type.body))
                 .text_color(muted)
-                .hover(move |s| s.bg(hover_bg).text_color(text_color))
+                .hover(move |s| s.bg(row_hover_bg).text_color(text_color))
                 .on_click(cx.listener(|this, _, window, cx| {
                     this.start_new_note_inline(window, cx);
                 }))
@@ -510,19 +833,16 @@ impl DatabasePane {
         // Stat Footer Row
         let render_stat_cell = |col: &ColumnConfig,
                                 idx: usize,
-                                is_frozen: bool,
+                                col_w: f32,
+                                is_primary: bool,
                                 cx: &mut Context<Self>|
          -> AnyElement {
-            let w = if is_frozen {
-                frozen_w
-            } else {
-                col.width.max(MIN_COL_W)
-            };
             let stat_val = self.query_result.stats.get(&col.key).cloned();
             let stat_col = col.key.clone();
+            let stat_key = format!("stat:{}", col.key.as_str());
             let label = if let Some(val) = stat_val {
                 format!("{} {val}", i18n_db::stat_label(col.stat))
-            } else if is_frozen {
+            } else if is_primary {
                 i18n_db::row_count_summary(
                     self.query_result.filtered_rows,
                     self.query_result.total_rows,
@@ -532,37 +852,54 @@ impl DatabasePane {
             };
             div()
                 .id(SharedString::from(format!("db-stat-{idx}")))
-                .w(px(w))
-                .h(px(FOOTER_H))
+                .relative()
+                .w(px(col_w))
+                .h(px(footer_h))
                 .flex_shrink_0()
-                .px_2()
+                .px_2p5()
                 .border_r_1()
-                .border_color(border)
+                .border_color(col_line)
                 .flex()
                 .items_center()
                 .cursor_pointer()
-                .text_size(px(11.5))
+                .text_size(px(db_type.meta))
                 .text_color(muted)
                 .hover(move |s| s.bg(hover_bg).text_color(text_color))
+                .child(self.anchor_marker(stat_key.clone()))
                 .on_click(cx.listener(move |this, _, _, cx| {
                     cx.stop_propagation();
-                    this.overlay = ActiveOverlay::StatMenu(stat_col.clone());
-                    cx.notify();
+                    this.open_anchored_overlay(
+                        &stat_key,
+                        false,
+                        true,
+                        ActiveOverlay::StatMenu(stat_col.clone()),
+                        cx,
+                    );
                 }))
                 .child(label)
                 .into_any_element()
         };
 
         let footer_row = div()
-            .h(px(FOOTER_H))
+            .h(px(footer_h))
             .w_full()
             .flex_shrink_0()
             .bg(header_bg)
             .border_t_1()
-            .border_color(border)
+            .border_color(divider)
             .flex()
             .items_center()
-            .child(render_stat_cell(&frozen_col, 0, true, cx))
+            .when(freeze_first, |row| {
+                row.child(
+                    div()
+                        .w(px(frozen_w))
+                        .h_full()
+                        .flex_shrink_0()
+                        .bg(header_bg)
+                        .shadow(frozen_seam_shadow(hx > 0.5))
+                        .child(render_stat_cell(&cols[0], 0, frozen_w, true, cx)),
+                )
+            })
             .child(
                 div().flex_1().min_w_0().h_full().overflow_hidden().child(
                     div()
@@ -570,16 +907,158 @@ impl DatabasePane {
                         .flex()
                         .items_center()
                         .ml(px(-hx))
-                        .children(
-                            scroll_cols
-                                .iter()
-                                .enumerate()
-                                .map(|(i, col)| render_stat_cell(col, i + 1, false, cx)),
-                        ),
+                        .children(scroll_cols.iter().enumerate().map(|(i, col)| {
+                            let is_prim = !freeze_first && i == 0;
+                            let w = if is_prim {
+                                col.width.max(140.0)
+                            } else {
+                                col.width.max(MIN_COL_W)
+                            };
+                            render_stat_cell(col, i + scroll_start, w, is_prim, cx)
+                        })),
                 ),
             );
 
-        let dragging_resize = self.col_resize.is_some();
+        // Interactive Horizontal Scrollbar (visible whenever columns overflow horizontally)
+        let hscroll_bar = (max_hx > 1.0).then(|| {
+            let track_pad_x = 8.0_f32;
+            let track_w = (avail_scroll_w - track_pad_x * 2.0).max(40.0);
+            let thumb_w = (track_w * (avail_scroll_w / total_scroll_w)).clamp(36.0, track_w);
+            let travel = (track_w - thumb_w).max(0.0);
+            let thumb_x = if max_hx > 0.0 {
+                travel * (hx / max_hx)
+            } else {
+                0.0
+            };
+            let hx_per_px = if travel > 0.5 { max_hx / travel } else { 0.0 };
+            let dragging_thumb = self.hscroll_drag.is_some();
+            let track_bounds: Rc<Cell<Bounds<Pixels>>> = Rc::new(Cell::new(Bounds::default()));
+            let track_bounds_set = track_bounds.clone();
+            let track_bounds_click = track_bounds.clone();
+
+            div()
+                .id("db-hscroll-lane")
+                .h(px(HSCROLL_LANE_H))
+                .w_full()
+                .flex_shrink_0()
+                .bg(header_bg)
+                .border_t_1()
+                .border_color(subtle_border)
+                .flex()
+                .items_center()
+                .when(freeze_first, |row| {
+                    row.child(
+                        div()
+                            .w(px(frozen_w))
+                            .h_full()
+                            .flex_shrink_0()
+                            .border_r_1()
+                            .border_color(col_line),
+                    )
+                })
+                .child(
+                    div()
+                        .id("db-hscroll-track-wrap")
+                        .flex_1()
+                        .min_w_0()
+                        .h_full()
+                        .px(px(track_pad_x))
+                        .flex()
+                        .items_center()
+                        .child(
+                            div()
+                                .id("db-hscroll-track")
+                                .relative()
+                                .w_full()
+                                .h(px(HSCROLL_LANE_H))
+                                .flex()
+                                .items_center()
+                                .cursor_pointer()
+                                .child(
+                                    canvas(
+                                        move |bounds, _, _| track_bounds_set.set(bounds),
+                                        |_, _, _, _| {},
+                                    )
+                                    .absolute()
+                                    .inset_0(),
+                                )
+                                .on_mouse_down(
+                                    MouseButton::Left,
+                                    cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
+                                        cx.stop_propagation();
+                                        let b = track_bounds_click.get();
+                                        let local_x = f32::from(ev.position.x - b.origin.x);
+                                        let bw = f32::from(b.size.width).max(1.0);
+                                        let target_left = (local_x - thumb_w * 0.5).clamp(0.0, (bw - thumb_w).max(0.0));
+                                        let norm = if bw > thumb_w {
+                                            target_left / (bw - thumb_w)
+                                        } else {
+                                            0.0
+                                        };
+                                        this.hx = (norm * max_hx).clamp(0.0, max_hx);
+                                        this.hscroll_drag = Some((
+                                            f32::from(ev.position.x),
+                                            this.hx,
+                                            hx_per_px,
+                                            max_hx,
+                                        ));
+                                        cx.notify();
+                                    }),
+                                )
+                                .child(
+                                    div()
+                                        .id("db-hscroll-thumb")
+                                        .absolute()
+                                        .left(px(thumb_x))
+                                        .w(px(thumb_w))
+                                        .h(px(6.))
+                                        .rounded_full()
+                                        .bg(if dragging_thumb {
+                                            palette.scroll_thumb_active()
+                                        } else {
+                                            palette.scroll_thumb()
+                                        })
+                                        .hover(move |s| s.h(px(8.)).bg(palette.scroll_thumb_hover()))
+                                        .on_mouse_down(
+                                            MouseButton::Left,
+                                            cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
+                                                cx.stop_propagation();
+                                                this.hscroll_drag = Some((
+                                                    f32::from(ev.position.x),
+                                                    this.hx,
+                                                    hx_per_px,
+                                                    max_hx,
+                                                ));
+                                                cx.notify();
+                                            }),
+                                        ),
+                                ),
+                        ),
+                )
+        });
+
+        let dragging_any = self.col_resize.is_some() || self.hscroll_drag.is_some();
+        let viewport_cell = self.viewport_size.clone();
+        let last_view_w = self.last_measured_view_w;
+        let weak_self = cx.weak_entity();
+        let measure_table = canvas(
+            move |bounds, window, cx| {
+                viewport_cell.set(bounds.size);
+                let w = f32::from(bounds.size.width);
+                if w > 1.0 && (w - last_view_w).abs() > 1.0 {
+                    let weak = weak_self.clone();
+                    window.defer(cx, move |_, cx| {
+                        let _ = weak.update(cx, |this, cx| {
+                            this.last_measured_view_w = w;
+                            cx.notify();
+                        });
+                    });
+                }
+            },
+            |_, _, _, _| {},
+        )
+        .absolute()
+        .inset_0();
 
         div()
             .id("db-table-root")
@@ -590,6 +1069,7 @@ impl DatabasePane {
             .flex()
             .flex_col()
             .overflow_hidden()
+            .child(measure_table)
             .on_scroll(cx.listener(move |this, ev: &ScrollEvent, _, cx| {
                 let (dx, dy) = match ev.delta {
                     ScrollDelta::Pixels(d) => (f32::from(d.x), f32::from(d.y)),
@@ -624,42 +1104,9 @@ impl DatabasePane {
                     )
                     .child(scrollbar_vertical(&self.table_scroll)),
             )
+            .when_some(hscroll_bar, |root, bar| root.child(bar))
             .child(footer_row)
-            .when(max_hx > 0.0, |root| {
-                let thumb_ratio = (avail_scroll_w / total_scroll_w).clamp(0.12, 1.0);
-                let offset_ratio = if max_hx > 0.0 {
-                    (hx / max_hx) * (1.0 - thumb_ratio)
-                } else {
-                    0.0
-                };
-                root.child(
-                    div()
-                        .h(px(6.))
-                        .w_full()
-                        .bg(header_bg)
-                        .flex()
-                        .child(div().w(px(frozen_w)).flex_shrink_0())
-                        .child(
-                            div().flex_1().min_w_0().relative().px_1().py(px(1.)).child(
-                                div()
-                                    .h(px(4.))
-                                    .w_full()
-                                    .relative()
-                                    .child(
-                                        div()
-                                            .absolute()
-                                            .top_0()
-                                            .bottom_0()
-                                            .left(relative(offset_ratio))
-                                            .w(relative(thumb_ratio))
-                                            .rounded_full()
-                                            .bg(muted.opacity(0.35)),
-                                    ),
-                            ),
-                        ),
-                )
-            })
-            .when(dragging_resize, |root| {
+            .when(dragging_any, |root| {
                 let move_entity = cx.weak_entity();
                 let up_entity = cx.weak_entity();
                 root.child(
@@ -669,7 +1116,9 @@ impl DatabasePane {
                             window.on_mouse_event(move |ev: &MouseMoveEvent, phase, _, cx| {
                                 if phase == DispatchPhase::Capture {
                                     let _ = move_entity.update(cx, |this, cx| {
-                                        this.update_column_resize(f32::from(ev.position.x), cx);
+                                        let mx = f32::from(ev.position.x);
+                                        this.update_column_resize(mx, cx);
+                                        this.update_hscroll_drag(mx, cx);
                                     });
                                 }
                             });
@@ -677,6 +1126,7 @@ impl DatabasePane {
                                 if phase == DispatchPhase::Capture {
                                     let _ = up_entity.update(cx, |this, cx| {
                                         this.finish_column_resize(cx);
+                                        this.finish_hscroll_drag(cx);
                                     });
                                 }
                             });
@@ -687,6 +1137,23 @@ impl DatabasePane {
                 )
             })
             .into_any_element()
+    }
+
+    pub(crate) fn update_hscroll_drag(&mut self, mouse_x: f32, cx: &mut Context<Self>) {
+        let Some((start_x, start_hx, per_px, max_hx)) = self.hscroll_drag else {
+            return;
+        };
+        let next_hx = (start_hx + (mouse_x - start_x) * per_px).clamp(0.0, max_hx);
+        if (next_hx - self.hx).abs() > 0.1 {
+            self.hx = next_hx;
+            cx.notify();
+        }
+    }
+
+    pub(crate) fn finish_hscroll_drag(&mut self, cx: &mut Context<Self>) {
+        if self.hscroll_drag.take().is_some() {
+            cx.notify();
+        }
     }
 
     pub(crate) fn update_column_resize(&mut self, mouse_x: f32, cx: &mut Context<Self>) {

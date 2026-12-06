@@ -426,10 +426,15 @@ impl ColumnStat {
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
-pub enum ViewKind {
+pub enum RowHeight {
+    Compact,
     #[default]
-    Table,
-    Kanban,
+    Standard,
+    Comfortable,
+}
+
+impl RowHeight {
+    pub const ALL: &'static [Self] = &[Self::Compact, Self::Standard, Self::Comfortable];
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -459,8 +464,6 @@ pub struct BaseView {
     pub id: String,
     pub name: String,
     #[serde(default)]
-    pub kind: ViewKind,
-    #[serde(default)]
     pub columns: Vec<ColumnConfig>,
     #[serde(default)]
     pub filters: FilterGroup,
@@ -468,12 +471,8 @@ pub struct BaseView {
     pub sorts: Vec<SortRule>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub group_by: Option<ColumnKey>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub kanban_group_by: Option<ColumnKey>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub kanban_card_columns: Vec<ColumnKey>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub kanban_column_order: Vec<String>,
+    #[serde(default)]
+    pub row_height: RowHeight,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub collapsed_groups: Vec<String>,
 }
@@ -494,7 +493,6 @@ impl BaseView {
         Self {
             id: id.into(),
             name: name.into(),
-            kind: ViewKind::Table,
             columns: Self::default_columns(),
             filters: FilterGroup::default(),
             sorts: vec![SortRule {
@@ -502,32 +500,7 @@ impl BaseView {
                 descending: true,
             }],
             group_by: None,
-            kanban_group_by: None,
-            kanban_card_columns: Vec::new(),
-            kanban_column_order: Vec::new(),
-            collapsed_groups: Vec::new(),
-        }
-    }
-
-    pub fn new_kanban(id: impl Into<String>, name: impl Into<String>) -> Self {
-        Self {
-            id: id.into(),
-            name: name.into(),
-            kind: ViewKind::Kanban,
-            columns: Self::default_columns(),
-            filters: FilterGroup::default(),
-            sorts: vec![SortRule {
-                column: ColumnKey::BuiltIn(BuiltInColumn::Modified),
-                descending: true,
-            }],
-            group_by: None,
-            kanban_group_by: None,
-            kanban_card_columns: vec![
-                ColumnKey::BuiltIn(BuiltInColumn::Tags),
-                ColumnKey::BuiltIn(BuiltInColumn::Kind),
-                ColumnKey::BuiltIn(BuiltInColumn::Modified),
-            ],
-            kanban_column_order: Vec::new(),
+            row_height: RowHeight::default(),
             collapsed_groups: Vec::new(),
         }
     }
@@ -568,10 +541,7 @@ impl BaseDocument {
                 file_kinds: Vec::new(),
             },
             properties: Vec::new(),
-            views: vec![
-                BaseView::new_table("table", "表格"),
-                BaseView::new_kanban("kanban", "看板"),
-            ],
+            views: vec![BaseView::new_table("table", "默认视图")],
             active_view_id: Some("table".to_owned()),
         }
     }
@@ -677,13 +647,12 @@ impl BaseDocument {
         }
 
         // Infer schemas for newly observed keys.
-        let mut added_keys = Vec::new();
         for (key, vals) in observed_by_key {
             if self.properties.iter().any(|s| s.key == key) {
                 continue;
             }
             let ty = infer_property_type(&key, &vals);
-            let mut schema = PropertySchema::new(key.clone(), ty);
+            let mut schema = PropertySchema::new(key, ty);
             if matches!(ty, PropertyType::Select | PropertyType::MultiSelect) {
                 for val in vals {
                     match val {
@@ -702,10 +671,9 @@ impl BaseDocument {
                 }
             }
             self.properties.push(schema);
-            added_keys.push(key);
         }
 
-        // Ensure every view knows about all schema columns (appended before $modified/$backlinks or at end).
+        // Ensure every view knows about all schema columns.
         for view in &mut self.views {
             for schema in &self.properties {
                 let col_key = ColumnKey::Property(schema.key.clone());
@@ -719,41 +687,11 @@ impl BaseDocument {
                         PropertyType::Url => 190.0,
                         PropertyType::Text => 160.0,
                     };
-                    view.columns.push(ColumnConfig::new(col_key.clone(), width));
-                }
-            }
-            if view.kind == ViewKind::Kanban && view.kanban_group_by.is_none() {
-                view.kanban_group_by = default_kanban_group_column(&self.properties);
-            }
-            if view.kind == ViewKind::Kanban && !added_keys.is_empty() {
-                for key in &added_keys {
-                    let col_key = ColumnKey::Property(key.clone());
-                    if Some(&col_key) != view.kanban_group_by.as_ref()
-                        && !view.kanban_card_columns.contains(&col_key)
-                        && view.kanban_card_columns.len() < 4
-                    {
-                        view.kanban_card_columns.push(col_key);
-                    }
+                    view.columns.push(ColumnConfig::new(col_key, width));
                 }
             }
         }
     }
-}
-
-pub fn default_kanban_group_column(properties: &[PropertySchema]) -> Option<ColumnKey> {
-    if let Some(status) = properties.iter().find(|p| {
-        matches!(p.ty, PropertyType::Select)
-            && (p.key.eq_ignore_ascii_case("status") || p.key == "状态")
-    }) {
-        return Some(ColumnKey::Property(status.key.clone()));
-    }
-    if let Some(first_select) = properties.iter().find(|p| p.ty == PropertyType::Select) {
-        return Some(ColumnKey::Property(first_select.key.clone()));
-    }
-    if let Some(first_bool) = properties.iter().find(|p| p.ty == PropertyType::Bool) {
-        return Some(ColumnKey::Property(first_bool.key.clone()));
-    }
-    None
 }
 
 /// Typed cell value stored in memory and serialized for non-Markdown properties.

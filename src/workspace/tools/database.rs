@@ -284,7 +284,7 @@ impl Workspace {
             "view": {
                 "id": view.id,
                 "name": view.name,
-                "kind": view.kind,
+                "kind": "table",
             },
             "properties": doc.properties,
             "groups": result.groups.iter().map(|g| json!({

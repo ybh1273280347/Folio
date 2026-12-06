@@ -7,7 +7,7 @@ use std::{
 
 use super::model::{
     BaseDocument, BaseView, BuiltInColumn, CellValue, ColumnKey, ColumnStat, DocumentRow,
-    FilterCondition, FilterLogic, FilterOp, PropertyType, SortRule, ViewKind, format_number,
+    FilterCondition, FilterLogic, FilterOp, PropertyType, SortRule, format_number,
     row_matches_source,
 };
 use crate::markdown::frontmatter::FrontMatterValue;
@@ -63,17 +63,9 @@ pub fn execute_query(
 
     let stats = compute_stats(rows, &filtered_indices, doc, view);
 
-    let group_col = match view.kind {
-        ViewKind::Table => view.group_by.as_ref(),
-        ViewKind::Kanban => view.kanban_group_by.as_ref(),
-    };
-
-    let groups = match (view.kind, group_col) {
-        (ViewKind::Kanban, Some(col)) => {
-            group_rows_kanban(rows, &filtered_indices, doc, view, col)
-        }
-        (ViewKind::Table, Some(col)) => group_rows_table(rows, &filtered_indices, doc, col),
-        _ => vec![RowGroup {
+    let groups = match view.group_by.as_ref() {
+        Some(col) => group_rows_table(rows, &filtered_indices, doc, col),
+        None => vec![RowGroup {
             key: String::new(),
             label: String::new(),
             color: None,
@@ -358,104 +350,6 @@ fn group_rows_table(
     ordered
 }
 
-fn group_rows_kanban(
-    rows: &[DocumentRow],
-    indices: &[usize],
-    doc: &BaseDocument,
-    view: &BaseView,
-    col: &ColumnKey,
-) -> Vec<RowGroup> {
-    let ty = doc.column_type(col);
-    let schema = match col {
-        ColumnKey::Property(key) => doc.property_schema(key),
-        _ => None,
-    };
-
-    let mut buckets: BTreeMap<String, (String, Option<u8>, Vec<usize>)> = BTreeMap::new();
-
-    // Pre-seed known columns so empty statuses still render as drop targets.
-    if ty == PropertyType::Bool {
-        buckets.insert("false".into(), ("否 (false)".into(), Some(0), Vec::new()));
-        buckets.insert("true".into(), ("是 (true)".into(), Some(2), Vec::new()));
-    } else if let Some(schema) = schema {
-        for opt in &schema.options {
-            buckets.insert(
-                opt.value.clone(),
-                (opt.value.clone(), Some(opt.color), Vec::new()),
-            );
-        }
-    }
-
-    for &idx in indices {
-        let cell = rows[idx].cell_value(col, Some(ty));
-        let (key, label) = group_key_and_label(&cell, col);
-        let color = if key == UNSET_GROUP_KEY {
-            None
-        } else {
-            schema.and_then(|s| s.option_color(&key))
-        };
-        buckets
-            .entry(key)
-            .or_insert_with(|| (label, color, Vec::new()))
-            .2
-            .push(idx);
-    }
-
-    let mut ordered = Vec::new();
-    let mut placed = BTreeSet::new();
-
-    for key in &view.kanban_column_order {
-        if key != UNSET_GROUP_KEY
-            && let Some((label, color, row_indices)) = buckets.remove(key)
-        {
-            placed.insert(key.clone());
-            ordered.push(RowGroup {
-                key: key.clone(),
-                label,
-                color,
-                row_indices,
-            });
-        }
-    }
-
-    if let Some(schema) = schema {
-        for opt in &schema.options {
-            if !placed.contains(&opt.value)
-                && let Some((label, color, row_indices)) = buckets.remove(&opt.value)
-            {
-                ordered.push(RowGroup {
-                    key: opt.value.clone(),
-                    label,
-                    color,
-                    row_indices,
-                });
-            }
-        }
-    }
-
-    let unset = buckets.remove(UNSET_GROUP_KEY);
-    for (key, (label, color, row_indices)) in buckets {
-        ordered.push(RowGroup {
-            key,
-            label,
-            color,
-            row_indices,
-        });
-    }
-    if let Some((label, color, row_indices)) = unset
-        && (!row_indices.is_empty() || ordered.is_empty())
-    {
-        ordered.push(RowGroup {
-            key: UNSET_GROUP_KEY.to_owned(),
-            label,
-            color,
-            row_indices,
-        });
-    }
-
-    ordered
-}
-
 fn compute_stats(
     rows: &[DocumentRow],
     indices: &[usize],
@@ -536,11 +430,8 @@ pub fn default_properties_for_new_row(
         }
     }
 
-    let group_col = match view.kind {
-        ViewKind::Kanban => view.kanban_group_by.as_ref(),
-        ViewKind::Table => view.group_by.as_ref(),
-    };
-    if let (Some(group_val), Some(ColumnKey::Property(key))) = (group_value, group_col)
+    if let (Some(group_val), Some(ColumnKey::Property(key))) =
+        (group_value, view.group_by.as_ref())
         && group_val != UNSET_GROUP_KEY
     {
         let ty = doc.column_type(&ColumnKey::Property(key.clone()));
@@ -557,7 +448,7 @@ pub fn default_properties_for_new_row(
 mod tests {
     use super::*;
     use crate::{
-        database::model::{FilterGroup, FilterValue, PropertySchema, SelectOption},
+        database::model::{FilterGroup, FilterValue, PropertySchema},
         files::FileKind,
     };
 
@@ -649,7 +540,7 @@ mod tests {
     }
 
     #[test]
-    fn kanban_keeps_empty_declared_columns_and_derives_defaults() {
+    fn groups_rows_and_derives_new_row_defaults() {
         let rows = sample_rows();
         let mut doc = BaseDocument::default_for_folder(Some("papers"));
         doc.properties.push(PropertySchema {
@@ -657,27 +548,22 @@ mod tests {
             label: None,
             ty: PropertyType::Select,
             options: vec![
-                SelectOption { value: "待读".into(), color: 0 },
-                SelectOption { value: "精读中".into(), color: 1 },
-                SelectOption { value: "已读".into(), color: 2 },
+                crate::database::model::SelectOption { value: "待读".into(), color: 0 },
+                crate::database::model::SelectOption { value: "精读中".into(), color: 1 },
+                crate::database::model::SelectOption { value: "已读".into(), color: 2 },
             ],
         });
         doc.sync_discovered_properties(&rows);
+        doc.active_view_mut().group_by = Some(ColumnKey::Property("status".into()));
+        let view = doc.active_view().clone();
 
-        let kanban = doc
-            .views
-            .iter()
-            .find(|v| v.kind == ViewKind::Kanban)
-            .unwrap()
-            .clone();
-        let res = execute_query(&rows, &doc, &kanban, "");
+        let res = execute_query(&rows, &doc, &view, "");
         let keys: Vec<&str> = res.groups.iter().map(|g| g.key.as_str()).collect();
-        assert_eq!(keys, vec!["待读", "精读中", "已读"]);
-        assert!(res.groups[0].row_indices.is_empty());
-        assert_eq!(res.groups[1].row_indices, vec![1]);
-        assert_eq!(res.groups[2].row_indices, vec![0]);
+        assert_eq!(keys, vec!["精读中", "已读"]);
+        assert_eq!(res.groups[0].row_indices, vec![1]);
+        assert_eq!(res.groups[1].row_indices, vec![0]);
 
-        let defaults = default_properties_for_new_row(&doc, &kanban, Some("待读"));
+        let defaults = default_properties_for_new_row(&doc, &view, Some("待读"));
         assert_eq!(
             defaults,
             vec![("status".into(), FrontMatterValue::Text("待读".into()))]

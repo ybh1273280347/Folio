@@ -1,19 +1,24 @@
 //! GPUI database pane (`.base` file tabs and instant workspace/folder views).
 
 use std::{
+    cell::{Cell, RefCell},
+    collections::HashMap,
     path::{Path, PathBuf},
+    rc::Rc,
     sync::Arc,
 };
 
 use chrono::{Datelike, Local, NaiveDate};
-use gpui::{EventEmitter, FocusHandle, Focusable, KeyDownEvent, MouseButton, Render, ScrollHandle, Window};
+use gpui::{
+    Anchor, Bounds, EventEmitter, FocusHandle, Focusable, KeyDownEvent, MouseButton, Pixels,
+    Point, Render, ScrollHandle, Size, Window, canvas, point,
+};
 use gpui_kit::{
     assets::IconName,
     base::StyledExt,
     component::{
-        Sizable,
-        button::{Button, ButtonVariants},
-        input::{Input, InputEvent, InputState},
+        Theme as ComponentTheme,
+        input::{InputEvent, InputState},
     },
     prelude::FluentBuilder,
     *,
@@ -21,8 +26,8 @@ use gpui_kit::{
 
 use super::{
     model::{
-        BaseDocument, BaseView, BuiltInColumn, CellValue, ColumnKey, DocumentRow, FilterValue,
-        PropertyType, ViewKind,
+        BaseDocument, BuiltInColumn, CellValue, ColumnKey, DocumentRow, FilterValue,
+        PropertyType, RowHeight,
     },
     query::{QueryResult, default_properties_for_new_row, execute_query},
 };
@@ -31,8 +36,46 @@ use crate::{
     markdown::frontmatter::FrontMatterValue,
     tags::Snapshot as TagSnapshot,
     theme::palette as active_palette,
-    ui::{FolioDropdownMenuExt, FolioMenuItem},
+    ui::popover_enter,
 };
+
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct DbType {
+    pub title: f32,
+    pub body: f32,
+    pub header: f32,
+    pub meta: f32,
+    pub pill: f32,
+    pub header_h: f32,
+    pub footer_h: f32,
+    pub group_h: f32,
+    pub ui_size: f32,
+}
+
+impl DbType {
+    pub fn from_cx(cx: &App) -> Self {
+        let ui_size = f32::from(ComponentTheme::global(cx).font_size).clamp(12.0, 20.0);
+        Self {
+            title: (ui_size + 5.0).max(18.0),
+            body: ui_size,
+            header: (ui_size - 1.0).max(11.5),
+            meta: (ui_size - 1.5).max(11.0),
+            pill: (ui_size - 1.5).max(11.0),
+            header_h: (ui_size * 2.45).max(34.0),
+            footer_h: (ui_size * 2.25).max(31.0),
+            group_h: (ui_size * 2.45).max(34.0),
+            ui_size,
+        }
+    }
+
+    pub fn row_h(self, height: RowHeight) -> f32 {
+        match height {
+            RowHeight::Compact => (self.ui_size * 2.25).max(32.0),
+            RowHeight::Standard => (self.ui_size * 2.65).max(38.0),
+            RowHeight::Comfortable => (self.ui_size * 3.25).max(46.0),
+        }
+    }
+}
 
 #[derive(Clone, Debug)]
 pub enum DatabaseEvent {
@@ -67,7 +110,6 @@ pub enum DatabaseEvent {
     },
     RequestRefresh,
     Focus,
-    Notice(String),
 }
 
 impl EventEmitter<DatabaseEvent> for DatabasePane {}
@@ -90,6 +132,7 @@ pub(crate) enum ActiveOverlay {
     Sort,
     Group,
     Columns,
+    RowHeight,
     AddProperty {
         selected_type: PropertyType,
     },
@@ -109,9 +152,6 @@ pub(crate) enum ActiveOverlay {
         year: i32,
         month: u32,
     },
-    KanbanGroupField,
-    KanbanCardFields,
-    KanbanAddGroup,
 }
 
 pub struct DatabasePane {
@@ -124,6 +164,7 @@ pub struct DatabasePane {
     pub(crate) query_result: QueryResult,
     pub(crate) search_input: Entity<InputState>,
     pub(crate) search_query: String,
+    pub(crate) find_open: bool,
     pub(crate) table_scroll: ScrollHandle,
     pub(crate) hx: f32,
     pub(crate) selected_cell: Option<(String, ColumnKey)>,
@@ -138,7 +179,17 @@ pub struct DatabasePane {
     pub(crate) new_note_group: Option<String>,
     pub(crate) new_note_input: Entity<InputState>,
     pub(crate) col_resize: Option<(ColumnKey, f32, f32)>,
+    pub(crate) col_resize_hover: Option<ColumnKey>,
+    pub(crate) hscroll_drag: Option<(f32, f32, f32, f32)>,
     pub(crate) overlay: ActiveOverlay,
+    pub(crate) overlay_anchor: Option<(Point<Pixels>, Anchor)>,
+    pub(crate) overlay_trigger_key: Option<SharedString>,
+    pub(crate) overlay_seq: usize,
+    pub(crate) anchors: Rc<RefCell<HashMap<SharedString, Bounds<Pixels>>>>,
+    pub(crate) viewport_size: Rc<Cell<Size<Pixels>>>,
+    pub(crate) pane_width: Rc<Cell<f32>>,
+    pub(crate) last_measured_view_w: f32,
+    pub(crate) last_measured_pane_w: f32,
     pub(crate) focus_handle: FocusHandle,
 }
 
@@ -239,15 +290,9 @@ impl DatabasePane {
         let option_search_input = cx.new(|cx| {
             InputState::new(window, cx).placeholder(i18n_db::PLACEHOLDER_OPTION_SEARCH.get())
         });
-        cx.subscribe(&option_search_input, |this, _, event: &InputEvent, cx| {
-            match event {
-                InputEvent::Change => cx.notify(),
-                InputEvent::PressEnter { .. } => {
-                    if this.overlay == ActiveOverlay::KanbanAddGroup {
-                        this.commit_kanban_new_group(cx);
-                    }
-                }
-                _ => {}
+        cx.subscribe(&option_search_input, |_, _, event: &InputEvent, cx| {
+            if matches!(event, InputEvent::Change) {
+                cx.notify();
             }
         })
         .detach();
@@ -270,8 +315,7 @@ impl DatabasePane {
                     key: key.clone(),
                     value,
                 });
-                this.overlay = ActiveOverlay::None;
-                cx.notify();
+                this.close_overlay(None, cx);
             }
         })
         .detach();
@@ -285,8 +329,7 @@ impl DatabasePane {
             {
                 let name = state.read(cx).value().trim().to_owned();
                 this.add_property_schema(&name, selected_type, cx);
-                this.overlay = ActiveOverlay::None;
-                cx.notify();
+                this.close_overlay(None, cx);
             }
         })
         .detach();
@@ -341,6 +384,7 @@ impl DatabasePane {
             query_result: QueryResult::default(),
             search_input,
             search_query: String::new(),
+            find_open: false,
             table_scroll: ScrollHandle::new(),
             hx: 0.0,
             selected_cell: None,
@@ -355,7 +399,17 @@ impl DatabasePane {
             new_note_group: None,
             new_note_input,
             col_resize: None,
+            col_resize_hover: None,
+            hscroll_drag: None,
             overlay: ActiveOverlay::None,
+            overlay_anchor: None,
+            overlay_trigger_key: None,
+            overlay_seq: 0,
+            anchors: Rc::new(RefCell::new(HashMap::new())),
+            viewport_size: Rc::new(Cell::new(Size::default())),
+            pane_width: Rc::new(Cell::new(0.0)),
+            last_measured_view_w: 0.0,
+            last_measured_pane_w: 0.0,
             focus_handle: cx.focus_handle(),
         }
     }
@@ -377,6 +431,8 @@ impl DatabasePane {
         self.document = doc;
         self.parse_error = None;
         self.overlay = ActiveOverlay::None;
+        self.overlay_anchor = None;
+        self.overlay_trigger_key = None;
         self.editing_cell = None;
         self.selected_cell = None;
         self.document.sync_discovered_properties(&self.rows);
@@ -454,9 +510,78 @@ impl DatabasePane {
         self.prop_name_input.update(cx, |input, cx| {
             input.set_placeholder(i18n_db::PLACEHOLDER_PROP_NAME.get(), window, cx);
         });
+        self.date_input.update(cx, |input, cx| {
+            input.set_placeholder(i18n_db::PLACEHOLDER_DATE.get(), window, cx);
+        });
         self.new_note_input.update(cx, |input, cx| {
             input.set_placeholder(i18n_db::PLACEHOLDER_NOTE_TITLE.get(), window, cx);
         });
+        cx.notify();
+    }
+
+    pub(crate) fn anchor_marker(&self, key: impl Into<SharedString>) -> AnyElement {
+        let record = self.anchors.clone();
+        let key: SharedString = key.into();
+        canvas(
+            move |bounds, _, _| {
+                record.borrow_mut().insert(key.clone(), bounds);
+            },
+            |_, _, _, _| {},
+        )
+        .absolute()
+        .inset_0()
+        .into_any_element()
+    }
+
+    pub(crate) fn toggle_anchored_overlay(
+        &mut self,
+        trigger_key: &str,
+        align_right: bool,
+        next: ActiveOverlay,
+        cx: &mut Context<Self>,
+    ) {
+        if self.overlay != ActiveOverlay::None
+            && self.overlay_trigger_key.as_deref() == Some(trigger_key)
+        {
+            self.close_overlay(None, cx);
+            return;
+        }
+        self.open_anchored_overlay(trigger_key, align_right, false, next, cx);
+    }
+
+    pub(crate) fn open_anchored_overlay(
+        &mut self,
+        trigger_key: &str,
+        align_right: bool,
+        above: bool,
+        next: ActiveOverlay,
+        cx: &mut Context<Self>,
+    ) {
+        let anchor = if let Some(b) = self.anchors.borrow().get(trigger_key).copied() {
+            match (align_right, above) {
+                (true, false) => (point(b.right(), b.bottom() + px(4.)), Anchor::TopRight),
+                (false, false) => (point(b.left(), b.bottom() + px(4.)), Anchor::TopLeft),
+                (true, true) => (point(b.right(), b.top() - px(4.)), Anchor::BottomRight),
+                (false, true) => (point(b.left(), b.top() - px(4.)), Anchor::BottomLeft),
+            }
+        } else {
+            (point(px(160.), px(96.)), Anchor::TopLeft)
+        };
+        self.overlay_seq = self.overlay_seq.wrapping_add(1);
+        self.overlay = next;
+        self.overlay_anchor = Some(anchor);
+        self.overlay_trigger_key = Some(trigger_key.to_owned().into());
+        cx.notify();
+    }
+
+    pub(crate) fn close_overlay(&mut self, window: Option<&mut Window>, cx: &mut Context<Self>) {
+        self.overlay = ActiveOverlay::None;
+        self.overlay_anchor = None;
+        self.overlay_trigger_key = None;
+        self.filter_editing_idx = None;
+        if let Some(window) = window {
+            self.focus_handle.focus(window, cx);
+        }
         cx.notify();
     }
 
@@ -491,6 +616,10 @@ impl DatabasePane {
         self.selected_cell = Some((path, col));
         self.focus_handle.focus(window, cx);
         cx.notify();
+    }
+
+    pub(crate) fn cell_anchor_key(path: &str, col: &ColumnKey) -> String {
+        format!("cell:{path}:{}", col.as_str())
     }
 
     pub(crate) fn start_editing_cell(
@@ -550,46 +679,65 @@ impl DatabasePane {
         path: &str,
         key: &str,
         multi: bool,
+        trigger_key: Option<String>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let resolved_key = trigger_key
+            .unwrap_or_else(|| Self::cell_anchor_key(path, &ColumnKey::Property(key.to_owned())));
         self.option_search_input.update(cx, |input, cx| {
             input.set_placeholder(i18n_db::PLACEHOLDER_OPTION_SEARCH.get(), window, cx);
             input.set_value(String::new(), window, cx);
             input.focus(window, cx);
         });
-        self.overlay = ActiveOverlay::SelectEditor {
-            path: path.to_owned(),
-            key: key.to_owned(),
-            multi,
-        };
-        cx.notify();
+        self.open_anchored_overlay(
+            &resolved_key,
+            false,
+            false,
+            ActiveOverlay::SelectEditor {
+                path: path.to_owned(),
+                key: key.to_owned(),
+                multi,
+            },
+            cx,
+        );
     }
 
     pub(crate) fn open_tags_editor(
         &mut self,
         path: &str,
+        trigger_key: Option<String>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let resolved_key = trigger_key
+            .unwrap_or_else(|| Self::cell_anchor_key(path, &ColumnKey::BuiltIn(BuiltInColumn::Tags)));
         self.option_search_input.update(cx, |input, cx| {
             input.set_placeholder(i18n_db::PLACEHOLDER_TAG_SEARCH.get(), window, cx);
             input.set_value(String::new(), window, cx);
             input.focus(window, cx);
         });
-        self.overlay = ActiveOverlay::TagsEditor {
-            path: path.to_owned(),
-        };
-        cx.notify();
+        self.open_anchored_overlay(
+            &resolved_key,
+            false,
+            false,
+            ActiveOverlay::TagsEditor {
+                path: path.to_owned(),
+            },
+            cx,
+        );
     }
 
     pub(crate) fn open_date_editor(
         &mut self,
         path: &str,
         key: &str,
+        trigger_key: Option<String>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let resolved_key = trigger_key
+            .unwrap_or_else(|| Self::cell_anchor_key(path, &ColumnKey::Property(key.to_owned())));
         let current = self
             .rows
             .iter()
@@ -604,17 +752,24 @@ impl DatabasePane {
             input.set_value(current, window, cx);
             input.focus(window, cx);
         });
-        self.overlay = ActiveOverlay::DateEditor {
-            path: path.to_owned(),
-            key: key.to_owned(),
-            year: parsed.year(),
-            month: parsed.month(),
-        };
-        cx.notify();
+        self.open_anchored_overlay(
+            &resolved_key,
+            false,
+            false,
+            ActiveOverlay::DateEditor {
+                path: path.to_owned(),
+                key: key.to_owned(),
+                year: parsed.year(),
+                month: parsed.month(),
+            },
+            cx,
+        );
     }
 
     pub(crate) fn open_add_property_overlay(
         &mut self,
+        trigger_key: &str,
+        align_right: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -622,10 +777,15 @@ impl DatabasePane {
             input.set_value(String::new(), window, cx);
             input.focus(window, cx);
         });
-        self.overlay = ActiveOverlay::AddProperty {
-            selected_type: PropertyType::Text,
-        };
-        cx.notify();
+        self.open_anchored_overlay(
+            trigger_key,
+            align_right,
+            false,
+            ActiveOverlay::AddProperty {
+                selected_type: PropertyType::Text,
+            },
+            cx,
+        );
     }
 
     pub(crate) fn toggle_select_option(
@@ -650,7 +810,7 @@ impl DatabasePane {
                 CellValue::List(next)
             }
         } else {
-            self.overlay = ActiveOverlay::None;
+            self.close_overlay(None, cx);
             CellValue::Text(option.to_owned())
         };
         cx.emit(DatabaseEvent::SetProperty {
@@ -708,8 +868,7 @@ impl DatabasePane {
         }];
         self.recompute_query();
         self.emit_document_change(cx);
-        self.overlay = ActiveOverlay::None;
-        cx.notify();
+        self.close_overlay(None, cx);
     }
 
     pub(crate) fn start_new_note_inline(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -748,6 +907,36 @@ impl DatabasePane {
         cx.notify();
     }
 
+    pub(crate) fn toggle_find_bar(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.find_open {
+            self.close_find_bar(false, window, cx);
+        } else {
+            self.find_open = true;
+            self.search_input.update(cx, |input, cx| {
+                input.focus(window, cx);
+            });
+            cx.notify();
+        }
+    }
+
+    pub(crate) fn close_find_bar(
+        &mut self,
+        clear_query: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.find_open = false;
+        if clear_query && !self.search_query.is_empty() {
+            self.search_query.clear();
+            self.search_input.update(cx, |input, cx| {
+                input.set_value(String::new(), window, cx);
+            });
+            self.recompute_query();
+        }
+        self.focus_handle.focus(window, cx);
+        cx.notify();
+    }
+
     fn move_selection(
         &mut self,
         d_row: isize,
@@ -774,6 +963,7 @@ impl DatabasePane {
         let next_c = (cur_c + d_col).clamp(0, cols.len() as isize - 1) as usize;
         let next_path = self.rows[flat_rows[next_r]].path.clone();
         let next_col = cols[next_c].key.clone();
+        self.reveal_column(next_c);
         self.select_cell(next_path, next_col, window, cx);
     }
 
@@ -784,6 +974,16 @@ impl DatabasePane {
         cx: &mut Context<Self>,
     ) {
         let key = ev.keystroke.key.as_str();
+        if (ev.keystroke.modifiers.control || ev.keystroke.modifiers.platform) && key == "f" {
+            cx.stop_propagation();
+            self.find_open = true;
+            self.search_input.update(cx, |input, cx| {
+                input.focus(window, cx);
+            });
+            cx.notify();
+            return;
+        }
+
         if key == "escape" {
             if self.editing_cell.is_some() {
                 self.editing_cell = None;
@@ -793,10 +993,8 @@ impl DatabasePane {
                 return;
             }
             if self.overlay != ActiveOverlay::None {
-                self.overlay = ActiveOverlay::None;
-                self.focus_handle.focus(window, cx);
+                self.close_overlay(Some(window), cx);
                 cx.stop_propagation();
-                cx.notify();
                 return;
             }
             if self.new_note_active {
@@ -807,6 +1005,11 @@ impl DatabasePane {
                 cx.notify();
                 return;
             }
+            if self.find_open {
+                self.close_find_bar(false, window, cx);
+                cx.stop_propagation();
+                return;
+            }
             if self.selected_cell.take().is_some() {
                 cx.stop_propagation();
                 cx.notify();
@@ -814,10 +1017,7 @@ impl DatabasePane {
             }
         }
 
-        if self.editing_cell.is_some()
-            || self.overlay != ActiveOverlay::None
-            || self.new_note_active
-            || self.document.active_view().kind != ViewKind::Table
+        if self.editing_cell.is_some() || self.overlay != ActiveOverlay::None || self.new_note_active
         {
             return;
         }
@@ -856,7 +1056,7 @@ impl DatabasePane {
                             });
                         }
                         ColumnKey::BuiltIn(BuiltInColumn::Tags) => {
-                            self.open_tags_editor(&path, window, cx);
+                            self.open_tags_editor(&path, None, window, cx);
                         }
                         ColumnKey::Property(prop_key) => match ty {
                             PropertyType::Bool => {
@@ -877,13 +1077,13 @@ impl DatabasePane {
                                 });
                             }
                             PropertyType::Select => {
-                                self.open_select_editor(&path, prop_key, false, window, cx);
+                                self.open_select_editor(&path, prop_key, false, None, window, cx);
                             }
                             PropertyType::MultiSelect => {
-                                self.open_select_editor(&path, prop_key, true, window, cx);
+                                self.open_select_editor(&path, prop_key, true, None, window, cx);
                             }
                             PropertyType::Date => {
-                                self.open_date_editor(&path, prop_key, window, cx);
+                                self.open_date_editor(&path, prop_key, None, window, cx);
                             }
                             PropertyType::Text | PropertyType::Number | PropertyType::Url => {
                                 self.start_editing_cell(&path, &col, window, cx);
@@ -920,52 +1120,37 @@ impl DatabasePane {
         }
     }
 
-    fn add_view(&mut self, kind: ViewKind, cx: &mut Context<Self>) {
-        let n = self.document.views.len() + 1;
-        let id = format!("view-{n}");
-        let view = match kind {
-            ViewKind::Table => BaseView::new_table(id.clone(), format!("{} {n}", i18n_db::VIEW_TABLE.get())),
-            ViewKind::Kanban => {
-                let mut v = BaseView::new_kanban(id.clone(), format!("{} {n}", i18n_db::VIEW_KANBAN.get()));
-                v.kanban_group_by = super::model::default_kanban_group_column(&self.document.properties);
-                v
-            }
-        };
-        self.document.views.push(view);
-        self.document.active_view_id = Some(id);
-        self.document.sync_discovered_properties(&self.rows);
-        self.recompute_query();
-        self.emit_document_change(cx);
-        cx.notify();
-    }
-
-    fn delete_active_view(&mut self, cx: &mut Context<Self>) {
-        if self.document.views.len() <= 1 {
-            return;
+    fn document_title(&self) -> String {
+        match &self.mode {
+            PaneMode::File(path) => path
+                .file_stem()
+                .and_then(|s| s.to_str())
+                .filter(|s| !s.is_empty())
+                .unwrap_or_else(|| i18n_db::TAB_TITLE.get())
+                .to_owned(),
+            PaneMode::Instant { scope_label, .. } => scope_label.clone(),
         }
-        let active_id = self.document.active_view().id.clone();
-        self.document.views.retain(|v| v.id != active_id);
-        self.document.active_view_id = self.document.views.first().map(|v| v.id.clone());
-        self.recompute_query();
-        self.emit_document_change(cx);
-        cx.notify();
     }
 }
 
 impl Render for DatabasePane {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let palette = active_palette();
+        let db_type = DbType::from_cx(cx);
+        let ui_font = ComponentTheme::global(cx).font_family.clone();
         let bg = gpui_kit::rgb(palette.surface);
-        let panel_bg = gpui_kit::rgb(palette.background);
-        let border = gpui_kit::rgb(palette.border);
+        let header_surface = palette.paper_header();
+        let subtle_border = palette.subtle_border();
+        let divider = palette.divider();
         let text_color = gpui_kit::rgb(palette.text);
         let muted = gpui_kit::rgb(palette.muted);
-        let hover_bg = gpui_kit::rgb(palette.hover);
-        let active_bg = gpui_kit::rgb(palette.selection);
+        let accent = gpui_kit::rgb(palette.accent);
+        let hover_bg = palette.paper_hover();
 
         if let Some(error) = &self.parse_error {
             return div()
                 .size_full()
+                .font_family(ui_font)
                 .bg(bg)
                 .p_6()
                 .flex()
@@ -975,259 +1160,398 @@ impl Render for DatabasePane {
                     div()
                         .max_w(px(520.))
                         .p_4()
-                        .rounded(px(8.))
-                        .bg(panel_bg)
+                        .rounded(px(10.))
+                        .bg(header_surface)
                         .border_1()
-                        .border_color(border)
-                        .text_size(px(13.))
+                        .border_color(palette.card_border())
+                        .shadow(palette.card_shadow())
+                        .text_size(px(db_type.body))
                         .text_color(text_color)
                         .child(format!("{}{error}", i18n_db::PARSE_ERROR_PREFIX.get())),
                 )
                 .into_any_element();
         }
 
-        let instant_banner = if let PaneMode::Instant {
+        let measured_pane_w = self.pane_width.get();
+        let compact = measured_pane_w > 1.0 && measured_pane_w < 680.0;
+        let ultra_compact = measured_pane_w > 1.0 && measured_pane_w < 430.0;
+        let h_pad = if ultra_compact { px(10.) } else { px(16.) };
+
+        let active_view = self.document.active_view().clone();
+        let hidden_count = active_view.columns.iter().filter(|c| c.hidden).count();
+        let filter_count = active_view.filters.conditions.len();
+        let sort_count = active_view.sorts.len();
+        let has_group = active_view.group_by.is_some();
+        let has_custom_height = active_view.row_height != RowHeight::Standard;
+
+        // 1. Folio Page Header
+        let is_instant = matches!(self.mode, PaneMode::Instant { .. });
+        let header_title = self.document_title();
+        let count_text = i18n_db::doc_count_label(
+            self.query_result.filtered_rows,
+            self.query_result.total_rows,
+        );
+
+        let save_base_btn = if let PaneMode::Instant {
             scope_label,
             default_folder,
             ..
         } = &self.mode
         {
-            let label = scope_label.clone();
+            let suggested_name = scope_label.clone();
             let folder = default_folder.clone();
             let json = self.document.to_json().unwrap_or_default();
             Some(
                 div()
-                    .px_3()
-                    .py_1()
-                    .bg(panel_bg)
-                    .border_b_1()
-                    .border_color(border)
+                    .id("save-instant-base")
+                    .h(px(26.))
+                    .px(px(10.))
+                    .rounded(px(6.))
+                    .bg(palette.paper_surface())
+                    .border_1()
+                    .border_color(palette.paper_border())
                     .flex()
                     .items_center()
-                    .justify_between()
-                    .gap_2()
+                    .gap(px(5.))
+                    .cursor_pointer()
+                    .text_size(px(db_type.meta))
+                    .font_medium()
+                    .text_color(text_color)
+                    .hover(move |s| s.bg(hover_bg))
+                    .active(move |s| s.bg(gpui_kit::rgb(palette.pressed)))
+                    .on_click(cx.listener(move |_, _, _, cx| {
+                        cx.emit(DatabaseEvent::SaveInstantAsBase {
+                            suggested_name: suggested_name.clone(),
+                            folder: folder.clone(),
+                            json: json.clone(),
+                        });
+                    }))
                     .child(
-                        div()
-                            .text_size(px(12.))
-                            .text_color(muted)
-                            .child(format!("{}{label}", i18n_db::INSTANT_BANNER_PREFIX.get())),
+                        crate::ui::icon(IconName::Table2)
+                            .size(px(12.5))
+                            .text_color(accent),
                     )
-                    .child(
-                        Button::new("save-instant-base")
-                            .ghost()
-                            .compact()
-                            .with_size(px(13.))
-                            .label(i18n_db::BTN_SAVE_AS_BASE.get())
-                            .on_click(cx.listener(move |_, _, _, cx| {
-                                cx.emit(DatabaseEvent::SaveInstantAsBase {
-                                    suggested_name: label.clone(),
-                                    folder: folder.clone(),
-                                    json: json.clone(),
-                                });
-                            })),
-                    ),
+                    .when(!ultra_compact, |d| d.child(i18n_db::BTN_SAVE_AS_BASE.get()))
+                    .tooltip(|w, cx| crate::ui::tooltip(i18n_db::BTN_SAVE_AS_BASE.get(), w, cx)),
             )
         } else {
             None
         };
 
-        let active_view = self.document.active_view().clone();
-        let filter_count = active_view.filters.conditions.len();
-        let sort_count = active_view.sorts.len();
-        let can_delete_view = self.document.views.len() > 1;
-        let entity = cx.entity();
-
-        // View switcher strip
-        let mut view_strip = div().flex().items_center().gap_1();
-        for (idx, view) in self.document.views.iter().enumerate() {
-            let is_active = view.id == active_view.id;
-            let vid = view.id.clone();
-            let icon_name = match view.kind {
-                ViewKind::Table => IconName::Table2,
-                ViewKind::Kanban => IconName::LayoutGrid,
-            };
-            view_strip = view_strip.child(
-                div()
-                    .id(SharedString::from(format!("db-view-tab-{idx}")))
-                    .h(px(26.))
-                    .px_2p5()
-                    .rounded(px(6.))
-                    .flex()
-                    .items_center()
-                    .gap_1p5()
-                    .cursor_pointer()
-                    .text_size(px(12.))
-                    .when(is_active, |d| {
-                        d.bg(active_bg).font_medium().text_color(text_color)
-                    })
-                    .when(!is_active, |d| {
-                        d.text_color(muted).hover(move |s| s.bg(hover_bg).text_color(text_color))
-                    })
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.document.active_view_id = Some(vid.clone());
-                        this.overlay = ActiveOverlay::None;
-                        this.recompute_query();
-                        this.emit_document_change(cx);
-                        cx.notify();
-                    }))
-                    .child(crate::ui::icon(icon_name).size(px(13.)))
-                    .child(view.name.clone()),
-            );
-        }
-
-        let add_view_app = entity.clone();
-        let del_view_app = entity.clone();
-        view_strip = view_strip.child(
-            Button::new("db-add-view")
-                .ghost()
-                .compact()
-                .with_size(px(12.))
-                .label(i18n_db::BTN_ADD_VIEW.get())
-                .folio_dropdown_menu(move |menu, _, _| {
-                    let add_t = add_view_app.clone();
-                    let add_k = add_view_app.clone();
-                    let del = del_view_app.clone();
-                    let mut menu = menu
-                        .min_w(px(164.))
-                        .item(
-                            FolioMenuItem::new(i18n_db::BTN_ADD_VIEW_TABLE.get())
-                                .icon(IconName::Table2)
-                                .on_click(move |_, _, cx| {
-                                    add_t.update(cx, |this, cx| this.add_view(ViewKind::Table, cx));
-                                }),
-                        )
-                        .item(
-                            FolioMenuItem::new(i18n_db::BTN_ADD_VIEW_KANBAN.get())
-                                .icon(IconName::LayoutGrid)
-                                .on_click(move |_, _, cx| {
-                                    add_k.update(cx, |this, cx| this.add_view(ViewKind::Kanban, cx));
-                                }),
-                        );
-                    if can_delete_view {
-                        menu = menu.separator().item(
-                            FolioMenuItem::new(i18n_db::BTN_DELETE_VIEW.get())
-                                .icon(IconName::Trash)
-                                .danger()
-                                .on_click(move |_, _, cx| {
-                                    del.update(cx, |this, cx| this.delete_active_view(cx));
-                                }),
-                        );
-                    }
-                    menu
-                }),
-        );
-
-        let filter_label = if filter_count > 0 {
-            format!("{} ({filter_count})", i18n_db::BTN_FILTER.get())
-        } else {
-            i18n_db::BTN_FILTER.get().to_owned()
-        };
-        let sort_label = if sort_count > 0 {
-            format!("{} ({sort_count})", i18n_db::BTN_SORT.get())
-        } else {
-            i18n_db::BTN_SORT.get().to_owned()
-        };
-
-        let toolbar = div()
-            .px_3()
-            .py_1p5()
-            .border_b_1()
-            .border_color(border)
+        let header_bar = div()
+            .w_full()
+            .flex_shrink_0()
+            .px(h_pad)
+            .pt(px(12.))
+            .pb(px(8.))
+            .bg(header_surface)
             .flex()
             .items_center()
             .justify_between()
-            .gap_2()
-            .child(view_strip)
+            .gap_3()
             .child(
                 div()
+                    .flex_1()
+                    .min_w_0()
                     .flex()
                     .items_center()
-                    .gap_1p5()
-                    .child(div().w(px(180.)).child(Input::new(&self.search_input)))
+                    .gap(px(10.))
                     .child(
-                        Button::new("db-btn-filter")
-                            .ghost()
-                            .compact()
-                            .with_size(px(12.))
-                            .when(filter_count > 0, |b| b.bg(active_bg))
-                            .label(filter_label)
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.overlay = ActiveOverlay::Filter;
-                                cx.notify();
-                            })),
+                        div()
+                            .size(px(28.))
+                            .flex_shrink_0()
+                            .rounded(px(7.))
+                            .bg(palette.accent_alpha(0.11))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .child(
+                                crate::ui::icon(if is_instant {
+                                    IconName::Folder
+                                } else {
+                                    IconName::Table2
+                                })
+                                .size(px(14.5))
+                                .text_color(accent),
+                            ),
                     )
                     .child(
-                        Button::new("db-btn-sort")
-                            .ghost()
-                            .compact()
-                            .with_size(px(12.))
-                            .when(sort_count > 0, |b| b.bg(active_bg))
-                            .label(sort_label)
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.overlay = ActiveOverlay::Sort;
-                                cx.notify();
-                            })),
-                    )
-                    .when(active_view.kind == ViewKind::Table, |d| {
-                        d.child(
-                            Button::new("db-btn-group")
-                                .ghost()
-                                .compact()
-                                .with_size(px(12.))
-                                .when(active_view.group_by.is_some(), |b| b.bg(active_bg))
-                                .label(i18n_db::BTN_GROUP.get())
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    this.overlay = ActiveOverlay::Group;
-                                    cx.notify();
-                                })),
-                        )
-                        .child(
-                            Button::new("db-btn-columns")
-                                .ghost()
-                                .compact()
-                                .with_size(px(12.))
-                                .label(i18n_db::BTN_COLUMNS.get())
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    this.overlay = ActiveOverlay::Columns;
-                                    cx.notify();
-                                })),
-                        )
-                    })
+                        div()
+                            .min_w_0()
+                            .flex()
+                            .items_center()
+                            .gap(px(8.))
+                            .child(
+                                div()
+                                    .min_w_0()
+                                    .text_size(px(db_type.title))
+                                    .font_semibold()
+                                    .text_color(text_color)
+                                    .whitespace_nowrap()
+                                    .overflow_hidden()
+                                    .text_ellipsis()
+                                    .child(header_title),
+                            )
+                            .child(
+                                div()
+                                    .flex_shrink_0()
+                                    .h(px(20.))
+                                    .px(px(7.))
+                                    .rounded_full()
+                                    .bg(palette.paper_surface())
+                                    .border_1()
+                                    .border_color(subtle_border)
+                                    .flex()
+                                    .items_center()
+                                    .text_size(px(db_type.meta))
+                                    .text_color(muted)
+                                    .child(count_text),
+                            ),
+                    ),
+            )
+            .child(
+                div()
+                    .flex_shrink_0()
+                    .flex()
+                    .items_center()
+                    .gap(px(6.))
+                    .when_some(save_base_btn, |d, btn| d.child(btn))
                     .child(
-                        Button::new("db-btn-new-note")
-                            .ghost()
-                            .compact()
-                            .with_size(px(12.))
-                            .icon(crate::ui::icon(IconName::Plus).size(px(13.)))
-                            .label(i18n_db::BTN_NEW_NOTE.get())
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                this.start_new_note_inline(window, cx);
-                            })),
-                    )
-                    .child(
-                        Button::new("db-refresh")
-                            .ghost()
-                            .compact()
-                            .with_size(px(13.))
-                            .icon(crate::ui::icon(IconName::RefreshCw).size(px(13.)))
+                        crate::ui::control_sized("db-refresh", IconName::RefreshCw, 26., 13.5)
+                            .tooltip(|w, cx| crate::ui::tooltip(i18n_db::BTN_REFRESH.get(), w, cx))
                             .on_click(cx.listener(|_, _, _, cx| {
                                 cx.emit(DatabaseEvent::RequestRefresh);
                             })),
                     ),
             );
 
-        let content = match active_view.kind {
-            ViewKind::Table => self.render_table_view(window, cx),
-            ViewKind::Kanban => self.render_kanban_view(window, cx),
+        // 2. Responsive Single-Line Toolbar
+        let tool_btn = |id: &'static str,
+                        icon_name: IconName,
+                        label_text: &'static str,
+                        active: bool,
+                        badge: Option<usize>,
+                        overlay_kind: ActiveOverlay,
+                        cx: &mut Context<Self>| {
+            let open_here = self.overlay != ActiveOverlay::None
+                && self.overlay_trigger_key.as_deref() == Some(id);
+            let highlighted = active || open_here;
+            let text_fg = if highlighted { accent } else { muted };
+            div()
+                .id(id)
+                .relative()
+                .h(px(26.))
+                .px(if compact { px(7.) } else { px(8.) })
+                .rounded(px(6.))
+                .flex()
+                .items_center()
+                .gap(px(5.))
+                .cursor_pointer()
+                .text_size(px(db_type.header))
+                .when(highlighted, |d| d.bg(palette.accent_alpha(0.11)).font_medium())
+                .when(!highlighted, |d| {
+                    d.hover(move |s| s.bg(gpui_kit::rgb(palette.hover)).text_color(text_color))
+                })
+                .active(move |s| s.bg(gpui_kit::rgb(palette.pressed)))
+                .text_color(text_fg)
+                .child(self.anchor_marker(id))
+                .child(crate::ui::icon(icon_name).size(px(13.)).text_color(text_fg))
+                .when(!compact, |d| d.child(label_text))
+                .when_some(badge.filter(|&n| n > 0), |d, n| {
+                    d.child(
+                        div()
+                            .h(px(15.))
+                            .min_w(px(15.))
+                            .px(px(4.))
+                            .rounded_full()
+                            .bg(palette.accent_alpha(0.16))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .text_size(px(10.5))
+                            .font_medium()
+                            .text_color(accent)
+                            .child(format!("{n}")),
+                    )
+                })
+                .tooltip(move |w, cx| crate::ui::tooltip(label_text, w, cx))
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    cx.stop_propagation();
+                    this.toggle_anchored_overlay(id, true, overlay_kind.clone(), cx);
+                }))
         };
 
-        let overlay = self.render_cell_overlay(window, cx);
+        let find_active = self.find_open || !self.search_query.is_empty();
+        let toolbar = div()
+            .w_full()
+            .h(px(38.))
+            .flex_shrink_0()
+            .px(h_pad)
+            .bg(header_surface)
+            .border_b_1()
+            .border_color(subtle_border)
+            .flex()
+            .items_center()
+            .justify_between()
+            .gap(px(8.))
+            .child(
+                div()
+                    .id("db-btn-new-note")
+                    .h(px(26.))
+                    .px(if ultra_compact { px(8.) } else { px(10.) })
+                    .rounded(px(6.))
+                    .bg(palette.accent_alpha(0.11))
+                    .border_1()
+                    .border_color(palette.accent_alpha(0.18))
+                    .flex()
+                    .items_center()
+                    .gap(px(5.))
+                    .cursor_pointer()
+                    .text_size(px(db_type.header))
+                    .font_medium()
+                    .text_color(accent)
+                    .hover(move |s| s.bg(palette.accent_alpha(0.17)))
+                    .active(move |s| s.bg(palette.accent_alpha(0.22)))
+                    .child(crate::ui::icon(IconName::Plus).size(px(13.)).text_color(accent))
+                    .when(!ultra_compact, |d| d.child(i18n_db::BTN_NEW_NOTE.get()))
+                    .tooltip(|w, cx| crate::ui::tooltip(i18n_db::BTN_NEW_NOTE.get(), w, cx))
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.start_new_note_inline(window, cx);
+                    })),
+            )
+            .child(
+                div()
+                    .flex_shrink_0()
+                    .flex()
+                    .items_center()
+                    .gap(px(3.))
+                    .child(tool_btn(
+                        "db-btn-columns",
+                        IconName::Columns2,
+                        i18n_db::BTN_COLUMNS.get(),
+                        hidden_count > 0,
+                        Some(hidden_count),
+                        ActiveOverlay::Columns,
+                        cx,
+                    ))
+                    .child(tool_btn(
+                        "db-btn-filter",
+                        IconName::SlidersHorizontal,
+                        i18n_db::BTN_FILTER.get(),
+                        filter_count > 0,
+                        Some(filter_count),
+                        ActiveOverlay::Filter,
+                        cx,
+                    ))
+                    .child(tool_btn(
+                        "db-btn-group",
+                        IconName::ListTree,
+                        i18n_db::BTN_GROUP.get(),
+                        has_group,
+                        None,
+                        ActiveOverlay::Group,
+                        cx,
+                    ))
+                    .child(tool_btn(
+                        "db-btn-sort",
+                        IconName::ArrowDown,
+                        i18n_db::BTN_SORT.get(),
+                        sort_count > 0,
+                        Some(sort_count),
+                        ActiveOverlay::Sort,
+                        cx,
+                    ))
+                    .child(tool_btn(
+                        "db-btn-height",
+                        IconName::List,
+                        i18n_db::BTN_ROW_HEIGHT.get(),
+                        has_custom_height,
+                        None,
+                        ActiveOverlay::RowHeight,
+                        cx,
+                    ))
+                    .child(div().w(px(1.)).h(px(14.)).mx(px(3.)).bg(divider))
+                    .child(
+                        div()
+                            .id("db-btn-search")
+                            .size(px(26.))
+                            .rounded(px(6.))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .cursor_pointer()
+                            .when(find_active, |d| d.bg(palette.accent_alpha(0.11)))
+                            .when(!find_active, |d| {
+                                d.hover(move |s| s.bg(gpui_kit::rgb(palette.hover)))
+                            })
+                            .active(move |s| s.bg(gpui_kit::rgb(palette.pressed)))
+                            .child(
+                                crate::ui::icon(IconName::Search)
+                                    .size(px(13.5))
+                                    .text_color(if find_active { accent } else { muted }),
+                            )
+                            .tooltip(|w, cx| {
+                                crate::ui::tooltip(i18n_db::BTN_SEARCH_TOOLTIP.get(), w, cx)
+                            })
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                cx.stop_propagation();
+                                this.toggle_find_bar(window, cx);
+                            })),
+                    ),
+            );
+
+        // 3. Table Content + Floating Find Bar
+        let table_content = self.render_table_view(window, cx);
+        let find_bar = self.render_floating_find_bar(db_type, cx);
+
+        // 4. Anchored Popover Overlay
+        let overlay = self.render_cell_overlay(window, cx).map(|card| {
+            let (pos, corner) = self
+                .overlay_anchor
+                .unwrap_or((point(px(160.), px(96.)), Anchor::TopLeft));
+            deferred(
+                anchored()
+                    .position(pos)
+                    .anchor(corner)
+                    .snap_to_window_with_margin(px(8.))
+                    .child(popover_enter(
+                        div().child(card),
+                        ("db-pop-anim", self.overlay_seq),
+                        crate::ui::PopoverDirection::Down,
+                    )),
+            )
+            .with_priority(gpui_kit::base::POPUP_PRIORITY)
+            .into_any_element()
+        });
+
+        let pane_width_cell = self.pane_width.clone();
+        let last_pane_w = self.last_measured_pane_w;
+        let weak_pane = cx.weak_entity();
+        let measure_root = canvas(
+            move |bounds, window, cx| {
+                let w = f32::from(bounds.size.width);
+                pane_width_cell.set(w);
+                if w > 1.0 && (w - last_pane_w).abs() > 1.0 {
+                    let weak = weak_pane.clone();
+                    window.defer(cx, move |_, cx| {
+                        let _ = weak.update(cx, |this, cx| {
+                            this.last_measured_pane_w = w;
+                            cx.notify();
+                        });
+                    });
+                }
+            },
+            |_, _, _, _| {},
+        )
+        .absolute()
+        .inset_0();
 
         div()
             .id("database-pane-root")
             .track_focus(&self.focus_handle)
             .relative()
             .size_full()
+            .font_family(ui_font)
             .bg(bg)
             .flex()
             .flex_col()
@@ -1237,9 +1561,21 @@ impl Render for DatabasePane {
                 MouseButton::Left,
                 cx.listener(|_, _, _, cx| cx.emit(DatabaseEvent::Focus)),
             )
-            .when_some(instant_banner, |root, banner| root.child(banner))
+            .child(measure_root)
+            .child(header_bar)
             .child(toolbar)
-            .child(content)
+            .child(
+                div()
+                    .relative()
+                    .flex_1()
+                    .min_w_0()
+                    .min_h_0()
+                    .flex()
+                    .flex_col()
+                    .overflow_hidden()
+                    .child(table_content)
+                    .when_some(find_bar, |container, bar| container.child(bar)),
+            )
             .when_some(overlay, |root, modal| root.child(modal))
             .into_any_element()
     }

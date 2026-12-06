@@ -1,7 +1,7 @@
-//! Cell rendering, inline editors, and floating property/column/stat popovers.
+//! Cell rendering, inline editors, and anchored property/column/stat popovers.
 
 use chrono::{Datelike, Duration, Local, NaiveDate};
-use gpui::{ClickEvent, MouseButton};
+use gpui::{ClickEvent, MouseButton, MouseDownEvent};
 use gpui_kit::{
     assets::IconName,
     base::StyledExt,
@@ -19,7 +19,7 @@ use super::{
         BuiltInColumn, CellValue, ColumnKey, ColumnStat, DocumentRow, PropertySchema,
         PropertyType, SelectOption,
     },
-    pane::{ActiveOverlay, DatabaseEvent, DatabasePane},
+    pane::{ActiveOverlay, DatabaseEvent, DatabasePane, DbType},
 };
 use crate::{
     i18n::database as i18n_db,
@@ -62,7 +62,7 @@ pub(crate) fn column_label(col: &ColumnKey, schema: Option<&PropertySchema>) -> 
 
 pub(crate) fn pill_colors(color: u8, dark: bool) -> (Rgba, Rgba) {
     let (_, bg_hex, fg_hex) = TAG_COLORS[(color as usize) % TAG_COLORS.len()];
-    let bg = gpui_kit::rgb(bg_hex).opacity(if dark { 0.24 } else { 0.72 });
+    let bg = gpui_kit::rgb(bg_hex).opacity(if dark { 0.22 } else { 0.58 });
     let fg = gpui_kit::rgb(if dark { bg_hex } else { fg_hex });
     (bg, fg)
 }
@@ -72,22 +72,27 @@ pub(crate) fn render_colored_pill(
     color: u8,
     prefix: Option<&str>,
     dark: bool,
+    font_size: f32,
 ) -> AnyElement {
     let (bg, fg) = pill_colors(color, dark);
+    let is_tag = prefix.is_some();
     div()
-        .h(px(20.))
+        .h(px(21.))
         .px(px(7.))
-        .rounded_full()
+        .map(|d| if is_tag { d.rounded_full() } else { d.rounded(px(5.)) })
         .bg(bg)
+        .border_1()
+        .border_color(fg.opacity(if dark { 0.22 } else { 0.14 }))
         .flex()
         .items_center()
         .gap(px(2.))
         .max_w_full()
         .overflow_hidden()
-        .text_size(px(11.5))
+        .text_size(px(font_size))
+        .font_medium()
         .text_color(fg)
         .when_some(prefix, |d, p| {
-            d.child(div().text_color(fg.opacity(0.6)).child(p.to_owned()))
+            d.child(div().text_color(fg.opacity(0.65)).child(p.to_owned()))
         })
         .child(
             div()
@@ -110,12 +115,32 @@ impl DatabasePane {
             .unwrap_or(0)
     }
 
+    pub(crate) fn attach_dismiss_outside(
+        &self,
+        card: Stateful<Div>,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
+        let anchors = self.anchors.clone();
+        let trigger_key = self.overlay_trigger_key.clone();
+        card.on_mouse_down_out(cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
+            if let Some(key) = &trigger_key
+                && let Some(b) = anchors.borrow().get(key)
+                && b.contains(&ev.position)
+            {
+                return;
+            }
+            this.close_overlay(None, cx);
+        }))
+    }
+
     pub(crate) fn render_table_cell(
         &self,
         row: &DocumentRow,
         col: &ColumnKey,
         row_idx: usize,
         col_idx: usize,
+        db_type: DbType,
+        row_group: SharedString,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let palette = active_palette();
@@ -143,15 +168,16 @@ impl DatabasePane {
         let path = row.path.clone();
         let col_clone = col.clone();
         let cell_id = SharedString::from(format!("db-cell-{row_idx}-{col_idx}"));
+        let cell_anchor = Self::cell_anchor_key(&row.path, col);
 
         if is_editing {
             return div()
                 .id(cell_id)
                 .size_full()
-                .px_2()
+                .px_2p5()
                 .flex()
                 .items_center()
-                .border_1()
+                .border_2()
                 .border_color(accent)
                 .bg(gpui_kit::rgb(palette.surface))
                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
@@ -162,7 +188,7 @@ impl DatabasePane {
                         .px_0()
                         .py_0()
                         .h(px(24.))
-                        .text_size(px(12.5))
+                        .text_size(px(db_type.body))
                         .text_color(text_color),
                 )
                 .into_any_element();
@@ -171,11 +197,10 @@ impl DatabasePane {
         let inner: AnyElement = match col {
             ColumnKey::BuiltIn(BuiltInColumn::Title) => {
                 let split_path = row.path.clone();
-                let open_path = row.path.clone();
-                let row_group = SharedString::from(format!("db-title-row-{row_idx}"));
+                let tab_path = row.path.clone();
+                let click_title_path = row.path.clone();
                 div()
                     .id(SharedString::from(format!("db-title-inner-{row_idx}")))
-                    .group(row_group.clone())
                     .size_full()
                     .flex()
                     .items_center()
@@ -187,13 +212,13 @@ impl DatabasePane {
                             .min_w_0()
                             .flex()
                             .items_center()
-                            .gap_1p5()
+                            .gap_2()
                             .child(crate::ui::file_icon(&row.path, false, false))
                             .child(
                                 div()
                                     .flex_1()
                                     .min_w_0()
-                                    .text_size(px(12.5))
+                                    .text_size(px(db_type.body))
                                     .font_medium()
                                     .text_color(text_color)
                                     .whitespace_nowrap()
@@ -204,40 +229,94 @@ impl DatabasePane {
                     )
                     .child(
                         div()
-                            .id(SharedString::from(format!("db-open-split-{row_idx}")))
                             .flex_shrink_0()
-                            .px_1p5()
-                            .py(px(2.))
-                            .rounded(px(4.))
-                            .border_1()
-                            .border_color(gpui_kit::rgb(palette.border))
-                            .bg(gpui_kit::rgb(palette.surface))
-                            .text_size(px(11.))
-                            .text_color(muted)
+                            .flex()
+                            .items_center()
+                            .gap_1()
                             .opacity(0.)
                             .group_hover(row_group, |s| s.opacity(1.))
-                            .hover(move |s| s.bg(hover_bg).text_color(text_color))
-                            .cursor_pointer()
-                            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                            .on_click(cx.listener(move |_, _, _, cx| {
-                                cx.stop_propagation();
-                                cx.emit(DatabaseEvent::OpenDocument {
-                                    path: split_path.clone(),
-                                    in_reading_pane: true,
-                                });
-                            }))
-                            .child(i18n_db::BTN_OPEN_SPLIT.get()),
+                            .child(
+                                div()
+                                    .id(SharedString::from(format!("db-open-split-{row_idx}")))
+                                    .h(px(22.))
+                                    .px(px(7.))
+                                    .rounded(px(5.))
+                                    .border_1()
+                                    .border_color(palette.paper_border())
+                                    .bg(palette.paper_surface())
+                                    .flex()
+                                    .items_center()
+                                    .gap(px(4.))
+                                    .text_size(px(db_type.meta))
+                                    .font_medium()
+                                    .text_color(text_color)
+                                    .hover(move |s| s.bg(hover_bg))
+                                    .active(move |s| s.bg(gpui_kit::rgb(palette.pressed)))
+                                    .cursor_pointer()
+                                    .tooltip(|w, cx| {
+                                        crate::ui::tooltip(i18n_db::OPEN_SPLIT_TOOLTIP.get(), w, cx)
+                                    })
+                                    .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                                        cx.stop_propagation();
+                                    })
+                                    .on_click(cx.listener(move |_, _, _, cx| {
+                                        cx.stop_propagation();
+                                        cx.emit(DatabaseEvent::OpenDocument {
+                                            path: split_path.clone(),
+                                            in_reading_pane: true,
+                                        });
+                                    }))
+                                    .child(
+                                        crate::ui::icon(IconName::PanelRightOpen)
+                                            .size(px(11.5))
+                                            .text_color(muted),
+                                    )
+                                    .child(i18n_db::BTN_OPEN_SPLIT.get()),
+                            )
+                            .child(
+                                div()
+                                    .id(SharedString::from(format!("db-open-tab-{row_idx}")))
+                                    .size(px(22.))
+                                    .rounded(px(5.))
+                                    .border_1()
+                                    .border_color(palette.paper_border())
+                                    .bg(palette.paper_surface())
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .text_color(muted)
+                                    .hover(move |s| s.bg(hover_bg).text_color(text_color))
+                                    .active(move |s| s.bg(gpui_kit::rgb(palette.pressed)))
+                                    .cursor_pointer()
+                                    .tooltip(|w, cx| {
+                                        crate::ui::tooltip(i18n_db::OPEN_TAB_TOOLTIP.get(), w, cx)
+                                    })
+                                    .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                                        cx.stop_propagation();
+                                    })
+                                    .on_click(cx.listener(move |_, _, _, cx| {
+                                        cx.stop_propagation();
+                                        cx.emit(DatabaseEvent::OpenDocument {
+                                            path: tab_path.clone(),
+                                            in_reading_pane: false,
+                                        });
+                                    }))
+                                    .child(
+                                        crate::ui::icon(IconName::ExternalLink).size(px(11.5)),
+                                    ),
+                            ),
                     )
                     .on_click(cx.listener(move |this, ev: &ClickEvent, window, cx| {
-                        this.select_cell(open_path.clone(), col_clone.clone(), window, cx);
+                        cx.stop_propagation();
+                        this.select_cell(
+                            click_title_path.clone(),
+                            col_clone.clone(),
+                            window,
+                            cx,
+                        );
                         if ev.click_count() >= 2 {
                             cx.emit(DatabaseEvent::OpenDocument {
-                                path: open_path.clone(),
-                                in_reading_pane: false,
-                            });
-                        } else {
-                            cx.emit(DatabaseEvent::OpenDocument {
-                                path: open_path.clone(),
+                                path: click_title_path.clone(),
                                 in_reading_pane: true,
                             });
                         }
@@ -245,15 +324,16 @@ impl DatabasePane {
                     .into_any_element()
             }
             ColumnKey::BuiltIn(BuiltInColumn::Kind) => {
-                let kind_str = cell_val.as_plain_text();
+                let kind_str = cell_val.as_plain_text().to_uppercase();
                 div()
                     .h(px(20.))
                     .px(px(6.))
                     .rounded(px(4.))
-                    .bg(gpui_kit::rgb(palette.background))
+                    .bg(palette.paper_header())
                     .border_1()
-                    .border_color(gpui_kit::rgb(palette.border))
-                    .text_size(px(11.))
+                    .border_color(palette.subtle_border())
+                    .text_size(px(10.5))
+                    .font_medium()
                     .text_color(muted)
                     .flex()
                     .items_center()
@@ -263,7 +343,7 @@ impl DatabasePane {
             ColumnKey::BuiltIn(BuiltInColumn::Folder | BuiltInColumn::Modified) => div()
                 .w_full()
                 .min_w_0()
-                .text_size(px(12.))
+                .text_size(px(db_type.header))
                 .text_color(muted)
                 .whitespace_nowrap()
                 .overflow_hidden()
@@ -272,13 +352,14 @@ impl DatabasePane {
                 .into_any_element(),
             ColumnKey::BuiltIn(BuiltInColumn::Backlinks) => div()
                 .w_full()
-                .text_size(px(12.))
+                .text_size(px(db_type.header))
+                .font_medium()
                 .text_color(if row.backlinks > 0 { accent } else { muted })
                 .text_right()
                 .child(if row.backlinks > 0 {
                     row.backlinks.to_string()
                 } else {
-                    "0".to_owned()
+                    "—".to_owned()
                 })
                 .into_any_element(),
             ColumnKey::BuiltIn(BuiltInColumn::Tags) => {
@@ -295,6 +376,7 @@ impl DatabasePane {
                         self.tag_color_for_name(tag),
                         Some("#"),
                         dark,
+                        db_type.pill,
                     ));
                 }
                 row_div.into_any_element()
@@ -314,8 +396,16 @@ impl DatabasePane {
                                 .size(px(16.))
                                 .rounded(px(4.))
                                 .border_1()
-                                .border_color(if checked { accent } else { muted.opacity(0.45) })
-                                .bg(if checked { accent } else { accent.opacity(0.) })
+                                .border_color(if checked {
+                                    accent
+                                } else {
+                                    palette.card_border()
+                                })
+                                .bg(if checked {
+                                    accent
+                                } else {
+                                    palette.paper_surface()
+                                })
                                 .flex()
                                 .items_center()
                                 .justify_center()
@@ -337,7 +427,7 @@ impl DatabasePane {
                                 }))
                                 .children(checked.then(|| {
                                     crate::ui::icon(IconName::Check)
-                                        .size(px(11.5))
+                                        .size(px(11.))
                                         .text_color(gpui_kit::rgb(palette.on_accent))
                                 })),
                         )
@@ -349,7 +439,7 @@ impl DatabasePane {
                         div().into_any_element()
                     } else {
                         let color = schema.and_then(|s| s.option_color(&text)).unwrap_or(0);
-                        render_colored_pill(&text, color, None, dark)
+                        render_colored_pill(&text, color, None, dark, db_type.pill)
                     }
                 }
                 PropertyType::MultiSelect => {
@@ -370,20 +460,26 @@ impl DatabasePane {
                         .overflow_hidden();
                     for item in items {
                         let color = schema.and_then(|s| s.option_color(&item)).unwrap_or(0);
-                        list = list.child(render_colored_pill(&item, color, None, dark));
+                        list = list.child(render_colored_pill(
+                            &item,
+                            color,
+                            None,
+                            dark,
+                            db_type.pill,
+                        ));
                     }
                     list.into_any_element()
                 }
                 PropertyType::Number => div()
                     .w_full()
-                    .text_size(px(12.5))
+                    .text_size(px(db_type.body))
                     .text_color(text_color)
                     .text_right()
                     .child(cell_val.as_plain_text())
                     .into_any_element(),
                 PropertyType::Date => div()
                     .w_full()
-                    .text_size(px(12.))
+                    .text_size(px(db_type.header))
                     .text_color(text_color)
                     .child(cell_val.as_plain_text())
                     .into_any_element(),
@@ -392,8 +488,8 @@ impl DatabasePane {
                     div()
                         .w_full()
                         .min_w_0()
-                        .text_size(px(12.))
-                        .text_color(accent)
+                        .text_size(px(db_type.header))
+                        .text_color(palette.link_color())
                         .underline()
                         .whitespace_nowrap()
                         .overflow_hidden()
@@ -404,7 +500,7 @@ impl DatabasePane {
                 PropertyType::Text => div()
                     .w_full()
                     .min_w_0()
-                    .text_size(px(12.5))
+                    .text_size(px(db_type.body))
                     .text_color(text_color)
                     .whitespace_nowrap()
                     .overflow_hidden()
@@ -414,16 +510,23 @@ impl DatabasePane {
             },
         };
 
-        let click_path = path.clone();
+        let click_path = path;
         let click_col = col.clone();
+        let trigger_key_for_click = cell_anchor.clone();
         let mut cell = div()
             .id(cell_id)
+            .relative()
             .size_full()
-            .px_2()
+            .px_2p5()
             .flex()
             .items_center()
             .overflow_hidden()
-            .when(is_selected, |d| d.border_2().border_color(accent))
+            .when(is_selected, |d| {
+                d.border_2()
+                    .border_color(accent)
+                    .bg(palette.accent_alpha(0.05))
+            })
+            .child(self.anchor_marker(cell_anchor))
             .child(inner);
 
         if !matches!(col, ColumnKey::BuiltIn(BuiltInColumn::Title)) {
@@ -442,17 +545,42 @@ impl DatabasePane {
                 }
                 match &click_col {
                     ColumnKey::BuiltIn(BuiltInColumn::Tags) => {
-                        this.open_tags_editor(&click_path, window, cx);
+                        this.open_tags_editor(
+                            &click_path,
+                            Some(trigger_key_for_click.clone()),
+                            window,
+                            cx,
+                        );
                     }
                     ColumnKey::Property(prop_key) => match ty {
                         PropertyType::Select => {
-                            this.open_select_editor(&click_path, prop_key, false, window, cx);
+                            this.open_select_editor(
+                                &click_path,
+                                prop_key,
+                                false,
+                                Some(trigger_key_for_click.clone()),
+                                window,
+                                cx,
+                            );
                         }
                         PropertyType::MultiSelect => {
-                            this.open_select_editor(&click_path, prop_key, true, window, cx);
+                            this.open_select_editor(
+                                &click_path,
+                                prop_key,
+                                true,
+                                Some(trigger_key_for_click.clone()),
+                                window,
+                                cx,
+                            );
                         }
                         PropertyType::Date => {
-                            this.open_date_editor(&click_path, prop_key, window, cx);
+                            this.open_date_editor(
+                                &click_path,
+                                prop_key,
+                                Some(trigger_key_for_click.clone()),
+                                window,
+                                cx,
+                            );
                         }
                         PropertyType::Bool => {}
                         PropertyType::Text | PropertyType::Number | PropertyType::Url => {
@@ -476,11 +604,12 @@ impl DatabasePane {
     ) -> Option<AnyElement> {
         let palette = active_palette();
         let dark = palette.is_dark();
+        let db_type = DbType::from_cx(cx);
         let text_color = gpui_kit::rgb(palette.text);
         let muted = gpui_kit::rgb(palette.muted);
         let hover_bg = gpui_kit::rgb(palette.hover);
         let accent = gpui_kit::rgb(palette.accent);
-        let border = gpui_kit::rgb(palette.border);
+        let divider = palette.divider();
 
         match self.overlay.clone() {
             ActiveOverlay::SelectEditor { path, key, multi } => {
@@ -529,8 +658,8 @@ impl DatabasePane {
                     list = list.child(
                         div()
                             .id(SharedString::from(format!("db-opt-{ix}")))
+                            .h(px(28.))
                             .px_2()
-                            .py_1()
                             .rounded(px(6.))
                             .flex()
                             .items_center()
@@ -555,7 +684,13 @@ impl DatabasePane {
                                                 .text_color(accent),
                                         )
                                     })
-                                    .child(render_colored_pill(&opt.value, opt.color, None, dark)),
+                                    .child(render_colored_pill(
+                                        &opt.value,
+                                        opt.color,
+                                        None,
+                                        dark,
+                                        db_type.pill,
+                                    )),
                             )
                             .child(
                                 div()
@@ -574,7 +709,7 @@ impl DatabasePane {
                 }
 
                 let mut card = popover_card("db-select-popover")
-                    .w(px(260.))
+                    .w(px(264.))
                     .p_2p5()
                     .flex()
                     .flex_col()
@@ -590,15 +725,15 @@ impl DatabasePane {
                     card = card.child(
                         div()
                             .id("db-opt-create")
+                            .h(px(28.))
                             .px_2()
-                            .py_1()
                             .rounded(px(6.))
                             .cursor_pointer()
                             .hover(move |s| s.bg(hover_bg))
                             .flex()
                             .items_center()
                             .gap_1p5()
-                            .text_size(px(12.))
+                            .text_size(px(db_type.header))
                             .text_color(accent)
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 this.create_and_pick_select_option(&p, &k, &new_val, multi, &cur, cx);
@@ -623,13 +758,12 @@ impl DatabasePane {
                                     key: k.clone(),
                                     value: CellValue::Empty,
                                 });
-                                this.overlay = ActiveOverlay::None;
-                                cx.notify();
+                                this.close_overlay(None, cx);
                             })),
                     );
                 }
 
-                Some(self.wrap_popover_backdrop("db-select-backdrop", card.into_any_element(), cx))
+                Some(self.attach_dismiss_outside(card, cx).into_any_element())
             }
             ActiveOverlay::TagsEditor { path } => {
                 let current_tags: Vec<String> = self
@@ -663,8 +797,8 @@ impl DatabasePane {
                     list = list.child(
                         div()
                             .id(SharedString::from(format!("db-tag-opt-{ix}")))
+                            .h(px(28.))
                             .px_2()
-                            .py_1()
                             .rounded(px(6.))
                             .flex()
                             .items_center()
@@ -693,12 +827,18 @@ impl DatabasePane {
                                         .text_color(accent),
                                 )
                             })
-                            .child(render_colored_pill(&tag.name, tag.color, Some("#"), dark)),
+                            .child(render_colored_pill(
+                                &tag.name,
+                                tag.color,
+                                Some("#"),
+                                dark,
+                                db_type.pill,
+                            )),
                     );
                 }
 
                 let mut card = popover_card("db-tags-popover")
-                    .w(px(260.))
+                    .w(px(264.))
                     .p_2p5()
                     .flex()
                     .flex_col()
@@ -713,15 +853,15 @@ impl DatabasePane {
                     card = card.child(
                         div()
                             .id("db-tag-create")
+                            .h(px(28.))
                             .px_2()
-                            .py_1()
                             .rounded(px(6.))
                             .cursor_pointer()
                             .hover(move |s| s.bg(hover_bg))
                             .flex()
                             .items_center()
                             .gap_1p5()
-                            .text_size(px(12.))
+                            .text_size(px(db_type.header))
                             .text_color(accent)
                             .on_click(cx.listener(move |this, _, window, cx| {
                                 let mut next = cur.clone();
@@ -740,7 +880,7 @@ impl DatabasePane {
                     );
                 }
 
-                Some(self.wrap_popover_backdrop("db-tags-backdrop", card.into_any_element(), cx))
+                Some(self.attach_dismiss_outside(card, cx).into_any_element())
             }
             ActiveOverlay::DateEditor {
                 path,
@@ -767,7 +907,7 @@ impl DatabasePane {
                         .flex()
                         .items_center()
                         .justify_center()
-                        .text_size(px(11.))
+                        .text_size(px(db_type.meta))
                         .text_color(muted)
                         .child(w)
                 })));
@@ -797,11 +937,11 @@ impl DatabasePane {
                                 .id(SharedString::from(format!("db-day-{day}")))
                                 .w(px(30.))
                                 .h(px(26.))
-                                .rounded(px(5.))
+                                .rounded(px(6.))
                                 .flex()
                                 .items_center()
                                 .justify_center()
-                                .text_size(px(12.))
+                                .text_size(px(db_type.header))
                                 .cursor_pointer()
                                 .when(is_selected, |d| {
                                     d.bg(accent).text_color(gpui_kit::rgb(palette.on_accent))
@@ -818,8 +958,7 @@ impl DatabasePane {
                                         key: k.clone(),
                                         value: CellValue::Date(iso.clone()),
                                     });
-                                    this.overlay = ActiveOverlay::None;
-                                    cx.notify();
+                                    this.close_overlay(None, cx);
                                 }))
                                 .child(format!("{day}")),
                         );
@@ -863,13 +1002,12 @@ impl DatabasePane {
                                 key: k.clone(),
                                 value,
                             });
-                            this.overlay = ActiveOverlay::None;
-                            cx.notify();
+                            this.close_overlay(None, cx);
                         }))
                 };
 
                 let card = popover_card("db-date-popover")
-                    .w(px(236.))
+                    .w(px(238.))
                     .p_2p5()
                     .flex()
                     .flex_col()
@@ -898,7 +1036,7 @@ impl DatabasePane {
                             )
                             .child(
                                 div()
-                                    .text_size(px(12.5))
+                                    .text_size(px(db_type.body))
                                     .font_medium()
                                     .text_color(text_color)
                                     .child(format!("{year}-{month:02}")),
@@ -923,9 +1061,9 @@ impl DatabasePane {
                     .child(grid)
                     .child(
                         div()
-                            .pt_1()
+                            .pt_1p5()
                             .border_t_1()
-                            .border_color(border)
+                            .border_color(divider)
                             .flex()
                             .items_center()
                             .justify_between()
@@ -963,7 +1101,7 @@ impl DatabasePane {
                             )),
                     );
 
-                Some(self.wrap_popover_backdrop("db-date-backdrop", card.into_any_element(), cx))
+                Some(self.attach_dismiss_outside(card, cx).into_any_element())
             }
             ActiveOverlay::ColumnMenu(col_key) => {
                 let is_primary = col_key.is_primary();
@@ -975,7 +1113,7 @@ impl DatabasePane {
                 let c_hide = col_key.clone();
 
                 let mut card = popover_card("db-col-menu-popover")
-                    .w(px(210.))
+                    .w(px(214.))
                     .p_1p5()
                     .flex()
                     .flex_col()
@@ -984,6 +1122,7 @@ impl DatabasePane {
                         "db-col-sort-asc",
                         IconName::ArrowUp,
                         i18n_db::COL_MENU_SORT_ASC.get(),
+                        db_type.header,
                         move |this, cx| {
                             this.set_single_sort(c_asc.clone(), false, cx);
                         },
@@ -993,6 +1132,7 @@ impl DatabasePane {
                         "db-col-sort-desc",
                         IconName::ArrowDown,
                         i18n_db::COL_MENU_SORT_DESC.get(),
+                        db_type.header,
                         move |this, cx| {
                             this.set_single_sort(c_desc.clone(), true, cx);
                         },
@@ -1002,24 +1142,24 @@ impl DatabasePane {
                         "db-col-group",
                         IconName::ListTree,
                         i18n_db::COL_MENU_GROUP_BY.get(),
+                        db_type.header,
                         move |this, cx| {
                             this.document.active_view_mut().group_by = Some(c_grp.clone());
                             this.recompute_query();
                             this.emit_document_change(cx);
-                            this.overlay = ActiveOverlay::None;
-                            cx.notify();
+                            this.close_overlay(None, cx);
                         },
                         cx,
                     ));
 
                 if is_prop {
                     card = card
-                        .child(div().h(px(1.)).my_1().bg(border))
+                        .child(div().h(px(1.)).my_1().bg(divider))
                         .child(
                             div()
                                 .px_2()
                                 .py_0p5()
-                                .text_size(px(11.))
+                                .text_size(px(db_type.meta))
                                 .text_color(muted)
                                 .child(i18n_db::COL_MENU_CHANGE_TYPE.get()),
                         );
@@ -1030,8 +1170,8 @@ impl DatabasePane {
                         card = card.child(
                             div()
                                 .id(SharedString::from(format!("db-col-type-{t:?}")))
+                                .h(px(26.))
                                 .px_2()
-                                .py_1()
                                 .rounded(px(5.))
                                 .flex()
                                 .items_center()
@@ -1042,15 +1182,14 @@ impl DatabasePane {
                                     if let ColumnKey::Property(ref key) = ck {
                                         this.change_property_type(key, t, cx);
                                     }
-                                    this.overlay = ActiveOverlay::None;
-                                    cx.notify();
+                                    this.close_overlay(None, cx);
                                 }))
                                 .child(
                                     div()
                                         .flex()
                                         .items_center()
                                         .gap_1p5()
-                                        .text_size(px(12.))
+                                        .text_size(px(db_type.header))
                                         .text_color(text_color)
                                         .child(
                                             crate::ui::icon(property_type_icon(t))
@@ -1071,11 +1210,12 @@ impl DatabasePane {
                 }
 
                 if !is_primary {
-                    card = card.child(div().h(px(1.)).my_1().bg(border)).child(
+                    card = card.child(div().h(px(1.)).my_1().bg(divider)).child(
                         self.menu_action_row(
                             "db-col-hide",
                             IconName::Close,
                             i18n_db::COL_MENU_HIDE.get(),
+                            db_type.header,
                             move |this, cx| {
                                 if let Some(col) = this
                                     .document
@@ -1088,19 +1228,14 @@ impl DatabasePane {
                                 }
                                 this.recompute_query();
                                 this.emit_document_change(cx);
-                                this.overlay = ActiveOverlay::None;
-                                cx.notify();
+                                this.close_overlay(None, cx);
                             },
                             cx,
                         ),
                     );
                 }
 
-                Some(self.wrap_popover_backdrop(
-                    "db-col-menu-backdrop",
-                    card.into_any_element(),
-                    cx,
-                ))
+                Some(self.attach_dismiss_outside(card, cx).into_any_element())
             }
             ActiveOverlay::StatMenu(col_key) => {
                 let current_stat = self
@@ -1113,7 +1248,7 @@ impl DatabasePane {
                     .unwrap_or(ColumnStat::None);
 
                 let mut card = popover_card("db-stat-popover")
-                    .w(px(176.))
+                    .w(px(180.))
                     .p_1p5()
                     .flex()
                     .flex_col()
@@ -1126,14 +1261,14 @@ impl DatabasePane {
                     card = card.child(
                         div()
                             .id(SharedString::from(format!("db-stat-opt-{s:?}")))
+                            .h(px(26.))
                             .px_2()
-                            .py_1()
                             .rounded(px(5.))
                             .flex()
                             .items_center()
                             .justify_between()
                             .cursor_pointer()
-                            .text_size(px(12.))
+                            .text_size(px(db_type.header))
                             .text_color(text_color)
                             .hover(move |d| d.bg(hover_bg))
                             .on_click(cx.listener(move |this, _, _, cx| {
@@ -1148,8 +1283,7 @@ impl DatabasePane {
                                 }
                                 this.recompute_query();
                                 this.emit_document_change(cx);
-                                this.overlay = ActiveOverlay::None;
-                                cx.notify();
+                                this.close_overlay(None, cx);
                             }))
                             .child(i18n_db::stat_label(s))
                             .when(active, |d| {
@@ -1162,36 +1296,10 @@ impl DatabasePane {
                     );
                 }
 
-                Some(self.wrap_popover_backdrop("db-stat-backdrop", card.into_any_element(), cx))
+                Some(self.attach_dismiss_outside(card, cx).into_any_element())
             }
             _ => self.render_toolbar_overlays(window, cx),
         }
-    }
-
-    pub(crate) fn wrap_popover_backdrop(
-        &self,
-        id: &'static str,
-        card: AnyElement,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
-        div()
-            .id(id)
-            .absolute()
-            .inset_0()
-            .bg(gpui_kit::rgba(0x00000018))
-            .flex()
-            .items_start()
-            .justify_center()
-            .pt(px(56.))
-            .on_mouse_down(
-                MouseButton::Left,
-                cx.listener(|this, _, _, cx| {
-                    this.overlay = ActiveOverlay::None;
-                    cx.notify();
-                }),
-            )
-            .child(card)
-            .into_any_element()
     }
 
     pub(crate) fn menu_action_row(
@@ -1199,6 +1307,7 @@ impl DatabasePane {
         id: &'static str,
         icon: IconName,
         label: &'static str,
+        font_size: f32,
         on_click: impl Fn(&mut Self, &mut Context<Self>) + 'static,
         cx: &mut Context<Self>,
     ) -> AnyElement {
@@ -1208,14 +1317,14 @@ impl DatabasePane {
         let muted = gpui_kit::rgb(palette.muted);
         div()
             .id(id)
+            .h(px(26.))
             .px_2()
-            .py_1()
             .rounded(px(5.))
             .flex()
             .items_center()
             .gap_2()
             .cursor_pointer()
-            .text_size(px(12.))
+            .text_size(px(font_size))
             .text_color(text_color)
             .hover(move |s| s.bg(hover_bg))
             .on_click(cx.listener(move |this, _, _, cx| {
