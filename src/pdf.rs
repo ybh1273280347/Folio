@@ -202,6 +202,7 @@ impl PdfPane {
             let p = crate::theme::palette();
             PdfStyle {
                 bg: gpui_kit::rgb(p.background).into(),
+                canvas_bg: p.island_canvas().into(),
                 border: p.subtle_border().into(),
                 placeholder_bg: gpui_kit::rgb(p.surface).into(),
                 placeholder_fg: gpui_kit::rgb(p.muted).into(),
@@ -288,11 +289,38 @@ impl PdfPane {
                     if let Some(pane) = weak_drawer.upgrade() {
                         pane.update(cx, |pane, cx| {
                             pane.annotations_drawer_open = !pane.annotations_drawer_open;
+                            if let Some(view) = pane.view.clone() {
+                                let open = pane.annotations_drawer_open;
+                                view.update(cx, |v, cx| v.set_annotations_open(open, cx));
+                            }
                             cx.notify();
                         });
                     }
                 });
             }));
+            let weak_close_drawer = weak_translate.clone();
+            v.set_on_close_annotations(Rc::new(move |window, cx| {
+                let weak_close_drawer = weak_close_drawer.clone();
+                window.defer(cx, move |_, cx| {
+                    if let Some(pane) = weak_close_drawer.upgrade() {
+                        pane.update(cx, |pane, cx| {
+                            if pane.annotations_drawer_open {
+                                pane.annotations_drawer_open = false;
+                                cx.notify();
+                            }
+                        });
+                    }
+                });
+            }));
+            let weak_render_drawer = weak_translate.clone();
+            v.set_on_render_annotations_panel(Rc::new(move |window, cx| {
+                let pane = weak_render_drawer.upgrade()?;
+                pane.update(cx, |pane, cx| pane.render_annotations_drawer_slot(window, cx))
+            }));
+            if let Some(pane_entity) = weak_translate.upgrade() {
+                let sub = cx.observe(&pane_entity, |_, _, cx| cx.notify());
+                v.set_host_panel_subscription(sub);
+            }
             v.set_on_translate(Rc::new(move |text, window, cx| {
                 let weak_translate = weak_translate.clone();
                 let anchor = window.mouse_position();
@@ -893,6 +921,50 @@ impl PdfPane {
         )
     }
 
+    fn render_annotations_drawer_slot(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        let ann_open = self.annotations_drawer_open;
+        let ann_progress = ui::sample_drawer(
+            ("pdf-annotations-drawer-motion", cx.entity_id().as_u64() as usize),
+            ann_open,
+            200,
+            window,
+            cx,
+        );
+        let ann_rendered = ann_open || ann_progress > 0.001;
+        let drawer_width = self.annotations_drawer_width.clamp(180., 700.);
+        let drag_pane = cx.entity();
+        ann_rendered.then(|| {
+            ui::horizontal_drawer(
+                ui::DrawerSide::Right,
+                ann_open,
+                ann_progress,
+                drawer_width,
+                self.render_annotations_drawer(cx),
+            )
+            .when(ann_open && ann_progress >= 0.999, |drawer| {
+                drawer.child(
+                    resize_handle("pdf-annotations-resize", Axis::Horizontal)
+                        .inside(HandleEdge::Leading)
+                        .on_drag(PdfAnnotationsResizeDrag, move |_, _, window, cx| {
+                            let start_x = f32::from(window.mouse_position().x);
+                            drag_pane.update(cx, |pane, _| {
+                                pane.annotations_drawer_drag = Some((
+                                    start_x,
+                                    pane.annotations_drawer_width.clamp(180., 700.),
+                                ));
+                            });
+                            cx.new(|_| PdfAnnotationsResizeDrag)
+                        }),
+                )
+            })
+            .into_any_element()
+        })
+    }
+
     fn render_annotations_drawer(&self, cx: &mut Context<Self>) -> AnyElement {
         let palette = crate::theme::palette();
         let pdf_annotations: Vec<&AnnotationItem> = self
@@ -901,263 +973,288 @@ impl PdfPane {
             .filter(|item| item.has_note())
             .collect();
 
-        let cards = pdf_annotations.iter().enumerate().map(|(idx, item)| {
-            let id = item.id;
-            let page = item.page;
-            let quote = if item.quote.is_empty() {
-                crate::i18n::media::PDF_ANN_REGION_LABEL.get().to_string()
-            } else {
-                item.quote.clone()
-            };
-            let comment = item.comment.clone();
-            let color = item.color.clone();
-            let is_selected = self.selected_annotation_id == Some(id);
-            let is_editing = self.editing_drawer_annotation_id == Some(id);
-            let color_hex = HIGHLIGHT_COLORS
-                .iter()
-                .find(|(cid, _, _)| *cid == color)
-                .map(|(_, _, hex)| *hex);
+        // Group annotations by page (ascending), matching PdfCraft's clean threaded review list.
+        let mut by_page: std::collections::BTreeMap<usize, Vec<(usize, &AnnotationItem)>> =
+            std::collections::BTreeMap::new();
+        for (idx, item) in pdf_annotations.iter().enumerate() {
+            by_page.entry(item.page).or_default().push((idx, *item));
+        }
 
-            let (card_bg, card_border, hover_border, active_border): (Hsla, Hsla, Hsla, Hsla) =
-                if let Some(hex) = color_hex {
-                    let base: Hsla = gpui_kit::rgb(hex).into();
-                    (
-                        base.alpha(if is_selected || is_editing { 0.14 } else { 0.08 }),
-                        base.alpha(if is_selected || is_editing { 0.65 } else { 0.32 }),
-                        base.alpha(0.65),
-                        base.alpha(0.85),
-                    )
+        let groups = by_page.into_iter().map(|(page, items)| {
+            let group_count = items.len();
+            let rows = items.into_iter().map(|(idx, item)| {
+                let id = item.id;
+                let quote = if item.quote.is_empty() {
+                    crate::i18n::media::PDF_ANN_REGION_LABEL.get().to_string()
                 } else {
-                    (
-                        palette.elevated_surface().into(),
-                        if is_selected || is_editing {
-                            palette.accent_alpha(0.65).into()
-                        } else {
-                            palette.subtle_border().into()
-                        },
-                        palette.card_border().into(),
-                        palette.accent_alpha(0.85).into(),
-                    )
+                    item.quote.clone()
                 };
-
-            let drawer_swatches =
-                HIGHLIGHT_COLORS
+                let comment = item.comment.clone();
+                let color = item.color.clone();
+                let is_selected = self.selected_annotation_id == Some(id);
+                let is_editing = self.editing_drawer_annotation_id == Some(id);
+                let color_hex = HIGHLIGHT_COLORS
                     .iter()
-                    .enumerate()
-                    .map(|(sidx, (cname, _label, hex))| {
-                        let active = color == *cname;
-                        let next_color = *cname;
+                    .find(|(cid, _, _)| *cid == color)
+                    .map(|(_, _, hex)| *hex);
+
+                let badge_base: Hsla = color_hex
+                    .map(|hex| gpui_kit::rgb(hex).into())
+                    .unwrap_or_else(|| gpui_kit::rgb(palette.accent).into());
+                let badge_bg = badge_base.alpha(if palette.is_dark() { 0.24 } else { 0.18 });
+                let row_bg: Hsla = if is_selected || is_editing {
+                    palette.accent_alpha(if palette.is_dark() { 0.14 } else { 0.08 }).into()
+                } else {
+                    gpui_kit::rgba(0x00000000).into()
+                };
+                let hover_bg: Hsla = gpui_kit::rgb(palette.hover).into();
+
+                let drawer_swatches =
+                    HIGHLIGHT_COLORS
+                        .iter()
+                        .enumerate()
+                        .map(|(sidx, (cname, _label, hex))| {
+                            let active = color == *cname;
+                            let next_color = *cname;
+                            div()
+                                .id(("pdf-drawer-ann-color", id as usize * 10 + sidx))
+                                .w(px(14.))
+                                .h(px(14.))
+                                .rounded(px(7.))
+                                .bg(gpui_kit::rgb(*hex))
+                                .border_1()
+                                .border_color(if active {
+                                    gpui_kit::rgb(palette.text)
+                                } else {
+                                    palette.card_border()
+                                })
+                                .cursor_pointer()
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.set_annotation_color(id, next_color, cx);
+                                }))
+                        });
+
+                div()
+                    .id(("pdf-ann-item", idx))
+                    .w_full()
+                    .px(px(10.))
+                    .py(px(9.))
+                    .rounded(px(8.))
+                    .bg(row_bg)
+                    .border_b_1()
+                    .border_color(palette.subtle_border())
+                    .flex()
+                    .flex_row()
+                    .items_start()
+                    .flex_shrink_0()
+                    .min_w_0()
+                    .overflow_hidden()
+                    .gap(px(9.))
+                    .cursor_pointer()
+                    .hover(move |s| s.bg(hover_bg))
+                    .on_click(cx.listener({
+                        let comment_for_click = comment.clone();
+                        move |this, event: &ClickEvent, window, cx| {
+                            if let Some(view) = &this.view {
+                                view.update(cx, |v, cx| v.reveal_highlight(page, id, cx));
+                            }
+                            this.active_annotation = None;
+                            this.new_note = None;
+                            this.selected_annotation_id = Some(id);
+                            this.sync_highlights(cx);
+                            if event.click_count() >= 2 {
+                                this.editing_drawer_annotation_id = Some(id);
+                                let comment = comment_for_click.clone();
+                                let input = this.drawer_comment_input.clone();
+                                window.defer(cx, move |window, cx| {
+                                    input.update(cx, |input, cx| {
+                                        input.set_value(comment, window, cx);
+                                        input.focus(window, cx);
+                                    });
+                                });
+                            } else if this.editing_drawer_annotation_id != Some(id) {
+                                this.editing_drawer_annotation_id = None;
+                                this.annotation_list_focus.focus(window, cx);
+                            }
+                            cx.notify();
+                        }
+                    }))
+                    .child(
                         div()
-                            .id(("pdf-drawer-ann-color", id as usize * 10 + sidx))
-                            .w(px(14.))
-                            .h(px(14.))
-                            .rounded(px(7.))
-                            .bg(gpui_kit::rgb(*hex))
-                            .border_1()
-                            .border_color(if active {
-                                gpui_kit::rgb(palette.text)
-                            } else {
-                                palette.card_border()
+                            .mt(px(1.))
+                            .size(px(24.))
+                            .rounded(px(12.))
+                            .flex_shrink_0()
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .bg(badge_bg)
+                            .text_color(badge_base)
+                            .child(ui::icon(IconName::MessageSquareText).size(px(12.5))),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .flex()
+                            .flex_col()
+                            .gap(px(4.))
+                            .child(
+                                div()
+                                    .w_full()
+                                    .flex()
+                                    .items_center()
+                                    .justify_between()
+                                    .gap_1()
+                                    .child(
+                                        div()
+                                            .flex_1()
+                                            .min_w_0()
+                                            .overflow_hidden()
+                                            .text_size(px(11.5))
+                                            .text_color(gpui_kit::rgb(palette.muted))
+                                            .truncate()
+                                            .child(quote),
+                                    )
+                                    .child(
+                                        ui::control_sized(("pdf-ann-del", idx), IconName::Trash, 22., 12.)
+                                            .hover(move |s| {
+                                                s.bg(palette.danger_surface())
+                                                    .text_color(gpui_kit::rgb(palette.danger))
+                                            })
+                                            .tooltip(|window, cx| {
+                                                ui::tooltip(
+                                                    crate::i18n::media::PDF_DELETE_NOTE.get(),
+                                                    window,
+                                                    cx,
+                                                )
+                                            })
+                                            .on_click(cx.listener(move |this, _, _window, cx| {
+                                                cx.stop_propagation();
+                                                this.remove_mark(id, cx);
+                                            })),
+                                    ),
+                            )
+                            .when(is_editing, |col| {
+                                col.child(ui::popover_enter(
+                                    div()
+                                        .w_full()
+                                        .flex()
+                                        .flex_col()
+                                        .gap_1p5()
+                                        .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                                            cx.stop_propagation();
+                                        })
+                                        .on_key_down(cx.listener(|this, ev: &KeyDownEvent, window, cx| {
+                                            if ev.keystroke.key == "escape" {
+                                                this.editing_drawer_annotation_id = None;
+                                                this.annotation_list_focus.focus(window, cx);
+                                                cx.stop_propagation();
+                                                cx.notify();
+                                            }
+                                        }))
+                                        .child(
+                                            div()
+                                                .flex()
+                                                .items_center()
+                                                .gap_1p5()
+                                                .children(drawer_swatches),
+                                        )
+                                        .child(
+                                            ui::TextAreaField::new(&self.drawer_comment_input)
+                                                .h(px(72.))
+                                                .text_size(px(12.5)),
+                                        )
+                                        .child(
+                                            div()
+                                                .flex()
+                                                .items_center()
+                                                .justify_end()
+                                                .gap_1p5()
+                                                .child(
+                                                    ui::button(
+                                                        "cancel-pdf-drawer-ann",
+                                                        crate::i18n::common::CANCEL.get(),
+                                                    )
+                                                    .text_size(px(12.))
+                                                    .min_h(px(26.))
+                                                    .px(px(10.))
+                                                    .py(px(3.))
+                                                    .on_click(cx.listener(|this, _, window, cx| {
+                                                        this.editing_drawer_annotation_id = None;
+                                                        this.annotation_list_focus.focus(window, cx);
+                                                        cx.notify();
+                                                    })),
+                                                )
+                                                .child(
+                                                    ui::button_primary(
+                                                        "save-pdf-drawer-ann",
+                                                        crate::i18n::common::SAVE.get(),
+                                                    )
+                                                    .text_size(px(12.))
+                                                    .min_h(px(26.))
+                                                    .px(px(10.))
+                                                    .py(px(3.))
+                                                    .on_click(cx.listener(move |this, _, window, cx| {
+                                                        let next_comment = this
+                                                            .drawer_comment_input
+                                                            .read(cx)
+                                                            .value()
+                                                            .trim()
+                                                            .to_string();
+                                                        this.save_drawer_comment(id, next_comment, cx);
+                                                        if this.editing_drawer_annotation_id.is_none() {
+                                                            this.annotation_list_focus.focus(window, cx);
+                                                        }
+                                                    })),
+                                                ),
+                                        ),
+                                    ("pdf-drawer-ann-edit-enter", id as usize),
+                                    ui::PopoverDirection::Down,
+                                ))
                             })
-                            .cursor_pointer()
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                this.set_annotation_color(id, next_color, cx);
-                            }))
-                    });
+                            .when(!is_editing && !comment.is_empty(), |col| {
+                                col.child(
+                                    div()
+                                        .w_full()
+                                        .min_w_0()
+                                        .text_size(px(12.5))
+                                        .text_color(gpui_kit::rgb(palette.text))
+                                        .child(comment),
+                                )
+                            }),
+                    )
+            });
 
             div()
-                .id(("pdf-ann-item", idx))
                 .w_full()
-                .p_2p5()
-                .rounded(px(8.))
-                .bg(card_bg)
-                .border_1()
-                .border_color(card_border)
                 .flex()
                 .flex_col()
-                .flex_shrink_0()
-                .min_w_0()
-                .overflow_hidden()
-                .gap_1p5()
-                .cursor_pointer()
-                .hover(move |s| s.border_color(hover_border))
-                .active(move |s| s.border_color(active_border))
-                .on_click(cx.listener({
-                    let comment_for_click = comment.clone();
-                    move |this, event: &ClickEvent, window, cx| {
-                        if let Some(view) = &this.view {
-                            view.update(cx, |v, cx| v.reveal_highlight(page, id, cx));
-                        }
-                        this.active_annotation = None;
-                        this.new_note = None;
-                        this.selected_annotation_id = Some(id);
-                        this.sync_highlights(cx);
-                        if event.click_count() >= 2 {
-                            this.editing_drawer_annotation_id = Some(id);
-                            let comment = comment_for_click.clone();
-                            let input = this.drawer_comment_input.clone();
-                            window.defer(cx, move |window, cx| {
-                                input.update(cx, |input, cx| {
-                                    input.set_value(comment, window, cx);
-                                    input.focus(window, cx);
-                                });
-                            });
-                        } else if this.editing_drawer_annotation_id != Some(id) {
-                            this.editing_drawer_annotation_id = None;
-                            this.annotation_list_focus.focus(window, cx);
-                        }
-                        cx.notify();
-                    }
-                }))
+                .gap(px(2.))
                 .child(
                     div()
                         .w_full()
+                        .px(px(10.))
+                        .pt(px(8.))
+                        .pb(px(4.))
                         .flex()
                         .items_center()
                         .justify_between()
-                        .gap_2()
                         .child(
                             div()
-                                .flex()
-                                .items_center()
-                                .gap_1p5()
-                                .flex_1()
-                                .min_w_0()
-                                .overflow_hidden()
-                                .child(if let Some(hex) = color_hex {
-                                    div()
-                                        .w(px(8.))
-                                        .h(px(8.))
-                                        .rounded(px(4.))
-                                        .flex_shrink_0()
-                                        .bg(gpui_kit::rgb(hex))
-                                } else {
-                                    div()
-                                        .w(px(8.))
-                                        .h(px(8.))
-                                        .rounded(px(4.))
-                                        .flex_shrink_0()
-                                        .border_1()
-                                        .border_color(palette.card_border())
-                                })
-                                .child(
-                                    div()
-                                        .flex_1()
-                                        .min_w_0()
-                                        .overflow_hidden()
-                                        .text_size(px(12.))
-                                        .text_color(gpui_kit::rgb(palette.muted))
-                                        .truncate()
-                                        .child(format!("P{} · {quote}", page + 1)),
-                                ),
+                                .text_size(px(11.5))
+                                .font_semibold()
+                                .text_color(gpui_kit::rgb(palette.muted))
+                                .child(format!("第 {} 页", page + 1)),
                         )
                         .child(
-                            ui::control_sized(("pdf-ann-del", idx), IconName::Trash, 24., 13.)
-                                .hover(move |s| {
-                                    s.bg(palette.danger_surface())
-                                        .text_color(gpui_kit::rgb(palette.danger))
-                                })
-                                .tooltip(|window, cx| {
-                                    ui::tooltip(
-                                        crate::i18n::media::PDF_DELETE_NOTE.get(),
-                                        window,
-                                        cx,
-                                    )
-                                })
-                                .on_click(cx.listener(move |this, _, _window, cx| {
-                                    cx.stop_propagation();
-                                    this.remove_mark(id, cx);
-                                })),
+                            div()
+                                .text_size(px(11.))
+                                .text_color(gpui_kit::rgb(palette.muted))
+                                .child(group_count.to_string()),
                         ),
                 )
-                .when(is_editing, |card| {
-                    card.child(ui::popover_enter(
-                        div()
-                            .w_full()
-                            .flex()
-                            .flex_col()
-                            .gap_1p5()
-                            .on_mouse_down(MouseButton::Left, |_, _, cx| {
-                                cx.stop_propagation();
-                            })
-                            .on_key_down(cx.listener(|this, ev: &KeyDownEvent, window, cx| {
-                                if ev.keystroke.key == "escape" {
-                                    this.editing_drawer_annotation_id = None;
-                                    this.annotation_list_focus.focus(window, cx);
-                                    cx.stop_propagation();
-                                    cx.notify();
-                                }
-                            }))
-                            .child(
-                                div()
-                                    .flex()
-                                    .items_center()
-                                    .gap_1p5()
-                                    .children(drawer_swatches),
-                            )
-                            .child(
-                                ui::TextAreaField::new(&self.drawer_comment_input)
-                                    .h(px(72.))
-                                    .text_size(px(12.5)),
-                            )
-                            .child(
-                                div()
-                                    .flex()
-                                    .items_center()
-                                    .justify_end()
-                                    .gap_1p5()
-                                    .child(
-                                        ui::button(
-                                            "cancel-pdf-drawer-ann",
-                                            crate::i18n::common::CANCEL.get(),
-                                        )
-                                        .text_size(px(12.))
-                                        .min_h(px(26.))
-                                        .px(px(10.))
-                                        .py(px(3.))
-                                        .on_click(cx.listener(|this, _, window, cx| {
-                                            this.editing_drawer_annotation_id = None;
-                                            this.annotation_list_focus.focus(window, cx);
-                                            cx.notify();
-                                        })),
-                                    )
-                                    .child(
-                                        ui::button_primary(
-                                            "save-pdf-drawer-ann",
-                                            crate::i18n::common::SAVE.get(),
-                                        )
-                                        .text_size(px(12.))
-                                        .min_h(px(26.))
-                                        .px(px(10.))
-                                        .py(px(3.))
-                                        .on_click(cx.listener(move |this, _, window, cx| {
-                                            let next_comment = this
-                                                .drawer_comment_input
-                                                .read(cx)
-                                                .value()
-                                                .trim()
-                                                .to_string();
-                                            this.save_drawer_comment(id, next_comment, cx);
-                                            if this.editing_drawer_annotation_id.is_none() {
-                                                this.annotation_list_focus.focus(window, cx);
-                                            }
-                                        })),
-                                    ),
-                            ),
-                        ("pdf-drawer-ann-edit-enter", id as usize),
-                        ui::PopoverDirection::Down,
-                    ))
-                })
-                .when(!is_editing && !comment.is_empty(), |card| {
-                    card.child(
-                        div()
-                            .w_full()
-                            .min_w_0()
-                            .text_size(px(12.5))
-                            .text_color(gpui_kit::rgb(palette.text))
-                            .child(comment),
-                    )
-                })
+                .children(rows)
         });
 
         div()
@@ -1177,10 +1274,11 @@ impl PdfPane {
             })
             .child(
                 div()
+                    .h(px(38.))
                     .flex_shrink_0()
                     .px_3()
-                    .pt_3()
-                    .pb_2()
+                    .border_b_1()
+                    .border_color(palette.subtle_border())
                     .flex()
                     .items_center()
                     .justify_between()
@@ -1195,6 +1293,9 @@ impl PdfPane {
                         ui::control("pdf-ann-drawer-close", IconName::Close).on_click(cx.listener(
                             |this, _, _window, cx| {
                                 this.annotations_drawer_open = false;
+                                if let Some(view) = this.view.clone() {
+                                    view.update(cx, |v, cx| v.set_annotations_open(false, cx));
+                                }
                                 cx.notify();
                             },
                         )),
@@ -1211,11 +1312,11 @@ impl PdfPane {
                             .size_full()
                             .overflow_y_scroll()
                             .track_scroll(&self.annotation_list_scroll)
-                            .px_3()
+                            .px(px(6.))
                             .pb_3()
                             .flex()
                             .flex_col()
-                            .gap_2()
+                            .gap(px(4.))
                             .when(pdf_annotations.is_empty(), |list| {
                                 list.child(
                                     div()
@@ -1240,7 +1341,7 @@ impl PdfPane {
                                         ),
                                 )
                             })
-                            .children(cards),
+                            .children(groups),
                     )
                     .child(
                         div()
@@ -1254,7 +1355,7 @@ impl PdfPane {
 }
 
 impl Render for PdfPane {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let palette = crate::theme::palette();
         let viewer = div()
             .flex()
@@ -1280,42 +1381,6 @@ impl Render for PdfPane {
                         |this| &mut this.translate,
                     )),
             );
-        let ann_open = self.annotations_drawer_open;
-        let ann_progress = ui::sample_drawer(
-            ("pdf-annotations-drawer-motion", cx.entity_id().as_u64() as usize),
-            ann_open,
-            200,
-            window,
-            cx,
-        );
-        let ann_rendered = ann_open || ann_progress > 0.001;
-        let drawer_width = self.annotations_drawer_width.clamp(160., 700.);
-        let drag_pane = cx.entity();
-        let drawer = ann_rendered.then(|| {
-            ui::horizontal_drawer(
-                ui::DrawerSide::Right,
-                ann_open,
-                ann_progress,
-                drawer_width,
-                self.render_annotations_drawer(cx),
-            )
-            .when(ann_open && ann_progress >= 0.999, |drawer| {
-                drawer.child(
-                    resize_handle("pdf-annotations-resize", Axis::Horizontal)
-                        .inside(HandleEdge::Leading)
-                        .on_drag(PdfAnnotationsResizeDrag, move |_, _, window, cx| {
-                            let start_x = f32::from(window.mouse_position().x);
-                            drag_pane.update(cx, |pane, _| {
-                                pane.annotations_drawer_drag = Some((
-                                    start_x,
-                                    pane.annotations_drawer_width.clamp(160., 700.),
-                                ));
-                            });
-                            cx.new(|_| PdfAnnotationsResizeDrag)
-                        }),
-                )
-            })
-        });
         let content = div()
             .id("pdf-annotations-layout")
             .relative()
@@ -1329,15 +1394,14 @@ impl Render for PdfPane {
                         return;
                     };
                     let delta = f32::from(event.event.position.x) - start_x;
-                    let next_w = (start_w - delta).clamp(160., 700.).round();
+                    let next_w = (start_w - delta).clamp(180., 700.).round();
                     if (pane.annotations_drawer_width - next_w).abs() >= 1.0 {
                         pane.annotations_drawer_width = next_w;
                         cx.notify();
                     }
                 },
             ))
-            .child(div().flex_1().min_w_0().h_full().child(viewer))
-            .children(drawer);
+            .child(div().flex_1().min_w_0().h_full().child(viewer));
         div().size_full().track_focus(&self.annotation_list_focus)
             .on_mouse_down(MouseButton::Left, cx.listener(|this, _, _, cx| {
                 if this.active_annotation.is_some() {
