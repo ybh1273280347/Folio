@@ -266,6 +266,20 @@ impl PageText {
         self.runs.is_empty()
     }
 
+    /// Whether `pt` lies on or immediately adjacent to a non-whitespace glyph run.
+    /// Used to distinguish left-drag text selection from blank-space rectangular box selection.
+    pub fn hits_text(&self, pt: NormPoint) -> bool {
+        const PAD_X: f32 = 0.004;
+        const PAD_Y: f32 = 0.004;
+        self.runs.iter().any(|r| {
+            r.text != " "
+                && pt.x >= r.rect.x - PAD_X
+                && pt.x <= r.rect.right() + PAD_X
+                && pt.y >= r.rect.y - PAD_Y
+                && pt.y <= r.rect.bottom() + PAD_Y
+        })
+    }
+
     /// The whitespace-stripped, lowercased search key for `s` — the same normalization
     /// `letters` is built with, so a key produced here matches against it.
     fn search_key(s: &str) -> String {

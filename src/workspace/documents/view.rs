@@ -2,7 +2,7 @@
 
 use super::{OpenDocument, PaneKey, Workspace};
 use crate::{
-    files, markdown::MarkdownPane, model::AppSettings, theme::color as rgb,
+    files, markdown::MarkdownPane, model::AppSettings, pdf::PdfPane, theme::color as rgb,
     ui::{FolioContextMenuExt, FolioDropdownMenuExt, FolioMenuItem},
 };
 use crate::workspace::{MUTED, button, panels::RightPanelView};
@@ -74,6 +74,91 @@ pub(super) fn markdown_toolbar_actions(
         )
 }
 
+pub(super) fn pdf_toolbar_actions(
+    bar: Div,
+    pane: &Entity<PdfPane>,
+    search_id: impl Into<ElementId>,
+    annotations_id: impl Into<ElementId>,
+    palette: crate::theme::Palette,
+    cx: &mut Context<Workspace>,
+) -> Div {
+    let search_open = pane.read(cx).is_search_open(cx);
+    let ann_open = pane.read(cx).is_annotations_open();
+    let count = pane.read(cx).annotation_note_count();
+    let search_pane = pane.clone();
+    let ann_pane = pane.clone();
+    let ann_button = if count > 0 {
+        div()
+            .id(annotations_id)
+            .px_2p5()
+            .h(px(24.))
+            .rounded_full()
+            .bg(if ann_open {
+                gpui_kit::rgb(palette.selection)
+            } else {
+                rgb(0xfef9c3)
+            })
+            .border_1()
+            .border_color(if ann_open {
+                gpui_kit::rgb(palette.accent)
+            } else {
+                rgb(0xfde047)
+            })
+            .flex()
+            .items_center()
+            .gap_1()
+            .cursor_pointer()
+            .hover(|s| s.bg(rgb(0xfef08a)))
+            .active(|s| s.bg(rgb(0xfde047)))
+            .text_size(px(12.))
+            .text_color(rgb(0x854d0e))
+            .child(crate::ui::icon(IconName::MessageSquareText).size(px(14.)))
+            .child(format!("{count}"))
+            .tooltip(|window, cx| {
+                gpui_kit::component::tooltip::Tooltip::new("PDF 批注").build(window, cx)
+            })
+            .on_click(cx.listener(move |_, _, _, cx| {
+                ann_pane.update(cx, |pane, cx| pane.toggle_annotations_drawer(cx));
+                cx.notify();
+            }))
+            .into_any_element()
+    } else {
+        Button::new(annotations_id)
+            .ghost()
+            .compact()
+            .with_size(px(16.))
+            .w(px(26.))
+            .h(px(26.))
+            .rounded(px(6.))
+            .when(ann_open, |b| b.bg(gpui_kit::rgb(palette.selection)))
+            .icon(crate::ui::icon(IconName::MessageSquareText).size(px(15.)))
+            .tooltip("PDF 批注")
+            .on_click(cx.listener(move |_, _, _, cx| {
+                ann_pane.update(cx, |pane, cx| pane.toggle_annotations_drawer(cx));
+                cx.notify();
+            }))
+            .into_any_element()
+    };
+
+    bar.child(
+        Button::new(search_id)
+            .ghost()
+            .compact()
+            .with_size(px(16.))
+            .w(px(26.))
+            .h(px(26.))
+            .rounded(px(6.))
+            .when(search_open, |b| b.bg(gpui_kit::rgb(palette.selection)))
+            .icon(crate::ui::icon(IconName::Search).size(px(15.)))
+            .tooltip("查找 (Ctrl+F)")
+            .on_click(cx.listener(move |_, _, window, cx| {
+                search_pane.update(cx, |pane, cx| pane.toggle_search(window, cx));
+                cx.notify();
+            })),
+    )
+    .child(ann_button)
+}
+
 impl Workspace {
     fn render_editor_tab_bar(&self, show_background: bool, cx: &mut Context<Self>) -> AnyElement {
         let fg_alpha = |hex: u32, alpha: f32| -> Rgba {
@@ -131,6 +216,31 @@ impl Workspace {
                             }
                         });
                     }),
+            );
+        } else if !special_open
+            && let Some(pdf_pane) = self.documents.pdf_panes.get(&PaneKey::tab(&self.documents.active))
+        {
+            let outline_open = pdf_pane.read(cx).is_outline_open(cx);
+            let outline_pane = pdf_pane.clone();
+            bar = bar.child(
+                Button::new("pdf-tab-outline")
+                    .ghost()
+                    .compact()
+                    .with_size(px(16.))
+                    .w(px(26.))
+                    .h(px(26.))
+                    .rounded(px(6.))
+                    .when(outline_open, |b| b.bg(gpui_kit::rgb(palette.selection)))
+                    .icon(crate::ui::icon(IconName::ListTree).size(px(15.)))
+                    .tooltip(if outline_open {
+                        crate::i18n::workspace::TOOLTIP_COLLAPSE_OUTLINE.get()
+                    } else {
+                        crate::i18n::workspace::TOOLTIP_EXPAND_OUTLINE.get()
+                    })
+                    .on_click(cx.listener(move |_, _, window, cx| {
+                        outline_pane.update(cx, |pane, cx| pane.toggle_outline(window, cx));
+                        cx.notify();
+                    })),
             );
         }
 
@@ -440,6 +550,17 @@ impl Workspace {
                 bar, md_pane, "md-annotations-pill",
                 SharedString::from(format!("md-copy-document:{}", self.documents.active)),
                 "md-tab-source", palette, cx,
+            );
+        } else if !special_open
+            && let Some(pdf_pane) = self.documents.pdf_panes.get(&PaneKey::tab(&self.documents.active))
+        {
+            bar = pdf_toolbar_actions(
+                bar,
+                pdf_pane,
+                "pdf-tab-search",
+                "pdf-tab-annotations",
+                palette,
+                cx,
             );
         } else if !special_open
             && files::is_canvas(&self.documents.active)
