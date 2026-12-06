@@ -254,6 +254,12 @@ impl Documents {
         }
     }
 
+    pub(super) fn notify_markdown_panes(&self, cx: &mut App) {
+        for pane in self.markdown_panes.values() {
+            pane.update(cx, |_, cx| cx.notify());
+        }
+    }
+
     pub(super) fn apply_editor_appearance(&self, previous: &AppSettings, settings: &AppSettings, window: &mut Window, cx: &mut App) {
         if previous.show_line_numbers != settings.show_line_numbers {
             for document in self.open.values() {
@@ -1215,11 +1221,16 @@ impl Workspace {
         let full = self.documents.open[path].path.clone();
         let pane = cx.new(|cx| DatabasePane::new_file(&text, full, window, cx));
         self.subscribe_base_pane(&pane, window, cx);
+        self.ensure_project_property_schemas_loaded();
         let rows = self.database.cached_rows();
+        let schemas = self.database.cached_schemas();
         let tags = self.tags.snapshot().clone();
-        if !rows.is_empty() {
-            pane.update(cx, |pane, cx| pane.set_rows(rows, tags, cx));
-        }
+        pane.update(cx, |pane, cx| {
+            pane.set_project_schemas(schemas, cx);
+            if !rows.is_empty() {
+                pane.set_rows(rows, tags, cx);
+            }
+        });
         self.documents.base_panes.insert(
             PaneKey::new(path, if reading { PaneRole::Reading } else { PaneRole::Tab }),
             pane,
@@ -1235,6 +1246,7 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         // Restored and newly opened tabs and reading panes all typeset the mounted document here.
+        self.ensure_project_property_schemas_loaded();
         let text = self.documents.open[path].buffer.text().to_owned();
         let full = self.documents.open[path].path.clone();
         let project_root = self.projects.directory().map(|project| PathBuf::from(&project.folder));
@@ -1242,6 +1254,8 @@ impl Workspace {
         let math = self.math.clone();
         let workspace = cx.weak_entity();
         let tag_workspace = cx.weak_entity();
+        let schema_list_ws = cx.weak_entity();
+        let schema_upsert_ws = cx.weak_entity();
         let pane = cx.new(|cx| {
             MarkdownPane::new(text, full, settings, math, reading, window, cx)
                 .with_project_files(project_root, Box::new(move |cx| {
@@ -1262,6 +1276,22 @@ impl Workspace {
                         .unwrap_or(crate::ui::TAG_COLORS[0]);
                     Some((bg, fg))
                 }))
+                .with_property_schemas(crate::markdown::frontmatter::PropertySchemaBridge {
+                    list: std::sync::Arc::new(move |cx| {
+                        schema_list_ws
+                            .upgrade()
+                            .map(|app| app.read(cx).project_property_schemas())
+                            .unwrap_or_default()
+                    }),
+                    upsert: std::sync::Arc::new(move |schema, cx| {
+                        let ws = schema_upsert_ws.clone();
+                        cx.defer(move |cx| {
+                            let _ = ws.update(cx, |app, cx| {
+                                app.upsert_project_property_schema(schema, cx);
+                            });
+                        });
+                    }),
+                })
         });
         if self.has_visible_background() {
             pane.update(cx, |pane, cx| pane.set_backdrop_visible(true, cx));

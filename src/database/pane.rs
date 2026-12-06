@@ -27,7 +27,7 @@ use gpui_kit::{
 use super::{
     model::{
         BaseDocument, BuiltInColumn, CellValue, ColumnKey, DocumentRow, FilterValue,
-        PropertyType, RowHeight,
+        PropertySchema, PropertyType, RowHeight,
     },
     query::{QueryResult, default_properties_for_new_row, execute_query},
 };
@@ -184,6 +184,7 @@ pub struct DatabasePane {
     pub(crate) last_synced_json: String,
     pub(crate) parse_error: Option<String>,
     pub(crate) rows: Arc<Vec<DocumentRow>>,
+    pub(crate) project_schemas: Vec<PropertySchema>,
     pub(crate) tag_snapshot: TagSnapshot,
     pub(crate) query_result: QueryResult,
     pub(crate) search_input: Entity<InputState>,
@@ -508,6 +509,7 @@ impl DatabasePane {
             last_synced_json,
             parse_error,
             rows: Arc::new(Vec::new()),
+            project_schemas: Vec::new(),
             tag_snapshot: TagSnapshot::default(),
             query_result: QueryResult::default(),
             search_input,
@@ -566,7 +568,8 @@ impl DatabasePane {
         self.overlay_trigger_key = None;
         self.editing_cell = None;
         self.selected_cell = None;
-        self.document.sync_discovered_properties(&self.rows);
+        self.document
+            .sync_discovered_properties_with_project(&self.rows, &self.project_schemas);
         self.recompute_query();
         cx.notify();
     }
@@ -580,10 +583,33 @@ impl DatabasePane {
         self.rows = rows;
         self.tag_snapshot = tags;
         if self.parse_error.is_none() {
-            self.document.sync_discovered_properties(&self.rows);
+            self.document
+                .sync_discovered_properties_with_project(&self.rows, &self.project_schemas);
             self.recompute_query();
         }
         cx.notify();
+    }
+
+    pub fn set_project_schemas(&mut self, schemas: Vec<PropertySchema>, cx: &mut Context<Self>) {
+        self.project_schemas = schemas;
+        if self.parse_error.is_none() {
+            self.document
+                .sync_discovered_properties_with_project(&self.rows, &self.project_schemas);
+            self.recompute_query();
+        }
+        cx.notify();
+    }
+
+    pub fn apply_project_schema(&mut self, schema: &PropertySchema, cx: &mut Context<Self>) {
+        if let Some(existing) = self.project_schemas.iter_mut().find(|s| s.key == schema.key) {
+            *existing = schema.clone();
+        } else {
+            self.project_schemas.push(schema.clone());
+        }
+        if self.parse_error.is_none() && self.document.apply_project_schema(schema) {
+            self.recompute_query();
+            cx.notify();
+        }
     }
 
     pub fn sync_json(&mut self, text: &str, cx: &mut Context<Self>) {
@@ -593,7 +619,7 @@ impl DatabasePane {
         self.last_synced_json = text.to_owned();
         match BaseDocument::from_json(text) {
             Ok(mut doc) => {
-                doc.sync_discovered_properties(&self.rows);
+                doc.sync_discovered_properties_with_project(&self.rows, &self.project_schemas);
                 self.document = doc;
                 self.parse_error = None;
                 self.recompute_query();

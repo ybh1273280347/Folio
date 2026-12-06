@@ -10,7 +10,8 @@ use std::{
 use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 
 use super::model::{
-    BaseDocument, CellValue, DocumentRow, folder_from_rel_path, title_from_rel_path,
+    BaseDocument, CellValue, DocumentRow, PropertySchema, folder_from_rel_path,
+    title_from_rel_path,
 };
 use crate::{
     files::{self, FileKind, ProjectFile},
@@ -39,6 +40,11 @@ fn ensure_tables(conn: &Connection) -> Result<(), String> {
          CREATE TABLE IF NOT EXISTS instant_base_views (
              scope_key TEXT PRIMARY KEY,
              doc_json TEXT NOT NULL,
+             updated_at INTEGER NOT NULL
+         );
+         CREATE TABLE IF NOT EXISTS project_property_schemas (
+             prop_key TEXT PRIMARY KEY,
+             schema_json TEXT NOT NULL,
              updated_at INTEGER NOT NULL
          );",
     )
@@ -525,6 +531,73 @@ pub(crate) fn save_instant_view_with_db(
     Ok(())
 }
 
+pub fn load_project_schemas(root: &Path) -> Result<Vec<PropertySchema>, String> {
+    load_project_schemas_from_db(&project_metadata_path(root))
+}
+
+pub(crate) fn load_project_schemas_from_db(db_path: &Path) -> Result<Vec<PropertySchema>, String> {
+    let Some(conn) = open_metadata_index(db_path, false)? else {
+        return Ok(Vec::new());
+    };
+    if !metadata_has_table(&conn, "project_property_schemas").map_err(|e| e.to_string())? {
+        return Ok(Vec::new());
+    }
+    let mut stmt = conn
+        .prepare("SELECT schema_json FROM project_property_schemas ORDER BY prop_key ASC")
+        .map_err(|e| e.to_string())?;
+    let rows = stmt
+        .query_map([], |row| row.get::<_, String>(0))
+        .map_err(|e| e.to_string())?;
+    let mut schemas = Vec::new();
+    for raw in rows.flatten() {
+        if let Ok(schema) = serde_json::from_str::<PropertySchema>(&raw) {
+            schemas.push(schema);
+        }
+    }
+    Ok(schemas)
+}
+
+pub fn upsert_project_schema(root: &Path, schema: &PropertySchema) -> Result<(), String> {
+    upsert_project_schemas(root, std::slice::from_ref(schema))
+}
+
+pub fn upsert_project_schemas(root: &Path, schemas: &[PropertySchema]) -> Result<(), String> {
+    upsert_project_schemas_with_db(&project_metadata_path(root), schemas)
+}
+
+pub(crate) fn upsert_project_schemas_with_db(
+    db_path: &Path,
+    schemas: &[PropertySchema],
+) -> Result<(), String> {
+    if schemas.is_empty() {
+        return Ok(());
+    }
+    let mut conn = open_metadata_index(db_path, true)?
+        .ok_or_else(|| "无法打开项目元数据索引".to_owned())?;
+    ensure_tables(&conn)?;
+    let tx = conn
+        .transaction_with_behavior(TransactionBehavior::Immediate)
+        .map_err(|e| e.to_string())?;
+    let ts = now_ms();
+    for schema in schemas {
+        let key = schema.key.trim();
+        if key.is_empty() || key.starts_with('$') || key.eq_ignore_ascii_case("tags") {
+            continue;
+        }
+        let json = serde_json::to_string(schema).map_err(|e| e.to_string())?;
+        tx.execute(
+            "INSERT INTO project_property_schemas (prop_key, schema_json, updated_at)
+             VALUES (?1, ?2, ?3)
+             ON CONFLICT(prop_key) DO UPDATE SET
+               schema_json = excluded.schema_json,
+               updated_at = excluded.updated_at",
+            params![key, json, ts],
+        )
+        .map_err(|e| e.to_string())?;
+    }
+    tx.commit().map_err(|e| e.to_string())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -627,5 +700,13 @@ mod tests {
             .unwrap()
             .unwrap();
         assert_eq!(loaded.source.file_kinds, vec!["pdf".to_owned()]);
+
+        // Project property schema round-trip.
+        let mut status_schema = PropertySchema::new("status", super::super::model::PropertyType::Select);
+        status_schema.ensure_option("待读");
+        status_schema.ensure_option("已读");
+        upsert_project_schemas_with_db(&db, &[status_schema.clone()]).unwrap();
+        let loaded_schemas = load_project_schemas_from_db(&db).unwrap();
+        assert_eq!(loaded_schemas, vec![status_schema]);
     }
 }

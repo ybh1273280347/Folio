@@ -609,6 +609,24 @@ impl BaseDocument {
     /// Infer property schemas and select options from scanned rows within `self.source`,
     /// preserving any explicitly declared schemas and adding newly discovered columns to views.
     pub fn sync_discovered_properties(&mut self, rows: &[DocumentRow]) {
+        self.sync_discovered_properties_with_project(rows, &[]);
+    }
+
+    pub fn sync_discovered_properties_with_project(
+        &mut self,
+        rows: &[DocumentRow],
+        project_schemas: &[PropertySchema],
+    ) {
+        for existing in &mut self.properties {
+            if let Some(proj) = project_schemas.iter().find(|s| s.key == existing.key) {
+                for opt in &proj.options {
+                    if !existing.options.iter().any(|o| o.value == opt.value) {
+                        existing.options.push(opt.clone());
+                    }
+                }
+            }
+        }
+
         let matching_rows: Vec<&DocumentRow> = rows
             .iter()
             .filter(|row| row_matches_source(row, &self.source))
@@ -646,14 +664,18 @@ impl BaseDocument {
             }
         }
 
-        // Infer schemas for newly observed keys.
+        // Infer schemas for newly observed keys (preferring matching project schema when declared).
         for (key, vals) in observed_by_key {
             if self.properties.iter().any(|s| s.key == key) {
                 continue;
             }
-            let ty = infer_property_type(&key, &vals);
-            let mut schema = PropertySchema::new(key, ty);
-            if matches!(ty, PropertyType::Select | PropertyType::MultiSelect) {
+            let mut schema = if let Some(proj) = project_schemas.iter().find(|s| s.key == key) {
+                proj.clone()
+            } else {
+                let ty = infer_property_type(&key, &vals);
+                PropertySchema::new(key, ty)
+            };
+            if matches!(schema.ty, PropertyType::Select | PropertyType::MultiSelect) {
                 for val in vals {
                     match val {
                         CellValue::List(items) => {
@@ -691,6 +713,26 @@ impl BaseDocument {
                 }
             }
         }
+    }
+
+    pub fn apply_project_schema(&mut self, schema: &PropertySchema) -> bool {
+        if let Some(existing) = self.property_schema_mut(&schema.key) {
+            if existing != schema {
+                *existing = schema.clone();
+                return true;
+            }
+            return false;
+        }
+        let col_key = ColumnKey::Property(schema.key.clone());
+        if self
+            .views
+            .iter()
+            .any(|v| v.columns.iter().any(|c| c.key == col_key))
+        {
+            self.properties.push(schema.clone());
+            return true;
+        }
+        false
     }
 }
 

@@ -14,7 +14,10 @@ use super::Workspace;
 use crate::{
     database::{
         DatabaseEvent, DatabasePane,
-        model::{BaseDocument, CellValue, DocumentRow, folder_from_rel_path, title_from_rel_path},
+        model::{
+            BaseDocument, CellValue, DocumentRow, PropertySchema, folder_from_rel_path,
+            title_from_rel_path,
+        },
         store,
     },
     files::{self, FileKind, ProjectFile},
@@ -30,6 +33,8 @@ pub(super) struct DatabaseViews {
     dirty: bool,
     refresh_pending: bool,
     rows: Arc<Vec<DocumentRow>>,
+    schemas: Vec<PropertySchema>,
+    schemas_loaded: bool,
 }
 
 impl DatabaseViews {
@@ -49,6 +54,10 @@ impl DatabaseViews {
 
     pub(super) fn cached_rows(&self) -> Arc<Vec<DocumentRow>> {
         self.rows.clone()
+    }
+
+    pub(super) fn cached_schemas(&self) -> Vec<PropertySchema> {
+        self.schemas.clone()
     }
 
     pub(super) fn refresh_locale(&self, window: &mut Window, cx: &mut App) {
@@ -84,7 +93,138 @@ impl Workspace {
         });
     }
 
+    pub(in crate::workspace) fn project_property_schemas(&self) -> Vec<PropertySchema> {
+        self.database.schemas.clone()
+    }
+
+    pub(in crate::workspace) fn ensure_project_property_schemas_loaded(&mut self) {
+        if !self.database.schemas_loaded {
+            self.reload_project_property_schemas();
+        }
+    }
+
+    pub(in crate::workspace) fn reload_project_property_schemas(&mut self) {
+        let Some(project) = self.projects.directory() else {
+            self.database.schemas.clear();
+            self.database.schemas_loaded = true;
+            return;
+        };
+        let root = Path::new(&project.folder);
+        let mut by_key: BTreeMap<String, PropertySchema> = BTreeMap::new();
+        if let Ok(stored) = store::load_project_schemas(root) {
+            for s in stored {
+                by_key.insert(s.key.clone(), s);
+            }
+        }
+        let mut newly_seeded = Vec::new();
+        let base_files: Vec<String> = self
+            .tree
+            .files()
+            .iter()
+            .filter(|f| f.kind == FileKind::Base)
+            .map(|f| f.path.clone())
+            .collect();
+        for rel in base_files {
+            let text = self
+                .documents
+                .open_buffers()
+                .find(|(p, _)| *p == rel.as_str())
+                .map(|(_, buf)| buf.text().to_owned())
+                .or_else(|| fs::read_to_string(root.join(&rel)).ok());
+            let Some(json) = text else {
+                continue;
+            };
+            let Ok(doc) = BaseDocument::from_json(&json) else {
+                continue;
+            };
+            for schema in doc.properties {
+                if !by_key.contains_key(&schema.key) {
+                    newly_seeded.push(schema.clone());
+                    by_key.insert(schema.key.clone(), schema);
+                }
+            }
+        }
+        if !newly_seeded.is_empty() {
+            let _ = store::upsert_project_schemas(root, &newly_seeded);
+        }
+        self.database.schemas = by_key.into_values().collect();
+        self.database.schemas_loaded = true;
+    }
+
+    pub(in crate::workspace) fn upsert_project_property_schema(
+        &mut self,
+        schema: PropertySchema,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(existing) = self
+            .database
+            .schemas
+            .iter_mut()
+            .find(|s| s.key == schema.key)
+        {
+            if *existing == schema {
+                return;
+            }
+            *existing = schema.clone();
+        } else {
+            self.database.schemas.push(schema.clone());
+        }
+        self.database.schemas_loaded = true;
+        if let Some(project) = self.projects.directory() {
+            let _ = store::upsert_project_schema(Path::new(&project.folder), &schema);
+        }
+        if let Some(pane) = &self.database.instant {
+            pane.update(cx, |pane, cx| pane.apply_project_schema(&schema, cx));
+        }
+        for pane in self.documents.base_panes.values() {
+            pane.update(cx, |pane, cx| pane.apply_project_schema(&schema, cx));
+        }
+        self.documents.notify_markdown_panes(cx);
+        cx.notify();
+    }
+
+    fn sync_project_schemas_from_document(&mut self, doc: &BaseDocument, cx: &mut Context<Self>) {
+        if !self.database.schemas_loaded {
+            self.reload_project_property_schemas();
+        }
+        let mut changed = Vec::new();
+        for schema in &doc.properties {
+            if let Some(existing) = self
+                .database
+                .schemas
+                .iter_mut()
+                .find(|s| s.key == schema.key)
+            {
+                if existing != schema {
+                    *existing = schema.clone();
+                    changed.push(schema.clone());
+                }
+            } else {
+                self.database.schemas.push(schema.clone());
+                changed.push(schema.clone());
+            }
+        }
+        if changed.is_empty() {
+            return;
+        }
+        if let Some(project) = self.projects.directory() {
+            let _ = store::upsert_project_schemas(Path::new(&project.folder), &changed);
+        }
+        for schema in &changed {
+            if let Some(pane) = &self.database.instant {
+                pane.update(cx, |pane, cx| pane.apply_project_schema(schema, cx));
+            }
+            for pane in self.documents.base_panes.values() {
+                pane.update(cx, |pane, cx| pane.apply_project_schema(schema, cx));
+            }
+        }
+        self.documents.notify_markdown_panes(cx);
+    }
+
     pub(in crate::workspace) fn refresh_database_data(&mut self, cx: &mut Context<Self>) {
+        if !self.database.schemas_loaded {
+            self.reload_project_property_schemas();
+        }
         if !self.database.dirty && !self.database.rows.is_empty() {
             self.push_rows_to_database_panes(cx);
             return;
@@ -104,11 +244,18 @@ impl Workspace {
     fn push_rows_to_database_panes(&self, cx: &mut Context<Self>) {
         let rows = self.database.rows.clone();
         let tags = self.tags.snapshot().clone();
+        let schemas = self.database.schemas.clone();
         if let Some(pane) = &self.database.instant {
-            pane.update(cx, |pane, cx| pane.set_rows(rows.clone(), tags.clone(), cx));
+            pane.update(cx, |pane, cx| {
+                pane.set_project_schemas(schemas.clone(), cx);
+                pane.set_rows(rows.clone(), tags.clone(), cx);
+            });
         }
         for pane in self.documents.base_panes.values() {
-            pane.update(cx, |pane, cx| pane.set_rows(rows.clone(), tags.clone(), cx));
+            pane.update(cx, |pane, cx| {
+                pane.set_project_schemas(schemas.clone(), cx);
+                pane.set_rows(rows.clone(), tags.clone(), cx);
+            });
         }
     }
 
@@ -278,10 +425,16 @@ impl Workspace {
         self.database.scope_key.clear();
         self.database.rows = Arc::new(Vec::new());
         self.database.dirty = true;
+        self.database.schemas_loaded = false;
+        self.reload_project_property_schemas();
         if let Some(pane) = &self.database.instant {
             let tags = self.tags.snapshot().clone();
             let rows = self.database.rows.clone();
-            pane.update(cx, |pane, cx| pane.set_rows(rows, tags, cx));
+            let schemas = self.database.schemas.clone();
+            pane.update(cx, |pane, cx| {
+                pane.set_project_schemas(schemas, cx);
+                pane.set_rows(rows, tags, cx);
+            });
         }
         if !self.documents.base_panes.is_empty() {
             self.refresh_database_data(cx);
@@ -314,6 +467,9 @@ impl Workspace {
     ) {
         match event {
             DatabaseEvent::BaseJsonChanged(next_text) => {
+                if let Ok(doc) = BaseDocument::from_json(next_text) {
+                    self.sync_project_schemas_from_document(&doc, cx);
+                }
                 if let Some(file) = source_file
                     && self
                         .documents
@@ -328,6 +484,7 @@ impl Workspace {
                     && let Ok(doc) = BaseDocument::from_json(json)
                 {
                     let _ = store::save_instant_view(Path::new(&project.folder), scope_key, &doc);
+                    self.sync_project_schemas_from_document(&doc, cx);
                 }
             }
             DatabaseEvent::SaveInstantAsBase {

@@ -421,6 +421,7 @@ pub struct MarkdownPane {
     project_root: Option<PathBuf>,
     project_files: ProjectFiles,
     tag_color_lookup: Arc<std::sync::RwLock<Option<crate::markdown::frontmatter::TagColorLookup>>>,
+    property_schemas: Arc<std::sync::RwLock<Option<crate::markdown::frontmatter::PropertySchemaBridge>>>,
     wiki_menu_cache: RefCell<Option<(String, std::time::Instant, Vec<WikiLinkCandidate>)>>,
     wiki_heading_cache: RefCell<Option<(PathBuf, std::time::SystemTime, u64, Vec<OutlineHeading>)>>,
     title_input: Entity<InputState>,
@@ -712,6 +713,9 @@ impl MarkdownPane {
         let tag_color_lookup: Arc<
             std::sync::RwLock<Option<crate::markdown::frontmatter::TagColorLookup>>,
         > = Arc::new(std::sync::RwLock::new(None));
+        let property_schemas: Arc<
+            std::sync::RwLock<Option<crate::markdown::frontmatter::PropertySchemaBridge>>,
+        > = Arc::new(std::sync::RwLock::new(None));
         let tag_pane = cx.weak_entity();
         let pick_tags: crate::markdown::frontmatter::TagPicker = Arc::new(move |_, cx| {
             let _ = tag_pane.update(cx, |_, cx| cx.emit(MarkdownEvent::PickTags));
@@ -746,12 +750,17 @@ impl MarkdownPane {
             let editor_weak = cx.weak_entity();
             let editor_font = settings.editor_font.clone();
             let tag_colors = tag_color_lookup.clone();
+            let prop_schemas = property_schemas.clone();
             editor.set_frontmatter_preview(
                 move |id, _revision, code, _interactive, window, cx| {
                     let yaml = code.code();
                     let lookup = tag_colors
                         .read()
                         .expect("tag color lookup lock")
+                        .clone();
+                    let bridge = prop_schemas
+                        .read()
+                        .expect("property schema bridge lock")
                         .clone();
                     crate::markdown::frontmatter::render_preview(
                         id,
@@ -760,6 +769,7 @@ impl MarkdownPane {
                         &editor_font,
                         lookup,
                         pick_tags.clone(),
+                        bridge,
                         window,
                         cx,
                     )
@@ -1220,6 +1230,7 @@ impl MarkdownPane {
             project_root: None,
             project_files: Box::new(|_| &[]),
             tag_color_lookup,
+            property_schemas,
             wiki_menu_cache: RefCell::new(None),
             wiki_heading_cache: RefCell::new(None),
             title_input,
@@ -2007,6 +2018,17 @@ impl MarkdownPane {
             .tag_color_lookup
             .write()
             .expect("tag color lookup lock") = Some(lookup);
+        self
+    }
+
+    pub fn with_property_schemas(
+        self,
+        bridge: crate::markdown::frontmatter::PropertySchemaBridge,
+    ) -> Self {
+        *self
+            .property_schemas
+            .write()
+            .expect("property schema bridge lock") = Some(bridge);
         self
     }
 
