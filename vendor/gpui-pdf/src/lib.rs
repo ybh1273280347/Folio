@@ -788,6 +788,8 @@ pub struct PdfView {
     pending_drops: Vec<Arc<RenderImage>>,
     /// `Some` while the page-number field is being edited (the typed digits).
     page_input: Option<String>,
+    /// Accumulated smooth-scroll (trackpad) delta over the page-nav hotzone.
+    page_wheel_accum: f32,
     focus: FocusHandle,
     /// The document outline (bookmarks), extracted once on load; empty if the PDF
     /// has none. Drives the collapsible tree view inside the left outline panel.
@@ -993,6 +995,7 @@ impl PdfView {
             generation: 0,
             pending_drops: Vec::new(),
             page_input: None,
+            page_wheel_accum: 0.0,
             focus: cx.focus_handle(),
             outline: Vec::new(),
             outline_open: false,
@@ -3292,45 +3295,70 @@ impl Render for PdfView {
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
             .child(
-                self.icon_control("pdf-prev", IconName::ChevronLeft, false)
-                    .size(px(22.0))
-                    .rounded(px(5.0))
-                    .on_click(cx.listener(|this, _, _window, cx| this.prev_page(cx)))
-                    .tooltip(self.tip("上一页 (PageUp)")),
-            )
-            .child(
                 div()
-                    .id("pdf-page-counter")
-                    .h(px(22.0))
-                    .min_w(px(46.0))
-                    .px(px(6.0))
-                    .rounded(px(5.0))
+                    .id("pdf-page-nav-zone")
+                    .h_full()
                     .flex()
+                    .flex_row()
                     .items_center()
-                    .justify_center()
-                    .when(editing, |el| el.border_1().border_color(style.accent))
-                    .text_size(px(11.5))
-                    .text_color(if editing {
-                        style.header_fg
-                    } else {
-                        style.header_muted
-                    })
-                    .cursor_pointer()
-                    .hover(move |s| s.bg(style.hover).text_color(style.header_fg))
-                    .child(counter_label)
-                    .on_click(cx.listener(|this, _, window, cx| {
-                        this.page_input.get_or_insert_with(String::new);
-                        window.focus(&this.focus, cx);
-                        cx.notify();
+                    .gap(px(2.0))
+                    .on_scroll(cx.listener(|this, ev: &gpui::ScrollEvent, _window, cx| {
+                        if ev.modifiers.control {
+                            return;
+                        }
+                        if matches!(ev.touch_phase, gpui::TouchPhase::Ended) {
+                            this.page_wheel_accum = 0.0;
+                            cx.stop_propagation();
+                            return;
+                        }
+                        match wheel_page_step(ev.delta, &mut this.page_wheel_accum) {
+                            step if step > 0 => this.next_page(cx),
+                            step if step < 0 => this.prev_page(cx),
+                            _ => {}
+                        }
+                        cx.stop_propagation();
                     }))
-                    .tooltip(self.tip("点击输入页码跳转 (Enter 确认，Esc 取消)")),
-            )
-            .child(
-                self.icon_control("pdf-next", IconName::ChevronRight, false)
-                    .size(px(22.0))
-                    .rounded(px(5.0))
-                    .on_click(cx.listener(|this, _, _window, cx| this.next_page(cx)))
-                    .tooltip(self.tip("下一页 (PageDown)")),
+                    .child(
+                        self.icon_control("pdf-prev", IconName::ChevronLeft, false)
+                            .size(px(22.0))
+                            .rounded(px(5.0))
+                            .on_click(cx.listener(|this, _, _window, cx| this.prev_page(cx)))
+                            .tooltip(self.tip("上一页 (PageUp)")),
+                    )
+                    .child(
+                        div()
+                            .id("pdf-page-counter")
+                            .h(px(22.0))
+                            .min_w(px(46.0))
+                            .px(px(6.0))
+                            .rounded(px(5.0))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .when(editing, |el| el.border_1().border_color(style.accent))
+                            .text_size(px(11.5))
+                            .text_color(if editing {
+                                style.header_fg
+                            } else {
+                                style.header_muted
+                            })
+                            .cursor_pointer()
+                            .hover(move |s| s.bg(style.hover).text_color(style.header_fg))
+                            .child(counter_label)
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.page_input.get_or_insert_with(String::new);
+                                window.focus(&this.focus, cx);
+                                cx.notify();
+                            }))
+                            .tooltip(self.tip("点击输入页码跳转 · 滚轮翻页 (Enter 确认，Esc 取消)")),
+                    )
+                    .child(
+                        self.icon_control("pdf-next", IconName::ChevronRight, false)
+                            .size(px(22.0))
+                            .rounded(px(5.0))
+                            .on_click(cx.listener(|this, _, _window, cx| this.next_page(cx)))
+                            .tooltip(self.tip("下一页 (PageDown)")),
+                    ),
             )
             .child(capsule_sep())
             .child(
@@ -4282,6 +4310,44 @@ fn platform_keys(s: &str) -> String {
     out
 }
 
+/// Translate a scroll event over the page-nav hotzone into a single page step:
+/// `+1` for next page (wheel down), `-1` for previous page (wheel up), `0` if
+/// smooth-scroll travel hasn't reached one step yet.
+fn wheel_page_step(delta: gpui::ScrollDelta, accum: &mut f32) -> i32 {
+    const PIXEL_STEP: f32 = 36.0;
+    match delta {
+        gpui::ScrollDelta::Lines(lines) => {
+            *accum = 0.0;
+            if lines.y < 0.0 {
+                1
+            } else if lines.y > 0.0 {
+                -1
+            } else {
+                0
+            }
+        }
+        gpui::ScrollDelta::Pixels(pixels) => {
+            let dy = f32::from(pixels.y);
+            if dy == 0.0 {
+                return 0;
+            }
+            if *accum != 0.0 && accum.signum() != dy.signum() {
+                *accum = 0.0;
+            }
+            *accum += dy;
+            if *accum <= -PIXEL_STEP {
+                *accum = 0.0;
+                1
+            } else if *accum >= PIXEL_STEP {
+                *accum = 0.0;
+                -1
+            } else {
+                0
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     #[test]
@@ -4391,5 +4457,21 @@ mod tests {
         assert_eq!(tree[0].children[0].children.len(), 1);
         assert!(tree[0].contains_index(2));
         assert!(!tree[1].contains_index(2));
+    }
+
+    #[test]
+    fn wheel_page_step_handles_discrete_wheel_and_smooth_trackpad() {
+        let mut accum = 0.0;
+        // Discrete mouse wheel: one notch = one page regardless of line count.
+        assert_eq!(wheel_page_step(gpui::ScrollDelta::Lines(point(0.0, -3.0)), &mut accum), 1);
+        assert_eq!(wheel_page_step(gpui::ScrollDelta::Lines(point(0.0, 3.0)), &mut accum), -1);
+        assert_eq!(wheel_page_step(gpui::ScrollDelta::Lines(point(1.0, 0.0)), &mut accum), 0);
+        // Smooth trackpad: accumulates until threshold, flips once, resets on reversal.
+        assert_eq!(wheel_page_step(gpui::ScrollDelta::Pixels(point(px(0.0), px(-20.0))), &mut accum), 0);
+        assert_eq!(wheel_page_step(gpui::ScrollDelta::Pixels(point(px(0.0), px(-20.0))), &mut accum), 1);
+        assert_eq!(accum, 0.0);
+        assert_eq!(wheel_page_step(gpui::ScrollDelta::Pixels(point(px(0.0), px(-25.0))), &mut accum), 0);
+        assert_eq!(wheel_page_step(gpui::ScrollDelta::Pixels(point(px(0.0), px(20.0))), &mut accum), 0);
+        assert_eq!(wheel_page_step(gpui::ScrollDelta::Pixels(point(px(0.0), px(20.0))), &mut accum), -1);
     }
 }
