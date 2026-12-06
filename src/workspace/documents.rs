@@ -2403,7 +2403,8 @@ impl Workspace {
         let palette = crate::theme::palette();
         let close = path.to_owned();
         let key = PaneKey::reading(path);
-        let is_pdf = self.documents.pdf_panes.contains_key(&key);
+        let pdf = self.documents.pdf_panes.get(&key);
+        let is_pdf = pdf.is_some();
         let markdown = self.documents.markdown_panes.get(&key);
         let html = self.documents.html_panes.get(&key);
         let canvas = self.documents.canvas_panes.get(&key);
@@ -2473,6 +2474,29 @@ impl Workspace {
                             }
                         });
                     }),
+            );
+        } else if let Some(pdf_pane) = pdf {
+            let outline_open = pdf_pane.read(cx).is_outline_open(cx);
+            let outline_pane = pdf_pane.clone();
+            titlebar = titlebar.child(
+                Button::new(SharedString::from(format!("reading-pdf-outline-{path}")))
+                    .ghost()
+                    .compact()
+                    .with_size(px(16.))
+                    .w(px(26.))
+                    .h(px(26.))
+                    .rounded(px(6.))
+                    .when(outline_open, |b| b.bg(gpui_kit::rgb(palette.selection)))
+                    .icon(crate::ui::icon(IconName::ListTree).size(px(15.)))
+                    .tooltip(if outline_open {
+                        crate::i18n::workspace::TOOLTIP_COLLAPSE_OUTLINE.get()
+                    } else {
+                        crate::i18n::workspace::TOOLTIP_EXPAND_OUTLINE.get()
+                    })
+                    .on_click(cx.listener(move |_, _, window, cx| {
+                        outline_pane.update(cx, |pane, cx| pane.toggle_outline(window, cx));
+                        cx.notify();
+                    })),
             );
         } else if let Some(html_pane) = html {
             let back_pane = html_pane.clone();
@@ -2603,6 +2627,16 @@ impl Workspace {
                 palette, cx,
             );
         } else if is_pdf {
+            if let Some(pdf_pane) = pdf {
+                titlebar = view::pdf_toolbar_actions(
+                    titlebar,
+                    pdf_pane,
+                    SharedString::from(format!("reading-pdf-search-{path}")),
+                    SharedString::from(format!("reading-pdf-annotations-{path}")),
+                    palette,
+                    cx,
+                );
+            }
             let source = source.clone();
             titlebar = titlebar.child(
                 button(

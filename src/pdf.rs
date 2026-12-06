@@ -62,6 +62,44 @@ pub struct PdfPane {
 impl PdfPane {
     pub fn path(&self) -> &std::path::Path { &self.path }
 
+    pub fn is_outline_open(&self, cx: &App) -> bool {
+        self.view.as_ref().is_some_and(|v| v.read(cx).is_outline_open())
+    }
+
+    pub fn toggle_outline(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(view) = self.view.clone() {
+            view.update(cx, |v, cx| {
+                v.toggle_outline(cx);
+                v.focus_viewer(window, cx);
+            });
+        }
+        cx.notify();
+    }
+
+    pub fn is_search_open(&self, cx: &App) -> bool {
+        self.view.as_ref().is_some_and(|v| v.read(cx).is_search_open())
+    }
+
+    pub fn toggle_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(view) = self.view.clone() {
+            view.update(cx, |v, cx| v.toggle_search(window, cx));
+        }
+        cx.notify();
+    }
+
+    pub fn is_annotations_open(&self) -> bool {
+        self.annotations_drawer_open
+    }
+
+    pub fn toggle_annotations_drawer(&mut self, cx: &mut Context<Self>) {
+        self.annotations_drawer_open = !self.annotations_drawer_open;
+        cx.notify();
+    }
+
+    pub fn annotation_note_count(&self) -> usize {
+        self.annotations.iter().filter(|item| item.has_note()).count()
+    }
+
     pub fn jump_to_page(&mut self, page_1based: usize, cx: &mut Context<Self>) {
         let target = page_1based.saturating_sub(1);
         if let Some(view) = &self.view {
@@ -224,7 +262,6 @@ impl PdfPane {
             .collect();
         let weak = cx.entity().downgrade();
         let weak_click = weak.clone();
-        let weak_drawer = weak.clone();
         let weak_translate = weak.clone();
         let weak_ask_ai = weak.clone();
         let weak_clear = weak.clone();
@@ -232,7 +269,6 @@ impl PdfPane {
         let pending_jump = self.pending_jump_page;
         let highlights = self.build_highlights();
         view.update(cx, |v, cx| {
-            v.fit_width(cx);
             v.set_highlight_palette(palette, cx);
             v.set_on_create_annotation(Rc::new(
                 move |page, quote, occurrence, rects, region, color, open_comment, window, cx| {
@@ -283,44 +319,6 @@ impl PdfPane {
                     }
                 });
             }));
-            v.set_on_toggle_annotations(Rc::new(move |window, cx| {
-                let weak_drawer = weak_drawer.clone();
-                window.defer(cx, move |_, cx| {
-                    if let Some(pane) = weak_drawer.upgrade() {
-                        pane.update(cx, |pane, cx| {
-                            pane.annotations_drawer_open = !pane.annotations_drawer_open;
-                            if let Some(view) = pane.view.clone() {
-                                let open = pane.annotations_drawer_open;
-                                view.update(cx, |v, cx| v.set_annotations_open(open, cx));
-                            }
-                            cx.notify();
-                        });
-                    }
-                });
-            }));
-            let weak_close_drawer = weak_translate.clone();
-            v.set_on_close_annotations(Rc::new(move |window, cx| {
-                let weak_close_drawer = weak_close_drawer.clone();
-                window.defer(cx, move |_, cx| {
-                    if let Some(pane) = weak_close_drawer.upgrade() {
-                        pane.update(cx, |pane, cx| {
-                            if pane.annotations_drawer_open {
-                                pane.annotations_drawer_open = false;
-                                cx.notify();
-                            }
-                        });
-                    }
-                });
-            }));
-            let weak_render_drawer = weak_translate.clone();
-            v.set_on_render_annotations_panel(Rc::new(move |window, cx| {
-                let pane = weak_render_drawer.upgrade()?;
-                pane.update(cx, |pane, cx| pane.render_annotations_drawer_slot(window, cx))
-            }));
-            if let Some(pane_entity) = weak_translate.upgrade() {
-                let sub = cx.observe(&pane_entity, |_, _, cx| cx.notify());
-                v.set_host_panel_subscription(sub);
-            }
             v.set_on_translate(Rc::new(move |text, window, cx| {
                 let weak_translate = weak_translate.clone();
                 let anchor = window.mouse_position();
@@ -998,12 +996,16 @@ impl PdfPane {
                     .find(|(cid, _, _)| *cid == color)
                     .map(|(_, _, hex)| *hex);
 
-                let badge_base: Hsla = color_hex
+                let dot_color: Hsla = color_hex
                     .map(|hex| gpui_kit::rgb(hex).into())
                     .unwrap_or_else(|| gpui_kit::rgb(palette.accent).into());
-                let badge_bg = badge_base.alpha(if palette.is_dark() { 0.24 } else { 0.18 });
+                let dot_ring = gpui_kit::rgba(if palette.is_dark() {
+                    0xffffff24
+                } else {
+                    0x00000018
+                });
                 let row_bg: Hsla = if is_selected || is_editing {
-                    palette.accent_alpha(if palette.is_dark() { 0.14 } else { 0.08 }).into()
+                    gpui_kit::rgb(palette.hover).into()
                 } else {
                     gpui_kit::rgba(0x00000000).into()
                 };
@@ -1081,16 +1083,13 @@ impl PdfPane {
                     }))
                     .child(
                         div()
-                            .mt(px(1.))
-                            .size(px(24.))
-                            .rounded(px(12.))
+                            .mt(px(4.))
+                            .size(px(10.))
+                            .rounded_full()
                             .flex_shrink_0()
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .bg(badge_bg)
-                            .text_color(badge_base)
-                            .child(ui::icon(IconName::MessageSquareText).size(px(12.5))),
+                            .bg(dot_color)
+                            .border_1()
+                            .border_color(dot_ring),
                     )
                     .child(
                         div()
@@ -1293,9 +1292,6 @@ impl PdfPane {
                         ui::control("pdf-ann-drawer-close", IconName::Close).on_click(cx.listener(
                             |this, _, _window, cx| {
                                 this.annotations_drawer_open = false;
-                                if let Some(view) = this.view.clone() {
-                                    view.update(cx, |v, cx| v.set_annotations_open(false, cx));
-                                }
                                 cx.notify();
                             },
                         )),
@@ -1355,7 +1351,7 @@ impl PdfPane {
 }
 
 impl Render for PdfPane {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let palette = crate::theme::palette();
         let viewer = div()
             .flex()
@@ -1381,6 +1377,7 @@ impl Render for PdfPane {
                         |this| &mut this.translate,
                     )),
             );
+        let drawer = self.render_annotations_drawer_slot(window, cx);
         let content = div()
             .id("pdf-annotations-layout")
             .relative()
@@ -1401,7 +1398,8 @@ impl Render for PdfPane {
                     }
                 },
             ))
-            .child(div().flex_1().min_w_0().h_full().child(viewer));
+            .child(div().flex_1().min_w_0().h_full().child(viewer))
+            .children(drawer);
         div().size_full().track_focus(&self.annotation_list_focus)
             .on_mouse_down(MouseButton::Left, cx.listener(|this, _, _, cx| {
                 if this.active_annotation.is_some() {
