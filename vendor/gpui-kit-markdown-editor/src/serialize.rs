@@ -22,8 +22,13 @@ pub(crate) fn editor_source_options() -> MarkdownSourceOptions {
     }
 }
 
+#[cfg_attr(not(test), allow(dead_code))]
 pub(crate) fn serialize(doc: &EditorDocument) -> String {
     block(doc, doc.root)
+}
+
+pub(crate) fn serialize_block(doc: &EditorDocument, id: BlockId) -> String {
+    block(doc, id)
 }
 
 pub(crate) fn join_blocks(doc: &EditorDocument, ids: &[BlockId]) -> String {
@@ -131,25 +136,19 @@ fn block(doc: &EditorDocument, id: BlockId) -> String {
                     Some(BlockKindData::ListItem { spread: true, .. })
                 )
             });
-            // An item with no content has no stable Markdown form (`-` under
-            // a paragraph reads as a setext underline); skip it.
-            children
-                .iter()
-                .map(|item| (*item, list_item(doc, *item, "- ")))
-                // Bare empty items also retain a caret/editing boundary.
-                .enumerate()
-                .map(|(ix, (item, text))| {
-                    if *ordered {
-                        let marker = format!("{}. ", start.unwrap_or(1) as usize + ix);
-                        // Render with the actual marker width so continuation
-                        // indentation remains correct for multi-digit lists.
-                        list_item(doc, item, &marker)
-                    } else {
-                        text
-                    }
-                })
-                .collect::<Vec<_>>()
-                .join(if loose { "\n\n" } else { "\n" })
+            // Bare empty items also retain a caret/editing boundary.
+            let mut items = Vec::with_capacity(children.len());
+            for (ix, &item) in children.iter().enumerate() {
+                if *ordered {
+                    let marker = format!("{}. ", start.unwrap_or(1) as usize + ix);
+                    // Render with the actual marker width so continuation
+                    // indentation remains correct for multi-digit lists.
+                    items.push(list_item(doc, item, &marker));
+                } else {
+                    items.push(list_item(doc, item, "- "));
+                }
+            }
+            items.join(if loose { "\n\n" } else { "\n" })
         }
         (BlockKindData::ListItem { .. }, _) => list_item(doc, id, "- "),
         (BlockKindData::CodeBlock { lang, meta }, BlockContent::Plain(code)) => {
@@ -351,12 +350,30 @@ pub(crate) fn inline_markdown(inline: &InlineText) -> String {
     }
     // Markdown drops a paragraph's edge whitespace; leaving it in would shift
     // the content column of a list item.
-    source
-        .finish()
+    let finished = source.finish();
+    if !finished.contains('\n') && !needs_line_start_escape(&finished) {
+        return finished;
+    }
+    finished
         .split('\n')
         .map(escape_line_start)
         .collect::<Vec<_>>()
         .join("\n")
+}
+
+fn needs_line_start_escape(line: &str) -> bool {
+    let trimmed = line.trim_start();
+    let Some(first) = trimmed.as_bytes().first().copied() else {
+        return false;
+    };
+    if matches!(first, b'#' | b'-' | b'+' | b'=') {
+        return true;
+    }
+    if first.is_ascii_digit() {
+        let digits = trimmed.bytes().take_while(u8::is_ascii_digit).count();
+        return matches!(trimmed.as_bytes().get(digits), Some(b'.' | b')'));
+    }
+    false
 }
 
 fn image_attribute(value: &str) -> String {

@@ -138,13 +138,16 @@ fn markdown_large_doc_perf_bench() {
     }
     let legacy_host_keystroke_avg = host_total / host_iters as u32;
 
-    // 5. Undo + Redo round-trip
+    // 5. Undo + Redo round-trip (50 iterations)
     model.break_coalescing();
     model.insert_text("z", EditOrigin::Typing).unwrap();
+    let ur_iters = 50usize;
     let tu = Instant::now();
-    assert!(model.undo());
-    assert!(model.redo());
-    let undo_redo_time = tu.elapsed();
+    for _ in 0..ur_iters {
+        assert!(model.undo());
+        assert!(model.redo());
+    }
+    let undo_redo_time = tu.elapsed() / ur_iters as u32;
 
     eprintln!("=== Markdown Perf Benchmark ({} build) ===", if cfg!(debug_assertions) { "DEBUG" } else { "RELEASE" });
     eprintln!("Doc: {} bytes, {} top blocks, {} leaves", bytes, top_blocks, leaf_count);

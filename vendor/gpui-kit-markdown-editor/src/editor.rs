@@ -32,6 +32,7 @@ pub struct BlockEditorModel {
     pub(super) owner: u64,
     pub(super) selection_epoch: u64,
     pub(super) source_cache: RefCell<Option<super::SourceSnapshot>>,
+    pub(super) block_source_cache: RefCell<super::host::BlockSourceCache>,
     pub(super) prefix_cache: RefCell<Option<super::host::PrefixSnapshot>>,
     pub(crate) selection: BlockSelection,
     /// Toolbar marks at a collapsed caret; cleared when the caret moves.
@@ -54,6 +55,7 @@ impl BlockEditorModel {
             owner: NEXT_EDITOR_OWNER.fetch_add(1, Ordering::Relaxed),
             selection_epoch: 0,
             source_cache: RefCell::default(),
+            block_source_cache: RefCell::default(),
             prefix_cache: RefCell::default(),
             selection,
             stored_marks: None,
@@ -73,6 +75,9 @@ impl BlockEditorModel {
         self.doc = parse_document(source, self.doc.extensions.clone())?;
         self.doc.revision = revision + 1;
         self.doc.structure_revision = structure_revision + 1;
+        self.source_cache.borrow_mut().take();
+        self.block_source_cache.borrow_mut().clear();
+        self.prefix_cache.borrow_mut().take();
         self.selection = BlockSelection::caret(self.doc.first_caret());
         self.stored_marks = None;
         self.history.clear();

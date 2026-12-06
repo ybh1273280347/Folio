@@ -136,9 +136,11 @@ pub(crate) fn parse_document(
 ) -> Result<EditorDocument, SharedString> {
     let frontmatter = split_frontmatter(source);
     let body_source = frontmatter.as_ref().map_or(source, |header| header.body);
-    let normalized = super::math::normalize_math(body_source);
-    let source = normalized.as_str();
-    let parsed = parse_markdown(source, extensions.clone())?;
+    let normalized = super::math::normalize_math_cow(body_source);
+    let source = normalized.as_ref();
+    // Parse once on the already-normalized source and reuse the AST for both
+    // block import and footer-trivia span inspection.
+    let parsed = super::math::parse_normalized_markdown(source, extensions.clone())?;
     let mut doc = EditorDocument::empty(extensions.clone());
     let root = doc.root;
     // Drop the placeholder paragraph of the empty document.
@@ -159,7 +161,7 @@ pub(crate) fn parse_document(
         );
         attach_ix += 1;
     }
-    let blocks = import_markdown_blocks(source, extensions.clone())?;
+    let blocks = import_markdown_with_defs_parsed(source, &parsed, extensions.clone(), &Defs::new())?;
     for block in blocks {
         doc.attach(root, attach_ix, block);
         attach_ix += 1;
@@ -237,9 +239,35 @@ enum DetailsTag {
     SummaryClose,
 }
 
+fn contains_ascii_case_insensitive(haystack: &[u8], needle_lower: &[u8]) -> bool {
+    if needle_lower.is_empty() {
+        return true;
+    }
+    if haystack.len() < needle_lower.len() {
+        return false;
+    }
+    let first = needle_lower[0];
+    let first_upper = first.to_ascii_uppercase();
+    let limit = haystack.len() - needle_lower.len();
+    let mut i = 0;
+    while i <= limit {
+        let b = haystack[i];
+        if (b == first || b == first_upper)
+            && haystack[i..i + needle_lower.len()].eq_ignore_ascii_case(needle_lower)
+        {
+            return true;
+        }
+        i += 1;
+    }
+    false
+}
+
 // Only HTML nodes can contain delimiters. In particular, escaped text,
 // fenced code and inline code do not become HTML nodes in markdown-rs.
 fn details_tags(source: &str) -> Result<Vec<(usize, usize, DetailsTag)>, SharedString> {
+    if !contains_ascii_case_insensitive(source.as_bytes(), b"<details") {
+        return Ok(Vec::new());
+    }
     use ::markdown::mdast::Node;
 
     fn visit(node: &Node, ranges: &mut Vec<(usize, usize)>) {
@@ -474,9 +502,18 @@ pub(crate) fn import_markdown_blocks(source: &str, extensions: Arc<MarkdownExten
 }
 
 fn import_markdown_with_defs(source: &str, extensions: Arc<MarkdownExtensions>, inherited: &Defs) -> Result<Vec<DetachedBlock>, SharedString> {
-    let original = parse_markdown(source, extensions.clone())?;
+    let original = super::math::parse_normalized_markdown(source, extensions.clone())?;
+    import_markdown_with_defs_parsed(source, &original, extensions, inherited)
+}
+
+fn import_markdown_with_defs_parsed(
+    source: &str,
+    original: &[BlockNode],
+    extensions: Arc<MarkdownExtensions>,
+    inherited: &Defs,
+) -> Result<Vec<DetachedBlock>, SharedString> {
     let mut defs = inherited.clone();
-    collect_definitions(&original, &mut defs);
+    collect_definitions(original, &mut defs);
     let mut stack: Vec<DetailsRange> = Vec::new();
     let mut ranges = Vec::new();
     for (start, end, tag) in details_tags(source)? {
@@ -509,7 +546,7 @@ fn import_markdown_with_defs(source: &str, extensions: Arc<MarkdownExtensions>, 
     }
     if ranges.is_empty() {
         let mut blocks = Vec::new();
-        for node in &original {
+        for node in original {
             import_block_with_folds(node, &defs, &mut blocks, Some(source), None, Some(&extensions));
         }
         return Ok(blocks);

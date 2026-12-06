@@ -1,6 +1,7 @@
 //! Recognize TeX before Markdown escapes it; importing and live typing share fences.
 use gpui::SharedString;
 use gpui_kit::base::text::{MarkdownExtensions, editor_host::BlockNode};
+use std::borrow::Cow;
 use std::sync::Arc;
 
 /// Accept one explicitly escaped clipboard layer as well as ordinary TeX fences.
@@ -128,9 +129,19 @@ fn strip_quote_prefix(mut line: &str, depth: usize) -> &str {
 }
 
 pub fn normalize_math(source: &str) -> String {
-    // With no possible TeX opener, there is nothing to rewrite or protect in code spans.
-    if !source.contains('$') && !source.contains("\\(") && !source.contains("\\[") {
-        return source.to_owned();
+    normalize_math_cow(source).into_owned()
+}
+
+pub(crate) fn normalize_math_cow(source: &str) -> Cow<'_, str> {
+    // Only display fences (`$$`, `\[`, `\\[`), paren TeX (`\(`, `\\(`), or
+    // double-escaped TeX commands inside `$...$` (`\\`) can ever be rewritten.
+    // Plain `$x$` formulas without `\\` are identity under normalization.
+    if !source.contains("$$")
+        && !source.contains("\\(")
+        && !source.contains("\\[")
+        && !(source.contains('$') && source.contains("\\\\"))
+    {
+        return Cow::Borrowed(source);
     }
 
     fn code_ranges(node: &markdown::mdast::Node, ranges: &mut Vec<std::ops::Range<usize>>) {
@@ -258,7 +269,7 @@ pub fn normalize_math(source: &str) -> String {
             cursor += ch.len_utf8();
         }
     }
-    result
+    Cow::Owned(result)
 }
 
 fn escaped(source: &str, index: usize) -> bool {
@@ -271,11 +282,19 @@ fn escaped(source: &str, index: usize) -> bool {
         == 1
 }
 
+pub(crate) fn parse_normalized_markdown(
+    source: &str,
+    extensions: Arc<MarkdownExtensions>,
+) -> Result<Vec<BlockNode>, SharedString> {
+    gpui_kit::base::text::editor_host::parse_markdown(source, extensions)
+}
+
 pub(crate) fn parse_markdown(
     source: &str,
     extensions: Arc<MarkdownExtensions>,
 ) -> Result<Vec<BlockNode>, SharedString> {
-    gpui_kit::base::text::editor_host::parse_markdown(&normalize_math(source), extensions)
+    let normalized = normalize_math_cow(source);
+    parse_normalized_markdown(normalized.as_ref(), extensions)
 }
 
 #[cfg(test)]
