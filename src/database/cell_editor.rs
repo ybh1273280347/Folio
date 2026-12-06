@@ -671,7 +671,7 @@ impl DatabasePane {
                             .gap_1p5()
                             .cursor_pointer()
                             .hover(move |s| s.bg(hover_bg))
-                            .on_click(cx.listener(move |this, _, _, cx| {
+                            .on_click(cx.listener(move |_this, _, _, cx| {
                                 let mut next = cur.clone();
                                 if let Some(pos) =
                                     next.iter().position(|t| t.eq_ignore_ascii_case(&name))
@@ -812,7 +812,7 @@ impl DatabasePane {
                                 .when(!is_selected && !is_today, |d| {
                                     d.text_color(text_color).hover(move |s| s.bg(hover_bg))
                                 })
-                                .on_click(cx.listener(move |_this, _, _, cx| {
+                                .on_click(cx.listener(move |this, _, _, cx| {
                                     cx.emit(DatabaseEvent::SetProperty {
                                         path: p.clone(),
                                         key: k.clone(),

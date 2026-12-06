@@ -1,6 +1,7 @@
 //! Document-centric database views (`.base` files and instant folder/tag views).
 
 pub mod cell_editor;
+pub mod kanban_view;
 pub mod model;
 pub mod pane;
 pub mod query;

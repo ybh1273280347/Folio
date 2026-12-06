@@ -239,9 +239,15 @@ impl DatabasePane {
         let option_search_input = cx.new(|cx| {
             InputState::new(window, cx).placeholder(i18n_db::PLACEHOLDER_OPTION_SEARCH.get())
         });
-        cx.subscribe(&option_search_input, |_this, _, event: &InputEvent, cx| {
-            if matches!(event, InputEvent::Change) {
-                cx.notify();
+        cx.subscribe(&option_search_input, |this, _, event: &InputEvent, cx| {
+            match event {
+                InputEvent::Change => cx.notify(),
+                InputEvent::PressEnter { .. } => {
+                    if this.overlay == ActiveOverlay::KanbanAddGroup {
+                        this.commit_kanban_new_group(cx);
+                    }
+                }
+                _ => {}
             }
         })
         .detach();
@@ -1212,16 +1218,7 @@ impl Render for DatabasePane {
 
         let content = match active_view.kind {
             ViewKind::Table => self.render_table_view(window, cx),
-            ViewKind::Kanban => div()
-                .flex_1()
-                .min_h_0()
-                .flex()
-                .items_center()
-                .justify_center()
-                .text_size(px(13.))
-                .text_color(muted)
-                .child(i18n_db::VIEW_KANBAN.get())
-                .into_any_element(),
+            ViewKind::Kanban => self.render_kanban_view(window, cx),
         };
 
         let overlay = self.render_cell_overlay(window, cx);
