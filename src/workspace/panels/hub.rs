@@ -309,7 +309,7 @@ pub(crate) fn render_hub(
             let trigger = on_action.clone();
             div()
                 .id(id)
-                .flex_1()
+                .w_full()
                 .min_w_0()
                 .h(px(92.))
                 .p(px(14.))
@@ -350,10 +350,10 @@ pub(crate) fn render_hub(
                 )
         };
 
-        let cards_row = div()
+        div()
             .w_full()
-            .flex()
-            .items_stretch()
+            .grid()
+            .grid_cols(3)
             .gap(px(card_gap))
             .children(items.into_iter().enumerate().map(|(idx, item)| {
                 let action = item.action.clone();
@@ -410,13 +410,7 @@ pub(crate) fn render_hub(
                     icon_color,
                     status_el,
                 )
-            }));
-
-        let second_row = div()
-            .w_full()
-            .flex()
-            .items_stretch()
-            .gap(px(card_gap))
+            }))
             .child(render_card(
                 SharedString::from("right-hub-new-split-page"),
                 RightPanelAction::NewSplitPage,
@@ -425,15 +419,6 @@ pub(crate) fn render_hub(
                 gpui_kit::rgb(palette.accent),
                 None,
             ))
-            .child(div().flex_1().min_w_0())
-            .child(div().flex_1().min_w_0());
-
-        div()
-            .flex()
-            .flex_col()
-            .gap(px(card_gap))
-            .child(cards_row)
-            .child(second_row)
             .into_any_element()
     } else if items.is_empty() {
         div()
