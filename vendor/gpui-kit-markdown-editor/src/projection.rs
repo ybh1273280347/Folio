@@ -74,11 +74,10 @@ impl ProjectionCache {
             && self.structure_revision == Some(doc.structure_revision)
             && let Some(edited_leaves) = doc.edited_leaves_since(prev_rev)
         {
-            let edited_leaves: Vec<BlockId> = edited_leaves.collect();
-            let dirty_top = std::mem::take(&mut self.dirty_top);
-            let mut tops_to_update: Vec<BlockId> = dirty_top;
+            let mut edited_leaves = edited_leaves.peekable();
+            let mut tops_to_update = std::mem::take(&mut self.dirty_top);
             let snapshot = Rc::make_mut(&mut self.snapshot);
-            if !edited_leaves.is_empty() {
+            if edited_leaves.peek().is_some() {
                 let leaves = Rc::make_mut(&mut snapshot.leaves);
                 for leaf_id in edited_leaves {
                     if let Some(&leaf_ix) = snapshot.leaf_indices.get(&leaf_id.as_u64())
@@ -184,22 +183,18 @@ impl ProjectionCache {
         if self.nodes.image_override == next {
             return;
         }
-        for block in [
-            self.nodes.image_override.map(|o| o.block),
-            next.map(|o| o.block),
-        ]
-        .into_iter()
-        .flatten()
-        {
+        let previous = self.nodes.image_override.map(|preview| preview.block);
+        let next_block = next.map(|preview| preview.block);
+        for block in previous.into_iter().chain(next_block.filter(|block| Some(*block) != previous)) {
             let path = doc.path(block);
             self.nodes.invalidate_path(&path);
-            for id in &path {
-                self.by_id.remove(id);
-            }
-            if let Some(top) = doc.top_level_ancestor(block)
-                && !self.dirty_top.contains(&top)
-            {
-                self.dirty_top.push(top);
+            if let Some(&top) = path.get(1) {
+                // A structural rebuild also consults by_id, including when the
+                // image preview changed without a document revision.
+                self.by_id.remove(&top);
+                if !self.dirty_top.contains(&top) {
+                    self.dirty_top.push(top);
+                }
             }
         }
         self.nodes.image_override = next;

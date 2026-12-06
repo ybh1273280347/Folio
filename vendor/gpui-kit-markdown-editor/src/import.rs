@@ -140,7 +140,7 @@ pub(crate) fn parse_document(
     let source = normalized.as_ref();
     // Parse once on the already-normalized source and reuse the AST for both
     // block import and footer-trivia span inspection.
-    let parsed = super::math::parse_normalized_markdown(source, extensions.clone())?;
+    let parsed = parse_markdown(source, extensions.clone())?;
     let mut doc = EditorDocument::empty(extensions.clone());
     let root = doc.root;
     // Drop the placeholder paragraph of the empty document.
@@ -239,33 +239,10 @@ enum DetailsTag {
     SummaryClose,
 }
 
-fn contains_ascii_case_insensitive(haystack: &[u8], needle_lower: &[u8]) -> bool {
-    if needle_lower.is_empty() {
-        return true;
-    }
-    if haystack.len() < needle_lower.len() {
-        return false;
-    }
-    let first = needle_lower[0];
-    let first_upper = first.to_ascii_uppercase();
-    let limit = haystack.len() - needle_lower.len();
-    let mut i = 0;
-    while i <= limit {
-        let b = haystack[i];
-        if (b == first || b == first_upper)
-            && haystack[i..i + needle_lower.len()].eq_ignore_ascii_case(needle_lower)
-        {
-            return true;
-        }
-        i += 1;
-    }
-    false
-}
-
 // Only HTML nodes can contain delimiters. In particular, escaped text,
 // fenced code and inline code do not become HTML nodes in markdown-rs.
 fn details_tags(source: &str) -> Result<Vec<(usize, usize, DetailsTag)>, SharedString> {
-    if !contains_ascii_case_insensitive(source.as_bytes(), b"<details") {
+    if !source.as_bytes().windows(b"<details".len()).any(|tag| tag.eq_ignore_ascii_case(b"<details")) {
         return Ok(Vec::new());
     }
     use ::markdown::mdast::Node;
@@ -502,7 +479,7 @@ pub(crate) fn import_markdown_blocks(source: &str, extensions: Arc<MarkdownExten
 }
 
 fn import_markdown_with_defs(source: &str, extensions: Arc<MarkdownExtensions>, inherited: &Defs) -> Result<Vec<DetachedBlock>, SharedString> {
-    let original = super::math::parse_normalized_markdown(source, extensions.clone())?;
+    let original = parse_markdown(source, extensions.clone())?;
     import_markdown_with_defs_parsed(source, &original, extensions, inherited)
 }
 

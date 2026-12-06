@@ -282,19 +282,12 @@ fn escaped(source: &str, index: usize) -> bool {
         == 1
 }
 
-pub(crate) fn parse_normalized_markdown(
-    source: &str,
-    extensions: Arc<MarkdownExtensions>,
-) -> Result<Vec<BlockNode>, SharedString> {
-    gpui_kit::base::text::editor_host::parse_markdown(source, extensions)
-}
-
 pub(crate) fn parse_markdown(
     source: &str,
     extensions: Arc<MarkdownExtensions>,
 ) -> Result<Vec<BlockNode>, SharedString> {
     let normalized = normalize_math_cow(source);
-    parse_normalized_markdown(normalized.as_ref(), extensions)
+    gpui_kit::base::text::editor_host::parse_markdown(normalized.as_ref(), extensions)
 }
 
 #[cfg(test)]

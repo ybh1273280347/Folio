@@ -230,8 +230,7 @@ fn with_live_surfaces(
                     span: None,
                 };
                 let mut fold_children = vec![header_surface];
-                let moving = live.is_some_and(|live| live.folds.get(&id).is_some_and(Option::is_some));
-                if force_preview || state.is_fold_open(id) || moving {
+                if live.is_none_or(|live| fold_body_visible(state, id, live.folds)) {
                     let body_children: Vec<_> = children[1..]
                         .iter()
                         .zip(&doc_children[1..])
@@ -621,19 +620,9 @@ fn register_table_surfaces(
     }
 }
 
-/// Collect `root_id` and every descendant block id in `doc` for visible surface registration.
-fn collect_subtree_ids(doc: &super::document::EditorDocument, root_id: BlockId, out: &mut Vec<BlockId>) {
-    let mut stack = vec![root_id];
-    while let Some(id) = stack.pop() {
-        out.push(id);
-        let children = doc.children(id);
-        if !children.is_empty() {
-            stack.extend(children.iter().copied());
-        }
-    }
+fn fold_body_visible(state: &BlockEditorState, id: BlockId, folds: &FoldProgress) -> bool {
+    state.is_fold_open(id) || folds.get(&id).is_some_and(Option::is_some)
 }
-
-
 
 /// Items per cull unit of a long top-level list.
 const LIST_CHUNK: usize = 32;
@@ -1051,6 +1040,7 @@ impl RenderOnce for BlockEditor {
                     (first, (index.find(bottom) + 1).min(n).max(first))
                 }
             };
+            cull_state.first_viewport_unit = first;
             let mut wanted: Vec<usize> = keep
                 .iter()
                 .filter_map(|id| index.unit_of.get(id).copied())
@@ -1086,13 +1076,23 @@ impl RenderOnce for BlockEditor {
             for &unit_ix in &wanted {
                 let unit = &units[unit_ix];
                 match &unit.items {
-                    Some((range, ids)) => {
-                        for &item_id in &ids[range.clone()] {
-                            collect_subtree_ids(doc, item_id, &mut visible_blocks);
-                        }
-                    }
-                    None => collect_subtree_ids(doc, unit.id, &mut visible_blocks),
+                    Some((range, ids)) => visible_blocks.extend_from_slice(&ids[range.clone()]),
+                    None => visible_blocks.push(unit.id),
                 }
+            }
+            // The list wrapper has no keyed surface. Its rendered items and the
+            // other wanted units supply the exact roots for surface registration.
+            let mut ix = 0;
+            while let Some(&id) = visible_blocks.get(ix) {
+                let children = doc.children(id);
+                if matches!(doc.kind(id), Some(super::kind::BlockKindData::Fold { .. }))
+                    && !fold_body_visible(state, id, &folds)
+                {
+                    visible_blocks.extend(children.first().copied());
+                } else {
+                    visible_blocks.extend_from_slice(children);
+                }
+                ix += 1;
             }
             (wanted, visible_blocks)
         };

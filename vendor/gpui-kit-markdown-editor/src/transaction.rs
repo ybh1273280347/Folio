@@ -340,7 +340,7 @@ impl<'a> TransactionBuilder<'a> {
     /// Undo whatever was applied so far (used when a command fails halfway).
     pub(crate) fn rollback(self) {
         for step in self.inverse.iter().rev() {
-            let _ = step.apply(self.doc);
+            step.apply(self.doc).expect("recorded inverse restores the applied step");
         }
         self.doc.pending_leaf_edits.clear();
         self.doc.refresh_order();

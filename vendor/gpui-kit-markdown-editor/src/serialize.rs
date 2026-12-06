@@ -27,10 +27,6 @@ pub(crate) fn serialize(doc: &EditorDocument) -> String {
     block(doc, doc.root)
 }
 
-pub(crate) fn serialize_block(doc: &EditorDocument, id: BlockId) -> String {
-    block(doc, id)
-}
-
 pub(crate) fn join_blocks(doc: &EditorDocument, ids: &[BlockId]) -> String {
     if let Some((&first, rest)) = ids.split_first()
         && let Some(BlockKindData::FrontMatter { closing, .. }) = doc.kind(first)
@@ -39,9 +35,7 @@ pub(crate) fn join_blocks(doc: &EditorDocument, ids: &[BlockId]) -> String {
         if !rest.is_empty() {
             // The front matter already owns its original separator. Only add one
             // when editing introduces a body after an EOF closing fence.
-            if !closing.ends_with('\n') {
-                source.push_str(if closing.contains('\n') { "\n" } else { "\n\n" });
-            }
+            source.push_str(frontmatter_body_separator(closing));
             source.push_str(&join_blocks(doc, rest));
         }
         return source;
@@ -53,13 +47,23 @@ pub(crate) fn join_blocks(doc: &EditorDocument, ids: &[BlockId]) -> String {
         .join("\n\n")
 }
 
+pub(crate) fn frontmatter_body_separator(closing: &str) -> &'static str {
+    if closing.ends_with('\n') {
+        ""
+    } else if closing.contains('\n') {
+        "\n"
+    } else {
+        "\n\n"
+    }
+}
+
 /// Empty paragraphs are editing boundaries, especially at the end of a draft.
 /// Preserve their separators so restoring then typing cannot join words.
 fn render_children(doc: &EditorDocument, ids: &[BlockId]) -> Vec<(BlockId, String)> {
     ids.iter().map(|id| (*id, block(doc, *id))).collect()
 }
 
-fn block(doc: &EditorDocument, id: BlockId) -> String {
+pub(crate) fn block(doc: &EditorDocument, id: BlockId) -> String {
     let Some(entry) = doc.get(id) else {
         return String::new();
     };
@@ -350,8 +354,11 @@ pub(crate) fn inline_markdown(inline: &InlineText) -> String {
     }
     // Markdown drops a paragraph's edge whitespace; leaving it in would shift
     // the content column of a list item.
-    let finished = source.finish();
-    if !finished.contains('\n') && !needs_line_start_escape(&finished) {
+    let mut finished = source.finish();
+    if !finished.contains('\n') {
+        if let Some(offset) = line_start_escape_offset(&finished) {
+            finished.insert(offset, '\\');
+        }
         return finished;
     }
     finished
@@ -361,19 +368,15 @@ pub(crate) fn inline_markdown(inline: &InlineText) -> String {
         .join("\n")
 }
 
-fn needs_line_start_escape(line: &str) -> bool {
+fn line_start_escape_offset(line: &str) -> Option<usize> {
     let trimmed = line.trim_start();
-    let Some(first) = trimmed.as_bytes().first().copied() else {
-        return false;
-    };
-    if matches!(first, b'#' | b'-' | b'+' | b'=') {
-        return true;
+    let leading = line.len() - trimmed.len();
+    if trimmed.starts_with(['#', '-', '+', '=']) {
+        return Some(leading);
     }
-    if first.is_ascii_digit() {
-        let digits = trimmed.bytes().take_while(u8::is_ascii_digit).count();
-        return matches!(trimmed.as_bytes().get(digits), Some(b'.' | b')'));
-    }
-    false
+    let digits = trimmed.bytes().take_while(u8::is_ascii_digit).count();
+    (digits > 0 && matches!(trimmed.as_bytes().get(digits), Some(b'.' | b')')))
+        .then_some(leading + digits)
 }
 
 fn image_attribute(value: &str) -> String {
@@ -387,17 +390,11 @@ fn image_attribute(value: &str) -> String {
 }
 
 fn escape_line_start(line: &str) -> String {
-    let trimmed = line.trim_start();
-    let lead = &line[..line.len() - trimmed.len()];
-    let first = trimmed.chars().next();
-    if matches!(first, Some('#' | '-' | '+' | '=')) {
-        return format!("{lead}\\{trimmed}");
+    let mut escaped = line.to_owned();
+    if let Some(offset) = line_start_escape_offset(line) {
+        escaped.insert(offset, '\\');
     }
-    let digits = trimmed.chars().take_while(char::is_ascii_digit).count();
-    if digits > 0 && matches!(trimmed[digits..].chars().next(), Some('.' | ')')) {
-        return format!("{lead}{}\\{}", &trimmed[..digits], &trimmed[digits..]);
-    }
-    line.to_string()
+    escaped
 }
 
 /// The Markdown a custom node round-trips as: its own Markdown when it has

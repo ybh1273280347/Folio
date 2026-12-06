@@ -53,7 +53,7 @@ impl BlockSourceCache {
                 let id = *id;
                 let rev = doc.block_revision(id);
                 if *cached_rev != rev {
-                    let new_text = super::serialize::serialize_block(doc, id);
+                    let new_text = super::serialize::block(doc, id);
                     let (start, end) = self.spans[ix];
                     let old_len = end - start;
                     let new_len = new_text.len();
@@ -69,24 +69,19 @@ impl BlockSourceCache {
                         }
                     }
                 }
-                self.last_revision = Some(doc.revision);
-                return SharedString::from(self.assembled.clone());
             } else if !dirty_indices.is_empty() {
                 for ix in dirty_indices {
                     let id = self.ordered[ix].0;
                     let rev = doc.block_revision(id);
                     if self.ordered[ix].1 != rev {
                         self.ordered[ix].1 = rev;
-                        self.ordered[ix].2 = super::serialize::serialize_block(doc, id);
+                        self.ordered[ix].2 = super::serialize::block(doc, id);
                     }
                 }
                 self.rebuild_assembled(doc);
-                self.last_revision = Some(doc.revision);
-                return SharedString::from(self.assembled.clone());
-            } else {
-                self.last_revision = Some(doc.revision);
-                return SharedString::from(self.assembled.clone());
             }
+            self.last_revision = Some(doc.revision);
+            return SharedString::from(self.assembled.clone());
         }
 
         // Full structural rebuild: still reuse unchanged top-level blocks by (BlockId, block_revision).
@@ -108,7 +103,7 @@ impl BlockSourceCache {
             {
                 prev_slots[old_ix].take().unwrap().1
             } else {
-                super::serialize::serialize_block(doc, id)
+                super::serialize::block(doc, id)
             };
             next_index.insert(id, ix);
             next_ordered.push((id, rev, text));
@@ -131,12 +126,10 @@ impl BlockSourceCache {
         let frontmatter_sep = if let Some((first_id, _, _)) = self.ordered.first()
             && let Some(BlockKindData::FrontMatter { closing, .. }) = doc.kind(*first_id)
         {
-            let sep = if self.ordered.len() <= 1 || closing.ends_with('\n') {
+            let sep = if self.ordered.len() <= 1 {
                 ""
-            } else if closing.contains('\n') {
-                "\n"
             } else {
-                "\n\n"
+                super::serialize::frontmatter_body_separator(closing)
             };
             Some(sep)
         } else {
