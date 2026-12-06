@@ -1,6 +1,7 @@
 //! Annotation placement and records shared by the editor, PDF viewer, and AI tools.
 
 mod sidecar;
+pub mod ui;
 
 pub use sidecar::{annotations_store_path, load_annotations, relocate_annotations, save_annotations, try_load_annotations};
 

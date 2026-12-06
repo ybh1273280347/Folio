@@ -20,7 +20,7 @@ use gpui_kit::{
         Sizable,
         input::{
             BufferPoint, Editor, EditorState, Input, InputEvent, InputState, Position,
-            RangeDecoration, RangeDecorationCollection, RangeDecorationStyle, RopeExt, Textarea,
+            RangeDecoration, RangeDecorationCollection, RangeDecorationStyle, RopeExt,
             TextareaState,
         },
         tooltip::Tooltip,
@@ -517,6 +517,7 @@ pub struct MarkdownPane {
     annotations: Vec<AnnotationItem>,
     annotation_order: RefCell<Option<(u64, Vec<usize>)>>,
     active_annotation_id: Option<u64>,
+    editing_popover_annotation: bool,
     active_highlight_span: Option<(BlockId, std::ops::Range<usize>, String)>,
     selected_annotation_id: Option<u64>,
     editing_drawer_annotation_id: Option<u64>,
@@ -1111,6 +1112,7 @@ impl MarkdownPane {
                                 pane.active_highlight_span = None;
                                 if pane.active_annotation_id != Some(existing.id) {
                                     pane.active_annotation_id = Some(existing.id);
+                                    pane.editing_popover_annotation = existing.comment.trim().is_empty();
                                     let note_input = pane.note_input.clone();
                                     let comment = existing.comment;
                                     window.defer(cx, move |window, cx| {
@@ -1339,6 +1341,7 @@ impl MarkdownPane {
             annotations,
             annotation_order: RefCell::default(),
             active_annotation_id: None,
+            editing_popover_annotation: false,
             active_highlight_span: None,
             selected_annotation_id: None,
             editing_drawer_annotation_id: None,
@@ -3017,6 +3020,33 @@ impl MarkdownPane {
         cx.notify();
     }
 
+    pub(super) fn set_annotation_color(
+        &mut self,
+        id: u64,
+        color_name: &str,
+        cx: &mut Context<Self>,
+    ) {
+        let Some((quote, occurrence)) = self.annotations.iter_mut().find(|a| a.id == id).map(|a| {
+            a.color = color_name.to_owned();
+            (a.quote.clone(), a.occurrence)
+        }) else {
+            return;
+        };
+        let _ = annotations::save_annotations(&self.path, &self.annotations);
+        self.active_highlight_color = color_name.to_owned();
+        let hsla = hsla_for_color_name(color_name);
+        self.visual_editor.update(cx, |editor, cx| {
+            if editor.select_quote_occurrence(&quote, occurrence, cx) {
+                let _ = editor.run(
+                    EditorCommand::ApplyMark(MarkChange::new().with_highlight(hsla)),
+                    cx,
+                );
+            }
+        });
+        self.close_color_picker();
+        cx.notify();
+    }
+
     fn clear_highlight(&mut self, cx: &mut Context<Self>) {
         self.visual_editor.update(cx, |editor, cx| {
             // A caret inside a highlight targets the whole marked span; an
@@ -3090,6 +3120,7 @@ impl MarkdownPane {
             .map(|a| a.comment.clone())
             .unwrap_or_default();
         self.active_annotation_id = Some(id);
+        self.editing_popover_annotation = true;
         let note_input = self.note_input.clone();
         window.defer(cx, move |window, cx| {
             note_input.update(cx, |input, cx| {
@@ -5277,15 +5308,13 @@ impl MarkdownPane {
                     .hover(move |s| s.border_color(gpui_kit::rgb(palette.text)))
                     .cursor_pointer()
                     .on_click(cx.listener(move |pane, _, _, cx| {
-                        if let Some(a) = pane.annotations.iter_mut().find(|a| a.id == id) {
-                            a.color = cname.clone();
-                        }
-                        let _ = annotations::save_annotations(&pane.path, &pane.annotations);
-                        pane.apply_highlight_color(&cname, cx);
+                        pane.set_annotation_color(id, &cname, cx);
                     }))
             });
 
-            let card = crate::ui::popover_card("md-annotation-popover")
+            let is_editing_popover =
+                self.editing_popover_annotation || item.comment.trim().is_empty();
+            let mut card = crate::ui::popover_card("md-annotation-popover")
                 .w(px(popover_w))
                 .p_3()
                 .flex()
@@ -5322,6 +5351,7 @@ impl MarkdownPane {
                                         let (heading_path, line_hint) =
                                             pane.active_heading_context(cx);
                                         pane.active_annotation_id = None;
+                                        pane.editing_popover_annotation = false;
                                         cx.emit(MarkdownEvent::SendToCanvas {
                                             quote: quote_for_canvas.clone(),
                                             occurrence: occ_for_canvas,
@@ -5362,6 +5392,7 @@ impl MarkdownPane {
                                     )
                                     .on_click(cx.listener(|pane, _, _, cx| {
                                         pane.active_annotation_id = None;
+                                        pane.editing_popover_annotation = false;
                                         cx.notify();
                                     })),
                                 ),
@@ -5373,41 +5404,114 @@ impl MarkdownPane {
                         .text_color(gpui_kit::rgb(palette.muted))
                         .truncate()
                         .child(format!("“{}”", item.quote)),
-                )
-                .child(
-                    crate::ui::TextAreaField::new(&self.note_input)
-                        .h(px(76.))
-                        .text_size(px(comment_font_size)),
-                )
-                .child(
-                    div()
-                        .flex()
-                        .justify_end()
-                        .child(
-                            crate::ui::button_primary(
-                                "save-md-annotation",
-                                crate::i18n::markdown::SAVE_ANNOTATION.get(),
-                            )
-                            .font_family(crate::ui::sans_font(&self.settings.interface_font))
-                            .text_size(px(12.))
-                            .min_h(px(26.))
-                            .px(px(10.))
-                            .py(px(3.))
-                            .on_click(cx.listener(move |pane, _, _, cx| {
-                                let comment =
-                                    pane.note_input.read(cx).value().trim().to_string();
-                                if let Some(a) =
-                                    pane.annotations.iter_mut().find(|a| a.id == id)
-                                {
-                                    a.comment = comment;
-                                }
-                                let _ =
-                                    annotations::save_annotations(&pane.path, &pane.annotations);
-                                pane.active_annotation_id = None;
-                                cx.notify();
-                            })),
-                        ),
                 );
+
+            if is_editing_popover {
+                card = card
+                    .child(
+                        crate::ui::TextAreaField::new(&self.note_input)
+                            .h(px(76.))
+                            .text_size(px(comment_font_size)),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .justify_end()
+                            .child(
+                                crate::ui::button_primary(
+                                    "save-md-annotation",
+                                    crate::i18n::markdown::SAVE_ANNOTATION.get(),
+                                )
+                                .font_family(crate::ui::sans_font(&self.settings.interface_font))
+                                .text_size(px(12.))
+                                .min_h(px(26.))
+                                .px(px(10.))
+                                .py(px(3.))
+                                .on_click(cx.listener(move |pane, _, _, cx| {
+                                    let comment =
+                                        pane.note_input.read(cx).value().trim().to_string();
+                                    if let Some(a) =
+                                        pane.annotations.iter_mut().find(|a| a.id == id)
+                                    {
+                                        a.comment = comment;
+                                    }
+                                    let _ = annotations::save_annotations(
+                                        &pane.path,
+                                        &pane.annotations,
+                                    );
+                                    pane.active_annotation_id = None;
+                                    pane.editing_popover_annotation = false;
+                                    cx.notify();
+                                })),
+                            ),
+                    );
+            } else {
+                let comment_for_edit = item.comment.clone();
+                let comment_for_btn = item.comment.clone();
+                card = card
+                    .child(
+                        div()
+                            .id(("md-pop-md-wrap", id as usize))
+                            .w_full()
+                            .max_h(px(220.))
+                            .overflow_y_scroll()
+                            .cursor_pointer()
+                            .on_click(cx.listener(move |pane, event: &ClickEvent, window, cx| {
+                                if event.click_count() >= 2 {
+                                    pane.editing_popover_annotation = true;
+                                    let note_input = pane.note_input.clone();
+                                    let comment_cl = comment_for_edit.clone();
+                                    window.defer(cx, move |window, cx| {
+                                        note_input.update(cx, |input, cx| {
+                                            input.set_value(comment_cl, window, cx);
+                                            input.focus(window, cx);
+                                        });
+                                    });
+                                    cx.notify();
+                                }
+                            }))
+                            .child(annotations::ui::render_markdown_comment(
+                                ("md-pop-md", id as usize),
+                                &item.comment,
+                                self.extensions.clone(),
+                                cx,
+                            )),
+                    )
+                    .child(
+                        div()
+                            .pt_1p5()
+                            .border_t_1()
+                            .border_color(palette.divider())
+                            .flex()
+                            .items_center()
+                            .justify_end()
+                            .child(
+                                crate::ui::button("edit-md-annotation", "")
+                                    .gap_1()
+                                    .font_family(crate::ui::sans_font(
+                                        &self.settings.interface_font,
+                                    ))
+                                    .text_size(px(12.))
+                                    .min_h(px(26.))
+                                    .px(px(8.))
+                                    .py(px(3.))
+                                    .child(crate::ui::icon(IconName::PencilLine).size(px(13.)))
+                                    .child(crate::i18n::common::EDIT.get())
+                                    .on_click(cx.listener(move |pane, _, window, cx| {
+                                        pane.editing_popover_annotation = true;
+                                        let note_input = pane.note_input.clone();
+                                        let comment_cl = comment_for_btn.clone();
+                                        window.defer(cx, move |window, cx| {
+                                            note_input.update(cx, |input, cx| {
+                                                input.set_value(comment_cl, window, cx);
+                                                input.focus(window, cx);
+                                            });
+                                        });
+                                        cx.notify();
+                                    })),
+                            ),
+                    );
+            }
 
             return Some(
                 deferred(

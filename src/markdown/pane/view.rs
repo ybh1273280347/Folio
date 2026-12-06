@@ -226,12 +226,16 @@ impl Render for MarkdownPane {
                                     pane.active_highlight_span = None;
                                     pane.active_annotation_id = Some(id);
                                     pane.selected_annotation_id = Some(id);
+                                    let is_empty = comment.trim().is_empty();
+                                    pane.editing_popover_annotation = is_empty;
                                     let note_input = pane.note_input.clone();
                                     let comment_cl = comment.clone();
                                     window.defer(cx, move |window, cx| {
                                         note_input.update(cx, |input, cx| {
                                             input.set_value(comment_cl, window, cx);
-                                            input.focus(window, cx);
+                                            if is_empty {
+                                                input.focus(window, cx);
+                                            }
                                         });
                                     });
                                     cx.notify();
@@ -899,8 +903,7 @@ impl Render for MarkdownPane {
             );
             let ann_rendered = ann_open || ann_progress > 0.001;
             let drawer_panel = if ann_rendered {
-                let quote_font_size = 12.0;
-                let comment_font_size = 12.5;
+                let palette = crate::theme::palette();
                 let title_font_size = 13.0;
                 let drawer_width = self.annotations_drawer_width.clamp(200., 800.);
 
@@ -936,12 +939,8 @@ impl Render for MarkdownPane {
                     let quote = item.quote.clone();
                     let comment = item.comment.clone();
                     let color = item.color.clone();
+                    let is_selected = self.selected_annotation_id == Some(id);
                     let is_editing = self.editing_drawer_annotation_id == Some(id);
-                    let badge_rgb = HIGHLIGHT_COLORS
-                        .iter()
-                        .find(|(n, _, _)| *n == item.color)
-                        .map(|(_, _, hex)| *hex)
-                        .unwrap_or(0xfacc15);
                     let drawer_swatches =
                         HIGHLIGHT_COLORS
                             .iter()
@@ -957,241 +956,282 @@ impl Render for MarkdownPane {
                                     .bg(rgb(*hex))
                                     .border_1()
                                     .border_color(if active {
-                                        rgb(0x1f2937)
+                                        gpui_kit::rgb(palette.text)
                                     } else {
-                                        rgb(0xd1d5db)
+                                        palette.card_border()
                                     })
                                     .cursor_pointer()
                                     .on_click(cx.listener(move |pane, _, _, cx| {
-                                        if let Some(a) =
-                                            pane.annotations.iter_mut().find(|a| a.id == id)
-                                        {
-                                            a.color = next_color.clone();
-                                        }
-                                        let _ = annotations::save_annotations(
-                                            &pane.path,
-                                            &pane.annotations,
-                                        );
-                                        cx.notify();
+                                        pane.set_annotation_color(id, &next_color, cx);
                                     }))
                             });
-                    let card_bg = Hsla::from(rgb(badge_rgb)).alpha(
-                        if self.selected_annotation_id == Some(id) || is_editing {
-                            0.14
-                        } else {
-                            0.08
-                        },
-                    );
-                    let card_border = Hsla::from(rgb(badge_rgb)).alpha(
-                        if self.selected_annotation_id == Some(id) || is_editing {
-                            0.65
-                        } else {
-                            0.32
-                        },
-                    );
-                    div()
-                        .id(SharedString::from(format!("md-ann-card-{id}")))
-                        .w_full()
-                        .p_2p5()
-                        .rounded(px(8.))
-                        .bg(card_bg)
-                        .border_1()
-                        .border_color(card_border)
-                        .flex()
-                        .flex_col()
-                        .flex_shrink_0()
-                        .min_w_0()
-                        .overflow_hidden()
-                        .gap_1p5()
-                        .cursor_pointer()
-                        .hover(|s| s.border_color(Hsla::from(rgb(badge_rgb)).alpha(0.65)))
-                        .active(|s| s.border_color(Hsla::from(rgb(badge_rgb)).alpha(0.85)))
-                        .child(
-                            div()
-                                .w_full()
-                                .flex()
-                                .items_center()
-                                .justify_between()
-                                .gap_2()
-                                .child(
-                                    div()
-                                        .flex()
-                                        .items_center()
-                                        .gap_1p5()
-                                        .flex_1()
-                                        .min_w_0()
-                                        .overflow_hidden()
-                                        .child(
-                                            div()
-                                                .w(px(8.))
-                                                .h(px(8.))
-                                                .rounded(px(4.))
-                                                .flex_shrink_0()
-                                                .bg(rgb(badge_rgb)),
-                                        )
-                                        .child(
-                                            div()
-                                                .flex_1()
-                                                .min_w_0()
-                                                .overflow_hidden()
-                                                .text_size(px(quote_font_size))
-                                                .text_color(rgb(0x64748b))
-                                                .text_ellipsis()
-                                                .child(quote.clone()),
-                                        ),
-                                )
-                                .child(
-                                    crate::ui::control_sized(
-                                        SharedString::from(format!("pin-ann-{id}")),
-                                        IconName::Pin,
-                                        22.,
-                                        12.5,
-                                    )
-                                    .when(pinned, |button| {
-                                        let palette = crate::theme::palette();
-                                        button.text_color(rgb(palette.accent)).bg(palette.accent_alpha(0.12))
-                                    })
-                                    .tooltip(move |window, cx| crate::ui::tooltip(pin_tip, window, cx))
-                                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                                    .on_click(cx.listener(move |_, _, _, cx| {
-                                        cx.stop_propagation();
-                                        cx.emit(MarkdownEvent::SetAnnotationPinned { id, pinned: !pinned });
-                                    })),
-                                )
-                                .child(
-                                    crate::ui::control(
-                                        SharedString::from(format!("del-ann-{id}")),
-                                        IconName::Trash,
-                                    )
-                                    .flex_shrink_0()
-                                    .on_click(cx.listener(
-                                        move |_, _, _, cx| {
-                                            cx.stop_propagation();
-                                            cx.emit(MarkdownEvent::DeleteAnnotation(id));
-                                        },
-                                    )),
-                                ),
-                        )
-                        .when(is_editing, |card| {
-                            card.child(crate::ui::popover_enter(
+
+                    annotations::ui::drawer_row(
+                        SharedString::from(format!("md-ann-card-{id}")),
+                        is_selected,
+                        is_editing,
+                        palette,
+                    )
+                    .child(annotations::ui::color_dot(&color, palette))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .flex()
+                            .flex_col()
+                            .gap(px(4.))
+                            .child(
                                 div()
                                     .w_full()
                                     .flex()
-                                    .flex_col()
-                                    .gap_1p5()
-                                    .on_mouse_down(MouseButton::Left, |_, _, cx| {
-                                        cx.stop_propagation()
-                                    })
-                                    .on_key_down(cx.listener(
-                                        |pane, ev: &KeyDownEvent, window, cx| {
-                                            if ev.keystroke.key == "escape" {
-                                                pane.editing_drawer_annotation_id = None;
-                                                pane.annotation_list_focus.focus(window, cx);
-                                                cx.stop_propagation();
-                                                cx.notify();
-                                            }
-                                        },
-                                    ))
+                                    .items_center()
+                                    .justify_between()
+                                    .gap_1()
                                     .child(
                                         div()
-                                            .flex()
-                                            .items_center()
-                                            .gap_1p5()
-                                            .children(drawer_swatches),
-                                    )
-                                    .child(
-                                        Textarea::new(&self.drawer_note_input)
-                                            .w_full()
-                                            .text_size(px(comment_font_size)),
+                                            .flex_1()
+                                            .min_w_0()
+                                            .overflow_hidden()
+                                            .text_size(px(11.5))
+                                            .text_color(gpui_kit::rgb(palette.muted))
+                                            .truncate()
+                                            .child(quote.clone()),
                                     )
                                     .child(
                                         div()
                                             .flex()
                                             .items_center()
-                                            .justify_end()
-                                            .gap_1p5()
+                                            .gap_0p5()
+                                            .flex_shrink_0()
                                             .child(
-                                                crate::ui::button(
-                                                    "cancel-md-drawer-ann",
-                                                    crate::i18n::common::CANCEL.get(),
+                                                crate::ui::control_sized(
+                                                    SharedString::from(format!("pin-ann-{id}")),
+                                                    IconName::Pin,
+                                                    22.,
+                                                    12.,
                                                 )
-                                                .on_click(cx.listener(|pane, _, window, cx| {
-                                                    pane.editing_drawer_annotation_id = None;
-                                                    pane.annotation_list_focus.focus(window, cx);
-                                                    cx.notify();
+                                                .when(pinned, |button| {
+                                                    button
+                                                        .text_color(gpui_kit::rgb(palette.accent))
+                                                        .bg(palette.accent_alpha(0.12))
+                                                })
+                                                .tooltip(move |window, cx| {
+                                                    crate::ui::tooltip(pin_tip, window, cx)
+                                                })
+                                                .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                                                    cx.stop_propagation()
+                                                })
+                                                .on_click(cx.listener(move |_, _, _, cx| {
+                                                    cx.stop_propagation();
+                                                    cx.emit(MarkdownEvent::SetAnnotationPinned {
+                                                        id,
+                                                        pinned: !pinned,
+                                                    });
                                                 })),
                                             )
                                             .child(
-                                                crate::ui::button_primary(
-                                                    "save-md-drawer-ann",
-                                                    crate::i18n::common::SAVE.get(),
+                                                crate::ui::control_sized(
+                                                    SharedString::from(format!("edit-ann-{id}")),
+                                                    IconName::PencilLine,
+                                                    22.,
+                                                    12.,
                                                 )
-                                                .on_click(cx.listener(
+                                                .tooltip(|window, cx| {
+                                                    crate::ui::tooltip(
+                                                        crate::i18n::common::EDIT.get(),
+                                                        window,
+                                                        cx,
+                                                    )
+                                                })
+                                                .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                                                    cx.stop_propagation()
+                                                })
+                                                .on_click(cx.listener({
+                                                    let comment_for_edit = comment.clone();
                                                     move |pane, _, window, cx| {
-                                                        let next_comment = pane
-                                                            .drawer_note_input
-                                                            .read(cx)
-                                                            .value()
-                                                            .trim()
-                                                            .to_string();
-                                                        if let Some(a) = pane
-                                                            .annotations
-                                                            .iter_mut()
-                                                            .find(|a| a.id == id)
-                                                        {
-                                                            a.comment = next_comment;
-                                                        }
-                                                        let _ = annotations::save_annotations(
-                                                            &pane.path,
-                                                            &pane.annotations,
-                                                        );
-                                                        pane.editing_drawer_annotation_id = None;
-                                                        pane.annotation_list_focus
-                                                            .focus(window, cx);
+                                                        cx.stop_propagation();
+                                                        pane.active_annotation_id = None;
+                                                        pane.selected_annotation_id = Some(id);
+                                                        pane.editing_drawer_annotation_id = Some(id);
+                                                        let drawer_note_input =
+                                                            pane.drawer_note_input.clone();
+                                                        let comment_cl = comment_for_edit.clone();
+                                                        window.defer(cx, move |window, cx| {
+                                                            drawer_note_input.update(
+                                                                cx,
+                                                                |input, cx| {
+                                                                    input.set_value(
+                                                                        comment_cl, window, cx,
+                                                                    );
+                                                                    input.focus(window, cx);
+                                                                },
+                                                            );
+                                                        });
                                                         cx.notify();
-                                                    },
-                                                )),
+                                                    }
+                                                })),
+                                            )
+                                            .child(
+                                                crate::ui::control_sized(
+                                                    SharedString::from(format!("del-ann-{id}")),
+                                                    IconName::Trash,
+                                                    22.,
+                                                    12.,
+                                                )
+                                                .hover(move |s| {
+                                                    s.bg(palette.danger_surface())
+                                                        .text_color(gpui_kit::rgb(palette.danger))
+                                                })
+                                                .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                                                    cx.stop_propagation()
+                                                })
+                                                .on_click(cx.listener(move |_, _, _, cx| {
+                                                    cx.stop_propagation();
+                                                    cx.emit(MarkdownEvent::DeleteAnnotation(id));
+                                                })),
                                             ),
                                     ),
-                                ("md-drawer-ann-edit-enter", id as usize),
-                                crate::ui::PopoverDirection::Down,
-                            ))
-                        })
-                        .when(!is_editing && !comment.is_empty(), |card| {
-                            card.child(
-                                div()
-                                    .w_full()
-                                    .min_w_0()
-                                    .text_size(px(comment_font_size))
-                                    .text_color(rgb(0x334155))
-                                    .child(comment.clone()),
                             )
-                        })
-                        .on_click(cx.listener(move |pane, event: &ClickEvent, window, cx| {
-                            let pane_view = cx.entity().downgrade();
-                            let drawer_note_input = pane.drawer_note_input.clone();
-                            let comment_cl = comment.clone();
-                            let double_click = event.click_count() >= 2;
-                            pane.active_annotation_id = None;
-                            pane.selected_annotation_id = Some(id);
-                            if double_click {
-                                pane.editing_drawer_annotation_id = Some(id);
-                            } else if pane.editing_drawer_annotation_id != Some(id) {
-                                pane.annotation_list_focus.focus(window, cx);
-                            }
-                            window.defer(cx, move |window, cx| {
-                                let _ = pane_view.update(cx, |pane, cx| {
-                                    pane.reveal_annotation(id, cx);
-                                });
-                                if double_click {
-                                    drawer_note_input.update(cx, |input, cx| {
-                                        input.set_value(comment_cl, window, cx);
-                                        input.focus(window, cx);
-                                    });
-                                }
+                            .when(is_editing, |col| {
+                                col.child(
+                                    div()
+                                        .w_full()
+                                        .flex()
+                                        .flex_col()
+                                        .gap(px(6.))
+                                        .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                                            cx.stop_propagation()
+                                        })
+                                        .on_key_down(cx.listener(
+                                            |pane, ev: &KeyDownEvent, window, cx| {
+                                                if ev.keystroke.key == "escape" {
+                                                    pane.editing_drawer_annotation_id = None;
+                                                    pane.annotation_list_focus.focus(window, cx);
+                                                    cx.stop_propagation();
+                                                    cx.notify();
+                                                }
+                                            },
+                                        ))
+                                        .child(annotations::ui::inline_textarea(
+                                            &self.drawer_note_input,
+                                            palette,
+                                        ))
+                                        .child(
+                                            div()
+                                                .pt(px(6.))
+                                                .border_t_1()
+                                                .border_color(palette.subtle_border())
+                                                .flex()
+                                                .items_center()
+                                                .justify_between()
+                                                .gap_2()
+                                                .child(
+                                                    div()
+                                                        .flex()
+                                                        .items_center()
+                                                        .gap_1p5()
+                                                        .children(drawer_swatches),
+                                                )
+                                                .child(
+                                                    div()
+                                                        .flex()
+                                                        .items_center()
+                                                        .gap_1()
+                                                        .child(
+                                                            crate::ui::button(
+                                                                "cancel-md-drawer-ann",
+                                                                crate::i18n::common::CANCEL.get(),
+                                                            )
+                                                            .text_size(px(12.))
+                                                            .min_h(px(24.))
+                                                            .px(px(8.))
+                                                            .py(px(2.))
+                                                            .on_click(cx.listener(
+                                                                |pane, _, window, cx| {
+                                                                    pane.editing_drawer_annotation_id =
+                                                                        None;
+                                                                    pane.annotation_list_focus
+                                                                        .focus(window, cx);
+                                                                    cx.notify();
+                                                                },
+                                                            )),
+                                                        )
+                                                        .child(
+                                                            crate::ui::button_primary(
+                                                                "save-md-drawer-ann",
+                                                                crate::i18n::common::SAVE.get(),
+                                                            )
+                                                            .text_size(px(12.))
+                                                            .min_h(px(24.))
+                                                            .px(px(8.))
+                                                            .py(px(2.))
+                                                            .on_click(cx.listener(
+                                                                move |pane, _, window, cx| {
+                                                                    let next_comment = pane
+                                                                        .drawer_note_input
+                                                                        .read(cx)
+                                                                        .value()
+                                                                        .trim()
+                                                                        .to_string();
+                                                                    if let Some(a) = pane
+                                                                        .annotations
+                                                                        .iter_mut()
+                                                                        .find(|a| a.id == id)
+                                                                    {
+                                                                        a.comment = next_comment;
+                                                                    }
+                                                                    let _ =
+                                                                        annotations::save_annotations(
+                                                                            &pane.path,
+                                                                            &pane.annotations,
+                                                                        );
+                                                                    pane.editing_drawer_annotation_id =
+                                                                        None;
+                                                                    pane.annotation_list_focus
+                                                                        .focus(window, cx);
+                                                                    cx.notify();
+                                                                },
+                                                            )),
+                                                        ),
+                                                ),
+                                        ),
+                                )
+                            })
+                            .when(!is_editing && !comment.is_empty(), |col| {
+                                col.child(annotations::ui::render_markdown_comment(
+                                    ("md-drawer-md", id as usize),
+                                    &comment,
+                                    self.extensions.clone(),
+                                    cx,
+                                ))
+                            }),
+                    )
+                    .on_click(cx.listener(move |pane, event: &ClickEvent, window, cx| {
+                        let pane_view = cx.entity().downgrade();
+                        let drawer_note_input = pane.drawer_note_input.clone();
+                        let comment_cl = comment.clone();
+                        let double_click = event.click_count() >= 2;
+                        pane.active_annotation_id = None;
+                        pane.selected_annotation_id = Some(id);
+                        if double_click {
+                            pane.editing_drawer_annotation_id = Some(id);
+                        } else if pane.editing_drawer_annotation_id != Some(id) {
+                            pane.editing_drawer_annotation_id = None;
+                            pane.annotation_list_focus.focus(window, cx);
+                        }
+                        window.defer(cx, move |window, cx| {
+                            let _ = pane_view.update(cx, |pane, cx| {
+                                pane.reveal_annotation(id, cx);
                             });
-                            cx.notify();
-                        }))
+                            if double_click {
+                                drawer_note_input.update(cx, |input, cx| {
+                                    input.set_value(comment_cl, window, cx);
+                                    input.focus(window, cx);
+                                });
+                            }
+                        });
+                        cx.notify();
+                    }))
                 });
 
                 let drawer_body = div()
@@ -1217,17 +1257,18 @@ impl Render for MarkdownPane {
                     .flex_shrink_0()
                     .h_full()
                     .min_h_0()
-                    .bg(rgb(0xfafaf9))
+                    .bg(gpui_kit::rgb(palette.background))
                     .border_l_1()
-                    .border_color(rgb(0xe8e7e3))
+                    .border_color(palette.subtle_border())
                     .flex()
                     .flex_col()
                     .child(
                         div()
+                            .h(px(38.))
                             .flex_shrink_0()
                             .px_3()
-                            .pt_3()
-                            .pb_2()
+                            .border_b_1()
+                            .border_color(palette.subtle_border())
                             .flex()
                             .items_center()
                             .justify_between()
@@ -1235,7 +1276,7 @@ impl Render for MarkdownPane {
                                 div()
                                     .text_size(px(title_font_size))
                                     .font_semibold()
-                                    .text_color(rgb(0x37352f))
+                                    .text_color(gpui_kit::rgb(palette.text))
                                     .child(
                                         crate::i18n::markdown::DOC_ANNOTATIONS
                                             .get(),
@@ -1263,15 +1304,23 @@ impl Render for MarkdownPane {
                                     .size_full()
                                     .overflow_y_scroll()
                                     .track_scroll(&self.annotation_list_scroll)
-                                    .px_3()
+                                    .px(px(6.))
                                     .pb_3()
                                     .flex()
                                     .flex_col()
-                                    .gap_2()
+                                    .gap(px(4.))
                                     .when(self.annotations.is_empty(), |list| {
-                                        list.child(div().py_8().text_center().text_sm()
-                                            .text_color(rgb(0x787774))
-                                            .child(crate::i18n::markdown::DOC_ANNOTATIONS_EMPTY.get()))
+                                        list.child(
+                                            div()
+                                                .py_8()
+                                                .text_center()
+                                                .text_sm()
+                                                .text_color(gpui_kit::rgb(palette.muted))
+                                                .child(
+                                                    crate::i18n::markdown::DOC_ANNOTATIONS_EMPTY
+                                                        .get(),
+                                                ),
+                                        )
                                     })
                                     .children(cards),
                             )

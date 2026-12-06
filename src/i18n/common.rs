@@ -3,6 +3,7 @@ use super::BiText;
 pub const CANCEL: BiText = BiText::new("取消", "Cancel");
 pub const CONFIRM: BiText = BiText::new("确定", "OK");
 pub const SAVE: BiText = BiText::new("保存", "Save");
+pub const EDIT: BiText = BiText::new("编辑", "Edit");
 pub const DELETE: BiText = BiText::new("删除", "Delete");
 pub const CLOSE: BiText = BiText::new("关闭", "Close");
 pub const RETRY: BiText = BiText::new("重试", "Retry");

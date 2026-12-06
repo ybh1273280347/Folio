@@ -3,11 +3,12 @@
 //! Chrome-style fluorescent highlights, and box-selection of effective content.
 use crate::{
     annotations::{self, AnnotationItem, AnnotationRect, HIGHLIGHT_COLORS},
+    math::{MathDisplaySize, MathReady, MathRenderer},
     ui,
 };
 use gpui::{MouseButton, Subscription};
 use gpui_kit::assets::IconName;
-use gpui_kit::base::{HandleEdge, StyledExt, resize_handle};
+use gpui_kit::base::{HandleEdge, StyledExt, resize_handle, text::MarkdownExtensions};
 use gpui_kit::component::input::{InputEvent, TextareaState};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
@@ -56,6 +57,8 @@ pub struct PdfPane {
     annotations_drawer_drag: Option<(f32, f32)>,
     pending_jump_page: Option<usize>,
     translate: crate::translate::TranslatePopover,
+    _math: Entity<MathRenderer>,
+    md_extensions: MarkdownExtensions,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -120,8 +123,23 @@ impl PdfPane {
         self.sync_highlights(cx);
         cx.notify();
     }
-    pub fn new(path: PathBuf, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    pub fn new(
+        path: PathBuf,
+        math: Entity<MathRenderer>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let annotations = annotations::load_annotations(&path);
+        let md_extensions = crate::markdown::extensions::markdown_extensions(
+            &math,
+            MathDisplaySize::Ai,
+            cx,
+        );
+        let math_sub = cx.subscribe(&math, |_, _, event: &MathReady, cx| {
+            if matches!(event, MathReady::Ready) {
+                cx.notify();
+            }
+        });
         let annotation_comment_input = cx.new(|cx| {
             TextareaState::new(window, cx)
                 .auto_grow(2, 8)
@@ -177,7 +195,9 @@ impl PdfPane {
             annotations_drawer_drag: None,
             pending_jump_page: None,
             translate: crate::translate::TranslatePopover::default(),
-            _subscriptions: vec![sub, drawer_sub],
+            _math: math,
+            md_extensions,
+            _subscriptions: vec![sub, drawer_sub, math_sub],
         };
         this.view = Some(this.open_view(window, cx));
         this
@@ -880,6 +900,28 @@ impl PdfPane {
                         ),
                 );
         } else {
+            let has_comment = !item.comment.trim().is_empty();
+            if has_comment {
+                card = card.child(
+                    div()
+                        .id(("pdf-pop-md-wrap", id as usize))
+                        .w_full()
+                        .max_h(px(220.))
+                        .overflow_y_scroll()
+                        .cursor_pointer()
+                        .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
+                            if event.click_count() >= 2 {
+                                this.open_annotation_card(id, anchor, window, cx);
+                            }
+                        }))
+                        .child(annotations::ui::render_markdown_comment(
+                            ("pdf-pop-md", id as usize),
+                            &item.comment,
+                            self.md_extensions.clone(),
+                            cx,
+                        )),
+                );
+            }
             card = card.child(
                 div()
                     .pt_1p5()
@@ -895,8 +937,19 @@ impl PdfPane {
                             .min_h(px(26.))
                             .px(px(8.))
                             .py(px(3.))
-                            .child(ui::icon(IconName::MessageSquarePlus).size(px(13.)))
-                            .child(crate::i18n::media::PDF_ADD_NOTE.get())
+                            .child(
+                                ui::icon(if has_comment {
+                                    IconName::PencilLine
+                                } else {
+                                    IconName::MessageSquarePlus
+                                })
+                                .size(px(13.)),
+                            )
+                            .child(if has_comment {
+                                crate::i18n::common::EDIT.get()
+                            } else {
+                                crate::i18n::media::PDF_ADD_NOTE.get()
+                            })
                             .on_click(cx.listener(move |this, _, window, cx| {
                                 this.open_annotation_card(id, anchor, window, cx);
                             })),
@@ -991,25 +1044,6 @@ impl PdfPane {
                 let color = item.color.clone();
                 let is_selected = self.selected_annotation_id == Some(id);
                 let is_editing = self.editing_drawer_annotation_id == Some(id);
-                let color_hex = HIGHLIGHT_COLORS
-                    .iter()
-                    .find(|(cid, _, _)| *cid == color)
-                    .map(|(_, _, hex)| *hex);
-
-                let dot_color: Hsla = color_hex
-                    .map(|hex| gpui_kit::rgb(hex).into())
-                    .unwrap_or_else(|| gpui_kit::rgb(palette.accent).into());
-                let dot_ring = gpui_kit::rgba(if palette.is_dark() {
-                    0xffffff24
-                } else {
-                    0x00000018
-                });
-                let row_bg: Hsla = if is_selected || is_editing {
-                    gpui_kit::rgb(palette.hover).into()
-                } else {
-                    gpui_kit::rgba(0x00000000).into()
-                };
-                let hover_bg: Hsla = gpui_kit::rgb(palette.hover).into();
 
                 let drawer_swatches =
                     HIGHLIGHT_COLORS
@@ -1036,24 +1070,7 @@ impl PdfPane {
                                 }))
                         });
 
-                div()
-                    .id(("pdf-ann-item", idx))
-                    .w_full()
-                    .px(px(10.))
-                    .py(px(9.))
-                    .rounded(px(8.))
-                    .bg(row_bg)
-                    .border_b_1()
-                    .border_color(palette.subtle_border())
-                    .flex()
-                    .flex_row()
-                    .items_start()
-                    .flex_shrink_0()
-                    .min_w_0()
-                    .overflow_hidden()
-                    .gap(px(9.))
-                    .cursor_pointer()
-                    .hover(move |s| s.bg(hover_bg))
+                annotations::ui::drawer_row(("pdf-ann-item", idx), is_selected, is_editing, palette)
                     .on_click(cx.listener({
                         let comment_for_click = comment.clone();
                         move |this, event: &ClickEvent, window, cx| {
@@ -1081,16 +1098,7 @@ impl PdfPane {
                             cx.notify();
                         }
                     }))
-                    .child(
-                        div()
-                            .mt(px(4.))
-                            .size(px(10.))
-                            .rounded_full()
-                            .flex_shrink_0()
-                            .bg(dot_color)
-                            .border_1()
-                            .border_color(dot_ring),
-                    )
+                    .child(annotations::ui::color_dot(&color, palette))
                     .child(
                         div()
                             .flex_1()
@@ -1116,111 +1124,180 @@ impl PdfPane {
                                             .child(quote),
                                     )
                                     .child(
-                                        ui::control_sized(("pdf-ann-del", idx), IconName::Trash, 22., 12.)
-                                            .hover(move |s| {
-                                                s.bg(palette.danger_surface())
-                                                    .text_color(gpui_kit::rgb(palette.danger))
-                                            })
-                                            .tooltip(|window, cx| {
-                                                ui::tooltip(
-                                                    crate::i18n::media::PDF_DELETE_NOTE.get(),
-                                                    window,
-                                                    cx,
+                                        div()
+                                            .flex()
+                                            .items_center()
+                                            .gap_0p5()
+                                            .flex_shrink_0()
+                                            .child(
+                                                ui::control_sized(
+                                                    ("pdf-ann-edit", idx),
+                                                    IconName::PencilLine,
+                                                    22.,
+                                                    12.,
                                                 )
-                                            })
-                                            .on_click(cx.listener(move |this, _, _window, cx| {
-                                                cx.stop_propagation();
-                                                this.remove_mark(id, cx);
-                                            })),
+                                                .tooltip(|window, cx| {
+                                                    ui::tooltip(
+                                                        crate::i18n::common::EDIT.get(),
+                                                        window,
+                                                        cx,
+                                                    )
+                                                })
+                                                .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                                                    cx.stop_propagation();
+                                                })
+                                                .on_click(cx.listener({
+                                                    let comment_for_edit = comment.clone();
+                                                    move |this, _, window, cx| {
+                                                        cx.stop_propagation();
+                                                        this.active_annotation = None;
+                                                        this.new_note = None;
+                                                        this.selected_annotation_id = Some(id);
+                                                        this.editing_drawer_annotation_id = Some(id);
+                                                        let comment = comment_for_edit.clone();
+                                                        let input = this.drawer_comment_input.clone();
+                                                        window.defer(cx, move |window, cx| {
+                                                            input.update(cx, |input, cx| {
+                                                                input.set_value(comment, window, cx);
+                                                                input.focus(window, cx);
+                                                            });
+                                                        });
+                                                        cx.notify();
+                                                    }
+                                                })),
+                                            )
+                                            .child(
+                                                ui::control_sized(
+                                                    ("pdf-ann-del", idx),
+                                                    IconName::Trash,
+                                                    22.,
+                                                    12.,
+                                                )
+                                                .hover(move |s| {
+                                                    s.bg(palette.danger_surface())
+                                                        .text_color(gpui_kit::rgb(palette.danger))
+                                                })
+                                                .tooltip(|window, cx| {
+                                                    ui::tooltip(
+                                                        crate::i18n::media::PDF_DELETE_NOTE.get(),
+                                                        window,
+                                                        cx,
+                                                    )
+                                                })
+                                                .on_click(cx.listener(move |this, _, _window, cx| {
+                                                    cx.stop_propagation();
+                                                    this.remove_mark(id, cx);
+                                                })),
+                                            ),
                                     ),
                             )
                             .when(is_editing, |col| {
-                                col.child(ui::popover_enter(
+                                col.child(
                                     div()
                                         .w_full()
                                         .flex()
                                         .flex_col()
-                                        .gap_1p5()
+                                        .gap(px(6.))
                                         .on_mouse_down(MouseButton::Left, |_, _, cx| {
                                             cx.stop_propagation();
                                         })
-                                        .on_key_down(cx.listener(|this, ev: &KeyDownEvent, window, cx| {
-                                            if ev.keystroke.key == "escape" {
-                                                this.editing_drawer_annotation_id = None;
-                                                this.annotation_list_focus.focus(window, cx);
-                                                cx.stop_propagation();
-                                                cx.notify();
-                                            }
-                                        }))
+                                        .on_key_down(cx.listener(
+                                            |this, ev: &KeyDownEvent, window, cx| {
+                                                if ev.keystroke.key == "escape" {
+                                                    this.editing_drawer_annotation_id = None;
+                                                    this.annotation_list_focus.focus(window, cx);
+                                                    cx.stop_propagation();
+                                                    cx.notify();
+                                                }
+                                            },
+                                        ))
+                                        .child(annotations::ui::inline_textarea(
+                                            &self.drawer_comment_input,
+                                            palette,
+                                        ))
                                         .child(
                                             div()
+                                                .pt(px(6.))
+                                                .border_t_1()
+                                                .border_color(palette.subtle_border())
                                                 .flex()
                                                 .items_center()
-                                                .gap_1p5()
-                                                .children(drawer_swatches),
-                                        )
-                                        .child(
-                                            ui::TextAreaField::new(&self.drawer_comment_input)
-                                                .h(px(72.))
-                                                .text_size(px(12.5)),
-                                        )
-                                        .child(
-                                            div()
-                                                .flex()
-                                                .items_center()
-                                                .justify_end()
-                                                .gap_1p5()
+                                                .justify_between()
+                                                .gap_2()
                                                 .child(
-                                                    ui::button(
-                                                        "cancel-pdf-drawer-ann",
-                                                        crate::i18n::common::CANCEL.get(),
-                                                    )
-                                                    .text_size(px(12.))
-                                                    .min_h(px(26.))
-                                                    .px(px(10.))
-                                                    .py(px(3.))
-                                                    .on_click(cx.listener(|this, _, window, cx| {
-                                                        this.editing_drawer_annotation_id = None;
-                                                        this.annotation_list_focus.focus(window, cx);
-                                                        cx.notify();
-                                                    })),
+                                                    div()
+                                                        .flex()
+                                                        .items_center()
+                                                        .gap_1p5()
+                                                        .children(drawer_swatches),
                                                 )
                                                 .child(
-                                                    ui::button_primary(
-                                                        "save-pdf-drawer-ann",
-                                                        crate::i18n::common::SAVE.get(),
-                                                    )
-                                                    .text_size(px(12.))
-                                                    .min_h(px(26.))
-                                                    .px(px(10.))
-                                                    .py(px(3.))
-                                                    .on_click(cx.listener(move |this, _, window, cx| {
-                                                        let next_comment = this
-                                                            .drawer_comment_input
-                                                            .read(cx)
-                                                            .value()
-                                                            .trim()
-                                                            .to_string();
-                                                        this.save_drawer_comment(id, next_comment, cx);
-                                                        if this.editing_drawer_annotation_id.is_none() {
-                                                            this.annotation_list_focus.focus(window, cx);
-                                                        }
-                                                    })),
+                                                    div()
+                                                        .flex()
+                                                        .items_center()
+                                                        .gap_1()
+                                                        .child(
+                                                            ui::button(
+                                                                "cancel-pdf-drawer-ann",
+                                                                crate::i18n::common::CANCEL.get(),
+                                                            )
+                                                            .text_size(px(12.))
+                                                            .min_h(px(24.))
+                                                            .px(px(8.))
+                                                            .py(px(2.))
+                                                            .on_click(cx.listener(
+                                                                |this, _, window, cx| {
+                                                                    this.editing_drawer_annotation_id =
+                                                                        None;
+                                                                    this.annotation_list_focus
+                                                                        .focus(window, cx);
+                                                                    cx.notify();
+                                                                },
+                                                            )),
+                                                        )
+                                                        .child(
+                                                            ui::button_primary(
+                                                                "save-pdf-drawer-ann",
+                                                                crate::i18n::common::SAVE.get(),
+                                                            )
+                                                            .text_size(px(12.))
+                                                            .min_h(px(24.))
+                                                            .px(px(8.))
+                                                            .py(px(2.))
+                                                            .on_click(cx.listener(
+                                                                move |this, _, window, cx| {
+                                                                    let next_comment = this
+                                                                        .drawer_comment_input
+                                                                        .read(cx)
+                                                                        .value()
+                                                                        .trim()
+                                                                        .to_string();
+                                                                    this.save_drawer_comment(
+                                                                        id,
+                                                                        next_comment,
+                                                                        cx,
+                                                                    );
+                                                                    if this
+                                                                        .editing_drawer_annotation_id
+                                                                        .is_none()
+                                                                    {
+                                                                        this.annotation_list_focus
+                                                                            .focus(window, cx);
+                                                                    }
+                                                                },
+                                                            )),
+                                                        ),
                                                 ),
                                         ),
-                                    ("pdf-drawer-ann-edit-enter", id as usize),
-                                    ui::PopoverDirection::Down,
-                                ))
+                                )
                             })
                             .when(!is_editing && !comment.is_empty(), |col| {
-                                col.child(
-                                    div()
-                                        .w_full()
-                                        .min_w_0()
-                                        .text_size(px(12.5))
-                                        .text_color(gpui_kit::rgb(palette.text))
-                                        .child(comment),
-                                )
+                                col.child(annotations::ui::render_markdown_comment(
+                                    ("pdf-drawer-md", id as usize),
+                                    &comment,
+                                    self.md_extensions.clone(),
+                                    cx,
+                                ))
                             }),
                     )
             });

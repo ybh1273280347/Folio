@@ -624,7 +624,7 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Entity<PdfPane> {
-        let pane = cx.new(|cx| PdfPane::new(path, window, cx));
+        let pane = cx.new(|cx| PdfPane::new(path, self.math.clone(), window, cx));
         cx.subscribe_in(&pane, window, |app, _, event: &PdfPaneEvent, window, cx| match event {
             PdfPaneEvent::AskAi { path, text } => {
                 let source = path
