@@ -143,7 +143,27 @@ pub fn execute_query(
     let filtered_rows = filtered_indices.len();
 
     if !view.sorts.is_empty() {
-        filtered_indices.sort_by(|&a, &b| compare_rows(&rows[a], &rows[b], doc, &view.sorts));
+        let folder_ranks: BTreeMap<String, usize> = if view
+            .sorts
+            .iter()
+            .any(|s| s.column == ColumnKey::BuiltIn(BuiltInColumn::Folder))
+        {
+            let folders: Vec<String> = filtered_indices
+                .iter()
+                .map(|&idx| rows[idx].folder.trim().to_owned())
+                .filter(|f| !f.is_empty())
+                .collect();
+            sort_folders_by_lca(folders)
+                .into_iter()
+                .enumerate()
+                .map(|(rank, f)| (f, rank))
+                .collect()
+        } else {
+            BTreeMap::new()
+        };
+        filtered_indices.sort_by(|&a, &b| {
+            compare_rows(&rows[a], &rows[b], doc, &view.sorts, &folder_ranks)
+        });
     }
 
     let stats = compute_stats(rows, &filtered_indices, doc, view);
@@ -429,17 +449,148 @@ fn eval_condition_is(row: &DocumentRow, doc: &BaseDocument, cond: &FilterConditi
     eval_condition(row, doc, &clone)
 }
 
+pub(crate) fn format_relative_timestamp_ms(ts_ms: i64, now_ms: i64) -> String {
+    if ts_ms <= 0 {
+        return String::new();
+    }
+    let elapsed_secs = (now_ms - ts_ms).max(0) / 1000;
+    let days = elapsed_secs / 86_400;
+    let hours = (elapsed_secs % 86_400) / 3_600;
+    if days < 7 {
+        if days > 0 && hours > 0 {
+            format!("{days}d {hours}h前")
+        } else if days > 0 {
+            format!("{days}d前")
+        } else if hours > 0 {
+            format!("{hours}h前")
+        } else {
+            "<1h前".to_owned()
+        }
+    } else if days < 30 {
+        "7天前".to_owned()
+    } else {
+        "30天前".to_owned()
+    }
+}
+
+pub(crate) fn format_relative_date_str(date_str: &str, today: NaiveDate) -> String {
+    let trimmed = date_str.trim();
+    if trimmed.is_empty() {
+        return String::new();
+    }
+    let Some(parsed) = trimmed
+        .get(..10)
+        .and_then(|s| NaiveDate::parse_from_str(s, "%Y-%m-%d").ok())
+    else {
+        return trimmed.to_owned();
+    };
+    let diff = (today - parsed).num_days();
+    if diff < 0 {
+        trimmed.to_owned()
+    } else if diff == 0 {
+        "今天".to_owned()
+    } else if diff < 7 {
+        format!("{diff}d前")
+    } else if diff < 30 {
+        "7天前".to_owned()
+    } else {
+        "30天前".to_owned()
+    }
+}
+
+#[derive(Default)]
+struct FolderTreeNode {
+    seg: String,
+    full_path: Option<String>,
+    min_len: usize,
+    children: BTreeMap<String, FolderTreeNode>,
+}
+
+/// Sort directory paths by lowest common ancestor (tree pre-order):
+/// within each group by character length ascending; across sibling subtrees by
+/// the shortest path length inside each subtree.
+pub(crate) fn sort_folders_by_lca<I>(paths: I) -> Vec<String>
+where
+    I: IntoIterator<Item = String>,
+{
+    let mut unique = BTreeSet::new();
+    for p in paths {
+        let trimmed = p.trim();
+        if !trimmed.is_empty() {
+            unique.insert(trimmed.to_owned());
+        }
+    }
+    let mut root = FolderTreeNode {
+        min_len: usize::MAX,
+        ..Default::default()
+    };
+    for path in unique {
+        let char_len = path.chars().count();
+        let mut node = &mut root;
+        node.min_len = node.min_len.min(char_len);
+        for seg in path.split('/').filter(|s| !s.is_empty()) {
+            node = node
+                .children
+                .entry(seg.to_owned())
+                .or_insert_with(|| FolderTreeNode {
+                    seg: seg.to_owned(),
+                    full_path: None,
+                    min_len: usize::MAX,
+                    children: BTreeMap::new(),
+                });
+            node.min_len = node.min_len.min(char_len);
+        }
+        node.full_path = Some(path);
+    }
+
+    fn collect(node: &FolderTreeNode, out: &mut Vec<String>) {
+        if let Some(p) = &node.full_path {
+            out.push(p.clone());
+        }
+        let mut children: Vec<&FolderTreeNode> = node.children.values().collect();
+        children.sort_by(|a, b| {
+            a.min_len
+                .cmp(&b.min_len)
+                .then_with(|| a.seg.chars().count().cmp(&b.seg.chars().count()))
+                .then_with(|| a.seg.to_lowercase().cmp(&b.seg.to_lowercase()))
+        });
+        for child in children {
+            collect(child, out);
+        }
+    }
+
+    let mut out = Vec::new();
+    collect(&root, &mut out);
+    out
+}
+
 fn compare_rows(
     a: &DocumentRow,
     b: &DocumentRow,
     doc: &BaseDocument,
     sorts: &[SortRule],
+    folder_ranks: &BTreeMap<String, usize>,
 ) -> Ordering {
     for rule in sorts {
         let ty = doc.column_type(&rule.column);
         let va = a.cell_value(&rule.column, Some(ty));
         let vb = b.cell_value(&rule.column, Some(ty));
-        let ord = compare_cells(&va, &vb, ty);
+        let ord = if rule.column == ColumnKey::BuiltIn(BuiltInColumn::Folder)
+            && !va.is_empty()
+            && !vb.is_empty()
+        {
+            let ra = folder_ranks
+                .get(a.folder.trim())
+                .copied()
+                .unwrap_or(usize::MAX);
+            let rb = folder_ranks
+                .get(b.folder.trim())
+                .copied()
+                .unwrap_or(usize::MAX);
+            ra.cmp(&rb)
+        } else {
+            compare_cells(&va, &vb, ty)
+        };
         if ord != Ordering::Equal {
             // Keep empty cells at the bottom regardless of sort direction.
             if va.is_empty() || vb.is_empty() {
@@ -543,6 +694,19 @@ fn group_rows_table(
         }
     }
     let unset = groups_map.remove(UNSET_GROUP_KEY);
+    if *col == ColumnKey::BuiltIn(BuiltInColumn::Folder) {
+        let sorted_keys = sort_folders_by_lca(groups_map.keys().cloned());
+        for key in sorted_keys {
+            if let Some((label, color, row_indices)) = groups_map.remove(&key) {
+                ordered.push(RowGroup {
+                    key,
+                    label,
+                    color,
+                    row_indices,
+                });
+            }
+        }
+    }
     for (key, (label, color, row_indices)) in groups_map {
         ordered.push(RowGroup {
             key,
@@ -872,5 +1036,60 @@ mod tests {
             &ColumnQuickFilter::Date(DatePreset::Last7Days),
             today,
         ));
+    }
+
+    #[test]
+    fn sorts_folders_by_lca_and_shortest_length() {
+        let ordered = sort_folders_by_lca(vec![
+            "a/b2".into(),
+            "a/b1/c1".into(),
+            "a".into(),
+            "a/b1".into(),
+        ]);
+        assert_eq!(ordered, vec!["a", "a/b1", "a/b1/c1", "a/b2"]);
+
+        let ordered_real = sort_folders_by_lca(vec![
+            "Notes/系统讲义/第一章/images".into(),
+            "Notes/系统讲义/第一章".into(),
+            "Notes/习题解析".into(),
+            "Homework/第7次作业".into(),
+            "Homework/第8次作业".into(),
+            "Material".into(),
+            "Exam".into(),
+        ]);
+        assert_eq!(
+            ordered_real,
+            vec![
+                "Exam",
+                "Material",
+                "Notes/习题解析",
+                "Notes/系统讲义/第一章",
+                "Notes/系统讲义/第一章/images",
+                "Homework/第7次作业",
+                "Homework/第8次作业",
+            ]
+        );
+    }
+
+    #[test]
+    fn relative_time_matches_hour_week_and_month_buckets() {
+        let now_ms = 1_700_000_000_000_i64;
+        assert_eq!(format_relative_timestamp_ms(now_ms - 1_800_000, now_ms), "<1h前");
+        assert_eq!(
+            format_relative_timestamp_ms(now_ms - 5 * 3_600_000, now_ms),
+            "5h前"
+        );
+        assert_eq!(
+            format_relative_timestamp_ms(now_ms - (2 * 86_400 + 3 * 3_600) * 1000, now_ms),
+            "2d 3h前"
+        );
+        assert_eq!(
+            format_relative_timestamp_ms(now_ms - 10 * 86_400 * 1000, now_ms),
+            "7天前"
+        );
+        assert_eq!(
+            format_relative_timestamp_ms(now_ms - 35 * 86_400 * 1000, now_ms),
+            "30天前"
+        );
     }
 }

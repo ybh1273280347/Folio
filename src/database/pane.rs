@@ -29,7 +29,10 @@ use super::{
         BaseDocument, BuiltInColumn, CellValue, ColumnKey, DocumentRow, FilterValue,
         PropertySchema, PropertyType, RowHeight,
     },
-    query::{ColumnQuickFilter, QueryResult, default_properties_for_new_row, execute_query},
+    query::{
+        ColumnQuickFilter, MultiFilterMode, QueryResult, default_properties_for_new_row,
+        execute_query,
+    },
 };
 use crate::{
     i18n::database as i18n_db,
@@ -201,6 +204,7 @@ pub struct DatabasePane {
     pub(crate) tag_snapshot: TagSnapshot,
     pub(crate) query_result: QueryResult,
     pub(crate) quick_filters: BTreeMap<ColumnKey, ColumnQuickFilter>,
+    pub(crate) quick_filter_multi_modes: BTreeMap<ColumnKey, MultiFilterMode>,
     pub(crate) quick_filter_search: String,
     pub(crate) quick_filter_search_input: Entity<InputState>,
     pub(crate) quick_filter_text_input: Entity<InputState>,
@@ -685,6 +689,7 @@ impl DatabasePane {
             tag_snapshot: TagSnapshot::default(),
             query_result: QueryResult::default(),
             quick_filters: BTreeMap::new(),
+            quick_filter_multi_modes: BTreeMap::new(),
             quick_filter_search: String::new(),
             quick_filter_search_input,
             quick_filter_text_input,
@@ -1075,6 +1080,13 @@ impl DatabasePane {
         }
         self.focus_handle.focus(window, cx);
         cx.notify();
+    }
+
+    pub(crate) fn clear_selected_cell(&mut self, cx: &mut Context<Self>) {
+        if self.selected_cell.take().is_some() {
+            self.selected_cell_scroll.set_offset(point(px(0.), px(0.)));
+            cx.notify();
+        }
     }
 
     pub(crate) fn cell_anchor_key(path: &str, col: &ColumnKey) -> String {

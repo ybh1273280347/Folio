@@ -69,7 +69,7 @@ pub const QF_CLEAR: BiText = BiText::new("清除", "Clear");
 pub const QF_CLEAR_ALL_TOOLTIP: BiText = BiText::new("清空全部快捷筛选", "Clear all quick filters");
 pub const QF_ALL_MODE: BiText = BiText::new("全部", "All");
 pub const QF_ANY_MODE: BiText = BiText::new("任一", "Any");
-pub const QF_UNSET: BiText = BiText::new("未设置（空）", "Unset (Empty)");
+pub const QF_UNSET: BiText = BiText::new("空", "Empty");
 pub const QF_ROOT_FOLDER: BiText = BiText::new("根目录", "Root");
 pub const QF_BOOL_ALL: BiText = BiText::new("全部", "All");
 pub const QF_BOOL_TRUE: BiText = BiText::new("已勾选", "Checked");
@@ -79,6 +79,9 @@ pub const QF_TEXT_PLACEHOLDER: BiText = BiText::new("包含关键词…", "Conta
 pub const QF_OPTION_SEARCH: BiText = BiText::new("搜索选项…", "Search options…");
 pub const QF_MIN_PLACEHOLDER: BiText = BiText::new("最小", "Min");
 pub const QF_MAX_PLACEHOLDER: BiText = BiText::new("最大", "Max");
+pub const TIME_FMT_LABEL: BiText = BiText::new("时间格式", "Time Format");
+pub const TIME_FMT_ABS: BiText = BiText::new("绝对", "Absolute");
+pub const TIME_FMT_REL: BiText = BiText::new("相对", "Relative");
 
 pub fn date_preset_label(preset: DatePreset) -> &'static str {
     match (locale(), preset) {

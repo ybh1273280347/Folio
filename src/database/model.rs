@@ -71,7 +71,6 @@ impl BuiltInColumn {
         Self::Folder,
         Self::Tags,
         Self::Modified,
-        Self::Backlinks,
     ];
 
     pub fn key(self) -> &'static str {
@@ -442,6 +441,8 @@ pub struct ColumnConfig {
     pub hidden: bool,
     #[serde(default)]
     pub stat: ColumnStat,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub relative_time: bool,
 }
 
 impl ColumnConfig {
@@ -451,6 +452,7 @@ impl ColumnConfig {
             width,
             hidden: false,
             stat: ColumnStat::None,
+            relative_time: false,
         }
     }
 }
@@ -545,6 +547,18 @@ impl BaseDocument {
         let mut doc: Self = serde_json::from_str(raw).map_err(|e| e.to_string())?;
         if doc.views.is_empty() {
             doc.views.push(BaseView::new_table("table", "表格"));
+        }
+        for view in &mut doc.views {
+            view.columns
+                .retain(|c| c.key != ColumnKey::BuiltIn(BuiltInColumn::Backlinks));
+            view.sorts
+                .retain(|s| s.column != ColumnKey::BuiltIn(BuiltInColumn::Backlinks));
+            view.filters
+                .conditions
+                .retain(|f| f.column != ColumnKey::BuiltIn(BuiltInColumn::Backlinks));
+            if view.group_by == Some(ColumnKey::BuiltIn(BuiltInColumn::Backlinks)) {
+                view.group_by = None;
+            }
         }
         if doc.active_view_id.is_none()
             || !doc

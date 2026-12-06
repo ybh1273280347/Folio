@@ -25,7 +25,10 @@ use super::{
         PropertyType, SelectOption, row_matches_source,
     },
     pane::{ActiveOverlay, DatabaseEvent, DatabasePane, DbType, DropdownItem},
-    query::{ColumnQuickFilter, DatePreset, MultiFilterMode},
+    query::{
+        ColumnQuickFilter, DatePreset, MultiFilterMode, format_relative_date_str,
+        format_relative_timestamp_ms, sort_folders_by_lca,
+    },
 };
 use crate::{
     i18n::database as i18n_db,
@@ -409,17 +412,30 @@ impl DatabasePane {
                     )
                     .on_click(cx.listener(move |this, ev: &ClickEvent, window, cx| {
                         cx.stop_propagation();
-                        this.select_cell(
-                            click_title_path.clone(),
-                            col_clone.clone(),
-                            window,
-                            cx,
-                        );
                         if ev.click_count() >= 2 {
+                            this.select_cell(
+                                click_title_path.clone(),
+                                col_clone.clone(),
+                                window,
+                                cx,
+                            );
                             cx.emit(DatabaseEvent::OpenDocument {
                                 path: click_title_path.clone(),
                                 in_reading_pane: true,
                             });
+                        } else if this
+                            .selected_cell
+                            .as_ref()
+                            .is_some_and(|(p, c)| p == &click_title_path && c == &col_clone)
+                        {
+                            this.clear_selected_cell(cx);
+                        } else {
+                            this.select_cell(
+                                click_title_path.clone(),
+                                col_clone.clone(),
+                                window,
+                                cx,
+                            );
                         }
                     }))
                     .into_any_element()
@@ -442,6 +458,19 @@ impl DatabasePane {
                     .into_any_element()
             }
             ColumnKey::BuiltIn(BuiltInColumn::Folder | BuiltInColumn::Modified) => {
+                let relative_time = matches!(col, ColumnKey::BuiltIn(BuiltInColumn::Modified))
+                    && self
+                        .document
+                        .active_view()
+                        .columns
+                        .iter()
+                        .find(|c| &c.key == col)
+                        .is_some_and(|c| c.relative_time);
+                let display_text = if relative_time {
+                    format_relative_timestamp_ms(row.modified_ms, Local::now().timestamp_millis())
+                } else {
+                    cell_val.as_plain_text()
+                };
                 wrap_cell_hscroll(
                     div()
                         .when(!is_selected, |d| {
@@ -450,7 +479,7 @@ impl DatabasePane {
                         .text_size(px(db_type.header))
                         .text_color(muted)
                         .whitespace_nowrap()
-                        .child(cell_val.as_plain_text())
+                        .child(display_text)
                         .into_any_element(),
                     is_selected,
                     SharedString::from(format!("db-cell-scroll-{row_idx}-{col_idx}")),
@@ -590,12 +619,27 @@ impl DatabasePane {
                     .text_right()
                     .child(cell_val.as_plain_text())
                     .into_any_element(),
-                PropertyType::Date => div()
-                    .w_full()
-                    .text_size(px(db_type.header))
-                    .text_color(text_color)
-                    .child(cell_val.as_plain_text())
-                    .into_any_element(),
+                PropertyType::Date => {
+                    let relative_time = self
+                        .document
+                        .active_view()
+                        .columns
+                        .iter()
+                        .find(|c| &c.key == col)
+                        .is_some_and(|c| c.relative_time);
+                    let raw = cell_val.as_plain_text();
+                    let display = if relative_time {
+                        format_relative_date_str(&raw, Local::now().date_naive())
+                    } else {
+                        raw
+                    };
+                    div()
+                        .w_full()
+                        .text_size(px(db_type.header))
+                        .text_color(text_color)
+                        .child(display)
+                        .into_any_element()
+                }
                 PropertyType::Url => {
                     let url = cell_val.as_plain_text();
                     wrap_cell_hscroll(
@@ -676,17 +720,31 @@ impl DatabasePane {
         if !matches!(col, ColumnKey::BuiltIn(BuiltInColumn::Title)) {
             cell = cell.on_click(cx.listener(move |this, ev: &ClickEvent, window, cx| {
                 cx.stop_propagation();
-                this.select_cell(click_path.clone(), click_col.clone(), window, cx);
                 if ev.modifiers().control
                     && matches!(ty, PropertyType::Url)
                     && let Some(row_data) = this.rows.iter().find(|r| r.path == click_path)
                 {
                     let url = row_data.cell_value(&click_col, Some(ty)).as_plain_text();
                     if url.starts_with("http://") || url.starts_with("https://") {
+                        this.select_cell(click_path.clone(), click_col.clone(), window, cx);
                         cx.open_url(&url);
                         return;
                     }
                 }
+                if ev.click_count() < 2 {
+                    if this
+                        .selected_cell
+                        .as_ref()
+                        .is_some_and(|(p, c)| p == &click_path && c == &click_col)
+                    {
+                        this.clear_selected_cell(cx);
+                    } else {
+                        this.select_cell(click_path.clone(), click_col.clone(), window, cx);
+                    }
+                    return;
+                }
+
+                this.select_cell(click_path.clone(), click_col.clone(), window, cx);
                 match &click_col {
                     ColumnKey::BuiltIn(BuiltInColumn::Tags) => {
                         this.open_tags_editor(
@@ -728,9 +786,7 @@ impl DatabasePane {
                         }
                         PropertyType::Bool => {}
                         PropertyType::Text | PropertyType::Number | PropertyType::Url => {
-                            if ev.click_count() >= 2 {
-                                this.start_editing_cell(&click_path, &click_col, window, cx);
-                            }
+                            this.start_editing_cell(&click_path, &click_col, window, cx);
                         }
                     },
                     _ => {}
@@ -1459,11 +1515,11 @@ impl DatabasePane {
                 let c_hide = col_key.clone();
 
                 let mut card = popover_card("db-col-menu-popover")
-                    .w(px(244.))
-                    .p_1p5()
+                    .w(px(276.))
+                    .p_2()
                     .flex()
                     .flex_col()
-                    .gap_0p5()
+                    .gap_1()
                     .child(self.menu_action_row(
                         "db-col-sort-asc",
                         IconName::ArrowUp,
@@ -1656,6 +1712,97 @@ impl DatabasePane {
                         ));
                 }
 
+                if cur_ty == PropertyType::Date {
+                    let is_rel = self
+                        .document
+                        .active_view()
+                        .columns
+                        .iter()
+                        .find(|c| c.key == col_key)
+                        .is_some_and(|c| c.relative_time);
+                    let fmt_col_abs = col_key.clone();
+                    let fmt_col_rel = col_key.clone();
+                    let fmt_btn = |label: &'static str, rel: bool, ck: ColumnKey, id: &'static str| {
+                        let active = is_rel == rel;
+                        div()
+                            .id(id)
+                            .px_1p5()
+                            .py(px(1.))
+                            .rounded(px(4.))
+                            .cursor_pointer()
+                            .text_size(px((db_type.meta - 1.0).max(10.0)))
+                            .when(active, |d| {
+                                d.bg(palette.accent_alpha(0.14))
+                                    .text_color(accent)
+                                    .font_medium()
+                            })
+                            .when(!active, |d| {
+                                d.text_color(muted)
+                                    .hover(move |s| s.bg(hover_bg).text_color(text_color))
+                            })
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                cx.stop_propagation();
+                                if let Some(col) = this
+                                    .document
+                                    .active_view_mut()
+                                    .columns
+                                    .iter_mut()
+                                    .find(|c| c.key == ck)
+                                {
+                                    col.relative_time = rel;
+                                    this.emit_document_change(cx);
+                                    cx.notify();
+                                }
+                            }))
+                            .child(label)
+                    };
+                    card = card
+                        .child(div().h(px(1.)).my_1().bg(divider))
+                        .child(
+                            div()
+                                .h(px(26.))
+                                .px_2()
+                                .flex()
+                                .items_center()
+                                .justify_between()
+                                .child(
+                                    div()
+                                        .flex()
+                                        .items_center()
+                                        .gap_2()
+                                        .child(
+                                            crate::ui::icon(IconName::Clock)
+                                                .size(px(13.))
+                                                .text_color(muted),
+                                        )
+                                        .child(
+                                            div()
+                                                .text_size(px(db_type.header))
+                                                .text_color(text_color)
+                                                .child(i18n_db::TIME_FMT_LABEL.get()),
+                                        ),
+                                )
+                                .child(
+                                    div()
+                                        .flex()
+                                        .items_center()
+                                        .gap(px(2.))
+                                        .child(fmt_btn(
+                                            i18n_db::TIME_FMT_ABS.get(),
+                                            false,
+                                            fmt_col_abs,
+                                            "db-col-time-abs",
+                                        ))
+                                        .child(fmt_btn(
+                                            i18n_db::TIME_FMT_REL.get(),
+                                            true,
+                                            fmt_col_rel,
+                                            "db-col-time-rel",
+                                        )),
+                                ),
+                        );
+                }
+
                 card = card
                     .child(div().h(px(1.)).my_1().bg(divider))
                     .child(self.render_quick_filter_section(&col_key, db_type, cx));
@@ -1840,6 +1987,14 @@ impl DatabasePane {
             }
         }
 
+        if *col_key == ColumnKey::BuiltIn(BuiltInColumn::Folder) {
+            let sorted = sort_folders_by_lca(out.into_iter().map(|(raw, _, _)| raw));
+            out = sorted
+                .into_iter()
+                .map(|p| (p.clone(), p, None))
+                .collect();
+        }
+
         (out, has_empty)
     }
 
@@ -1877,10 +2032,15 @@ impl DatabasePane {
             .justify_between()
             .child(
                 div()
-                    .text_size(px(db_type.meta))
-                    .font_medium()
-                    .text_color(muted)
-                    .child(i18n_db::QF_TITLE.get()),
+                    .id("db-qf-icon")
+                    .flex()
+                    .items_center()
+                    .tooltip(|w, cx| crate::ui::tooltip(i18n_db::QF_TITLE.get(), w, cx))
+                    .child(
+                        crate::ui::icon(IconName::SlidersHorizontal)
+                            .size(px(12.))
+                            .text_color(muted),
+                    ),
             );
 
         let mut right_actions = div().flex().items_center().gap_1p5();
@@ -1888,7 +2048,11 @@ impl DatabasePane {
             let mode_col = col_key.clone();
             let cur_mode = match &active_filter {
                 Some(ColumnQuickFilter::Multi { mode, .. }) => *mode,
-                _ => MultiFilterMode::All,
+                _ => self
+                    .quick_filter_multi_modes
+                    .get(col_key)
+                    .copied()
+                    .unwrap_or(MultiFilterMode::All),
             };
             let mode_pill = |label: &'static str, target: MultiFilterMode, id: &'static str| {
                 let selected = cur_mode == target;
@@ -1899,7 +2063,7 @@ impl DatabasePane {
                     .py(px(1.))
                     .rounded(px(4.))
                     .cursor_pointer()
-                    .text_size(px(db_type.meta))
+                    .text_size(px((db_type.meta - 1.0).max(10.0)))
                     .when(selected, |d| {
                         d.bg(palette.accent_alpha(0.14))
                             .text_color(accent)
@@ -1911,39 +2075,29 @@ impl DatabasePane {
                     })
                     .on_click(cx.listener(move |this, _, _, cx| {
                         cx.stop_propagation();
-                        match this.quick_filters.get_mut(&mc) {
-                            Some(ColumnQuickFilter::Multi {
-                                values,
-                                include_empty,
-                                mode,
-                            }) => {
-                                *mode = target;
-                                if target == MultiFilterMode::All
-                                    && *include_empty
-                                    && !values.is_empty()
-                                {
-                                    *include_empty = false;
-                                }
-                            }
-                            _ => {
-                                this.quick_filters.insert(
-                                    mc.clone(),
-                                    ColumnQuickFilter::Multi {
-                                        values: BTreeSet::new(),
-                                        include_empty: false,
-                                        mode: target,
-                                    },
-                                );
-                            }
-                        }
-                        if this
-                            .quick_filters
-                            .get(&mc)
-                            .is_some_and(ColumnQuickFilter::is_empty)
+                        this.quick_filter_multi_modes.insert(mc.clone(), target);
+                        if let Some(ColumnQuickFilter::Multi {
+                            values,
+                            include_empty,
+                            mode,
+                        }) = this.quick_filters.get_mut(&mc)
                         {
-                            this.quick_filters.remove(&mc);
+                            *mode = target;
+                            if target == MultiFilterMode::All
+                                && *include_empty
+                                && !values.is_empty()
+                            {
+                                *include_empty = false;
+                            }
+                            if this
+                                .quick_filters
+                                .get(&mc)
+                                .is_some_and(ColumnQuickFilter::is_empty)
+                            {
+                                this.quick_filters.remove(&mc);
+                            }
+                            this.recompute_query();
                         }
-                        this.recompute_query();
                         cx.notify();
                     }))
                     .child(label)
@@ -1996,7 +2150,7 @@ impl DatabasePane {
         }
         header_row = header_row.child(right_actions);
 
-        let mut container = div().px_1().flex().flex_col().gap_1().child(header_row);
+        let mut container = div().pt_1().px_1().flex().flex_col().gap_2().child(header_row);
 
         if is_multi || is_enum {
             let (candidates, has_empty) = self.collect_quick_filter_candidates(col_key);
@@ -2010,11 +2164,11 @@ impl DatabasePane {
             let needle = self.quick_filter_search.trim().to_lowercase();
             let mut list = div()
                 .id("db-qf-enum-list")
-                .max_h(px(180.))
+                .max_h(px(196.))
                 .overflow_y_scroll()
                 .flex()
                 .flex_col()
-                .gap_0p5();
+                .gap_1();
 
             let (selected_vals, include_empty, cur_mode) = match &active_filter {
                 Some(ColumnQuickFilter::Multi {
@@ -2040,22 +2194,27 @@ impl DatabasePane {
                 list = list.child(
                     div()
                         .id(SharedString::from(format!("db-qf-opt-{idx}")))
-                        .h(px(26.))
-                        .px_1p5()
+                        .h(px(28.))
+                        .px_2()
                         .rounded(px(5.))
                         .flex()
                         .items_center()
-                        .gap_1p5()
+                        .gap_2()
                         .cursor_pointer()
                         .hover(move |s| s.bg(hover_bg))
                         .on_click(cx.listener(move |this, _, _, cx| {
                             cx.stop_propagation();
                             if is_multi {
+                                let default_mode = this
+                                    .quick_filter_multi_modes
+                                    .get(&toggle_col)
+                                    .copied()
+                                    .unwrap_or(MultiFilterMode::All);
                                 let entry = this.quick_filters.entry(toggle_col.clone()).or_insert(
                                     ColumnQuickFilter::Multi {
                                         values: BTreeSet::new(),
                                         include_empty: false,
-                                        mode: MultiFilterMode::All,
+                                        mode: default_mode,
                                     },
                                 );
                                 if let ColumnQuickFilter::Multi {
@@ -2116,7 +2275,13 @@ impl DatabasePane {
                                 })),
                         )
                         .child(if let Some(c) = color {
-                            render_colored_pill(&display_label, c, prefix, dark, db_type.pill)
+                            render_colored_pill(
+                                &display_label,
+                                c,
+                                prefix,
+                                dark,
+                                (db_type.pill - 0.5).max(10.0),
+                            )
                         } else {
                             div()
                                 .min_w_0()
@@ -2141,12 +2306,12 @@ impl DatabasePane {
                 list = list.child(
                     div()
                         .id("db-qf-opt-empty")
-                        .h(px(26.))
-                        .px_1p5()
+                        .h(px(28.))
+                        .px_2()
                         .rounded(px(5.))
                         .flex()
                         .items_center()
-                        .gap_1p5()
+                        .gap_2()
                         .cursor_pointer()
                         .hover(move |s| s.bg(hover_bg))
                         .on_click(cx.listener(move |this, _, _, cx| {
