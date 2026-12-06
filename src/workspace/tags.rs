@@ -255,7 +255,7 @@ impl Workspace {
         cx.notify();
     }
 
-    pub(super) fn change_tags(&mut self, change: Change<'_>, cx: &mut Context<Self>) -> bool {
+    pub(in crate::workspace) fn change_tags(&mut self, change: Change<'_>, cx: &mut Context<Self>) -> bool {
         let affected_md: Vec<String> = match change {
             Change::Create { paths, .. } | Change::Assign { paths, .. } => paths
                 .iter()

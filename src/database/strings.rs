@@ -52,6 +52,7 @@ pub const ROW_MENU_DELETE: BiText = BiText::new("移入回收站", "Move to Tras
 pub const ROW_ACTIONS_TOOLTIP: BiText = BiText::new("文件操作", "File Actions");
 pub const CREATE_AND_MOVE_PREFIX: BiText = BiText::new("创建并移动到 ", "Create & move to ");
 pub const BTN_BATCH_MOVE: BiText = BiText::new("移动到目录…", "Move to Folder…");
+pub const BTN_BATCH_TAGS: BiText = BiText::new("编辑标签…", "Edit Tags…");
 pub const BTN_BATCH_DELETE: BiText = BiText::new("移入回收站", "Move to Trash");
 pub const DRAG_MOVE_FOLDER: BiText = BiText::new("→ 移动到目录", "→ Move to Folder");
 pub const DRAG_TRASH: BiText = BiText::new("→ 移入回收站", "→ Move to Trash");

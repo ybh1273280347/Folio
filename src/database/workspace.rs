@@ -395,6 +395,32 @@ impl Workspace {
                     self.report(crate::i18n::tags::err_save_tags(&error), cx);
                 }
             }
+            DatabaseEvent::BatchUpdateTag {
+                paths,
+                tag_id,
+                tag_name,
+                add,
+            } => {
+                if let Some(id) = tag_id {
+                    self.change_tags(
+                        crate::tags::Change::Assign {
+                            tag: id,
+                            paths,
+                            add: *add,
+                        },
+                        cx,
+                    );
+                } else {
+                    self.change_tags(
+                        crate::tags::Change::Create {
+                            name: tag_name,
+                            paths,
+                            color: 0,
+                        },
+                        cx,
+                    );
+                }
+            }
             DatabaseEvent::OpenDocument {
                 path,
                 in_reading_pane,

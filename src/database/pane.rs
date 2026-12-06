@@ -105,6 +105,12 @@ pub enum DatabaseEvent {
         path: String,
         next_tags: Vec<String>,
     },
+    BatchUpdateTag {
+        paths: Vec<String>,
+        tag_id: Option<String>,
+        tag_name: String,
+        add: bool,
+    },
     OpenDocument {
         path: String,
         in_reading_pane: bool,
@@ -172,7 +178,7 @@ pub(crate) enum ActiveOverlay {
         editing_option: Option<String>,
     },
     TagsEditor {
-        path: String,
+        paths: Vec<String>,
     },
     FolderEditor {
         paths: Vec<String>,
@@ -592,32 +598,39 @@ impl DatabasePane {
                             }
                             state.update(cx, |i, cx| i.set_value(String::new(), window, cx));
                         }
-                        ActiveOverlay::TagsEditor { path } => {
-                            let current = this
-                                .rows
-                                .iter()
-                                .find(|r| r.path == path)
-                                .map(|r| r.tags.clone())
-                                .unwrap_or_default();
-                            let matched_name = this
+                        ActiveOverlay::TagsEditor { paths } => {
+                            let matched = this
                                 .tags
                                 .iter()
                                 .find(|t| t.name.eq_ignore_ascii_case(&query))
-                                .map(|t| t.name.clone())
-                                .unwrap_or(query);
-                            let mut next = current;
-                            if let Some(pos) = next
-                                .iter()
-                                .position(|t| t.eq_ignore_ascii_case(&matched_name))
-                            {
-                                next.remove(pos);
+                                .cloned();
+                            if let Some(tag) = matched {
+                                let total = paths.len();
+                                let count = paths
+                                    .iter()
+                                    .filter(|p| {
+                                        this.rows
+                                            .iter()
+                                            .find(|r| r.path == **p)
+                                            .is_some_and(|r| {
+                                                r.tags.iter().any(|t| t.eq_ignore_ascii_case(&tag.name))
+                                            })
+                                    })
+                                    .count();
+                                cx.emit(DatabaseEvent::BatchUpdateTag {
+                                    paths,
+                                    tag_id: Some(tag.id),
+                                    tag_name: tag.name,
+                                    add: count < total,
+                                });
                             } else {
-                                next.push(matched_name);
+                                cx.emit(DatabaseEvent::BatchUpdateTag {
+                                    paths,
+                                    tag_id: None,
+                                    tag_name: query,
+                                    add: true,
+                                });
                             }
-                            cx.emit(DatabaseEvent::UpdateTags {
-                                path,
-                                next_tags: next,
-                            });
                             state.update(cx, |i, cx| i.set_value(String::new(), window, cx));
                             cx.notify();
                         }
@@ -1565,13 +1578,18 @@ impl DatabasePane {
 
     pub(crate) fn open_tags_editor(
         &mut self,
-        path: &str,
+        paths: Vec<String>,
         trigger_key: Option<String>,
+        above: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let resolved_key = trigger_key
-            .unwrap_or_else(|| Self::cell_anchor_key(path, &ColumnKey::BuiltIn(BuiltInColumn::Tags)));
+        if paths.is_empty() {
+            return;
+        }
+        let resolved_key = trigger_key.unwrap_or_else(|| {
+            Self::cell_anchor_key(&paths[0], &ColumnKey::BuiltIn(BuiltInColumn::Tags))
+        });
         self.option_search_input.update(cx, |input, cx| {
             input.set_placeholder(i18n_db::PLACEHOLDER_TAG_SEARCH.get(), window, cx);
             input.set_value(String::new(), window, cx);
@@ -1580,10 +1598,8 @@ impl DatabasePane {
         self.open_anchored_overlay(
             &resolved_key,
             false,
-            false,
-            ActiveOverlay::TagsEditor {
-                path: path.to_owned(),
-            },
+            above,
+            ActiveOverlay::TagsEditor { paths },
             cx,
         );
     }
@@ -2203,7 +2219,7 @@ impl DatabasePane {
                             self.open_folder_editor(vec![path], None, false, window, cx);
                         }
                         ColumnKey::BuiltIn(BuiltInColumn::Tags) => {
-                            self.open_tags_editor(&path, None, window, cx);
+                            self.open_tags_editor(vec![path], None, false, window, cx);
                         }
                         ColumnKey::Property(prop_key) => match ty {
                             PropertyType::Bool => {
@@ -2721,6 +2737,7 @@ impl Render for DatabasePane {
             let selected_paths = self.selected_paths_in_order();
             let count = selected_paths.len();
             let move_paths = selected_paths.clone();
+            let tag_paths = selected_paths.clone();
             let delete_paths = selected_paths;
             let dark = palette.is_dark();
             let danger = gpui_kit::rgb(palette.danger);
@@ -2839,6 +2856,41 @@ impl Render for DatabasePane {
                                         );
                                     },
                                 )),
+                        )
+                        .child(
+                            div()
+                                .id("db-batch-tags")
+                                .relative()
+                                .h(px(26.))
+                                .px(px(10.))
+                                .rounded(px(6.))
+                                .border_1()
+                                .border_color(palette.paper_border())
+                                .flex()
+                                .items_center()
+                                .gap(px(5.))
+                                .cursor_pointer()
+                                .text_size(px(db_type.meta))
+                                .font_medium()
+                                .text_color(text_color)
+                                .hover(move |s| s.bg(hover_bg))
+                                .child(self.anchor_marker("db-batch-tags"))
+                                .child(
+                                    crate::ui::icon(IconName::Tag)
+                                        .size(px(12.5))
+                                        .text_color(text_color),
+                                )
+                                .child(i18n_db::BTN_BATCH_TAGS.get())
+                                .on_click(cx.listener(move |this, _, window, cx| {
+                                    cx.stop_propagation();
+                                    this.open_tags_editor(
+                                        tag_paths.clone(),
+                                        Some("db-batch-tags".to_owned()),
+                                        true,
+                                        window,
+                                        cx,
+                                    );
+                                })),
                         )
                         .child(
                             div()

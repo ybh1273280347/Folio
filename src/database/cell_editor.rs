@@ -815,8 +815,9 @@ impl DatabasePane {
                     }
                     ColumnKey::BuiltIn(BuiltInColumn::Tags) => {
                         this.open_tags_editor(
-                            &click_path,
+                            vec![click_path.clone()],
                             Some(trigger_key_for_click.clone()),
+                            false,
                             window,
                             cx,
                         );
@@ -1205,13 +1206,17 @@ impl DatabasePane {
 
                 Some(self.attach_dismiss_outside(card, cx).into_any_element())
             }
-            ActiveOverlay::TagsEditor { path } => {
-                let current_tags: Vec<String> = self
-                    .rows
-                    .iter()
-                    .find(|r| r.path == path)
-                    .map(|r| r.tags.clone())
-                    .unwrap_or_default();
+            ActiveOverlay::TagsEditor { paths } => {
+                let total = paths.len();
+                let mut tag_counts: std::collections::HashMap<String, usize> =
+                    std::collections::HashMap::new();
+                for p in &paths {
+                    if let Some(row) = self.rows.iter().find(|r| r.path == *p) {
+                        for tag_name in &row.tags {
+                            *tag_counts.entry(tag_name.to_lowercase()).or_insert(0) += 1;
+                        }
+                    }
+                }
                 let filter = self.option_search_input.read(cx).value().trim().to_owned();
                 let filter_lower = filter.to_lowercase();
                 let exact_exists = !filter.is_empty()
@@ -1233,12 +1238,16 @@ impl DatabasePane {
                     {
                         continue;
                     }
-                    let assigned = current_tags
-                        .iter()
-                        .any(|t| t.eq_ignore_ascii_case(&tag.name));
-                    let p = path.clone();
-                    let name = tag.name.clone();
-                    let cur = current_tags.clone();
+                    let count = tag_counts
+                        .get(&tag.name.to_lowercase())
+                        .copied()
+                        .unwrap_or(0);
+                    let all_assigned = total > 0 && count == total;
+                    let partial = total > 1 && count > 0 && count < total;
+                    let target_paths = paths.clone();
+                    let tag_id = tag.id.clone();
+                    let tag_name = tag.name.clone();
+                    let add = count < total;
                     list = list.child(
                         div()
                             .id(SharedString::from(format!("db-tag-opt-{ix}")))
@@ -1252,17 +1261,11 @@ impl DatabasePane {
                             .cursor_pointer()
                             .hover(move |s| s.bg(hover_bg))
                             .on_click(cx.listener(move |_this, _, _, cx| {
-                                let mut next = cur.clone();
-                                if let Some(pos) =
-                                    next.iter().position(|t| t.eq_ignore_ascii_case(&name))
-                                {
-                                    next.remove(pos);
-                                } else {
-                                    next.push(name.clone());
-                                }
-                                cx.emit(DatabaseEvent::UpdateTags {
-                                    path: p.clone(),
-                                    next_tags: next,
+                                cx.emit(DatabaseEvent::BatchUpdateTag {
+                                    paths: target_paths.clone(),
+                                    tag_id: Some(tag_id.clone()),
+                                    tag_name: tag_name.clone(),
+                                    add,
                                 });
                                 cx.notify();
                             }))
@@ -1273,12 +1276,21 @@ impl DatabasePane {
                                 dark,
                                 db_type.pill,
                             ))
-                            .when(assigned, |d| {
+                            .when(all_assigned, |d| {
                                 d.child(
                                     crate::ui::icon(IconName::Check)
                                         .size(px(13.))
                                         .flex_shrink_0()
                                         .text_color(accent),
+                                )
+                            })
+                            .when(partial, |d| {
+                                d.child(
+                                    div()
+                                        .text_size(px(db_type.pill))
+                                        .text_color(muted)
+                                        .flex_shrink_0()
+                                        .child(format!("{count}/{total}")),
                                 )
                             }),
                     );
@@ -1290,13 +1302,134 @@ impl DatabasePane {
                     .flex()
                     .flex_col()
                     .gap_2()
-                    .child(Input::new(&self.option_search_input))
-                    .child(list);
+                    .child(Input::new(&self.option_search_input));
+
+                if total > 1 {
+                    let assigned_tags: Vec<(&crate::tags::Tag, usize)> = self
+                        .tags
+                        .iter()
+                        .filter_map(|tag| {
+                            let count = tag_counts
+                                .get(&tag.name.to_lowercase())
+                                .copied()
+                                .unwrap_or(0);
+                            (count > 0).then_some((tag, count))
+                        })
+                        .collect();
+                    let summary = div()
+                        .w_full()
+                        .min_h(px(30.))
+                        .p_1p5()
+                        .rounded(px(6.))
+                        .bg(gpui_kit::rgb(palette.background))
+                        .border_1()
+                        .border_color(palette.paper_border())
+                        .flex()
+                        .flex_wrap()
+                        .items_center()
+                        .gap_1()
+                        .when(assigned_tags.is_empty(), |box_el| {
+                            box_el.child(
+                                div()
+                                    .text_size(px(db_type.pill))
+                                    .text_color(muted)
+                                    .child(crate::i18n::tags::NO_ASSIGNED_TAGS.get()),
+                            )
+                        })
+                        .children(assigned_tags.into_iter().map(|(tag, count)| {
+                            let partial = count < total;
+                            let label = if partial {
+                                format!("#{} {count}/{total}", tag.name)
+                            } else {
+                                format!("#{}", tag.name)
+                            };
+                            let (_, bg_hex, fg_hex) =
+                                TAG_COLORS[(tag.color as usize) % TAG_COLORS.len()];
+                            let pill_bg = gpui_kit::rgb(bg_hex).opacity(if dark { 0.34 } else { 1.0 });
+                            let pill_fg = gpui_kit::rgb(if dark { bg_hex } else { fg_hex });
+                            let id_add = tag.id.clone();
+                            let name_add = tag.name.clone();
+                            let paths_add = paths.clone();
+                            let id_remove = tag.id.clone();
+                            let name_remove = tag.name.clone();
+                            let paths_remove = paths.clone();
+                            div()
+                                .id(SharedString::from(format!("db-assigned-chip-{}", tag.id)))
+                                .flex()
+                                .items_center()
+                                .gap_1()
+                                .px(px(7.))
+                                .py(px(1.5))
+                                .rounded_full()
+                                .bg(pill_bg)
+                                .text_color(pill_fg)
+                                .text_size(px(db_type.pill))
+                                .child(div().max_w(px(150.)).text_ellipsis().child(label))
+                                .when(partial, |chip| {
+                                    chip.child(
+                                        div()
+                                            .id(SharedString::from(format!("db-chip-add-all-{}", tag.id)))
+                                            .size(px(14.))
+                                            .rounded_full()
+                                            .flex()
+                                            .items_center()
+                                            .justify_center()
+                                            .cursor_pointer()
+                                            .hover(|s| s.opacity(0.7))
+                                            .tooltip(|w, cx| {
+                                                gpui_kit::component::tooltip::Tooltip::new(
+                                                    crate::i18n::tags::APPLY_TAG_TO_ALL.get(),
+                                                )
+                                                .build(w, cx)
+                                            })
+                                            .on_click(cx.listener(move |_, _, _, cx| {
+                                                cx.emit(DatabaseEvent::BatchUpdateTag {
+                                                    paths: paths_add.clone(),
+                                                    tag_id: Some(id_add.clone()),
+                                                    tag_name: name_add.clone(),
+                                                    add: true,
+                                                });
+                                                cx.notify();
+                                            }))
+                                            .child(crate::ui::icon(IconName::Plus).size(px(10.))),
+                                    )
+                                })
+                                .child(
+                                    div()
+                                        .id(SharedString::from(format!("db-chip-remove-{}", tag.id)))
+                                        .size(px(14.))
+                                        .rounded_full()
+                                        .flex()
+                                        .items_center()
+                                        .justify_center()
+                                        .cursor_pointer()
+                                        .hover(|s| s.opacity(0.7))
+                                        .tooltip(|w, cx| {
+                                            gpui_kit::component::tooltip::Tooltip::new(
+                                                crate::i18n::tags::REMOVE_TAG.get(),
+                                            )
+                                            .build(w, cx)
+                                        })
+                                        .on_click(cx.listener(move |_, _, _, cx| {
+                                            cx.emit(DatabaseEvent::BatchUpdateTag {
+                                                paths: paths_remove.clone(),
+                                                tag_id: Some(id_remove.clone()),
+                                                tag_name: name_remove.clone(),
+                                                add: false,
+                                            });
+                                            cx.notify();
+                                        }))
+                                        .child(crate::ui::icon(IconName::Close).size(px(10.))),
+                                )
+                        }));
+                    card = card.child(summary);
+                }
+
+                card = card.child(list);
 
                 if !filter.is_empty() && !exact_exists {
                     let new_tag = filter.clone();
-                    let p = path;
-                    let cur = current_tags;
+                    let target_paths = paths;
                     card = card.child(
                         div()
                             .id("db-tag-create")
@@ -1311,11 +1444,11 @@ impl DatabasePane {
                             .text_size(px(db_type.header))
                             .text_color(accent)
                             .on_click(cx.listener(move |this, _, window, cx| {
-                                let mut next = cur.clone();
-                                next.push(new_tag.clone());
-                                cx.emit(DatabaseEvent::UpdateTags {
-                                    path: p.clone(),
-                                    next_tags: next,
+                                cx.emit(DatabaseEvent::BatchUpdateTag {
+                                    paths: target_paths.clone(),
+                                    tag_id: None,
+                                    tag_name: new_tag.clone(),
+                                    add: true,
                                 });
                                 this.option_search_input.update(cx, |i, cx| {
                                     i.set_value(String::new(), window, cx);
