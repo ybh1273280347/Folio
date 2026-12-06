@@ -67,6 +67,11 @@
   - **两步安全删除（Armed Deletion）与块级公式删改修复**：光标紧邻行内公式/图片、链接外缘、空括号对，或**直接位于块级公式（`Custom`）行上**时，首次 `Backspace`/`Delete` 绘制柔和边框上膛提示，二次按键才删除（`Esc` 或移动光标立即解除）；下一行行首按 `Backspace` 不再误删上方块级公式（优先剥离列表/引用/标题标识，普通段首则退步到公式行而非直接删除）；删除块级原子块时将光标保留在紧邻前后叶块，彻底修复删除公式后视口跳回文档顶部的问题。
   - **表格上下边缘键盘逃离与行内对象工具栏抑制**：新增 `exit_table_above` 并重整 `BlockEditorState::vertical` 表格分支，支持从 Markdown 与 HTML 表格首行按 `Up`、末行按 `Down` 平滑脱离至表格上下方正文（位于文档首/尾时自动补空段）；`selection_window_bounds` 对单个行内原子（行内公式/图片）返回 `None`，避免单击或双击行内公式误弹正文浮动工具栏。
   - **智能配对、Tab 跳出作用域与语义选区阶梯**：支持括号/引号/行内代码自动闭合、选中包裹（含选中文本按 `$` 一键转行内公式）、闭合符跳过（兼容中文 `）`）、`[[` 与 ```` ``` ```` 双敲防冲突；`Tab` 跳出行内格式/括号作用域并重置后续样式（`Shift+Tab` 对称回入）；新增 `ExpandSelection` / `ShrinkSelection` 动作（Windows `Alt+Shift+Up/Down` 或 `Left/Right`，macOS `Ctrl+Shift+Right/Left`）沿词→括号→格式→句→段→容器→全文逐级扩缩选。
+- **长文档增量引擎与视口级渲染优化**：
+  - 拆分 `EditorDocument::structure_revision` 与 `revision`，并记录非结构编辑叶节点清单；纯文本输入跳过全文结构校验 `normalize` 与 `walk_leaves`，`first_caret`/`last_caret` 走 $O(1)$ 索引；`InlineText::replace`/`pieces`/`plain`/`normalize` 补齐无分配原地快路径与游标查找。
+  - `ProjectionCache::snapshot` 在无结构变更时原地 $O(1)$ 更新受影响顶层块与 `LeafInfo`；`HeightIndex` 与 `UnitDesc` 改按 `structure_revision` 缓存，打字零重建。
+  - `BlockEditor::render` 先计算视口与钉住单元 `wanted`，仅对可见子树注册 fold/code/table/atom surfaces；`into_frame` 与 `EditorRoot::prepaint` 仅对可见表格构建几何；`FrameLayout` 按帧缓存 $O(V)$ `handle_targets` 消除鼠标移动分配；`heading_blocks` 按 `structure_revision` 缓存并通过二分查找计算 `active_heading_index`，新增 `heading_summaries` 供宿主免 `comrak` 实时更新大纲。
+  - 消除 `parse_document` 重复解析与无 `<details` 时的 `details_tags` 全文 `to_mdast`，`normalize_math_cow` 对纯 `$...$` 零拷贝直通；修复有序列表项双倍序列化，新增 `BlockSourceCache` 按顶层块 `block_revision` 增量拼接序列化结果。
 
 ## `gpui-pre 0.3.15`
 

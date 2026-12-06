@@ -47,6 +47,9 @@ pub enum MarkdownEvent {
         title: String,
         focus_editor: bool,
     },
+    /// Lightweight dirty signal emitted immediately on first visual keystroke
+    /// while full Markdown serialization is debounced.
+    VisualDirty,
     Change(String),
     PickTags,
     DeleteAnnotation(u64),
@@ -415,6 +418,14 @@ pub struct MarkdownPane {
     export: Rc<RefCell<Option<pdf::ExportRequest>>>,
     export_width: Pixels,
     text: String,
+    /// True when the visual editor has uncommitted edits not yet serialized into `text`.
+    visual_text_dirty: bool,
+    /// True when `headings` were built from the live visual AST without byte/line offsets.
+    outline_ranges_stale: bool,
+    /// Last observed `BlockEditorState::structure_revision()` to gate O(N) scans.
+    last_structure_revision: u64,
+    /// Debounced visual -> `text` + Workspace buffer sync timer.
+    sync_debounce_task: Task<()>,
     /// Whitespace-free characters of `text`, kept current for the corner badge.
     char_count: usize,
     path: PathBuf,
@@ -997,6 +1008,9 @@ impl MarkdownPane {
                 if matches!(event, InputEvent::Change) && pane.source {
                     // A source edit supersedes any model currently being prepared.
                     pane.loading = None;
+                    pane.visual_text_dirty = false;
+                    pane.outline_ranges_stale = false;
+                    pane.sync_debounce_task = Task::ready(());
                     pane.mermaid.update(cx, |renderer, _| renderer.retain_blocks([]));
                     pane.text = state.read(cx).value().to_string();
                     pane.char_count = nonspace_char_count(&pane.text);
@@ -1015,11 +1029,21 @@ impl MarkdownPane {
             window,
             |pane, editor, event: &BlockEditorEvent, window, cx| match event {
                 BlockEditorEvent::Changed { .. } => {
-                    pane.text = editor.read(cx).source();
-                    pane.char_count = nonspace_char_count(&pane.text);
+                    let (struct_rev, caret_kind) = {
+                        let ed = editor.read(cx);
+                        (ed.structure_revision(), ed.model().block_kind_at_caret())
+                    };
+                    let structure_changed = struct_rev != pane.last_structure_revision;
+                    pane.last_structure_revision = struct_rev;
                     pane.source_needs_sync = true;
-                    pane.retain_mermaid_blocks(cx);
-                    pane.parse_outline();
+                    let was_dirty = pane.visual_text_dirty;
+                    pane.visual_text_dirty = true;
+                    if structure_changed || matches!(caret_kind, Some(BlockKind::CodeBlock)) {
+                        pane.retain_mermaid_blocks(cx);
+                    }
+                    if structure_changed || matches!(caret_kind, Some(BlockKind::Heading { .. })) {
+                        pane.sync_outline_from_visual(cx);
+                    }
                     pane.slash_index = 0;
                     pane.slash_scroll.set_offset(point(px(0.), px(0.)));
                     if let Some(dismissed) = &pane.dismissed_slash_prefix
@@ -1027,7 +1051,10 @@ impl MarkdownPane {
                     {
                         pane.dismissed_slash_prefix = None;
                     }
-                    cx.emit(MarkdownEvent::Change(pane.text.clone()));
+                    if !was_dirty {
+                        cx.emit(MarkdownEvent::VisualDirty);
+                    }
+                    pane.schedule_visual_sync(cx);
                     cx.notify();
                 }
                 BlockEditorEvent::SelectionChanged => {
@@ -1225,6 +1252,10 @@ impl MarkdownPane {
             export: Rc::new(RefCell::new(None)),
             export_width: px(0.),
             text,
+            visual_text_dirty: false,
+            outline_ranges_stale: false,
+            last_structure_revision: 0,
+            sync_debounce_task: Task::ready(()),
             char_count,
             path,
             project_root: None,
@@ -1349,10 +1380,11 @@ impl MarkdownPane {
                     .set_source(&self.text[..preview_end], cx)
                     .expect("Markdown preview parses with the configured GPUI extensions");
             });
+            self.last_structure_revision = self.visual_editor.read(cx).structure_revision();
             self.retain_mermaid_blocks(cx);
         }
         if !long {
-            self.parse_outline();
+            self.sync_outline_from_visual(cx);
             self.apply_pending_visual_jump(cx);
             return;
         }
@@ -1373,8 +1405,10 @@ impl MarkdownPane {
                     editor.set_model(model, cx);
                     editor.set_readonly(false, cx);
                 });
+                pane.last_structure_revision = pane.visual_editor.read(cx).structure_revision();
                 pane.retain_mermaid_blocks(cx);
                 pane.set_outline_headings(headings);
+                pane.outline_ranges_stale = false;
                 pane.reconcile_outline_state(cx);
                 pane.loading = None;
                 pane.apply_pending_visual_jump(cx);
@@ -1401,12 +1435,76 @@ impl MarkdownPane {
 
     fn parse_outline(&mut self) {
         self.set_outline_headings(Self::outline_headings(&self.text));
+        self.outline_ranges_stale = false;
+        self.clamp_outline_state();
+    }
+
+    /// Build outline headings directly from the visual editor's cached heading
+    /// blocks without serializing Markdown or running `comrak::parse_document`.
+    fn sync_outline_from_visual(&mut self, cx: &App) {
+        let summaries = self.visual_editor.read(cx).heading_summaries();
+        let headings = summaries
+            .into_iter()
+            .map(|(level, title)| {
+                let display_title = outline::clean_outline_title(&title);
+                OutlineHeading {
+                    range: 0..0,
+                    line: 0,
+                    level,
+                    title,
+                    display_title,
+                }
+            })
+            .collect();
+        self.set_outline_headings(headings);
+        self.outline_ranges_stale = true;
+        self.clamp_outline_state();
+    }
+
+    fn clamp_outline_state(&mut self) {
         let len = self.headings.len();
         self.outline_collapsed.retain(|&ix| ix < len);
         if self.active_heading.is_some_and(|ix| ix >= len) {
             self.active_heading = (len > 0).then_some(0);
         } else if self.active_heading.is_none() && len > 0 {
             self.active_heading = Some(0);
+        }
+    }
+
+    /// Schedule a debounced flush from the visual editor into `self.text` and Workspace.
+    fn schedule_visual_sync(&mut self, cx: &mut Context<Self>) {
+        self.sync_debounce_task = cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(Duration::from_millis(180)).await;
+            let _ = this.update(cx, |pane, cx| {
+                pane.flush_visual_text_and_emit(cx);
+            });
+        });
+    }
+
+    /// Materialize any pending visual edits into `self.text` and return the new text
+    /// without emitting `MarkdownEvent::Change` (used by Workspace flush boundaries).
+    pub fn flush_pending_text(&mut self, cx: &mut Context<Self>) -> Option<String> {
+        if !self.visual_text_dirty {
+            return None;
+        }
+        self.sync_debounce_task = Task::ready(());
+        self.visual_text_dirty = false;
+        self.text = self.visual_editor.read(cx).source();
+        self.char_count = nonspace_char_count(&self.text);
+        Some(self.text.clone())
+    }
+
+    fn flush_visual_text_and_emit(&mut self, cx: &mut Context<Self>) {
+        if let Some(text) = self.flush_pending_text(cx) {
+            cx.emit(MarkdownEvent::Change(text));
+            cx.notify();
+        }
+    }
+
+    fn ensure_outline_ranges(&mut self, cx: &mut Context<Self>) {
+        self.flush_visual_text_and_emit(cx);
+        if self.outline_ranges_stale {
+            self.parse_outline();
         }
     }
 
@@ -1487,8 +1585,12 @@ impl MarkdownPane {
         self.source
     }
 
-    pub fn source_text(&self) -> String {
-        self.text.clone()
+    pub fn source_text(&self, cx: &App) -> String {
+        if self.visual_text_dirty && !self.source {
+            self.visual_editor.read(cx).source()
+        } else {
+            self.text.clone()
+        }
     }
 
     pub fn selected_text_for_ai(&self, cx: &App) -> String {
@@ -1691,6 +1793,7 @@ impl MarkdownPane {
     }
 
     pub(crate) fn jump_to_kb_hit(&mut self, hit: &SearchHit, window: &mut Window, cx: &mut Context<Self>) {
+        self.ensure_outline_ranges(cx);
         if self.source {
             if self.source_editor.read(cx).is_loading_wrapped_value() {
                 self.pending_source_jump = Some(PendingSourceJump::KbHit(hit.clone()));
@@ -2446,6 +2549,7 @@ impl MarkdownPane {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let _ = self.flush_pending_text(cx);
         if self.text == text {
             return;
         }
@@ -2459,11 +2563,14 @@ impl MarkdownPane {
                 })
         });
         self.text = text.to_owned();
+        self.visual_text_dirty = false;
+        self.sync_debounce_task = Task::ready(());
         self.char_count = nonspace_char_count(text);
         self.source_needs_sync = true;
         self.pending_source_jump = None;
         if applied_in_place {
-            self.parse_outline();
+            self.last_structure_revision = self.visual_editor.read(cx).structure_revision();
+            self.sync_outline_from_visual(cx);
         } else {
             self.load_visual(true, cx);
         }
@@ -2528,8 +2635,20 @@ impl MarkdownPane {
         });
     }
 
-    pub(super) fn show_empty_templates(&self) -> bool {
-        !self.source && self.loading.is_none() && self.text.trim().is_empty()
+    pub(super) fn show_empty_templates(&self, cx: &App) -> bool {
+        if self.source || self.loading.is_some() {
+            return false;
+        }
+        let ed = self.visual_editor.read(cx);
+        let mut leaves = ed.model().document().leaves();
+        let Some(first) = leaves.next() else {
+            return true;
+        };
+        if leaves.next().is_some() {
+            return false;
+        }
+        matches!(first.kind(), BlockKind::Paragraph)
+            && first.text().is_some_and(|t| t.trim().is_empty())
     }
 
     pub(super) fn apply_empty_template(
@@ -2548,11 +2667,14 @@ impl MarkdownPane {
             Ok::<String, SharedString>(editor.source())
         });
         if let Ok(next_text) = synced {
+            self.visual_text_dirty = false;
+            self.sync_debounce_task = Task::ready(());
+            self.last_structure_revision = self.visual_editor.read(cx).structure_revision();
             self.text = next_text;
             self.char_count = nonspace_char_count(&self.text);
             self.source_needs_sync = true;
             self.retain_mermaid_blocks(cx);
-            self.parse_outline();
+            self.sync_outline_from_visual(cx);
             cx.emit(MarkdownEvent::Change(self.text.clone()));
             self.defer_focus_visual(window, cx);
             cx.notify();
@@ -2713,6 +2835,7 @@ impl MarkdownPane {
     }
 
     fn load_source(&mut self, preserve_viewport: bool, window: &mut Window, cx: &mut Context<Self>) {
+        self.ensure_outline_ranges(cx);
         self.source_editor.update(cx, |editor, cx| {
             if self.text.len() > PREVIEW_BYTES {
                 editor.set_value_wrapped_in_background(self.text.clone(), preserve_viewport, window, cx);
@@ -2732,6 +2855,7 @@ impl MarkdownPane {
         self.source = !self.source;
         if self.source {
             self.hovered_link = None;
+            self.ensure_outline_ranges(cx);
             if self.source_needs_sync {
                 self.load_source(false, window, cx);
             }

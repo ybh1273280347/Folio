@@ -48,6 +48,10 @@ impl DocumentBuffer {
         self.char_count
     }
 
+    pub(super) fn mark_dirty_pending(&mut self) {
+        self.dirty = true;
+    }
+
     pub(super) fn set_text(&mut self, text: String) {
         self.dirty = text != self.saved.text;
         self.char_count = nonspace_char_count(&text);

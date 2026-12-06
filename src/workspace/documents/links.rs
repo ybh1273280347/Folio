@@ -241,6 +241,7 @@ impl Workspace {
                 candidates.insert(file.path.clone());
             }
         }
+        self.flush_all_markdown_panes(cx);
         for (path, buffer) in self.documents.open_buffers() {
             if files::is_markdown(path) && buffer.is_dirty() {
                 candidates.insert(path.to_owned());

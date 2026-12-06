@@ -65,6 +65,7 @@ impl Workspace {
         }
         annotations::validate_create(&params)?;
         let snapshot = if path.extension().is_some_and(|e| e.eq_ignore_ascii_case("md")) {
+            self.flush_all_markdown_panes(cx);
             if let Some((_, buffer)) = self.documents.open_buffer_at(&path) {
                 if buffer.conflict().is_some() || buffer.is_deleted() {
                     return Err(Failure::new("document_conflict", crate::i18n::tags::ERR_ANN_DOC_CONFLICT.get()));
@@ -115,6 +116,7 @@ impl Workspace {
         }
         let (open_key, expected_revision) = match snapshot {
             Snapshot::Markdown { text, revision } => {
+                self.flush_all_markdown_panes(cx);
                 if let Some((key, buffer)) = self.documents.open_buffer_at(path) {
                     if buffer.text() != text || buffer.conflict().is_some() || buffer.is_deleted() {
                         return Err(Failure::new("document_changed", crate::i18n::tags::ERR_ANN_DOC_CHANGED.get()));

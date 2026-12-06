@@ -1323,6 +1323,26 @@ impl BlockEditorState {
             .and_then(|(_, blocks)| blocks.get(index).map(|(id, _)| *id))
     }
 
+    /// Document-order `(level, plain_text)` for every heading block, using the
+    /// structure-revision-cached heading block list (O(H) instead of O(N) re-parse).
+    pub fn heading_summaries(&self) -> Vec<(u8, String)> {
+        self.refresh_heading_blocks();
+        let headings = self.heading_blocks.borrow();
+        let blocks = &headings.as_ref().expect("heading cache refreshed").1;
+        let doc = &self.model.doc;
+        blocks
+            .iter()
+            .filter_map(|&(id, _)| {
+                let level = match doc.kind(id)? {
+                    BlockKindData::Heading { level } => *level,
+                    _ => return None,
+                };
+                let text = doc.leaf_text(id).unwrap_or_default().replace(super::inline::ATOM_CHAR, "");
+                Some((level, text))
+            })
+            .collect()
+    }
+
     /// 0-based index among all heading blocks of the section currently at or above
     /// `viewport_top + trigger_offset`.
     pub fn active_heading_index(&self, trigger_offset: Pixels) -> Option<usize> {

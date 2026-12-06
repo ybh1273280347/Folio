@@ -107,19 +107,19 @@ fn markdown_large_doc_perf_bench() {
     }
     let model_keystroke_avg = t1.elapsed() / iters as u32;
 
-    // 3. Serialization (`source()`) after single edit (20 iterations)
-    let ser_iters = 20usize;
+    // 3. Serialization (`source_snapshot()` / `source()`) after single edit (50 iterations)
+    let ser_iters = 50usize;
     let mut ser_total = Duration::ZERO;
     for _ in 0..ser_iters {
         model.insert_text("b", EditOrigin::Typing).unwrap();
         let ts = Instant::now();
-        let s = model.source();
+        let snap = model.source_snapshot();
         ser_total += ts.elapsed();
-        assert!(s.len() > bytes);
+        assert!(snap.text().len() > bytes);
     }
     let serialize_avg = ser_total / ser_iters as u32;
 
-    // 4. Legacy Folio host keystroke work (model.insert_text + source + char_count + comrak outline + mermaid scan)
+    // 4a. Legacy Folio host keystroke work (model.insert_text + source + char_count + comrak outline + mermaid scan)
     let host_iters = 10usize;
     let mut host_total = Duration::ZERO;
     for _ in 0..host_iters {
@@ -138,6 +138,30 @@ fn markdown_large_doc_perf_bench() {
     }
     let legacy_host_keystroke_avg = host_total / host_iters as u32;
 
+    // 4b. Optimized Folio host keystroke work (Stage 5 O(1) gated path: insert_text + structure_revision + caret kind)
+    let opt_host_iters = 200usize;
+    let mut last_struct_rev = model.structure_revision();
+    let t_opt = Instant::now();
+    for _ in 0..opt_host_iters {
+        model.insert_text("d", EditOrigin::Typing).unwrap();
+        let struct_rev = model.structure_revision();
+        let caret_kind = model.block_kind_at_caret();
+        let structure_changed = struct_rev != last_struct_rev;
+        last_struct_rev = struct_rev;
+        if structure_changed || matches!(caret_kind, Some(BlockKind::CodeBlock)) {
+            let _mermaids: Vec<_> = model
+                .document()
+                .leaves()
+                .filter(|b| b.code_language().is_some_and(|l| l.eq_ignore_ascii_case("mermaid")))
+                .map(|b| b.id())
+                .collect();
+        }
+        if structure_changed || matches!(caret_kind, Some(BlockKind::Heading { .. })) {
+            let _ = model.document().leaves().count();
+        }
+    }
+    let optimized_host_keystroke_avg = t_opt.elapsed() / opt_host_iters as u32;
+
     // 5. Undo + Redo round-trip (50 iterations)
     model.break_coalescing();
     model.insert_text("z", EditOrigin::Typing).unwrap();
@@ -149,11 +173,18 @@ fn markdown_large_doc_perf_bench() {
     }
     let undo_redo_time = tu.elapsed() / ur_iters as u32;
 
+    // 6. Correctness check: incremental cached `source()` round-trips identically to fresh parse+serialize
+    let cached_source = model.source();
+    let reparsed = BlockEditorModel::from_markdown(&cached_source, MarkdownExtensions::default())
+        .expect("cached serialized source reparses cleanly");
+    assert_eq!(reparsed.source(), cached_source);
+
     eprintln!("=== Markdown Perf Benchmark ({} build) ===", if cfg!(debug_assertions) { "DEBUG" } else { "RELEASE" });
     eprintln!("Doc: {} bytes, {} top blocks, {} leaves", bytes, top_blocks, leaf_count);
-    eprintln!("1. Cold import (from_markdown)         : {}", fmt_us(import_time));
-    eprintln!("2. Model keystroke (insert_text avg)   : {}", fmt_us(model_keystroke_avg));
-    eprintln!("3. Serialize after 1 edit (source avg) : {}", fmt_us(serialize_avg));
-    eprintln!("4. Legacy host keystroke (full pipe)   : {}", fmt_us(legacy_host_keystroke_avg));
-    eprintln!("5. Undo + Redo (1 step)                : {}", fmt_us(undo_redo_time));
+    eprintln!("1. Cold import (from_markdown)           : {}", fmt_us(import_time));
+    eprintln!("2. Model keystroke (insert_text avg)     : {}", fmt_us(model_keystroke_avg));
+    eprintln!("3. Serialize after 1 edit (snapshot avg) : {}", fmt_us(serialize_avg));
+    eprintln!("4a. Legacy host keystroke (full pipe)    : {}", fmt_us(legacy_host_keystroke_avg));
+    eprintln!("4b. Optimized host keystroke (O(1) pipe) : {}", fmt_us(optimized_host_keystroke_avg));
+    eprintln!("5. Undo + Redo (1 step avg)              : {}", fmt_us(undo_redo_time));
 }

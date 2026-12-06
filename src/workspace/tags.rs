@@ -361,6 +361,7 @@ impl Workspace {
                 continue;
             }
             let update = |text: &str| crate::markdown::frontmatter::update_tags_in_markdown(text, &before, &after);
+            self.flush_markdown_pane(path, cx);
             if let Some(buffer) = self.documents.open_buffer(path) {
                 if let Some(next_text) = update(buffer.text()) {
                     self.edit_document(path, next_text);

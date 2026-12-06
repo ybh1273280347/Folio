@@ -725,6 +725,7 @@ impl Workspace {
         self.right_panel.kb.search_error = None;
         cx.notify();
 
+        self.flush_all_markdown_panes(cx);
         let config = self.settings.rag.clone();
         let dirty_docs = self.dirty_rag_documents();
         let mut cache = self.rag_sync.kb_search_cache.clone();

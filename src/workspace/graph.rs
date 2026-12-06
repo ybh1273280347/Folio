@@ -324,6 +324,7 @@ impl Workspace {
             next
         };
 
+        self.flush_markdown_pane(source_rel, cx);
         if let Some(buffer) = self.documents.open_buffer(source_rel) {
             let was_dirty = buffer.is_dirty();
             let next_text = append_entry(buffer.text());

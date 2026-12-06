@@ -392,6 +392,38 @@ impl DocumentWatch {
 }
 
 impl Workspace {
+    /// Materialize any debounced visual Markdown edits for `path` into its shared `DocumentBuffer`.
+    pub(in crate::workspace) fn flush_markdown_pane(&mut self, path: &str, cx: &mut Context<Self>) {
+        let mut flushed = None;
+        for role in [PaneRole::Tab, PaneRole::Reading] {
+            if let Some(pane) = self
+                .documents
+                .markdown_panes
+                .get(&PaneKey::new(path, role))
+                .cloned()
+                && let Some(text) = pane.update(cx, |pane, cx| pane.flush_pending_text(cx))
+            {
+                flushed = Some(text);
+            }
+        }
+        if let Some(text) = flushed {
+            self.edit_document(path, text);
+        }
+    }
+
+    /// Materialize all debounced visual Markdown edits across open panes.
+    pub(in crate::workspace) fn flush_all_markdown_panes(&mut self, cx: &mut Context<Self>) {
+        let paths: Vec<String> = self
+            .documents
+            .markdown_panes
+            .keys()
+            .map(|key| key.path.clone())
+            .collect();
+        for path in paths {
+            self.flush_markdown_pane(&path, cx);
+        }
+    }
+
     /// Editable document panes and the plain editor submit to the shared draft.
     pub(super) fn edit_document(&mut self, path: &str, text: String) {
         let document = self.documents.open.get_mut(path).expect("editor owns an open document");
@@ -1068,6 +1100,7 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) -> io::Result<()> {
         let path = &key.path;
+        self.flush_markdown_pane(path, cx);
         let full = self.document_path(path);
         let kind = FileKind::for_open_path(Path::new(path));
         if !kind.is_text() {
@@ -1315,6 +1348,19 @@ impl Workspace {
                         pane.update(cx, |pane, cx| pane.focus(window, cx));
                     }
                 }
+                MarkdownEvent::VisualDirty => {
+                    let became_dirty = if let Some(document) = app.documents.open.get_mut(&file) {
+                        let was = document.buffer.is_dirty();
+                        document.buffer.mark_dirty_pending();
+                        document.last_edit = Instant::now();
+                        !was
+                    } else {
+                        false
+                    };
+                    if !became_dirty {
+                        return;
+                    }
+                }
                 MarkdownEvent::Change(text) => {
                     app.edit_document(&file, text.clone());
                 }
@@ -1406,6 +1452,7 @@ impl Workspace {
         overwrite: bool,
         cx: &mut Context<Self>,
     ) -> io::Result<bool> {
+        self.flush_markdown_pane(path, cx);
         let root = self.projects.directory().map(|project| PathBuf::from(&project.folder));
         let document = self.documents.open
             .get_mut(path)
@@ -1594,6 +1641,7 @@ impl Workspace {
         }
     }
     pub(super) fn save_all(&mut self, cx: &mut Context<Self>) -> bool {
+        self.flush_all_markdown_panes(cx);
         let paths: Vec<_> = self.documents.open
             .iter()
             .filter(|(_, document)| {
@@ -1724,6 +1772,7 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.flush_markdown_pane(path, cx);
         let other_panes = match role {
             PaneRole::Tab => &self.documents.reading_panes,
             PaneRole::Reading => &self.documents.tabs,
@@ -2093,6 +2142,7 @@ impl Workspace {
     }
 
     pub(super) fn rename_document(&mut self, key: &str, name: &str, window: &mut Window, cx: &mut Context<Self>) -> io::Result<()> {
+        self.flush_markdown_pane(key, cx);
         let old = self.document_path(key);
         if old.file_name().unwrap() == name { return Ok(()); }
         let parent = old.parent().unwrap();
