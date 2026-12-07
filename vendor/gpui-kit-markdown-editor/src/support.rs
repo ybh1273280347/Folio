@@ -187,17 +187,15 @@ impl Spring {
     }
 }
 
-/// Critically damped lens-focus viewport glide for smooth wheel notches and
-/// navigation jumps (outline, search, annotation, caret reveal).
-///
-/// `x(t) = to + (lead + carry * t) * e^(-rate * t)` preserves velocity across
-/// retargeting so rapid wheel ticks or arrow navigation never stutter.
+/// Viewport motion for smooth wheel notches and navigation jumps.
 #[derive(Clone, Debug, Default)]
 pub(crate) struct ViewportGlide {
     moving: bool,
+    wheel_motion: bool,
     to: f32,
     lead: f32,
     carry: f32,
+    wheel_velocity: f32,
     rate: f32,
     deadline: Duration,
     started: Option<std::time::Instant>,
@@ -212,8 +210,6 @@ impl ViewportGlide {
     pub(crate) const FOLLOW_DURATION: Duration = Duration::from_millis(210);
     /// Lens-focus pull for explicit jumps (outline, search, annotations).
     pub(crate) const JUMP_DURATION: Duration = Duration::from_millis(420);
-    /// Brisk critically-damped glide for discrete mouse-wheel notches.
-    pub(crate) const WHEEL_DURATION: Duration = Duration::from_millis(180);
 
     #[allow(dead_code)]
     pub(crate) fn is_moving(&self) -> bool {
@@ -254,6 +250,7 @@ impl ViewportGlide {
             }
         }
         self.moving = true;
+        self.wheel_motion = false;
         self.to = target;
         self.lead = lead;
         self.carry = carry;
@@ -263,8 +260,7 @@ impl ViewportGlide {
         self.last_applied = Some(current);
     }
 
-    /// Accumulates a discrete mouse-wheel delta onto the active target (or current
-    /// scroll offset if at rest) and glides smoothly within `[min_y, max_y]`.
+    /// Smooths discrete wheel input within `[min_y, max_y]`.
     pub(crate) fn wheel(
         &mut self,
         current: f32,
@@ -274,12 +270,44 @@ impl ViewportGlide {
         now: std::time::Instant,
     ) {
         self.sync_external(current);
-        let base = if self.moving { self.to } else { current };
+        // Keep pending distance only for same-direction wheel input. A reversal
+        // starts from the applied offset so old motion cannot delay the new direction.
+        let continuing = self.moving && self.wheel_motion && (self.to - current) * delta > 0.0;
+        let (start, base, inherited_velocity) = if continuing {
+            let (position, velocity, _) = self.sample(now);
+            (position.clamp(min_y, max_y), self.to, velocity)
+        } else {
+            (current, current, 0.0)
+        };
         let target = (base + delta).clamp(min_y, max_y);
-        if (target - current).abs() <= 0.25 && !self.moving {
+        if continuing && target == self.to {
             return;
         }
-        self.to(current, target, now, Self::WHEEL_DURATION);
+        if (target - current).abs() <= 0.25 {
+            self.cancel();
+            return;
+        }
+
+        // When ticks arrive faster than the viewport catches up, shorten the
+        // remaining motion in proportion to the backlog (one to three input deltas).
+        let pending = ((target - current).abs() / delta.abs()).clamp(1.0, 3.0);
+        self.deadline = Duration::from_secs_f32(0.110 - 0.0175 * (pending - 1.0));
+        self.moving = true;
+        self.wheel_motion = true;
+        self.to = target;
+        self.lead = start - target;
+        // Cubic Hermite reaches zero speed at the target. Starting at its maximum
+        // monotonic tangent gives a wheel notch an ease-out curve that responds
+        // immediately. Same-direction input carries only velocity toward its target.
+        let distance = (target - start).abs();
+        let max_velocity = 3.0 * distance / self.deadline.as_secs_f32();
+        self.wheel_velocity = if continuing {
+            (inherited_velocity * delta.signum()).clamp(0.0, max_velocity) * delta.signum()
+        } else {
+            max_velocity * delta.signum()
+        };
+        self.started = Some(now);
+        self.last_applied = Some(current);
     }
 
     /// Advances the glide to `now`, clamping to `[min_y, max_y]`.
@@ -321,12 +349,28 @@ impl ViewportGlide {
             .started
             .map(|s| now.saturating_duration_since(s))
             .unwrap_or_default();
+        if elapsed >= self.deadline {
+            return (self.to, 0.0, false);
+        }
         let t = elapsed.as_secs_f32();
+        if self.wheel_motion {
+            let duration = self.deadline.as_secs_f32();
+            let progress = t / duration;
+            let progress2 = progress * progress;
+            let progress3 = progress2 * progress;
+            let start = self.to + self.lead;
+            let offset = start * (2.0 * progress3 - 3.0 * progress2 + 1.0)
+                + self.wheel_velocity * duration * (progress3 - 2.0 * progress2 + progress)
+                + self.to * (-2.0 * progress3 + 3.0 * progress2);
+            let velocity = start * (6.0 * progress2 - 6.0 * progress) / duration
+                + self.wheel_velocity * (3.0 * progress2 - 4.0 * progress + 1.0)
+                + self.to * (-6.0 * progress2 + 6.0 * progress) / duration;
+            return (offset, velocity, true);
+        }
         let decay = (-self.rate * t).exp();
         let offset = (self.lead + self.carry * t) * decay;
         let velocity = (self.carry - self.rate * (self.lead + self.carry * t)) * decay;
-        if elapsed >= self.deadline
-            || (offset.abs() < Self::SETTLE_EPS && velocity.abs() < Self::STILL_EPS && !elapsed.is_zero())
+        if offset.abs() < Self::SETTLE_EPS && velocity.abs() < Self::STILL_EPS && !elapsed.is_zero()
         {
             return (self.to, 0.0, false);
         }

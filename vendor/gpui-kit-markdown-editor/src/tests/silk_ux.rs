@@ -51,6 +51,34 @@ fn viewport_glide_accumulates_wheel_and_yields_on_external_scroll() {
 }
 
 #[test]
+fn viewport_glide_reverses_from_applied_offset_before_old_target_is_reached() {
+    let t0 = Instant::now();
+    let mut glide = ViewportGlide::default();
+    glide.wheel(-250.0, -60.0, -500.0, 0.0, t0);
+    glide.wheel(-250.0, -60.0, -500.0, 0.0, t0);
+    let reverse_at = t0 + Duration::from_millis(16);
+    let (applied, _) = glide.step(-250.0, -500.0, 0.0, reverse_at, true);
+
+    glide.wheel(applied, 60.0, -500.0, 0.0, reverse_at);
+    let (next, moving) = glide.step(
+        applied,
+        -500.0,
+        0.0,
+        reverse_at + Duration::from_millis(16),
+        true,
+    );
+    assert!(moving && next > applied && next < applied + 60.0);
+    let (settled, moving) = glide.step(
+        next,
+        -500.0,
+        0.0,
+        reverse_at + Duration::from_millis(120),
+        true,
+    );
+    assert_eq!((settled, moving), (applied + 60.0, false));
+}
+
+#[test]
 fn undo_and_redo_report_affected_spans() {
     let mut m = model("alpha beta");
     caret_in(&mut m, 0, 5);
