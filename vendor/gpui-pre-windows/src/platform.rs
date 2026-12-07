@@ -8,7 +8,7 @@ use std::{
         Arc, Condvar, Mutex,
         atomic::{AtomicBool, Ordering},
     },
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use anyhow::{Context as _, Result, anyhow};
@@ -21,11 +21,12 @@ use windows::{
     UI::ViewManagement::UISettings,
     Win32::{
         Foundation::*,
-        Graphics::{Direct3D11::ID3D11Device, Gdi::*},
+        Graphics::{Direct3D11::ID3D11Device, Dxgi::IDXGIDevice3, Gdi::*},
         Security::Credentials::*,
         System::{
             Com::*,
             LibraryLoader::*,
+            Memory::{GetProcessHeap, HEAP_FLAGS, HeapCompact},
             Ole::*,
             Power::*,
             SystemInformation::*,
@@ -490,6 +491,9 @@ impl WindowsPlatform {
             .spawn(move || {
                 let vsync_provider = VSyncProvider::new();
                 const IDLE_POLL_INTERVAL: Duration = Duration::from_millis(500);
+                const IDLE_TRIM_DELAY: Duration = Duration::from_secs(2);
+                let mut last_activity = Instant::now();
+                let mut idle_trimmed = false;
                 loop {
                     let Some(all_windows_arc) = all_windows.upgrade() else {
                         break;
@@ -504,6 +508,18 @@ impl WindowsPlatform {
                         && !invalidate_devices.load(Ordering::Acquire)
                         && !any_frame_needed()
                     {
+                        if !idle_trimmed && last_activity.elapsed() >= IDLE_TRIM_DELAY {
+                            idle_trimmed = true;
+                            unsafe {
+                                PostMessageW(
+                                    Some(platform_window.as_raw()),
+                                    WM_GPUI_IDLE_TRIM,
+                                    WPARAM(validation_number),
+                                    LPARAM(0),
+                                )
+                            }
+                            .log_err();
+                        }
                         vsync_wake.wait(IDLE_POLL_INTERVAL);
                     }
                     if stop.load(Ordering::Acquire) {
@@ -522,6 +538,8 @@ impl WindowsPlatform {
                         }
                     }
                     if any_frame_needed() {
+                        last_activity = Instant::now();
+                        idle_trimmed = false;
                         let signal_source = vsync_provider.wait_for_vsync();
                         let signal_at = PlatformFrameSignal::capture(scheduler::Instant::now);
                         if stop.load(Ordering::Acquire) {
@@ -1325,7 +1343,8 @@ impl WindowsPlatformInner {
             | WM_GPUI_DOCK_MENU_ACTION
             | WM_GPUI_KEYBOARD_LAYOUT_CHANGED
             | WM_GPUI_DISPLAYS_CHANGED
-            | WM_GPUI_GPU_DEVICE_LOST => self.handle_gpui_events(msg, wparam, lparam),
+            | WM_GPUI_GPU_DEVICE_LOST
+            | WM_GPUI_IDLE_TRIM => self.handle_gpui_events(msg, wparam, lparam),
             WM_POWERBROADCAST => self.handle_power_broadcast(wparam, lparam),
             WM_DISPLAYCHANGE => self.handle_display_change(handle),
             WM_QUERYENDSESSION => Some(1),
@@ -1354,6 +1373,17 @@ impl WindowsPlatformInner {
             WM_GPUI_KEYBOARD_LAYOUT_CHANGED => self.handle_keyboard_layout_change(),
             WM_GPUI_DISPLAYS_CHANGED => self.handle_displays_changed(),
             WM_GPUI_GPU_DEVICE_LOST => self.handle_device_lost(lparam),
+            WM_GPUI_IDLE_TRIM => {
+                if let Some(devices) = self.state.directx_devices.borrow().as_ref()
+                    && let Ok(dxgi_device) = devices.device.cast::<IDXGIDevice3>()
+                {
+                    unsafe { dxgi_device.Trim() };
+                }
+                if let Ok(heap) = unsafe { GetProcessHeap() } {
+                    let _ = unsafe { HeapCompact(heap, HEAP_FLAGS(0)) };
+                }
+                Some(0)
+            }
             _ => unreachable!(),
         }
     }

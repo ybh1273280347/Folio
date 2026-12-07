@@ -17,7 +17,7 @@ use std::{
     io::{BufReader, Read, Seek},
     os::windows::fs::FileExt,
     path::{Path, PathBuf},
-    sync::{LazyLock, Mutex, OnceLock, TryLockError},
+    sync::{Mutex, OnceLock, TryLockError},
     time::{Duration, Instant},
 };
 
