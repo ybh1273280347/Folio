@@ -369,7 +369,7 @@ fn write(
                     grayscale,
                     ..
                 } => {
-                    let mut rgba = data.as_bytes(*frame).expect("painted image frame").to_vec();
+                    let mut rgba = data.copy_bytes(*frame).expect("painted image frame");
                     for pixel in rgba.chunks_exact_mut(4) {
                         pixel.swap(0, 2);
                         if *grayscale {

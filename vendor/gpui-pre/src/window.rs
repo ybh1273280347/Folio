@@ -5762,15 +5762,13 @@ impl Window {
         let tile = self
             .sprite_atlas
             .get_or_insert_with(params.into(), &mut || {
-                Ok(Some((
-                    data.size(frame_index),
-                    Cow::Borrowed(
-                        data.as_bytes(frame_index)
-                            .expect("It's the caller's job to pass a valid frame index"),
-                    ),
-                )))
-            })?
-            .expect("Callback above only returns Some");
+                Ok(data
+                    .upload_bytes(frame_index)
+                    .map(|bytes| (data.size(frame_index), bytes)))
+            })?;
+        let Some(tile) = tile else {
+            return Ok(());
+        };
 
         let visible_bounds_snapped = self.snap_bounds(visible_bounds);
 

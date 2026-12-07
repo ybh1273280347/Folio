@@ -82,6 +82,7 @@
 - **矢量 SVG 捕获**：增加 `VectorPaint::Svg` 与 `Window::paint_svg_document`，把图表 SVG 原文连同裁剪区域记录进文档捕获，供 PDF 用 `krilla-svg` 直接写成矢量图形与可选文字；不截图、不引入第二套排版。
 - **IME / 键盘活动透传**：为 `InputHandler`、`EntityInputHandler` 与 `PlatformInputHandler` 增加默认空实现的 `on_keyboard_activity` 钩子，供平台侧通知输入法按键活动以暂停光标闪烁。
 - **Arena 初始块瘦身与峰值回收**：将 `element_arena` 初始 chunk 调整为 256 KB、`event_arena` 调整为 64 KB，并在 `Arena::force_clear()` 结束帧清理时将多余峰值块截断至最多保留 2 个 chunk，消除长文档或导出后的永久峰值滞留。
+- **可重建 `RenderImage`（上传后释放 CPU 像素缓冲）**：为 `RenderImage` 新增 `new_rehydratable` / `upload_bytes` / `copy_bytes`，单帧大图（PDF 页面与高分辨率 SVG 光栅图）首次上传至 GPU 图集后立即释放 CPU 端 BGRA 副本，仅在设备丢失或 PDF 矢量捕获等极少数路径按回调透明重建。
 
 ## `gpui-pre-windows 0.3.15`
 

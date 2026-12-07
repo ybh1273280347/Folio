@@ -18,7 +18,6 @@ use gpui_kit::{
     div, img, point,
     prelude::FluentBuilder, px, *,
 };
-use image::Frame;
 
 use crate::theme::color as rgb;
 use super::viewport::{self, WHEEL_ZOOM_STEP, ZoomMode};
@@ -632,7 +631,7 @@ fn gpui_format_for_ext(ext: &str) -> Option<ImageFormat> {
     }
 }
 
-fn rasterize_svg_tree(tree: &usvg::Tree, density: f32) -> Result<Arc<RenderImage>, String> {
+fn rasterize_svg_bgra(tree: &usvg::Tree, density: f32) -> Result<(u32, u32, Vec<u8>), String> {
     let size = tree.size();
     let pixel_width = (size.width() * density).ceil().max(1.0) as u32;
     let pixel_height = (size.height() * density).ceil().max(1.0) as u32;
@@ -647,7 +646,15 @@ fn rasterize_svg_tree(tree: &usvg::Tree, density: f32) -> Result<Arc<RenderImage
     for pixel in bytes.chunks_exact_mut(4) {
         pixel.swap(0, 2);
     }
-    let image = image::RgbaImage::from_raw(pixel_width, pixel_height, bytes)
-        .ok_or_else(|| "Invalid SVG bitmap dimensions".to_owned())?;
-    Ok(Arc::new(RenderImage::new([Frame::new(image)])))
+    Ok((pixel_width, pixel_height, bytes))
+}
+
+fn rasterize_svg_tree(tree: &Arc<usvg::Tree>, density: f32) -> Result<Arc<RenderImage>, String> {
+    let (w, h, bytes) = rasterize_svg_bgra(tree, density)?;
+    let reload_tree = Arc::clone(tree);
+    Ok(Arc::new(RenderImage::new_rehydratable(w, h, bytes, move || {
+        rasterize_svg_bgra(&reload_tree, density)
+            .ok()
+            .map(|(_, _, b)| b)
+    })))
 }

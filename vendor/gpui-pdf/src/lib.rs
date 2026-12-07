@@ -155,11 +155,7 @@ pub fn page_dims(doc: &Document) -> Vec<(f32, f32)> {
     doc.pages().iter().map(|p| p.render_dimensions()).collect()
 }
 
-/// Rasterize a single page (0-based) of an already-parsed [`Document`] at `scale`
-/// (PDF point-size × this) to a BGRA `RenderImage` composited onto white. Higher
-/// scale = sharper but more memory; [`PdfView`] picks `scale` from the display's
-/// pixel ratio, zoom, and quality so pages are crisp without wasting memory.
-pub fn render_page(doc: &Document, idx: usize, scale: f32) -> Result<Arc<RenderImage>, String> {
+fn rasterize_page_bgra(doc: &Document, idx: usize, scale: f32) -> Result<(u32, u32, Vec<u8>), String> {
     let pixmaps = hayro::render_pdf(doc, scale, InterpreterSettings::default(), Some(idx..=idx))
         .ok_or_else(|| format!("render page {idx}"))?;
     let pixmap = pixmaps
@@ -184,8 +180,31 @@ pub fn render_page(doc: &Document, idx: usize, scale: f32) -> Result<Arc<RenderI
         out[2] = p[0].saturating_add(add); // R
         out[3] = 255;
     }
+    Ok((w, h, bgra))
+}
+
+/// Rasterize a single page (0-based) of an already-parsed [`Document`] at `scale`
+/// (PDF point-size × this) to a BGRA `RenderImage` composited onto white. Higher
+/// scale = sharper but more memory; [`PdfView`] picks `scale` from the display's
+/// pixel ratio, zoom, and quality so pages are crisp without wasting memory.
+pub fn render_page(doc: &Document, idx: usize, scale: f32) -> Result<Arc<RenderImage>, String> {
+    let (w, h, bgra) = rasterize_page_bgra(doc, idx, scale)?;
     let buf = RgbaImage::from_raw(w, h, bgra).ok_or_else(|| "bad pixel buffer".to_string())?;
     Ok(Arc::new(RenderImage::new(vec![Frame::new(buf)])))
+}
+
+fn render_page_rehydratable(
+    doc: &Arc<Document>,
+    idx: usize,
+    scale: f32,
+) -> Result<Arc<RenderImage>, String> {
+    let (w, h, bgra) = rasterize_page_bgra(doc, idx, scale)?;
+    let reload_doc = Arc::clone(doc);
+    Ok(Arc::new(RenderImage::new_rehydratable(w, h, bgra, move || {
+        rasterize_page_bgra(&reload_doc, idx, scale)
+            .ok()
+            .map(|(_, _, bytes)| bytes)
+    })))
 }
 
 /// True if a link/image `src` points at a PDF (by extension, case-insensitive).
@@ -2218,7 +2237,7 @@ impl PdfView {
             cx.spawn(async move |this, cx| {
                 let thumbnail = cx
                     .background_executor()
-                    .spawn(async move { render_page(&pdf, index, scale) })
+                    .spawn(async move { render_page_rehydratable(&pdf, index, scale) })
                     .await;
                 let _ = this.update(cx, |this, cx| {
                     if this.document_generation != generation {
@@ -2532,7 +2551,7 @@ impl PdfView {
             cx.spawn(async move |this, cx| {
                 let page = cx
                     .background_executor()
-                    .spawn(async move { render_page(&pdf, i, scale).ok() })
+                    .spawn(async move { render_page_rehydratable(&pdf, i, scale).ok() })
                     .await;
                 let _ = this.update(cx, |this, cx| {
                     // Store only if still wanted: same generation (scale unchanged)
