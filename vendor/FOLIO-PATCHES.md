@@ -73,7 +73,7 @@
   - 拆分 `EditorDocument::structure_revision` 与 `revision`，并记录非结构编辑叶节点清单；纯文本输入跳过全文结构校验 `normalize` 与 `walk_leaves`，`first_caret`/`last_caret` 走 $O(1)$ 索引；`InlineText::replace`/`pieces`/`plain`/`normalize` 补齐无分配原地快路径与游标查找。
   - `ProjectionCache` 改为按视口按需懒投影并设 192 块 LRU 淘汰上限（同步裁剪 `NodeCache` 离屏子块缓存），`UnitDesc` 与 `FlowPosition` 直接按 `EditorDocument::kind` 构建无需预投影全文；PDF 导出路径使用临时 `NodeCache` 避免污染交互缓存。`HeightIndex` 与 `UnitDesc` 按结构版本缓存，纯文本编辑无需重建单元。
   - `BlockEditor::render` 先计算视口与钉住单元 `wanted`，按实际列表分块和折叠动画注册 fold/code/table/atom surfaces；`into_frame` 与 `EditorRoot::prepaint` 仅对可见表格构建几何；`FrameLayout` 按帧缓存 $O(V)$ `handle_targets` 消除鼠标移动分配。实时大纲从实际受影响的叶块判断是否更新，标题摘要保留行内公式和图片替代文本。
-  - 消除 `parse_document` 重复解析与无 `<details` 时的 `details_tags` 全文 `to_mdast`，`normalize_math_cow` 对纯 `$...$` 零拷贝直通；修复有序列表项双倍序列化，新增 `BlockSourceCache` 按顶层块 `block_revision` 增量拼接序列化结果。
+  - 消除 `parse_document` 重复解析与无 `<details` 时的 `details_tags` 全文 `to_mdast`，在导入完成后提前释放中间 `BlockNode` 树再写入 `EditorDocument`，并提供 `BlockEditorState::clear_projection_cache` 供隐藏标签页立即回收块投影缓存；`normalize_math_cow` 对纯 `$...$` 零拷贝直通；修复有序列表项双倍序列化，新增 `BlockSourceCache` 按顶层块 `block_revision` 增量拼接序列化结果。
 
 ## `gpui-pre 0.3.15`
 
@@ -82,7 +82,7 @@
 - **矢量 SVG 捕获**：增加 `VectorPaint::Svg` 与 `Window::paint_svg_document`，把图表 SVG 原文连同裁剪区域记录进文档捕获，供 PDF 用 `krilla-svg` 直接写成矢量图形与可选文字；不截图、不引入第二套排版。
 - **IME / 键盘活动透传**：为 `InputHandler`、`EntityInputHandler` 与 `PlatformInputHandler` 增加默认空实现的 `on_keyboard_activity` 钩子，供平台侧通知输入法按键活动以暂停光标闪烁。
 - **Arena 初始块瘦身与峰值回收**：将 `element_arena` 初始 chunk 调整为 256 KB、`event_arena` 调整为 64 KB，并在 `Arena::force_clear()` 结束帧清理时将多余峰值块截断至最多保留 2 个 chunk，消除长文档或导出后的永久峰值滞留。
-- **可重建 `RenderImage`（上传后释放 CPU 像素缓冲）**：为 `RenderImage` 新增 `new_rehydratable` / `upload_bytes` / `copy_bytes`，单帧大图（PDF 页面与高分辨率 SVG 光栅图）首次上传至 GPU 图集后立即释放 CPU 端 BGRA 副本，仅在设备丢失或 PDF 矢量捕获等极少数路径按回调透明重建。
+- **可重建 `RenderImage`（上传后释放 CPU 像素缓冲）**：为 `RenderImage` 新增 `new_rehydratable` / `upload_bytes` / `copy_bytes`，并在 `ImageAssetLoader::load_cover`（工作区壁纸）及 `ImageAssetLoader::load`（≥64 KB 本地单帧静态图）接入，连同 PDF 页面、SVG 光栅图与静态看图在首次上传至 GPU 图集后立即释放 CPU 端 BGRA 副本，仅在设备丢失或 PDF 矢量捕获等极少数路径按回调透明重建。
 
 ## `gpui-pre-windows 0.3.15`
 
@@ -90,7 +90,7 @@
 - **文件剪贴板句柄透传**：读取文件剪贴板时将 `CF_HDROP` 句柄直接传给 `DragQueryFileW`，供资源管理器文件粘贴使用。
 - **IME 按键活动通知**：在 `WM_KEYDOWN`/`WM_KEYUP` 遇到 `VK_PROCESSKEY` 以及 `WM_IME_COMPOSITION` 时调用 `on_keyboard_activity`，避免中文输入法拼写期间光标继续闪烁。
 - **抓手光标映射与拖拽即时刷新**：在 `load_cursor` 中将 `CursorStyle::OpenHand` 与 `CursorStyle::ClosedHand` 映射为 Windows 系统手形光标 `IDC_HAND`；修复 `handle_cursor_changed` 仅在显隐切换时才调用 `SetCursor` 的问题，窗口悬停期间光标类型变化立即生效（解决右键/左键拖拽期间 `WM_SETCURSOR` 被抑制导致光标不切换的问题）。
-- **GPU 选卡策略、双缓冲交换链、D16 深度缓冲、512 初始图集与按需 VSync**：`directx_devices` 默认遵循 Windows 系统 GPU 路由（`DXGI_GPU_PREFERENCE_UNSPECIFIED`，跳过软渲染器，支持 `GPUI_GPU_PREFERENCE=minimum_power|high_performance` 覆盖）；`directx_renderer` 将 `BUFFER_COUNT` 从 3 降至 2、默认采用 `DXGI_FORMAT_D16_UNORM` 深度缓冲（单帧 quad ≥ 32,767 自动升级 `D32_FLOAT`）并在窗口最小化时调用 `IDXGIDevice3::Trim()`；`directx_atlas` 将 `DEFAULT_ATLAS_SIZE` 降至 `512×512`；为 `WindowsWindow` 实现 `frame_waker` 与 `schedule_frame`，将 `VSyncProvider` 线程改为基于 `VsyncWake` 条件变量的按需唤醒。
+- **GPU 选卡策略、双缓冲交换链、D16 深度缓冲、512 初始图集与按需 VSync**：`directx_devices` 默认遵循 Windows 系统 GPU 路由（`DXGI_GPU_PREFERENCE_UNSPECIFIED`，跳过软渲染器，支持 `GPUI_GPU_PREFERENCE=minimum_power|high_performance` 覆盖）；`directx_renderer` 将 `BUFFER_COUNT` 从 3 降至 2、交换模式改用 `DXGI_SWAP_EFFECT_FLIP_DISCARD`、默认采用 `DXGI_FORMAT_D16_UNORM` 深度缓冲（单帧 quad ≥ 32,767 自动升级 `D32_FLOAT`）并在窗口最小化时调用 `IDXGIDevice3::Trim()`；`directx_atlas` 将 `DEFAULT_ATLAS_SIZE` 降至 `512×512`；为 `WindowsWindow` 实现 `frame_waker` 与 `schedule_frame`，将 `VSyncProvider` 线程改为基于 `VsyncWake` 条件变量的按需唤醒，并在窗口完全空闲 2 秒后通过 `WM_GPUI_IDLE_TRIM` 在 UI 线程执行一次性的 `IDXGIDevice3::Trim()` 与 `HeapCompact(GetProcessHeap(), 0)` 回收驱动暂存池与已释放堆页。
 
 ## `gpui-pdf`
 
