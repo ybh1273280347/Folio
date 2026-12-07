@@ -55,20 +55,20 @@ impl VsyncWake {
     }
 
     pub(crate) fn wake(&self) {
-        let mut pending = self.pending.lock().unwrap_or_else(|e| e.into_inner());
+        let mut pending = self.pending.lock().expect("vsync wake lock");
         if !*pending {
             *pending = true;
-            self.condvar.notify_one();
+            self.condvar.notify_all();
         }
     }
 
     pub(crate) fn wait(&self, timeout: Duration) -> bool {
-        let mut pending = self.pending.lock().unwrap_or_else(|e| e.into_inner());
+        let mut pending = self.pending.lock().expect("vsync wake lock");
         if !*pending {
             let (guard, _) = self
                 .condvar
                 .wait_timeout(pending, timeout)
-                .unwrap_or_else(|e| e.into_inner());
+                .expect("vsync wake lock");
             pending = guard;
         }
         let was_pending = *pending;
@@ -525,9 +525,8 @@ impl WindowsPlatform {
                     if stop.load(Ordering::Acquire) {
                         break;
                     }
-                    if check_device_lost(&directx_device.device)
-                        || invalidate_devices.fetch_and(false, Ordering::Acquire)
-                    {
+                    let invalidated = invalidate_devices.swap(false, Ordering::AcqRel);
+                    if invalidated || check_device_lost(&directx_device.device) {
                         if let Err(err) = handle_gpu_device_lost(
                             &mut directx_device,
                             platform_window.as_raw(),
@@ -1374,8 +1373,13 @@ impl WindowsPlatformInner {
             WM_GPUI_DISPLAYS_CHANGED => self.handle_displays_changed(),
             WM_GPUI_GPU_DEVICE_LOST => self.handle_device_lost(lparam),
             WM_GPUI_IDLE_TRIM => {
-                if let Some(devices) = self.state.directx_devices.borrow().as_ref()
-                    && let Ok(dxgi_device) = devices.device.cast::<IDXGIDevice3>()
+                let Some(_guard) = self.state.draw_coordinator.try_begin_draw() else {
+                    return Some(0);
+                };
+                let device = self.state.directx_devices.borrow().as_ref()
+                    .map(|devices| devices.device.clone());
+                if let Some(device) = device
+                    && let Ok(dxgi_device) = device.cast::<IDXGIDevice3>()
                 {
                     unsafe { dxgi_device.Trim() };
                 }
@@ -1927,7 +1931,11 @@ fn handle_gpu_device_lost(
     }
 
     if let Some(all_windows) = all_windows.upgrade() {
-        for window in all_windows.read().iter() {
+        // SendMessageW waits for the UI thread, which may be closing a window
+        // and need the write side of this lock before it can dispatch messages.
+        let windows: SmallVec<[SafeHwnd; 4]> =
+            all_windows.read().iter().map(|window| window.handle).collect();
+        for window in windows {
             unsafe {
                 SendMessageW(
                     window.as_raw(),
@@ -1940,12 +1948,13 @@ fn handle_gpu_device_lost(
         std::thread::sleep(std::time::Duration::from_millis(200));
         for window in all_windows.read().iter() {
             unsafe {
-                SendMessageW(
-                    window.as_raw(),
+                PostMessageW(
+                    Some(window.as_raw()),
                     WM_GPUI_FORCE_UPDATE_WINDOW,
-                    Some(WPARAM(validation_number)),
-                    None,
-                );
+                    WPARAM(validation_number),
+                    LPARAM(0),
+                )
+                .log_err();
             }
         }
     }

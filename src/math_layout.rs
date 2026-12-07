@@ -73,7 +73,7 @@ pub fn register_font(selected: MathFont, cx: &App) {
 /// Parse each font once per worker, rather than once per formula.
 /// CJK fallback glyph metrics are cached per `(FontId, char)` while raw fallback
 /// font bytes (which can be 15-25 MB for CJK `.ttc` collections) are released
-/// immediately after each `typeset` call.
+/// when the worker has drained its current queue of formulas.
 pub struct Typesetter {
     text_system: Arc<TextSystem>,
     fonts: HashMap<(&'static str, FontId), latex_rust::MathFont>,
@@ -88,6 +88,13 @@ impl Typesetter {
             fallback_metrics: Arc::new(Mutex::new(HashMap::new())),
             active_fallback_faces: Arc::new(Mutex::new(HashMap::new())),
         }
+    }
+
+    pub(crate) fn release_fallback_faces(&mut self) {
+        self.active_fallback_faces
+            .lock()
+            .expect("active fallback faces lock")
+            .clear();
     }
 
     pub fn typeset(
@@ -119,8 +126,7 @@ impl Typesetter {
                 {
                     return Ok(cached);
                 }
-                // Load the exact face and collection index only for cache misses;
-                // cleared immediately when `typeset` returns.
+                // Load the exact face and collection index only for cache misses.
                 let mut faces = active_faces.lock().expect("active fallback faces lock");
                 let entry = faces.entry(fallback).or_insert_with(|| {
                     text_system
@@ -168,12 +174,7 @@ impl Typesetter {
         } else {
             latex_rust::MathStyle::Text
         };
-        let boxed_result = latex_rust::layout(&ast, &self.fonts[&font_key], style);
-        self.active_fallback_faces
-            .lock()
-            .expect("active fallback faces lock")
-            .clear();
-        let boxed = boxed_result?;
+        let boxed = latex_rust::layout(&ast, &self.fonts[&font_key], style)?;
         let mut layout = MathLayout {
             font: selected,
             fallback_font: fallback,

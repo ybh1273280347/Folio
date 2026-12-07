@@ -421,7 +421,7 @@ struct SourceEditorState {
 }
 
 pub struct MarkdownPane {
-    export: Rc<RefCell<Option<pdf::ExportRequest>>>,
+    export: Rc<RefCell<Option<(pdf::ExportRequest, crate::math::MathExport)>>>,
     export_width: Pixels,
     text: String,
     /// True when the visual editor has uncommitted edits not yet serialized into `text`.
@@ -591,6 +591,7 @@ impl MarkdownPane {
         let request = self.export.clone();
         let editor = self.visual_editor.clone();
         let math = self.math.clone();
+        let layout_math = math.clone();
         let width = self.export_width;
         let mermaid = self.mermaid.clone();
         Some(
@@ -604,6 +605,7 @@ impl MarkdownPane {
                 .child(
                     canvas(
                         move |_, window, cx| {
+                            let math_revision = layout_math.read(cx).revision();
                             let padding = gpui::rems(1.5).to_pixels(window.rem_size());
                             let content = BlockEditor::document(&editor, width - padding * 2., window, cx);
                             let background: Hsla = gpui_kit::rgb(crate::theme::palette().surface).into();
@@ -622,9 +624,9 @@ impl MarkdownPane {
                             });
                             // Keep the page background tied to these paint operations;
                             // the worker thread cannot read the UI thread's theme palette.
-                            (element, size, background)
+                            (element, size, background, math_revision)
                         },
-                        move |_, (mut element, size, background), window, cx| {
+                        move |_, (mut element, size, background, math_revision), window, cx| {
                             let bounds = Bounds::new(Point::default(), size);
                             let ops = window.with_document_mask(bounds, |window| {
                                 window.capture_vectors(|window| element.paint(window, cx))
@@ -633,10 +635,11 @@ impl MarkdownPane {
                                 .borrow()
                                 .as_ref()
                                 .expect("one export")
+                                .0
                                 .cancelled
                                 .load(std::sync::atomic::Ordering::Relaxed);
                             if !cancelled
-                                && (!math.read(cx).is_idle()
+                                && (!math.read(cx).is_idle_at(math_revision)
                                     || !mermaid.read(cx).is_idle()
                                     || ops.iter().any(|op| matches!(op, VectorPaint::PendingImage)))
                             {
@@ -647,7 +650,9 @@ impl MarkdownPane {
                             } else {
                                 pdf::fonts(&ops, cx)
                             };
-                            let request = request.borrow_mut().take().expect("one export request");
+                            let (request, math_export) =
+                                request.borrow_mut().take().expect("one export request");
+                            drop(math_export);
                             std::thread::spawn(move || {
                                 pdf::publish(request, ops, size, background, faces)
                             });
@@ -667,7 +672,7 @@ impl MarkdownPane {
         if self.source {
             self.load_visual(false, cx);
         }
-        *self.export.borrow_mut() = Some(request);
+        *self.export.borrow_mut() = Some((request, self.math.read(cx).begin_export()));
         self.export_width = if self.settings.line_width_limited {
             self.scroll.bounds().size.width.min(px(850.))
         } else {
@@ -1170,7 +1175,12 @@ impl MarkdownPane {
         let math_subscription =
             cx.subscribe_in(&math, window, |pane, _, event: &MathReady, window, cx| {
                 match event {
-                    MathReady::Ready => pane.visual_editor.update(cx, |_, cx| cx.notify()),
+                    MathReady::Ready => {
+                        pane.visual_editor.update(cx, |_, cx| cx.notify());
+                        if pane.export.borrow().is_some() {
+                            cx.notify();
+                        }
+                    }
                     MathReady::Edit { id, latex, display } => {
                         let selected = pane.visual_editor.update(cx, |editor, cx| {
                             editor.select_custom_node(|node| formula_id(node) == Some(*id), cx)
@@ -2947,11 +2957,11 @@ impl MarkdownPane {
             }
             source_editor.update(cx, |editor, cx| editor.focus(window, cx));
         } else {
-            if let Some(source) = self.source_state.take() {
+            // Keep the editor once opened: the rope, undo history, selection and
+            // viewport are source-mode state and cannot be restored from Markdown text.
+            if let Some(source) = &self.source_state {
                 source.editor.update(cx, |editor, _| editor.cancel_background_wrap());
             }
-            self.source_needs_sync = true;
-            self.source_heading_highlight_timer = Task::ready(());
             self.pending_source_jump = None;
             if self.visual_needs_sync {
                 self.load_visual(false, cx);

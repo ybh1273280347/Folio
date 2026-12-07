@@ -105,8 +105,10 @@ impl DirectManipulationHandler {
             if GetPointerType(pointer_id, &mut pointer_type).is_ok() && pointer_type == PT_TOUCHPAD
             {
                 self.active.set(true);
-                self.viewport.SetContact(pointer_id).log_err();
-                return true;
+                if self.viewport.SetContact(pointer_id).log_err().is_some() {
+                    return true;
+                }
+                self.active.set(false);
             }
         }
         false
@@ -234,12 +236,10 @@ impl IDirectManipulationViewportEventHandler_Impl for DirectManipulationEventHan
             self.end_gesture();
         }
 
-        if current == DIRECTMANIPULATION_RUNNING || current == DIRECTMANIPULATION_INERTIA {
-            self.active.set(true);
-        }
+        self.active
+            .set(current == DIRECTMANIPULATION_RUNNING || current == DIRECTMANIPULATION_INERTIA);
 
         if current == DIRECTMANIPULATION_READY {
-            self.active.set(false);
             self.end_gesture();
 
             // Reset the content transform so the viewport is ready for the next gesture.

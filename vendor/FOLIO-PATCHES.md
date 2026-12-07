@@ -15,6 +15,7 @@
 - **CJK 标点强调解析兼容**：在 `text/format/markdown.rs` 的 `parse` 中新增 `fix_cjk_emphasis` AST 后处理（在 `markdown::to_mdast` 之后执行，自动避开代码块、行内代码、数学公式、HTML、链接和显式反斜杠转义），使既有文档或 AI 输出的 `**定理：**在`、`在**（定理）**` 等含中文/Unicode 标点的 `**`/`~~` 正确解析为强调，避免被当作字面星号并在保存时被转义为 `\*\*`。
 - **关闭 vendored crate 编译警告**：在 vendored crate 的 Cargo 清单中关闭该 crate 的编译警告。
 - **与 `gpui-kit-markdown-editor` 协同项**（详见下节协同说明）：列表分组与容器留白、行内代码与标记底色淡化、行内图片选区与等比缩放、全局平滑光标 `SmoothCaretSettings` / `SmoothCaretMotion`。
+- **按需投影的块间距**：`FlowPosition::from_prev` 接收前一个可见块的类型，供块编辑器在不投影离屏块的情况下计算间距。
 
 ## `gpui-kit-markdown-editor`
 
@@ -74,6 +75,7 @@
   - `ProjectionCache` 改为按视口按需懒投影并设 192 块 LRU 淘汰上限（同步裁剪 `NodeCache` 离屏子块缓存），`UnitDesc` 与 `FlowPosition` 直接按 `EditorDocument::kind` 构建无需预投影全文；PDF 导出路径使用临时 `NodeCache` 避免污染交互缓存。`HeightIndex` 与 `UnitDesc` 按结构版本缓存，纯文本编辑无需重建单元。
   - `BlockEditor::render` 先计算视口与钉住单元 `wanted`，按实际列表分块和折叠动画注册 fold/code/table/atom surfaces；`into_frame` 与 `EditorRoot::prepaint` 仅对可见表格构建几何；`FrameLayout` 按帧缓存 $O(V)$ `handle_targets` 消除鼠标移动分配。实时大纲从实际受影响的叶块判断是否更新，标题摘要保留行内公式和图片替代文本。
   - 消除 `parse_document` 重复解析与无 `<details` 时的 `details_tags` 全文 `to_mdast`，在导入完成后提前释放中间 `BlockNode` 树再写入 `EditorDocument`，并提供 `BlockEditorState::clear_projection_cache` 供隐藏标签页立即回收块投影缓存；`normalize_math_cow` 对纯 `$...$` 零拷贝直通；修复有序列表项双倍序列化，新增 `BlockSourceCache` 按顶层块 `block_revision` 增量拼接序列化结果。
+- **可视编辑器光标停帧**：呼吸重绘间隔为 50 ms，静止 6 秒后常亮，输入或重新获得焦点时启动下一轮。
 
 ## `gpui-pre 0.3.15`
 
@@ -82,7 +84,7 @@
 - **矢量 SVG 捕获**：增加 `VectorPaint::Svg` 与 `Window::paint_svg_document`，把图表 SVG 原文连同裁剪区域记录进文档捕获，供 PDF 用 `krilla-svg` 直接写成矢量图形与可选文字；不截图、不引入第二套排版。
 - **IME / 键盘活动透传**：为 `InputHandler`、`EntityInputHandler` 与 `PlatformInputHandler` 增加默认空实现的 `on_keyboard_activity` 钩子，供平台侧通知输入法按键活动以暂停光标闪烁。
 - **Arena 初始块瘦身与峰值回收**：将 `element_arena` 初始 chunk 调整为 256 KB、`event_arena` 调整为 64 KB，并在 `Arena::force_clear()` 结束帧清理时将多余峰值块截断至最多保留 2 个 chunk，消除长文档或导出后的永久峰值滞留。
-- **可重建 `RenderImage`（上传后释放 CPU 像素缓冲）**：为 `RenderImage` 新增 `new_rehydratable` / `upload_bytes` / `copy_bytes`，并在 `ImageAssetLoader::load_cover`（工作区壁纸）及 `ImageAssetLoader::load`（≥64 KB 本地单帧静态图）接入，连同 PDF 页面、SVG 光栅图与静态看图在首次上传至 GPU 图集后立即释放 CPU 端 BGRA 副本，仅在设备丢失或 PDF 矢量捕获等极少数路径按回调透明重建。
+- **可重建 `RenderImage`**：普通图片和可重建图片共用图集 ID 分配器。PDF 页与看图器 SVG 从已解析的源重建，工作区栅格壁纸、静态看图和 ≥64 KiB 的本地单帧图片在编码源比像素小时保留原始字节。首次上传释放 BGRA。设备恢复或 PDF 导出使用同一份源数据，重建失败记录一次并停止尝试。
 
 ## `gpui-pre-windows 0.3.15`
 
@@ -90,7 +92,9 @@
 - **文件剪贴板句柄透传**：读取文件剪贴板时将 `CF_HDROP` 句柄直接传给 `DragQueryFileW`，供资源管理器文件粘贴使用。
 - **IME 按键活动通知**：在 `WM_KEYDOWN`/`WM_KEYUP` 遇到 `VK_PROCESSKEY` 以及 `WM_IME_COMPOSITION` 时调用 `on_keyboard_activity`，避免中文输入法拼写期间光标继续闪烁。
 - **抓手光标映射与拖拽即时刷新**：在 `load_cursor` 中将 `CursorStyle::OpenHand` 与 `CursorStyle::ClosedHand` 映射为 Windows 系统手形光标 `IDC_HAND`；修复 `handle_cursor_changed` 仅在显隐切换时才调用 `SetCursor` 的问题，窗口悬停期间光标类型变化立即生效（解决右键/左键拖拽期间 `WM_SETCURSOR` 被抑制导致光标不切换的问题）。
-- **GPU 选卡策略、双缓冲交换链、D16 深度缓冲、512 初始图集与按需 VSync**：`directx_devices` 默认遵循 Windows 系统 GPU 路由（`DXGI_GPU_PREFERENCE_UNSPECIFIED`，跳过软渲染器，支持 `GPUI_GPU_PREFERENCE=minimum_power|high_performance` 覆盖）；`directx_renderer` 将 `BUFFER_COUNT` 从 3 降至 2、交换模式改用 `DXGI_SWAP_EFFECT_FLIP_DISCARD`、默认采用 `DXGI_FORMAT_D16_UNORM` 深度缓冲（单帧 quad ≥ 32,767 自动升级 `D32_FLOAT`）并在窗口最小化时调用 `IDXGIDevice3::Trim()`；`directx_atlas` 将 `DEFAULT_ATLAS_SIZE` 降至 `512×512`；为 `WindowsWindow` 实现 `frame_waker` 与 `schedule_frame`，将 `VSyncProvider` 线程改为基于 `VsyncWake` 条件变量的按需唤醒，并在窗口完全空闲 2 秒后通过 `WM_GPUI_IDLE_TRIM` 在 UI 线程执行一次性的 `IDXGIDevice3::Trim()` 与 `HeapCompact(GetProcessHeap(), 0)` 回收驱动暂存池与已释放堆页。
+- **GPU 选卡与缓冲**：默认遵循 Windows GPU 路由，跳过软件适配器，支持 `GPUI_GPU_PREFERENCE=minimum_power|high_performance`。交换链使用双缓冲，HWND 路径用 `FLIP_DISCARD`，DirectComposition 用 `FLIP_SEQUENTIAL`。深度缓冲初始为 D16，单帧 quad ≥ 32,767 时升为 D32 并用到渲染器重建。图集初始为 512 × 512。
+- **按需 VSync 与回收**：`WindowsWindow` 经 `frame_waker` / `schedule_frame` 请求帧，`VSyncProvider` 用条件变量等待，空闲时以 500 ms 检查设备和窗口可见性。绘制前消费本次 `WM_PAINT`，绘制期间到达的失效请求保留到下一帧。DirectManipulation 在触控板接触和惯性阶段持续申请帧。最小化与空闲回收避开 `draw_window` 的绘制与提交阶段，空闲约 2 秒后由平台窗口调用 `IDXGIDevice3::Trim()` 和 `HeapCompact`。
+- **设备恢复**：向 UI 线程发送设备丢失通知前释放窗口表读锁。窗口收到通知后请求绘制，在下一次绘制时重建渲染器。
 
 ## `gpui-pdf`
 
@@ -100,7 +104,7 @@
 - **工具栏去重与瘦身**：移除 `pdf-toolbar` 中与宿主标签栏/分屏栏重复的文件名以及与页码框重复的 `· N pages` 文本，扩展 `PdfStyle` 透传 Folio 主题色与浮层阴影，顶部工具栏、查找浮条、选区胶囊（含下挂荧光选色卡）及正文批注角标全面统一为 Lucide 图标与 Markdown 同款纸墨视觉语言。
 - **悬停触发显隐滚动条**：主 PDF 滚动条与左侧导航栏滚动条默认隐藏，鼠标移入右侧滚动条感应带（`16px`）或正在拖拽滑块时显示。
 - **对齐 Folio 全局设计语言的阅读区重构**：移除顶部工具栏、左悬浮胶囊与右窄轨，保留浅灰底板（`PdfStyle::canvas_bg`）+ 纸张柔和投影（`page_shadow`）；新增对齐 Canvas/Image 的右下角悬浮控制胶囊（`[ < 页码 > | − 适应页面% + | 100% ]`，默认 `100%` 缩放，移除适应宽度；页码热区支持鼠标滚轮/触控板逐页翻页）；左侧统一为 Markdown 同款可折叠树形大纲面板，支持在「目录大纲」与「页面缩略图」双视图间切换并随滚动高亮当前章节；鼠标交互零模式切换：文字上左键拖拽划词、`PageText::hits_text` 判定空白处左键拖拽直接矩形框选（`Alt+左键` 仍可在文字上强制框选）、右键拖拽平移页面。
-- **PDF 内存与显存收紧**：将预渲染页窗 `MARGIN` 从 3 收紧至 1，并按当前页优先顺序限制后台光栅化并发数为 1（压低 `hayro` 并发峰值堆内存）；文档解析完成后立即释放仅用于密码解锁的 `bytes` 副本；非搜索状态下自动淘汰远离视口的 `page_text` 文本层缓存。
+- **PDF 内存与显存收紧**：预渲染页窗 `MARGIN` 为 1。每个视图一次只光栅化一张正文页，当前页优先，旧视口的任务仍占用额度。目录等跳转在预绘制时提交滚动偏移，偏移或视口变化时续帧更新页窗。正文和缩略图首传图集后可从已解析的文档重建。成功解析后释放密码解锁使用的原始字节。全文搜索时保留文本层，关闭查找后只保留视口附近、选择涉及及尚在提取的页，异步文本按文档版本发布。
 
 ## `latex-rust 3.0.3`
 

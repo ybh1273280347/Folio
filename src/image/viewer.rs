@@ -34,12 +34,13 @@ pub struct ImagePane {
     is_svg: bool,
     visible: bool,
     natural_size: Option<(f32, f32)>,
-    raster_image: Option<Arc<Image>>,
     raster_rendered: Option<Arc<RenderImage>>,
+    raster_load: Task<()>,
     svg_tree: Option<Arc<usvg::Tree>>,
     svg_rendered: Option<(u32, Arc<RenderImage>)>,
     pending_drops: Vec<Arc<RenderImage>>,
-    svg_pending_bucket: Option<u32>,
+    svg_rendering: bool,
+    svg_failed_bucket: Option<u32>,
     has_complex_rich_text: bool,
     svg_complex_notice_dismissed: bool,
     load_error: Option<String>,
@@ -57,12 +58,13 @@ impl ImagePane {
             is_svg: false,
             visible: true,
             natural_size: None,
-            raster_image: None,
             raster_rendered: None,
+            raster_load: Task::ready(()),
             svg_tree: None,
             svg_rendered: None,
             pending_drops: Vec::new(),
-            svg_pending_bucket: None,
+            svg_rendering: false,
+            svg_failed_bucket: None,
             has_complex_rich_text: false,
             svg_complex_notice_dismissed: false,
             load_error: None,
@@ -96,6 +98,7 @@ impl ImagePane {
         }
         self.visible = visible;
         if !visible {
+            self.raster_load = Task::ready(());
             if let Some((_, old)) = self.svg_rendered.take() {
                 cx.drop_image(old, Some(window));
             }
@@ -105,10 +108,8 @@ impl ImagePane {
             for old in self.pending_drops.drain(..) {
                 cx.drop_image(old, Some(window));
             }
-            self.svg_pending_bucket = None;
         } else if !self.is_svg
             && self.raster_rendered.is_none()
-            && self.raster_image.is_none()
             && self.load_error.is_none()
         {
             self.load_from_disk(cx);
@@ -126,14 +127,13 @@ impl ImagePane {
         for old in self.pending_drops.drain(..) {
             cx.drop_image(old, Some(window));
         }
-        self.raster_image = None;
+        self.raster_load = Task::ready(());
         self.svg_tree = None;
-        self.svg_pending_bucket = None;
     }
 
     fn load_from_disk(&mut self, cx: &mut Context<Self>) {
         self.natural_size = None;
-        self.raster_image = None;
+        self.raster_load = Task::ready(());
         if let Some(old) = self.raster_rendered.take() {
             self.pending_drops.push(old);
         }
@@ -141,7 +141,7 @@ impl ImagePane {
         if let Some((_, old)) = self.svg_rendered.take() {
             self.pending_drops.push(old);
         }
-        self.svg_pending_bucket = None;
+        self.svg_failed_bucket = None;
         self.has_complex_rich_text = false;
         self.load_error = None;
 
@@ -170,7 +170,6 @@ impl ImagePane {
                     let size = tree.size();
                     self.natural_size = Some((size.width().max(1.0), size.height().max(1.0)));
                     self.svg_tree = Some(Arc::new(tree));
-                    self.ensure_svg_rendered(1.0, cx);
                 }
                 Err(err) => {
                     self.load_error = Some(crate::i18n::media::img_load_failed(&err));
@@ -188,18 +187,17 @@ impl ImagePane {
 
         if matches!(format, ImageFormat::Png | ImageFormat::Jpeg) {
             match decode_static_raster_bgra(&bytes) {
-                Ok((w, h, bgra)) => {
+                Ok(buffer) => {
+                    let (w, h) = buffer.dimensions();
                     self.natural_size = Some((w.max(1) as f32, h.max(1) as f32));
-                    let reload_path = self.path.clone();
-                    self.raster_rendered = Some(Arc::new(RenderImage::new_rehydratable(
-                        w,
-                        h,
-                        bgra,
-                        move || {
-                            let data = fs::read(&reload_path).ok()?;
-                            decode_static_raster_bgra(&data).ok().map(|(_, _, b)| b)
-                        },
-                    )));
+                    let image = if bytes.len() < buffer.as_raw().len() {
+                        RenderImage::new_rehydratable(w, h, buffer.into_raw(), move || {
+                            decode_static_raster_bgra(&bytes).ok().map(image::RgbaImage::into_raw)
+                        })
+                    } else {
+                        RenderImage::new(vec![image::Frame::new(buffer)])
+                    };
+                    self.raster_rendered = Some(Arc::new(image));
                 }
                 Err(err) => {
                     self.load_error = Some(crate::i18n::media::img_load_failed(&err));
@@ -208,20 +206,28 @@ impl ImagePane {
             return;
         }
 
-        // Animated formats (GIF / WebP): read only header dimensions without decoding pixels twice.
-        let dimensions = image::ImageReader::new(std::io::Cursor::new(&bytes))
-            .with_guessed_format()
-            .map_err(|err| err.to_string())
-            .and_then(|reader| reader.into_dimensions().map_err(|err| err.to_string()));
-        match dimensions {
-            Ok((w, h)) => {
-                self.natural_size = Some((w.max(1) as f32, h.max(1) as f32));
-                self.raster_image = Some(Arc::new(Image::from_bytes(format, bytes)));
-            }
-            Err(err) => {
-                self.load_error = Some(crate::i18n::media::img_load_failed(&err));
-            }
-        }
+        // Own animation frames here so hiding a tab can release both the decoded
+        // frames and its atlas tiles without changing GPUI's shared asset cache.
+        let renderer = cx.svg_renderer();
+        self.raster_load = cx.spawn(async move |pane, cx| {
+            let image = cx
+                .background_executor()
+                .spawn(async move { Image::from_bytes(format, bytes).to_image_data(renderer) })
+                .await;
+            let _ = pane.update(cx, |pane, cx| {
+                match image {
+                    Ok(image) => {
+                        let size = image.size(0);
+                        pane.natural_size = Some((size.width.0 as f32, size.height.0 as f32));
+                        pane.raster_rendered = Some(image);
+                    }
+                    Err(err) => {
+                        pane.load_error = Some(crate::i18n::media::img_load_failed(&err));
+                    }
+                }
+                cx.notify();
+            });
+        });
     }
 
     fn effective_scale(&self) -> f32 {
@@ -275,37 +281,46 @@ impl ImagePane {
         let Some((nw, nh)) = self.natural_size else {
             return;
         };
-        let max_density = (MAX_SVG_RASTER_DIM / nw.max(nh)).max(0.25);
+        let max_density = (MAX_SVG_RASTER_DIM / nw.max(nh)).min(8.0);
         // Quantize density to 0.25 steps so smooth wheel zooming stays responsive and cache-friendly.
-        let target_density = (display_scale.clamp(0.25, max_density.min(8.0)) * 4.0).ceil() / 4.0;
+        let target_density = ((display_scale.max(0.25) * 4.0).ceil() / 4.0).min(max_density);
         let bucket = (target_density * 100.0).round() as u32;
 
         if self.svg_rendered.as_ref().is_some_and(|(b, _)| *b == bucket)
-            || self.svg_pending_bucket == Some(bucket)
+            || self.svg_rendering
+            || self.svg_failed_bucket == Some(bucket)
         {
             return;
         }
-        self.svg_pending_bucket = Some(bucket);
+        // Let one job finish before sampling the latest zoom. Reloads and hiding
+        // a tab can invalidate the result, but do not free its worker budget early.
+        self.svg_rendering = true;
         cx.spawn(async move |pane, cx| {
+            let source = tree.clone();
             let rendered = cx
                 .background_executor()
                 .spawn(async move { rasterize_svg_tree(&tree, target_density) })
                 .await;
             let _ = pane.update(cx, |pane, cx| {
-                if pane.svg_pending_bucket == Some(bucket) {
-                    pane.svg_pending_bucket = None;
+                pane.svg_rendering = false;
+                if !pane.visible {
+                    return;
+                }
+                cx.notify();
+                if !pane.svg_tree.as_ref().is_some_and(|current| Arc::ptr_eq(current, &source)) {
+                    return;
                 }
                 match rendered {
                     Ok(image) => {
                         if let Some((_, old)) = pane.svg_rendered.replace((bucket, image)) {
                             pane.pending_drops.push(old);
                         }
-                        cx.notify();
+                        pane.load_error = None;
                     }
                     Err(err) => {
+                        pane.svg_failed_bucket = Some(bucket);
                         if pane.svg_rendered.is_none() {
                             pane.load_error = Some(err);
-                            cx.notify();
                         }
                     }
                 }
@@ -517,17 +532,9 @@ impl Render for ImagePane {
                         .object_fit(ObjectFit::Fill)
                         .into_any_element()
                 })
-            } else if let Some(rendered) = &self.raster_rendered {
-                Some(
-                    img(rendered.clone())
-                        .w(px(drawn_w))
-                        .h(px(drawn_h))
-                        .object_fit(ObjectFit::Fill)
-                        .into_any_element(),
-                )
             } else {
-                self.raster_image.as_ref().map(|image| {
-                    img(image.clone())
+                self.raster_rendered.as_ref().map(|rendered| {
+                    img(rendered.clone())
                         .w(px(drawn_w))
                         .h(px(drawn_h))
                         .object_fit(ObjectFit::Fill)
@@ -730,7 +737,7 @@ fn rasterize_svg_tree(tree: &Arc<usvg::Tree>, density: f32) -> Result<Arc<Render
     })))
 }
 
-fn decode_static_raster_bgra(bytes: &[u8]) -> Result<(u32, u32, Vec<u8>), String> {
+fn decode_static_raster_bgra(bytes: &[u8]) -> Result<image::RgbaImage, String> {
     let mut decoder = image::ImageReader::new(std::io::Cursor::new(bytes))
         .with_guessed_format()
         .map_err(|err| err.to_string())?
@@ -740,11 +747,10 @@ fn decode_static_raster_bgra(bytes: &[u8]) -> Result<(u32, u32, Vec<u8>), String
     let mut decoded = image::DynamicImage::from_decoder(decoder).map_err(|err| err.to_string())?;
     decoded.apply_orientation(orientation);
     let mut rgba = decoded.into_rgba8();
-    let (w, h) = rgba.dimensions();
     for pixel in rgba.chunks_exact_mut(4) {
         pixel.swap(0, 2);
     }
-    Ok((w, h, rgba.into_raw()))
+    Ok(rgba)
 }
 
 #[cfg(test)]
@@ -760,7 +766,10 @@ mod tests {
         image::DynamicImage::ImageRgba8(src)
             .write_to(&mut std::io::Cursor::new(&mut encoded), image::ImageFormat::Png)
             .expect("encode png");
-        let (w, h, bgra) = decode_static_raster_bgra(&encoded).expect("decode static png");
+        let decoded = decode_static_raster_bgra(&encoded).expect("decode static png");
+        let (w, h) = decoded.dimensions();
+        let ordinary = RenderImage::new(vec![image::Frame::new(decoded.clone())]);
+        let bgra = decoded.into_raw();
         assert_eq!((w, h), (2, 1));
         assert_eq!(bgra, vec![0x33, 0x22, 0x11, 0xff, 0x33, 0x22, 0x11, 0xff]);
 
@@ -773,6 +782,7 @@ mod tests {
             Some(vec![0x33, 0x22, 0x11, 0xff, 0x33, 0x22, 0x11, 0xff])
         });
         assert_eq!(image.frame_count(), 1);
+        assert_ne!(ordinary.id, image.id);
         assert_eq!(image.size(0), gpui_kit::size(gpui_kit::DevicePixels(2), gpui_kit::DevicePixels(1)));
         assert_eq!(image.copy_bytes(0).as_deref(), Some(expected.as_slice()));
         assert_eq!(rebuilds.load(Ordering::Relaxed), 0);

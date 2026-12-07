@@ -35,7 +35,7 @@
 ## Windows + D3D11 资源压降实证经验（`perf/halve-runtime-resources`）
 
 - **按需 VSync 与静止光标收敛是空闲 CPU 的关键。** 桌面应用无输入时不应每帧触发 `RedrawWindow` 或 30fps 光标呼吸。通过 `VsyncWake` 条件变量按需唤醒 VSync 线程、静止 6 秒后收敛光标为常亮停帧、并将后台轮询改为事件唤醒（`ReadySignal`）或无活任务零轮询，可将空闲 CPU 从 ~23% 压至 `0.0%–0.3%`。
-- **单帧大图上传 GPU 后应释放 CPU 副本。** PDF 页面、高分辨率 SVG 光栅图、工作区壁纸与静态看图通过 `RenderImage::new_rehydratable` 在首次上传 GPU 图集后立即释放 CPU 端 BGRA 缓冲，仅在设备丢失或 PDF 矢量捕获时透明重建。
+- **从稳定的源快照重建像素。** PDF 页和看图器 SVG 复用已解析的文档。静态栅格图和壁纸在编码源比 BGRA 小时保留编码源，首次上传 GPU 图集后释放 BGRA。图集重建和导出可重放同一帧。
 - **配合 `IDXGIDevice3::Trim()` 与 `FLIP_DISCARD` 消除 WDDM 暂存滞留。** 在 Windows D3D11 上，大纹理上传后驱动会在共享显存（`GpuShr`）保留等价暂存池；窗口完全空闲 2 秒后执行一次性的 `IDXGIDevice3::Trim()` + `HeapCompact(GetProcessHeap(), 0)` 并改用 `DXGI_SWAP_EFFECT_FLIP_DISCARD`，可将 PDF 场景的共享显存从 `26.5 MB` 压至 `1.0 MB`、总显存减半以上。
 - **双显卡笔记本不要默认强制低功耗核显。** 实测在 NVIDIA 独显 + Intel 核显机器上，强制 `DXGI_GPU_PREFERENCE_MINIMUM_POWER` 会让核显统一内存把进程系统 RAM（`Working Set`）推高 `+130 MB`；默认应保持 `DXGI_GPU_PREFERENCE_UNSPECIFIED`，仅保留 `GPUI_GPU_PREFERENCE` 环境变量供用户按需覆盖。
-- **视口级缓存要随标签页可见性一起回收。** 长文档 `ProjectionCache` 按视口按需懒投影（192 块 LRU 上限），并在切换离开 Markdown / Image / PDF 标签页时主动清理离屏投影缓存与 GPU 纹理，防止多标签会话内存随浏览深度线性增长。
+- **按工作范围保留缓存。** Markdown 切走时清理块投影，图片和 PDF 切走时释放视图所持的 GPU 纹理。全文导出期间暂时保留排版完成的公式，捕获结束后恢复交互缓存上限。已打开的源码编辑器继续持有撤销历史、选区和视口。

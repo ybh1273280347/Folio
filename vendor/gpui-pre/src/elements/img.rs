@@ -619,20 +619,20 @@ impl ImageAssetLoader {
     ) -> impl Future<Output = Result<Arc<RenderImage>, ImageCacheError>> + Send + 'static {
         let renderer = cx.svg_renderer();
         async move {
-            let bytes = fs::read(&path)?;
+            let bytes = fs::read(path)?;
             match image::guess_format(&bytes) {
                 Ok(format) => {
                     let mut frames = decode_raster_cover(&bytes, format, (width, height))?;
-                    if frames.len() == 1 {
+                    if frames.len() == 1 && bytes.len() < frames[0].buffer().as_raw().len() {
                         let buf = frames.pop().unwrap().into_buffer();
                         let (w, h) = buf.dimensions();
                         let raw = buf.into_raw();
-                        let reload_path = path;
+                        // Preserve the pixels represented by this image ID even if the file changes.
                         Ok(Arc::new(RenderImage::new_rehydratable(w, h, raw, move || {
-                            let bytes = fs::read(&reload_path).ok()?;
-                            let fmt = image::guess_format(&bytes).ok()?;
-                            let mut f = decode_raster_cover(&bytes, fmt, (width, height)).ok()?;
-                            (f.len() == 1).then(|| f.pop().unwrap().into_buffer().into_raw())
+                            let frame = decode_raster_cover(&bytes, format, (width, height))
+                                .ok()?
+                                .pop()?;
+                            Some(frame.into_buffer().into_raw())
                         })))
                     } else {
                         Ok(Arc::new(RenderImage::new(frames)))
@@ -699,28 +699,23 @@ impl Asset for ImageAssetLoader {
             };
 
             if let Ok(format) = image::guess_format(&bytes) {
-                let mut data = match format {
-                    ImageFormat::Gif => decode_gif_image(&bytes)?,
-                    ImageFormat::WebP => decode_webp_image(&bytes, None)?,
-                    _ => decode_static_image(&bytes, format)?,
+                let decode = move |bytes: &[u8]| match format {
+                    ImageFormat::Gif => decode_gif_image(bytes),
+                    ImageFormat::WebP => decode_webp_image(bytes, None),
+                    _ => decode_static_image(bytes, format),
                 };
+                let mut data = decode(&bytes)?;
 
-                if let Resource::Path(reload_path) = source
+                if matches!(source, Resource::Path(_))
                     && data.len() == 1
                     && data[0].buffer().as_raw().len() >= 64 * 1024
+                    && bytes.len() < data[0].buffer().as_raw().len()
                 {
                     let buf = data.pop().unwrap().into_buffer();
                     let (w, h) = buf.dimensions();
                     let raw = buf.into_raw();
                     Ok(Arc::new(RenderImage::new_rehydratable(w, h, raw, move || {
-                        let bytes = fs::read(reload_path.as_ref()).ok()?;
-                        let fmt = image::guess_format(&bytes).ok()?;
-                        let mut f = match fmt {
-                            ImageFormat::Gif => decode_gif_image(&bytes).ok()?,
-                            ImageFormat::WebP => decode_webp_image(&bytes, None).ok()?,
-                            _ => decode_static_image(&bytes, fmt).ok()?,
-                        };
-                        (f.len() == 1).then(|| f.pop().unwrap().into_buffer().into_raw())
+                        Some(decode(&bytes).ok()?.pop()?.into_buffer().into_raw())
                     })))
                 } else {
                     Ok(Arc::new(RenderImage::new(data)))

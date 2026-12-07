@@ -33,6 +33,8 @@ impl AssetSource for () {
 #[derive(Copy, Clone, Debug, Eq, PartialEq, Ord, PartialOrd, Hash)]
 pub struct ImageId(pub usize);
 
+static NEXT_IMAGE_ID: AtomicUsize = AtomicUsize::new(0);
+
 #[derive(PartialEq, Eq, Hash, Clone)]
 #[expect(missing_docs)]
 pub struct RenderImageParams {
@@ -42,8 +44,25 @@ pub struct RenderImageParams {
 
 struct RehydratableFrame {
     size: Size<DevicePixels>,
+    byte_len: usize,
     pixels: Mutex<Option<Vec<u8>>>,
-    reload: Box<dyn Fn() -> Option<Vec<u8>> + Send + Sync>,
+    reload: Mutex<Option<Box<dyn Fn() -> Option<Vec<u8>> + Send + Sync>>>,
+}
+
+impl RehydratableFrame {
+    fn reload(&self) -> Option<Vec<u8>> {
+        let mut reload = self.reload.lock();
+        let bytes = reload.as_ref()?();
+        match bytes {
+            Some(bytes) if bytes.len() == self.byte_len => Some(bytes),
+            _ => {
+                log::error!("Failed to restore BGRA image pixels for {:?}", self.size);
+                // The source snapshot is immutable. Do not repeat a failed decode every frame.
+                *reload = None;
+                None
+            }
+        }
+    }
 }
 
 /// A cached and processed image, in BGRA format
@@ -67,10 +86,8 @@ impl Eq for RenderImage {}
 impl RenderImage {
     /// Create a new image from the given data.
     pub fn new(data: impl Into<SmallVec<[Frame; 1]>>) -> Self {
-        static NEXT_ID: AtomicUsize = AtomicUsize::new(0);
-
         Self {
-            id: ImageId(NEXT_ID.fetch_add(1, SeqCst)),
+            id: ImageId(NEXT_IMAGE_ID.fetch_add(1, SeqCst)),
             scale_factor: 1.0,
             data: data.into(),
             rehydratable: None,
@@ -86,16 +103,15 @@ impl RenderImage {
         bgra: Vec<u8>,
         reload: impl Fn() -> Option<Vec<u8>> + Send + Sync + 'static,
     ) -> Self {
-        static NEXT_ID: AtomicUsize = AtomicUsize::new(0);
-
         Self {
-            id: ImageId(NEXT_ID.fetch_add(1, SeqCst)),
+            id: ImageId(NEXT_IMAGE_ID.fetch_add(1, SeqCst)),
             scale_factor: 1.0,
             data: SmallVec::new(),
             rehydratable: Some(RehydratableFrame {
                 size: size(width.into(), height.into()),
+                byte_len: bgra.len(),
                 pixels: Mutex::new(Some(bgra)),
-                reload: Box::new(reload),
+                reload: Mutex::new(Some(Box::new(reload))),
             }),
         }
     }
@@ -118,7 +134,7 @@ impl RenderImage {
             if let Some(bytes) = rehydratable.pixels.lock().take() {
                 return Some(Cow::Owned(bytes));
             }
-            return (rehydratable.reload)().map(Cow::Owned);
+            return rehydratable.reload().map(Cow::Owned);
         }
         self.as_bytes(frame_index).map(Cow::Borrowed)
     }
@@ -132,7 +148,7 @@ impl RenderImage {
             if let Some(bytes) = rehydratable.pixels.lock().as_ref() {
                 return Some(bytes.clone());
             }
-            return (rehydratable.reload)();
+            return rehydratable.reload();
         }
         self.as_bytes(frame_index).map(|bytes| bytes.to_vec())
     }

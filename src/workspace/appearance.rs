@@ -11,6 +11,7 @@ pub(super) struct Backdrop {
     image: Option<Arc<RenderImage>>,
     target: Option<(u32, u32)>,
     load: Option<Task<()>>,
+    error: Option<String>,
 }
 
 impl Workspace {
@@ -84,7 +85,7 @@ impl Workspace {
             }
             let result = cx.background_executor().spawn(decode).await;
             let _ = this.update_in(cx, |app, window, cx| {
-                let error = match result {
+                app.backdrop.error = match result {
                     Ok(image) => {
                         app.set_background_image(Some(image), window, cx);
                         None
@@ -93,7 +94,7 @@ impl Workspace {
                 };
                 if let Some(preferences) = &app.preferences {
                     preferences
-                        .update(cx, |panel, cx| panel.set_background_image_error(error, cx));
+                        .update(cx, |panel, cx| panel.set_background_image_error(app.backdrop.error.clone(), cx));
                 }
             });
         }));
@@ -160,6 +161,7 @@ impl Workspace {
         };
         preferences.update(cx, |panel, cx| {
             panel.sync(&self.settings, window, cx);
+            panel.set_background_image_error(self.backdrop.error.clone(), cx);
             if select_api_tab {
                 panel.select_api_tab(cx);
             }
@@ -254,6 +256,7 @@ impl Workspace {
         {
             self.backdrop.load = None;
             self.backdrop.target = None;
+            self.backdrop.error = None;
             self.set_background_image(None, window, cx);
             if let Some(preferences) = &self.preferences {
                 preferences.update(cx, |panel, cx| panel.set_background_image_error(None, cx));
