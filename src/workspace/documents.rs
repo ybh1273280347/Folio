@@ -313,6 +313,9 @@ impl Documents {
     /// Native web surfaces must be hidden behind in-window overlays.
     pub(super) fn sync_pane_visibility(&self, zen: bool, trash_open: bool, modal_open: bool, window: &mut Window, cx: &mut App) {
         let visible = |key: &PaneKey| (!zen && key.role == PaneRole::Reading) || key.path == self.active;
+        for (key, pane) in &self.markdown_panes {
+            pane.update(cx, |pane, cx| pane.set_visible(!trash_open && visible(key), cx));
+        }
         for (key, pane) in &self.pdf_panes {
             pane.update(cx, |pane, cx| pane.set_visible(!trash_open && visible(key), window, cx));
         }

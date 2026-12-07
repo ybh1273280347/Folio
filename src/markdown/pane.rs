@@ -546,6 +546,16 @@ impl EventEmitter<MarkdownEvent> for MarkdownPane {}
 impl MarkdownPane {
     pub fn path(&self) -> &std::path::Path { &self.path }
 
+    /// Release transient projection and autocomplete caches when a tab is hidden.
+    pub fn set_visible(&mut self, visible: bool, cx: &mut Context<Self>) {
+        if !visible && self.export.borrow().is_none() {
+            self.visual_editor.update(cx, |editor, _| editor.clear_projection_cache());
+            self.wiki_menu_cache.get_mut().take();
+            self.wiki_heading_cache.get_mut().take();
+            self.annotation_order.get_mut().take();
+        }
+    }
+
     /// Rename the document identity without replacing its editor or undo history.
     pub fn set_path(&mut self, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
         self.path = path;

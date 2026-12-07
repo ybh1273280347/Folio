@@ -2668,6 +2668,11 @@ impl BlockEditorState {
         self.projection.trim_cache(&self.model.doc);
     }
 
+    /// Release all cached projected block subtrees (used when a document tab is hidden).
+    pub fn clear_projection_cache(&mut self) {
+        self.projection.clear_projected_blocks();
+    }
+
     pub(crate) fn is_fold_open(&self, id: BlockId) -> bool {
         match self.model.doc.kind(id) {
             Some(super::kind::BlockKindData::Fold { initially_open, .. }) => {

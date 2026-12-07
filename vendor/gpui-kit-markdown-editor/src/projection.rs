@@ -188,6 +188,13 @@ impl ProjectionCache {
         self.nodes.retain_for_tops(doc, &live_tops);
     }
 
+    /// Release all projected block subtrees (e.g. when a tab is hidden) while
+    /// keeping the lightweight structural snapshot metadata intact.
+    pub(crate) fn clear_projected_blocks(&mut self) {
+        self.by_id.clear();
+        self.nodes.clear();
+    }
+
     /// Whether images are projected as placeholders; a change drops the cache.
     pub(crate) fn set_placeholders(&mut self, placeholders: bool) {
         if self.nodes.placeholders != placeholders {
