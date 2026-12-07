@@ -213,8 +213,10 @@ const THUMB_ROW_HEIGHT: f32 = 126.0;
 /// Minimum thumb height (px) so the scrollbar stays grabbable in very long PDFs.
 const MIN_THUMB_H: f32 = 32.0;
 /// Extra pages to keep rasterized above and below the visible range, so scrolling
-/// finds them already rendered (and small wiggles don't thrash render/evict).
-const MARGIN: usize = 3;
+/// finds them already rendered without holding excessive CPU/GPU page bitmaps.
+const MARGIN: usize = 1;
+/// Limit concurrent `hayro::render_pdf` jobs to avoid multi-page temporary heap spikes.
+const MAX_CONCURRENT_PAGE_RENDERS: usize = 1;
 
 /// Geometry for painting + dragging the custom scrollbar, derived each frame from
 /// the content height, the viewport height, and the current scroll offset. `None`
@@ -1105,6 +1107,8 @@ impl PdfView {
         // Stale text layers would locate highlights against the old bytes.
         #[cfg(feature = "markup")]
         self.page_text.clear();
+        // Raw bytes are only needed to retry password decryption while locked.
+        self.bytes = None;
         self.locked = false;
         self.unlock_failed = false;
         cx.emit(PdfEvent::LockChanged);
@@ -2470,6 +2474,16 @@ impl PdfView {
         // already-rendered page still gets its text extracted.
         #[cfg(feature = "markup")]
         {
+            let keep_text_start = start.saturating_sub(2);
+            let keep_text_end = end.saturating_add(2);
+            #[cfg(feature = "search")]
+            let keep_all_text = !self.search_query.is_empty();
+            #[cfg(not(feature = "search"))]
+            let keep_all_text = false;
+            if !keep_all_text {
+                self.page_text
+                    .retain(|&page, _| page >= keep_text_start && page <= keep_text_end);
+            }
             for p in start..=end {
                 self.ensure_page_text(p, cx);
             }
@@ -2480,11 +2494,13 @@ impl PdfView {
         // meanwhile. An off-window page drops its bitmap.
         let mut to_render: Vec<usize> = Vec::new();
         let mut to_evict: Vec<Arc<RenderImage>> = Vec::new();
+        let mut in_flight = 0usize;
         for (i, slot) in self.pages.iter_mut().enumerate() {
             let in_window = i >= start && i <= end;
             if in_window {
-                if !slot.loading && (slot.image.is_none() || slot.image_gen != generation) {
-                    slot.loading = true;
+                if slot.loading {
+                    in_flight += 1;
+                } else if slot.image.is_none() || slot.image_gen != generation {
                     to_render.push(i);
                 }
             } else if let Some(arc) = slot.image.take() {
@@ -2495,14 +2511,19 @@ impl PdfView {
         for arc in to_evict {
             cx.drop_image(arc, Some(window));
         }
-        if to_render.is_empty() {
+        let budget = MAX_CONCURRENT_PAGE_RENDERS.saturating_sub(in_flight);
+        if to_render.is_empty() || budget == 0 {
             return;
         }
 
-        // Render the pages closest to the middle of the window first, so the page
-        // you're looking at fills in before its neighbors.
-        let center = (start + end) / 2;
-        to_render.sort_by_key(|&i| (i as i64 - center as i64).unsigned_abs());
+        // Render the pages closest to the visible viewport first, bounded by
+        // `MAX_CONCURRENT_PAGE_RENDERS` so peak rasterization memory stays flat.
+        let focus_page = current_page(&self.dims, page_width, scroll_y);
+        to_render.sort_by_key(|&i| (i as i64 - focus_page as i64).unsigned_abs());
+        to_render.truncate(budget);
+        for &i in &to_render {
+            self.pages[i].loading = true;
+        }
 
         let pdf = self.pdf.clone().unwrap();
         for i in to_render {
@@ -4377,15 +4398,15 @@ mod tests {
     #[test]
     fn window_at_top_covers_first_pages_plus_margin() {
         let dims = letter_pages(10);
-        // Top of the document, ~900px viewport → page 0 visible, ±MARGIN(3).
-        assert_eq!(keep_window(&dims, PAGE_WIDTH, 0.0, 900.0), (0, 3));
+        // Top of the document, ~900px viewport → page 0 visible, ±MARGIN(1).
+        assert_eq!(keep_window(&dims, PAGE_WIDTH, 0.0, 900.0), (0, 1));
     }
 
     #[test]
     fn window_follows_scroll() {
         let dims = letter_pages(10);
         // Scrolled into page 2 (page tops ≈ 16, 1087, 2158, …).
-        assert_eq!(keep_window(&dims, PAGE_WIDTH, 2200.0, 900.0), (0, 5));
+        assert_eq!(keep_window(&dims, PAGE_WIDTH, 2200.0, 900.0), (1, 3));
     }
 
     #[test]
