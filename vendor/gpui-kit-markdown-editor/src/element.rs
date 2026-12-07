@@ -1622,13 +1622,28 @@ impl RenderOnce for BlockEditor {
         });
         let table_drag_preview = {
             let reduce = cx.reduce_motion();
-            let (card, animating) = {
+            let (card, animating, clear_settle) = {
                 let st = s.read(cx);
-                let (_, anim) = st.table_line_drag_lift(reduce);
-                (st.table_line_drag_card(reduce), anim)
+                if let Some(active_card) = st.table_line_drag_card(reduce) {
+                    let (_, anim) = st.table_line_drag_lift(reduce);
+                    (Some(active_card), anim, false)
+                } else if let Some(settle) = st.table_line_settle_card(reduce) {
+                    match settle {
+                        Some((settle_card, _, _)) => (Some(settle_card), true, false),
+                        None => (None, false, true),
+                    }
+                } else {
+                    (None, false, false)
+                }
             };
             if animating {
                 window.request_animation_frame();
+            }
+            if clear_settle {
+                let entity = self.state.clone();
+                window.defer(cx, move |_, cx| {
+                    entity.update(cx, |st, _| st.table_line_drop_settle = None);
+                });
             }
             card.map(|card| {
                 let colors = &theme.tokens.colors;
@@ -1770,6 +1785,50 @@ impl RenderOnce for BlockEditor {
             )
             .with_priority(3)
         });
+        let table_drop_indicator_overlay = self
+            .state
+            .read(cx)
+            .table_line_drag
+            .as_ref()
+            .is_some_and(|d| d.active)
+            .then(|| {
+                let state = self.state.clone();
+                deferred(
+                    canvas(
+                        |_, _, _| {},
+                        move |_, _, window, cx| {
+                            let Some((_, Some(line))) = state.read(cx).table_line_drag_visuals() else {
+                                return;
+                            };
+                            let theme = gpui_kit::base::Theme::global(cx);
+                            let colors = &theme.tokens.colors;
+                            window.paint_quad(fill(line, colors.primary).corner_radii(px(1.)));
+                            let dot = if line.size.width >= line.size.height {
+                                Bounds::new(
+                                    point(line.left() - px(4.), line.center().y - px(4.)),
+                                    size(px(8.), px(8.)),
+                                )
+                            } else {
+                                Bounds::new(
+                                    point(line.center().x - px(4.), line.top() - px(4.)),
+                                    size(px(8.), px(8.)),
+                                )
+                            };
+                            window.paint_quad(gpui::quad(
+                                dot,
+                                px(4.),
+                                colors.surface,
+                                px(1.5),
+                                colors.primary,
+                                gpui::BorderStyle::Solid,
+                            ));
+                        },
+                    )
+                    .absolute()
+                    .inset_0(),
+                )
+                .with_priority(3)
+            });
         let image_resize_chip = s.read(cx).active_image_resize_label().map(|(bounds, label)| {
             deferred(
                 anchored()
@@ -1886,6 +1945,7 @@ impl RenderOnce for BlockEditor {
             .children(drag_preview)
             .children(drop_indicator_overlay)
             .children(table_drag_preview)
+            .children(table_drop_indicator_overlay)
             .children(image_resize_chip)
             .child(EditorRoot {
                 state: self.state.clone(),
@@ -2781,64 +2841,21 @@ impl Element for EditorRoot {
                     gpui::BorderStyle::Dashed,
                 ));
             }
-            if let Some((veil, drop_line)) = state_ref.table_line_drag_visuals() {
+            if let Some((veil, _)) = state_ref.table_line_drag_visuals() {
                 let (lift, lift_anim) = state_ref.table_line_drag_lift(cx.reduce_motion());
                 if lift_anim {
                     window.request_animation_frame();
                 }
                 window.paint_quad(fill(veil, colors.primary.opacity(0.06 * lift)));
                 window.paint_quad(fill(veil, colors.surface.opacity(0.60 * lift)));
-                if let Some(line) = drop_line {
-                    window.paint_quad(fill(line, colors.primary).corner_radii(px(1.)));
-                    let dot = if line.size.width >= line.size.height {
-                        Bounds::new(
-                            point(line.left() - px(4.), line.center().y - px(4.)),
-                            size(px(8.), px(8.)),
-                        )
-                    } else {
-                        Bounds::new(
-                            point(line.center().x - px(4.), line.top() - px(4.)),
-                            size(px(8.), px(8.)),
-                        )
-                    };
-                    window.paint_quad(gpui::quad(
-                        dot,
-                        px(4.),
-                        colors.surface,
-                        px(1.5),
-                        colors.primary,
-                        gpui::BorderStyle::Solid,
-                    ));
-                }
             }
-            let mut clear_table_settle = false;
-            if let Some((ghost, still_anim)) =
-                state_ref.table_line_settle_visuals(cx.reduce_motion())
+            if let Some(Some((_, target_bounds, remaining))) =
+                state_ref.table_line_settle_card(cx.reduce_motion())
             {
-                if let Some((ghost_bounds, alpha)) = ghost {
-                    window.paint_quad(gpui::quad(
-                        ghost_bounds,
-                        px(6.),
-                        colors.surface.opacity(alpha),
-                        px(1.),
-                        colors.border.opacity(alpha),
-                        gpui::BorderStyle::Solid,
-                    ));
-                }
-                if still_anim {
-                    window.request_animation_frame();
-                } else {
-                    clear_table_settle = true;
-                }
+                window.paint_quad(fill(target_bounds, colors.surface.opacity(0.62 * remaining)));
             }
             let line_dragging = state_ref.table_line_drag.as_ref().is_some_and(|d| d.active);
             let _ = state_ref;
-            if clear_table_settle {
-                let entity = self.state.clone();
-                window.defer(cx, move |_, cx| {
-                    entity.update(cx, |st, _| st.table_line_drop_settle = None);
-                });
-            }
             for handle in &prepaint.table_add_handles {
                 window.set_cursor_style(CursorStyle::PointingHand, handle);
             }

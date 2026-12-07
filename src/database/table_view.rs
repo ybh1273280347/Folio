@@ -329,6 +329,21 @@ impl DatabasePane {
                 1.0 - (1.0 - t).powi(3)
             })
             .unwrap_or(1.0);
+        let col_settle_state: Option<(super::pane::ColumnDropSettle, f32, f32)> =
+            if let Some(settle) = self.col_drop_settle.clone() {
+                let elapsed_ms = settle.started_at.elapsed().as_secs_f32() * 1000.0;
+                if reduce_motion || elapsed_ms >= 180.0 {
+                    self.col_drop_settle = None;
+                    None
+                } else {
+                    window.request_animation_frame();
+                    let t = (elapsed_ms / 180.0).clamp(0.0, 1.0);
+                    let eased = 1.0 - (1.0 - t).powi(3);
+                    Some((settle, eased, 1.0 - eased))
+                }
+            } else {
+                None
+            };
         let mut active_folds = std::collections::BTreeMap::new();
         self.group_folds.retain(|key, fold| {
             let (progress, moving) = fold.sample(now);
@@ -434,14 +449,12 @@ impl DatabasePane {
                     .is_some_and(|(k, _, _)| k == &col.key);
             let drag_active_info = self.col_drag.as_ref().filter(|d| d.active);
             let is_drag_source = drag_active_info.is_some_and(|d| d.col == col.key);
+            let settle_remaining = col_settle_state
+                .as_ref()
+                .filter(|(s, _, _)| s.col == col.key)
+                .map(|(_, _, rem)| *rem)
+                .unwrap_or(0.0);
             let drag_source_opacity = 1.0 - (1.0 - 0.35) * col_drag_lift;
-            let drop_slot = drag_active_info.and_then(|d| {
-                let unchanged = d.target_slot == d.from_visible_idx
-                    || d.target_slot == d.from_visible_idx + 1;
-                (!unchanged).then_some(d.target_slot)
-            });
-            let show_drop_left = drop_slot == Some(idx);
-            let show_drop_right = drop_slot == Some(cols.len()) && idx + 1 == cols.len();
             let insert_at = idx + 1;
             let can_insert_after = insert_at < cols.len()
                 && self.col_drag.is_none()
@@ -470,6 +483,9 @@ impl DatabasePane {
                 .when(is_drag_source, |d| {
                     d.opacity(drag_source_opacity)
                         .bg(palette.accent_alpha(0.06 * col_drag_lift))
+                })
+                .when(!is_drag_source && settle_remaining > 0.004, |d| {
+                    d.opacity(1.0 - (1.0 - 0.35) * settle_remaining)
                 })
                 .when(!is_drag_source, |d| d.hover(move |s| s.bg(row_hover_bg)))
                 .child(self.anchor_marker(th_key.clone()))
@@ -720,50 +736,6 @@ impl DatabasePane {
                             }),
                     )
                 })
-                .when(show_drop_left, |d| {
-                    d.child(
-                        div()
-                            .absolute()
-                            .top_0()
-                            .bottom_0()
-                            .left(px(-1.))
-                            .w(px(2.))
-                            .bg(accent),
-                    )
-                    .child(
-                        div()
-                            .absolute()
-                            .top(px(-3.))
-                            .left(px(-4.))
-                            .size(px(8.))
-                            .rounded_full()
-                            .bg(bg)
-                            .border(px(1.5))
-                            .border_color(accent),
-                    )
-                })
-                .when(show_drop_right, |d| {
-                    d.child(
-                        div()
-                            .absolute()
-                            .top_0()
-                            .bottom_0()
-                            .right(px(-1.))
-                            .w(px(2.))
-                            .bg(accent),
-                    )
-                    .child(
-                        div()
-                            .absolute()
-                            .top(px(-3.))
-                            .right(px(-4.))
-                            .size(px(8.))
-                            .rounded_full()
-                            .bg(bg)
-                            .border(px(1.5))
-                            .border_color(accent),
-                    )
-                })
                 .into_any_element()
         };
 
@@ -893,15 +865,12 @@ impl DatabasePane {
                                 .is_some_and(|(k, _, _)| k == &col.key);
                         let drag_active_info = self.col_drag.as_ref().filter(|d| d.active);
                         let is_drag_source = drag_active_info.is_some_and(|d| d.col == col.key);
+                        let settle_remaining = col_settle_state
+                            .as_ref()
+                            .filter(|(s, _, _)| s.col == col.key)
+                            .map(|(_, _, rem)| *rem)
+                            .unwrap_or(0.0);
                         let drag_source_opacity = 1.0 - (1.0 - 0.35) * col_drag_lift;
-                        let drop_slot = drag_active_info.and_then(|d| {
-                            let unchanged = d.target_slot == d.from_visible_idx
-                                || d.target_slot == d.from_visible_idx + 1;
-                            (!unchanged).then_some(d.target_slot)
-                        });
-                        let show_drop_left = drop_slot == Some(abs_c_idx);
-                        let show_drop_right =
-                            drop_slot == Some(cols.len()) && abs_c_idx + 1 == cols.len();
                         div()
                             .relative()
                             .w(px(cw))
@@ -912,6 +881,9 @@ impl DatabasePane {
                             .when(is_drag_source, |d| {
                                 d.opacity(drag_source_opacity)
                                     .bg(palette.accent_alpha(0.04 * col_drag_lift))
+                            })
+                            .when(!is_drag_source && settle_remaining > 0.004, |d| {
+                                d.opacity(1.0 - (1.0 - 0.35) * settle_remaining)
                             })
                             .child(self.render_table_cell(
                                 row,
@@ -930,28 +902,6 @@ impl DatabasePane {
                                         .bottom_0()
                                         .right(px(-1.))
                                         .w(px(2.))
-                                        .bg(accent),
-                                )
-                            })
-                            .when(show_drop_left, |d| {
-                                d.child(
-                                    div()
-                                        .absolute()
-                                        .top_0()
-                                        .bottom_0()
-                                        .left(px(-1.))
-                                        .w(px(3.))
-                                        .bg(accent),
-                                )
-                            })
-                            .when(show_drop_right, |d| {
-                                d.child(
-                                    div()
-                                        .absolute()
-                                        .top_0()
-                                        .bottom_0()
-                                        .right(px(-1.))
-                                        .w(px(3.))
                                         .bg(accent),
                                 )
                             })
@@ -1536,18 +1486,45 @@ impl DatabasePane {
         .absolute()
         .inset_0();
 
-        let col_drag_preview = self.col_drag.as_ref().filter(|d| d.active).cloned().map(|drag| {
-            let schema = match &drag.col {
+        let col_drag_card_spec: Option<(ColumnKey, usize, f32, f32, f32, f32)> =
+            if let Some(drag) = self.col_drag.as_ref().filter(|d| d.active) {
+                Some((
+                    drag.col.clone(),
+                    drag.from_visible_idx,
+                    drag.current_x - drag.grab_offset_x,
+                    drag.header_top - 2.5 * col_drag_lift,
+                    drag.col_width,
+                    col_drag_lift,
+                ))
+            } else if let Some((settle, eased, remaining)) = &col_settle_state {
+                let target_x = self
+                    .anchors
+                    .borrow()
+                    .get(format!("th:{}", settle.col.as_str()).as_str())
+                    .map(|b| f32::from(b.left()))
+                    .unwrap_or(settle.release_x);
+                let x = settle.release_x + (target_x - settle.release_x) * *eased;
+                let y = settle.header_top - 2.5 * *remaining;
+                Some((
+                    settle.col.clone(),
+                    settle.col_idx,
+                    x,
+                    y,
+                    settle.col_width,
+                    *remaining,
+                ))
+            } else {
+                None
+            };
+        let col_drag_preview = col_drag_card_spec.map(|(col_key, col_idx, card_x, card_y, col_w, lift)| {
+            let schema = match &col_key {
                 ColumnKey::Property(k) => self.document.property_schema(k),
                 _ => None,
             };
-            let label = column_label(&drag.col, schema);
+            let label = column_label(&col_key, schema);
             let preview_rows: Vec<_> = self.rows.iter().take(8).cloned().collect();
-            let card_w = drag.col_width.clamp(88.0, 360.0);
+            let card_w = col_w.clamp(88.0, 360.0);
             let card_h = (header_h + preview_rows.len() as f32 * row_h).min(360.0);
-            let lift = col_drag_lift;
-            let card_x = drag.current_x - drag.grab_offset_x;
-            let card_y = drag.header_top - 2.5 * lift;
             let shadows = vec![
                 BoxShadow::new(px(0.), px(8. * lift), hsla(0., 0., 0., 0.12 * lift))
                     .blur_radius(px(22. * lift)),
@@ -1565,9 +1542,9 @@ impl DatabasePane {
                         .overflow_hidden()
                         .child(self.render_table_cell(
                             row,
-                            &drag.col,
+                            &col_key,
                             r_ix,
-                            drag.from_visible_idx,
+                            col_idx,
                             db_type,
                             SharedString::from(format!("db-col-drag-preview-{r_ix}")),
                             cx,
@@ -1588,7 +1565,7 @@ impl DatabasePane {
                             .bg(Rgba { a: 0.72, ..bg })
                             .border_1()
                             .border_color(Rgba {
-                                a: subtle_border.a * (0.35 + 0.45 * lift),
+                                a: subtle_border.a * (0.25 + 0.55 * lift),
                                 ..subtle_border
                             })
                             .shadow(shadows)
@@ -1612,6 +1589,67 @@ impl DatabasePane {
             )
             .with_priority(3)
         });
+        let col_drop_indicator_overlay = self
+            .col_drag
+            .as_ref()
+            .filter(|d| d.active)
+            .and_then(|drag| {
+                let unchanged = drag.target_slot == drag.from_visible_idx
+                    || drag.target_slot == drag.from_visible_idx + 1;
+                if unchanged {
+                    return None;
+                }
+                let anchors = self.anchors.borrow();
+                let line_x = if drag.target_slot >= cols.len() {
+                    cols.last().and_then(|c| {
+                        anchors
+                            .get(format!("th:{}", c.key.as_str()).as_str())
+                            .map(|b| f32::from(b.right()))
+                    })
+                } else {
+                    cols.get(drag.target_slot).and_then(|c| {
+                        anchors
+                            .get(format!("th:{}", c.key.as_str()).as_str())
+                            .map(|b| f32::from(b.left()))
+                    })
+                }?;
+                let line_h = (header_h + (self.rows.len() as f32 * row_h).min(viewport_h)).max(header_h + 40.0);
+                Some(
+                    deferred(
+                        anchored()
+                            .position(point(px(line_x - 4.0), px(drag.header_top - 4.0)))
+                            .position_mode(AnchoredPositionMode::Window)
+                            .child(
+                                div()
+                                    .relative()
+                                    .w(px(8.0))
+                                    .h(px(line_h + 4.0))
+                                    .child(
+                                        div()
+                                            .absolute()
+                                            .top(px(4.0))
+                                            .left(px(3.0))
+                                            .bottom_0()
+                                            .w(px(2.0))
+                                            .rounded(px(1.0))
+                                            .bg(accent),
+                                    )
+                                    .child(
+                                        div()
+                                            .absolute()
+                                            .top_0()
+                                            .left_0()
+                                            .size(px(8.0))
+                                            .rounded_full()
+                                            .bg(bg)
+                                            .border(px(1.5))
+                                            .border_color(accent),
+                                    ),
+                            ),
+                    )
+                    .with_priority(4),
+                )
+            });
 
         div()
             .id("db-table-root")
@@ -1659,6 +1697,7 @@ impl DatabasePane {
             )
             .when_some(hscroll_bar, |root, bar| root.child(bar))
             .children(col_drag_preview)
+            .children(col_drop_indicator_overlay)
             .child(footer_row)
             .when(dragging_any, |root| {
                 let move_entity = cx.weak_entity();
@@ -1747,6 +1786,7 @@ impl DatabasePane {
             }
             drag.active = true;
             drag.started_at = Some(std::time::Instant::now());
+            self.col_drop_settle = None;
             self.col_insert_hover = None;
         }
         if let Some(drag) = self.col_drag.as_mut() {
@@ -1778,6 +1818,8 @@ impl DatabasePane {
             return;
         }
         self.suppress_next_th_click = true;
+        let release_x = drag.current_x - drag.grab_offset_x;
+        let mut landed_idx = drag.from_visible_idx;
         let unchanged = drag.target_slot == drag.from_visible_idx
             || drag.target_slot == drag.from_visible_idx + 1;
         if !unchanged {
@@ -1795,9 +1837,22 @@ impl DatabasePane {
                         .unwrap_or(view_cols.len())
                 };
                 view_cols.insert(target_phys, moved);
+                landed_idx = if drag.target_slot > drag.from_visible_idx {
+                    drag.target_slot.saturating_sub(1)
+                } else {
+                    drag.target_slot
+                };
                 self.emit_document_change(cx);
             }
         }
+        self.col_drop_settle = Some(super::pane::ColumnDropSettle {
+            col: drag.col,
+            col_idx: landed_idx,
+            release_x,
+            header_top: drag.header_top,
+            col_width: drag.col_width,
+            started_at: std::time::Instant::now(),
+        });
         cx.notify();
     }
 }

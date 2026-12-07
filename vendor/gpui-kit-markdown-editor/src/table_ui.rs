@@ -788,45 +788,92 @@ impl BlockEditorState {
         }
     }
 
-    /// Returns `(optional_snap_ghost_bounds_and_alpha, still_animating)`
-    /// for post-release table row/column settle glide.
-    pub(crate) fn table_line_settle_visuals(
+    /// Returns `(interpolated_card, target_bounds, remaining_0_to_1)` while a
+    /// released table row/column glides smoothly into its landed (or original) slot.
+    /// Returns `Some(None)` when the animation has finished and can be cleared.
+    pub(crate) fn table_line_settle_card(
         &self,
         reduce_motion: bool,
-    ) -> Option<(Option<(Bounds<Pixels>, f32)>, bool)> {
+    ) -> Option<Option<(TableLineDragCard, Bounds<Pixels>, f32)>> {
         let settle = self.table_line_drop_settle.as_ref()?;
         if reduce_motion {
-            return Some((None, false));
+            return Some(None);
         }
         let elapsed_ms = settle.started_at.elapsed().as_secs_f32() * 1000.;
         if elapsed_ms >= 180. {
-            return Some((None, false));
+            return Some(None);
         }
         let frame = self.frame.borrow();
         let g = frame.grids.iter().find(|g| g.table == settle.table)?;
         let b = g.bounds;
-        let target = match settle.line {
-            TableLine::Row(r) => {
-                let (t, bt) = *g.rows.get(r)?;
-                Bounds::from_corners(point(b.left(), t), point(b.right(), bt))
-            }
-            TableLine::Column(c) => {
-                let (l, r) = *g.cols.get(c)?;
-                Bounds::from_corners(point(l, b.top()), point(r, b.bottom().min(b.top() + px(360.))))
-            }
-        };
         let glide_t = (elapsed_ms / 180.).clamp(0., 1.);
         let glide_eased = 1. - (1. - glide_t).powi(3);
-        let origin = point(
-            settle.release_bounds.origin.x
-                + (target.origin.x - settle.release_bounds.origin.x) * glide_eased,
-            settle.release_bounds.origin.y
-                + (target.origin.y - settle.release_bounds.origin.y) * glide_eased,
-        );
-        Some((
-            Some((Bounds::new(origin, settle.release_bounds.size), (1. - glide_eased) * 0.72)),
-            true,
-        ))
+        let remaining = 1. - glide_eased;
+        match settle.line {
+            TableLine::Row(r) => {
+                let (t, bt) = *g.rows.get(r)?;
+                let target = Bounds::from_corners(point(b.left(), t), point(b.right(), bt));
+                let origin = point(
+                    settle.release_bounds.origin.x
+                        + (target.origin.x - settle.release_bounds.origin.x) * glide_eased,
+                    settle.release_bounds.origin.y
+                        + (target.origin.y - settle.release_bounds.origin.y) * glide_eased,
+                );
+                let cells = g
+                    .cols
+                    .iter()
+                    .enumerate()
+                    .map(|(c, (l, r_edge))| ((*r_edge - *l).max(px(24.)), r, c))
+                    .collect();
+                Some(Some((
+                    TableLineDragCard {
+                        table: settle.table,
+                        origin,
+                        size: target.size,
+                        is_row: true,
+                        is_header: r == 0,
+                        cells,
+                        lift: remaining,
+                    },
+                    target,
+                    remaining,
+                )))
+            }
+            TableLine::Column(c) => {
+                let (l, r_edge) = *g.cols.get(c)?;
+                let h = b.size.height.min(px(360.)).max(px(32.));
+                let target = Bounds::new(point(l, b.top()), size((r_edge - l).max(px(48.)), h));
+                let origin = point(
+                    settle.release_bounds.origin.x
+                        + (target.origin.x - settle.release_bounds.origin.x) * glide_eased,
+                    settle.release_bounds.origin.y
+                        + (target.origin.y - settle.release_bounds.origin.y) * glide_eased,
+                );
+                let mut acc_h = px(0.);
+                let mut cells = Vec::new();
+                for (r_ix, (rt, rbt)) in g.rows.iter().enumerate() {
+                    let rh = (*rbt - *rt).max(px(26.));
+                    if acc_h >= h {
+                        break;
+                    }
+                    cells.push((rh, r_ix, c));
+                    acc_h += rh;
+                }
+                Some(Some((
+                    TableLineDragCard {
+                        table: settle.table,
+                        origin,
+                        size: target.size,
+                        is_row: false,
+                        is_header: false,
+                        cells,
+                        lift: remaining,
+                    },
+                    target,
+                    remaining,
+                )))
+            }
+        }
     }
 
     pub(crate) fn is_table_interacting(&self) -> bool {
