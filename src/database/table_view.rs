@@ -329,23 +329,6 @@ impl DatabasePane {
                 1.0 - (1.0 - t).powi(3)
             })
             .unwrap_or(1.0);
-        let col_settle_glow: Option<(ColumnKey, f32)> = if let Some(settle) = &self.col_drop_settle {
-            let elapsed_ms = settle.started_at.elapsed().as_secs_f32() * 1000.0;
-            if reduce_motion || elapsed_ms >= 700.0 {
-                self.col_drop_settle = None;
-                None
-            } else {
-                window.request_animation_frame();
-                let alpha = if elapsed_ms < 100.0 {
-                    elapsed_ms / 100.0
-                } else {
-                    ((700.0 - elapsed_ms) / 600.0).max(0.0)
-                };
-                Some((settle.col.clone(), alpha))
-            }
-        } else {
-            None
-        };
         let mut active_folds = std::collections::BTreeMap::new();
         self.group_folds.retain(|key, fold| {
             let (progress, moving) = fold.sample(now);
@@ -451,11 +434,6 @@ impl DatabasePane {
                     .is_some_and(|(k, _, _)| k == &col.key);
             let drag_active_info = self.col_drag.as_ref().filter(|d| d.active);
             let is_drag_source = drag_active_info.is_some_and(|d| d.col == col.key);
-            let settle_glow = col_settle_glow
-                .as_ref()
-                .filter(|(k, _)| k == &col.key)
-                .map(|(_, a)| *a)
-                .unwrap_or(0.0);
             let drag_source_opacity = 1.0 - (1.0 - 0.35) * col_drag_lift;
             let drop_slot = drag_active_info.and_then(|d| {
                 let unchanged = d.target_slot == d.from_visible_idx
@@ -492,9 +470,6 @@ impl DatabasePane {
                 .when(is_drag_source, |d| {
                     d.opacity(drag_source_opacity)
                         .bg(palette.accent_alpha(0.06 * col_drag_lift))
-                })
-                .when(settle_glow > 0.004, |d| {
-                    d.bg(palette.accent_alpha(0.11 * settle_glow))
                 })
                 .when(!is_drag_source, |d| d.hover(move |s| s.bg(row_hover_bg)))
                 .child(self.anchor_marker(th_key.clone()))
@@ -918,11 +893,6 @@ impl DatabasePane {
                                 .is_some_and(|(k, _, _)| k == &col.key);
                         let drag_active_info = self.col_drag.as_ref().filter(|d| d.active);
                         let is_drag_source = drag_active_info.is_some_and(|d| d.col == col.key);
-                        let settle_glow = col_settle_glow
-                            .as_ref()
-                            .filter(|(k, _)| k == &col.key)
-                            .map(|(_, a)| *a)
-                            .unwrap_or(0.0);
                         let drag_source_opacity = 1.0 - (1.0 - 0.35) * col_drag_lift;
                         let drop_slot = drag_active_info.and_then(|d| {
                             let unchanged = d.target_slot == d.from_visible_idx
@@ -942,9 +912,6 @@ impl DatabasePane {
                             .when(is_drag_source, |d| {
                                 d.opacity(drag_source_opacity)
                                     .bg(palette.accent_alpha(0.04 * col_drag_lift))
-                            })
-                            .when(settle_glow > 0.004, |d| {
-                                d.bg(palette.accent_alpha(0.09 * settle_glow))
                             })
                             .child(self.render_table_cell(
                                 row,
@@ -1780,7 +1747,6 @@ impl DatabasePane {
             }
             drag.active = true;
             drag.started_at = Some(std::time::Instant::now());
-            self.col_drop_settle = None;
             self.col_insert_hover = None;
         }
         if let Some(drag) = self.col_drag.as_mut() {
@@ -1829,10 +1795,6 @@ impl DatabasePane {
                         .unwrap_or(view_cols.len())
                 };
                 view_cols.insert(target_phys, moved);
-                self.col_drop_settle = Some(super::pane::ColumnDropSettle {
-                    col: drag.col,
-                    started_at: std::time::Instant::now(),
-                });
                 self.emit_document_change(cx);
             }
         }

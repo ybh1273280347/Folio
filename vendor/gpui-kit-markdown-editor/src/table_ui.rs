@@ -101,7 +101,6 @@ pub(crate) struct TableLineDropSettle {
     pub(crate) line: TableLine,
     /// Card bounds at the moment of release (for smooth snap-in ghost).
     pub(crate) release_bounds: Bounds<Pixels>,
-    pub(crate) moved: bool,
     pub(crate) started_at: std::time::Instant,
 }
 
@@ -672,7 +671,6 @@ impl BlockEditorState {
                 table: drag.table,
                 line: if moved { landed_line } else { drag.line },
                 release_bounds,
-                moved,
                 started_at: std::time::Instant::now(),
             });
         }
@@ -689,7 +687,6 @@ impl BlockEditorState {
                     table: drag.table,
                     line: drag.line,
                     release_bounds: Bounds::new(card.origin, card.size),
-                    moved: false,
                     started_at: std::time::Instant::now(),
                 });
             }
@@ -791,20 +788,19 @@ impl BlockEditorState {
         }
     }
 
-    /// Returns `(optional_snap_ghost_bounds_and_alpha, optional_glow_bounds_and_alpha, still_animating)`
-    /// for post-release table row/column settle feedback.
+    /// Returns `(optional_snap_ghost_bounds_and_alpha, still_animating)`
+    /// for post-release table row/column settle glide.
     pub(crate) fn table_line_settle_visuals(
         &self,
         reduce_motion: bool,
-    ) -> Option<(Option<(Bounds<Pixels>, f32)>, Option<(Bounds<Pixels>, f32)>, bool)> {
+    ) -> Option<(Option<(Bounds<Pixels>, f32)>, bool)> {
         let settle = self.table_line_drop_settle.as_ref()?;
         if reduce_motion {
-            return Some((None, None, false));
+            return Some((None, false));
         }
         let elapsed_ms = settle.started_at.elapsed().as_secs_f32() * 1000.;
-        let total_ms = if settle.moved { 700. } else { 180. };
-        if elapsed_ms >= total_ms {
-            return Some((None, None, false));
+        if elapsed_ms >= 180. {
+            return Some((None, false));
         }
         let frame = self.frame.borrow();
         let g = frame.grids.iter().find(|g| g.table == settle.table)?;
@@ -821,24 +817,16 @@ impl BlockEditorState {
         };
         let glide_t = (elapsed_ms / 180.).clamp(0., 1.);
         let glide_eased = 1. - (1. - glide_t).powi(3);
-        let ghost = (glide_t < 1.).then(|| {
-            let origin = point(
-                settle.release_bounds.origin.x
-                    + (target.origin.x - settle.release_bounds.origin.x) * glide_eased,
-                settle.release_bounds.origin.y
-                    + (target.origin.y - settle.release_bounds.origin.y) * glide_eased,
-            );
-            (Bounds::new(origin, settle.release_bounds.size), (1. - glide_eased) * 0.72)
-        });
-        let glow = settle.moved.then(|| {
-            let alpha = if elapsed_ms < 100. {
-                elapsed_ms / 100.
-            } else {
-                ((700. - elapsed_ms) / 600.).max(0.)
-            };
-            (target, alpha)
-        });
-        Some((ghost, glow, true))
+        let origin = point(
+            settle.release_bounds.origin.x
+                + (target.origin.x - settle.release_bounds.origin.x) * glide_eased,
+            settle.release_bounds.origin.y
+                + (target.origin.y - settle.release_bounds.origin.y) * glide_eased,
+        );
+        Some((
+            Some((Bounds::new(origin, settle.release_bounds.size), (1. - glide_eased) * 0.72)),
+            true,
+        ))
     }
 
     pub(crate) fn is_table_interacting(&self) -> bool {

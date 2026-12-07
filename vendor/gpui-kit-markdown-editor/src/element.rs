@@ -48,7 +48,6 @@ const DRAG_SOURCE_OPACITY: f32 = 0.35;
 const DRAG_CARD_MAX_HEIGHT: f32 = 360.;
 const DRAG_CARD_MAX_BLOCKS: usize = 8;
 const DRAG_SETTLE_GLIDE_MS: f32 = 180.;
-const DRAG_SETTLE_FLASH_MS: f32 = 700.;
 
 /// Draws a block offset from its laid-out bounds during post-drop glide-in,
 /// without re-running layout on the document.
@@ -1088,19 +1087,14 @@ impl RenderOnce for BlockEditor {
         }
         let drag_source_opacity = 1. - (1. - DRAG_SOURCE_OPACITY) * drag_lift;
 
-        // Post-drop glide-in and subtle landing glow.
+        // Post-drop glide-in (or snap-back on cancel).
         let settle_state = {
             let reduce = cx.reduce_motion();
             let settle = self.state.read(cx).block_drop_settle.clone();
             match settle {
                 Some(s) => {
                     let elapsed_ms = s.started_at.elapsed().as_secs_f32() * 1000.;
-                    let total_ms = if s.moved {
-                        DRAG_SETTLE_FLASH_MS
-                    } else {
-                        DRAG_SETTLE_GLIDE_MS
-                    };
-                    if reduce || elapsed_ms >= total_ms {
+                    if reduce || elapsed_ms >= DRAG_SETTLE_GLIDE_MS {
                         let entity = self.state.clone();
                         window.defer(cx, move |_, cx| {
                             entity.update(cx, |st, _| st.block_drop_settle = None);
@@ -1111,23 +1105,12 @@ impl RenderOnce for BlockEditor {
                         let glide_t = (elapsed_ms / DRAG_SETTLE_GLIDE_MS).clamp(0., 1.);
                         let glide_eased = 1. - (1. - glide_t).powi(3);
                         let remaining = 1. - glide_eased;
-                        let flash_alpha = if s.moved {
-                            if elapsed_ms < 100. {
-                                elapsed_ms / 100.
-                            } else {
-                                ((DRAG_SETTLE_FLASH_MS - elapsed_ms)
-                                    / (DRAG_SETTLE_FLASH_MS - 100.))
-                                    .max(0.)
-                            }
-                        } else {
-                            0.
-                        };
                         let restore_opacity = if !s.moved && remaining > 0.001 {
                             Some(DRAG_SOURCE_OPACITY + (1. - DRAG_SOURCE_OPACITY) * glide_eased)
                         } else {
                             None
                         };
-                        Some((s, remaining, flash_alpha, restore_opacity))
+                        Some((s, remaining, restore_opacity))
                     }
                 }
                 None => None,
@@ -1450,16 +1433,11 @@ impl RenderOnce for BlockEditor {
                 let is_dragged_block = dragged_blocks.contains(&block_id);
                 let is_settle_block = settle_state
                     .as_ref()
-                    .is_some_and(|(s, _, _, _)| s.blocks.contains(&block_id));
+                    .is_some_and(|(s, _, _)| s.blocks.contains(&block_id));
                 let settle_restore_opacity = settle_state
                     .as_ref()
-                    .filter(|(s, _, _, _)| s.blocks.contains(&block_id))
-                    .and_then(|(_, _, _, op)| *op);
-                let settle_flash_alpha = settle_state
-                    .as_ref()
-                    .filter(|(s, _, _, _)| s.blocks.contains(&block_id))
-                    .map(|(_, _, alpha, _)| *alpha)
-                    .unwrap_or(0.);
+                    .filter(|(s, _, _)| s.blocks.contains(&block_id))
+                    .and_then(|(_, _, op)| *op);
                 // Per-block accessibility node around the rendered block.
                 let element = match block_role(node) {
                     Some((role, level)) => div()
@@ -1470,21 +1448,12 @@ impl RenderOnce for BlockEditor {
                         // The projection ID is shared by every rendered chunk of a long list.
                         .when(is_dragged_block, |this| this.opacity(drag_source_opacity))
                         .when_some(settle_restore_opacity, |this, op| this.opacity(op))
-                        .when(settle_flash_alpha > 0.004, |this| {
-                            this.child(
-                                div()
-                                    .absolute()
-                                    .inset_0()
-                                    .rounded(px(6.))
-                                    .bg(theme.tokens.colors.primary.opacity(0.11 * settle_flash_alpha)),
-                            )
-                        })
                         .child(element)
                         .into_any_element(),
                     None => element,
                 };
                 let element = if is_settle_block
-                    && let Some((settle, remaining, _, _)) = &settle_state
+                    && let Some((settle, remaining, _)) = &settle_state
                     && *remaining > 0.002
                 {
                     DragSettleShift {
@@ -2843,15 +2812,9 @@ impl Element for EditorRoot {
                 }
             }
             let mut clear_table_settle = false;
-            if let Some((ghost, glow, still_anim)) =
+            if let Some((ghost, still_anim)) =
                 state_ref.table_line_settle_visuals(cx.reduce_motion())
             {
-                if let Some((glow_bounds, alpha)) = glow {
-                    window.paint_quad(
-                        fill(glow_bounds, colors.primary.opacity(0.11 * alpha))
-                            .corner_radii(px(4.)),
-                    );
-                }
                 if let Some((ghost_bounds, alpha)) = ghost {
                     window.paint_quad(gpui::quad(
                         ghost_bounds,
@@ -2908,7 +2871,7 @@ impl Element for EditorRoot {
                 window.refresh();
             });
         }
-        // D22: single list-item source veil & settle flash + drop indicator.
+        // D22: single list-item source veil.
         {
             let state_ref = self.state.read(cx);
             let theme = gpui_kit::base::Theme::global(cx);
@@ -2928,31 +2891,6 @@ impl Element for EditorRoot {
                 window.paint_quad(
                     fill(target.bounds, colors.surface.opacity(0.62 * lift)).corner_radii(px(4.)),
                 );
-            }
-            if let Some(settle) = state_ref.block_drop_settle.as_ref()
-                && settle.moved
-                && settle.blocks.len() == 1
-                && matches!(
-                    state_ref.model.doc.kind(settle.blocks[0]),
-                    Some(BlockKindData::ListItem { .. })
-                )
-                && let Some(target) = state_ref
-                    .handle_targets()
-                    .into_iter()
-                    .find(|t| t.block == settle.blocks[0])
-            {
-                let elapsed_ms = settle.started_at.elapsed().as_secs_f32() * 1000.;
-                if elapsed_ms < DRAG_SETTLE_FLASH_MS && !cx.reduce_motion() {
-                    let alpha = if elapsed_ms < 100. {
-                        elapsed_ms / 100.
-                    } else {
-                        ((DRAG_SETTLE_FLASH_MS - elapsed_ms) / (DRAG_SETTLE_FLASH_MS - 100.)).max(0.)
-                    };
-                    window.paint_quad(
-                        fill(target.bounds, colors.primary.opacity(0.11 * alpha))
-                            .corner_radii(px(4.)),
-                    );
-                }
             }
         }
         if let Some((block, range)) = marked
