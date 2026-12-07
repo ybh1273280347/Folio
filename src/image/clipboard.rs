@@ -253,6 +253,8 @@ pub fn resolve_markdown_image_path(doc_dir: &Path, uri: &str) -> Option<PathBuf>
     Some(resolved)
 }
 
+const MAX_CACHED_MARKDOWN_SVGS: usize = 64;
+
 #[derive(Default, Clone)]
 pub struct MarkdownImageCache {
     svgs: Arc<Mutex<HashMap<PathBuf, (Option<SystemTime>, u64, Arc<Image>)>>>,
@@ -287,6 +289,9 @@ pub fn resolve_markdown_image_source_cached(
             let preprocessed = crate::svg::preprocess_svg_bytes(&raw);
             let image = Arc::new(Image::from_bytes(ImageFormat::Svg, preprocessed.bytes));
             if let Ok(mut guard) = cache.svgs.lock() {
+                if guard.len() >= MAX_CACHED_MARKDOWN_SVGS && !guard.contains_key(&path) {
+                    guard.clear();
+                }
                 guard.insert(path, (mtime, len, image.clone()));
             }
             return ImageSource::Image(image);

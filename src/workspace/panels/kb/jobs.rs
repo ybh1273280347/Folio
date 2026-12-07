@@ -793,12 +793,7 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.preferences.update(cx, |panel, cx| {
-            panel.sync(&self.settings, window, cx);
-            panel.select_api_tab(cx);
-        });
-        self.show_preferences = true;
-        cx.notify();
+        self.open_preferences(true, window, cx);
     }
 
     fn poll_ocr_runner(&mut self, cx: &mut Context<Self>) {

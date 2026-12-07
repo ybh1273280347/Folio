@@ -37,6 +37,7 @@ pub struct ImagePane {
     raster_image: Option<Arc<Image>>,
     svg_tree: Option<Arc<usvg::Tree>>,
     svg_rendered: Option<(u32, Arc<RenderImage>)>,
+    pending_drops: Vec<Arc<RenderImage>>,
     svg_pending_bucket: Option<u32>,
     has_complex_rich_text: bool,
     svg_complex_notice_dismissed: bool,
@@ -57,6 +58,7 @@ impl ImagePane {
             raster_image: None,
             svg_tree: None,
             svg_rendered: None,
+            pending_drops: Vec::new(),
             svg_pending_bucket: None,
             has_complex_rich_text: false,
             svg_complex_notice_dismissed: false,
@@ -85,11 +87,25 @@ impl ImagePane {
         cx.notify();
     }
 
+    pub fn release(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some((_, old)) = self.svg_rendered.take() {
+            cx.drop_image(old, Some(window));
+        }
+        for old in self.pending_drops.drain(..) {
+            cx.drop_image(old, Some(window));
+        }
+        self.raster_image = None;
+        self.svg_tree = None;
+        self.svg_pending_bucket = None;
+    }
+
     fn load_from_disk(&mut self, cx: &mut Context<Self>) {
         self.natural_size = None;
         self.raster_image = None;
         self.svg_tree = None;
-        self.svg_rendered = None;
+        if let Some((_, old)) = self.svg_rendered.take() {
+            self.pending_drops.push(old);
+        }
         self.svg_pending_bucket = None;
         self.has_complex_rich_text = false;
         self.load_error = None;
@@ -219,7 +235,9 @@ impl ImagePane {
                 }
                 match rendered {
                     Ok(image) => {
-                        pane.svg_rendered = Some((bucket, image));
+                        if let Some((_, old)) = pane.svg_rendered.replace((bucket, image)) {
+                            pane.pending_drops.push(old);
+                        }
                         cx.notify();
                     }
                     Err(err) => {
@@ -338,6 +356,9 @@ impl Focusable for ImagePane {
 
 impl Render for ImagePane {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        for old in self.pending_drops.drain(..) {
+            cx.drop_image(old, Some(window));
+        }
         let scale = self.effective_scale();
         let clamped_pan = self.clamp_pan(self.pan, scale);
         if clamped_pan != self.pan {

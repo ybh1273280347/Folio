@@ -1556,6 +1556,14 @@ impl MarkdownPane {
         self.outline && !self.outline_closing
     }
 
+    pub fn release(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.loading = None;
+        if let Some(source) = self.source_state.take() {
+            source.editor.update(cx, |editor, _| editor.cancel_background_wrap());
+        }
+        self.mermaid.update(cx, |renderer, cx| renderer.release(window, cx));
+    }
+
     pub fn is_source(&self) -> bool {
         self.source
     }

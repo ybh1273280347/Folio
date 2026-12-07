@@ -708,8 +708,12 @@ impl Workspace {
         self.release_pdf_pane(key, window, cx);
         self.release_html_pane(key, window, cx);
         self.release_drawio_pane(key, window, cx);
-        self.documents.image_panes.remove(key);
-        self.documents.markdown_panes.remove(key);
+        if let Some(pane) = self.documents.image_panes.remove(key) {
+            pane.update(cx, |pane, cx| pane.release(window, cx));
+        }
+        if let Some(pane) = self.documents.markdown_panes.remove(key) {
+            pane.update(cx, |pane, cx| pane.release(window, cx));
+        }
         self.documents.canvas_panes.remove(key);
         self.documents.base_panes.remove(key);
         if key.role == PaneRole::Reading {
@@ -756,14 +760,18 @@ impl Workspace {
         self.release_all_pdf_panes(window, cx);
         self.release_all_html_panes(window, cx);
         self.release_all_drawio_panes(window, cx);
-        self.documents.image_panes.clear();
+        for (_, pane) in std::mem::take(&mut self.documents.image_panes) {
+            pane.update(cx, |pane, cx| pane.release(window, cx));
+        }
         self.documents.open.clear();
         self.documents.reading_editors.clear();
         self.documents.tabs.clear();
         self.documents.active.clear();
         self.documents.reading_panes.clear();
         self.documents.reading_pane_initial_widths.clear();
-        self.documents.markdown_panes.clear();
+        for (_, pane) in std::mem::take(&mut self.documents.markdown_panes) {
+            pane.update(cx, |pane, cx| pane.release(window, cx));
+        }
         self.documents.canvas_panes.clear();
         self.documents.base_panes.clear();
         self.documents.clear_reading_focus();

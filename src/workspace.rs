@@ -25,7 +25,7 @@ use crate::ai::{AiPane, AiPaneEvent};
 use gpui_kit::component::Sizable;
 use crate::theme::color as rgb;
 use crate::math::MathRenderer;
-use crate::preferences::{Preferences, SettingsChanged};
+use crate::preferences::Preferences;
 use crate::terminal::{TerminalPane, TerminalPaneEvent};
 use crate::{
     files::{self, FileKind, ProjectFile},
@@ -242,7 +242,8 @@ pub struct Workspace {
     project_menu: ProjectMenu,
     settings: AppSettings,
     backdrop: appearance::Backdrop,
-    preferences: Entity<Preferences>,
+    preferences: Option<Entity<Preferences>>,
+    preferences_sub: Option<Subscription>,
     math: Entity<MathRenderer>,
     show_preferences: bool,
     tags: tags::TagPanel,
@@ -287,7 +288,6 @@ impl Workspace {
         let (projects, initial_location) = Projects::load();
         let math = cx.new(MathRenderer::new);
         math.update(cx, |renderer, cx| renderer.set_appearance(&settings, cx));
-        let preferences = cx.new(|cx| Preferences::new(settings.clone(), window, cx));
         let terminal = cx.new(|cx| TerminalPane::new(settings.terminal.clone(), settings.theme.palette, cx));
         cx.subscribe_in(&terminal, window, |app, _, event: &TerminalPaneEvent, window, cx| {
             match event {
@@ -320,10 +320,6 @@ impl Workspace {
             AiPaneEvent::OpenMermaidLightbox { tree, image } => {
                 app.open_svg_lightbox(tree.clone(), image.clone(), window, cx);
             }
-        })
-        .detach();
-        cx.subscribe_in(&preferences, window, |app, _, event: &SettingsChanged, window, cx| {
-            app.apply_settings(event.apply_to(&app.settings), window, cx);
         })
         .detach();
         let tree = FileTree::new(window, cx);
@@ -395,7 +391,8 @@ impl Workspace {
             project_menu,
             settings,
             backdrop: appearance::Backdrop::default(),
-            preferences,
+            preferences: None,
+            preferences_sub: None,
             math,
             show_preferences: false,
             tags,
@@ -1314,7 +1311,7 @@ impl Render for Workspace {
             .on_action(cx.listener(Self::compile))
             .on_action(cx.listener(Self::find_file))
             .on_action(cx.listener(|app, _: &Dismiss, window, cx| {
-                app.show_preferences = false;
+                app.close_preferences();
                 app.close_svg_lightbox(window, cx);
                 app.close_project_menu(cx);
                 app.documents.clear_pending_canvas_insert();
@@ -2067,7 +2064,9 @@ impl Render for Workspace {
                 },
             );
         app = app.children(self.render_name_dialog(cx));
-        if self.show_preferences {
+        if self.show_preferences
+            && let Some(preferences) = self.preferences.clone()
+        {
             let palette = crate::theme::palette();
             let card = div()
                 .w(px(680.))
@@ -2084,7 +2083,7 @@ impl Render for Workspace {
                         .top_3()
                         .right_3()
                         .on_click(cx.listener(|app, _, _, cx| {
-                            app.show_preferences = false;
+                            app.close_preferences();
                             cx.notify();
                         })),
                 )
@@ -2093,7 +2092,7 @@ impl Render for Workspace {
                         .id("preferences-content")
                         .max_h(px(f32::from(window.viewport_size().height) * 0.92 - 56.))
                         .overflow_y_scroll()
-                        .child(self.preferences.clone()),
+                        .child(preferences),
                 );
             app = app.child(
                 deferred(

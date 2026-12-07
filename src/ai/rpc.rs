@@ -151,6 +151,9 @@ impl Host {
             return Err(crate::i18n::ai::ERR_RPC_DEPS_MISSING.get().into());
         }
         let mut command = Command::new("node");
+        if std::env::var_os("NODE_OPTIONS").is_none() {
+            command.arg("--max-old-space-size=384");
+        }
         command
             .arg(script)
             .stdin(Stdio::piped())
