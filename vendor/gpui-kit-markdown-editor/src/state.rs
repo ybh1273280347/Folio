@@ -398,9 +398,27 @@ pub struct PasteRequest {
 pub(crate) struct BlockDrag {
     pub(crate) blocks: Vec<BlockId>,
     pub(crate) start: Point<Pixels>,
+    pub(crate) current: Point<Pixels>,
+    /// Pointer offset from the dragged group's top-left corner when armed.
+    pub(crate) grab_offset: Point<Pixels>,
+    /// Measured content width of the dragged group (fallback to editor content width).
+    pub(crate) width: Pixels,
+    /// When the press crossed the drag threshold (drives lift-in motion).
+    pub(crate) started_at: Option<std::time::Instant>,
     pub(crate) active: bool,
     /// Where the dragged block(s) or list item would drop.
     pub(crate) drop: Option<BlockDropTarget>,
+}
+
+/// Post-release glide-in and subtle landing flash for dropped or cancelled block drags.
+#[derive(Clone, Debug)]
+pub(crate) struct BlockDropSettle {
+    pub(crate) blocks: Vec<BlockId>,
+    /// Window-coordinate origin of the floating card's content when released.
+    pub(crate) card_origin: Point<Pixels>,
+    /// True when the blocks actually moved (triggers soft landing glow).
+    pub(crate) moved: bool,
+    pub(crate) started_at: std::time::Instant,
 }
 
 /// Blank-space marquee drag that transitions into block / list-item selection.
@@ -544,6 +562,8 @@ pub struct BlockEditorState {
     pub(crate) dragging: bool,
     /// A press on a block handle, and the drag to reorder it (D22).
     pub(crate) block_drag: Option<BlockDrag>,
+    /// Smooth settle glide-in / landing flash after a block drag ends.
+    pub(crate) block_drop_settle: Option<BlockDropSettle>,
     /// A press in blank space that becomes a block marquee once dragged past threshold.
     pub(crate) marquee: Option<MarqueeSelection>,
     image_resize: Option<ImageResize>,
@@ -571,6 +591,8 @@ pub struct BlockEditorState {
     pub(crate) table_add_hover: Option<(BlockId, super::table_ui::TableAddKind)>,
     /// Armed or active drag of a row/column grip to reorder lines.
     pub(crate) table_line_drag: Option<super::table_ui::TableLineDrag>,
+    /// Post-release glide/glow feedback for table row/column reorder.
+    pub(crate) table_line_drop_settle: Option<super::table_ui::TableLineDropSettle>,
     /// The pointer is on a table grip (grab cursor).
     pub(crate) grip_hover: bool,
     pub(crate) slash_key_handler:
@@ -658,6 +680,7 @@ impl BlockEditorState {
             goal_x: None,
             dragging: false,
             block_drag: None,
+            block_drop_settle: None,
             marquee: None,
             image_resize: None,
             hovered_image: None,
@@ -679,6 +702,7 @@ impl BlockEditorState {
             table_add_visible: Vec::new(),
             table_add_hover: None,
             table_line_drag: None,
+            table_line_drop_settle: None,
             grip_hover: false,
             slash_key_handler: None,
             _subscriptions: subscriptions,
@@ -968,6 +992,7 @@ impl BlockEditorState {
         // The preview is an interactive surface, not a text-selection drag origin.
         self.dragging = false;
         self.block_drag = None;
+        self.block_drop_settle = None;
         self.selection_changed(cx);
     }
 
@@ -4249,24 +4274,61 @@ impl BlockEditorState {
                     .filter(|id| !matches!(doc.kind(*id), Some(BlockKindData::FrontMatter { .. })))
                     .collect();
                 if doc.path(block).iter().any(|ancestor| slice.contains(ancestor)) {
-                    self.block_drag = Some(BlockDrag {
-                        blocks: slice,
-                        start: at,
-                        active: false,
-                        drop: None,
-                    });
+                    self.block_drag = Some(self.new_block_drag(slice, at));
                     return;
                 }
             }
-            self.block_drag = Some(BlockDrag {
-                blocks: vec![block],
-                start: at,
-                active: false,
-                drop: None,
-            });
+            self.block_drag = Some(self.new_block_drag(vec![block], at));
             return;
         }
         self.block_drag = None;
+    }
+
+    fn drag_group_bounds(&self, blocks: &[BlockId]) -> Option<Bounds<Pixels>> {
+        if let Some(item) = self.is_single_list_item_drag(blocks) {
+            if let Some(target) = self.handle_targets().into_iter().find(|t| t.block == item) {
+                return Some(target.bounds);
+            }
+        }
+        let top = self.top_level_bounds();
+        let mut union: Option<Bounds<Pixels>> = None;
+        for id in blocks {
+            if let Some((_, _, b)) = top.iter().find(|(_, bid, _)| bid == id) {
+                union = Some(match union {
+                    Some(acc) => acc.union(b),
+                    None => *b,
+                });
+            }
+        }
+        union
+    }
+
+    fn new_block_drag(&self, blocks: Vec<BlockId>, at: Point<Pixels>) -> BlockDrag {
+        let content = self.frame.borrow().content;
+        let group = self.drag_group_bounds(&blocks);
+        let fallback_width = content.map(|c| c.size.width).unwrap_or(px(560.));
+        let (grab_offset, width) = match group {
+            Some(b) => {
+                let raw = at - b.origin;
+                // Keep card anchored near its real position while preventing extreme vertical drift
+                // when grabbing a very tall block near the bottom.
+                let clamped_y = raw.y.clamp(px(-16.), px(280.));
+                let clamped_x = raw.x.clamp(px(-48.), b.size.width.max(px(48.)));
+                let w = if b.size.width > px(40.) { b.size.width } else { fallback_width };
+                (gpui::point(clamped_x, clamped_y), w)
+            }
+            None => (gpui::point(px(12.), px(12.)), fallback_width),
+        };
+        BlockDrag {
+            blocks,
+            start: at,
+            current: at,
+            grab_offset,
+            width,
+            started_at: None,
+            active: false,
+            drop: None,
+        }
     }
 
     fn is_single_list_item_drag(&self, blocks: &[BlockId]) -> Option<BlockId> {
@@ -4406,17 +4468,53 @@ impl BlockEditorState {
             }
             _ => vec![block],
         };
-        self.block_drag = Some(BlockDrag {
-            blocks,
-            start: at,
-            active: false,
-            drop: None,
-        });
+        self.block_drag = Some(self.new_block_drag(blocks, at));
     }
 
     /// Whether the armed press has crossed the drag threshold and owns the gesture.
     pub fn is_block_dragging(&self) -> bool {
         self.block_drag.as_ref().is_some_and(|drag| drag.active)
+    }
+
+    /// Current lift-in progress (0..=1) for an active block drag.
+    pub(crate) fn block_drag_lift(&self, reduce_motion: bool) -> (f32, bool) {
+        const LIFT_MS: f32 = 130.;
+        let Some(started) = self.block_drag.as_ref().filter(|d| d.active).and_then(|d| d.started_at) else {
+            return (1., false);
+        };
+        if reduce_motion {
+            return (1., false);
+        }
+        let t = (started.elapsed().as_secs_f32() * 1000. / LIFT_MS).clamp(0., 1.);
+        let eased = 1. - (1. - t).powi(3);
+        (eased, t < 1.)
+    }
+
+    /// Cancel an active block drag (e.g. Escape) and smoothly snap back to original place.
+    pub(crate) fn cancel_block_drag(&mut self, cx: &mut Context<Self>) -> bool {
+        let Some(drag) = self.block_drag.take() else {
+            return false;
+        };
+        if drag.active {
+            let lift = drag
+                .started_at
+                .map(|t0| {
+                    let t = (t0.elapsed().as_secs_f32() * 1000. / 130.).clamp(0., 1.);
+                    1. - (1. - t).powi(3)
+                })
+                .unwrap_or(1.);
+            let card_origin = drag.current - drag.grab_offset - gpui::point(px(0.), px(3. * lift));
+            self.block_drop_settle = Some(BlockDropSettle {
+                blocks: drag.blocks,
+                card_origin,
+                moved: false,
+                started_at: std::time::Instant::now(),
+            });
+            cx.emit(BlockEditorEvent::BlockDragEnded);
+            cx.notify();
+            return true;
+        }
+        false
     }
 
     /// D22: pointer moved with the button down. Returns whether a block
@@ -4432,6 +4530,8 @@ impl BlockEditorState {
                 return false;
             }
             drag.active = true;
+            drag.started_at = Some(std::time::Instant::now());
+            self.block_drop_settle = None;
             self.dragging = false;
             self.marquee = None;
             self.end_composition();
@@ -4440,6 +4540,7 @@ impl BlockEditorState {
                 self.selection_changed(cx);
             }
         }
+        drag.current = at;
         drag.drop = self.drop_target_at(at, &drag.blocks);
         self.block_drag = Some(drag);
         cx.notify();
@@ -4452,8 +4553,18 @@ impl BlockEditorState {
             return;
         };
         if drag.active {
+            let lift = drag
+                .started_at
+                .map(|t0| {
+                    let t = (t0.elapsed().as_secs_f32() * 1000. / 130.).clamp(0., 1.);
+                    1. - (1. - t).powi(3)
+                })
+                .unwrap_or(1.);
+            let card_origin = at - drag.grab_offset - gpui::point(px(0.), px(3. * lift));
+            let mut moved = false;
             // Resolve against the current layout and release position, including any scroll.
             if let Some(target) = self.drop_target_at(at, &drag.blocks) {
+                let before_rev = self.model.structure_revision();
                 self.model.break_coalescing();
                 if let Some(item) = self.is_single_list_item_drag(&drag.blocks) {
                     self.edit(
@@ -4469,7 +4580,16 @@ impl BlockEditorState {
                     );
                 }
                 self.model.break_coalescing();
+                // Keep the viewport anchored where the user dropped the block(s).
+                self.reveal.set(false);
+                moved = self.model.structure_revision() != before_rev;
             }
+            self.block_drop_settle = Some(BlockDropSettle {
+                blocks: drag.blocks,
+                card_origin,
+                moved,
+                started_at: std::time::Instant::now(),
+            });
             cx.emit(BlockEditorEvent::BlockDragEnded);
             cx.notify();
         }
@@ -5501,6 +5621,9 @@ impl BlockEditorState {
         _: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.cancel_block_drag(cx) {
+            return;
+        }
         if self.cancel_image_resize(cx) {
             return;
         }
