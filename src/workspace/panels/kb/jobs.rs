@@ -61,6 +61,14 @@ pub(in crate::workspace) struct RagSyncState {
     ocr_runner: Option<OcrRunnerHandle>,
 }
 
+impl RagSyncState {
+    pub(in crate::workspace) fn has_fast_poll_work(&self) -> bool {
+        self.in_flight.is_some()
+            || self.ocr_runner.is_some()
+            || self.pending_deadline.is_some()
+    }
+}
+
 impl Workspace {
     pub(in crate::workspace) fn refresh_kb_after_restore(&mut self, cx: &mut Context<Self>) {
         if self.kb_enabled() {

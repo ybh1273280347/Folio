@@ -384,8 +384,10 @@ impl ViewportGlide {
 const CARET_SOLID: Duration = Duration::from_millis(450);
 /// Full cosine breathing period (opaque -> transparent -> opaque).
 const CARET_BREATH: Duration = Duration::from_millis(1200);
-/// Breathing repaint cadence (~30 fps, only while idle & focused).
-const CARET_BREATH_INTERVAL: Duration = Duration::from_millis(33);
+/// Breathing repaint cadence (~20 fps, only during the short post-activity window).
+const CARET_BREATH_INTERVAL: Duration = Duration::from_millis(50);
+/// Stop breathing and rest at solid opacity after idle timeout so stationary editors use 0% CPU.
+const CARET_IDLE_TIMEOUT: Duration = Duration::from_secs(6);
 
 pub(crate) const CURSOR_WIDTH: Pixels = px(1.);
 
@@ -444,6 +446,10 @@ impl BlinkCursor {
             return;
         }
         cx.notify();
+        if self.last_activity.elapsed() >= CARET_IDLE_TIMEOUT {
+            self._task = Task::ready(());
+            return;
+        }
         self.schedule_after(epoch, CARET_BREATH_INTERVAL, cx);
     }
 
@@ -452,13 +458,14 @@ impl BlinkCursor {
     }
 
     /// Current caret opacity in `[0.0, 1.0]`. Solid during `CARET_SOLID` after
-    /// activity (or when `reduce_motion` is on), then smooth cosine breathing.
+    /// activity (or when `reduce_motion` is on / after `CARET_IDLE_TIMEOUT`),
+    /// then smooth cosine breathing in between.
     pub(crate) fn opacity(&self, animate: bool) -> f32 {
         if !self.active {
             return 0.0;
         }
         let elapsed = self.last_activity.elapsed();
-        if !animate || elapsed < CARET_SOLID {
+        if !animate || elapsed < CARET_SOLID || elapsed >= CARET_IDLE_TIMEOUT {
             return 1.0;
         }
         let phase =

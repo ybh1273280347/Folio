@@ -178,6 +178,17 @@ impl Documents {
         self.drawio_panes.get(&PaneKey::tab(&self.active))
     }
 
+    pub(super) fn has_fast_poll_work(&self) -> bool {
+        !self.canvas_changed.is_empty()
+            || !self.base_changed.is_empty()
+            || self.document_watch.changed_at.is_some()
+            || !self.html_panes.is_empty()
+            || !self.drawio_panes.is_empty()
+            || self.open.values().any(|doc| {
+                doc.buffer.is_dirty() && !doc.buffer.is_deleted() && doc.buffer.conflict().is_none()
+            })
+    }
+
     pub(super) fn has_active_webview(&self) -> bool {
         let active_key = PaneKey::tab(&self.active);
         if self.html_panes.contains_key(&active_key) || self.drawio_panes.contains_key(&active_key) {

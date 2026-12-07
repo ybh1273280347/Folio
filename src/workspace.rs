@@ -338,16 +338,20 @@ impl Workspace {
             entity.update(cx, |app, cx| app.request_close(window, cx))
         });
         let tick = cx.spawn_in(window, async move |this, cx| {
+            let mut interval = Duration::from_millis(100);
             loop {
-                cx.background_executor()
-                    .timer(Duration::from_millis(100))
-                    .await;
+                cx.background_executor().timer(interval).await;
+                let mut next = Duration::from_millis(500);
                 if this
-                    .update_in(cx, |app, window, cx| app.poll(window, cx))
+                    .update_in(cx, |app, window, cx| {
+                        app.poll(window, cx);
+                        next = app.poll_interval();
+                    })
                     .is_err()
                 {
                     break;
                 }
+                interval = next;
             }
         });
         let this = cx.entity().downgrade();
@@ -745,6 +749,18 @@ impl Workspace {
         self.release_all_html_panes(window, cx);
         self.release_all_drawio_panes(window, cx);
         true
+    }
+
+    fn poll_interval(&self) -> Duration {
+        let fast = self.build.is_busy()
+            || self.rag_sync.has_fast_poll_work()
+            || self.notice_until.is_some()
+            || self.documents.has_fast_poll_work();
+        if fast {
+            Duration::from_millis(100)
+        } else {
+            Duration::from_millis(500)
+        }
     }
 
     fn poll(&mut self, window: &mut Window, cx: &mut Context<Self>) {

@@ -15,14 +15,85 @@ use gpui_kit::{
 use sha2::{Digest, Sha256};
 use std::{
     collections::{HashMap, HashSet},
+    future::Future,
+    pin::Pin,
     sync::{
         Arc, Mutex,
         atomic::{AtomicU64, Ordering},
         mpsc,
     },
+    task::{Context as TaskContext, Poll, Waker},
     thread,
     time::Duration,
 };
+
+#[derive(Default)]
+struct ReadySignalState {
+    notified: bool,
+    closed: bool,
+    waker: Option<Waker>,
+}
+
+struct ReadySignal {
+    state: Mutex<ReadySignalState>,
+}
+
+impl ReadySignal {
+    fn new() -> Arc<Self> {
+        Arc::new(Self {
+            state: Mutex::new(ReadySignalState::default()),
+        })
+    }
+
+    fn notify(&self) {
+        let waker = {
+            let mut state = self.state.lock().expect("math signal lock");
+            state.notified = true;
+            state.waker.take()
+        };
+        if let Some(waker) = waker {
+            waker.wake();
+        }
+    }
+
+    fn close(&self) {
+        let waker = {
+            let mut state = self.state.lock().expect("math signal lock");
+            state.closed = true;
+            state.waker.take()
+        };
+        if let Some(waker) = waker {
+            waker.wake();
+        }
+    }
+
+    fn wait(self: &Arc<Self>) -> WaitReady {
+        WaitReady {
+            signal: Arc::clone(self),
+        }
+    }
+}
+
+struct WaitReady {
+    signal: Arc<ReadySignal>,
+}
+
+impl Future for WaitReady {
+    type Output = bool;
+
+    fn poll(self: Pin<&mut Self>, cx: &mut TaskContext<'_>) -> Poll<Self::Output> {
+        let mut state = self.signal.state.lock().expect("math signal lock");
+        if state.notified {
+            state.notified = false;
+            return Poll::Ready(true);
+        }
+        if state.closed {
+            return Poll::Ready(false);
+        }
+        state.waker = Some(cx.waker().clone());
+        Poll::Pending
+    }
+}
 
 #[derive(Clone)]
 enum Formula {
@@ -93,7 +164,8 @@ impl MathRenderer {
         let assets = Arc::new(Mutex::new(HashMap::new()));
         let results = assets.clone();
         let (requests, jobs) = mpsc::channel::<MathRequest>();
-        let (finished, events) = mpsc::channel();
+        let signal = ReadySignal::new();
+        let worker_signal = Arc::clone(&signal);
         let text_system = cx.text_system().clone();
         thread::spawn(move || {
             let mut typesetter = crate::math_layout::Typesetter::new(text_system);
@@ -116,22 +188,17 @@ impl MathRenderer {
                     .lock()
                     .expect("math assets lock")
                     .insert(key, formula);
-                if finished.send(()).is_err() {
-                    break;
-                }
+                worker_signal.notify();
             }
+            worker_signal.close();
         });
         let task = cx.spawn(async move |this, cx| {
-            loop {
+            while signal.wait().await {
+                // Coalesce bursts of completed formulas into a single UI repaint.
                 cx.background_executor()
-                    .timer(Duration::from_millis(33))
+                    .timer(Duration::from_millis(16))
                     .await;
-                if events.try_iter().count() > 0
-                    && this.update(cx, |_, cx| cx.emit(MathReady::Ready)).is_err()
-                {
-                    break;
-                }
-                if this.upgrade().is_none() {
+                if this.update(cx, |_, cx| cx.emit(MathReady::Ready)).is_err() {
                     break;
                 }
             }
