@@ -151,7 +151,12 @@ impl Arena {
         self.valid.set(false);
         self.valid = Rc::new(Cell::new(true));
         self.elements.clear();
-        for chunk_index in 0..=self.current_chunk_index {
+        const MAX_RETAINED_CHUNKS: usize = 2;
+        if self.chunks.len() > MAX_RETAINED_CHUNKS {
+            self.chunks.truncate(MAX_RETAINED_CHUNKS);
+        }
+        let reset_end = self.current_chunk_index.min(self.chunks.len().saturating_sub(1));
+        for chunk_index in 0..=reset_end {
             self.chunks[chunk_index].reset();
         }
         self.current_chunk_index = 0;

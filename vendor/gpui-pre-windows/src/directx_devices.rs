@@ -113,10 +113,10 @@ fn gpu_preference() -> DXGI_GPU_PREFERENCE {
         Some(v) if v.eq_ignore_ascii_case("high_performance") || v.eq_ignore_ascii_case("high") => {
             DXGI_GPU_PREFERENCE_HIGH_PERFORMANCE
         }
-        Some(v) if v.eq_ignore_ascii_case("unspecified") || v.eq_ignore_ascii_case("default") => {
-            DXGI_GPU_PREFERENCE_UNSPECIFIED
+        Some(v) if v.eq_ignore_ascii_case("minimum_power") || v.eq_ignore_ascii_case("low") => {
+            DXGI_GPU_PREFERENCE_MINIMUM_POWER
         }
-        _ => DXGI_GPU_PREFERENCE_MINIMUM_POWER,
+        _ => DXGI_GPU_PREFERENCE_UNSPECIFIED,
     }
 }
 

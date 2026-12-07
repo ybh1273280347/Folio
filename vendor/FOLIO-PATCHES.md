@@ -81,6 +81,7 @@
 - **文档绘制捕获**：增加文档绘制捕获，保留字形、原始文字簇、字体、图形、图片及裁剪；捕获期间不创建 GPU 字形纹理。独立文档布局可以覆盖视口裁剪，以包含未滚动到的内容。适配 `0.3.15` 无泛型曲线 `Path`（在 `Path` 上提供 `curves()`、`bounds()`、`scale_around()`，`VectorPaint::Path` 携带 `path`/`color`/`clip`）。
 - **矢量 SVG 捕获**：增加 `VectorPaint::Svg` 与 `Window::paint_svg_document`，把图表 SVG 原文连同裁剪区域记录进文档捕获，供 PDF 用 `krilla-svg` 直接写成矢量图形与可选文字；不截图、不引入第二套排版。
 - **IME / 键盘活动透传**：为 `InputHandler`、`EntityInputHandler` 与 `PlatformInputHandler` 增加默认空实现的 `on_keyboard_activity` 钩子，供平台侧通知输入法按键活动以暂停光标闪烁。
+- **Arena 初始块瘦身与峰值回收**：将 `element_arena` 初始 chunk 调整为 256 KB、`event_arena` 调整为 64 KB，并在 `Arena::force_clear()` 结束帧清理时将多余峰值块截断至最多保留 2 个 chunk，消除长文档或导出后的永久峰值滞留。
 
 ## `gpui-pre-windows 0.3.15`
 
@@ -88,7 +89,7 @@
 - **文件剪贴板句柄透传**：读取文件剪贴板时将 `CF_HDROP` 句柄直接传给 `DragQueryFileW`，供资源管理器文件粘贴使用。
 - **IME 按键活动通知**：在 `WM_KEYDOWN`/`WM_KEYUP` 遇到 `VK_PROCESSKEY` 以及 `WM_IME_COMPOSITION` 时调用 `on_keyboard_activity`，避免中文输入法拼写期间光标继续闪烁。
 - **抓手光标映射与拖拽即时刷新**：在 `load_cursor` 中将 `CursorStyle::OpenHand` 与 `CursorStyle::ClosedHand` 映射为 Windows 系统手形光标 `IDC_HAND`；修复 `handle_cursor_changed` 仅在显隐切换时才调用 `SetCursor` 的问题，窗口悬停期间光标类型变化立即生效（解决右键/左键拖拽期间 `WM_SETCURSOR` 被抑制导致光标不切换的问题）。
-- **低功耗 GPU 选卡、双缓冲交换链、最小化显存回收与按需 VSync**：`directx_devices` 优先通过 `IDXGIFactory6::EnumAdapterByGpuPreference(..., DXGI_GPU_PREFERENCE_MINIMUM_POWER)` 选用硬件核显（跳过软渲染器，支持 `GPUI_GPU_PREFERENCE` 覆盖并保留回退枚举）；`directx_renderer` 将 `BUFFER_COUNT` 从 3 降至 2，并在窗口最小化时调用 `IDXGIDevice3::Trim()`；为 `WindowsWindow` 实现 `frame_waker` 与 `schedule_frame`，将 `VSyncProvider` 线程改为基于 `VsyncWake` 条件变量的按需唤醒（空闲时休眠并仅低频检测设备丢失/可见性变化，触控板手势与重入绘制保持按帧唤醒）。
+- **GPU 选卡策略、双缓冲交换链、D16 深度缓冲、512 初始图集与按需 VSync**：`directx_devices` 默认遵循 Windows 系统 GPU 路由（`DXGI_GPU_PREFERENCE_UNSPECIFIED`，跳过软渲染器，支持 `GPUI_GPU_PREFERENCE=minimum_power|high_performance` 覆盖）；`directx_renderer` 将 `BUFFER_COUNT` 从 3 降至 2、默认采用 `DXGI_FORMAT_D16_UNORM` 深度缓冲（单帧 quad ≥ 32,767 自动升级 `D32_FLOAT`）并在窗口最小化时调用 `IDXGIDevice3::Trim()`；`directx_atlas` 将 `DEFAULT_ATLAS_SIZE` 降至 `512×512`；为 `WindowsWindow` 实现 `frame_waker` 与 `schedule_frame`，将 `VSyncProvider` 线程改为基于 `VsyncWake` 条件变量的按需唤醒。
 
 ## `gpui-pdf`
 

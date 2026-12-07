@@ -74,6 +74,7 @@ struct DirectXResources {
     render_target_view: Option<ID3D11RenderTargetView>,
     depth_stencil_texture: ID3D11Texture2D,
     depth_stencil_view: Option<ID3D11DepthStencilView>,
+    depth_format: DXGI_FORMAT,
 
     // Cached viewport
     viewport: D3D11_VIEWPORT,
@@ -371,6 +372,17 @@ impl DirectXRenderer {
         scene: &Scene,
         background_appearance: WindowBackgroundAppearance,
     ) -> Result<()> {
+        let desired_depth = if scene.quads.len() >= 32_767 {
+            DXGI_FORMAT_D32_FLOAT
+        } else {
+            DXGI_FORMAT_D16_UNORM
+        };
+        if let (Some(devices), Some(resources)) = (self.devices.as_ref(), self.resources.as_mut())
+            && resources.depth_format != desired_depth
+            && desired_depth == DXGI_FORMAT_D32_FLOAT
+        {
+            resources.set_depth_format(devices, self.width, self.height, desired_depth)?;
+        }
         let depth_scale = quad_depth_scale(scene.quads.len());
         self.pre_draw(
             &match background_appearance {
@@ -931,13 +943,14 @@ impl DirectXResources {
             )?
         };
 
+        let depth_format = DXGI_FORMAT_D16_UNORM;
         let (
             render_target,
             render_target_view,
             depth_stencil_texture,
             depth_stencil_view,
             viewport,
-        ) = create_resources(devices, &swap_chain, width, height)?;
+        ) = create_resources(devices, &swap_chain, width, height, depth_format)?;
         set_rasterizer_state(&devices.device, &devices.device_context)?;
 
         Ok(Self {
@@ -946,8 +959,30 @@ impl DirectXResources {
             render_target_view,
             depth_stencil_texture,
             depth_stencil_view,
+            depth_format,
             viewport,
         })
+    }
+
+    fn set_depth_format(
+        &mut self,
+        devices: &DirectXRendererDevices,
+        width: u32,
+        height: u32,
+        format: DXGI_FORMAT,
+    ) -> Result<()> {
+        let (texture, view) =
+            create_depth_stencil_texture_and_view(&devices.device, width, height, format)?;
+        self.depth_stencil_texture = texture;
+        self.depth_stencil_view = view;
+        self.depth_format = format;
+        unsafe {
+            devices.device_context.OMSetRenderTargets(
+                Some(slice::from_ref(&self.render_target_view)),
+                self.depth_stencil_view.as_ref(),
+            );
+        }
+        Ok(())
     }
 
     #[inline]
@@ -963,7 +998,7 @@ impl DirectXResources {
             depth_stencil_texture,
             depth_stencil_view,
             viewport,
-        ) = create_resources(devices, &self.swap_chain, width, height)?;
+        ) = create_resources(devices, &self.swap_chain, width, height, self.depth_format)?;
         self.render_target = Some(render_target);
         self.render_target_view = render_target_view;
         self.depth_stencil_texture = depth_stencil_texture;
@@ -1415,6 +1450,7 @@ fn create_resources(
     swap_chain: &IDXGISwapChain1,
     width: u32,
     height: u32,
+    depth_format: DXGI_FORMAT,
 ) -> Result<(
     ID3D11Texture2D,
     Option<ID3D11RenderTargetView>,
@@ -1425,7 +1461,7 @@ fn create_resources(
     let (render_target, render_target_view) =
         create_render_target_and_its_view(swap_chain, &devices.device)?;
     let (depth_stencil_texture, depth_stencil_view) =
-        create_depth_stencil_texture_and_view(&devices.device, width, height)?;
+        create_depth_stencil_texture_and_view(&devices.device, width, height, depth_format)?;
     let viewport = set_viewport(&devices.device_context, width as f32, height as f32);
     Ok((
         render_target,
@@ -1466,6 +1502,7 @@ fn create_depth_stencil_texture_and_view(
     device: &ID3D11Device,
     width: u32,
     height: u32,
+    format: DXGI_FORMAT,
 ) -> Result<(ID3D11Texture2D, Option<ID3D11DepthStencilView>)> {
     let texture = unsafe {
         let mut output = None;
@@ -1474,7 +1511,7 @@ fn create_depth_stencil_texture_and_view(
             Height: height,
             MipLevels: 1,
             ArraySize: 1,
-            Format: DXGI_FORMAT_D32_FLOAT,
+            Format: format,
             SampleDesc: DXGI_SAMPLE_DESC {
                 Count: 1,
                 Quality: 0,
