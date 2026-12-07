@@ -88,6 +88,7 @@
 - **文件剪贴板句柄透传**：读取文件剪贴板时将 `CF_HDROP` 句柄直接传给 `DragQueryFileW`，供资源管理器文件粘贴使用。
 - **IME 按键活动通知**：在 `WM_KEYDOWN`/`WM_KEYUP` 遇到 `VK_PROCESSKEY` 以及 `WM_IME_COMPOSITION` 时调用 `on_keyboard_activity`，避免中文输入法拼写期间光标继续闪烁。
 - **抓手光标映射与拖拽即时刷新**：在 `load_cursor` 中将 `CursorStyle::OpenHand` 与 `CursorStyle::ClosedHand` 映射为 Windows 系统手形光标 `IDC_HAND`；修复 `handle_cursor_changed` 仅在显隐切换时才调用 `SetCursor` 的问题，窗口悬停期间光标类型变化立即生效（解决右键/左键拖拽期间 `WM_SETCURSOR` 被抑制导致光标不切换的问题）。
+- **低功耗 GPU 选卡、双缓冲交换链、最小化显存回收与按需 VSync**：`directx_devices` 优先通过 `IDXGIFactory6::EnumAdapterByGpuPreference(..., DXGI_GPU_PREFERENCE_MINIMUM_POWER)` 选用硬件核显（跳过软渲染器，支持 `GPUI_GPU_PREFERENCE` 覆盖并保留回退枚举）；`directx_renderer` 将 `BUFFER_COUNT` 从 3 降至 2，并在窗口最小化时调用 `IDXGIDevice3::Trim()`；为 `WindowsWindow` 实现 `frame_waker` 与 `schedule_frame`，将 `VSyncProvider` 线程改为基于 `VsyncWake` 条件变量的按需唤醒（空闲时休眠并仅低频检测设备丢失/可见性变化，触控板手势与重入绘制保持按帧唤醒）。
 
 ## `gpui-pdf`
 
