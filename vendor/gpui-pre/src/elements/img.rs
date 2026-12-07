@@ -621,9 +621,23 @@ impl ImageAssetLoader {
         async move {
             let bytes = fs::read(path)?;
             match image::guess_format(&bytes) {
-                Ok(format) => Ok(Arc::new(RenderImage::new(decode_raster_cover(
-                    &bytes, format, (width, height),
-                )?))),
+                Ok(format) => {
+                    let mut frames = decode_raster_cover(&bytes, format, (width, height))?;
+                    if frames.len() == 1 && bytes.len() < frames[0].buffer().as_raw().len() {
+                        let buf = frames.pop().unwrap().into_buffer();
+                        let (w, h) = buf.dimensions();
+                        let raw = buf.into_raw();
+                        // Preserve the pixels represented by this image ID even if the file changes.
+                        Ok(Arc::new(RenderImage::new_rehydratable(w, h, raw, move || {
+                            let frame = decode_raster_cover(&bytes, format, (width, height))
+                                .ok()?
+                                .pop()?;
+                            Some(frame.into_buffer().into_raw())
+                        })))
+                    } else {
+                        Ok(Arc::new(RenderImage::new(frames)))
+                    }
+                }
                 Err(_) => {
                     let svg = renderer.parse_svg(&bytes)?;
                     let target = size((width as i32).into(), (height as i32).into());
@@ -685,13 +699,27 @@ impl Asset for ImageAssetLoader {
             };
 
             if let Ok(format) = image::guess_format(&bytes) {
-                let data = match format {
-                    ImageFormat::Gif => decode_gif_image(&bytes)?,
-                    ImageFormat::WebP => decode_webp_image(&bytes, None)?,
-                    _ => decode_static_image(&bytes, format)?,
+                let decode = move |bytes: &[u8]| match format {
+                    ImageFormat::Gif => decode_gif_image(bytes),
+                    ImageFormat::WebP => decode_webp_image(bytes, None),
+                    _ => decode_static_image(bytes, format),
                 };
+                let mut data = decode(&bytes)?;
 
-                Ok(Arc::new(RenderImage::new(data)))
+                if matches!(source, Resource::Path(_))
+                    && data.len() == 1
+                    && data[0].buffer().as_raw().len() >= 64 * 1024
+                    && bytes.len() < data[0].buffer().as_raw().len()
+                {
+                    let buf = data.pop().unwrap().into_buffer();
+                    let (w, h) = buf.dimensions();
+                    let raw = buf.into_raw();
+                    Ok(Arc::new(RenderImage::new_rehydratable(w, h, raw, move || {
+                        Some(decode(&bytes).ok()?.pop()?.into_buffer().into_raw())
+                    })))
+                } else {
+                    Ok(Arc::new(RenderImage::new(data)))
+                }
             } else {
                 svg_renderer
                     .render_single_frame(&bytes, 1.0)

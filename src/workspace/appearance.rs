@@ -11,6 +11,7 @@ pub(super) struct Backdrop {
     image: Option<Arc<RenderImage>>,
     target: Option<(u32, u32)>,
     load: Option<Task<()>>,
+    error: Option<String>,
 }
 
 impl Workspace {
@@ -84,15 +85,17 @@ impl Workspace {
             }
             let result = cx.background_executor().spawn(decode).await;
             let _ = this.update_in(cx, |app, window, cx| {
-                let error = match result {
+                app.backdrop.error = match result {
                     Ok(image) => {
                         app.set_background_image(Some(image), window, cx);
                         None
                     }
                     Err(error) => Some(crate::i18n::workspace::err_read_background_image(&error)),
                 };
-                app.preferences
-                    .update(cx, |panel, cx| panel.set_background_image_error(error, cx));
+                if let Some(preferences) = &app.preferences {
+                    preferences
+                        .update(cx, |panel, cx| panel.set_background_image_error(app.backdrop.error.clone(), cx));
+                }
             });
         }));
     }
@@ -128,7 +131,49 @@ impl Workspace {
         if let Some(error) = &error {
             self.report(error, cx);
         }
-        self.preferences.update(cx, |panel, cx| panel.set_save_error(error, cx));
+        if let Some(preferences) = &self.preferences {
+            preferences.update(cx, |panel, cx| panel.set_save_error(error, cx));
+        }
+    }
+
+    pub(super) fn open_preferences(
+        &mut self,
+        select_api_tab: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let preferences = match &self.preferences {
+            Some(existing) => existing.clone(),
+            None => {
+                let settings = self.settings.clone();
+                let created = cx.new(|cx| crate::preferences::Preferences::new(settings, window, cx));
+                let sub = cx.subscribe_in(
+                    &created,
+                    window,
+                    |app, _, event: &crate::preferences::SettingsChanged, window, cx| {
+                        app.apply_settings(event.apply_to(&app.settings), window, cx);
+                    },
+                );
+                self.preferences = Some(created.clone());
+                self.preferences_sub = Some(sub);
+                created
+            }
+        };
+        preferences.update(cx, |panel, cx| {
+            panel.sync(&self.settings, window, cx);
+            panel.set_background_image_error(self.backdrop.error.clone(), cx);
+            if select_api_tab {
+                panel.select_api_tab(cx);
+            }
+        });
+        self.show_preferences = true;
+        cx.notify();
+    }
+
+    pub(super) fn close_preferences(&mut self) {
+        self.show_preferences = false;
+        self.preferences = None;
+        self.preferences_sub = None;
     }
 
     pub(super) fn apply_settings(&mut self, mut next: AppSettings, window: &mut Window, cx: &mut Context<Self>) {
@@ -194,7 +239,9 @@ impl Workspace {
             self.right_panel.refresh_locale(window, cx);
             self.project_menu.refresh_locale(window, cx);
             self.tags.refresh_locale(window, cx);
-            self.preferences.update(cx, |pane, cx| pane.refresh_locale(window, cx));
+            if let Some(preferences) = &self.preferences {
+                preferences.update(cx, |pane, cx| pane.refresh_locale(window, cx));
+            }
             self.ai.update(cx, |pane, cx| pane.refresh_locale(window, cx));
             self.documents.refresh_locale(window, cx);
             self.build.refresh_locale(window, cx);
@@ -209,9 +256,11 @@ impl Workspace {
         {
             self.backdrop.load = None;
             self.backdrop.target = None;
+            self.backdrop.error = None;
             self.set_background_image(None, window, cx);
-            self.preferences
-                .update(cx, |panel, cx| panel.set_background_image_error(None, cx));
+            if let Some(preferences) = &self.preferences {
+                preferences.update(cx, |panel, cx| panel.set_background_image_error(None, cx));
+            }
         }
         if previous.rag != self.settings.rag {
             self.refresh_kb_snapshot(cx);

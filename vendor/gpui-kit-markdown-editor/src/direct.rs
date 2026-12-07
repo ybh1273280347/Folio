@@ -137,9 +137,33 @@ impl NodeCache {
         }
     }
 
+    /// Drop cached child nodes/rows whose top-level ancestor is no longer in `live_tops`.
+    pub(crate) fn retain_for_tops(
+        &mut self,
+        doc: &EditorDocument,
+        live_tops: &std::collections::HashSet<BlockId>,
+    ) {
+        self.nodes.retain(|id, _| {
+            doc.top_level_ancestor(*id)
+                .is_some_and(|top| live_tops.contains(&top))
+        });
+        self.rows.retain(|id, _| {
+            doc.top_level_ancestor(*id)
+                .is_some_and(|top| live_tops.contains(&top))
+        });
+    }
+
     pub(crate) fn clear(&mut self) {
         self.nodes.clear();
         self.rows.clear();
+    }
+
+    /// Project a top-level block without duplicating it in `self.nodes`
+    /// (`ProjectionCache::by_id` already caches top-level `ProjectedBlock`s).
+    pub(crate) fn top_node(&mut self, doc: &EditorDocument, id: BlockId) -> Option<BlockNode> {
+        let node = self.build(doc, id)?;
+        self.built += 1;
+        Some(node)
     }
 
     pub(crate) fn node(&mut self, doc: &EditorDocument, id: BlockId) -> Option<BlockNode> {

@@ -178,6 +178,17 @@ impl Documents {
         self.drawio_panes.get(&PaneKey::tab(&self.active))
     }
 
+    pub(super) fn has_fast_poll_work(&self) -> bool {
+        !self.canvas_changed.is_empty()
+            || !self.base_changed.is_empty()
+            || self.document_watch.changed_at.is_some()
+            || !self.html_panes.is_empty()
+            || !self.drawio_panes.is_empty()
+            || self.open.values().any(|doc| {
+                doc.buffer.is_dirty() && !doc.buffer.is_deleted() && doc.buffer.conflict().is_none()
+            })
+    }
+
     pub(super) fn has_active_webview(&self) -> bool {
         let active_key = PaneKey::tab(&self.active);
         if self.html_panes.contains_key(&active_key) || self.drawio_panes.contains_key(&active_key) {
@@ -302,6 +313,12 @@ impl Documents {
     /// Native web surfaces must be hidden behind in-window overlays.
     pub(super) fn sync_pane_visibility(&self, zen: bool, trash_open: bool, modal_open: bool, window: &mut Window, cx: &mut App) {
         let visible = |key: &PaneKey| (!zen && key.role == PaneRole::Reading) || key.path == self.active;
+        for (key, pane) in &self.markdown_panes {
+            pane.update(cx, |pane, cx| pane.set_visible(!trash_open && visible(key), cx));
+        }
+        for (key, pane) in &self.image_panes {
+            pane.update(cx, |pane, cx| pane.set_visible(!trash_open && visible(key), window, cx));
+        }
         for (key, pane) in &self.pdf_panes {
             pane.update(cx, |pane, cx| pane.set_visible(!trash_open && visible(key), window, cx));
         }
@@ -697,8 +714,12 @@ impl Workspace {
         self.release_pdf_pane(key, window, cx);
         self.release_html_pane(key, window, cx);
         self.release_drawio_pane(key, window, cx);
-        self.documents.image_panes.remove(key);
-        self.documents.markdown_panes.remove(key);
+        if let Some(pane) = self.documents.image_panes.remove(key) {
+            pane.update(cx, |pane, cx| pane.release(window, cx));
+        }
+        if let Some(pane) = self.documents.markdown_panes.remove(key) {
+            pane.update(cx, |pane, cx| pane.release(window, cx));
+        }
         self.documents.canvas_panes.remove(key);
         self.documents.base_panes.remove(key);
         if key.role == PaneRole::Reading {
@@ -745,14 +766,18 @@ impl Workspace {
         self.release_all_pdf_panes(window, cx);
         self.release_all_html_panes(window, cx);
         self.release_all_drawio_panes(window, cx);
-        self.documents.image_panes.clear();
+        for (_, pane) in std::mem::take(&mut self.documents.image_panes) {
+            pane.update(cx, |pane, cx| pane.release(window, cx));
+        }
         self.documents.open.clear();
         self.documents.reading_editors.clear();
         self.documents.tabs.clear();
         self.documents.active.clear();
         self.documents.reading_panes.clear();
         self.documents.reading_pane_initial_widths.clear();
-        self.documents.markdown_panes.clear();
+        for (_, pane) in std::mem::take(&mut self.documents.markdown_panes) {
+            pane.update(cx, |pane, cx| pane.release(window, cx));
+        }
         self.documents.canvas_panes.clear();
         self.documents.base_panes.clear();
         self.documents.clear_reading_focus();

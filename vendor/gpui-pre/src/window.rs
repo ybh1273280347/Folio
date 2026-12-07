@@ -340,7 +340,7 @@ slotmap::new_key_type! {
 thread_local! {
     /// Fallback arena used when no app-specific arena is active.
     /// In production, each window draw sets CURRENT_ELEMENT_ARENA to the app's arena.
-    pub(crate) static ELEMENT_ARENA: RefCell<Arena> = RefCell::new(Arena::new(1024 * 1024));
+    pub(crate) static ELEMENT_ARENA: RefCell<Arena> = RefCell::new(Arena::new(256 * 1024));
 
     /// Points to the current App's element arena during draw operations.
     /// This allows multiple test Apps to have isolated arenas, preventing
@@ -5762,15 +5762,13 @@ impl Window {
         let tile = self
             .sprite_atlas
             .get_or_insert_with(params.into(), &mut || {
-                Ok(Some((
-                    data.size(frame_index),
-                    Cow::Borrowed(
-                        data.as_bytes(frame_index)
-                            .expect("It's the caller's job to pass a valid frame index"),
-                    ),
-                )))
-            })?
-            .expect("Callback above only returns Some");
+                Ok(data
+                    .upload_bytes(frame_index)
+                    .map(|bytes| (data.size(frame_index), bytes)))
+            })?;
+        let Some(tile) = tile else {
+            return Ok(());
+        };
 
         let visible_bounds_snapped = self.snap_bounds(visible_bounds);
 

@@ -83,6 +83,7 @@ pub struct MermaidRenderer {
     single_click_open: bool,
     blocks: HashMap<u64, BlockState>,
     jobs: HashMap<u64, (u64, Task<()>)>,
+    pending_drops: Vec<Arc<RenderImage>>,
     next_job: u64,
 }
 
@@ -94,7 +95,20 @@ impl MermaidRenderer {
             single_click_open,
             blocks: HashMap::new(),
             jobs: HashMap::new(),
+            pending_drops: Vec::new(),
             next_job: 0,
+        }
+    }
+
+    pub fn release(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.jobs.clear();
+        for (_, state) in self.blocks.drain() {
+            if let Some(diagram) = state.diagram {
+                cx.drop_image(Arc::clone(&diagram.image), Some(window));
+            }
+        }
+        for img in self.pending_drops.drain(..) {
+            cx.drop_image(img, Some(window));
         }
     }
 
@@ -124,6 +138,9 @@ impl MermaidRenderer {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
+        for img in self.pending_drops.drain(..) {
+            cx.drop_image(img, Some(window));
+        }
         let appearance = appearance(window);
         let density = (window.scale_factor() * BASE_DENSITY).max(BASE_DENSITY);
         let stale = self
@@ -157,7 +174,14 @@ impl MermaidRenderer {
 
     pub fn retain_blocks(&mut self, ids: impl IntoIterator<Item = BlockId>) {
         let retained: std::collections::HashSet<_> = ids.into_iter().map(BlockId::as_u64).collect();
-        self.blocks.retain(|id, _| retained.contains(id));
+        let drops = &mut self.pending_drops;
+        self.blocks.retain(|id, state| {
+            let keep = retained.contains(id);
+            if !keep && let Some(diagram) = state.diagram.take() {
+                drops.push(Arc::clone(&diagram.image));
+            }
+            keep
+        });
         self.jobs.retain(|id, _| retained.contains(id));
     }
 
@@ -186,7 +210,9 @@ impl MermaidRenderer {
     ) {
         let mut state = self.blocks.remove(&id).unwrap_or_else(BlockState::new);
         if state.appearance != appearance {
-            state.diagram = None;
+            if let Some(diagram) = state.diagram.take() {
+                self.pending_drops.push(Arc::clone(&diagram.image));
+            }
         }
         state.revision = revision;
         state.appearance = appearance;
@@ -194,7 +220,9 @@ impl MermaidRenderer {
 
         if source.trim().is_empty() {
             state.status = Status::Empty;
-            state.diagram = None;
+            if let Some(diagram) = state.diagram.take() {
+                self.pending_drops.push(Arc::clone(&diagram.image));
+            }
             self.blocks.insert(id, state);
             return;
         }
@@ -240,7 +268,9 @@ impl MermaidRenderer {
             state.job = None;
             state.status = match result {
                 Ok(diagram) => {
-                    state.diagram = Some(Arc::new(diagram));
+                    if let Some(old) = state.diagram.replace(Arc::new(diagram)) {
+                        self.pending_drops.push(Arc::clone(&old.image));
+                    }
                     Status::Ready
                 }
                 Err(error) => Status::Failed(error),

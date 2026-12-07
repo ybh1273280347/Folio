@@ -15,14 +15,85 @@ use gpui_kit::{
 use sha2::{Digest, Sha256};
 use std::{
     collections::{HashMap, HashSet},
+    future::Future,
+    pin::Pin,
     sync::{
         Arc, Mutex,
         atomic::{AtomicU64, Ordering},
         mpsc,
     },
+    task::{Context as TaskContext, Poll, Waker},
     thread,
     time::Duration,
 };
+
+#[derive(Default)]
+struct ReadySignalState {
+    notified: bool,
+    closed: bool,
+    waker: Option<Waker>,
+}
+
+struct ReadySignal {
+    state: Mutex<ReadySignalState>,
+}
+
+impl ReadySignal {
+    fn new() -> Arc<Self> {
+        Arc::new(Self {
+            state: Mutex::new(ReadySignalState::default()),
+        })
+    }
+
+    fn notify(&self) {
+        let waker = {
+            let mut state = self.state.lock().expect("math signal lock");
+            state.notified = true;
+            state.waker.take()
+        };
+        if let Some(waker) = waker {
+            waker.wake();
+        }
+    }
+
+    fn close(&self) {
+        let waker = {
+            let mut state = self.state.lock().expect("math signal lock");
+            state.closed = true;
+            state.waker.take()
+        };
+        if let Some(waker) = waker {
+            waker.wake();
+        }
+    }
+
+    fn wait(self: &Arc<Self>) -> WaitReady {
+        WaitReady {
+            signal: Arc::clone(self),
+        }
+    }
+}
+
+struct WaitReady {
+    signal: Arc<ReadySignal>,
+}
+
+impl Future for WaitReady {
+    type Output = bool;
+
+    fn poll(self: Pin<&mut Self>, cx: &mut TaskContext<'_>) -> Poll<Self::Output> {
+        let mut state = self.signal.state.lock().expect("math signal lock");
+        if state.notified {
+            state.notified = false;
+            return Poll::Ready(true);
+        }
+        if state.closed {
+            return Poll::Ready(false);
+        }
+        state.waker = Some(cx.waker().clone());
+        Poll::Pending
+    }
+}
 
 #[derive(Clone)]
 enum Formula {
@@ -51,7 +122,81 @@ pub enum MathReady {
     },
 }
 static NEXT_FORMULA: AtomicU64 = AtomicU64::new(1);
+static FORMULA_ACCESS_TICK: AtomicU64 = AtomicU64::new(1);
+const MAX_CACHED_FORMULAS: usize = 512;
 const DEFAULT_CJK_FONT: &str = "Microsoft YaHei";
+
+#[derive(Clone)]
+struct CachedFormula {
+    formula: Formula,
+    last_used: u64,
+}
+
+fn next_access_tick() -> u64 {
+    FORMULA_ACCESS_TICK.fetch_add(1, Ordering::Relaxed)
+}
+
+#[derive(Default)]
+struct FormulaCache {
+    assets: HashMap<String, CachedFormula>,
+    pending: HashSet<String>,
+    exports: usize,
+    revision: u64,
+}
+
+impl FormulaCache {
+    fn trim(&mut self) {
+        // Full-document capture must see every layout in a single pass.
+        if self.exports != 0 || self.assets.len() <= MAX_CACHED_FORMULAS {
+            return;
+        }
+        let remove_count = self.assets.len() - (MAX_CACHED_FORMULAS * 3 / 4);
+        let mut order: Vec<_> = self.assets
+            .iter()
+            .map(|(key, entry)| (entry.last_used, key.clone()))
+            .collect();
+        order.sort_unstable_by_key(|(tick, _)| *tick);
+        for (_, key) in order.into_iter().take(remove_count) {
+            self.assets.remove(&key);
+        }
+    }
+
+    fn request(
+        &mut self,
+        requests: &mpsc::Sender<MathRequest>,
+        latex: &str,
+        display: bool,
+        appearance: MathAppearance,
+    ) -> Option<Formula> {
+        let key = key(latex, display, appearance);
+        if let Some(entry) = self.assets.get_mut(&key) {
+            entry.last_used = next_access_tick();
+            return Some(entry.formula.clone());
+        }
+        if self.pending.insert(key.clone()) {
+            requests
+                .send(MathRequest {
+                    key,
+                    latex: latex.to_owned(),
+                    display,
+                    font: appearance.font,
+                    fallback_font: appearance.fallback_font,
+                })
+                .expect("math worker is alive");
+        }
+        None
+    }
+}
+
+pub(crate) struct MathExport(Arc<Mutex<FormulaCache>>);
+
+impl Drop for MathExport {
+    fn drop(&mut self) {
+        let mut cache = self.0.lock().expect("math cache lock");
+        cache.exports -= 1;
+        cache.trim();
+    }
+}
 
 #[derive(Clone, Copy)]
 pub(crate) enum MathDisplaySize {
@@ -76,69 +221,82 @@ struct MathRequest {
 }
 
 pub struct MathRenderer {
-    assets: Arc<Mutex<HashMap<String, Formula>>>,
-    pending: Arc<Mutex<HashMap<String, (String, bool)>>>,
+    cache: Arc<Mutex<FormulaCache>>,
     requests: mpsc::Sender<MathRequest>,
     appearance: Arc<Mutex<MathAppearance>>,
     _task: Task<()>,
 }
 impl EventEmitter<MathReady> for MathRenderer {}
 impl MathRenderer {
-    pub fn is_idle(&self) -> bool {
-        let pending = self.pending.lock().expect("math pending lock");
-        let assets = self.assets.lock().expect("math assets lock");
-        pending.keys().all(|key| assets.contains_key(key))
+    pub(crate) fn revision(&self) -> u64 {
+        self.cache.lock().expect("math cache lock").revision
     }
+
+    pub(crate) fn is_idle_at(&self, revision: u64) -> bool {
+        let cache = self.cache.lock().expect("math cache lock");
+        cache.pending.is_empty() && cache.revision == revision
+    }
+
+    pub(crate) fn begin_export(&self) -> MathExport {
+        self.cache.lock().expect("math cache lock").exports += 1;
+        MathExport(self.cache.clone())
+    }
+
     pub fn new(cx: &mut Context<Self>) -> Self {
-        let assets = Arc::new(Mutex::new(HashMap::new()));
-        let results = assets.clone();
+        let cache = Arc::new(Mutex::new(FormulaCache::default()));
+        let results = cache.clone();
         let (requests, jobs) = mpsc::channel::<MathRequest>();
-        let (finished, events) = mpsc::channel();
+        let signal = ReadySignal::new();
+        let worker_signal = Arc::clone(&signal);
         let text_system = cx.text_system().clone();
         thread::spawn(move || {
             let mut typesetter = crate::math_layout::Typesetter::new(text_system);
-            while let Ok(MathRequest {
-                key,
-                latex,
-                display,
-                font,
-                fallback_font,
-            }) = jobs.recv()
-            {
-                if results.lock().expect("math assets lock").contains_key(&key) {
-                    continue;
+            while let Ok(first) = jobs.recv() {
+                for request in std::iter::once(first).chain(jobs.try_iter()) {
+                    if !results.lock().expect("math cache lock").pending.contains(&request.key) {
+                        continue;
+                    }
+                    let formula = match typesetter.typeset(
+                        &request.latex,
+                        request.display,
+                        request.font,
+                        request.fallback_font,
+                    ) {
+                        Ok(layout) => Formula::Ready(Arc::new(layout)),
+                        Err(error) => Formula::Failed(error.to_string()),
+                    };
+                    let mut cache = results.lock().expect("math cache lock");
+                    if cache.pending.remove(&request.key) {
+                        cache.revision = cache.revision.wrapping_add(1);
+                        cache.assets.insert(
+                            request.key,
+                            CachedFormula {
+                                formula,
+                                last_used: next_access_tick(),
+                            },
+                        );
+                        cache.trim();
+                        drop(cache);
+                        worker_signal.notify();
+                    }
                 }
-                let formula = match typesetter.typeset(&latex, display, font, fallback_font) {
-                    Ok(layout) => Formula::Ready(Arc::new(layout)),
-                    Err(error) => Formula::Failed(error.to_string()),
-                };
-                results
-                    .lock()
-                    .expect("math assets lock")
-                    .insert(key, formula);
-                if finished.send(()).is_err() {
-                    break;
-                }
+                typesetter.release_fallback_faces();
             }
+            worker_signal.close();
         });
         let task = cx.spawn(async move |this, cx| {
-            loop {
+            while signal.wait().await {
+                // Coalesce bursts of completed formulas into a single UI repaint.
                 cx.background_executor()
-                    .timer(Duration::from_millis(33))
+                    .timer(Duration::from_millis(16))
                     .await;
-                if events.try_iter().count() > 0
-                    && this.update(cx, |_, cx| cx.emit(MathReady::Ready)).is_err()
-                {
-                    break;
-                }
-                if this.upgrade().is_none() {
+                if this.update(cx, |_, cx| cx.emit(MathReady::Ready)).is_err() {
                     break;
                 }
             }
         });
         Self {
-            assets,
-            pending: Arc::new(Mutex::new(HashMap::new())),
+            cache,
             requests,
             appearance: Arc::new(Mutex::new(MathAppearance {
                 font: MathFont::default(),
@@ -151,6 +309,7 @@ impl MathRenderer {
         }
     }
     pub fn set_appearance(&self, settings: &AppSettings, cx: &mut Context<Self>) {
+        crate::math_layout::register_font(settings.math_font, cx);
         let fallback_family = if settings.cjk_fallback_font.is_empty() {
             DEFAULT_CJK_FONT
         } else {
@@ -168,25 +327,10 @@ impl MathRenderer {
             updated,
         );
         if previous.font != updated.font || previous.fallback_font != updated.fallback_font {
-            let mut pending = self.pending.lock().expect("math pending lock");
-            let formulas: HashSet<_> = pending.values().cloned().collect();
-            for (latex, display) in formulas {
-                let key = key(&latex, display, updated);
-                if pending
-                    .insert(key.clone(), (latex.clone(), display))
-                    .is_none()
-                {
-                    self.requests
-                        .send(MathRequest {
-                            key,
-                            latex,
-                            display,
-                            font: updated.font,
-                            fallback_font: updated.fallback_font,
-                        })
-                        .expect("math worker is alive");
-                }
-            }
+            // Release formulas cached under the old font; visible formulas re-enqueue on paint.
+            let mut cache = self.cache.lock().expect("math cache lock");
+            cache.pending.clear();
+            cache.assets.clear();
         }
         if previous != updated {
             cx.emit(MathReady::Ready);
@@ -194,14 +338,17 @@ impl MathRenderer {
     }
     pub fn cached_layout(&self, latex: &str, display: bool) -> Option<Arc<MathLayout>> {
         let appearance = *self.appearance.lock().expect("math appearance lock");
-        match self
-            .assets
-            .lock()
-            .expect("math assets lock")
-            .get(&key(latex, display, appearance))
-        {
-            Some(Formula::Ready(layout)) => Some(layout.clone()),
-            _ => None,
+        let k = key(latex, display, appearance);
+        let mut cache = self.cache.lock().expect("math cache lock");
+        match cache.assets.get_mut(&k) {
+            Some(entry) => {
+                entry.last_used = next_access_tick();
+                match &entry.formula {
+                    Formula::Ready(layout) => Some(layout.clone()),
+                    Formula::Failed(_) => None,
+                }
+            }
+            None => None,
         }
     }
     pub fn preview_scale(&self, display: bool) -> f32 {
@@ -226,13 +373,8 @@ impl MathRenderer {
             return MathPreview::Empty;
         }
         let appearance = *self.appearance.lock().expect("math appearance lock");
-        let k = key(latex, display, appearance);
-        let cached = self
-            .assets
-            .lock()
-            .expect("math assets lock")
-            .get(&k)
-            .cloned();
+        let cached = self.cache.lock().expect("math cache lock")
+            .request(&self.requests, latex, display, appearance);
         match cached {
             Some(Formula::Ready(layout)) => {
                 *last_good = Some(layout.clone());
@@ -242,27 +384,10 @@ impl MathRenderer {
                 Some(good) => MathPreview::Stale(good),
                 None => MathPreview::Failed,
             },
-            None => {
-                let fresh = self
-                    .pending
-                    .lock()
-                    .expect("math pending lock")
-                    .insert(k.clone(), (latex.to_owned(), display))
-                    .is_none();
-                if fresh {
-                    let _ = self.requests.send(MathRequest {
-                        key: k,
-                        latex: latex.to_owned(),
-                        display,
-                        font: appearance.font,
-                        fallback_font: appearance.fallback_font,
-                    });
-                }
-                match last_good.clone() {
-                    Some(good) => MathPreview::Ready(good),
-                    None => MathPreview::Pending,
-                }
-            }
+            None => match last_good.clone() {
+                Some(good) => MathPreview::Ready(good),
+                None => MathPreview::Pending,
+            },
         }
     }
     pub(crate) fn plugin(
@@ -272,8 +397,7 @@ impl MathRenderer {
         display_size: MathDisplaySize,
     ) -> MathPlugin {
         MathPlugin {
-            assets: self.assets.clone(),
-            pending: self.pending.clone(),
+            cache: self.cache.clone(),
             requests: self.requests.clone(),
             appearance: self.appearance.clone(),
             display,
@@ -296,8 +420,7 @@ fn key(latex: &str, display: bool, appearance: MathAppearance) -> String {
 }
 #[derive(Clone)]
 pub struct MathPlugin {
-    assets: Arc<Mutex<HashMap<String, Formula>>>,
-    pending: Arc<Mutex<HashMap<String, (String, bool)>>>,
+    cache: Arc<Mutex<FormulaCache>>,
     requests: mpsc::Sender<MathRequest>,
     appearance: Arc<Mutex<MathAppearance>>,
     display: bool,
@@ -311,16 +434,9 @@ impl MathPlugin {
         scale: f32,
         max_width: Option<Pixels>,
     ) -> (AnyElement, Option<Size<Pixels>>, f32) {
-        let formula = self
-            .assets
-            .lock()
-            .expect("math assets lock")
-            .get(&key(
-                &content.latex,
-                content.display,
-                *self.appearance.lock().expect("math appearance lock"),
-            ))
-            .cloned();
+        let appearance = *self.appearance.lock().expect("math appearance lock");
+        let formula = self.cache.lock().expect("math cache lock")
+            .request(&self.requests, &content.latex, content.display, appearance);
         match formula {
             Some(Formula::Ready(layout)) => {
                 let natural_width = (layout.width * scale).ceil() + 1.;
@@ -419,26 +535,8 @@ impl MarkdownPlugin for MathPlugin {
             markdown::mdast::Node::InlineMath(math) if !self.display => &math.value,
             _ => return None,
         };
-        // Request exactly the bytes owned by the displayed node, before any Markdown escaping.
-        let appearance = *self.appearance.lock().expect("math appearance lock");
-        let key = key(latex, self.display, appearance);
-        let fresh = self
-            .pending
-            .lock()
-            .expect("math pending lock")
-            .insert(key.clone(), (latex.clone(), self.display))
-            .is_none();
-        if fresh {
-            self.requests
-                .send(MathRequest {
-                    key,
-                    latex: latex.clone(),
-                    display: self.display,
-                    font: appearance.font,
-                    fallback_font: appearance.fallback_font,
-                })
-                .expect("math worker is alive");
-        }
+        // Defer typesetting until a formula actually enters layout/render so
+        // off-screen formulas in long documents incur zero layout work or cache cost.
         let canonical = math_source(node, context);
         Some(
             MarkdownNode::new(

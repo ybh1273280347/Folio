@@ -55,6 +55,8 @@ pub struct WindowsWindowState {
 
     pub callbacks: Callbacks,
     pub frame_signal: Arc<PlatformFrameSignal>,
+    pub needs_frame: Arc<AtomicBool>,
+    pub vsync_wake: Arc<VsyncWake>,
     pub input_handler: Cell<Option<PlatformInputHandler>>,
     pub ime_enabled: Cell<bool>,
     pub pending_surrogate: Cell<Option<u16>>,
@@ -65,6 +67,7 @@ pub struct WindowsWindowState {
     pub direct_manipulation: DirectManipulationHandler,
 
     pub renderer: RefCell<DirectXRenderer>,
+    pub pending_directx_devices: Cell<Option<DirectXDevices>>,
     /// Set when the next `draw_window` call must be treated as a forced
     /// render. Used after a GPU device-lost recovery, where the next frame
     /// must both re-enable drawing (via `mark_drawable`) and bypass the GPUI
@@ -123,6 +126,7 @@ impl WindowsWindowState {
         appearance: WindowAppearance,
         disable_direct_composition: bool,
         invalidate_devices: Arc<AtomicBool>,
+        vsync_wake: Arc<VsyncWake>,
         draw_coordinator: Rc<DrawCoordinator>,
     ) -> Result<Self> {
         let scale_factor = {
@@ -171,6 +175,8 @@ impl WindowsWindowState {
             min_size,
             callbacks,
             frame_signal: Arc::new(PlatformFrameSignal::new()),
+            needs_frame: Arc::new(AtomicBool::new(true)),
+            vsync_wake,
             input_handler: Cell::new(input_handler),
             ime_enabled: Cell::new(true),
             pending_surrogate: Cell::new(pending_surrogate),
@@ -179,6 +185,7 @@ impl WindowsWindowState {
             hovered: Cell::new(hovered),
             last_visibility: Cell::new(None),
             renderer: RefCell::new(renderer),
+            pending_directx_devices: Cell::new(None),
             force_render_pending: Cell::new(false),
             click_state,
             current_cursor: Cell::new(current_cursor),
@@ -194,6 +201,12 @@ impl WindowsWindowState {
             a11y: RefCell::new(None),
             mouse_position: Cell::new(Point::default()),
         })
+    }
+
+    #[inline]
+    pub(crate) fn wake_frame(&self) {
+        self.needs_frame.store(true, std::sync::atomic::Ordering::Release);
+        self.vsync_wake.wake();
     }
 
     #[inline]
@@ -279,6 +292,7 @@ impl WindowsWindowInner {
             context.appearance,
             context.disable_direct_composition,
             context.invalidate_devices.clone(),
+            context.vsync_wake.clone(),
             context.draw_coordinator.clone(),
         )?;
 
@@ -430,6 +444,7 @@ struct WindowCreateContext {
     disable_direct_composition: bool,
     directx_devices: DirectXDevices,
     invalidate_devices: Arc<AtomicBool>,
+    vsync_wake: Arc<VsyncWake>,
     draw_coordinator: Rc<DrawCoordinator>,
     parent_hwnd: Option<HWND>,
 }
@@ -458,6 +473,7 @@ impl WindowsWindow {
             disable_direct_composition,
             directx_devices,
             invalidate_devices,
+            vsync_wake,
             draw_coordinator,
         } = creation_info;
         register_window_class(icon);
@@ -543,6 +559,7 @@ impl WindowsWindow {
             disable_direct_composition,
             directx_devices,
             invalidate_devices,
+            vsync_wake,
             draw_coordinator,
             parent_hwnd,
         };
@@ -968,6 +985,15 @@ impl PlatformWindow for WindowsWindow {
         self.state.is_fullscreen()
     }
 
+    fn frame_waker(&self) -> Option<Rc<dyn Fn()>> {
+        let needs_frame = self.state.needs_frame.clone();
+        let vsync_wake = self.state.vsync_wake.clone();
+        Some(Rc::new(move || {
+            needs_frame.store(true, std::sync::atomic::Ordering::Release);
+            vsync_wake.wake();
+        }))
+    }
+
     fn on_request_frame(&self, callback: Box<dyn FnMut(RequestFrameOptions)>) {
         self.state.callbacks.request_frame.set(Some(callback));
     }
@@ -1039,6 +1065,10 @@ impl PlatformWindow for WindowsWindow {
             .borrow_mut()
             .draw(scene, self.state.background_appearance.get())
             .log_err();
+    }
+
+    fn schedule_frame(&self) {
+        self.state.wake_frame();
     }
 
     #[cfg(feature = "test-support")]

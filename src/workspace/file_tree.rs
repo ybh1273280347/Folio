@@ -1688,10 +1688,7 @@ impl Workspace {
                 .build(window, cx)
             })
             .on_click(cx.listener(|app, _, window, cx| {
-                app.preferences
-                    .update(cx, |panel, cx| panel.sync(&app.settings, window, cx));
-                app.show_preferences = true;
-                cx.notify();
+                app.open_preferences(false, window, cx);
             }));
 
         div()

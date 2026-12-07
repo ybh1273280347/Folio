@@ -155,11 +155,7 @@ pub fn page_dims(doc: &Document) -> Vec<(f32, f32)> {
     doc.pages().iter().map(|p| p.render_dimensions()).collect()
 }
 
-/// Rasterize a single page (0-based) of an already-parsed [`Document`] at `scale`
-/// (PDF point-size × this) to a BGRA `RenderImage` composited onto white. Higher
-/// scale = sharper but more memory; [`PdfView`] picks `scale` from the display's
-/// pixel ratio, zoom, and quality so pages are crisp without wasting memory.
-pub fn render_page(doc: &Document, idx: usize, scale: f32) -> Result<Arc<RenderImage>, String> {
+fn rasterize_page_bgra(doc: &Document, idx: usize, scale: f32) -> Result<(u32, u32, Vec<u8>), String> {
     let pixmaps = hayro::render_pdf(doc, scale, InterpreterSettings::default(), Some(idx..=idx))
         .ok_or_else(|| format!("render page {idx}"))?;
     let pixmap = pixmaps
@@ -184,8 +180,31 @@ pub fn render_page(doc: &Document, idx: usize, scale: f32) -> Result<Arc<RenderI
         out[2] = p[0].saturating_add(add); // R
         out[3] = 255;
     }
+    Ok((w, h, bgra))
+}
+
+/// Rasterize a single page (0-based) of an already-parsed [`Document`] at `scale`
+/// (PDF point-size × this) to a BGRA `RenderImage` composited onto white. Higher
+/// scale = sharper but more memory; [`PdfView`] picks `scale` from the display's
+/// pixel ratio, zoom, and quality so pages are crisp without wasting memory.
+pub fn render_page(doc: &Document, idx: usize, scale: f32) -> Result<Arc<RenderImage>, String> {
+    let (w, h, bgra) = rasterize_page_bgra(doc, idx, scale)?;
     let buf = RgbaImage::from_raw(w, h, bgra).ok_or_else(|| "bad pixel buffer".to_string())?;
     Ok(Arc::new(RenderImage::new(vec![Frame::new(buf)])))
+}
+
+fn render_page_rehydratable(
+    doc: &Arc<Document>,
+    idx: usize,
+    scale: f32,
+) -> Result<Arc<RenderImage>, String> {
+    let (w, h, bgra) = rasterize_page_bgra(doc, idx, scale)?;
+    let reload_doc = Arc::clone(doc);
+    Ok(Arc::new(RenderImage::new_rehydratable(w, h, bgra, move || {
+        rasterize_page_bgra(&reload_doc, idx, scale)
+            .ok()
+            .map(|(_, _, bytes)| bytes)
+    })))
 }
 
 /// True if a link/image `src` points at a PDF (by extension, case-insensitive).
@@ -213,8 +232,8 @@ const THUMB_ROW_HEIGHT: f32 = 126.0;
 /// Minimum thumb height (px) so the scrollbar stays grabbable in very long PDFs.
 const MIN_THUMB_H: f32 = 32.0;
 /// Extra pages to keep rasterized above and below the visible range, so scrolling
-/// finds them already rendered (and small wiggles don't thrash render/evict).
-const MARGIN: usize = 3;
+/// finds them already rendered without holding excessive CPU/GPU page bitmaps.
+const MARGIN: usize = 1;
 
 /// Geometry for painting + dragging the custom scrollbar, derived each frame from
 /// the content height, the viewport height, and the current scroll offset. `None`
@@ -454,8 +473,8 @@ struct Slot {
     /// Generation `image` was rendered at; if it differs from the view's generation,
     /// the bitmap is stale and the page is re-rendered (while still shown).
     image_gen: u64,
-    /// A background rasterization is in flight (don't spawn another).
-    loading: bool,
+    /// A failed rasterization stays idle until the document or scale changes.
+    failed_gen: Option<u64>,
 }
 
 /// Colors for the [`PdfView`] chrome. Map your theme onto this; [`PdfStyle::default`]
@@ -756,6 +775,8 @@ pub struct PdfView {
     dims: Vec<(f32, f32)>,
     /// Per-page render state; only pages near the viewport hold a bitmap.
     pages: Vec<Slot>,
+    /// One page job per view, including jobs for a previous viewport or document.
+    page_rendering: bool,
     /// Low-resolution page previews are generated only for visible thumbnail rows.
     thumbnails: Vec<Option<Arc<RenderImage>>>,
     thumbnail_loading: Vec<bool>,
@@ -980,6 +1001,7 @@ impl PdfView {
             on_open_external: None,
             dims: Vec::new(),
             pages: Vec::new(),
+            page_rendering: false,
             thumbnails: Vec::new(),
             thumbnail_loading: Vec::new(),
             thumbnail_scroll: ScrollHandle::new(),
@@ -1072,6 +1094,7 @@ impl PdfView {
     fn install_document(&mut self, prepared: Prepared, cx: &mut Context<Self>) {
         let n = prepared.dims.len();
         self.document_generation = self.document_generation.wrapping_add(1);
+        self.generation = self.generation.wrapping_add(1);
         self.pdf = Some(prepared.doc);
         self.dims = prepared.dims;
         self.outline = prepared.toc;
@@ -1090,12 +1113,7 @@ impl PdfView {
         // stale page paints until its crisp replacement lands, the same
         // no-blanking swap zoom and quality changes use (blanking every slot
         // flashed the whole viewer black on each form-field write).
-        if self.pages.len() == n {
-            self.generation += 1;
-            for slot in &mut self.pages {
-                slot.loading = false;
-            }
-        } else {
+        if self.pages.len() != n {
             for slot in std::mem::replace(&mut self.pages, vec![Slot::default(); n]) {
                 if let Some(arc) = slot.image {
                     self.pending_drops.push(arc);
@@ -1104,7 +1122,18 @@ impl PdfView {
         }
         // Stale text layers would locate highlights against the old bytes.
         #[cfg(feature = "markup")]
-        self.page_text.clear();
+        {
+            self.page_text.clear();
+            self.sel_drag = None;
+            self.text_sel = None;
+        }
+        #[cfg(feature = "search")]
+        if self.search_open && !self.search_query.trim().is_empty() {
+            self.ensure_all_text(cx);
+            self.recompute_matches(true, cx);
+        }
+        // Raw bytes are only needed to retry password decryption while locked.
+        self.bytes = None;
         self.locked = false;
         self.unlock_failed = false;
         cx.emit(PdfEvent::LockChanged);
@@ -1634,7 +1663,9 @@ impl PdfView {
         if self.search_open {
             self.search_input
                 .update(cx, |input, cx| input.focus(window, cx));
-            self.ensure_all_text(cx);
+            if !self.search_query.trim().is_empty() {
+                self.ensure_all_text(cx);
+            }
             self.recompute_matches(true, cx);
             if let Some(i) = self.current_match {
                 self.goto_match(i, cx);
@@ -1661,7 +1692,9 @@ impl PdfView {
     /// first one. (`search` feature.)
     #[cfg(feature = "search")]
     fn on_search_query_changed(&mut self, cx: &mut Context<Self>) {
-        self.ensure_all_text(cx);
+        if !self.search_query.trim().is_empty() {
+            self.ensure_all_text(cx);
+        }
         self.recompute_matches(true, cx);
         if let Some(i) = self.current_match {
             self.goto_match(i, cx);
@@ -1837,12 +1870,16 @@ impl PdfView {
             return;
         };
         self.page_text.insert(page, TextSlot::Loading);
+        let generation = self.document_generation;
         cx.spawn(async move |this, cx| {
             let extracted = cx
                 .background_executor()
                 .spawn(async move { extract_page_text(&pdf, page) })
                 .await;
             let _ = this.update(cx, |this, cx| {
+                if this.document_generation != generation {
+                    return;
+                }
                 this.page_text.insert(
                     page,
                     match extracted {
@@ -1862,7 +1899,11 @@ impl PdfView {
                         .values()
                         .any(|s| matches!(s, TextSlot::Loading))
                 {
+                    let first_match = this.current_match.is_none();
                     this.recompute_matches(false, cx);
+                    if first_match && let Some(index) = this.current_match {
+                        this.goto_match(index, cx);
+                    }
                 }
             });
         })
@@ -2214,7 +2255,7 @@ impl PdfView {
             cx.spawn(async move |this, cx| {
                 let thumbnail = cx
                     .background_executor()
-                    .spawn(async move { render_page(&pdf, index, scale) })
+                    .spawn(async move { render_page_rehydratable(&pdf, index, scale) })
                     .await;
                 let _ = this.update(cx, |this, cx| {
                     if this.document_generation != generation {
@@ -2470,6 +2511,22 @@ impl PdfView {
         // already-rendered page still gets its text extracted.
         #[cfg(feature = "markup")]
         {
+            let keep_text_start = start.saturating_sub(2);
+            let keep_text_end = end.saturating_add(2);
+            #[cfg(feature = "search")]
+            let keep_all_text = self.search_open && !self.search_query.trim().is_empty();
+            #[cfg(not(feature = "search"))]
+            let keep_all_text = false;
+            if !keep_all_text {
+                let selected = self.text_sel.map(|(page, _, _)| page);
+                let dragging = self.sel_drag.map(|(page, _, _)| page);
+                self.page_text.retain(|&page, slot| {
+                    matches!(slot, TextSlot::Loading)
+                        || (keep_text_start..=keep_text_end).contains(&page)
+                        || selected == Some(page)
+                        || dragging == Some(page)
+                });
+            }
             for p in start..=end {
                 self.ensure_page_text(p, cx);
             }
@@ -2478,74 +2535,63 @@ impl PdfView {
         // Decide what to (re-)render and what to evict. A visible page renders if it
         // has no bitmap or a stale-generation one; it keeps showing the old bitmap
         // meanwhile. An off-window page drops its bitmap.
-        let mut to_render: Vec<usize> = Vec::new();
-        let mut to_evict: Vec<Arc<RenderImage>> = Vec::new();
+        let focus_page = current_page(&self.dims, page_width, scroll_y);
+        let mut to_render: Option<usize> = None;
         for (i, slot) in self.pages.iter_mut().enumerate() {
-            let in_window = i >= start && i <= end;
-            if in_window {
-                if !slot.loading && (slot.image.is_none() || slot.image_gen != generation) {
-                    slot.loading = true;
-                    to_render.push(i);
+            if (start..=end).contains(&i) {
+                if !self.page_rendering
+                    && slot.failed_gen != Some(generation)
+                    && (slot.image.is_none() || slot.image_gen != generation)
+                    && to_render.is_none_or(|other| i.abs_diff(focus_page) < other.abs_diff(focus_page))
+                {
+                    to_render = Some(i);
                 }
             } else if let Some(arc) = slot.image.take() {
-                slot.image_gen = 0;
-                to_evict.push(arc);
+                cx.drop_image(arc, Some(window));
             }
         }
-        for arc in to_evict {
-            cx.drop_image(arc, Some(window));
-        }
-        if to_render.is_empty() {
+        let Some(i) = to_render else {
             return;
-        }
-
-        // Render the pages closest to the middle of the window first, so the page
-        // you're looking at fills in before its neighbors.
-        let center = (start + end) / 2;
-        to_render.sort_by_key(|&i| (i as i64 - center as i64).unsigned_abs());
-
-        let pdf = self.pdf.clone().unwrap();
-        for i in to_render {
-            let pdf = pdf.clone();
-            let scale = render_scale(page_width, scale_factor, quality, self.dims[i].0);
-            cx.spawn(async move |this, cx| {
-                let page = cx
-                    .background_executor()
-                    .spawn(async move { render_page(&pdf, i, scale).ok() })
-                    .await;
-                let _ = this.update(cx, |this, cx| {
-                    // Store only if still wanted: same generation (scale unchanged)
-                    // and still inside the viewport window. Otherwise discard — the
-                    // bitmap was never painted, so it holds no atlas texture.
-                    let in_window = {
-                        let pw = this.page_width();
-                        let sy = f32::from(-this.scroll.offset().y);
-                        let vh = f32::from(this.scroll.bounds().size.height);
-                        let (s, e) = keep_window(&this.dims, pw, sy, vh);
-                        i >= s && i <= e
-                    };
-                    let gen_now = this.generation;
-                    let mut retired = None;
-                    if let Some(slot) = this.pages.get_mut(i) {
-                        slot.loading = false;
-                        if gen_now == generation
-                            && in_window
-                            && let Some(img) = page
-                        {
-                            retired = slot.image.replace(img);
-                            slot.image_gen = generation;
+        };
+        self.page_rendering = true;
+        let pdf = self.pdf.clone().expect("loaded PDF");
+        let scale = render_scale(page_width, scale_factor, quality, self.dims[i].0);
+        cx.spawn(async move |this, cx| {
+            let page = cx
+                .background_executor()
+                .spawn(async move { render_page_rehydratable(&pdf, i, scale) })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                this.page_rendering = false;
+                cx.notify();
+                if this.generation != generation {
+                    return;
+                }
+                let (s, e) = keep_window(
+                    &this.dims,
+                    this.page_width(),
+                    f32::from(-this.scroll.offset().y),
+                    f32::from(this.scroll.bounds().size.height),
+                );
+                let Some(slot) = this.pages.get_mut(i) else {
+                    return; // The view released its page slots.
+                };
+                match page {
+                    Ok(img) if (s..=e).contains(&i) => {
+                        if let Some(old) = slot.image.replace(img) {
+                            this.pending_drops.push(old);
                         }
+                        slot.image_gen = generation;
                     }
-                    // The replaced bitmap was painted, so its atlas texture must be
-                    // freed — defer to the next `ensure_window` (which has a Window).
-                    if let Some(old) = retired {
-                        this.pending_drops.push(old);
+                    Ok(_) => {}
+                    Err(error) => {
+                        log::error!("PDF page {i}: {error}");
+                        slot.failed_gen = Some(generation);
                     }
-                    cx.notify();
-                });
-            })
-            .detach();
-        }
+                }
+            });
+        })
+        .detach();
     }
 
     /// Compact Lucide icon button matching Folio's toolbar controls.
@@ -4143,6 +4189,9 @@ impl Render for PdfView {
                 .cursor(gpui::CursorStyle::ClosedHand)
         });
 
+        let scroll = self.scroll.clone();
+        let rendered_viewport = (scroll.offset(), scroll.bounds().size);
+        let view = cx.weak_entity();
         let stage = div()
             .relative()
             .flex_1()
@@ -4184,6 +4233,22 @@ impl Render for PdfView {
                         },
                     ))
                     .children(slots),
+            )
+            .child(
+                gpui::canvas(
+                    move |_, window, _| {
+                        // The scroll element commits item jumps and clamps its
+                        // offset in prepaint, after render chose the page window.
+                        if (scroll.offset(), scroll.bounds().size) != rendered_viewport {
+                            window.on_next_frame(move |_, cx| {
+                                let _ = view.update(cx, |_, cx| cx.notify());
+                            });
+                        }
+                    },
+                    |_, _, _, _| {},
+                )
+                .absolute()
+                .size_full(),
             )
             .children(scrollbar)
             .children(scroll_top_btn)
@@ -4377,15 +4442,15 @@ mod tests {
     #[test]
     fn window_at_top_covers_first_pages_plus_margin() {
         let dims = letter_pages(10);
-        // Top of the document, ~900px viewport → page 0 visible, ±MARGIN(3).
-        assert_eq!(keep_window(&dims, PAGE_WIDTH, 0.0, 900.0), (0, 3));
+        // Top of the document, ~900px viewport → page 0 visible, ±MARGIN(1).
+        assert_eq!(keep_window(&dims, PAGE_WIDTH, 0.0, 900.0), (0, 1));
     }
 
     #[test]
     fn window_follows_scroll() {
         let dims = letter_pages(10);
         // Scrolled into page 2 (page tops ≈ 16, 1087, 2158, …).
-        assert_eq!(keep_window(&dims, PAGE_WIDTH, 2200.0, 900.0), (0, 5));
+        assert_eq!(keep_window(&dims, PAGE_WIDTH, 2200.0, 900.0), (1, 3));
     }
 
     #[test]

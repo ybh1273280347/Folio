@@ -15,6 +15,7 @@
 - **CJK 标点强调解析兼容**：在 `text/format/markdown.rs` 的 `parse` 中新增 `fix_cjk_emphasis` AST 后处理（在 `markdown::to_mdast` 之后执行，自动避开代码块、行内代码、数学公式、HTML、链接和显式反斜杠转义），使既有文档或 AI 输出的 `**定理：**在`、`在**（定理）**` 等含中文/Unicode 标点的 `**`/`~~` 正确解析为强调，避免被当作字面星号并在保存时被转义为 `\*\*`。
 - **关闭 vendored crate 编译警告**：在 vendored crate 的 Cargo 清单中关闭该 crate 的编译警告。
 - **与 `gpui-kit-markdown-editor` 协同项**（详见下节协同说明）：列表分组与容器留白、行内代码与标记底色淡化、行内图片选区与等比缩放、全局平滑光标 `SmoothCaretSettings` / `SmoothCaretMotion`。
+- **按需投影的块间距**：`FlowPosition::from_prev` 接收前一个可见块的类型，供块编辑器在不投影离屏块的情况下计算间距。
 
 ## `gpui-kit-markdown-editor`
 
@@ -63,7 +64,7 @@
   - 新增 `EditorCommand::TurnInto(BlockTurnTarget)` 无损统一转换引擎（支持单块、单个 `ListItem` 及多块选区，修复待办转无序变正文等缺口），以及单目标 `duplicate_block`、`delete_block_target`；
   - 新增视口级 `BlockHandleTarget` 命中定位（含首行锚点 bounds、叶块优先精确命中与块选区首项保活）、支持跨父容器（顶层块 + 单条 `ListItem`）的 `BlockSelection::Blocks` 整块选区与单条列表项粒度空白区框选（始终绘制块级整片圆角底色、不回退字符选区、边缘自动滚动与松手即时刷新）及 `arm_block_target_drag` / `move_list_item_to`，支持单条列表项独立手柄、菜单锁定与列表内/跨列表/顶层拖拽重排。
 - **丝滑编辑动效与写作流交互（P0 + P1）**：
-  - **速度继承弹簧光标与余弦呼吸**：将 `SmoothCaretMotion` 升级为 4 轴临界阻尼弹簧（`105ms` 周期，连续按键/方向键继承速度），将 `BlinkCursor` 升级为 `450ms` 实心保活 + `1200ms` 余弦平滑呼吸（30fps 低功耗，失焦停帧，尊重 `reduce_motion`）。
+  - **速度继承弹簧光标与余弦呼吸**：将 `SmoothCaretMotion` 升级为 4 轴临界阻尼弹簧（`105ms` 周期，连续按键/方向键继承速度），将 `BlinkCursor` 升级为 `450ms` 实心保活 + `1200ms` 余弦平滑呼吸（20fps 低功耗，静止 6 秒后收敛为常亮停帧，失焦停帧，尊重 `reduce_motion`）。
   - **镜头拉焦跳转与滚轮弹簧**：新增统一 `ViewportGlide` 驱动光标跟随（`210ms`）、大纲/批注/搜索跳转（`420ms` 镜头拉焦）与离散鼠标滚轮平滑（`180ms`），触控板像素滚动与滚动条拖拽自动让渡零对抗。
   - **方向性操作脉冲扫光**：`undo_with_spans` / `redo_with_spans` 提取事务受影响区段，在绘制层叠加 `620ms` 方向性高亮扫光（Undo 从右向左、Redo/粘贴从左向右）。
   - **两步安全删除（Armed Deletion）与块级公式删改修复**：光标紧邻行内公式/图片、链接外缘、空括号对，或**直接位于块级公式（`Custom`）行上**时，首次 `Backspace`/`Delete` 绘制柔和边框上膛提示，二次按键才删除（`Esc` 或移动光标立即解除）；下一行行首按 `Backspace` 不再误删上方块级公式（优先剥离列表/引用/标题标识，普通段首则退步到公式行而非直接删除）；删除块级原子块时将光标保留在紧邻前后叶块，彻底修复删除公式后视口跳回文档顶部的问题。
@@ -71,9 +72,10 @@
   - **智能配对、Tab 跳出作用域与语义选区阶梯**：支持括号/引号/行内代码自动闭合、选中包裹（含选中文本按 `$` 一键转行内公式）、闭合符跳过（兼容中文 `）`）、`[[` 与 ```` ``` ```` 双敲防冲突；`Tab` 跳出行内格式/括号作用域并重置后续样式（`Shift+Tab` 对称回入）；新增 `ExpandSelection` / `ShrinkSelection` 动作（Windows `Alt+Shift+Up/Down` 或 `Left/Right`，macOS `Ctrl+Shift+Right/Left`）沿词→括号→格式→句→段→容器→全文逐级扩缩选。
 - **长文档增量引擎与视口级渲染优化**：
   - 拆分 `EditorDocument::structure_revision` 与 `revision`，并记录非结构编辑叶节点清单；纯文本输入跳过全文结构校验 `normalize` 与 `walk_leaves`，`first_caret`/`last_caret` 走 $O(1)$ 索引；`InlineText::replace`/`pieces`/`plain`/`normalize` 补齐无分配原地快路径与游标查找。
-  - `ProjectionCache::snapshot` 增量更新受影响顶层块与 `LeafInfo`，快照仍被旧视图持有时由 `Rc` 写时复制。图片预览变化沿祖先路径淘汰缓存。`HeightIndex` 与 `UnitDesc` 按结构版本缓存，纯文本编辑无需重建单元。
+  - `ProjectionCache` 改为按视口按需懒投影并设 192 块 LRU 淘汰上限（同步裁剪 `NodeCache` 离屏子块缓存），`UnitDesc` 与 `FlowPosition` 直接按 `EditorDocument::kind` 构建无需预投影全文；PDF 导出路径使用临时 `NodeCache` 避免污染交互缓存。`HeightIndex` 与 `UnitDesc` 按结构版本缓存，纯文本编辑无需重建单元。
   - `BlockEditor::render` 先计算视口与钉住单元 `wanted`，按实际列表分块和折叠动画注册 fold/code/table/atom surfaces；`into_frame` 与 `EditorRoot::prepaint` 仅对可见表格构建几何；`FrameLayout` 按帧缓存 $O(V)$ `handle_targets` 消除鼠标移动分配。实时大纲从实际受影响的叶块判断是否更新，标题摘要保留行内公式和图片替代文本。
-  - 消除 `parse_document` 重复解析与无 `<details` 时的 `details_tags` 全文 `to_mdast`，`normalize_math_cow` 对纯 `$...$` 零拷贝直通；修复有序列表项双倍序列化，新增 `BlockSourceCache` 按顶层块 `block_revision` 增量拼接序列化结果。
+  - 消除 `parse_document` 重复解析与无 `<details` 时的 `details_tags` 全文 `to_mdast`，在导入完成后提前释放中间 `BlockNode` 树再写入 `EditorDocument`，并提供 `BlockEditorState::clear_projection_cache` 供隐藏标签页立即回收块投影缓存；`normalize_math_cow` 对纯 `$...$` 零拷贝直通；修复有序列表项双倍序列化，新增 `BlockSourceCache` 按顶层块 `block_revision` 增量拼接序列化结果。
+- **可视编辑器光标停帧**：呼吸重绘间隔为 50 ms，静止 6 秒后常亮，输入或重新获得焦点时启动下一轮。
 
 ## `gpui-pre 0.3.15`
 
@@ -81,6 +83,8 @@
 - **文档绘制捕获**：增加文档绘制捕获，保留字形、原始文字簇、字体、图形、图片及裁剪；捕获期间不创建 GPU 字形纹理。独立文档布局可以覆盖视口裁剪，以包含未滚动到的内容。适配 `0.3.15` 无泛型曲线 `Path`（在 `Path` 上提供 `curves()`、`bounds()`、`scale_around()`，`VectorPaint::Path` 携带 `path`/`color`/`clip`）。
 - **矢量 SVG 捕获**：增加 `VectorPaint::Svg` 与 `Window::paint_svg_document`，把图表 SVG 原文连同裁剪区域记录进文档捕获，供 PDF 用 `krilla-svg` 直接写成矢量图形与可选文字；不截图、不引入第二套排版。
 - **IME / 键盘活动透传**：为 `InputHandler`、`EntityInputHandler` 与 `PlatformInputHandler` 增加默认空实现的 `on_keyboard_activity` 钩子，供平台侧通知输入法按键活动以暂停光标闪烁。
+- **Arena 初始块瘦身与峰值回收**：将 `element_arena` 初始 chunk 调整为 256 KB、`event_arena` 调整为 64 KB，并在 `Arena::force_clear()` 结束帧清理时将多余峰值块截断至最多保留 2 个 chunk，消除长文档或导出后的永久峰值滞留。
+- **可重建 `RenderImage`**：普通图片和可重建图片共用图集 ID 分配器。PDF 页与看图器 SVG 从已解析的源重建，工作区栅格壁纸、静态看图和 ≥64 KiB 的本地单帧图片在编码源比像素小时保留原始字节。首次上传释放 BGRA。设备恢复或 PDF 导出使用同一份源数据，重建失败记录一次并停止尝试。
 
 ## `gpui-pre-windows 0.3.15`
 
@@ -88,6 +92,9 @@
 - **文件剪贴板句柄透传**：读取文件剪贴板时将 `CF_HDROP` 句柄直接传给 `DragQueryFileW`，供资源管理器文件粘贴使用。
 - **IME 按键活动通知**：在 `WM_KEYDOWN`/`WM_KEYUP` 遇到 `VK_PROCESSKEY` 以及 `WM_IME_COMPOSITION` 时调用 `on_keyboard_activity`，避免中文输入法拼写期间光标继续闪烁。
 - **抓手光标映射与拖拽即时刷新**：在 `load_cursor` 中将 `CursorStyle::OpenHand` 与 `CursorStyle::ClosedHand` 映射为 Windows 系统手形光标 `IDC_HAND`；修复 `handle_cursor_changed` 仅在显隐切换时才调用 `SetCursor` 的问题，窗口悬停期间光标类型变化立即生效（解决右键/左键拖拽期间 `WM_SETCURSOR` 被抑制导致光标不切换的问题）。
+- **GPU 选卡与缓冲**：默认遵循 Windows GPU 路由，跳过软件适配器，支持 `GPUI_GPU_PREFERENCE=minimum_power|high_performance`。交换链使用双缓冲，HWND 路径用 `FLIP_DISCARD`，DirectComposition 用 `FLIP_SEQUENTIAL`。深度缓冲初始为 D16，单帧 quad ≥ 32,767 时升为 D32 并用到渲染器重建。图集初始为 512 × 512。
+- **按需 VSync 与回收**：`WindowsWindow` 经 `frame_waker` / `schedule_frame` 请求帧，`VSyncProvider` 用条件变量等待，空闲时以 500 ms 检查设备和窗口可见性。绘制前消费本次 `WM_PAINT`，绘制期间到达的失效请求保留到下一帧。DirectManipulation 在触控板接触和惯性阶段持续申请帧。最小化与空闲回收避开 `draw_window` 的绘制与提交阶段，空闲约 2 秒后由平台窗口调用 `IDXGIDevice3::Trim()` 和 `HeapCompact`。
+- **设备恢复**：向 UI 线程发送设备丢失通知前释放窗口表读锁。窗口收到通知后请求绘制，在下一次绘制时重建渲染器。
 
 ## `gpui-pdf`
 
@@ -97,6 +104,7 @@
 - **工具栏去重与瘦身**：移除 `pdf-toolbar` 中与宿主标签栏/分屏栏重复的文件名以及与页码框重复的 `· N pages` 文本，扩展 `PdfStyle` 透传 Folio 主题色与浮层阴影，顶部工具栏、查找浮条、选区胶囊（含下挂荧光选色卡）及正文批注角标全面统一为 Lucide 图标与 Markdown 同款纸墨视觉语言。
 - **悬停触发显隐滚动条**：主 PDF 滚动条与左侧导航栏滚动条默认隐藏，鼠标移入右侧滚动条感应带（`16px`）或正在拖拽滑块时显示。
 - **对齐 Folio 全局设计语言的阅读区重构**：移除顶部工具栏、左悬浮胶囊与右窄轨，保留浅灰底板（`PdfStyle::canvas_bg`）+ 纸张柔和投影（`page_shadow`）；新增对齐 Canvas/Image 的右下角悬浮控制胶囊（`[ < 页码 > | − 适应页面% + | 100% ]`，默认 `100%` 缩放，移除适应宽度；页码热区支持鼠标滚轮/触控板逐页翻页）；左侧统一为 Markdown 同款可折叠树形大纲面板，支持在「目录大纲」与「页面缩略图」双视图间切换并随滚动高亮当前章节；鼠标交互零模式切换：文字上左键拖拽划词、`PageText::hits_text` 判定空白处左键拖拽直接矩形框选（`Alt+左键` 仍可在文字上强制框选）、右键拖拽平移页面。
+- **PDF 内存与显存收紧**：预渲染页窗 `MARGIN` 为 1。每个视图一次只光栅化一张正文页，当前页优先，旧视口的任务仍占用额度。目录等跳转在预绘制时提交滚动偏移，偏移或视口变化时续帧更新页窗。正文和缩略图首传图集后可从已解析的文档重建。成功解析后释放密码解锁使用的原始字节。全文搜索时保留文本层，关闭查找后只保留视口附近、选择涉及及尚在提取的页，异步文本按文档版本发布。
 
 ## `latex-rust 3.0.3`
 

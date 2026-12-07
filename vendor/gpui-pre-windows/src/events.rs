@@ -29,6 +29,7 @@ pub(crate) const WM_GPUI_KEYBOARD_LAYOUT_CHANGED: u32 = WM_USER + 6;
 pub(crate) const WM_GPUI_GPU_DEVICE_LOST: u32 = WM_USER + 7;
 pub(crate) const WM_GPUI_DISPLAYS_CHANGED: u32 = WM_USER + 10;
 pub(crate) const WM_GPUI_PRESENTABILITY_CHANGED: u32 = WM_USER + 11;
+pub(crate) const WM_GPUI_IDLE_TRIM: u32 = WM_USER + 12;
 
 const SIZE_MOVE_LOOP_TIMER_ID: usize = 1;
 
@@ -53,7 +54,7 @@ impl DrawCoordinator {
         }
     }
 
-    fn try_begin_draw(&self) -> Option<DrawWindowGuard<'_>> {
+    pub(crate) fn try_begin_draw(&self) -> Option<DrawWindowGuard<'_>> {
         // This only covers the `draw_window` span (which extends past the GPUI
         // draw, through presentation and IME updates). Requests that arrive
         // re-entrantly during GPUI-initiated draws (e.g. key dispatch or
@@ -68,7 +69,7 @@ impl DrawCoordinator {
     }
 }
 
-struct DrawWindowGuard<'a> {
+pub(crate) struct DrawWindowGuard<'a> {
     coordinator: &'a DrawCoordinator,
 }
 
@@ -231,6 +232,11 @@ impl WindowsWindowInner {
             self.state
                 .restore_from_minimized
                 .set(self.state.callbacks.request_frame.take());
+            if let Some(_guard) = self.state.draw_coordinator.try_begin_draw()
+                && let Ok(renderer) = self.state.renderer.try_borrow()
+            {
+                renderer.trim();
+            }
             return Some(0);
         }
 
@@ -269,11 +275,13 @@ impl WindowsWindowInner {
             self.state
                 .invalidate_devices
                 .store(true, std::sync::atomic::Ordering::Release);
+            self.state.vsync_wake.wake();
         }
         if let Some(mut callback) = self.state.callbacks.resize.take() {
             callback(new_logical_size, scale_factor);
             self.state.callbacks.resize.set(Some(callback));
         }
+        self.state.wake_frame();
     }
 
     fn handle_size_move_loop(&self, handle: HWND) -> Option<isize> {
@@ -1358,43 +1366,42 @@ impl WindowsWindowInner {
         }
         let devices = lparam.0 as *const DirectXDevices;
         let devices = unsafe { &*devices };
-        if let Err(err) = self
-            .state
-            .renderer
-            .borrow_mut()
-            .handle_device_lost(&devices)
-        {
-            panic!("Device lost: {err}");
-        }
-        // Make sure the first `draw_window` after recovery (whether it comes
-        // from the forced WM_GPUI_FORCE_UPDATE_WINDOW or a stray WM_PAINT in
-        // between) is treated as a forced render so it both clears
-        // `skip_draws` and bypasses the view cache.
+        // A synchronous cross-thread message can arrive while the UI is
+        // borrowing the renderer. Copy the devices and apply them at the next paint.
+        self.state.pending_directx_devices.set(Some(devices.clone()));
         self.state.force_render_pending.set(true);
         Some(0)
     }
 
     fn handle_dm_pointer_hit_test(&self, wparam: WPARAM) -> Option<isize> {
-        self.state.direct_manipulation.on_pointer_hit_test(wparam);
+        if self.state.direct_manipulation.on_pointer_hit_test(wparam) {
+            self.state.wake_frame();
+        }
         None
     }
 
     #[inline]
     fn draw_window(&self, handle: HWND, force_render: bool) -> Option<isize> {
+        // Consume only this paint. Invalidations posted during drawing belong to the next frame.
+        unsafe { ValidateRect(Some(handle), None).ok().log_err() };
         let Some(_guard) = self.state.draw_coordinator.try_begin_draw() else {
             log::debug!("deferring re-entrant draw of window {handle:?}");
             if force_render {
                 self.state.force_render_pending.set(true);
             }
-            // Validate the region so a nested message pump doesn't keep
-            // re-dispatching WM_PAINT for the still-invalid region in a busy
-            // loop until the in-progress draw unwinds. The vsync thread
-            // re-invalidates every window on each vsync (see
-            // `begin_vsync_thread`), so the deferred frame still gets drawn,
-            // at most one vsync late.
-            unsafe { ValidateRect(Some(handle), None).ok().log_err() };
+            self.state.wake_frame();
             return Some(0);
         };
+        if let Some(devices) = self.state.pending_directx_devices.take() {
+            let Ok(mut renderer) = self.state.renderer.try_borrow_mut() else {
+                self.state.pending_directx_devices.set(Some(devices));
+                self.state.wake_frame();
+                return Some(0);
+            };
+            if let Err(err) = renderer.handle_device_lost(&devices) {
+                panic!("Device lost: {err}");
+            }
+        }
         let mut request_frame = self.state.callbacks.request_frame.take()?;
 
         self.state.direct_manipulation.update();
@@ -1428,7 +1435,9 @@ impl WindowsWindowInner {
 
         self.state.callbacks.request_frame.set(Some(request_frame));
         self.update_ime_enabled(handle);
-        unsafe { ValidateRect(Some(handle), None).ok().log_err() };
+        if self.state.direct_manipulation.is_active() {
+            self.state.wake_frame();
+        }
 
         Some(0)
     }

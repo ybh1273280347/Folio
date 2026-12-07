@@ -213,6 +213,7 @@ pub struct TerminalPane {
     directory: PathBuf,
     settings: TerminalSettings,
     palette: Palette,
+    polling: bool,
     _poll: Task<()>,
 }
 
@@ -235,11 +236,30 @@ impl TerminalPane {
             async {}
         })
         .detach();
-        let poll = cx.spawn(async move |this, cx| {
+        Self {
+            sessions: Vec::new(),
+            active: None,
+            visible: false,
+            next_id: 1,
+            directory: dirs::home_dir().expect("user home"),
+            settings,
+            palette: theme::terminal_palette(palette),
+            polling: false,
+            _poll: Task::ready(()),
+        }
+    }
+
+    fn ensure_polling(&mut self, cx: &mut Context<Self>) {
+        if self.polling {
+            return;
+        }
+        self.polling = true;
+        self._poll = cx.spawn(async move |this, cx| {
             loop {
                 cx.background_executor()
                     .timer(Duration::from_millis(100))
                     .await;
+                let mut keep_polling = false;
                 if this
                     .update(cx, |pane: &mut Self, cx| {
                         let mut changed = false;
@@ -249,41 +269,41 @@ impl TerminalPane {
                             match result {
                                 Some(Ok(result)) => {
                                     tab.status = match result {
-                                        Ok(status) => crate::i18n::media::term_exited_code(status.exit_code()),
-                                        Err(error) => crate::i18n::media::term_exit_status_err(&error),
+                                        Ok(status) => {
+                                            crate::i18n::media::term_exited_code(status.exit_code())
+                                        }
+                                        Err(error) => {
+                                            crate::i18n::media::term_exit_status_err(&error)
+                                        }
                                     };
                                     // Release the job after shell exit to reap remaining descendants.
                                     tab.process = None;
                                     changed = true;
                                 }
                                 Some(Err(TryRecvError::Disconnected)) => {
-                                    tab.status = crate::i18n::media::TERM_PROCESS_ENDED.get().into();
+                                    tab.status =
+                                        crate::i18n::media::TERM_PROCESS_ENDED.get().into();
                                     tab.process = None;
                                     changed = true;
                                 }
                                 _ => {}
                             }
                         }
+                        keep_polling = pane.sessions.iter().any(|tab| tab.process.is_some());
+                        if !keep_polling {
+                            pane.polling = false;
+                        }
                         if changed {
                             cx.notify();
                         }
                     })
                     .is_err()
+                    || !keep_polling
                 {
                     break;
                 }
             }
         });
-        Self {
-            sessions: Vec::new(),
-            active: None,
-            visible: false,
-            next_id: 1,
-            directory: dirs::home_dir().expect("user home"),
-            settings,
-            palette: theme::terminal_palette(palette),
-            _poll: poll,
-        }
     }
 
     pub fn open(&mut self, directory: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
@@ -417,6 +437,7 @@ impl TerminalPane {
                         tab.status.clear();
                         tab.view = Some(view);
                         tab.process = Some(started.process);
+                        pane.ensure_polling(cx);
                         if pane.visible && pane.active == Some(id) {
                             pane.focus(window, cx);
                         }

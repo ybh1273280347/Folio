@@ -43,10 +43,10 @@ fn main() {
     gpui_kit::application().with_assets(ui::Assets).run(|cx| {
         gpui_kit::init(cx);
         ui::init(cx);
-        math_layout::register_fonts(cx);
         markdown_editor::init(cx);
         canvas::bind_shortcuts(cx);
         let initial_settings = storage::load_settings().expect(i18n::workspace::ERR_LOAD_SETTINGS.get());
+        math_layout::register_font(initial_settings.math_font, cx);
         files::set_extra_text_extensions(&initial_settings.extra_text_extensions);
         i18n::apply_settings(&initial_settings);
         cx.set_global(initial_settings.translate.clone());

@@ -270,11 +270,7 @@ impl Workspace {
                 self.open_file_dialog(window, cx);
             }
             RightPanelAction::OpenPreferences => {
-                self.preferences.update(cx, |panel, cx| {
-                    panel.sync(&self.settings, window, cx);
-                });
-                self.show_preferences = true;
-                cx.notify();
+                self.open_preferences(false, window, cx);
             }
             RightPanelAction::ActivateAiTask(id) => {
                 self.open_right_panel(RightPanelView::Ai, window, cx);

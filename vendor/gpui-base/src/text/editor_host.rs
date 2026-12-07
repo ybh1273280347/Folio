@@ -204,6 +204,27 @@ impl FlowPosition {
         }
     }
 
+    /// Construct directly from the previous visible block kind without projecting siblings.
+    pub fn from_prev(
+        is_first: bool,
+        is_last: bool,
+        prev_heading: Option<u8>,
+        prev_rule: bool,
+    ) -> Self {
+        let prev = if let Some(level) = prev_heading {
+            PrevBlock::Heading(level)
+        } else if prev_rule {
+            PrevBlock::Rule
+        } else {
+            PrevBlock::Other
+        };
+        Self {
+            is_first,
+            is_last,
+            prev,
+        }
+    }
+
     /// Overrides whether the block opens its flow, e.g. for a chunk of a
     /// long list rendered as a list of its own.
     pub fn first(mut self, is_first: bool) -> Self {

@@ -141,9 +141,8 @@ impl HeightIndex {
 /// of a long top-level list.
 pub(crate) struct UnitDesc {
     pub(crate) id: BlockId,
-    /// `snapshot.blocks[block].nodes[node]`.
-    pub(crate) block: usize,
-    pub(crate) node: usize,
+    /// Owning top-level block id (same as `id` except for chunks of a long list).
+    pub(crate) block_id: BlockId,
     /// Index of the node among all top-level nodes.
     pub(crate) node_ix: usize,
     /// For a list chunk: its item range and the list's item ids.

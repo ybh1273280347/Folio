@@ -8,7 +8,10 @@
 //! in `text::editor_seam`). A top-level block is re-projected only when its
 //! per-block revision changes, so one keystroke re-projects one block.
 
-use std::{collections::HashMap, rc::Rc};
+use std::{
+    collections::{HashMap, HashSet},
+    rc::Rc,
+};
 
 use super::{
     direct::{ImageResizeOverride, NodeCache},
@@ -18,9 +21,11 @@ use super::{
 };
 use gpui_kit::base::text::editor_host::BlockNode;
 
+const MAX_CACHED_TOP_BLOCKS: usize = 192;
+const TRIM_TARGET_TOP_BLOCKS: usize = 128;
+
 /// One projected top-level block.
 pub(crate) struct ProjectedBlock {
-    pub(crate) id: BlockId,
     revision: u64,
     pub(crate) nodes: Vec<BlockNode>,
 }
@@ -37,7 +42,8 @@ pub(crate) struct LeafInfo {
 
 #[derive(Clone, Default)]
 pub(crate) struct Snapshot {
-    pub(crate) blocks: Vec<Rc<ProjectedBlock>>,
+    /// All top-level block ids in document order (projected lazily on demand).
+    pub(crate) top_ids: Rc<Vec<BlockId>>,
     /// All caret leaves, including blocks without a text layout, in document order.
     pub(crate) leaves: Rc<Vec<LeafInfo>>,
     /// Resolves renderer keys to document order without walking culled leaves.
@@ -51,9 +57,8 @@ pub(crate) struct ProjectionCache {
     revision: Option<u64>,
     structure_revision: Option<u64>,
     snapshot: Rc<Snapshot>,
-    by_id: HashMap<BlockId, Rc<ProjectedBlock>>,
-    /// Top-level block id -> index in `snapshot.blocks`, maintained per `structure_revision`.
-    top_index: HashMap<BlockId, usize>,
+    by_id: HashMap<BlockId, (u64, Rc<ProjectedBlock>)>,
+    access_tick: u64,
     /// Top-level blocks invalidated by non-document changes (e.g. image resize override).
     dirty_top: Vec<BlockId>,
     pub(crate) nodes: NodeCache,
@@ -75,7 +80,7 @@ impl ProjectionCache {
             && let Some(edited_leaves) = doc.edited_leaves_since(prev_rev)
         {
             let mut edited_leaves = edited_leaves.peekable();
-            let mut tops_to_update = std::mem::take(&mut self.dirty_top);
+            let mut tops_to_invalidate = std::mem::take(&mut self.dirty_top);
             let snapshot = Rc::make_mut(&mut self.snapshot);
             if edited_leaves.peek().is_some() {
                 let leaves = Rc::make_mut(&mut snapshot.leaves);
@@ -86,47 +91,28 @@ impl ProjectionCache {
                         leaves[leaf_ix] = info;
                     }
                     if let Some(top_id) = doc.top_level_ancestor(leaf_id)
-                        && !tops_to_update.contains(&top_id)
+                        && !tops_to_invalidate.contains(&top_id)
                     {
-                        tops_to_update.push(top_id);
+                        tops_to_invalidate.push(top_id);
                     }
                 }
             }
-            for top_id in tops_to_update {
-                if let Some(&top_ix) = self.top_index.get(&top_id) {
-                    let revision = doc.block_revision(top_id);
-                    let block = Rc::new(ProjectedBlock {
-                        id: top_id,
-                        revision,
-                        nodes: self.nodes.node(doc, top_id).into_iter().collect(),
-                    });
-                    self.by_id.insert(top_id, block.clone());
-                    snapshot.blocks[top_ix] = block;
-                }
+            for top_id in tops_to_invalidate {
+                self.by_id.remove(&top_id);
             }
             self.revision = Some(doc.revision);
             return self.snapshot.clone();
         }
 
-        self.dirty_top.clear();
-        let top = doc.children(doc.root);
-        let mut blocks = Vec::with_capacity(top.len());
-        let mut by_id = HashMap::with_capacity(top.len());
-        let mut top_index = HashMap::with_capacity(top.len());
-        for (ix, id) in top.iter().enumerate() {
-            let revision = doc.block_revision(*id);
-            let block = match self.by_id.get(id) {
-                Some(prev) if prev.revision == revision => prev.clone(),
-                _ => Rc::new(ProjectedBlock {
-                    id: *id,
-                    revision,
-                    nodes: self.nodes.node(doc, *id).into_iter().collect(),
-                }),
-            };
-            by_id.insert(*id, block.clone());
-            top_index.insert(*id, ix);
-            blocks.push(block);
+        for top_id in std::mem::take(&mut self.dirty_top) {
+            self.by_id.remove(&top_id);
         }
+        let top = doc.children(doc.root);
+        let top_ids = top.to_vec();
+        let top_set: HashSet<BlockId> = top.iter().copied().collect();
+        self.by_id.retain(|id, (_, block)| {
+            top_set.contains(id) && block.revision == doc.block_revision(*id)
+        });
         self.nodes.collect_garbage(doc);
         let leaves: Vec<_> = doc
             .leaves()
@@ -147,15 +133,13 @@ impl ProjectionCache {
                 cur = doc.parent(b);
             }
         }
-        self.by_id = by_id;
-        self.top_index = top_index;
         let leaf_indices = leaves
             .iter()
             .enumerate()
             .map(|(index, leaf)| (leaf.block.as_u64(), index))
             .collect();
         self.snapshot = Rc::new(Snapshot {
-            blocks,
+            top_ids: Rc::new(top_ids),
             leaves: Rc::new(leaves),
             leaf_indices: Rc::new(leaf_indices),
             cell_to_table: Rc::new(cell_to_table),
@@ -163,6 +147,52 @@ impl ProjectionCache {
         self.revision = Some(doc.revision);
         self.structure_revision = Some(doc.structure_revision);
         self.snapshot.clone()
+    }
+
+    /// Project (or reuse) a single top-level block on demand.
+    pub(crate) fn block(&mut self, doc: &EditorDocument, id: BlockId) -> Option<Rc<ProjectedBlock>> {
+        let revision = doc.block_revision(id);
+        self.access_tick = self.access_tick.wrapping_add(1);
+        let tick = self.access_tick;
+        if let Some((last_used, cached)) = self.by_id.get_mut(&id)
+            && cached.revision == revision
+        {
+            *last_used = tick;
+            return Some(cached.clone());
+        }
+        let nodes: Vec<BlockNode> = self.nodes.top_node(doc, id).into_iter().collect();
+        let block = Rc::new(ProjectedBlock {
+            revision,
+            nodes,
+        });
+        self.by_id.insert(id, (tick, block.clone()));
+        Some(block)
+    }
+
+    /// Evict least-recently-used off-screen blocks once the projection cache exceeds its bound.
+    pub(crate) fn trim_cache(&mut self, doc: &EditorDocument) {
+        if self.by_id.len() <= MAX_CACHED_TOP_BLOCKS {
+            return;
+        }
+        let remove_count = self.by_id.len() - TRIM_TARGET_TOP_BLOCKS;
+        let mut order: Vec<(u64, BlockId)> = self
+            .by_id
+            .iter()
+            .map(|(&id, (tick, _))| (*tick, id))
+            .collect();
+        order.sort_unstable_by_key(|(tick, _)| *tick);
+        for (_, id) in order.into_iter().take(remove_count) {
+            self.by_id.remove(&id);
+        }
+        let live_tops: HashSet<BlockId> = self.by_id.keys().copied().collect();
+        self.nodes.retain_for_tops(doc, &live_tops);
+    }
+
+    /// Release all projected block subtrees (e.g. when a tab is hidden) while
+    /// keeping the lightweight structural snapshot metadata intact.
+    pub(crate) fn clear_projected_blocks(&mut self) {
+        self.by_id.clear();
+        self.nodes.clear();
     }
 
     /// Whether images are projected as placeholders; a change drops the cache.
@@ -189,8 +219,6 @@ impl ProjectionCache {
             let path = doc.path(block);
             self.nodes.invalidate_path(&path);
             if let Some(&top) = path.get(1) {
-                // A structural rebuild also consults by_id, including when the
-                // image preview changed without a document revision.
                 self.by_id.remove(&top);
                 if !self.dirty_top.contains(&top) {
                     self.dirty_top.push(top);
@@ -204,7 +232,6 @@ impl ProjectionCache {
         self.revision = None;
         self.structure_revision = None;
         self.by_id.clear();
-        self.top_index.clear();
         self.dirty_top.clear();
         self.nodes.clear();
     }

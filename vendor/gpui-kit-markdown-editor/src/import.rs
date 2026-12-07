@@ -162,6 +162,12 @@ pub(crate) fn parse_document(
         attach_ix += 1;
     }
     let blocks = import_markdown_with_defs_parsed(source, &parsed, extensions.clone(), &Defs::new())?;
+    let exterior_start = parsed
+        .last()
+        .and_then(BlockNode::span)
+        .map_or(0, |span| span.end);
+    // Drop the full intermediate BlockNode tree before populating EditorDocument.
+    drop(parsed);
     for block in blocks {
         doc.attach(root, attach_ix, block);
         attach_ix += 1;
@@ -179,10 +185,6 @@ pub(crate) fn parse_document(
     // boundary as real document nodes, never a mutable raw-source shadow.
     // Primary AST spans distinguish exterior footer trivia from line endings
     // owned by an unterminated code fence/body.
-    let exterior_start = parsed
-        .last()
-        .and_then(BlockNode::span)
-        .map_or(0, |span| span.end);
     let exterior = source.get(exterior_start..).unwrap_or_default();
     let trimmed_spaces = exterior.trim_end_matches([' ', '\t']);
     let stripped = trimmed_spaces.trim_end_matches(['\r', '\n']);

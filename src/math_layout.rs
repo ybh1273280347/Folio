@@ -2,7 +2,10 @@
 use crate::model::MathFont;
 use gpui_kit::*;
 use latex_rust::{BoxContent, Dim, MathBox};
-use std::{collections::HashMap, sync::{Arc, OnceLock}};
+use std::{
+    collections::{HashMap, HashSet},
+    sync::{Arc, Mutex, OnceLock},
+};
 
 type LayoutError = Box<dyn std::error::Error>;
 type FontFaceData = (Vec<u8>, u32);
@@ -38,26 +41,60 @@ const FONTS: [(&str, &[u8]); 7] = [
     ),
 ];
 
-pub fn register_fonts(cx: &App) {
-    cx.text_system()
-        .add_fonts(
-            FONTS
-                .iter()
-                .map(|(_, bytes)| std::borrow::Cow::Borrowed(*bytes))
-                .collect(),
-        )
-        .expect("bundled math fonts load");
+pub fn register_font(selected: MathFont, cx: &App) {
+    static REGISTERED: OnceLock<Mutex<HashSet<&'static str>>> = OnceLock::new();
+    let mut registered = REGISTERED
+        .get_or_init(|| Mutex::new(HashSet::new()))
+        .lock()
+        .expect("registered math fonts lock");
+    let needed: &[&str] = match selected {
+        MathFont::StixTwo => &[
+            "STIXTwoMath-Regular.otf",
+            "STIXTwoText-Regular.otf",
+            "STIXTwoText-Italic.otf",
+            "STIXTwoText-Bold.otf",
+            "STIXTwoText-BoldItalic.otf",
+        ],
+        MathFont::LatinModern => &["latinmodern-math.otf"],
+        MathFont::TexGyrePagella => &["texgyrepagella-math.otf"],
+    };
+    let to_load: Vec<_> = FONTS
+        .iter()
+        .filter(|(name, _)| needed.contains(name) && registered.insert(*name))
+        .map(|(_, bytes)| std::borrow::Cow::Borrowed(*bytes))
+        .collect();
+    if !to_load.is_empty() {
+        cx.text_system()
+            .add_fonts(to_load)
+            .expect("bundled math fonts load");
+    }
 }
 
 /// Parse each font once per worker, rather than once per formula.
+/// CJK fallback glyph metrics are cached per `(FontId, char)` while raw fallback
+/// font bytes (which can be 15-25 MB for CJK `.ttc` collections) are released
+/// when the worker has drained its current queue of formulas.
 pub struct Typesetter {
     text_system: Arc<TextSystem>,
     fonts: HashMap<(&'static str, FontId), latex_rust::MathFont>,
-    fallback_faces: HashMap<FontId, Arc<OnceLock<Result<FontFaceData, String>>>>,
+    fallback_metrics: Arc<Mutex<HashMap<(FontId, char), Option<latex_rust::GlyphMetrics>>>>,
+    active_fallback_faces: Arc<Mutex<HashMap<FontId, Result<FontFaceData, String>>>>,
 }
 impl Typesetter {
     pub fn new(text_system: Arc<TextSystem>) -> Self {
-        Self { text_system, fonts: HashMap::new(), fallback_faces: HashMap::new() }
+        Self {
+            text_system,
+            fonts: HashMap::new(),
+            fallback_metrics: Arc::new(Mutex::new(HashMap::new())),
+            active_fallback_faces: Arc::new(Mutex::new(HashMap::new())),
+        }
+    }
+
+    pub(crate) fn release_fallback_faces(&mut self) {
+        self.active_fallback_faces
+            .lock()
+            .expect("active fallback faces lock")
+            .clear();
     }
 
     pub fn typeset(
@@ -69,6 +106,8 @@ impl Typesetter {
     ) -> Result<MathLayout, LayoutError> {
         let font_key = (selected.filename(), fallback);
         if !self.fonts.contains_key(&font_key) {
+            // Keep only the active math font parsed in memory when switching families.
+            self.fonts.clear();
             let bytes = FONTS
                 .iter()
                 .find(|(file, _)| *file == selected.filename())
@@ -76,34 +115,56 @@ impl Typesetter {
                 .1;
             // Fallback metrics must participate in layout, including fractions and accents.
             let text_system = self.text_system.clone();
-            let face = self.fallback_faces.entry(fallback).or_default().clone();
+            let metrics_cache = Arc::clone(&self.fallback_metrics);
+            let active_faces = Arc::clone(&self.active_fallback_faces);
             let font = latex_rust::MathFont::from_bytes(bytes)?.with_glyph_fallback(move |ch| {
-                // Use the exact face and collection index that GPUI will paint.
-                let (bytes, index) = face
-                    .get_or_init(|| {
-                        text_system.font_data(fallback).map_err(|error| error.to_string())
-                    })
-                    .as_ref()
-                    .map_err(|message| latex_rust::FontError::Fallback {
-                        message: crate::i18n::media::cjk_font_load_failed(message),
-                    })?;
+                if let Some(cached) = metrics_cache
+                    .lock()
+                    .expect("fallback metrics lock")
+                    .get(&(fallback, ch))
+                    .cloned()
+                {
+                    return Ok(cached);
+                }
+                // Load the exact face and collection index only for cache misses.
+                let mut faces = active_faces.lock().expect("active fallback faces lock");
+                let entry = faces.entry(fallback).or_insert_with(|| {
+                    text_system
+                        .font_data(fallback)
+                        .map_err(|error| error.to_string())
+                });
+                let (bytes, index) = entry.as_ref().map_err(|message| latex_rust::FontError::Fallback {
+                    message: crate::i18n::media::cjk_font_load_failed(message),
+                })?;
                 let cjk = ttf_parser::Face::parse(bytes, *index)
                     .map_err(|_| latex_rust::FontError::InvalidFace)?;
-                let Some(id) = cjk.glyph_index(ch) else {
-                    return Ok(None);
-                };
-                let bounds = cjk.glyph_bounding_box(id);
-                let advance_fu = cjk.glyph_hor_advance(id).expect("horizontal CJK font");
-                let em = cjk.units_per_em();
-                Ok(Some(latex_rust::GlyphMetrics {
-                    fallback_font: true,
-                    ch,
-                    glyph_id: id.0,
-                    advance_fu,
-                    advance: Dim::from_font_units(advance_fu.into(), em),
-                    height: Dim::from_font_units(bounds.map_or(0, |b| b.y_max.max(0)).into(), em),
-                    depth: Dim::from_font_units(bounds.map_or(0, |b| (-b.y_min).max(0)).into(), em),
-                }))
+                let metric = cjk.glyph_index(ch).map(|id| {
+                    let bounds = cjk.glyph_bounding_box(id);
+                    let advance_fu = cjk.glyph_hor_advance(id).expect("horizontal CJK font");
+                    let em = cjk.units_per_em();
+                    latex_rust::GlyphMetrics {
+                        fallback_font: true,
+                        ch,
+                        glyph_id: id.0,
+                        advance_fu,
+                        advance: Dim::from_font_units(advance_fu.into(), em),
+                        height: Dim::from_font_units(
+                            bounds.map_or(0, |b| b.y_max.max(0)).into(),
+                            em,
+                        ),
+                        depth: Dim::from_font_units(
+                            bounds.map_or(0, |b| (-b.y_min).max(0)).into(),
+                            em,
+                        ),
+                    }
+                });
+                drop(faces);
+                let mut cache = metrics_cache.lock().expect("fallback metrics lock");
+                if cache.len() >= 4096 {
+                    cache.clear();
+                }
+                cache.insert((fallback, ch), metric.clone());
+                Ok(metric)
             });
             self.fonts.insert(font_key, font);
         }

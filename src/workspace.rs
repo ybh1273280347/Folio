@@ -25,7 +25,7 @@ use crate::ai::{AiPane, AiPaneEvent};
 use gpui_kit::component::Sizable;
 use crate::theme::color as rgb;
 use crate::math::MathRenderer;
-use crate::preferences::{Preferences, SettingsChanged};
+use crate::preferences::Preferences;
 use crate::terminal::{TerminalPane, TerminalPaneEvent};
 use crate::{
     files::{self, FileKind, ProjectFile},
@@ -242,7 +242,8 @@ pub struct Workspace {
     project_menu: ProjectMenu,
     settings: AppSettings,
     backdrop: appearance::Backdrop,
-    preferences: Entity<Preferences>,
+    preferences: Option<Entity<Preferences>>,
+    preferences_sub: Option<Subscription>,
     math: Entity<MathRenderer>,
     show_preferences: bool,
     tags: tags::TagPanel,
@@ -287,7 +288,6 @@ impl Workspace {
         let (projects, initial_location) = Projects::load();
         let math = cx.new(MathRenderer::new);
         math.update(cx, |renderer, cx| renderer.set_appearance(&settings, cx));
-        let preferences = cx.new(|cx| Preferences::new(settings.clone(), window, cx));
         let terminal = cx.new(|cx| TerminalPane::new(settings.terminal.clone(), settings.theme.palette, cx));
         cx.subscribe_in(&terminal, window, |app, _, event: &TerminalPaneEvent, window, cx| {
             match event {
@@ -322,10 +322,6 @@ impl Workspace {
             }
         })
         .detach();
-        cx.subscribe_in(&preferences, window, |app, _, event: &SettingsChanged, window, cx| {
-            app.apply_settings(event.apply_to(&app.settings), window, cx);
-        })
-        .detach();
         let tree = FileTree::new(window, cx);
         let trash = TrashView::new(window, cx);
         let graph = GraphViews::new(window, cx);
@@ -338,16 +334,20 @@ impl Workspace {
             entity.update(cx, |app, cx| app.request_close(window, cx))
         });
         let tick = cx.spawn_in(window, async move |this, cx| {
+            let mut interval = Duration::from_millis(100);
             loop {
-                cx.background_executor()
-                    .timer(Duration::from_millis(100))
-                    .await;
+                cx.background_executor().timer(interval).await;
+                let mut next = Duration::from_millis(500);
                 if this
-                    .update_in(cx, |app, window, cx| app.poll(window, cx))
+                    .update_in(cx, |app, window, cx| {
+                        app.poll(window, cx);
+                        next = app.poll_interval();
+                    })
                     .is_err()
                 {
                     break;
                 }
+                interval = next;
             }
         });
         let this = cx.entity().downgrade();
@@ -391,7 +391,8 @@ impl Workspace {
             project_menu,
             settings,
             backdrop: appearance::Backdrop::default(),
-            preferences,
+            preferences: None,
+            preferences_sub: None,
             math,
             show_preferences: false,
             tags,
@@ -745,6 +746,18 @@ impl Workspace {
         self.release_all_html_panes(window, cx);
         self.release_all_drawio_panes(window, cx);
         true
+    }
+
+    fn poll_interval(&self) -> Duration {
+        let fast = self.build.is_busy()
+            || self.rag_sync.has_fast_poll_work()
+            || self.notice_until.is_some()
+            || self.documents.has_fast_poll_work();
+        if fast {
+            Duration::from_millis(100)
+        } else {
+            Duration::from_millis(500)
+        }
     }
 
     fn poll(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -1298,7 +1311,7 @@ impl Render for Workspace {
             .on_action(cx.listener(Self::compile))
             .on_action(cx.listener(Self::find_file))
             .on_action(cx.listener(|app, _: &Dismiss, window, cx| {
-                app.show_preferences = false;
+                app.close_preferences();
                 app.close_svg_lightbox(window, cx);
                 app.close_project_menu(cx);
                 app.documents.clear_pending_canvas_insert();
@@ -2051,7 +2064,9 @@ impl Render for Workspace {
                 },
             );
         app = app.children(self.render_name_dialog(cx));
-        if self.show_preferences {
+        if self.show_preferences
+            && let Some(preferences) = self.preferences.clone()
+        {
             let palette = crate::theme::palette();
             let card = div()
                 .w(px(680.))
@@ -2068,7 +2083,7 @@ impl Render for Workspace {
                         .top_3()
                         .right_3()
                         .on_click(cx.listener(|app, _, _, cx| {
-                            app.show_preferences = false;
+                            app.close_preferences();
                             cx.notify();
                         })),
                 )
@@ -2077,7 +2092,7 @@ impl Render for Workspace {
                         .id("preferences-content")
                         .max_h(px(f32::from(window.viewport_size().height) * 0.92 - 56.))
                         .overflow_y_scroll()
-                        .child(self.preferences.clone()),
+                        .child(preferences),
                 );
             app = app.child(
                 deferred(

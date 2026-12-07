@@ -61,6 +61,14 @@ pub(in crate::workspace) struct RagSyncState {
     ocr_runner: Option<OcrRunnerHandle>,
 }
 
+impl RagSyncState {
+    pub(in crate::workspace) fn has_fast_poll_work(&self) -> bool {
+        self.in_flight.is_some()
+            || self.ocr_runner.is_some()
+            || self.pending_deadline.is_some()
+    }
+}
+
 impl Workspace {
     pub(in crate::workspace) fn refresh_kb_after_restore(&mut self, cx: &mut Context<Self>) {
         if self.kb_enabled() {
@@ -785,12 +793,7 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.preferences.update(cx, |panel, cx| {
-            panel.sync(&self.settings, window, cx);
-            panel.select_api_tab(cx);
-        });
-        self.show_preferences = true;
-        cx.notify();
+        self.open_preferences(true, window, cx);
     }
 
     fn poll_ocr_runner(&mut self, cx: &mut Context<Self>) {

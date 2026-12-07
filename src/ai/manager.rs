@@ -77,6 +77,7 @@ pub struct AiPane {
     attached: Option<AttachedFile>,
     pending_selections: HashMap<String, (String, Option<AttachedFile>, String)>,
     opened: bool,
+    polling: bool,
     _poll: Task<()>,
     _inputs: Vec<Subscription>,
 }
@@ -136,19 +137,6 @@ impl AiPane {
             tabs.active = keep;
         }
         let restoring = store.projects.keys().cloned().collect();
-        let poll = cx.spawn(async move |this, cx| {
-            let mut interval = Duration::from_millis(35);
-            loop {
-                cx.background_executor().timer(interval).await;
-                match this.update(cx, |pane: &mut Self, cx| {
-                    pane.poll(cx);
-                    interval = pane.poll_interval();
-                }) {
-                    Ok(()) => {}
-                    Err(_) => break,
-                }
-            }
-        });
         let project_key = rpc::project_key(&cwd);
         Self {
             cwd,
@@ -177,9 +165,38 @@ impl AiPane {
             attached: None,
             pending_selections: HashMap::new(),
             opened: false,
-            _poll: poll,
+            polling: false,
+            _poll: Task::ready(()),
             _inputs: vec![search_sub, rename_sub],
         }
+    }
+
+    fn ensure_polling(&mut self, cx: &mut Context<Self>) {
+        if self.polling {
+            return;
+        }
+        self.polling = true;
+        self._poll = cx.spawn(async move |this, cx| {
+            let mut interval = Duration::from_millis(35);
+            loop {
+                cx.background_executor().timer(interval).await;
+                let mut keep_polling = false;
+                match this.update(cx, |pane: &mut Self, cx| {
+                    pane.poll(cx);
+                    keep_polling = pane.host.is_some()
+                        || !pane.controls.is_empty()
+                        || !pane.sessions.is_empty();
+                    if !keep_polling {
+                        pane.polling = false;
+                    } else {
+                        interval = pane.poll_interval();
+                    }
+                }) {
+                    Ok(()) if keep_polling => {}
+                    _ => break,
+                }
+            }
+        });
     }
 
     fn project(&self) -> String {
@@ -237,7 +254,7 @@ impl AiPane {
 
     fn command(&mut self, value: Value, cx: &mut Context<Self>) {
         match self.control().and_then(|client| client.send(value)) {
-            Ok(_) => {}
+            Ok(_) => self.ensure_polling(cx),
             Err(error) => self.set_error(error, cx),
         }
         cx.notify();
@@ -525,8 +542,10 @@ impl AiPane {
             session.is_streaming || session.pending_ui.is_some()
         }) {
             Duration::from_millis(35)
+        } else if self.opened {
+            Duration::from_millis(120)
         } else {
-            Duration::from_millis(70)
+            Duration::from_millis(250)
         }
     }
     pub fn dismiss_history(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
@@ -669,6 +688,7 @@ impl AiPane {
             self.error = Some(error);
             return;
         }
+        self.ensure_polling(cx);
         let host = self.host.clone().expect("connected host");
         if let Some(tab) = self.sessions.get(&identity) {
             let restarted = tab.state.borrow_mut().reconnect(host);

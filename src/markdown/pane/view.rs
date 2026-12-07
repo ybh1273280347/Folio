@@ -60,13 +60,20 @@ impl Render for MarkdownPane {
         }
 
         if self.source {
-            let loading = self.source_editor.read(cx).is_loading_wrapped_value();
+            let source_editor = self.ensure_source_editor(window, cx);
+            if self.source_needs_sync {
+                self.load_source(false, window, cx);
+            }
+            let loading = source_editor.read(cx).is_loading_wrapped_value();
             if !loading && self.pending_source_jump.is_some() {
                 let pane = cx.entity().downgrade();
                 window.on_next_frame(move |window, cx| {
                     let _ = pane.update(cx, |pane, cx| {
                         if pane.source
-                            && !pane.source_editor.read(cx).is_loading_wrapped_value()
+                            && pane
+                                .source_state
+                                .as_ref()
+                                .is_some_and(|s| !s.editor.read(cx).is_loading_wrapped_value())
                             && let Some(jump) = pane.pending_source_jump.take()
                         {
                             match jump {
@@ -78,11 +85,11 @@ impl Render for MarkdownPane {
                 });
             }
             let pane = cx.entity();
-            let menu_editor = self.source_editor.clone();
+            let menu_editor = source_editor.clone();
             let menu_pane = cx.entity().downgrade();
             let ask_shortcut: SharedString =
                 crate::model::AppSettings::format_key_badge(&self.settings.key_for("ask_ai")).into();
-            let editor = Editor::new(&self.source_editor)
+            let editor = Editor::new(&source_editor)
                 .appearance(false)
                 .bordered(false)
                 .size_full()
