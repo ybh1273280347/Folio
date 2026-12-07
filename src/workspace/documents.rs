@@ -316,6 +316,9 @@ impl Documents {
         for (key, pane) in &self.markdown_panes {
             pane.update(cx, |pane, cx| pane.set_visible(!trash_open && visible(key), cx));
         }
+        for (key, pane) in &self.image_panes {
+            pane.update(cx, |pane, cx| pane.set_visible(!trash_open && visible(key), window, cx));
+        }
         for (key, pane) in &self.pdf_panes {
             pane.update(cx, |pane, cx| pane.set_visible(!trash_open && visible(key), window, cx));
         }
