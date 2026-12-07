@@ -87,9 +87,34 @@ pub(crate) struct TableLineDrag {
     pub(crate) line: TableLine,
     pub(crate) grip: Bounds<Pixels>,
     pub(crate) start: Point<Pixels>,
+    pub(crate) current: Point<Pixels>,
+    pub(crate) started_at: Option<std::time::Instant>,
     pub(crate) active: bool,
     /// Insertion boundary index (`0..=rows` or `0..=cols`).
     pub(crate) slot: usize,
+}
+
+/// Post-release settle feedback for a reordered or cancelled table row/column drag.
+#[derive(Clone, Debug)]
+pub(crate) struct TableLineDropSettle {
+    pub(crate) table: BlockId,
+    pub(crate) line: TableLine,
+    /// Card bounds at the moment of release (for smooth snap-in ghost).
+    pub(crate) release_bounds: Bounds<Pixels>,
+    pub(crate) moved: bool,
+    pub(crate) started_at: std::time::Instant,
+}
+
+/// Snapshot of a floating row/column preview card while dragging.
+pub(crate) struct TableLineDragCard {
+    pub(crate) table: BlockId,
+    pub(crate) origin: Point<Pixels>,
+    pub(crate) size: gpui::Size<Pixels>,
+    pub(crate) is_row: bool,
+    pub(crate) is_header: bool,
+    /// `(cell_span, row_ix, col_ix)` for each cell along the row (widths) or column (heights).
+    pub(crate) cells: Vec<(Pixels, usize, usize)>,
+    pub(crate) lift: f32,
 }
 
 impl BlockEditorState {
@@ -539,6 +564,8 @@ impl BlockEditorState {
             line,
             grip,
             start: at,
+            current: at,
+            started_at: None,
             active: false,
             slot,
         });
@@ -566,7 +593,11 @@ impl BlockEditorState {
                 return true;
             }
             drag.active = true;
+            drag.started_at = Some(std::time::Instant::now());
+            self.table_line_drop_settle = None;
         }
+        let drag = self.table_line_drag.as_mut().expect("table_line_drag active");
+        drag.current = at;
         let table = drag.table;
         let line = drag.line;
         let slot = self
@@ -601,6 +632,20 @@ impl BlockEditorState {
             self.open_table_menu(drag.table, drag.line, drag.grip, cx);
             return true;
         }
+        let release_bounds = self
+            .table_line_drag_card_for(&drag, false)
+            .map(|c| Bounds::new(c.origin, c.size));
+        let before_rev = self.model.structure_revision();
+        let landed_line = match drag.line {
+            TableLine::Row(from) => {
+                let target = if drag.slot > from { drag.slot - 1 } else { drag.slot };
+                TableLine::Row(target)
+            }
+            TableLine::Column(from) => {
+                let target = if drag.slot > from { drag.slot - 1 } else { drag.slot };
+                TableLine::Column(target)
+            }
+        };
         self.model.break_coalescing();
         match drag.line {
             TableLine::Row(from) => {
@@ -619,17 +664,181 @@ impl BlockEditorState {
             }
         }
         self.model.break_coalescing();
+        // Mouse drag happens inside the current viewport; do not snap back to an offscreen caret.
+        self.reveal.set(false);
+        let moved = self.model.structure_revision() != before_rev;
+        if let Some(release_bounds) = release_bounds {
+            self.table_line_drop_settle = Some(TableLineDropSettle {
+                table: drag.table,
+                line: if moved { landed_line } else { drag.line },
+                release_bounds,
+                moved,
+                started_at: std::time::Instant::now(),
+            });
+        }
         cx.notify();
         true
     }
 
     pub(crate) fn cancel_table_interactions(&mut self, cx: &mut Context<Self>) -> bool {
-        if self.table_line_drag.take().is_some() {
+        if let Some(drag) = self.table_line_drag.take() {
+            if drag.active
+                && let Some(card) = self.table_line_drag_card_for(&drag, false)
+            {
+                self.table_line_drop_settle = Some(TableLineDropSettle {
+                    table: drag.table,
+                    line: drag.line,
+                    release_bounds: Bounds::new(card.origin, card.size),
+                    moved: false,
+                    started_at: std::time::Instant::now(),
+                });
+            }
             cx.notify();
             true
         } else {
             false
         }
+    }
+
+    pub(crate) fn table_line_drag_lift(&self, reduce_motion: bool) -> (f32, bool) {
+        const LIFT_MS: f32 = 130.;
+        let Some(started) = self
+            .table_line_drag
+            .as_ref()
+            .filter(|d| d.active)
+            .and_then(|d| d.started_at)
+        else {
+            return (1., false);
+        };
+        if reduce_motion {
+            return (1., false);
+        }
+        let t = (started.elapsed().as_secs_f32() * 1000. / LIFT_MS).clamp(0., 1.);
+        (1. - (1. - t).powi(3), t < 1.)
+    }
+
+    pub(crate) fn table_line_drag_card(&self, reduce_motion: bool) -> Option<TableLineDragCard> {
+        let drag = self.table_line_drag.as_ref().filter(|d| d.active)?;
+        self.table_line_drag_card_for(drag, reduce_motion)
+    }
+
+    fn table_line_drag_card_for(
+        &self,
+        drag: &TableLineDrag,
+        reduce_motion: bool,
+    ) -> Option<TableLineDragCard> {
+        let frame = self.frame.borrow();
+        let g = frame.grids.iter().find(|g| g.table == drag.table)?;
+        let b = g.bounds;
+        let lift = if reduce_motion {
+            1.
+        } else {
+            drag.started_at
+                .map(|t0| {
+                    let t = (t0.elapsed().as_secs_f32() * 1000. / 130.).clamp(0., 1.);
+                    1. - (1. - t).powi(3)
+                })
+                .unwrap_or(1.)
+        };
+        match drag.line {
+            TableLine::Row(from) => {
+                let (t, bt) = *g.rows.get(from)?;
+                let h = (bt - t).max(px(28.));
+                let grab_y = (drag.start.y - t).clamp(px(0.), h);
+                let y = drag.current.y - grab_y - px(2.5 * lift);
+                let cells = g
+                    .cols
+                    .iter()
+                    .enumerate()
+                    .map(|(c, (l, r))| ((*r - *l).max(px(24.)), from, c))
+                    .collect();
+                Some(TableLineDragCard {
+                    table: drag.table,
+                    origin: point(b.left(), y),
+                    size: size(b.size.width.max(px(64.)), h),
+                    is_row: true,
+                    is_header: from == 0,
+                    cells,
+                    lift,
+                })
+            }
+            TableLine::Column(from) => {
+                let (l, r) = *g.cols.get(from)?;
+                let w = (r - l).max(px(48.));
+                let grab_x = (drag.start.x - l).clamp(px(0.), w);
+                let x = drag.current.x - grab_x;
+                let h = b.size.height.min(px(360.)).max(px(32.));
+                let mut acc_h = px(0.);
+                let mut cells = Vec::new();
+                for (r_ix, (rt, rbt)) in g.rows.iter().enumerate() {
+                    let rh = (*rbt - *rt).max(px(26.));
+                    if acc_h >= h {
+                        break;
+                    }
+                    cells.push((rh, r_ix, from));
+                    acc_h += rh;
+                }
+                Some(TableLineDragCard {
+                    table: drag.table,
+                    origin: point(x, b.top() - px(2.5 * lift)),
+                    size: size(w, h),
+                    is_row: false,
+                    is_header: false,
+                    cells,
+                    lift,
+                })
+            }
+        }
+    }
+
+    /// Returns `(optional_snap_ghost_bounds_and_alpha, optional_glow_bounds_and_alpha, still_animating)`
+    /// for post-release table row/column settle feedback.
+    pub(crate) fn table_line_settle_visuals(
+        &self,
+        reduce_motion: bool,
+    ) -> Option<(Option<(Bounds<Pixels>, f32)>, Option<(Bounds<Pixels>, f32)>, bool)> {
+        let settle = self.table_line_drop_settle.as_ref()?;
+        if reduce_motion {
+            return Some((None, None, false));
+        }
+        let elapsed_ms = settle.started_at.elapsed().as_secs_f32() * 1000.;
+        let total_ms = if settle.moved { 700. } else { 180. };
+        if elapsed_ms >= total_ms {
+            return Some((None, None, false));
+        }
+        let frame = self.frame.borrow();
+        let g = frame.grids.iter().find(|g| g.table == settle.table)?;
+        let b = g.bounds;
+        let target = match settle.line {
+            TableLine::Row(r) => {
+                let (t, bt) = *g.rows.get(r)?;
+                Bounds::from_corners(point(b.left(), t), point(b.right(), bt))
+            }
+            TableLine::Column(c) => {
+                let (l, r) = *g.cols.get(c)?;
+                Bounds::from_corners(point(l, b.top()), point(r, b.bottom().min(b.top() + px(360.))))
+            }
+        };
+        let glide_t = (elapsed_ms / 180.).clamp(0., 1.);
+        let glide_eased = 1. - (1. - glide_t).powi(3);
+        let ghost = (glide_t < 1.).then(|| {
+            let origin = point(
+                settle.release_bounds.origin.x
+                    + (target.origin.x - settle.release_bounds.origin.x) * glide_eased,
+                settle.release_bounds.origin.y
+                    + (target.origin.y - settle.release_bounds.origin.y) * glide_eased,
+            );
+            (Bounds::new(origin, settle.release_bounds.size), (1. - glide_eased) * 0.72)
+        });
+        let glow = settle.moved.then(|| {
+            let alpha = if elapsed_ms < 100. {
+                elapsed_ms / 100.
+            } else {
+                ((700. - elapsed_ms) / 600.).max(0.)
+            };
+            (target, alpha)
+        });
+        Some((ghost, glow, true))
     }
 
     pub(crate) fn is_table_interacting(&self) -> bool {

@@ -199,8 +199,19 @@ pub(crate) struct ColumnDragState {
     pub col: ColumnKey,
     pub from_visible_idx: usize,
     pub start_x: f32,
+    pub current_x: f32,
+    pub grab_offset_x: f32,
+    pub col_width: f32,
+    pub header_top: f32,
+    pub started_at: Option<std::time::Instant>,
     pub active: bool,
     pub target_slot: usize,
+}
+
+#[derive(Clone, Debug)]
+pub(crate) struct ColumnDropSettle {
+    pub col: ColumnKey,
+    pub started_at: std::time::Instant,
 }
 
 #[derive(Clone, Debug)]
@@ -396,6 +407,7 @@ pub struct DatabasePane {
     pub(crate) col_resize: Option<(ColumnKey, f32, f32)>,
     pub(crate) col_resize_hover: Option<ColumnKey>,
     pub(crate) col_drag: Option<ColumnDragState>,
+    pub(crate) col_drop_settle: Option<ColumnDropSettle>,
     pub(crate) suppress_next_th_click: bool,
     pub(crate) col_insert_hover: Option<usize>,
     pub(crate) hscroll_drag: Option<(f32, f32, f32, f32)>,
@@ -905,6 +917,7 @@ impl DatabasePane {
             col_resize: None,
             col_resize_hover: None,
             col_drag: None,
+            col_drop_settle: None,
             suppress_next_th_click: false,
             col_insert_hover: None,
             hscroll_drag: None,

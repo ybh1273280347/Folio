@@ -13,7 +13,7 @@ use std::sync::{Arc, Mutex};
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    Anchor, AnyElement, App, Bounds, ContentMask, CursorStyle, DefiniteLength, DispatchPhase, Edges,
+    AnyElement, App, Bounds, ContentMask, CursorStyle, DefiniteLength, DispatchPhase, Edges,
     Element, ElementId, ElementInputHandler, Entity, FontWeight, GlobalElementId, Hitbox,
     HitboxBehavior, Hsla, InspectorElementId, InteractiveElement, IntoElement, LayoutId,
     MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Overflow, ParentElement, Pixels,
@@ -45,6 +45,124 @@ use gpui_kit::{
 type AtomBounds = Arc<Mutex<HashMap<BlockId, Bounds<Pixels>>>>;
 type FoldProgress = HashMap<BlockId, Option<f32>>;
 const DRAG_SOURCE_OPACITY: f32 = 0.35;
+const DRAG_CARD_MAX_HEIGHT: f32 = 360.;
+const DRAG_CARD_MAX_BLOCKS: usize = 8;
+const DRAG_SETTLE_GLIDE_MS: f32 = 180.;
+const DRAG_SETTLE_FLASH_MS: f32 = 700.;
+
+/// Draws a block offset from its laid-out bounds during post-drop glide-in,
+/// without re-running layout on the document.
+struct DragSettleShift {
+    child: AnyElement,
+    card_origin: gpui::Point<Pixels>,
+    group_origin: Rc<Cell<Option<gpui::Point<Pixels>>>>,
+    remaining: f32,
+}
+
+impl Element for DragSettleShift {
+    type RequestLayoutState = ();
+    type PrepaintState = ();
+
+    fn id(&self) -> Option<ElementId> {
+        None
+    }
+
+    fn source_location(&self) -> Option<&'static core::panic::Location<'static>> {
+        None
+    }
+
+    fn request_layout(
+        &mut self,
+        _: Option<&GlobalElementId>,
+        _: Option<&InspectorElementId>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> (LayoutId, ()) {
+        (self.child.request_layout(window, cx), ())
+    }
+
+    fn prepaint(
+        &mut self,
+        _: Option<&GlobalElementId>,
+        _: Option<&InspectorElementId>,
+        bounds: Bounds<Pixels>,
+        _: &mut (),
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        let origin = match self.group_origin.get() {
+            Some(o) => o,
+            None => {
+                self.group_origin.set(Some(bounds.origin));
+                bounds.origin
+            }
+        };
+        let delta = (self.card_origin - origin) * self.remaining;
+        window.with_element_offset(delta, |window| {
+            self.child.prepaint(window, cx);
+        });
+    }
+
+    fn paint(
+        &mut self,
+        _: Option<&GlobalElementId>,
+        _: Option<&InspectorElementId>,
+        _: Bounds<Pixels>,
+        _: &mut (),
+        _: &mut (),
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        self.child.paint(window, cx);
+    }
+}
+
+fn find_list_item_preview_node(
+    doc: &super::document::EditorDocument,
+    snapshot: &super::projection::Snapshot,
+    item: BlockId,
+) -> Option<BlockNode> {
+    let path = doc.path(item);
+    let top_id = *path.get(1)?;
+    let top_block = snapshot.blocks.iter().find(|b| b.id == top_id)?;
+    let mut node = top_block.nodes.first()?;
+    let mut parent = top_id;
+    let mut final_ordered = false;
+    let mut final_start = None;
+    for &child_id in path.iter().skip(2) {
+        let (_, ix) = doc.index_in_parent(child_id)?;
+        match node {
+            BlockNode::List { children, ordered, start, .. } => {
+                final_ordered = *ordered;
+                final_start = if *ordered { Some(start.unwrap_or(1) + ix as u32) } else { None };
+                node = children.get(ix)?;
+                parent = child_id;
+            }
+            BlockNode::ListItem { children, .. } => {
+                // Nested sublist inside a list item.
+                let list_ix = doc
+                    .children(parent)
+                    .iter()
+                    .take(ix)
+                    .filter(|id| !matches!(doc.kind(**id), Some(BlockKindData::FrontMatter { .. })))
+                    .count();
+                node = children.get(list_ix)?;
+                parent = child_id;
+            }
+            _ => return None,
+        }
+    }
+    if matches!(node, BlockNode::ListItem { .. }) {
+        Some(BlockNode::List {
+            children: vec![node.clone()],
+            ordered: final_ordered,
+            start: final_start,
+            span: None,
+        })
+    } else {
+        None
+    }
+}
 
 struct LiveSurfaces<'a> {
     code_previews: &'a BoundsMap,
@@ -949,14 +1067,73 @@ impl RenderOnce for BlockEditor {
             let state = self.state.read(cx);
             (state.cull.clone(), state.model.structure_revision())
         };
-        let dragged_blocks: Vec<BlockId> = self
+        let active_drag = self
             .state
             .read(cx)
             .block_drag
             .as_ref()
             .filter(|drag| drag.active)
+            .cloned();
+        let dragged_blocks: Vec<BlockId> = active_drag
+            .as_ref()
             .map(|drag| drag.blocks.clone())
             .unwrap_or_default();
+        let (drag_lift, drag_lift_animating) = if active_drag.is_some() {
+            self.state.read(cx).block_drag_lift(cx.reduce_motion())
+        } else {
+            (1., false)
+        };
+        if drag_lift_animating {
+            window.request_animation_frame();
+        }
+        let drag_source_opacity = 1. - (1. - DRAG_SOURCE_OPACITY) * drag_lift;
+
+        // Post-drop glide-in and subtle landing glow.
+        let settle_state = {
+            let reduce = cx.reduce_motion();
+            let settle = self.state.read(cx).block_drop_settle.clone();
+            match settle {
+                Some(s) => {
+                    let elapsed_ms = s.started_at.elapsed().as_secs_f32() * 1000.;
+                    let total_ms = if s.moved {
+                        DRAG_SETTLE_FLASH_MS
+                    } else {
+                        DRAG_SETTLE_GLIDE_MS
+                    };
+                    if reduce || elapsed_ms >= total_ms {
+                        let entity = self.state.clone();
+                        window.defer(cx, move |_, cx| {
+                            entity.update(cx, |st, _| st.block_drop_settle = None);
+                        });
+                        None
+                    } else {
+                        window.request_animation_frame();
+                        let glide_t = (elapsed_ms / DRAG_SETTLE_GLIDE_MS).clamp(0., 1.);
+                        let glide_eased = 1. - (1. - glide_t).powi(3);
+                        let remaining = 1. - glide_eased;
+                        let flash_alpha = if s.moved {
+                            if elapsed_ms < 100. {
+                                elapsed_ms / 100.
+                            } else {
+                                ((DRAG_SETTLE_FLASH_MS - elapsed_ms)
+                                    / (DRAG_SETTLE_FLASH_MS - 100.))
+                                    .max(0.)
+                            }
+                        } else {
+                            0.
+                        };
+                        let restore_opacity = if !s.moved && remaining > 0.001 {
+                            Some(DRAG_SOURCE_OPACITY + (1. - DRAG_SOURCE_OPACITY) * glide_eased)
+                        } else {
+                            None
+                        };
+                        Some((s, remaining, flash_alpha, restore_opacity))
+                    }
+                }
+                None => None,
+            }
+        };
+        let settle_group_origin = Rc::new(Cell::new(None));
 
         // Phase 1: Update cull units (only on structure_revision change) and
         // determine the exact visible/pinned `wanted` units BEFORE registering
@@ -1269,19 +1446,56 @@ impl RenderOnce for BlockEditor {
                     }
                     _ => live_node.render(node_ix, flow.last(is_last_node), &node_cx, window, cx),
                 };
+                let block_id = snapshot.blocks[unit.block].id;
+                let is_dragged_block = dragged_blocks.contains(&block_id);
+                let is_settle_block = settle_state
+                    .as_ref()
+                    .is_some_and(|(s, _, _, _)| s.blocks.contains(&block_id));
+                let settle_restore_opacity = settle_state
+                    .as_ref()
+                    .filter(|(s, _, _, _)| s.blocks.contains(&block_id))
+                    .and_then(|(_, _, _, op)| *op);
+                let settle_flash_alpha = settle_state
+                    .as_ref()
+                    .filter(|(s, _, _, _)| s.blocks.contains(&block_id))
+                    .map(|(_, _, alpha, _)| *alpha)
+                    .unwrap_or(0.);
                 // Per-block accessibility node around the rendered block.
                 let element = match block_role(node) {
                     Some((role, level)) => div()
                         .id(("block", unit.id.as_u64() as usize))
+                        .relative()
                         .role(role)
                         .when_some(level, |this, level| this.aria_level(level))
                         // The projection ID is shared by every rendered chunk of a long list.
-                        .when(dragged_blocks.contains(&snapshot.blocks[unit.block].id), |this| {
-                            this.opacity(DRAG_SOURCE_OPACITY)
+                        .when(is_dragged_block, |this| this.opacity(drag_source_opacity))
+                        .when_some(settle_restore_opacity, |this, op| this.opacity(op))
+                        .when(settle_flash_alpha > 0.004, |this| {
+                            this.child(
+                                div()
+                                    .absolute()
+                                    .inset_0()
+                                    .rounded(px(6.))
+                                    .bg(theme.tokens.colors.primary.opacity(0.11 * settle_flash_alpha)),
+                            )
                         })
                         .child(element)
                         .into_any_element(),
                     None => element,
+                };
+                let element = if is_settle_block
+                    && let Some((settle, remaining, _, _)) = &settle_state
+                    && *remaining > 0.002
+                {
+                    DragSettleShift {
+                        child: element,
+                        card_origin: settle.card_origin,
+                        group_origin: settle_group_origin.clone(),
+                        remaining: *remaining,
+                    }
+                    .into_any_element()
+                } else {
+                    element
                 };
                 let is_inner_list_chunk = unit
                     .items
@@ -1334,80 +1548,258 @@ impl RenderOnce for BlockEditor {
         let mut root_style = Style::default();
         root_style.refine(&self.style);
         let s = &self.state;
-        let drag_preview = dragged_blocks.first().copied().map(|block| {
-            let drag_count = dragged_blocks.len();
+        let drag_preview = active_drag.as_ref().map(|drag| {
             let doc = &s.read(cx).model.doc;
-            let kind = doc.kind(block);
-            let marker = match kind {
-                Some(BlockKindData::ListItem { checked: Some(true), .. }) => "☑".into(),
-                Some(BlockKindData::ListItem { checked: Some(false), .. }) => "☐".into(),
-                Some(BlockKindData::ListItem { checked: None, .. }) => {
-                    if let Some((parent, ix)) = doc.index_in_parent(block)
-                        && let Some(BlockKindData::List { ordered: true, start }) = doc.kind(parent)
-                    {
-                        format!("{}.", start.unwrap_or(1) + ix as u32)
-                    } else {
-                        "•".into()
-                    }
-                }
-                Some(BlockKindData::List { ordered: true, start }) => format!("{}.", start.unwrap_or(1)),
-                Some(BlockKindData::List { .. }) => {
-                    match doc.children(block).first().and_then(|item| doc.kind(*item)) {
-                        Some(BlockKindData::ListItem { checked: Some(true), .. }) => "☑".into(),
-                        Some(BlockKindData::ListItem { checked: Some(false), .. }) => "☐".into(),
-                        _ => "•".into(),
-                    }
-                }
-                Some(BlockKindData::Table { .. } | BlockKindData::HtmlTable(_)) => "▦".into(),
-                Some(BlockKindData::CodeBlock { .. }) => "‹/›".into(),
-                Some(BlockKindData::FrontMatter { .. }) => "---".into(),
-                Some(BlockKindData::Blockquote | BlockKindData::Alert { .. } | BlockKindData::Fold { .. }) => "❝".into(),
-                _ => String::new(),
-            };
-            // Shape one representative line. The full rendered block stays in the document.
-            let leaf = doc.first_leaf_in(block).block;
-            let text: String = doc.leaf_text(leaf).unwrap_or_default().trim_start().lines()
-                .next().unwrap_or_default().chars().take(120)
-                .map(|ch| if ch == super::inline::ATOM_CHAR { ' ' } else { ch }).collect();
-            let label = if text.trim().is_empty() && marker.is_empty() { "¶" } else { text.trim() };
             let colors = &theme.tokens.colors;
+            let preview_nodes: Vec<BlockNode> = if drag.blocks.len() == 1
+                && matches!(doc.kind(drag.blocks[0]), Some(BlockKindData::ListItem { .. }))
+            {
+                find_list_item_preview_node(doc, &snapshot, drag.blocks[0])
+                    .into_iter()
+                    .collect()
+            } else {
+                let mut out = Vec::new();
+                for &bid in drag.blocks.iter().take(DRAG_CARD_MAX_BLOCKS) {
+                    if let Some(block) = snapshot.blocks.iter().find(|b| b.id == bid) {
+                        out.extend(block.nodes.iter().cloned());
+                    }
+                }
+                out
+            };
+            let hidden_count = drag.blocks.len().saturating_sub(DRAG_CARD_MAX_BLOCKS);
+            let card_content_w = drag.width.clamp(px(180.), px(820.));
+            let pad_x = px(10.);
+            let pad_y = px(8.);
+            let lift_y = px(3. * drag_lift);
+            let card_pos = point(
+                drag.current.x - drag.grab_offset.x - pad_x,
+                drag.current.y - drag.grab_offset.y - pad_y - lift_y,
+            );
+            let mut body = div().flex().flex_col().w(card_content_w);
+            let preview_len = preview_nodes.len();
+            for (ix, pnode) in preview_nodes.iter().enumerate() {
+                let is_last = ix + 1 == preview_len;
+                let flow = FlowPosition::at(
+                    &preview_nodes.iter().collect::<Vec<_>>(),
+                    ix,
+                    false,
+                );
+                let rendered = match pnode {
+                    BlockNode::CodeBlock(_) => super::code_ui::container(&render_cx)
+                        .child(pnode.render(ix, flow.last(is_last), &node_cx, window, cx))
+                        .into_any_element(),
+                    _ => pnode.render(ix, flow.last(is_last), &node_cx, window, cx),
+                };
+                body = body.child(rendered);
+            }
+            let shadows = vec![
+                gpui::BoxShadow {
+                    color: gpui::hsla(0., 0., 0., 0.10 * drag_lift),
+                    offset: point(px(0.), px(8. * drag_lift)),
+                    blur_radius: px(24. * drag_lift),
+                    spread_radius: px(-2.),
+                    inset: false,
+                },
+                gpui::BoxShadow {
+                    color: gpui::hsla(0., 0., 0., 0.06 * drag_lift),
+                    offset: point(px(0.), px(2. * drag_lift)),
+                    blur_radius: px(6. * drag_lift),
+                    spread_radius: px(0.),
+                    inset: false,
+                },
+            ];
             deferred(
                 anchored()
-                    .anchor(Anchor::BottomLeft)
-                    .attach(Bounds::new(window.mouse_position(), size(px(0.), px(0.))), Anchor::TopRight)
-                    .offset(point(px(12.), px(-8.)))
+                    .position(card_pos)
+                    .position_mode(gpui::AnchoredPositionMode::Window)
                     .snap_to_window_with_margin(px(8.))
                     .child(
-                        div().flex().items_center().gap_1p5().max_w(px(300.))
-                            .px_2().py_1().rounded(px(6.)).shadow_sm()
-                            .bg(colors.surface.opacity(0.65)).border_1().border_color(colors.border)
+                        div()
+                            .relative()
+                            .w(card_content_w + pad_x * 2.)
+                            .max_h(px(DRAG_CARD_MAX_HEIGHT))
+                            .overflow_hidden()
+                            .px(pad_x)
+                            .py(pad_y)
+                            .rounded(px(8.))
+                            .bg(colors.surface.opacity(0.72))
+                            .border_1()
+                            .border_color(colors.border.opacity(0.55 * drag_lift))
+                            .shadow(shadows)
                             .text_color(colors.surface_foreground)
                             .text_size(typography.font_size.to_pixels(window.rem_size()))
-                            .when(!marker.is_empty(), |this| {
-                                this.child(div().flex_shrink_0().text_color(colors.muted_foreground).child(marker))
-                            })
-                            .when(!label.is_empty(), |this| {
-                                this.child(div().min_w_0().truncate()
-                                    .when(matches!(kind, Some(BlockKindData::Heading { .. })), |label| {
-                                        label.font_weight(FontWeight::BOLD)
-                                    })
-                                    .child(SharedString::from(label.to_owned())))
-                            })
-                            .when(drag_count > 1, |this| {
+                            .child(body)
+                            .when(hidden_count > 0, |this| {
                                 this.child(
                                     div()
-                                        .flex_shrink_0()
-                                        .px_1p5()
+                                        .absolute()
+                                        .right_2()
+                                        .bottom_2()
+                                        .px_2()
+                                        .py_0p5()
                                         .rounded(px(4.))
-                                        .bg(colors.primary.opacity(0.16))
-                                        .text_color(colors.primary)
+                                        .bg(colors.surface.opacity(0.95))
+                                        .border_1()
+                                        .border_color(colors.border.opacity(0.75))
+                                        .text_color(colors.muted_foreground)
                                         .text_xs()
-                                        .font_weight(FontWeight::SEMIBOLD)
-                                        .child(format!("×{drag_count}")),
+                                        .font_weight(FontWeight::MEDIUM)
+                                        .child(format!("+{hidden_count} 块")),
                                 )
                             }),
                     ),
-            ).with_priority(1)
+            )
+            .with_priority(2)
+        });
+        let table_drag_preview = {
+            let reduce = cx.reduce_motion();
+            let (card, animating) = {
+                let st = s.read(cx);
+                let (_, anim) = st.table_line_drag_lift(reduce);
+                (st.table_line_drag_card(reduce), anim)
+            };
+            if animating {
+                window.request_animation_frame();
+            }
+            card.map(|card| {
+                let colors = &theme.tokens.colors;
+                let lift = card.lift;
+                let shadows = vec![
+                    gpui::BoxShadow {
+                        color: gpui::hsla(0., 0., 0., 0.10 * lift),
+                        offset: point(px(0.), px(8. * lift)),
+                        blur_radius: px(22. * lift),
+                        spread_radius: px(-2.),
+                        inset: false,
+                    },
+                    gpui::BoxShadow {
+                        color: gpui::hsla(0., 0., 0., 0.06 * lift),
+                        offset: point(px(0.), px(2. * lift)),
+                        blur_radius: px(6. * lift),
+                        spread_radius: px(0.),
+                        inset: false,
+                    },
+                ];
+                let font_px = typography.font_size.to_pixels(window.rem_size()) * 0.92;
+                let table_node = snapshot
+                    .blocks
+                    .iter()
+                    .find(|b| b.id == card.table)
+                    .and_then(|b| {
+                        b.nodes.iter().find_map(|n| match n {
+                            BlockNode::Table(tbl) => Some(tbl),
+                            _ => None,
+                        })
+                    });
+                let render_cell = |ix: usize, r_ix: usize, c_ix: usize, window: &mut Window, cx: &mut App| -> AnyElement {
+                    if let Some(tbl) = table_node
+                        && let Some(cell) = tbl.rows().nth(r_ix).and_then(|mut row| row.nth(c_ix))
+                    {
+                        let pnode = BlockNode::Paragraph(cell.clone());
+                        pnode.render(
+                            ix,
+                            FlowPosition::at(&[&pnode], 0, true),
+                            &node_cx,
+                            window,
+                            cx,
+                        )
+                    } else {
+                        div().into_any_element()
+                    }
+                };
+                let inner = if card.is_row {
+                    let mut row = div().flex().flex_row().items_center().size_full();
+                    for (ix, (cw, r_ix, c_ix)) in card.cells.into_iter().enumerate() {
+                        let cell_el = render_cell(ix, r_ix, c_ix, window, cx);
+                        row = row.child(
+                            div()
+                                .w(cw)
+                                .h_full()
+                                .px_2()
+                                .flex()
+                                .items_center()
+                                .overflow_hidden()
+                                .when(ix > 0, |d| d.border_l_1().border_color(colors.border.opacity(0.45)))
+                                .when(card.is_header, |d| d.font_weight(FontWeight::SEMIBOLD))
+                                .child(div().min_w_0().w_full().child(cell_el)),
+                        );
+                    }
+                    row
+                } else {
+                    let mut col = div().flex().flex_col().size_full();
+                    for (ix, (ch, r_ix, c_ix)) in card.cells.into_iter().enumerate() {
+                        let cell_el = render_cell(ix, r_ix, c_ix, window, cx);
+                        col = col.child(
+                            div()
+                                .w_full()
+                                .h(ch)
+                                .px_2()
+                                .flex()
+                                .items_center()
+                                .overflow_hidden()
+                                .when(ix == 0, |d| {
+                                    d.bg(colors.surface_foreground.opacity(0.04))
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                })
+                                .when(ix > 0, |d| d.border_t_1().border_color(colors.border.opacity(0.45)))
+                                .child(div().min_w_0().w_full().child(cell_el)),
+                        );
+                    }
+                    col
+                };
+                deferred(
+                    anchored()
+                        .position(card.origin)
+                        .position_mode(gpui::AnchoredPositionMode::Window)
+                        .snap_to_window_with_margin(px(8.))
+                        .child(
+                            div()
+                                .w(card.size.width)
+                                .h(card.size.height)
+                                .overflow_hidden()
+                                .rounded(px(6.))
+                                .bg(colors.surface.opacity(0.72))
+                                .border_1()
+                                .border_color(colors.border.opacity(0.58 * lift))
+                                .shadow(shadows)
+                                .text_color(colors.surface_foreground)
+                                .text_size(font_px)
+                                .child(inner),
+                        ),
+                )
+                .with_priority(2)
+            })
+        };
+        let drop_indicator_overlay = active_drag.is_some().then(|| {
+            let state = self.state.clone();
+            deferred(
+                canvas(
+                    |_, _, _| {},
+                    move |_, _, window, cx| {
+                        let Some(line) = state.read(cx).drop_indicator() else {
+                            return;
+                        };
+                        let theme = gpui_kit::base::Theme::global(cx);
+                        let colors = &theme.tokens.colors;
+                        window.paint_quad(fill(line, colors.primary).corner_radii(px(1.)));
+                        let dot = Bounds::new(
+                            point(line.left() - px(4.), line.center().y - px(4.)),
+                            size(px(8.), px(8.)),
+                        );
+                        window.paint_quad(gpui::quad(
+                            dot,
+                            px(4.),
+                            colors.surface,
+                            px(1.5),
+                            colors.primary,
+                            gpui::BorderStyle::Solid,
+                        ));
+                    },
+                )
+                .absolute()
+                .inset_0(),
+            )
+            .with_priority(3)
         });
         let image_resize_chip = s.read(cx).active_image_resize_label().map(|(bounds, label)| {
             deferred(
@@ -1523,6 +1915,8 @@ impl RenderOnce for BlockEditor {
             .children(super::table_ui::render_menu(&self.state, cx))
             .children(super::table_ui::render_overlays(&self.state, window, cx))
             .children(drag_preview)
+            .children(drop_indicator_overlay)
+            .children(table_drag_preview)
             .children(image_resize_chip)
             .child(EditorRoot {
                 state: self.state.clone(),
@@ -2419,14 +2813,69 @@ impl Element for EditorRoot {
                 ));
             }
             if let Some((veil, drop_line)) = state_ref.table_line_drag_visuals() {
-                window.paint_quad(fill(veil, colors.primary.opacity(0.08)));
-                window.paint_quad(fill(veil, colors.surface.opacity(0.45)));
+                let (lift, lift_anim) = state_ref.table_line_drag_lift(cx.reduce_motion());
+                if lift_anim {
+                    window.request_animation_frame();
+                }
+                window.paint_quad(fill(veil, colors.primary.opacity(0.06 * lift)));
+                window.paint_quad(fill(veil, colors.surface.opacity(0.60 * lift)));
                 if let Some(line) = drop_line {
-                    window.paint_quad(fill(line, colors.primary).corner_radii(px(1.5)));
+                    window.paint_quad(fill(line, colors.primary).corner_radii(px(1.)));
+                    let dot = if line.size.width >= line.size.height {
+                        Bounds::new(
+                            point(line.left() - px(4.), line.center().y - px(4.)),
+                            size(px(8.), px(8.)),
+                        )
+                    } else {
+                        Bounds::new(
+                            point(line.center().x - px(4.), line.top() - px(4.)),
+                            size(px(8.), px(8.)),
+                        )
+                    };
+                    window.paint_quad(gpui::quad(
+                        dot,
+                        px(4.),
+                        colors.surface,
+                        px(1.5),
+                        colors.primary,
+                        gpui::BorderStyle::Solid,
+                    ));
+                }
+            }
+            let mut clear_table_settle = false;
+            if let Some((ghost, glow, still_anim)) =
+                state_ref.table_line_settle_visuals(cx.reduce_motion())
+            {
+                if let Some((glow_bounds, alpha)) = glow {
+                    window.paint_quad(
+                        fill(glow_bounds, colors.primary.opacity(0.11 * alpha))
+                            .corner_radii(px(4.)),
+                    );
+                }
+                if let Some((ghost_bounds, alpha)) = ghost {
+                    window.paint_quad(gpui::quad(
+                        ghost_bounds,
+                        px(6.),
+                        colors.surface.opacity(alpha),
+                        px(1.),
+                        colors.border.opacity(alpha),
+                        gpui::BorderStyle::Solid,
+                    ));
+                }
+                if still_anim {
+                    window.request_animation_frame();
+                } else {
+                    clear_table_settle = true;
                 }
             }
             let line_dragging = state_ref.table_line_drag.as_ref().is_some_and(|d| d.active);
             let _ = state_ref;
+            if clear_table_settle {
+                let entity = self.state.clone();
+                window.defer(cx, move |_, cx| {
+                    entity.update(cx, |st, _| st.table_line_drop_settle = None);
+                });
+            }
             for handle in &prepaint.table_add_handles {
                 window.set_cursor_style(CursorStyle::PointingHand, handle);
             }
@@ -2459,13 +2908,52 @@ impl Element for EditorRoot {
                 window.refresh();
             });
         }
-        // D22: where a dragged block would drop.
-        if let Some(line) = self.state.read(cx).drop_indicator() {
+        // D22: single list-item source veil & settle flash + drop indicator.
+        {
+            let state_ref = self.state.read(cx);
             let theme = gpui_kit::base::Theme::global(cx);
             let colors = &theme.tokens.colors;
-            window.paint_quad(fill(line, colors.primary).corner_radii(px(1.)));
-            let dot = Bounds::new(point(line.left() - px(4.), line.center().y - px(4.)), size(px(8.), px(8.)));
-            window.paint_quad(gpui::quad(dot, px(4.), colors.surface, px(1.5), colors.primary, gpui::BorderStyle::Solid));
+            if let Some(drag) = state_ref.block_drag.as_ref().filter(|d| d.active)
+                && drag.blocks.len() == 1
+                && matches!(
+                    state_ref.model.doc.kind(drag.blocks[0]),
+                    Some(BlockKindData::ListItem { .. })
+                )
+                && let Some(target) = state_ref
+                    .handle_targets()
+                    .into_iter()
+                    .find(|t| t.block == drag.blocks[0])
+            {
+                let (lift, _) = state_ref.block_drag_lift(cx.reduce_motion());
+                window.paint_quad(
+                    fill(target.bounds, colors.surface.opacity(0.62 * lift)).corner_radii(px(4.)),
+                );
+            }
+            if let Some(settle) = state_ref.block_drop_settle.as_ref()
+                && settle.moved
+                && settle.blocks.len() == 1
+                && matches!(
+                    state_ref.model.doc.kind(settle.blocks[0]),
+                    Some(BlockKindData::ListItem { .. })
+                )
+                && let Some(target) = state_ref
+                    .handle_targets()
+                    .into_iter()
+                    .find(|t| t.block == settle.blocks[0])
+            {
+                let elapsed_ms = settle.started_at.elapsed().as_secs_f32() * 1000.;
+                if elapsed_ms < DRAG_SETTLE_FLASH_MS && !cx.reduce_motion() {
+                    let alpha = if elapsed_ms < 100. {
+                        elapsed_ms / 100.
+                    } else {
+                        ((DRAG_SETTLE_FLASH_MS - elapsed_ms) / (DRAG_SETTLE_FLASH_MS - 100.)).max(0.)
+                    };
+                    window.paint_quad(
+                        fill(target.bounds, colors.primary.opacity(0.11 * alpha))
+                            .corner_radii(px(4.)),
+                    );
+                }
+            }
         }
         if let Some((block, range)) = marked
             && let Some(leaf) = frame.leaf(block)
