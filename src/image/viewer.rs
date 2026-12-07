@@ -746,3 +746,35 @@ fn decode_static_raster_bgra(bytes: &[u8]) -> Result<(u32, u32, Vec<u8>), String
     }
     Ok((w, h, rgba.into_raw()))
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    #[::core::prelude::v1::test]
+    fn rehydratable_render_image_and_static_bgra_decode_roundtrip() {
+        // Verify static PNG decode swaps RGBA -> BGRA cleanly in a single pass.
+        let src = image::RgbaImage::from_pixel(2, 1, image::Rgba([0x11, 0x22, 0x33, 0xff]));
+        let mut encoded = Vec::new();
+        image::DynamicImage::ImageRgba8(src)
+            .write_to(&mut std::io::Cursor::new(&mut encoded), image::ImageFormat::Png)
+            .expect("encode png");
+        let (w, h, bgra) = decode_static_raster_bgra(&encoded).expect("decode static png");
+        assert_eq!((w, h), (2, 1));
+        assert_eq!(bgra, vec![0x33, 0x22, 0x11, 0xff, 0x33, 0x22, 0x11, 0xff]);
+
+        // Verify RenderImage::new_rehydratable exposes metadata & copy_bytes without invoking rebuild prematurely.
+        let rebuilds = Arc::new(AtomicUsize::new(0));
+        let counter = Arc::clone(&rebuilds);
+        let expected = bgra.clone();
+        let image = RenderImage::new_rehydratable(w, h, bgra, move || {
+            counter.fetch_add(1, Ordering::Relaxed);
+            Some(vec![0x33, 0x22, 0x11, 0xff, 0x33, 0x22, 0x11, 0xff])
+        });
+        assert_eq!(image.frame_count(), 1);
+        assert_eq!(image.size(0), gpui_kit::size(gpui_kit::DevicePixels(2), gpui_kit::DevicePixels(1)));
+        assert_eq!(image.copy_bytes(0).as_deref(), Some(expected.as_slice()));
+        assert_eq!(rebuilds.load(Ordering::Relaxed), 0);
+    }
+}
