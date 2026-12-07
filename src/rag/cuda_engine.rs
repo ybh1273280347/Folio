@@ -1381,18 +1381,7 @@ pub fn shutdown_models() {
 }
 
 fn encode_plain(text: &str) -> Vec<u32> {
-    static TEXT_TOKENIZER: LazyLock<tokenizers::Tokenizer> = LazyLock::new(|| {
-        let mut tokenizer = shared_tokenizer().clone();
-        // Document and query text must never emit control IDs. Qwen also registers
-        // delimiters such as <think> as ordinary added tokens in the bundled tokenizer.
-        let control_tokens = tokenizer.get_added_tokens_decoder();
-        tokenizer
-            .add_special_tokens(control_tokens.into_values().map(|token| token.special(true)))
-            .expect("bundled Qwen3 added tokens are valid");
-        tokenizer.set_encode_special_tokens(true);
-        tokenizer
-    });
-    TEXT_TOKENIZER
+    shared_tokenizer()
         .encode_fast(text, false)
         .expect("Qwen3 tokenizer encodes UTF-8")
         .get_ids()

@@ -152,7 +152,8 @@ impl RagStore {
         conn.execute_batch(
             "PRAGMA journal_mode = WAL;
              PRAGMA synchronous = NORMAL;
-             PRAGMA foreign_keys = ON;",
+             PRAGMA foreign_keys = ON;
+             PRAGMA cache_size = -4000;",
         )
         .map_err(|e| format!("配置 SQLite PRAGMA 失败: {e}"))?;
 
@@ -175,7 +176,10 @@ impl RagStore {
         let conn = Connection::open(db_path).map_err(|e| format!("打开 RAG 数据库失败: {e}"))?;
         conn.busy_timeout(std::time::Duration::from_secs(5))
             .map_err(|e| e.to_string())?;
-        conn.execute_batch("PRAGMA query_only = ON;")
+        conn.execute_batch(
+            "PRAGMA query_only = ON;
+             PRAGMA cache_size = -4000;",
+        )
             .map_err(|e| format!("配置只读检索 PRAGMA 失败: {e}"))?;
 
         let dim_str = embed_dim.to_string();
@@ -211,7 +215,8 @@ impl RagStore {
         conn.execute_batch(
             "PRAGMA journal_mode = WAL;
              PRAGMA synchronous = NORMAL;
-             PRAGMA foreign_keys = ON;",
+             PRAGMA foreign_keys = ON;
+             PRAGMA cache_size = -4000;",
         )
         .map_err(|e| format!("配置 SQLite PRAGMA 失败: {e}"))?;
 
