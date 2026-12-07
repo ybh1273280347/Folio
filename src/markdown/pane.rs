@@ -414,6 +414,12 @@ impl Clone for FormulaEditorSession {
     }
 }
 
+struct SourceEditorState {
+    editor: Entity<EditorState>,
+    heading_highlight: RangeDecorationCollection,
+    _subscription: Subscription,
+}
+
 pub struct MarkdownPane {
     export: Rc<RefCell<Option<pdf::ExportRequest>>>,
     export_width: Pixels,
@@ -439,12 +445,11 @@ pub struct MarkdownPane {
     headings: Vec<OutlineHeading>,
     outline_tree: Vec<outline::OutlineNode>,
     outline_parents: BTreeSet<usize>,
-    source_editor: Entity<EditorState>,
+    source_state: Option<SourceEditorState>,
     // Each view keeps its editing state until the other view changes the buffer.
     source_needs_sync: bool,
     visual_needs_sync: bool,
     pending_source_jump: Option<PendingSourceJump>,
-    source_heading_highlight: RangeDecorationCollection,
     source_heading_highlight_timer: Task<()>,
     visual_editor: Entity<BlockEditorState>,
     extensions: MarkdownExtensions,
@@ -530,7 +535,6 @@ pub struct MarkdownPane {
     drawer_note_input: Entity<TextareaState>,
     zoom_hud: crate::ui::ZoomHud,
     translate: crate::translate::TranslatePopover,
-    _source_subscription: Subscription,
     _visual_subscription: Subscription,
     _math_subscription: Subscription,
     _mermaid_subscription: Subscription,
@@ -872,18 +876,6 @@ impl MarkdownPane {
                 }
             });
         });
-        let source_editor = cx.new(|cx| {
-            EditorState::new(window, cx)
-                .language("markdown")
-                .line_number(settings.show_line_numbers)
-                .soft_wrap(true)
-                .background_wrap_for_large_values(PREVIEW_BYTES)
-                .searchable(true)
-                .context_menu(false)
-        });
-        let source_heading_highlight = source_editor.update(cx, |editor, cx| {
-            editor.create_range_decorations_collection(Vec::new(), cx)
-        });
         let link_input = cx.new(|cx| InputState::new(window, cx).placeholder(crate::i18n::markdown::LINK_INPUT_PLACEHOLDER.get()));
         cx.subscribe_in(
             &link_input,
@@ -1002,26 +994,6 @@ impl MarkdownPane {
             },
         )
         .detach();
-        let source_subscription = cx.subscribe_in(
-            &source_editor,
-            window,
-            |pane: &mut Self, state, event: &InputEvent, _, cx| {
-                if matches!(event, InputEvent::Change) && pane.source {
-                    // A source edit supersedes any model currently being prepared.
-                    pane.loading = None;
-                    pane.mermaid.update(cx, |renderer, _| renderer.retain_blocks([]));
-                    pane.text = state.read(cx).value().to_string();
-                    pane.char_count = nonspace_char_count(&pane.text);
-                    pane.visual_needs_sync = true;
-                    pane.annotation_order.get_mut().take();
-                    pane.parse_outline();
-                    cx.emit(MarkdownEvent::Change(pane.text.clone()));
-                    cx.notify();
-                } else if matches!(event, InputEvent::Focus) {
-                    cx.emit(MarkdownEvent::Focus);
-                }
-            },
-        );
         let visual_subscription = cx.subscribe_in(
             &visual_editor,
             window,
@@ -1270,11 +1242,10 @@ impl MarkdownPane {
             headings: Vec::new(),
             outline_tree: Vec::new(),
             outline_parents: BTreeSet::new(),
-            source_editor,
+            source_state: None,
             source_needs_sync: true,
             visual_needs_sync: false,
             pending_source_jump: None,
-            source_heading_highlight,
             source_heading_highlight_timer: Task::ready(()),
             visual_editor,
             extensions,
@@ -1354,7 +1325,6 @@ impl MarkdownPane {
             drawer_note_input,
             zoom_hud: crate::ui::ZoomHud::default(),
             translate: crate::translate::TranslatePopover::default(),
-            _source_subscription: source_subscription,
             _visual_subscription: visual_subscription,
             _math_subscription: math_subscription,
             _mermaid_subscription: mermaid_subscription,
@@ -1600,7 +1570,10 @@ impl MarkdownPane {
 
     pub fn selected_text_for_ai(&self, cx: &App) -> String {
         if self.source {
-            self.source_editor.read(cx).selected_text().to_string()
+            self.source_state
+                .as_ref()
+                .map(|s| s.editor.read(cx).selected_text().to_string())
+                .unwrap_or_default()
         } else {
             self.visual_editor
                 .read(cx)
@@ -1800,7 +1773,11 @@ impl MarkdownPane {
     pub(crate) fn jump_to_kb_hit(&mut self, hit: &SearchHit, window: &mut Window, cx: &mut Context<Self>) {
         self.ensure_source_outline(cx);
         if self.source {
-            if self.source_editor.read(cx).is_loading_wrapped_value() {
+            if self
+                .source_state
+                .as_ref()
+                .is_some_and(|s| s.editor.read(cx).is_loading_wrapped_value())
+            {
                 self.pending_source_jump = Some(PendingSourceJump::KbHit(hit.clone()));
                 return;
             }
@@ -1875,7 +1852,10 @@ impl MarkdownPane {
     }
 
     fn reveal_source_hit(&mut self, range: Range<usize>, window: &mut Window, cx: &mut Context<Self>) {
-        self.source_editor.update(cx, |editor, cx| {
+        let Some(source) = &self.source_state else {
+            return;
+        };
+        source.editor.update(cx, |editor, cx| {
             let point = editor.text().offset_to_point(range.start);
             editor.set_cursor_position(editor.text().offset_to_position(range.start), window, cx);
             if let Some(line_height) = editor.line_height() {
@@ -1888,7 +1868,7 @@ impl MarkdownPane {
                 editor.set_scroll_offset(offset, cx);
             }
         });
-        self.source_heading_highlight.set(
+        source.heading_highlight.set(
             vec![RangeDecoration::new(range)
                 .with_style(RangeDecorationStyle::Fill)
                 .with_color(gpui_kit::base::Theme::global(cx).tokens.colors.selection)],
@@ -1896,7 +1876,11 @@ impl MarkdownPane {
         );
         self.source_heading_highlight_timer = cx.spawn(async move |this, cx| {
             cx.background_executor().timer(std::time::Duration::from_millis(1400)).await;
-            let _ = this.update(cx, |pane, cx| pane.source_heading_highlight.clear(cx));
+            let _ = this.update(cx, |pane, cx| {
+                if let Some(source) = &pane.source_state {
+                    source.heading_highlight.clear(cx);
+                }
+            });
         });
         cx.notify();
     }
@@ -1911,7 +1895,10 @@ impl MarkdownPane {
     ) {
         if self.source {
             if let Some(line_num) = line_1based
-                && !self.source_editor.read(cx).is_loading_wrapped_value()
+                && self
+                    .source_state
+                    .as_ref()
+                    .is_some_and(|s| !s.editor.read(cx).is_loading_wrapped_value())
             {
                 if let Some(range) = line_byte_range(&self.text, line_num.saturating_sub(1)) {
                     self.reveal_source_hit(range, window, cx);
@@ -2073,7 +2060,10 @@ impl MarkdownPane {
 
     fn navigate_heading(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
         if self.source {
-            if self.source_editor.read(cx).is_loading_wrapped_value() {
+            let Some(source) = &self.source_state else {
+                return;
+            };
+            if source.editor.read(cx).is_loading_wrapped_value() {
                 self.pending_source_jump = Some(PendingSourceJump::Heading(index));
                 return;
             }
@@ -2082,7 +2072,7 @@ impl MarkdownPane {
             };
             let range = heading.range.clone();
             let line = heading.line;
-            self.source_editor.update(cx, |editor, cx| {
+            source.editor.update(cx, |editor, cx| {
                 editor.set_cursor_position(Position::new(line as u32, 0), window, cx);
                 if let Some(line_height) = editor.line_height() {
                     // Display rows account for wrapping before the target line.
@@ -2092,14 +2082,18 @@ impl MarkdownPane {
                     editor.set_scroll_offset(offset, cx);
                 }
             });
-            self.source_heading_highlight.set(vec![RangeDecoration::new(range)
+            source.heading_highlight.set(vec![RangeDecoration::new(range)
                 .with_style(RangeDecorationStyle::Fill)
                 .with_color(gpui_kit::base::Theme::global(cx).tokens.colors.selection)], cx);
             self.source_heading_highlight_timer = cx.spawn(async move |this, cx| {
                 cx.background_executor()
                     .timer(std::time::Duration::from_millis(1200))
                     .await;
-                let _ = this.update(cx, |pane, cx| pane.source_heading_highlight.clear(cx));
+                let _ = this.update(cx, |pane, cx| {
+                    if let Some(source) = &pane.source_state {
+                        source.heading_highlight.clear(cx);
+                    }
+                });
             });
         } else {
             self.select_visual_heading(index, Some(window), cx);
@@ -2547,8 +2541,10 @@ impl MarkdownPane {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.settings.show_line_numbers != settings.show_line_numbers {
-            self.source_editor.update(cx, |editor, cx| {
+        if self.settings.show_line_numbers != settings.show_line_numbers
+            && let Some(source) = &self.source_state
+        {
+            source.editor.update(cx, |editor, cx| {
                 editor.set_line_number(settings.show_line_numbers, window, cx);
             });
         }
@@ -2645,7 +2641,7 @@ impl MarkdownPane {
 
     pub fn focus(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.source {
-            let source_editor = self.source_editor.clone();
+            let source_editor = self.ensure_source_editor(window, cx);
             window.defer(cx, move |window, cx| {
                 source_editor.update(cx, |editor, cx| editor.focus(window, cx));
             });
@@ -2858,8 +2854,55 @@ impl MarkdownPane {
         cx.notify();
     }
 
+    fn ensure_source_editor(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Entity<EditorState> {
+        if let Some(source) = &self.source_state {
+            return source.editor.clone();
+        }
+        let show_line_numbers = self.settings.show_line_numbers;
+        let editor = cx.new(|cx| {
+            EditorState::new(window, cx)
+                .language("markdown")
+                .line_number(show_line_numbers)
+                .soft_wrap(true)
+                .background_wrap_for_large_values(PREVIEW_BYTES)
+                .searchable(true)
+                .context_menu(false)
+        });
+        let heading_highlight = editor.update(cx, |editor, cx| {
+            editor.create_range_decorations_collection(Vec::new(), cx)
+        });
+        let subscription = cx.subscribe_in(
+            &editor,
+            window,
+            |pane: &mut Self, state, event: &InputEvent, _, cx| {
+                if matches!(event, InputEvent::Change) && pane.source {
+                    // A source edit supersedes any model currently being prepared.
+                    pane.loading = None;
+                    pane.mermaid.update(cx, |renderer, _| renderer.retain_blocks([]));
+                    pane.text = state.read(cx).value().to_string();
+                    pane.char_count = nonspace_char_count(&pane.text);
+                    pane.visual_needs_sync = true;
+                    pane.annotation_order.get_mut().take();
+                    pane.parse_outline();
+                    cx.emit(MarkdownEvent::Change(pane.text.clone()));
+                    cx.notify();
+                } else if matches!(event, InputEvent::Focus) {
+                    cx.emit(MarkdownEvent::Focus);
+                }
+            },
+        );
+        self.source_state = Some(SourceEditorState {
+            editor: editor.clone(),
+            heading_highlight,
+            _subscription: subscription,
+        });
+        self.source_needs_sync = true;
+        editor
+    }
+
     fn load_source(&mut self, preserve_viewport: bool, window: &mut Window, cx: &mut Context<Self>) {
-        self.source_editor.update(cx, |editor, cx| {
+        let source_editor = self.ensure_source_editor(window, cx);
+        source_editor.update(cx, |editor, cx| {
             if self.text.len() > PREVIEW_BYTES {
                 editor.set_value_wrapped_in_background(self.text.clone(), preserve_viewport, window, cx);
             } else {
@@ -2880,12 +2923,17 @@ impl MarkdownPane {
             self.hovered_link = None;
             self.flush_visual_text_and_emit(cx);
             self.parse_outline();
+            let source_editor = self.ensure_source_editor(window, cx);
             if self.source_needs_sync {
                 self.load_source(false, window, cx);
             }
-            self.source_editor.update(cx, |editor, cx| editor.focus(window, cx));
+            source_editor.update(cx, |editor, cx| editor.focus(window, cx));
         } else {
-            self.source_editor.update(cx, |editor, _| editor.cancel_background_wrap());
+            if let Some(source) = self.source_state.take() {
+                source.editor.update(cx, |editor, _| editor.cancel_background_wrap());
+            }
+            self.source_needs_sync = true;
+            self.source_heading_highlight_timer = Task::ready(());
             self.pending_source_jump = None;
             if self.visual_needs_sync {
                 self.load_visual(false, cx);
@@ -3234,9 +3282,11 @@ impl MarkdownPane {
             Ok(sources) if sources.is_empty() => false,
             Ok(_) => match self.save_clipboard_images_markdown(item, cx) {
                 Ok(Some(markdown)) => {
-                    self.source_editor.update(cx, |editor, cx| {
-                        editor.insert(&markdown, window, cx);
-                    });
+                    if let Some(source) = &self.source_state {
+                        source.editor.update(cx, |editor, cx| {
+                            editor.insert(&markdown, window, cx);
+                        });
+                    }
                     true
                 }
                 Ok(None) => false,

@@ -142,6 +142,14 @@ impl NodeCache {
         self.rows.clear();
     }
 
+    /// Project a top-level block without duplicating it in `self.nodes`
+    /// (`ProjectionCache::by_id` already caches top-level `ProjectedBlock`s).
+    pub(crate) fn top_node(&mut self, doc: &EditorDocument, id: BlockId) -> Option<BlockNode> {
+        let node = self.build(doc, id)?;
+        self.built += 1;
+        Some(node)
+    }
+
     pub(crate) fn node(&mut self, doc: &EditorDocument, id: BlockId) -> Option<BlockNode> {
         let revision = doc.block_revision(id);
         let node = match self.nodes.get(&id) {

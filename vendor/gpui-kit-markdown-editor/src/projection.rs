@@ -98,7 +98,7 @@ impl ProjectionCache {
                     let block = Rc::new(ProjectedBlock {
                         id: top_id,
                         revision,
-                        nodes: self.nodes.node(doc, top_id).into_iter().collect(),
+                        nodes: self.nodes.top_node(doc, top_id).into_iter().collect(),
                     });
                     self.by_id.insert(top_id, block.clone());
                     snapshot.blocks[top_ix] = block;
@@ -120,7 +120,7 @@ impl ProjectionCache {
                 _ => Rc::new(ProjectedBlock {
                     id: *id,
                     revision,
-                    nodes: self.nodes.node(doc, *id).into_iter().collect(),
+                    nodes: self.nodes.top_node(doc, *id).into_iter().collect(),
                 }),
             };
             by_id.insert(*id, block.clone());
