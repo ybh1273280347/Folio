@@ -12,18 +12,18 @@
 
 use std::{cell::RefCell, ops::Range, rc::Rc};
 
-use gpui::{Bounds, Hsla, Pixels, TextLayout};
+use gpui::{Bounds, Hsla, Pixels, TextAlign, TextLayout};
 
 pub(crate) trait EditorSink {
     /// The leaf `key` was laid out this frame as one `TextLayout`.
-    fn report(&self, key: u64, layout: &TextLayout);
+    fn report(&self, key: u64, layout: &TextLayout, align: TextAlign);
     /// The leaf `key` is laid out in pieces this frame (a mixed text /
     /// image / custom-inline paragraph rendered by `InlineFlow`); drops
     /// pieces reported for it earlier in the frame.
     fn begin_pieces(&self, key: u64);
     /// One single-line text fragment of `key`, whose index 0 is the leaf's
     /// byte `start`.
-    fn report_text_piece(&self, key: u64, start: usize, layout: &TextLayout);
+    fn report_text_piece(&self, key: u64, start: usize, layout: &TextLayout, align: TextAlign);
     /// An inline atom (image, custom node) of `key` covering the leaf bytes
     /// `range`, drawn in `bounds`.
     fn report_box_piece(&self, key: u64, range: Range<usize>, bounds: Bounds<Pixels>);
@@ -62,9 +62,9 @@ mod tests {
 
     struct Nop;
     impl EditorSink for Nop {
-        fn report(&self, _: u64, _: &TextLayout) {}
+        fn report(&self, _: u64, _: &TextLayout, _: TextAlign) {}
         fn begin_pieces(&self, _: u64) {}
-        fn report_text_piece(&self, _: u64, _: usize, _: &TextLayout) {}
+        fn report_text_piece(&self, _: u64, _: usize, _: &TextLayout, _: TextAlign) {}
         fn report_box_piece(&self, _: u64, _: Range<usize>, _: Bounds<Pixels>) {}
         fn report_empty_piece(&self, _: u64, _: usize, _: Bounds<Pixels>) {}
         fn backgrounds(&self, _: u64) -> Vec<(Range<usize>, Hsla)> {
