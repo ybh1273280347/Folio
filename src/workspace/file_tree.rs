@@ -2250,11 +2250,14 @@ impl Workspace {
                 let row_split = file.clone();
                 let selected_path = file.path.clone();
                 let clicked_path = file.path.clone();
-                let name = Path::new(&file.path)
-                    .file_name()
-                    .expect("file has name")
-                    .to_string_lossy()
-                    .to_string();
+                let name = SharedString::from(
+                    Path::new(&file.path)
+                        .file_name()
+                        .expect("file has name")
+                        .to_string_lossy()
+                        .into_owned(),
+                );
+                let tooltip_name = name.clone();
                 let is_selected = self.tree.selected_files.contains(path);
                 let batch_tags = is_selected && self.tree.selected_files.len() > 1;
                 let dragged_paths = if is_selected {
@@ -2309,6 +2312,7 @@ impl Workspace {
                     })
                     .hover(move |style| style.bg(gpui_kit::rgb(drag_palette.hover)))
                     .active(move |style| style.bg(gpui_kit::rgb(drag_palette.pressed)))
+                    .tooltip(move |window, cx| crate::ui::tooltip(tooltip_name.clone(), window, cx))
                     .child(
                         div()
                             .id(SharedString::from(format!("select-{path}")))
