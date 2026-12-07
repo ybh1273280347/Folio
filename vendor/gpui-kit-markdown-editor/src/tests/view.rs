@@ -1549,11 +1549,12 @@ fn accessibility_roles_and_cached_value(cx: &mut TestAppContext) {
     );
     draw(cx);
     let roles: Vec<_> = editor.update(cx, |e, _| {
-        e.snapshot()
-            .blocks
+        let top_ids = e.snapshot().top_ids.clone();
+        top_ids
             .iter()
-            .flat_map(|b| b.nodes.iter())
-            .map(crate::element::block_role)
+            .filter_map(|&id| e.project_block(id))
+            .flat_map(|b| b.nodes.clone())
+            .map(|n| crate::element::block_role(&n))
             .collect()
     });
     assert_eq!(

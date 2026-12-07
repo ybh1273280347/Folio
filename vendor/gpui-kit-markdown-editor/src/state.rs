@@ -2657,6 +2657,17 @@ impl BlockEditorState {
         self.projection.snapshot(&self.model.doc)
     }
 
+    pub(crate) fn project_block(
+        &mut self,
+        id: BlockId,
+    ) -> Option<Rc<super::projection::ProjectedBlock>> {
+        self.projection.block(&self.model.doc, id)
+    }
+
+    pub(crate) fn trim_projection_cache(&mut self) {
+        self.projection.trim_cache(&self.model.doc);
+    }
+
     pub(crate) fn is_fold_open(&self, id: BlockId) -> bool {
         match self.model.doc.kind(id) {
             Some(super::kind::BlockKindData::Fold { initially_open, .. }) => {

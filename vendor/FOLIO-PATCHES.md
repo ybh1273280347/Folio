@@ -71,7 +71,7 @@
   - **智能配对、Tab 跳出作用域与语义选区阶梯**：支持括号/引号/行内代码自动闭合、选中包裹（含选中文本按 `$` 一键转行内公式）、闭合符跳过（兼容中文 `）`）、`[[` 与 ```` ``` ```` 双敲防冲突；`Tab` 跳出行内格式/括号作用域并重置后续样式（`Shift+Tab` 对称回入）；新增 `ExpandSelection` / `ShrinkSelection` 动作（Windows `Alt+Shift+Up/Down` 或 `Left/Right`，macOS `Ctrl+Shift+Right/Left`）沿词→括号→格式→句→段→容器→全文逐级扩缩选。
 - **长文档增量引擎与视口级渲染优化**：
   - 拆分 `EditorDocument::structure_revision` 与 `revision`，并记录非结构编辑叶节点清单；纯文本输入跳过全文结构校验 `normalize` 与 `walk_leaves`，`first_caret`/`last_caret` 走 $O(1)$ 索引；`InlineText::replace`/`pieces`/`plain`/`normalize` 补齐无分配原地快路径与游标查找。
-  - `ProjectionCache::snapshot` 增量更新受影响顶层块与 `LeafInfo`，快照仍被旧视图持有时由 `Rc` 写时复制；顶层块改走 `NodeCache::top_node` 避免与 `ProjectionCache::by_id` 双份深拷贝缓存。图片预览变化沿祖先路径淘汰缓存。`HeightIndex` 与 `UnitDesc` 按结构版本缓存，纯文本编辑无需重建单元。
+  - `ProjectionCache` 改为按视口按需懒投影并设 192 块 LRU 淘汰上限（同步裁剪 `NodeCache` 离屏子块缓存），`UnitDesc` 与 `FlowPosition` 直接按 `EditorDocument::kind` 构建无需预投影全文；PDF 导出路径使用临时 `NodeCache` 避免污染交互缓存。`HeightIndex` 与 `UnitDesc` 按结构版本缓存，纯文本编辑无需重建单元。
   - `BlockEditor::render` 先计算视口与钉住单元 `wanted`，按实际列表分块和折叠动画注册 fold/code/table/atom surfaces；`into_frame` 与 `EditorRoot::prepaint` 仅对可见表格构建几何；`FrameLayout` 按帧缓存 $O(V)$ `handle_targets` 消除鼠标移动分配。实时大纲从实际受影响的叶块判断是否更新，标题摘要保留行内公式和图片替代文本。
   - 消除 `parse_document` 重复解析与无 `<details` 时的 `details_tags` 全文 `to_mdast`，`normalize_math_cow` 对纯 `$...$` 零拷贝直通；修复有序列表项双倍序列化，新增 `BlockSourceCache` 按顶层块 `block_revision` 增量拼接序列化结果。
 
