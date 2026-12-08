@@ -90,6 +90,8 @@
 
 ## `gpui-pre-windows 0.3.15`
 
+- **在文件管理器中显示**：后台线程初始化 COM，以单个绝对 PIDL 调用 `SHOpenFolderAndSelectItems` 并释放 PIDL，由 Windows Shell 调度定位请求。
+
 - **DirectWrite 字体检索**：从 DirectWrite 取得实际字体文件和集合索引，供 PDF 字体嵌入及文字复制使用。
 - **文件剪贴板句柄透传**：读取文件剪贴板时将 `CF_HDROP` 句柄直接传给 `DragQueryFileW`，供资源管理器文件粘贴使用。
 - **IME 按键活动通知**：在 `WM_KEYDOWN`/`WM_KEYUP` 遇到 `VK_PROCESSKEY` 以及 `WM_IME_COMPOSITION` 时调用 `on_keyboard_activity`，避免中文输入法拼写期间光标继续闪烁。

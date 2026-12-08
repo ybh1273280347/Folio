@@ -5461,16 +5461,16 @@ impl MarkdownPane {
                                     })),
                                 )
                                 .child(
-                                    crate::ui::control_sized(
+                                    crate::ui::control_sized_with_hover(
                                         "delete-md-annotation",
                                         IconName::Trash,
                                         24.,
                                         13.5,
+                                        move |s| {
+                                            s.bg(palette.danger_surface())
+                                                .text_color(gpui_kit::rgb(palette.danger))
+                                        },
                                     )
-                                    .hover(move |s| {
-                                        s.bg(palette.danger_surface())
-                                            .text_color(gpui_kit::rgb(palette.danger))
-                                    })
                                     .tooltip(|window, cx| {
                                         crate::ui::tooltip(
                                             crate::i18n::media::PDF_CLEAR_HIGHLIGHT.get(),
@@ -5738,16 +5738,16 @@ impl MarkdownPane {
                                 })),
                             )
                             .child(
-                                crate::ui::control_sized(
+                                crate::ui::control_sized_with_hover(
                                     "md-hl-clear",
                                     IconName::Trash,
                                     24.,
                                     13.5,
+                                    move |s| {
+                                        s.bg(palette.danger_surface())
+                                            .text_color(gpui_kit::rgb(palette.danger))
+                                    },
                                 )
-                                .hover(move |s| {
-                                    s.bg(palette.danger_surface())
-                                        .text_color(gpui_kit::rgb(palette.danger))
-                                })
                                 .tooltip(|window, cx| {
                                     crate::ui::tooltip(
                                         crate::i18n::media::PDF_CLEAR_HIGHLIGHT.get(),

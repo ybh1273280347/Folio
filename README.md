@@ -246,11 +246,11 @@ pwsh -NoProfile -File .\scripts\package.ps1
 ### 测试
 
 ```powershell
-cargo test                       # Rust：tests/fold_callouts.rs、tests/appearance.rs、tests/annotations.rs、tests/char_count.rs、tests/frontmatter.rs
+cargo test                       # Rust 单元测试与集成测试
 npm test --prefix resources/pi-host   # AI 宿主 JSONL 协议、标签 / 批注 / 编译 / draw.io / RAG / 图谱工具（受控 OpenAI 兼容服务）
 ```
 
-Rust 集成测试覆盖折叠标注的 Markdown 往返与输入规则、主题/自定义配色持久化、块级代码随正文缩放、字符计数规则与缓冲更新、Front Matter 的字节级往返与首块位置约束，图谱模型、筛选与力导向布局，以及批注的 Markdown / PDF 定位、歧义拒绝与越界路径防护；数据库查询（筛选、排序、目录 LCA 树序、快捷筛选与相对时间）、RAG 解析、索引、去重与指纹过滤另有 `cargo test --bin folio-gpui-prototype database::query`、`rag::` 等二进制单元测试。AI 宿主测试覆盖多会话并行、实时快照、项目隔离、标题与删除保护、联网工具选项与取消，以及标签 / 批注 / RAG / 图谱工具的请求—应答往返与会话隔离，不使用固定等待。宿主流式协议性能可用 `node scripts/pi-host-stream-benchmark.mjs` 测量。打包脚本本身不运行测试。
+Rust 测试覆盖折叠标注的 Markdown 往返与输入规则、主题/自定义配色持久化、块级代码随正文缩放、字符计数规则与缓冲更新、Front Matter 的字节级往返与首块位置约束，图谱模型、筛选与力导向布局，以及批注的 Markdown / PDF 定位、歧义拒绝与越界路径防护；数据库查询（筛选、排序、目录 LCA 树序、快捷筛选与相对时间）、RAG 解析、索引、去重与指纹过滤另有 `cargo test --bin folio-gpui-prototype database::query`、`rag::` 等二进制单元测试。AI 宿主测试覆盖多会话并行、实时快照、项目隔离、标题与删除保护、联网工具选项与取消，以及标签 / 批注 / RAG / 图谱工具的请求—应答往返与会话隔离，不使用固定等待。宿主流式协议性能可用 `node scripts/pi-host-stream-benchmark.mjs` 测量。打包脚本本身不运行测试。
 
 ---
 

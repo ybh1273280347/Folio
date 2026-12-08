@@ -1,13 +1,6 @@
 //! Placement and storage contracts run without a GPU window or a live model gateway.
-#![allow(dead_code)]
-#[path = "../src/annotations/mod.rs"] mod annotations;
-#[path = "../src/i18n/mod.rs"] mod i18n;
-#[path = "../src/model.rs"] mod model;
-#[path = "../src/theme.rs"] mod theme;
-#[path = "../src/files.rs"] mod files;
-#[path = "../src/storage.rs"] mod storage;
 
-use annotations::{Params, prepare_markdown, prepare_pdf};
+use crate::annotations::{self, Params, prepare_markdown, prepare_pdf};
 use gpui_kit::base::text::MarkdownExtensions;
 
 fn request(quote: &str) -> Params {
@@ -117,7 +110,7 @@ fn annotation_damaged_store_is_reported_without_overwriting_it() {
 
 #[test]
 fn annotation_pdf_uses_actual_page_text_and_rejects_scans() {
-    let bytes = include_bytes!("fixtures/annotations.pdf");
+    let bytes = include_bytes!("../../tests/fixtures/annotations.pdf");
     let mut params = request("TARGET phrase");
     params.page = Some(1);
     let ambiguous = prepare_pdf(bytes.to_vec(), &params).err().unwrap();
@@ -138,7 +131,7 @@ fn annotation_pdf_uses_actual_page_text_and_rejects_scans() {
 fn pdf_note_can_share_a_highlight_without_owning_its_color() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("paper.pdf");
-    let bytes = include_bytes!("fixtures/annotations.pdf");
+    let bytes = include_bytes!("../../tests/fixtures/annotations.pdf");
     let mut params = request("TARGET phrase");
     params.page = Some(1);
     params.occurrence = Some(2);

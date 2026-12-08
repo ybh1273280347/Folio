@@ -1,6 +1,6 @@
 //! Project selection, workspace restoration and navigation persistence.
 
-use super::{Workspace, OpenProject, dialogs::{Dialog, DialogButtons}, reveal_path};
+use super::{Workspace, OpenProject, dialogs::{Dialog, DialogButtons}};
 use crate::{
     files::{self, FileKind, ProjectFile},
     model::{Engine, Project, WorkspaceLocation},
@@ -857,14 +857,14 @@ impl Workspace {
                                     )
                                     .tooltip(|window, cx| {
                                         gpui_kit::component::tooltip::Tooltip::new(
-                                            crate::i18n::workspace::MENU_REVEAL_IN_EXPLORER.get(),
+                                            crate::i18n::workspace::MENU_REVEAL_IN_FILE_MANAGER.get(),
                                         )
                                         .build(window, cx)
                                     })
                                     .on_click(cx.listener(move |app, _, _, cx| {
                                         cx.stop_propagation();
                                         app.close_project_menu(cx);
-                                        reveal_path(&root, cx);
+                                        cx.reveal_path(&root);
                                     })),
                                 )
                                 .child(

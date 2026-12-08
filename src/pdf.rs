@@ -931,11 +931,13 @@ impl PdfPane {
                                     })),
                             )
                             .child(
-                                ui::control_sized("pdf-mark-clear", IconName::Trash, 24., 13.5)
-                                    .hover(move |s| {
+                                ui::control_sized_with_hover(
+                                    "pdf-mark-clear", IconName::Trash, 24., 13.5,
+                                    move |s| {
                                         s.bg(palette.danger_surface())
                                             .text_color(gpui_kit::rgb(palette.danger))
-                                    })
+                                    },
+                                )
                                     .tooltip(|window, cx| {
                                         ui::tooltip(
                                             crate::i18n::media::PDF_CLEAR_HIGHLIGHT.get(),

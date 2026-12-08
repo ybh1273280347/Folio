@@ -1,19 +1,7 @@
 //! Appearance contracts can run without starting a GPU window or opening user files.
-#![allow(dead_code)]
-#[path = "../src/i18n/mod.rs"]
-mod i18n;
-#[path = "../src/files.rs"]
-mod files;
-#[path = "../src/model.rs"]
-mod model;
-#[path = "../src/theme.rs"]
-mod theme;
-#[path = "../src/ui/mod.rs"]
-mod ui;
 
+use crate::{model::AppSettings, theme::{ColorRole, Palette}, ui};
 use gpui_kit::px;
-use model::AppSettings;
-use theme::{ColorRole, Palette};
 
 #[test]
 fn existing_preferences_keep_the_light_theme_and_their_typography() {

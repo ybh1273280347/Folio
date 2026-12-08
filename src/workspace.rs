@@ -1138,6 +1138,11 @@ impl Render for Workspace {
         let shell_hover = palette.island_shell_hover();
         let shell_active = palette.island_shell_active();
         let shell_text = gpui_kit::rgb(palette.text);
+        let titlebar_control = |id, icon, box_size, icon_size| {
+            crate::ui::control_sized_with_hover(id, icon, box_size, icon_size, move |s| {
+                s.bg(shell_hover).text_color(shell_text)
+            })
+        };
         let zen_mode = self.zen_mode;
         let canvas_card = move |content: AnyElement| -> AnyElement {
             div()
@@ -1460,11 +1465,11 @@ impl Render for Workspace {
                                     menu.min_w(px(164.))
                                         .item(
                                             FolioMenuItem::new(
-                                                crate::i18n::workspace::MENU_REVEAL_IN_EXPLORER
+                                                crate::i18n::workspace::MENU_REVEAL_IN_FILE_MANAGER
                                                     .get(),
                                             )
                                             .icon(IconName::FolderOpen)
-                                            .on_click(move |_, _, cx| reveal_path(&root, cx)),
+                                            .on_click(move |_, _, cx| cx.reveal_path(&root)),
                                         )
                                         .item(
                                             FolioMenuItem::new(
@@ -1658,8 +1663,7 @@ impl Render for Workspace {
                             }),
                     )
                     .child(
-                        crate::ui::control_sized("top-toggle-preview", IconName::Columns2, 28., 15.)
-                            .hover(move |s| s.bg(shell_hover).text_color(shell_text))
+                        titlebar_control("top-toggle-preview", IconName::Columns2, 28., 15.)
                             .when(preview_open, |c| {
                                 c.bg(shell_active)
                                     .text_color(shell_text)
@@ -1682,9 +1686,8 @@ impl Render for Workspace {
                             })),
                     )
                     .child(
-                        crate::ui::control_sized("top-toggle-logs", IconName::ListTree, 28., 15.)
+                        titlebar_control("top-toggle-logs", IconName::ListTree, 28., 15.)
                             .relative()
-                            .hover(move |s| s.bg(shell_hover).text_color(shell_text))
                             .when(logs_open, |c| {
                                 c.bg(shell_active)
                                     .text_color(shell_text)
@@ -1725,8 +1728,7 @@ impl Render for Workspace {
                     )
                     .child(div().w(px(1.)).h(px(14.)).mx_0p5().bg(rgb(BORDER)))
                     .child(
-                        crate::ui::control_sized("toggle-right-panel", IconName::PanelRightOpen, 28., 15.)
-                            .hover(move |s| s.bg(shell_hover).text_color(shell_text))
+                        titlebar_control("toggle-right-panel", IconName::PanelRightOpen, 28., 15.)
                             .when(right_panel_visible, |c| {
                                 c.bg(shell_active)
                                     .text_color(shell_text)
@@ -1753,23 +1755,21 @@ impl Render for Workspace {
                             .h_full()
                             .flex_shrink_0()
                             .child(
-                                crate::ui::control_sized("minimize", IconName::Minus, 44., 14.)
+                                titlebar_control("minimize", IconName::Minus, 44., 14.)
                                     .w(px(44.))
                                     .h_full()
                                     .rounded_none()
-                                    .hover(move |s| s.bg(shell_hover).text_color(shell_text))
                                     .window_control_area(WindowControlArea::Min),
                             )
                             .child(
-                                crate::ui::control_sized("maximize", IconName::Maximize2, 44., 14.)
+                                titlebar_control("maximize", IconName::Maximize2, 44., 14.)
                                     .w(px(44.))
                                     .h_full()
                                     .rounded_none()
-                                    .hover(move |s| s.bg(shell_hover).text_color(shell_text))
                                     .window_control_area(WindowControlArea::Max),
                             )
                             .child(
-                                crate::ui::control_sized("close-window", IconName::Close, 44., 14.)
+                                crate::ui::control_sized_base("close-window", IconName::Close, 44., 14.)
                                     .w(px(44.))
                                     .h_full()
                                     .rounded_none()
@@ -2139,17 +2139,5 @@ impl Workspace {
             lightbox.update(cx, |view, cx| view.release(window, cx));
             cx.notify();
         }
-    }
-}
-
-fn reveal_path(path: &Path, cx: &App) {
-    #[cfg(target_os = "windows")]
-    {
-        let _ = cx;
-        crate::files::reveal_path_windows(path);
-    }
-    #[cfg(not(target_os = "windows"))]
-    {
-        cx.reveal_path(path);
     }
 }

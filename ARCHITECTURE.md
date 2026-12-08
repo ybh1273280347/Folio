@@ -99,9 +99,10 @@ Pi 宿主的通道注册同时用于工具装配、回复分派和会话清理�
 cargo check --locked --bin folio-gpui-prototype
 
 # 按改动选择对应的行为用例
-cargo test --locked --test annotations
+cargo test --locked --bin folio-gpui-prototype annotations::tests
 cargo test --locked --test fold_callouts
-cargo test --locked --test appearance
+cargo test --locked --bin folio-gpui-prototype appearance_tests
+cargo test --locked --bin folio-gpui-prototype char_count_tests
 cargo test --locked --bin folio-gpui-prototype canvas
 node --test resources/pi-host/test/canvas-tools.test.mjs
 node --test resources/pi-host/test/database-tools.test.mjs
