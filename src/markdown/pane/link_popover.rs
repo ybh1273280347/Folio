@@ -32,7 +32,6 @@ pub(super) enum LinkHoverTarget {
     External,
     InternalMarkdown {
         title: String,
-        anchor: Option<String>,
         body: String,
         truncated: bool,
     },
@@ -48,7 +47,6 @@ pub(super) struct LinkPreviewCache {
     modified: SystemTime,
     len: u64,
     body: String,
-    truncated: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -230,13 +228,13 @@ impl MarkdownPane {
                         .map(|s| s.to_string_lossy().into_owned())
                         .filter(|s| !s.is_empty())
                         .unwrap_or_else(|| resolved.to_string_lossy().into_owned());
-                    let (body, truncated) = self.load_markdown_preview_body(&resolved);
                     let decoded_anchor = anchor
                         .filter(|a| !a.is_empty())
                         .map(|a| crate::files::percent_decode(&a));
+                    let (body, truncated) =
+                        self.load_markdown_preview_body(&resolved, decoded_anchor.as_deref());
                     LinkHoverTarget::InternalMarkdown {
                         title,
-                        anchor: decoded_anchor,
                         body,
                         truncated,
                     }
@@ -248,37 +246,43 @@ impl MarkdownPane {
         }
     }
 
-    fn load_markdown_preview_body(&self, path: &std::path::Path) -> (String, bool) {
+    fn load_markdown_preview_body(
+        &self,
+        path: &std::path::Path,
+        anchor: Option<&str>,
+    ) -> (String, bool) {
         let Ok(meta) = std::fs::metadata(path) else {
             return (String::new(), false);
         };
         let modified = meta.modified().unwrap_or(SystemTime::UNIX_EPOCH);
         let len = meta.len();
 
-        if let Some(cache) = self.link_preview_cache.borrow().as_ref()
+        let full_body = if let Some(cache) = self.link_preview_cache.borrow().as_ref()
             && cache.path == path
             && cache.modified == modified
             && cache.len == len
         {
-            return (cache.body.clone(), cache.truncated);
-        }
-
-        let Ok(raw) = std::fs::read_to_string(path) else {
-            return (String::new(), false);
+            cache.body.clone()
+        } else {
+            let Ok(raw) = std::fs::read_to_string(path) else {
+                return (String::new(), false);
+            };
+            let body_slice =
+                markdown_editor::split_frontmatter(&raw).map_or(raw.as_str(), |header| header.body);
+            let full = body_slice.trim().to_owned();
+            *self.link_preview_cache.borrow_mut() = Some(LinkPreviewCache {
+                path: path.to_path_buf(),
+                modified,
+                len,
+                body: full.clone(),
+            });
+            full
         };
-        let body_slice =
-            markdown_editor::split_frontmatter(&raw).map_or(raw.as_str(), |header| header.body);
-        let trimmed = body_slice.trim();
-        let (body, truncated) = truncate_preview_markdown(trimmed, PREVIEW_MAX_BYTES);
 
-        *self.link_preview_cache.borrow_mut() = Some(LinkPreviewCache {
-            path: path.to_path_buf(),
-            modified,
-            len,
-            body: body.clone(),
-            truncated,
-        });
-        (body, truncated)
+        let scoped = anchor
+            .and_then(|frag| extract_anchor_section(&full_body, frag))
+            .unwrap_or(full_body.as_str());
+        truncate_preview_markdown(scoped, PREVIEW_MAX_BYTES)
     }
 
     pub(super) fn open_link_edit_for_info(
@@ -436,8 +440,8 @@ impl MarkdownPane {
         let state = self.link_hover.as_ref()?;
         let palette = crate::theme::palette();
         let is_internal = matches!(state.target, LinkHoverTarget::InternalMarkdown { .. });
-        let card_w = if is_internal { px(420.) } else { px(420.) };
-        let est_h = if is_internal { px(360.) } else { px(68.) };
+        let card_w = if is_internal { px(444.) } else { px(420.) };
+        let est_h = if is_internal { px(416.) } else { px(68.) };
 
         let rel_x = (state.info.bounds.origin.x - pane_origin.x)
             .max(px(16.))
@@ -472,7 +476,7 @@ impl MarkdownPane {
             };
             div()
                 .id(id)
-                .size(px(26.))
+                .size(px(24.))
                 .flex_shrink_0()
                 .flex()
                 .items_center()
@@ -485,7 +489,7 @@ impl MarkdownPane {
                         .text_color(gpui_kit::rgb(palette.text))
                 })
                 .tooltip(move |window, cx| crate::ui::tooltip(tooltip_label, window, cx))
-                .child(crate::ui::icon(icon_name).size(px(14.)))
+                .child(crate::ui::icon(icon_name).size(px(13.)))
                 .on_mouse_down(MouseButton::Left, |_, _, cx| {
                     cx.stop_propagation();
                 })
@@ -529,33 +533,35 @@ impl MarkdownPane {
         let card = match &state.target {
             LinkHoverTarget::InternalMarkdown {
                 title,
-                anchor,
                 body,
                 truncated,
             } => {
                 let open_url_title = state.info.url.to_string();
+                let body_size = px(self.settings.markdown_font_size as f32);
+                let body_font = crate::ui::sans_font(&self.settings.markdown_font);
                 let body_el = if body.is_empty() {
                     div()
-                        .py_4()
+                        .py_6()
                         .text_xs()
                         .text_color(gpui_kit::rgb(palette.muted))
                         .child(crate::i18n::markdown::LINK_PREVIEW_EMPTY.get())
                         .into_any_element()
                 } else {
                     let normalized = markdown_editor::normalize_math(body);
-                    let style = link_preview_markdown_style(cx);
+                    let style = link_preview_markdown_style(&self.settings, body_size, cx);
                     div()
                         .w_full()
                         .min_w_0()
-                        .text_size(px(13.))
-                        .line_height(relative(1.6))
+                        .font_family(body_font)
+                        .text_size(body_size)
+                        .line_height(relative(1.7))
                         .text_color(gpui_kit::rgb(palette.text))
                         .child(
                             TextView::markdown("md-link-preview-md", normalized)
-                                .selectable(false)
+                                .selectable(true)
                                 .markdown_extensions(self.extensions.clone())
                                 .style(style)
-                                .text_size(px(13.)),
+                                .text_size(body_size),
                         )
                         .when(*truncated, |el| {
                             el.child(
@@ -569,21 +575,84 @@ impl MarkdownPane {
                         .into_any_element()
                 };
 
-                let card_bg: Hsla = gpui_kit::rgb(palette.surface).into();
-                crate::ui::popover_card("md-link-preview-card")
+                let card_bg: Hsla = palette.elevated_surface().into();
+                let hairline_border: Hsla = if palette.is_dark() {
+                    gpui::rgba(0xffffff16).into()
+                } else {
+                    gpui::rgba(0x00000012).into()
+                };
+                let divider_color: Hsla = Hsla::from(gpui_kit::rgb(palette.border)).alpha(0.48);
+                let ambient_shadow = if palette.is_dark() {
+                    vec![
+                        gpui::BoxShadow {
+                            color: gpui::rgba(0x0000005c).into(),
+                            offset: point(px(0.), px(12.)),
+                            blur_radius: px(32.),
+                            spread_radius: px(-2.),
+                            inset: false,
+                        },
+                        gpui::BoxShadow {
+                            color: gpui::rgba(0x00000038).into(),
+                            offset: point(px(0.), px(2.)),
+                            blur_radius: px(8.),
+                            spread_radius: px(0.),
+                            inset: false,
+                        },
+                    ]
+                } else {
+                    vec![
+                        gpui::BoxShadow {
+                            color: gpui::rgba(0x00000017).into(),
+                            offset: point(px(0.), px(12.)),
+                            blur_radius: px(32.),
+                            spread_radius: px(-4.),
+                            inset: false,
+                        },
+                        gpui::BoxShadow {
+                            color: gpui::rgba(0x0000000a).into(),
+                            offset: point(px(0.), px(2.)),
+                            blur_radius: px(8.),
+                            spread_radius: px(0.),
+                            inset: false,
+                        },
+                    ]
+                };
+
+                let offset_y = f32::from(self.link_preview_scroll.offset().y);
+                let max_y = f32::from(self.link_preview_scroll.max_offset().y).max(0.0);
+                let top_alpha = ((-offset_y - 4.0) / 20.0).clamp(0.0, 1.0);
+                let bottom_alpha = if max_y > 1.0 {
+                    (((max_y + offset_y) - 4.0) / 24.0).clamp(0.0, 1.0)
+                } else {
+                    0.0
+                };
+
+                // Avoid `popover_card`'s `on_mouse_down(stop_propagation)` here:
+                // `gpui-base`'s `WindowSelectionState` starts `TextView` selection
+                // on bubble-phase `MouseDownEvent` at the window root.
+                div()
+                    .id("md-link-preview-card")
+                    .bg(palette.elevated_surface())
+                    .border_1()
+                    .border_color(hairline_border)
+                    .shadow(ambient_shadow)
+                    .text_color(gpui_kit::rgb(palette.text))
+                    .occlude()
+                    .on_scroll(|_, _, cx| cx.stop_propagation())
                     .on_hover(cx.listener(|pane, hovered: &bool, _, cx| {
                         pane.set_link_card_hovered(*hovered, cx);
                     }))
                     .w(card_w)
+                    .rounded(px(14.))
                     .overflow_hidden()
                     .flex()
                     .flex_col()
                     .child(
                         div()
-                            .px_3()
-                            .py_2()
+                            .px(px(18.))
+                            .py(px(11.))
                             .border_b_1()
-                            .border_color(gpui_kit::rgb(palette.border))
+                            .border_color(divider_color)
                             .flex()
                             .items_center()
                             .justify_between()
@@ -595,9 +664,9 @@ impl MarkdownPane {
                                     .min_w_0()
                                     .flex()
                                     .items_center()
-                                    .gap_1p5()
+                                    .gap_2()
                                     .cursor_pointer()
-                                    .text_color(gpui_kit::rgb(palette.text))
+                                    .text_color(gpui_kit::rgb(palette.muted))
                                     .hover(move |s| s.text_color(gpui_kit::rgb(palette.accent)))
                                     .on_mouse_down(MouseButton::Left, |_, _, cx| {
                                         cx.stop_propagation();
@@ -608,38 +677,24 @@ impl MarkdownPane {
                                     }))
                                     .child(
                                         crate::ui::icon(IconName::FileText)
-                                            .size(px(14.))
-                                            .text_color(gpui_kit::rgb(palette.muted)),
+                                            .size(px(13.))
+                                            .flex_shrink_0(),
                                     )
                                     .child(
                                         div()
                                             .flex_1()
                                             .min_w_0()
-                                            .text_sm()
-                                            .font_medium()
+                                            .text_size(px(13.5))
+                                            .font_normal()
                                             .truncate()
                                             .child(title.clone()),
-                                    )
-                                    .when_some(anchor.as_ref(), |row, frag| {
-                                        row.child(
-                                            div()
-                                                .max_w(px(120.))
-                                                .px_1p5()
-                                                .py(px(1.))
-                                                .rounded(px(4.))
-                                                .bg(gpui_kit::rgb(palette.hover))
-                                                .text_xs()
-                                                .text_color(gpui_kit::rgb(palette.muted))
-                                                .truncate()
-                                                .child(format!("#{frag}")),
-                                        )
-                                    }),
+                                    ),
                             )
                             .child(
                                 div()
                                     .flex()
                                     .items_center()
-                                    .gap_0p5()
+                                    .gap_1()
                                     .child(copy_btn)
                                     .child(edit_btn)
                                     .child(open_btn),
@@ -653,36 +708,65 @@ impl MarkdownPane {
                                 div()
                                     .id("md-link-preview-scroll")
                                     .w_full()
-                                    .max_h(px(300.))
+                                    .max_h(px(360.))
                                     .overflow_y_scroll()
                                     .track_scroll(&self.link_preview_scroll)
-                                    .px_3p5()
-                                    .py_3()
+                                    .on_scroll(cx.listener(|_, _: &ScrollEvent, _, cx| {
+                                        cx.notify();
+                                    }))
+                                    .pl(px(22.))
+                                    .pr(px(24.))
+                                    .pt(px(16.))
+                                    .pb(px(22.))
                                     .child(body_el),
                             )
-                            .child(
-                                div()
-                                    .absolute()
-                                    .bottom_0()
-                                    .left_0()
-                                    .right_0()
-                                    .h(px(20.))
-                                    .bg(gpui::linear_gradient(
-                                        0.,
-                                        gpui::linear_color_stop(card_bg.alpha(0.92), 0.),
-                                        gpui::linear_color_stop(card_bg.alpha(0.), 1.),
-                                    )),
-                            ),
+                            .child(crate::ui::scrollbar_vertical(&self.link_preview_scroll))
+                            .when(top_alpha > 0.01, |el| {
+                                el.child(
+                                    div()
+                                        .absolute()
+                                        .top_0()
+                                        .left_0()
+                                        .right(px(8.))
+                                        .h(px(20.))
+                                        .bg(gpui::linear_gradient(
+                                            180.,
+                                            gpui::linear_color_stop(
+                                                card_bg.alpha(top_alpha * 0.92),
+                                                0.,
+                                            ),
+                                            gpui::linear_color_stop(card_bg.alpha(0.), 1.),
+                                        )),
+                                )
+                            })
+                            .when(bottom_alpha > 0.01, |el| {
+                                el.child(
+                                    div()
+                                        .absolute()
+                                        .bottom_0()
+                                        .left_0()
+                                        .right(px(8.))
+                                        .h(px(30.))
+                                        .bg(gpui::linear_gradient(
+                                            0.,
+                                            gpui::linear_color_stop(
+                                                card_bg.alpha(bottom_alpha * 0.94),
+                                                0.,
+                                            ),
+                                            gpui::linear_color_stop(card_bg.alpha(0.), 1.),
+                                        )),
+                                )
+                            }),
                     )
                     .into_any_element()
             }
             LinkHoverTarget::External
             | LinkHoverTarget::LocalOther { .. }
             | LinkHoverTarget::SameDocAnchor => {
-                let (leading_icon, missing_badge) = match &state.target {
-                    LinkHoverTarget::LocalOther { exists } => (IconName::FileText, !exists),
-                    _ => (IconName::Link, false),
-                };
+                let missing_badge = matches!(
+                    &state.target,
+                    LinkHoverTarget::LocalOther { exists: false }
+                );
                 let display_url = state.info.url.to_string();
                 crate::ui::popover_card("md-link-hover-card")
                     .on_hover(cx.listener(|pane, hovered: &bool, _, cx| {
@@ -690,42 +774,33 @@ impl MarkdownPane {
                     }))
                     .max_w(card_w)
                     .px_3()
-                    .py_2()
+                    .py_1p5()
                     .flex()
-                    .items_start()
+                    .items_center()
                     .gap_2()
                     .child(
                         div()
-                            .pt(px(2.))
+                            .size(px(20.))
                             .flex_shrink_0()
+                            .flex()
+                            .items_center()
+                            .justify_center()
                             .text_color(gpui_kit::rgb(palette.muted))
-                            .child(crate::ui::icon(leading_icon).size(px(14.))),
+                            .child(crate::ui::icon(IconName::Link).size(px(13.))),
                     )
                     .child(
                         div()
                             .flex_1()
                             .min_w_0()
-                            .max_w(px(290.))
-                            .flex()
-                            .flex_col()
-                            .gap_0p5()
-                            .child(
-                                div()
-                                    .w_full()
-                                    .text_xs()
-                                    .line_height(relative(1.45))
-                                    .text_color(gpui_kit::rgb(palette.text))
-                                    .whitespace_normal()
-                                    .child(display_url),
-                            )
-                            .when(missing_badge, |col| {
-                                col.child(
-                                    div()
-                                        .text_xs()
-                                        .text_color(gpui_kit::rgb(palette.danger))
-                                        .child(crate::i18n::markdown::LINK_TARGET_MISSING.get()),
-                                )
-                            }),
+                            .max_w(px(260.))
+                            .text_size(px(13.))
+                            .text_color(if missing_badge {
+                                gpui_kit::rgb(palette.danger)
+                            } else {
+                                gpui_kit::rgb(palette.muted)
+                            })
+                            .truncate()
+                            .child(display_url),
                     )
                     .child(
                         div()
@@ -754,9 +829,6 @@ impl MarkdownPane {
             .on_hover(cx.listener(|pane, hovered: &bool, _, cx| {
                 pane.set_link_bridge_hovered(*hovered, cx);
             }))
-            .on_mouse_down(MouseButton::Left, |_, _, cx| {
-                cx.stop_propagation();
-            })
             .child(crate::ui::popover_enter(
                 div().child(card),
                 "md-link-hover-enter",
@@ -924,39 +996,94 @@ fn truncate_preview_markdown(text: &str, max_bytes: usize) -> (String, bool) {
     (text[..end].trim_end().to_owned(), true)
 }
 
-fn link_preview_markdown_style(cx: &App) -> gpui_kit::base::text::TextViewStyle {
+fn extract_anchor_section<'a>(body: &'a str, anchor: &str) -> Option<&'a str> {
+    let target = normalize_anchor_key(anchor);
+    if target.is_empty() {
+        return None;
+    }
+    let mut in_fence = false;
+    let mut matched: Option<(usize, usize)> = None;
+    let mut offset = 0usize;
+    for raw_line in body.split_inclusive('\n') {
+        let line = raw_line.trim_end_matches(['\r', '\n']);
+        let trimmed = line.trim_start();
+        if trimmed.starts_with("```") || trimmed.starts_with("~~~") {
+            in_fence = !in_fence;
+        } else if !in_fence && let Some((level, heading_text)) = parse_atx_heading(trimmed) {
+            if let Some((start, matched_level)) = matched {
+                if level <= matched_level {
+                    return Some(body[start..offset].trim_end());
+                }
+            } else if normalize_anchor_key(heading_text) == target {
+                matched = Some((offset, level));
+            }
+        }
+        offset += raw_line.len();
+    }
+    matched.map(|(start, _)| body[start..].trim_end())
+}
+
+fn parse_atx_heading(trimmed: &str) -> Option<(usize, &str)> {
+    let hashes = trimmed.bytes().take_while(|&b| b == b'#').count();
+    if !(1..=6).contains(&hashes) {
+        return None;
+    }
+    let rest = trimmed.get(hashes..)?;
+    if !rest.starts_with(' ') && !rest.starts_with('\t') {
+        return None;
+    }
+    let title = rest.trim().trim_end_matches('#').trim();
+    (!title.is_empty()).then_some((hashes, title))
+}
+
+fn normalize_anchor_key(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len());
+    let mut prev_sep = false;
+    for ch in raw.trim().chars() {
+        if ch.is_alphanumeric() {
+            for lc in ch.to_lowercase() {
+                out.push(lc);
+            }
+            prev_sep = false;
+        } else if (ch.is_whitespace() || ch == '-' || ch == '_') && !out.is_empty() && !prev_sep {
+            out.push('-');
+            prev_sep = true;
+        }
+    }
+    out.trim_end_matches('-').to_owned()
+}
+
+fn link_preview_markdown_style(
+    settings: &AppSettings,
+    body_size: Pixels,
+    cx: &App,
+) -> gpui_kit::base::text::TextViewStyle {
     let palette = crate::theme::palette();
     let base = gpui_kit::base::text::TextViewStyle::from_theme(&gpui_kit::base::Theme::global(cx));
-    let code_bg = gpui_kit::rgb(palette.code_background);
-    base.with_paragraph_gap(rems(0.55))
-        .with_heading(|level| {
-            let size = match level {
-                1 => px(17.),
-                2 => px(15.5),
-                3 => px(14.),
-                _ => px(13.),
-            };
-            gpui::StyleRefinement::default()
-                .text_size(size)
-                .font_weight(FontWeight::SEMIBOLD)
-        })
-        .with_inline_code_style(
-            gpui::StyleRefinement::default()
-                .text_size(px(12.))
-                .bg(code_bg),
-        )
-        .with_code_block(
-            gpui::StyleRefinement::default()
-                .text_size(px(12.))
-                .rounded(px(6.))
-                .bg(code_bg),
-        )
+    let selection = Hsla::from(gpui_kit::rgb(palette.accent)).alpha(if palette.is_dark() {
+        0.28
+    } else {
+        0.16
+    });
+    base.with_paragraph_gap(rems(0.75))
+        .with_inline_code_style(crate::ui::inline_code_style(settings, body_size))
+        .with_code_block(crate::ui::block_code_style(settings, body_size))
         .with_table(crate::ui::markdown_table_style())
+        .with_selection(selection)
 }
 
 #[cfg(test)]
 mod tests {
-    use super::truncate_preview_markdown;
+    use super::{extract_anchor_section, truncate_preview_markdown};
+
+    #[test]
+    fn extract_anchor_section_slices_only_matching_heading_subtree() {
+        let doc = "前置段落\n\n## 观察中\n\n内容 A\n\n### 子节\n\n内容 B\n\n## 已合并改动\n\n内容 C\n";
+        let section = extract_anchor_section(doc, "观察中").expect("section matched");
+        assert_eq!(section, "## 观察中\n\n内容 A\n\n### 子节\n\n内容 B");
+        assert!(!section.contains("前置段落"));
+        assert!(!section.contains("已合并改动"));
+    }
 
     #[test]
     fn truncate_preview_markdown_respects_utf8_and_line_breaks() {

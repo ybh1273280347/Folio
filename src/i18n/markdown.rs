@@ -34,7 +34,6 @@ pub const LINK_COPIED: BiText = BiText::new("已复制", "Copied");
 pub const LINK_EDIT: BiText = BiText::new("编辑链接", "Edit link");
 pub const LINK_OPEN: BiText = BiText::new("打开链接", "Open link");
 pub const LINK_PREVIEW_EMPTY: BiText = BiText::new("（空白文档）", "(Empty document)");
-pub const LINK_TARGET_MISSING: BiText = BiText::new("目标文件不存在", "Target file not found");
 pub const SEARCH_DOC_PLACEHOLDER: BiText = BiText::new("在文档中查找…", "Find in document…");
 pub const REPLACE_WITH_PLACEHOLDER: BiText = BiText::new("替换为…", "Replace with…");
 pub const ANNOTATION_PLACEHOLDER: BiText = BiText::new("输入批注内容 (回车保存)…", "Add annotation (Enter to save)…");
