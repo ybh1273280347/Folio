@@ -352,6 +352,16 @@ pub enum BlockEditorEvent {
     },
 }
 
+/// Geometry and content snapshot of a link span in window coordinates.
+#[derive(Clone, Debug, PartialEq)]
+pub struct HoveredLinkInfo {
+    pub block: BlockId,
+    pub range: Range<usize>,
+    pub text: SharedString,
+    pub url: SharedString,
+    pub bounds: Bounds<Pixels>,
+}
+
 struct HeadingBlock {
     id: BlockId,
     top: BlockId,
@@ -579,6 +589,7 @@ pub struct BlockEditorState {
     input_rules: Vec<super::input_rule::InputRule>,
     input_rule_filter: Option<InputRuleFilter>,
     hovered_link: Option<SharedString>,
+    hovered_link_span: Option<(BlockId, Range<usize>)>,
     /// The mouse is over a task checkbox, or a link with Cmd/Ctrl held.
     pub(crate) pointer_hand: bool,
     /// The open table grip menu (D20).
@@ -696,6 +707,7 @@ impl BlockEditorState {
             input_rules: super::input_rule::InputRule::markdown_defaults(),
             input_rule_filter: None,
             hovered_link: None,
+            hovered_link_span: None,
             pointer_hand: false,
             table_menu: None,
             table_hover: Vec::new(),
@@ -1290,6 +1302,26 @@ impl BlockEditorState {
         self.after_edit(EditOrigin::Api, cx);
         Ok(())
     }
+
+    /// Updates a specific link span's text and/or URL (or removes the link mark when `url` is `None`/empty)
+    /// in one undoable transaction.
+    pub fn edit_link_span(
+        &mut self,
+        block: BlockId,
+        range: Range<usize>,
+        text: Option<&str>,
+        url: Option<&str>,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if self.readonly || self.marked.is_some() {
+            return false;
+        }
+        if !self.model.edit_link_span(block, range, text, url) {
+            return false;
+        }
+        self.after_edit(EditOrigin::Api, cx);
+        true
+    }
     pub fn select_end(&mut self, cx: &mut Context<Self>) -> Result<(), super::SelectionError> {
         self.model.select_end()?;
         self.selection_changed(cx);
@@ -1567,7 +1599,7 @@ impl BlockEditorModel {
     /// Expand inline atoms (e.g. inline math `$i$`) into readable plain text,
     /// returning `(expanded_text, raw_starts, raw_ends)` where `raw_starts[i]`
     /// and `raw_ends[i]` map expanded byte offsets back to `inline.text()`.
-    fn expand_inline_plain(inline: &InlineText) -> (String, Vec<usize>, Vec<usize>) {
+    pub(crate) fn expand_inline_plain(inline: &InlineText) -> (String, Vec<usize>, Vec<usize>) {
         let raw = inline.text();
         let mut out = String::with_capacity(raw.len());
         let mut starts = Vec::with_capacity(raw.len() + 1);
@@ -3680,9 +3712,73 @@ impl BlockEditorState {
         Some((pos.block, range, url))
     }
 
+    /// Window-space bounds covering an inline byte range inside `block`.
+    pub fn link_span_window_bounds(
+        &self,
+        block: BlockId,
+        range: Range<usize>,
+    ) -> Option<Bounds<Pixels>> {
+        let frame = self.frame.borrow();
+        let width = self.style.caret_width();
+        let start = frame.caret_bounds(BlockPosition::new(block, range.start), width)?;
+        let end = frame.caret_bounds(BlockPosition::new(block, range.end), width)?;
+        Some(start.union(&end))
+    }
+
     /// The url of the link under the mouse, if any (D14 hover).
     pub fn hovered_link(&self) -> Option<&SharedString> {
         self.hovered_link.as_ref()
+    }
+
+    /// Detailed geometry, span, text, and URL for the currently hovered link.
+    pub fn hovered_link_info(&self) -> Option<HoveredLinkInfo> {
+        let url = self.hovered_link.clone()?;
+        let (block, range) = self.hovered_link_span.clone()?;
+        let inline = self.model.doc.inline(block)?;
+        if range.end > inline.text().len() {
+            return None;
+        }
+        let (text, _, _) = BlockEditorModel::expand_inline_plain(&inline.slice(range.clone()));
+        let bounds = self.link_span_window_bounds(block, range.clone())?;
+        Some(HoveredLinkInfo {
+            block,
+            range,
+            text: SharedString::from(text),
+            url,
+            bounds,
+        })
+    }
+
+    /// Detailed geometry, span, text, and URL for the link at the current caret.
+    pub fn link_span_at_caret(&self) -> Option<HoveredLinkInfo> {
+        let (block, range, url) = self.link_range_at_caret()?;
+        let inline = self.model.doc.inline(block)?;
+        let (text, _, _) = BlockEditorModel::expand_inline_plain(&inline.slice(range.clone()));
+        let bounds = self.link_span_window_bounds(block, range.clone())?;
+        Some(HoveredLinkInfo {
+            block,
+            range,
+            text: SharedString::from(text),
+            url,
+            bounds,
+        })
+    }
+
+    /// Single-block non-empty text selection span, plain text, and window bounds.
+    pub fn selection_text_span(&self) -> Option<(BlockId, Range<usize>, SharedString, Bounds<Pixels>)> {
+        let BlockSelection::Text { anchor, head } = self.model.selection else {
+            return None;
+        };
+        if anchor.block != head.block || anchor.offset == head.offset {
+            return None;
+        }
+        let lo = anchor.offset.min(head.offset);
+        let hi = anchor.offset.max(head.offset);
+        let range = lo..hi;
+        let inline = self.model.doc.inline(anchor.block)?;
+        let (text, _, _) = BlockEditorModel::expand_inline_plain(&inline.slice(range.clone()));
+        let bounds = self.link_span_window_bounds(anchor.block, range.clone())?;
+        Some((anchor.block, range, SharedString::from(text), bounds))
     }
 
     pub(crate) fn hover_at(&mut self, at: Point<Pixels>, secondary: bool, cx: &mut Context<Self>) {
@@ -3700,14 +3796,17 @@ impl BlockEditorState {
             self.hovered_image_grip = next_image_grip;
             cx.notify();
         }
-        let url = self.link_at(at).map(|(_, _, url)| url);
+        let link = self.link_at(at);
+        let url = link.as_ref().map(|(_, _, url)| url.clone());
+        let span = link.map(|(block, range, _)| (block, range));
         let hand = self.task_checkbox_at(at).is_some() || (secondary && url.is_some());
         if hand != self.pointer_hand {
             self.pointer_hand = hand;
             cx.notify();
         }
-        if url != self.hovered_link {
+        if url != self.hovered_link || span != self.hovered_link_span {
             self.hovered_link = url.clone();
+            self.hovered_link_span = span;
             cx.emit(BlockEditorEvent::LinkHovered { url });
             cx.notify();
         }

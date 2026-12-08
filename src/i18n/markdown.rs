@@ -24,7 +24,17 @@ pub const DETAILS_TEMPLATE: BiText = BiText::new(
 );
 
 // Placeholders
-pub const LINK_INPUT_PLACEHOLDER: BiText = BiText::new("输入链接 URL (回车确认)", "Enter link URL (Enter to apply)");
+pub const LINK_INPUT_PLACEHOLDER: BiText = BiText::new("输入链接 URL 或页面路径", "Enter URL or page path");
+pub const LINK_TEXT_PLACEHOLDER: BiText = BiText::new("输入显示文本", "Enter link text");
+pub const LINK_URL_LABEL: BiText = BiText::new("链接地址", "URL or page");
+pub const LINK_TEXT_LABEL: BiText = BiText::new("链接文本", "Link text");
+pub const LINK_REMOVE: BiText = BiText::new("移除超链接", "Remove link");
+pub const LINK_COPY_URL: BiText = BiText::new("复制链接", "Copy link");
+pub const LINK_COPIED: BiText = BiText::new("已复制", "Copied");
+pub const LINK_EDIT: BiText = BiText::new("编辑链接", "Edit link");
+pub const LINK_OPEN: BiText = BiText::new("打开链接", "Open link");
+pub const LINK_PREVIEW_EMPTY: BiText = BiText::new("（空白文档）", "(Empty document)");
+pub const LINK_TARGET_MISSING: BiText = BiText::new("目标文件不存在", "Target file not found");
 pub const SEARCH_DOC_PLACEHOLDER: BiText = BiText::new("在文档中查找…", "Find in document…");
 pub const REPLACE_WITH_PLACEHOLDER: BiText = BiText::new("替换为…", "Replace with…");
 pub const ANNOTATION_PLACEHOLDER: BiText = BiText::new("输入批注内容 (回车保存)…", "Add annotation (Enter to save)…");

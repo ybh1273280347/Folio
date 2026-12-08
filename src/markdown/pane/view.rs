@@ -174,6 +174,10 @@ impl Render for MarkdownPane {
             let block_handle = self.render_left_block_handle(pane_origin, pane_size, cx);
             let annotation_popover =
                 self.render_active_annotation_popover(pane_origin, pane_size, cx);
+            let link_hover_popover =
+                self.render_link_hover_popover(pane_origin, pane_size, cx);
+            let link_edit_popover =
+                self.render_link_edit_popover(pane_origin, pane_size, cx);
             let translate_popover =
                 self.translate
                     .render("md-translate", None, None, Some(pane_size), cx, |this| {
@@ -384,6 +388,12 @@ impl Render for MarkdownPane {
                                 {
                                     return;
                                 }
+                                if pane
+                                    .upgrade()
+                                    .is_some_and(|pane| pane.read(cx).is_link_popover_hovered())
+                                {
+                                    return;
+                                }
                                 match event.delta {
                                     ScrollDelta::Lines(delta)
                                         if delta.y != 0.0 && delta.x == 0.0 && !cx.reduce_motion() =>
@@ -398,6 +408,7 @@ impl Render for MarkdownPane {
                                                     if pane.block_menu_for.is_some_and(|m| m.indent_y.is_some()) {
                                                         pane.block_menu_for = None;
                                                     }
+                                                    pane.dismiss_link_hover(cx);
                                                     pane.sync_active_heading(cx);
                                                 });
                                             }
@@ -427,6 +438,7 @@ impl Render for MarkdownPane {
                         if pane.block_menu_for.is_some_and(|menu| menu.indent_y.is_some()) {
                             pane.block_menu_for = None;
                         }
+                        pane.dismiss_link_hover(cx);
                         pane.sync_active_heading(cx);
                         if !pane.source {
                             cx.notify();
@@ -535,39 +547,9 @@ impl Render for MarkdownPane {
                     .children(floating_toolbar)
                     .children(slash_menu)
                     .children(annotation_popover)
+                    .children(link_hover_popover)
+                    .children(link_edit_popover)
                     .children(translate_popover)
-                    .when(!self.zen_mode, |area| {
-                        area.when_some(self.hovered_link.as_ref(), |area, url| {
-                            let label = crate::i18n::markdown::link_tooltip_click(
-                                cfg!(target_os = "macos"),
-                                url.starts_with('#'),
-                            );
-                            area.child(
-                                div()
-                                    .absolute()
-                                    .bottom_2()
-                                    .left_3()
-                                    .child(crate::ui::popover_enter(
-                                        div()
-                                            .id("md-link-hover-pill")
-                                            .max_w(px(520.))
-                                            .px_2()
-                                            .py_1()
-                                            .rounded(px(6.))
-                                            .bg(rgb(0xf7f7f5))
-                                            .border_1()
-                                            .border_color(rgb(0xe2e4e8))
-                                            .shadow_sm()
-                                            .text_xs()
-                                            .text_color(rgb(0x5b5b58))
-                                            .text_ellipsis()
-                                            .child(format!("{label}：{url}")),
-                                        "md-link-hover-enter",
-                                        crate::ui::PopoverDirection::Fade,
-                                    )),
-                            )
-                        })
-                    })
                     .when(self.search_open && !self.source, |area| {
                         let palette = crate::theme::palette();
                         let query = self.search_input.read(cx).value().to_string();
@@ -1462,7 +1444,8 @@ impl Render for MarkdownPane {
                         return;
                     }
                     if pane.show_color_picker
-                        || pane.link_editing
+                        || pane.link_edit.is_some()
+                        || pane.link_hover.is_some()
                         || pane.block_menu_for.is_some()
                         || pane.active_annotation_id.is_some()
                         || pane.active_highlight_span.is_some()
@@ -1470,8 +1453,10 @@ impl Render for MarkdownPane {
                         || pane.translate.is_open()
                     {
                         let was_search = pane.search_open;
+                        let was_link_edit = pane.link_edit.is_some();
                         pane.close_color_picker();
-                        pane.link_editing = false;
+                        pane.link_edit = None;
+                        pane.dismiss_link_hover(cx);
                         pane.block_menu_for = None;
                         pane.block_menu_turn_open = false;
                         pane.active_annotation_id = None;
@@ -1479,7 +1464,7 @@ impl Render for MarkdownPane {
                         pane.search_open = false;
                         pane.search_replace_open = false;
                         pane.translate.dismiss();
-                        if was_search {
+                        if was_search || was_link_edit {
                             pane.defer_focus_visual(window, cx);
                         }
                         cx.stop_propagation();
@@ -1492,6 +1477,8 @@ impl Render for MarkdownPane {
                 cx.listener(|pane, _, _, cx| {
                     pane.close_color_picker();
                     pane.clear_toolbar_nav();
+                    pane.link_edit = None;
+                    pane.dismiss_link_hover(cx);
                     pane.block_menu_for = None;
                     pane.block_menu_turn_open = false;
                     if pane.translate.is_open() {

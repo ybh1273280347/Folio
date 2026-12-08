@@ -10,9 +10,83 @@ use rusqlite::{Connection, TransactionBehavior, params};
 use std::{
     collections::{BTreeMap, BTreeSet},
     fs,
-    path::Path,
+    path::{Path, PathBuf},
     time::UNIX_EPOCH,
 };
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum MarkdownLinkTarget {
+    External(String),
+    Local {
+        path: PathBuf,
+        anchor: Option<String>,
+    },
+    Invalid(String),
+}
+
+pub fn classify_markdown_link(
+    source_file: &Path,
+    workspace_root: Option<&Path>,
+    raw_url: &str,
+) -> MarkdownLinkTarget {
+    let raw = raw_url.trim();
+    if raw.is_empty() {
+        return MarkdownLinkTarget::Invalid(crate::i18n::workspace::ERR_EMPTY_LINK.get().to_owned());
+    }
+    if let Ok(parsed) = url::Url::parse(raw) {
+        if parsed.scheme().eq_ignore_ascii_case("file") {
+            return match parsed.to_file_path() {
+                Ok(path) => MarkdownLinkTarget::Local {
+                    path,
+                    anchor: parsed.fragment().map(str::to_owned),
+                },
+                Err(()) => MarkdownLinkTarget::Invalid(
+                    crate::i18n::workspace::err_resolve_local_link(raw),
+                ),
+            };
+        }
+        // Ignore 1-character schemes so Windows drive paths like `C:\...` stay local.
+        if parsed.scheme().len() > 1 {
+            return MarkdownLinkTarget::External(raw.to_owned());
+        }
+    }
+    let (path_part, anchor) = match raw.split_once('#') {
+        Some((path, fragment)) => (path, Some(fragment.to_owned())),
+        None => (raw, None),
+    };
+    let decoded = files::percent_decode(path_part);
+    if decoded.is_empty() {
+        return MarkdownLinkTarget::Invalid(crate::i18n::workspace::err_invalid_link(raw));
+    }
+    let candidate = if let Some(ws_rel) = decoded.strip_prefix('/')
+        && !ws_rel.starts_with('/')
+        && let Some(root) = workspace_root
+    {
+        let from_root = root.join(ws_rel);
+        if from_root.exists() {
+            from_root
+        } else {
+            source_file
+                .parent()
+                .unwrap_or_else(|| Path::new("."))
+                .join(&decoded)
+        }
+    } else {
+        let path = PathBuf::from(&decoded);
+        if path.is_absolute() {
+            path
+        } else {
+            source_file
+                .parent()
+                .unwrap_or_else(|| Path::new("."))
+                .join(path)
+        }
+    };
+    MarkdownLinkTarget::Local {
+        path: candidate,
+        anchor,
+    }
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum MarkdownLinkKind {

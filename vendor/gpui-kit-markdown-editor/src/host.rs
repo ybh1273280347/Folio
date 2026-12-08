@@ -410,6 +410,73 @@ impl BlockEditorModel {
         Ok(())
     }
 
+    /// Updates a link span's text and/or URL (or clears the link mark when `url` is `None`/empty)
+    /// in a single undoable transaction.
+    pub fn edit_link_span(
+        &mut self,
+        block: BlockId,
+        range: std::ops::Range<usize>,
+        text: Option<&str>,
+        url: Option<&str>,
+    ) -> bool {
+        let Some(inline) = self.doc.inline(block) else {
+            return false;
+        };
+        if range.start > range.end
+            || range.end > inline.text().len()
+            || !inline.text().is_char_boundary(range.start)
+            || !inline.text().is_char_boundary(range.end)
+        {
+            return false;
+        }
+        let (current_plain, _, _) = Self::expand_inline_plain(&inline.slice(range.clone()));
+        let start = BlockPosition::new(block, range.start);
+        let before = self.selection.clone();
+        self.break_coalescing();
+        self.history.begin_transaction();
+        self.selection = BlockSelection::Text {
+            anchor: start,
+            head: BlockPosition::new(block, range.end),
+        };
+        let end = match text.filter(|t| !t.is_empty() && *t != current_plain) {
+            Some(new_text) => {
+                if self.insert_text(new_text, EditOrigin::Api).is_err() {
+                    self.selection = before;
+                    self.history.commit_transaction();
+                    return false;
+                }
+                match self.caret() {
+                    Some(head) if head.block == block => head,
+                    _ => {
+                        self.selection = before;
+                        self.history.commit_transaction();
+                        return false;
+                    }
+                }
+            }
+            None => BlockPosition::new(block, range.end),
+        };
+        if start != end {
+            self.selection = BlockSelection::Text {
+                anchor: start,
+                head: end,
+            };
+            let change = match url.map(str::trim).filter(|u| !u.is_empty()) {
+                Some(u) => super::marks::MarkChange::new().with_link(u.to_owned(), None),
+                None => super::marks::MarkChange::new().clear(super::marks::MarkKind::Link),
+            };
+            let _ = self.run(super::EditorCommand::ApplyMark(change));
+        }
+        self.selection = BlockSelection::caret(end);
+        let next_marks = super::marks::MarkChange::new()
+            .clear(super::marks::MarkKind::Link)
+            .apply(&self.active_marks().0);
+        self.stored_marks = Some(next_marks);
+        self.history.commit_transaction();
+        self.break_coalescing();
+        true
+    }
+
     /// Invalidate outstanding host captures without changing document/source.
     /// Hosts call this when the external owner (session/window/request) changes.
     pub fn invalidate_captures(&mut self) {
