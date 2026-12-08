@@ -528,6 +528,8 @@ pub struct BlockEditorState {
     pub(crate) style: BlockEditorStyle,
     inline_code_style: gpui::StyleRefinement,
     block_code_style: gpui::StyleRefinement,
+    paragraph_gap: Option<gpui::Rems>,
+    heading_style: Option<Arc<dyn Fn(u8) -> gpui::StyleRefinement + Send + Sync + 'static>>,
     pub(crate) callout_styles: std::collections::HashMap<SharedString, super::style::CalloutStyle>,
     pub(crate) projection: ProjectionCache,
     heading_blocks: RefCell<Option<(u64, Vec<HeadingBlock>)>>,
@@ -662,6 +664,8 @@ impl BlockEditorState {
             style: BlockEditorStyle::default(),
             inline_code_style: gpui::StyleRefinement::default(),
             block_code_style: gpui::StyleRefinement::default(),
+            paragraph_gap: None,
+            heading_style: None,
             callout_styles: Default::default(),
             code_preview: None,
             frontmatter_preview: None,
@@ -2496,6 +2500,21 @@ impl BlockEditorState {
         cx.notify();
     }
 
+    /// Override paragraph spacing and heading styles for the rendered document.
+    pub fn set_typography_styles<F>(
+        &mut self,
+        paragraph_gap: gpui::Rems,
+        heading_style: F,
+        cx: &mut Context<Self>,
+    ) where
+        F: Fn(u8) -> gpui::StyleRefinement + Send + Sync + 'static,
+    {
+        self.paragraph_gap = Some(paragraph_gap);
+        self.heading_style = Some(Arc::new(heading_style));
+        *self.cull.borrow_mut() = Default::default();
+        cx.notify();
+    }
+
     /// Register callout badge titles and colors reused by foldable `[!name]-`/`[!name]+` blocks.
     pub fn set_callout_styles(
         &mut self,
@@ -2522,7 +2541,7 @@ impl BlockEditorState {
         if let Some(resolver) = self.image_source.clone() {
             context = context.with_image_source(move |uri| resolver(uri));
         }
-        let style = context.style().clone()
+        let mut style = context.style().clone()
             .with_inline_code_style({
                 let mut inline_code_style = self.inline_code_style.clone();
                 // Keep the pill's base color behind the separately painted mark ranges.
@@ -2533,6 +2552,13 @@ impl BlockEditorState {
                 inline_code_style
             })
             .with_code_block(self.block_code_style.clone());
+        if let Some(gap) = self.paragraph_gap {
+            style = style.with_paragraph_gap(gap);
+        }
+        if let Some(heading) = &self.heading_style {
+            let heading = heading.clone();
+            style = style.with_heading(move |level| heading(level));
+        }
         context.with_style(style)
     }
 

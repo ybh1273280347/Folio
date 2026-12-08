@@ -55,7 +55,7 @@ impl SettingsChanged {
             interface_font, editor_font, markdown_font, ai_font, cjk_fallback_font, cjk_font_scale,
             inline_code_font, block_code_font, inline_code_scale, block_code_scale,
             interface_font_size, editor_font_size, markdown_font_size, ai_font_size,
-            math_scale, inline_math_scale, math_font, line_width_limited,
+            math_scale, inline_math_scale, math_font, line_width_limited, markdown_line_height,
             internal_link_open_target, tool_execution_view, show_line_numbers, smooth_caret,
             terminal.shell, terminal.args, terminal.font_family, terminal.font_size, terminal.panel_width,
             translate, ai, rag, keybindings, extra_text_extensions,
@@ -106,6 +106,8 @@ pub struct Preferences {
     inline_code_scale: Entity<SliderState>,
     block_code_scale: Entity<SliderState>,
     math_font: Entity<SelectState<SearchableVec<String>>>,
+    line_height_mode: Entity<SelectState<SearchableVec<String>>>,
+    line_height_input: Entity<InputState>,
     sizes: [Entity<SliderState>; 4],
     math_scale: Entity<SliderState>,
     inline_math_scale: Entity<SliderState>,
@@ -452,6 +454,85 @@ impl Preferences {
             },
         )
         .detach();
+        let line_height_mode = cx.new(|cx| {
+            SelectState::new(
+                SearchableVec::new(line_height_options()),
+                None,
+                window,
+                cx,
+            )
+        });
+        line_height_mode.update(cx, |state, cx| {
+            state.set_selected_value(&line_height_label(settings.markdown_line_height), window, cx)
+        });
+        let initial_line_height = match settings.markdown_line_height {
+            crate::model::MarkdownLineHeight::Custom(value) => value,
+            _ => crate::ui::MD_LINE_HEIGHT_RATIO,
+        };
+        let line_height_input = cx.new(|cx| {
+            let mut input = InputState::new(window, cx);
+            input.set_value(format_line_height(initial_line_height), window, cx);
+            input
+        });
+        let line_height_input_for_select = line_height_input.clone();
+        cx.subscribe_in(
+            &line_height_mode,
+            window,
+            move |panel, _, event: &SelectEvent<SearchableVec<String>>, window, cx| {
+                let SelectEvent::Confirm(Some(label)) = event else {
+                    return;
+                };
+                if label == p::LINE_HEIGHT_STANDARD.get() {
+                    panel.settings.markdown_line_height = crate::model::MarkdownLineHeight::Standard;
+                } else if label == p::LINE_HEIGHT_RELAXED.get() {
+                    panel.settings.markdown_line_height = crate::model::MarkdownLineHeight::Relaxed;
+                } else if label == p::LINE_HEIGHT_CUSTOM.get() {
+                    let value = match panel.settings.markdown_line_height {
+                        crate::model::MarkdownLineHeight::Custom(v) => v,
+                        _ => parse_line_height(&line_height_input_for_select.read(cx).value())
+                            .unwrap_or(crate::ui::MD_LINE_HEIGHT_RATIO),
+                    };
+                    panel.settings.markdown_line_height = crate::model::MarkdownLineHeight::Custom(value);
+                    line_height_input_for_select.update(cx, |input, cx| {
+                        input.set_value(format_line_height(value), window, cx);
+                    });
+                }
+                panel.changed(cx);
+            },
+        )
+        .detach();
+        cx.subscribe_in(
+            &line_height_input,
+            window,
+            |panel, input, event: &InputEvent, window, cx| match event {
+                InputEvent::Change => {
+                    if matches!(
+                        panel.settings.markdown_line_height,
+                        crate::model::MarkdownLineHeight::Custom(_)
+                    ) && let Some(value) = parse_line_height(&input.read(cx).value())
+                    {
+                        panel.settings.markdown_line_height =
+                            crate::model::MarkdownLineHeight::Custom(value);
+                        panel.changed(cx);
+                    }
+                }
+                InputEvent::Blur | InputEvent::PressEnter { .. } => {
+                    if let crate::model::MarkdownLineHeight::Custom(current) =
+                        panel.settings.markdown_line_height
+                    {
+                        let value = parse_line_height(&input.read(cx).value()).unwrap_or(current);
+                        panel.settings.markdown_line_height =
+                            crate::model::MarkdownLineHeight::Custom(value);
+                        input.update(cx, |state, cx| {
+                            state.set_value(format_line_height(value), window, cx);
+                        });
+                        panel.changed(cx);
+                    }
+                }
+                _ => {}
+            },
+        )
+        .detach();
         let inline_math_scale = cx.new(|_| {
             SliderState::new()
                 .min(*MATH_FONT_SCALE.start())
@@ -600,6 +681,8 @@ impl Preferences {
             inline_code_scale,
             block_code_scale,
             math_font,
+            line_height_mode,
+            line_height_input,
             math_scale,
             inline_math_scale,
             background_image_opacity,
@@ -702,6 +785,17 @@ impl Preferences {
         self.math_font.update(cx, |state, cx| {
             state.set_selected_value(&settings.math_font.family().to_owned(), window, cx)
         });
+        self.line_height_mode.update(cx, |state, cx| {
+            state.set_selected_value(&line_height_label(settings.markdown_line_height), window, cx)
+        });
+        if let crate::model::MarkdownLineHeight::Custom(value) = settings.markdown_line_height {
+            let current = parse_line_height(&self.line_height_input.read(cx).value());
+            if current.is_none_or(|parsed| (parsed - value).abs() > 1e-4) {
+                self.line_height_input.update(cx, |input, cx| {
+                    input.set_value(format_line_height(value), window, cx);
+                });
+            }
+        }
         let current_extra = crate::files::parse_extra_text_extensions(&self.extra_text_extensions.read(cx).value());
         if current_extra != settings.extra_text_extensions {
             let formatted = crate::files::format_extra_text_extensions(&settings.extra_text_extensions);
@@ -774,6 +868,10 @@ impl Preferences {
         });
         self.rag_ocr_token.update(cx, |input, cx| {
             input.set_placeholder(p::RAG_OCR_PLACEHOLDER.get(), window, cx);
+        });
+        self.line_height_mode.update(cx, |state, cx| {
+            state.set_items(SearchableVec::new(line_height_options()), window, cx);
+            state.set_selected_value(&line_height_label(self.settings.markdown_line_height), window, cx);
         });
         let system_default = p::SYSTEM_DEFAULT.get().to_owned();
         let default_items: Vec<String> = std::iter::once(system_default.clone())
@@ -1144,6 +1242,72 @@ impl Preferences {
                         })),
                     ),
             )
+            .child({
+                let palette = crate::theme::palette();
+                div().w_full().flex().flex_col().gap_2()
+                    .child(
+                        div().w_full().flex().items_center().justify_between().gap_3()
+                            .child(div().flex_1().min_w_0().child(p::LINE_HEIGHT_LABEL.get()))
+                            .child(
+                                div().w(px(120.)).flex_shrink_0().text_size(px(13.))
+                                    .child(Select::new(&self.line_height_mode).w_full()),
+                            ),
+                    )
+                    .when_some(
+                        match self.settings.markdown_line_height {
+                            crate::model::MarkdownLineHeight::Custom(value) => Some(value),
+                            _ => None,
+                        },
+                        |container, current| {
+                            container.child(
+                                div()
+                                    .w_full()
+                                    .p_3()
+                                    .rounded(px(6.))
+                                    .bg(rgb(palette.background))
+                                    .border_1()
+                                    .border_color(rgb(palette.border))
+                                    .flex()
+                                    .items_center()
+                                    .justify_between()
+                                    .gap_3()
+                                    .child(
+                                        div().flex_1().min_w_0().flex().flex_col().gap_0p5()
+                                            .child(p::LINE_HEIGHT_CUSTOM_LABEL.get())
+                                            .child(div().text_xs().text_color(rgb(palette.muted)).child(p::LINE_HEIGHT_CUSTOM_DESC.get())),
+                                    )
+                                    .child(
+                                        div().flex().items_center().gap_1().flex_shrink_0()
+                                            .child(
+                                                control("line-height-dec", "−")
+                                                    .on_click(cx.listener(move |panel, _, window, cx| {
+                                                        let next = step_line_height(current, -0.05);
+                                                        panel.settings.markdown_line_height =
+                                                            crate::model::MarkdownLineHeight::Custom(next);
+                                                        panel.line_height_input.update(cx, |input, cx| {
+                                                            input.set_value(format_line_height(next), window, cx);
+                                                        });
+                                                        panel.changed(cx);
+                                                    })),
+                                            )
+                                            .child(div().w(px(76.)).child(crate::ui::TextField::new(&self.line_height_input).text_size(px(13.))))
+                                            .child(
+                                                control("line-height-inc", "+")
+                                                    .on_click(cx.listener(move |panel, _, window, cx| {
+                                                        let next = step_line_height(current, 0.05);
+                                                        panel.settings.markdown_line_height =
+                                                            crate::model::MarkdownLineHeight::Custom(next);
+                                                        panel.line_height_input.update(cx, |input, cx| {
+                                                            input.set_value(format_line_height(next), window, cx);
+                                                        });
+                                                        panel.changed(cx);
+                                                    })),
+                                            ),
+                                    ),
+                            )
+                        },
+                    )
+            })
             .child(
                 div()
                     .flex()
@@ -1762,14 +1926,14 @@ impl Preferences {
     }
 }
 fn control(id: impl Into<ElementId>, label: &'static str) -> Stateful<Div> {
-    crate::ui::button_secondary(id, label).px_3()
+    crate::ui::button_secondary(id, label).px_3().min_h(px(26.)).text_size(px(13.))
 }
 
 fn choice_button(id: impl Into<ElementId>, label: &'static str, selected: bool) -> Stateful<Div> {
     if selected {
-        crate::ui::button_primary(id, label)
+        crate::ui::button_primary(id, label).min_h(px(26.)).text_size(px(13.))
     } else {
-        crate::ui::button_secondary(id, label).px_3()
+        crate::ui::button_secondary(id, label).px_3().min_h(px(26.)).text_size(px(13.))
     }
 }
 impl Render for Preferences {
@@ -1994,4 +2158,50 @@ impl Render for Preferences {
                     ),
             )
     }
+}
+
+fn line_height_options() -> Vec<String> {
+    vec![
+        p::LINE_HEIGHT_STANDARD.get().to_owned(),
+        p::LINE_HEIGHT_RELAXED.get().to_owned(),
+        p::LINE_HEIGHT_CUSTOM.get().to_owned(),
+    ]
+}
+
+fn line_height_label(mode: crate::model::MarkdownLineHeight) -> String {
+    match mode {
+        crate::model::MarkdownLineHeight::Standard => p::LINE_HEIGHT_STANDARD.get().to_owned(),
+        crate::model::MarkdownLineHeight::Relaxed => p::LINE_HEIGHT_RELAXED.get().to_owned(),
+        crate::model::MarkdownLineHeight::Custom(_) => p::LINE_HEIGHT_CUSTOM.get().to_owned(),
+    }
+}
+
+fn format_line_height(value: f32) -> String {
+    let s = format!("{:.3}", value);
+    let s = s.trim_end_matches('0');
+    if s.ends_with('.') {
+        format!("{s}0")
+    } else {
+        s.to_owned()
+    }
+}
+
+fn parse_line_height(raw: &str) -> Option<f32> {
+    let value = raw.trim().parse::<f32>().ok()?;
+    if value.is_finite() {
+        Some(value.clamp(
+            crate::model::MARKDOWN_LINE_HEIGHT_MIN,
+            crate::model::MARKDOWN_LINE_HEIGHT_MAX,
+        ))
+    } else {
+        None
+    }
+}
+
+fn step_line_height(current: f32, delta: f32) -> f32 {
+    let stepped = ((current + delta) * 1000.0).round() / 1000.0;
+    stepped.clamp(
+        crate::model::MARKDOWN_LINE_HEIGHT_MIN,
+        crate::model::MARKDOWN_LINE_HEIGHT_MAX,
+    )
 }

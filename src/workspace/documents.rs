@@ -274,6 +274,7 @@ impl Documents {
             }
         }
         if previous.show_line_numbers != settings.show_line_numbers || previous.line_width_limited != settings.line_width_limited
+            || previous.markdown_line_height != settings.markdown_line_height
             || previous.editor_font != settings.editor_font || previous.editor_font_size != settings.editor_font_size
             || previous.markdown_font != settings.markdown_font || previous.markdown_font_size != settings.markdown_font_size
             || previous.interface_font != settings.interface_font

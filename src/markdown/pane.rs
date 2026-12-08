@@ -608,6 +608,9 @@ impl MarkdownPane {
                 .top_0()
                 .left_0()
                 .text_size(px(self.settings.markdown_font_size as f32))
+                .when_some(self.settings.markdown_line_height.ratio(), |el, ratio| {
+                    el.line_height(relative(ratio))
+                })
                 .font_family(crate::ui::sans_font(&self.settings.markdown_font))
                 .child(
                     canvas(
@@ -775,9 +778,15 @@ impl MarkdownPane {
             editor.set_callout_styles(callout_styles, cx);
             editor.set_scroll_handle(scroll.clone());
             let body_size = px(settings.markdown_font_size as f32);
+            let rem_size = window.rem_size();
             editor.set_code_styles(
                 crate::ui::inline_code_style(&settings, body_size),
                 crate::ui::block_code_style(&settings, body_size),
+                cx,
+            );
+            editor.set_typography_styles(
+                crate::ui::markdown_paragraph_gap(body_size, rem_size),
+                move |level| crate::ui::markdown_heading_style(body_size, level),
                 cx,
             );
             let renderer = mermaid.downgrade();
@@ -2596,6 +2605,16 @@ impl MarkdownPane {
         {
             self.visual_editor.update(cx, |editor, cx| {
                 editor.set_code_styles(inline, block, cx);
+            });
+        }
+        if body_size != previous_size {
+            let rem_size = window.rem_size();
+            self.visual_editor.update(cx, |editor, cx| {
+                editor.set_typography_styles(
+                    crate::ui::markdown_paragraph_gap(body_size, rem_size),
+                    move |level| crate::ui::markdown_heading_style(body_size, level),
+                    cx,
+                );
             });
         }
         self.settings.clone_from(settings);

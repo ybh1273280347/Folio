@@ -112,6 +112,39 @@ pub fn markdown_table_style() -> StyleRefinement {
     StyleRefinement::default().rounded(MD_BLOCK_RADIUS)
 }
 
+pub const MD_LINE_HEIGHT_RATIO: f32 = 1.82;
+pub const MD_PARAGRAPH_GAP_EM: f32 = 0.92;
+
+pub fn markdown_paragraph_gap(body_size: Pixels, rem_size: Pixels) -> Rems {
+    let rem_px = f32::from(rem_size).max(1.0);
+    rems(MD_PARAGRAPH_GAP_EM * f32::from(body_size) / rem_px)
+}
+
+pub fn markdown_heading_style(body_size: Pixels, level: u8) -> StyleRefinement {
+    let scale = match level {
+        1 => Some(1.8),
+        2 => Some(1.5),
+        3 => Some(1.25),
+        4 => Some(1.1),
+        _ => None,
+    };
+    let heading_size = match level {
+        1 => body_size * 1.8,
+        2 => body_size * 1.5,
+        3 => body_size * 1.25,
+        4 => body_size * 1.1,
+        5 => body_size * (14.0 / 15.0),
+        _ => body_size * (13.0 / 15.0),
+    };
+    let mut style = StyleRefinement::default()
+        .font_weight(FontWeight(650.0))
+        .pb(heading_size * 0.6);
+    if let Some(scale) = scale {
+        style = style.text_size(body_size * scale);
+    }
+    style
+}
+
 /// Insert before scrollable children so Ctrl+wheel is consumed in capture,
 /// before their native bubble-phase scrolling can change the offset.
 pub fn ctrl_scroll_capture(

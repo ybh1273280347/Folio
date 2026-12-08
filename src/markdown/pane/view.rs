@@ -484,6 +484,9 @@ impl Render for MarkdownPane {
                             .flex_shrink_0()
                             .font_family(crate::ui::sans_font(&self.settings.markdown_font))
                             .text_size(px(self.settings.markdown_font_size as f32))
+                            .when_some(self.settings.markdown_line_height.ratio(), |el, ratio| {
+                                el.line_height(relative(ratio))
+                            })
                             .when(self.settings.line_width_limited, |content| {
                                 content.max_w(px(850.))
                             })

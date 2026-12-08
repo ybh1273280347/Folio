@@ -15,6 +15,8 @@ pub(crate) const TERMINAL_FONT_SIZE: RangeInclusive<u8> = 10..=32;
 pub(crate) const TERMINAL_PANEL_WIDTH: RangeInclusive<f32> = 280. ..=1600.;
 pub(crate) const CJK_FONT_SCALE: RangeInclusive<f32> = 0.8..=1.4;
 pub(crate) const CODE_FONT_SCALE: RangeInclusive<f32> = 0.5..=1.5;
+pub(crate) const MARKDOWN_LINE_HEIGHT_MIN: f32 = 1.0;
+pub(crate) const MARKDOWN_LINE_HEIGHT_MAX: f32 = 5.0;
 pub(crate) const MATH_FONT_SCALE: RangeInclusive<f32> = 0.5..=3.;
 
 pub(crate) fn adjust_body_font_size(size: u8, delta: i16) -> u8 {
@@ -295,6 +297,25 @@ impl Default for TerminalSettings {
     }
 }
 
+#[derive(Clone, Copy, Debug, Default, Deserialize, Serialize, PartialEq)]
+#[serde(rename_all = "camelCase", tag = "mode", content = "value")]
+pub enum MarkdownLineHeight {
+    Standard,
+    #[default]
+    Relaxed,
+    Custom(f32),
+}
+
+impl MarkdownLineHeight {
+    pub const fn ratio(self) -> Option<f32> {
+        match self {
+            Self::Standard => None,
+            Self::Relaxed => Some(crate::ui::MD_LINE_HEIGHT_RATIO),
+            Self::Custom(value) => Some(value),
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub enum InternalLinkOpenTarget {
@@ -482,6 +503,7 @@ pub struct AppSettings {
     pub inline_math_scale: f32,
     pub math_font: MathFont,
     pub line_width_limited: bool,
+    pub markdown_line_height: MarkdownLineHeight,
     pub internal_link_open_target: InternalLinkOpenTarget,
     pub tool_execution_view: ToolExecutionView,
     /// Shared by TeX and Markdown source editors; rendered Markdown has no source-line gutter.
@@ -519,6 +541,13 @@ impl AppSettings {
         self.block_code_scale = self.block_code_scale.clamp(*CODE_FONT_SCALE.start(), *CODE_FONT_SCALE.end());
         self.math_scale = self.math_scale.clamp(*MATH_FONT_SCALE.start(), *MATH_FONT_SCALE.end());
         self.inline_math_scale = self.inline_math_scale.clamp(*MATH_FONT_SCALE.start(), *MATH_FONT_SCALE.end());
+        if let MarkdownLineHeight::Custom(value) = &mut self.markdown_line_height {
+            *value = if value.is_finite() {
+                value.clamp(MARKDOWN_LINE_HEIGHT_MIN, MARKDOWN_LINE_HEIGHT_MAX)
+            } else {
+                crate::ui::MD_LINE_HEIGHT_RATIO
+            };
+        }
         for family in [
             &mut self.interface_font, &mut self.editor_font, &mut self.markdown_font,
             &mut self.ai_font, &mut self.cjk_fallback_font, &mut self.inline_code_font,
@@ -589,6 +618,7 @@ impl Default for AppSettings {
             inline_math_scale: 1.,
             math_font: MathFont::StixTwo,
             line_width_limited: true,
+            markdown_line_height: MarkdownLineHeight::Relaxed,
             internal_link_open_target: InternalLinkOpenTarget::MainEditor,
             tool_execution_view: ToolExecutionView::default(),
             show_line_numbers: false,
