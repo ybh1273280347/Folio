@@ -1,19 +1,8 @@
 //! Editor badges show whitespace-free character counts, so the counting rules
 //! and the buffer cache can be checked without starting a GPU window.
-#![allow(dead_code)]
-#[path = "../src/i18n/mod.rs"]
-mod i18n;
-#[path = "../src/files.rs"]
-mod files;
-#[path = "../src/workspace/documents/buffer.rs"]
-mod buffer;
-#[path = "../src/model.rs"]
-mod model;
-#[path = "../src/theme.rs"]
-mod theme;
 
-use buffer::DocumentBuffer;
-use files::{DiskDocument, nonspace_char_count};
+use super::DocumentBuffer;
+use crate::files::{DiskDocument, nonspace_char_count};
 
 #[test]
 fn whitespace_is_excluded_from_the_character_count() {

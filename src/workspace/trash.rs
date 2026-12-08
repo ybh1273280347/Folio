@@ -477,6 +477,7 @@ impl Workspace {
             self.report(error, cx);
         }
         self.refresh_active_backlinks(cx);
+        self.push_canvas_backlinks_to_open_panes(cx);
         self.refresh_kb_after_restore(cx);
         cx.notify();
     }

@@ -313,7 +313,8 @@ pub const BTN_KEEP_EDITING: BiText = BiText::new("继续编辑", "Keep Editing")
 pub const BTN_DISCARD_CHANGES: BiText = BiText::new("放弃修改", "Discard Changes");
 
 // Context menus
-pub const MENU_REVEAL_IN_EXPLORER: BiText = BiText::new("在资源管理器中显示", "Reveal in Explorer");
+pub const MENU_REVEAL_IN_FILE_MANAGER: BiText =
+    BiText::new("在文件管理器中显示", "Reveal in File Manager");
 pub const MENU_RENAME_PROJECT: BiText = BiText::new("重命名项目…", "Rename Project…");
 pub const MENU_REMOVE_PROJECT: BiText = BiText::new("移除项目…", "Remove Project…");
 pub const MENU_COPY_FULL_PATH: BiText = BiText::new("复制完整路径", "Copy Full Path");

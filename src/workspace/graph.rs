@@ -140,7 +140,7 @@ impl Workspace {
         if !(global || local) {
             return;
         }
-        if let Err(error) = self.ensure_project_canvas_links() {
+        if let Err(error) = self.ensure_project_canvas_links(cx) {
             self.report(error, cx);
             return;
         }

@@ -186,27 +186,59 @@ impl Render for MarkdownPane {
             let note_badges: Vec<AnyElement> =
                 if !self.source && (!self.annotations.is_empty() || !self.canvas_backlinks.is_empty())
                 {
+                    let editor = self.visual_editor.read(cx);
+                    let revision = editor.model().revision();
+                    if self.canvas_highlight_ends.as_ref().map(|(rev, _)| *rev) != Some(revision) {
+                        let ends = self.canvas_backlinks.iter().enumerate()
+                            .filter_map(|(index, link)| {
+                                let (occurrence, quote) =
+                                    link.anchor_ref.strip_prefix("md_quote_at:")?.split_once(':')?;
+                                let selection = editor.model().quote_selection(
+                                    quote, occurrence.parse().ok()?, false,
+                                )?;
+                                let BlockSelection::Text { head, .. } = selection else {
+                                    unreachable!("quote selection returns a text range");
+                                };
+                                Some((head, index))
+                            })
+                            .collect();
+                        self.canvas_highlight_ends = Some((revision, ends));
+                    }
+                    let mut canvas_badges = std::collections::HashMap::new();
+                    if let Some((_, ends)) = &self.canvas_highlight_ends {
+                        for &(end, index) in ends {
+                            if let Some(bounds) = editor.highlighted_end_bounds(end) {
+                                // The first backlink follows the index's stable canvas/node order.
+                                canvas_badges.entry(end).or_insert((index, bounds, false));
+                            }
+                        }
+                    }
                     let mut seen_ids = std::collections::HashSet::new();
                     let mut badges = Vec::new();
                     let palette = crate::theme::palette();
-                    for (idx, (quote, bounds)) in self
-                        .visual_editor
-                        .read(cx)
-                        .visible_highlight_end_bounds()
-                        .into_iter()
-                        .enumerate()
-                    {
+                    let right_limit = (pane_size.width - px(18.)).max(px(8.));
+                    let note_bounds = if self.annotations.is_empty() {
+                        Vec::new()
+                    } else {
+                        editor.visible_highlight_end_bounds()
+                    };
+                    for (quote, end, bounds) in note_bounds {
                         let rel_y = bounds.bottom() - pane_origin.y - px(12.);
                         if rel_y < px(0.) || rel_y > pane_size.height - px(14.) {
                             continue;
                         }
-                        let mut next_x = (bounds.right() - pane_origin.x + px(2.))
-                            .clamp(px(8.), (pane_size.width - px(18.)).max(px(8.)));
                         let item = self.annotations.iter().find(|a| {
                             a.quote.trim() == quote && !seen_ids.contains(&a.id)
                         });
-                        let mut base_color: Hsla = gpui_kit::rgb(palette.accent).into();
                         if let Some(item) = item {
+                            let next_x = if let Some((_, _, beside_note)) = canvas_badges.get_mut(&end) {
+                                *beside_note = true;
+                                (right_limit - px(15.)).max(px(8.))
+                            } else {
+                                right_limit
+                            };
+                            let rel_x = (bounds.right() - pane_origin.x + px(2.))
+                                .clamp(px(8.), next_x);
                             seen_ids.insert(item.id);
                             let id = item.id;
                             let comment = item.comment.clone();
@@ -215,7 +247,7 @@ impl Render for MarkdownPane {
                                 .find(|(n, _, _)| *n == item.color)
                                 .map(|(_, _, hex)| *hex)
                                 .unwrap_or(0xfacc15);
-                            base_color = gpui_kit::rgb(badge_rgb).into();
+                            let base_color: Hsla = gpui_kit::rgb(badge_rgb).into();
                             let is_active = self.active_annotation_id == Some(id);
                             let subtle_color = Hsla {
                                 a: if is_active { 0.95 } else { 0.68 },
@@ -226,7 +258,7 @@ impl Render for MarkdownPane {
                                 div()
                                     .id(("md-note-badge", id as usize))
                                     .absolute()
-                                    .left(next_x)
+                                    .left(rel_x)
                                     .top(rel_y)
                                     .size(px(14.))
                                     .flex()
@@ -261,24 +293,23 @@ impl Render for MarkdownPane {
                                     }))
                                     .into_any_element(),
                             );
-                            next_x = (next_x + px(15.))
-                                .min((pane_size.width - px(18.)).max(px(8.)));
                         }
+                    }
 
-                        let quote_key = format!("md_quote:{}", quote.trim());
-                        if let Some(link) = self
-                            .canvas_backlinks
-                            .iter()
-                            .find(|l| l.anchor_ref == quote_key)
-                            .cloned()
-                        {
+                    for (idx, bounds, beside_note) in canvas_badges.into_values() {
+                        let rel_y = bounds.bottom() - pane_origin.y - px(12.);
+                        if rel_y >= px(0.) && rel_y <= pane_size.height - px(14.) {
+                            let next_x = (bounds.right() - pane_origin.x + px(2.))
+                                .max(px(8.)) + if beside_note { px(15.) } else { px(0.) };
+                            let link = self.canvas_backlinks[idx].clone();
+                            let base_color: Hsla = gpui_kit::rgb(palette.accent).into();
                             let subtle_color = Hsla { a: 0.72, ..base_color };
                             let hover_color = Hsla { a: 1.0, ..base_color };
                             badges.push(
                                 div()
                                     .id(("md-canvas-badge", idx))
                                     .absolute()
-                                    .left(next_x)
+                                    .left(next_x.min(right_limit))
                                     .top(rel_y)
                                     .size(px(14.))
                                     .flex()

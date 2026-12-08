@@ -1,6 +1,8 @@
 //! Annotation placement and records shared by the editor, PDF viewer, and AI tools.
 
 mod sidecar;
+#[cfg(test)]
+mod tests;
 pub mod ui;
 
 pub use sidecar::{annotations_store_path, load_annotations, relocate_annotations, save_annotations, try_load_annotations};
@@ -46,6 +48,13 @@ impl AnnotationItem {
     pub fn has_note(&self) -> bool {
         self.is_note || !self.comment.is_empty()
     }
+}
+
+/// Canvas anchors outlive deleted PDF marks. Keep new IDs independent of the
+/// current mark list and within the exact integer range of the JS tool host.
+pub fn new_pdf_mark_id() -> u64 {
+    const PREFIX: u64 = 1 << 52;
+    (uuid::Uuid::new_v4().as_u128() as u64 & (PREFIX - 1)) | PREFIX
 }
 
 /// 5 fluorescent highlight colors (name, hex string for Markdown `<mark>`, RGB hex for UI).

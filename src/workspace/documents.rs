@@ -745,6 +745,7 @@ impl Workspace {
         self.documents.clear_reading_focus_for(path);
         if files::is_canvas(path) {
             self.refresh_active_canvas_backlinks();
+            self.push_canvas_backlinks_to_open_panes(cx);
         }
         self.mark_database_dirty(cx);
     }
@@ -1112,10 +1113,8 @@ impl Workspace {
         match kind {
             FileKind::Pdf if !self.documents.pdf_panes.contains_key(key) => {
                 let pane = self.new_pdf_pane(full, window, cx);
-                if let Some(db_path) = self.metadata_db_path() {
-                    let links = crate::canvas::index::backlinks_for(&db_path, &key.path);
-                    pane.update(cx, |pane, cx| pane.set_canvas_backlinks(links, cx));
-                }
+                let links = self.canvas_backlinks_for_source(&key.path, cx);
+                pane.update(cx, |pane, cx| pane.set_canvas_backlinks(links, cx));
                 self.documents.pdf_panes.insert(key.clone(), pane);
             }
             FileKind::Html if !self.documents.html_panes.contains_key(key) => {
@@ -1254,7 +1253,6 @@ impl Workspace {
                 CanvasEvent::Change(next_text) => {
                     if pane.read(cx).is_current_draft(next_text) {
                         app.edit_canvas_document(&file, next_text.clone(), cx);
-                        app.sync_canvas_index_from_text(&file, next_text, cx);
                     }
                 }
                 CanvasEvent::Focus => {
@@ -1300,14 +1298,7 @@ impl Workspace {
                         drag.preview.clone()
                     };
                     pane.update(cx, |pane, cx| {
-                        pane.add_anchor_node_at(
-                            world_pos.0,
-                            world_pos.1,
-                            note,
-                            anchor,
-                            None,
-                            cx,
-                        );
+                        pane.add_anchor_node(note, anchor, Some(*world_pos), cx);
                     });
                     let canvas_name = full
                         .file_name()
@@ -1528,10 +1519,8 @@ impl Workspace {
             cx.notify();
         })
         .detach();
-        if let Some(db_path) = self.metadata_db_path() {
-            let links = crate::canvas::index::backlinks_for(&db_path, path);
-            pane.update(cx, |pane, cx| pane.set_canvas_backlinks(links, cx));
-        }
+        let links = self.canvas_backlinks_for_source(path, cx);
+        pane.update(cx, |pane, cx| pane.set_canvas_backlinks(links, cx));
         self.documents.markdown_panes.insert(
             PaneKey::new(path, if reading { PaneRole::Reading } else { PaneRole::Tab }),
             pane,

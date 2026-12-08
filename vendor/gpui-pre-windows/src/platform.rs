@@ -946,8 +946,8 @@ impl Platform for WindowsPlatform {
         let path = path.to_path_buf();
         self.background_executor()
             .spawn(async move {
-                open_target_in_explorer(&path)
-                    .with_context(|| format!("Revealing path {} in explorer", path.display()))
+                reveal_target(&path)
+                    .with_context(|| format!("Revealing path {} in file manager", path.display()))
                     .log_err();
             })
             .detach();
@@ -1686,45 +1686,26 @@ fn open_target(target: impl AsRef<OsStr>) -> Result<()> {
     }
 }
 
-fn open_target_in_explorer(target: &Path) -> Result<()> {
-    let dir = target.parent().context("No parent folder found")?;
-    let desktop = unsafe { SHGetDesktopFolder()? };
-
-    let mut dir_item = std::ptr::null_mut();
-    unsafe {
-        desktop.ParseDisplayName(
-            HWND::default(),
-            None,
-            &HSTRING::from(dir),
-            None,
-            &mut dir_item,
-            std::ptr::null_mut(),
-        )?;
-    }
-
-    let mut file_item = std::ptr::null_mut();
-    unsafe {
-        desktop.ParseDisplayName(
-            HWND::default(),
-            None,
-            &HSTRING::from(target),
-            None,
-            &mut file_item,
-            std::ptr::null_mut(),
-        )?;
-    }
-
-    let highlight = [file_item as *const _];
-    unsafe { SHOpenFolderAndSelectItems(dir_item as _, Some(&highlight), 0) }.or_else(|err| {
-        if err.code().0 == ERROR_FILE_NOT_FOUND.0 as i32 {
-            // On some systems, the above call mysteriously fails with "file not
-            // found" even though the file is there.  In these cases, ShellExecute()
-            // seems to work as a fallback (although it won't select the file).
+fn reveal_target(target: &Path) -> Result<()> {
+    let target = std::path::absolute(target)?;
+    let _apartment = crate::dialog::Apartment::new()?;
+    let Some(dir) = target.parent() else {
+        return open_target(target);
+    };
+    let mut item = std::ptr::null_mut();
+    let result = unsafe {
+        SHParseDisplayName(&HSTRING::from(target.as_path()), None, &mut item, 0, None)?;
+        // With no child list the Shell selects the absolute PIDL in its parent.
+        let result = SHOpenFolderAndSelectItems(item, None, 0);
+        CoTaskMemFree(Some(item.cast()));
+        result
+    };
+    match result {
+        Err(error) if error.code() == HRESULT::from_win32(ERROR_FILE_NOT_FOUND.0) => {
             open_target(dir).context("Opening target parent folder")
-        } else {
-            Err(anyhow::anyhow!("Can not open target path: {}", err))
         }
-    })
+        result => result.map_err(Into::into),
+    }
 }
 
 fn file_open_dialog(

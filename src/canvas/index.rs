@@ -252,30 +252,44 @@ pub(crate) fn visit_active_links(
 }
 
 pub fn backlinks_for(db_path: &Path, target_path: &str) -> Vec<CanvasBacklink> {
+    backlinks_for_targets(db_path, [target_path])
+        .remove(target_path)
+        .unwrap_or_default()
+}
+
+pub fn backlinks_for_targets<'a>(
+    db_path: &Path,
+    targets: impl IntoIterator<Item = &'a str>,
+) -> std::collections::BTreeMap<&'a str, Vec<CanvasBacklink>> {
     let Ok(Some(conn)) = open_links_db(db_path, false) else {
-        return Vec::new();
+        return Default::default();
     };
-    let normalized = target_path.replace('\\', "/");
     let Ok(mut stmt) = conn.prepare(
         "SELECT canvas_path, node_id, anchor_kind, label, anchor_ref
          FROM canvas_links
          WHERE target_path = ?1 AND trash_id = ''
          ORDER BY canvas_path, node_id",
     ) else {
-        return Vec::new();
+        return Default::default();
     };
-    let Ok(rows) = stmt.query_map([normalized], |row| {
-        Ok(CanvasBacklink {
-            canvas_path: row.get(0)?,
-            node_id: row.get(1)?,
-            anchor_kind: row.get(2)?,
-            label: row.get(3)?,
-            anchor_ref: row.get(4)?,
+    targets
+        .into_iter()
+        .filter_map(|target| {
+            let normalized = target.replace('\\', "/");
+            let rows = stmt
+                .query_map([normalized], |row| {
+                    Ok(CanvasBacklink {
+                        canvas_path: row.get(0)?,
+                        node_id: row.get(1)?,
+                        anchor_kind: row.get(2)?,
+                        label: row.get(3)?,
+                        anchor_ref: row.get(4)?,
+                    })
+                })
+                .ok()?;
+            Some((target, rows.filter_map(Result::ok).collect()))
         })
-    }) else {
-        return Vec::new();
-    };
-    rows.filter_map(Result::ok).collect()
+        .collect()
 }
 
 /// Moves index keys when canvas files move. Target paths follow the saved canvas contents.
@@ -417,13 +431,25 @@ mod tests {
                 line_hint: Some(2),
             },
         ));
+        doc.nodes.push(CanvasNode::new_anchor(
+            "n-md-repeat", 0.0, 0.0, "",
+            KnowledgeAnchor::MarkdownQuote {
+                path: "notes/intro.md".into(),
+                quote: "Core insight".into(),
+                occurrence: 1,
+                heading_path: vec![],
+                line_hint: Some(5),
+            },
+        ));
         sync_canvas_links(&db, "maps/board.canvas", &doc).unwrap();
-        let pdf_links = backlinks_for(&db, "papers/viki.pdf");
+        let links = backlinks_for_targets(&db, ["papers/viki.pdf", "notes/intro.md"]);
+        let pdf_links = &links["papers/viki.pdf"];
         assert_eq!(pdf_links.len(), 1);
         assert_eq!(pdf_links[0].anchor_ref, "pdf_ann:42");
-        let md_links = backlinks_for(&db, "notes/intro.md");
-        assert_eq!(md_links.len(), 1);
-        assert_eq!(md_links[0].anchor_ref, "md_quote:Core insight");
+        let md_links = &links["notes/intro.md"];
+        assert_eq!(md_links.len(), 2);
+        assert_eq!(md_links[0].anchor_ref, "md_quote_at:0:Core insight");
+        assert_eq!(md_links[1].anchor_ref, "md_quote_at:1:Core insight");
     }
 
     #[test]

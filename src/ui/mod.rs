@@ -1,4 +1,6 @@
 //! Shared Lucide controls use the same restrained icon treatment as Folio's web UI.
+#[cfg(test)]
+mod appearance_tests;
 mod input;
 mod menu;
 mod surface;
@@ -615,6 +617,35 @@ pub(crate) fn control_sized(
     icon_size: f32,
 ) -> Stateful<Div> {
     let palette = crate::theme::palette();
+    control_sized_with_hover(id, name, box_size, icon_size, move |s| {
+        s.bg(gpui_kit::rgb(palette.hover))
+            .text_color(gpui_kit::rgb(palette.text))
+    })
+}
+
+pub(crate) fn control_sized_with_hover(
+    id: impl Into<ElementId>,
+    name: IconName,
+    box_size: f32,
+    icon_size: f32,
+    hover: impl FnOnce(StyleRefinement) -> StyleRefinement,
+) -> Stateful<Div> {
+    let palette = crate::theme::palette();
+    control_sized_base(id, name, box_size, icon_size)
+        .hover(hover)
+        .active(move |s| {
+            s.bg(gpui_kit::rgb(palette.pressed))
+                .text_color(gpui_kit::rgb(palette.text))
+                .shadow(inset_press(0.10))
+        })
+}
+
+pub(crate) fn control_sized_base(
+    id: impl Into<ElementId>,
+    name: IconName,
+    box_size: f32,
+    icon_size: f32,
+) -> Stateful<Div> {
     div()
         .id(id)
         .size(px(box_size))
@@ -624,13 +655,7 @@ pub(crate) fn control_sized(
         .justify_center()
         .rounded(px(6.))
         .cursor_pointer()
-        .text_color(gpui_kit::rgb(palette.muted))
-        .hover(move |s| s.bg(gpui_kit::rgb(palette.hover)).text_color(gpui_kit::rgb(palette.text)))
-        .active(move |s| {
-            s.bg(gpui_kit::rgb(palette.pressed))
-                .text_color(gpui_kit::rgb(palette.text))
-                .shadow(inset_press(0.10))
-        })
+        .text_color(gpui_kit::rgb(crate::theme::palette().muted))
         .child(icon(name).size(px(icon_size)))
 }
 

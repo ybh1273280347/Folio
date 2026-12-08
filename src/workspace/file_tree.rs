@@ -2,7 +2,7 @@
 
 use super::{
     BORDER, MUTED, Workspace, FindFile, CopyFilePath, PasteToFileTree,
-    DeleteFileTreeItem, button, reveal_path,
+    DeleteFileTreeItem, button,
     dialogs::{Dialog, DialogButtons},
 };
 use crate::{
@@ -1961,9 +1961,9 @@ impl Workspace {
                             let tag_path = tag_path.clone();
                             menu.min_w(px(176.))
                                 .item(
-                                    FolioMenuItem::new(crate::i18n::workspace::MENU_REVEAL_IN_EXPLORER.get())
+                                    FolioMenuItem::new(crate::i18n::workspace::MENU_REVEAL_IN_FILE_MANAGER.get())
                                         .icon(IconName::FolderOpen)
-                                        .on_click(move |_, _, cx| reveal_path(&reveal, cx)),
+                                        .on_click(move |_, _, cx| cx.reveal_path(&reveal)),
                                 )
                                 .item(
                                     FolioMenuItem::new(crate::i18n::workspace::MENU_COPY_FULL_PATH.get())
@@ -2185,9 +2185,9 @@ impl Workspace {
                                 )
                                 .separator()
                                 .item(
-                                    FolioMenuItem::new(crate::i18n::workspace::MENU_REVEAL_IN_EXPLORER.get())
+                                    FolioMenuItem::new(crate::i18n::workspace::MENU_REVEAL_IN_FILE_MANAGER.get())
                                         .icon(IconName::FolderOpen)
-                                        .on_click(move |_, _, cx| reveal_path(&full, cx)),
+                                        .on_click(move |_, _, cx| cx.reveal_path(&full)),
                                 )
                                 .item(
                                     FolioMenuItem::new(crate::i18n::workspace::MENU_BATCH_FOLDER_TAGS.get())
@@ -2447,9 +2447,9 @@ impl Workspace {
                         let tag_path = rename.clone();
                         menu.min_w(px(184.))
                             .item(
-                                FolioMenuItem::new(crate::i18n::workspace::MENU_REVEAL_IN_EXPLORER.get())
+                                FolioMenuItem::new(crate::i18n::workspace::MENU_REVEAL_IN_FILE_MANAGER.get())
                                     .icon(IconName::FolderOpen)
-                                    .on_click(move |_, _, cx| reveal_path(&reveal, cx)),
+                                    .on_click(move |_, _, cx| cx.reveal_path(&reveal)),
                             )
                             .item(
                                 FolioMenuItem::new(crate::i18n::workspace::MENU_COPY_FULL_PATH.get())

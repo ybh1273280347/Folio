@@ -101,6 +101,9 @@ impl DocumentBuffer {
 }
 
 #[cfg(test)]
+mod char_count_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
 
