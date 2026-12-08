@@ -97,19 +97,6 @@ pub const FM_ADD_PROPERTY: BiText = BiText::new("添加属性", "Add property");
 pub const FM_ADD_ITEM_PLACEHOLDER: BiText = BiText::new("添加…", "Add…");
 pub const FM_KEY_PLACEHOLDER: BiText = BiText::new("属性名", "Property name");
 
-pub fn link_tooltip_click(is_mac: bool, is_anchor: bool) -> String {
-    match (locale(), is_mac, is_anchor) {
-        (Locale::ZhCn, true, true) => "Cmd+左键 跳转".into(),
-        (Locale::ZhCn, true, false) => "Cmd+左键 打开".into(),
-        (Locale::ZhCn, false, true) => "Ctrl+左键 跳转".into(),
-        (Locale::ZhCn, false, false) => "Ctrl+左键 打开".into(),
-        (Locale::En, true, true) => "Cmd+Click to jump".into(),
-        (Locale::En, true, false) => "Cmd+Click to open".into(),
-        (Locale::En, false, true) => "Ctrl+Click to jump".into(),
-        (Locale::En, false, false) => "Ctrl+Click to open".into(),
-    }
-}
-
 pub const FIND_CASE_SENSITIVE: BiText = BiText::new("区分大小写", "Match Case");
 pub const FIND_WHOLE_WORD: BiText = BiText::new("全字匹配", "Match Whole Word");
 pub const FIND_TOGGLE_REPLACE: BiText = BiText::new("替换 (Ctrl+H)", "Replace (Ctrl+H)");

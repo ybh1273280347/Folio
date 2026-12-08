@@ -641,8 +641,6 @@ pub enum PopoverDirection {
     Down,
     /// Opens upward from its anchor (slides from +5px to 0).
     Up,
-    /// Pure opacity fade without spatial offset.
-    Fade,
 }
 
 /// Shared 140ms ease-out-quint entrance for anchored popovers and floating cards.
@@ -657,18 +655,12 @@ pub fn popover_enter<E: Styled + IntoElement + 'static>(
     let start_y = match direction {
         PopoverDirection::Down => -5.0,
         PopoverDirection::Up => 5.0,
-        PopoverDirection::Fade => 0.0,
     };
     element.relative().with_animation(
         id,
         Animation::new(std::time::Duration::from_millis(140)).with_easing(ease_out_quint()),
         move |el, t| {
-            let el = el.opacity(t);
-            if start_y == 0.0 {
-                el
-            } else {
-                el.top(px(start_y * (1.0 - t)))
-            }
+            el.opacity(t).top(px(start_y * (1.0 - t)))
         },
     )
 }
