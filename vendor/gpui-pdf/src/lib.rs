@@ -668,11 +668,11 @@ pub type TranslateSelectionFn = Rc<dyn Fn(String, &mut Window, &mut gpui::App)>;
 pub type ClearHighlightFn =
     Rc<dyn Fn(usize, Vec<NormRect>, Option<NormRect>, &mut Window, &mut gpui::App)>;
 
-/// Invoked when the user sends the current selection directly to a canvas without creating
-/// a highlight or annotation: `(page, quote, rects, region, window, cx)`. (`markup` feature.)
+/// Invoked when the user sends the current selection to a canvas:
+/// `(page, quote, occurrence, rects, region, window, cx)`. (`markup` feature.)
 #[cfg(feature = "markup")]
 pub type SendToCanvasFn =
-    Rc<dyn Fn(usize, String, Vec<NormRect>, Option<NormRect>, &mut Window, &mut gpui::App)>;
+    Rc<dyn Fn(usize, String, usize, Vec<NormRect>, Option<NormRect>, &mut Window, &mut gpui::App)>;
 
 #[cfg(feature = "markup")]
 fn rects_overlap(a: NormRect, b: NormRect) -> bool {
@@ -2838,7 +2838,8 @@ impl Render for PdfView {
                             };
                             let hover_color = Hsla { a: 1.0, ..base_color };
                             let badge_top = ((r.y + r.h) * disp_h - 12.).max(2.);
-                            let mut next_left = ((r.x + r.w) * page_width + 2.).min(page_width - 16.);
+                            let right_limit = page_width - if h.has_note && h.has_canvas { 31. } else { 16. };
+                            let mut next_left = ((r.x + r.w) * page_width + 2.).min(right_limit).max(0.);
                             if h.has_note {
                                 slot = slot.child(
                                     div()
@@ -2860,7 +2861,7 @@ impl Render for PdfView {
                                             }
                                         })),
                                 );
-                                next_left = (next_left + 15.).min(page_width - 16.);
+                                next_left += 15.;
                             }
                             if h.has_canvas {
                                 slot = slot.child(
@@ -2908,6 +2909,7 @@ impl Render for PdfView {
                         _ => None,
                     };
                     let has_text = selection.as_ref().is_some_and(|selected| !selected.quote.trim().is_empty());
+                    let occurrence = selection.as_ref().map_or(0, |selected| selected.occurrence);
                     let rects = selection.map_or_else(
                         || if is_box { vec![box_rect] } else { Vec::new() },
                         |selected| selected.rects,
@@ -3117,6 +3119,7 @@ impl Render for PdfView {
                                     send_canvas(
                                         pg,
                                         quote,
+                                        occurrence,
                                         canvas_rects.clone(),
                                         canvas_region,
                                         window,

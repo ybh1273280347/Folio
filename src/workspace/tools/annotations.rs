@@ -136,7 +136,11 @@ impl Workspace {
         // rather than a snapshot taken before another session or manual annotation committed.
         let mut items = annotations::try_load_annotations(path)?;
         if let Some(existing) = annotations::existing(&items, &prepared, path)? { return Ok(existing); }
-        prepared.item.id = items.iter().map(|item| item.id).max().unwrap_or(0) + 1;
+        prepared.item.id = if prepared.markdown.is_some() {
+            items.iter().map(|item| item.id).max().unwrap_or(0) + 1
+        } else {
+            annotations::new_pdf_mark_id()
+        };
         if let Some(text) = &prepared.markdown
             && !self.save_markdown_snapshot(path, open_key.as_deref(), text, &expected_revision, None, window, cx)?
         {

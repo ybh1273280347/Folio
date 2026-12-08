@@ -37,7 +37,10 @@ impl Workspace {
     }
 
     /// Backfills canvases once per project visit. Saves and the file watcher maintain the index afterward.
-    pub(in crate::workspace) fn ensure_project_canvas_links(&mut self) -> Result<(), String> {
+    pub(in crate::workspace) fn ensure_project_canvas_links(
+        &mut self,
+        cx: &mut Context<Self>,
+    ) -> Result<(), String> {
         if self.documents.canvas_links_indexed {
             return Ok(());
         }
@@ -60,6 +63,7 @@ impl Workspace {
         }
         self.documents.canvas_links_indexed = true;
         self.refresh_active_canvas_backlinks();
+        self.push_canvas_backlinks_to_open_panes(cx);
         Ok(())
     }
 
@@ -110,14 +114,48 @@ impl Workspace {
         let Some(db_path) = self.metadata_db_path() else {
             return;
         };
+        let targets: BTreeSet<_> = self.documents.pdf_panes.keys()
+            .chain(self.documents.markdown_panes.keys())
+            .map(|key| key.path.as_str())
+            .collect();
+        if targets.is_empty() {
+            return;
+        }
+        let links = canvas_index::backlinks_for_targets(&db_path, targets);
         for (key, pane) in &self.documents.pdf_panes {
-            let links = canvas_index::backlinks_for(&db_path, &key.path);
-            pane.update(cx, |pane, cx| pane.set_canvas_backlinks(links, cx));
+            let entries = links.get(key.path.as_str()).cloned().unwrap_or_default();
+            pane.update(cx, |pane, cx| pane.set_canvas_backlinks(entries, cx));
         }
         for (key, pane) in &self.documents.markdown_panes {
-            let links = canvas_index::backlinks_for(&db_path, &key.path);
-            pane.update(cx, |pane, cx| pane.set_canvas_backlinks(links, cx));
+            let entries = links.get(key.path.as_str()).cloned().unwrap_or_default();
+            pane.update(cx, |pane, cx| pane.set_canvas_backlinks(entries, cx));
         }
+    }
+
+    pub(super) fn canvas_backlinks_for_source(
+        &mut self,
+        path: &str,
+        cx: &mut Context<Self>,
+    ) -> Vec<CanvasBacklink> {
+        let Some(db_path) = self.metadata_db_path() else {
+            return Vec::new();
+        };
+        let links = canvas_index::backlinks_for(&db_path, path);
+        // Legacy rows lack either the Markdown ordinal or the entire anchor reference.
+        if !self.documents.canvas_links_indexed
+            && self.projects.directory().is_some()
+            && links.iter().any(|link| {
+                link.anchor_ref.starts_with("md_quote:")
+                    || (link.anchor_ref.is_empty()
+                        && matches!(link.anchor_kind.as_str(), "quote" | "pdf-ann"))
+            })
+        {
+            match self.ensure_project_canvas_links(cx) {
+                Ok(()) => return canvas_index::backlinks_for(&db_path, path),
+                Err(error) => self.report(error, cx),
+            }
+        }
+        links
     }
 
     pub(in crate::workspace) fn open_canvas_backlink(
@@ -134,10 +172,11 @@ impl Workspace {
         }
         // If this canvas is already open side-by-side in a reading split, focus it in place
         // instead of replacing the source document tab.
-        if let Some(pane) = self
+        if !self.zen_mode && let Some(pane) = self
             .documents
             .canvas_panes
             .get(&PaneKey::reading(&backlink.canvas_path))
+            .filter(|_| self.documents.reading_panes.contains(&backlink.canvas_path))
             .cloned()
         {
             let node_id = backlink.node_id.clone();
@@ -330,7 +369,7 @@ impl Workspace {
             preview
         };
         canvas_pane.update(cx, |pane, cx| {
-            pane.add_anchor_node(node_note, anchor, cx);
+            pane.add_anchor_node(node_note, anchor, None, cx);
         });
         let canvas_name = Path::new(&file.path)
             .file_name()
@@ -787,5 +826,6 @@ impl Workspace {
             }
         }
         self.refresh_active_canvas_backlinks();
+        self.push_canvas_backlinks_to_open_panes(cx);
     }
 }

@@ -529,10 +529,11 @@ pub struct MarkdownPane {
     // Annotations (Chrome-style highlights & comments)
     annotations: Vec<AnnotationItem>,
     canvas_backlinks: Vec<crate::canvas::CanvasBacklink>,
+    canvas_highlight_ends: Option<(u64, Vec<(BlockPosition, usize)>)>,
     annotation_order: RefCell<Option<(u64, Vec<usize>)>>,
     active_annotation_id: Option<u64>,
     editing_popover_annotation: bool,
-    active_highlight_span: Option<(BlockId, std::ops::Range<usize>, String)>,
+    active_highlight_span: Option<(BlockId, Range<usize>, String, usize)>,
     selected_annotation_id: Option<u64>,
     editing_drawer_annotation_id: Option<u64>,
     annotation_list_focus: FocusHandle,
@@ -1118,9 +1119,13 @@ impl MarkdownPane {
                         pane.link_edit = None;
                         // If caret landed on an existing <mark> highlight, open either its saved
                         // annotation popover or a lightweight highlight card (matching PDF).
-                        if let Some((block, range, quote)) = editor.read(cx).highlight_at_caret() {
+                        if let Some((block, range, quote, occurrence)) =
+                            editor.read(cx).highlight_at_caret()
+                        {
                             if let Some(existing) =
-                                pane.annotations.iter().find(|a| a.quote == quote).cloned()
+                                pane.annotations.iter().find(|a| {
+                                    a.quote == quote && a.occurrence == occurrence
+                                }).cloned()
                             {
                                 pane.active_highlight_span = None;
                                 if pane.active_annotation_id != Some(existing.id) {
@@ -1136,7 +1141,7 @@ impl MarkdownPane {
                                 }
                             } else {
                                 pane.active_annotation_id = None;
-                                pane.active_highlight_span = Some((block, range, quote));
+                                pane.active_highlight_span = Some((block, range, quote, occurrence));
                             }
                         } else {
                             pane.active_annotation_id = None;
@@ -1355,6 +1360,7 @@ impl MarkdownPane {
             annotation_order: RefCell::default(),
             active_annotation_id: None,
             canvas_backlinks: Vec::new(),
+            canvas_highlight_ends: None,
             editing_popover_annotation: false,
             active_highlight_span: None,
             selected_annotation_id: None,
@@ -2041,13 +2047,15 @@ impl MarkdownPane {
 
     pub fn set_canvas_backlinks(
         &mut self,
-        links: Vec<crate::canvas::CanvasBacklink>,
+        mut links: Vec<crate::canvas::CanvasBacklink>,
         cx: &mut Context<Self>,
     ) {
+        links.retain(|link| link.anchor_ref.starts_with("md_quote_at:"));
         if self.canvas_backlinks == links {
             return;
         }
         self.canvas_backlinks = links;
+        self.canvas_highlight_ends = None;
         cx.notify();
     }
 
@@ -3176,7 +3184,7 @@ impl MarkdownPane {
         self.visual_editor.update(cx, |editor, cx| {
             // A caret inside a highlight targets the whole marked span; an
             // explicit selection continues to target only the selected text.
-            if let Some((block, range, _)) = editor.highlight_at_caret() {
+            if let Some((block, range)) = editor.highlight_span_at_caret() {
                 editor.set_selection(BlockSelection::Text {
                     anchor: BlockPosition::new(block, range.start),
                     head: BlockPosition::new(block, range.end),
@@ -5621,7 +5629,7 @@ impl MarkdownPane {
         }
 
         // Pure <mark> highlight without a saved note: lightweight card matching PDF.
-        let (block, range, quote) = self.active_highlight_span.clone()?;
+        let (block, range, quote, occurrence) = self.active_highlight_span.clone()?;
         let active_mark_hex = self
             .visual_editor
             .read(cx)
@@ -5707,7 +5715,7 @@ impl MarkdownPane {
                                         anchor: crate::canvas::KnowledgeAnchor::MarkdownQuote {
                                             path: self.path.to_string_lossy().into_owned(),
                                             quote: quote_for_canvas.clone(),
-                                            occurrence: 0,
+                                            occurrence,
                                             heading_path: Vec::new(),
                                             line_hint: None,
                                         },
@@ -5722,7 +5730,7 @@ impl MarkdownPane {
                                     pane.active_highlight_span = None;
                                     cx.emit(MarkdownEvent::SendToCanvas {
                                         quote: quote_for_canvas.clone(),
-                                        occurrence: 0,
+                                        occurrence,
                                         heading_path,
                                         line_hint,
                                     });

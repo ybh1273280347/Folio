@@ -42,7 +42,7 @@ impl Workspace {
         self.tool_project(request).map_err(graph_project_failure)?;
         let query: GraphQuery = serde_json::from_value(request.arguments.clone())
             .map_err(|error| Failure::new("invalid_request", error.to_string()))?;
-        self.ensure_project_canvas_links().map_err(|error| Failure::new("graph_index_failed", error))?;
+        self.ensure_project_canvas_links(cx).map_err(|error| Failure::new("graph_index_failed", error))?;
         let db_path = self.metadata_db_path();
         let files = self.tree.files().to_vec();
         let tags = self.tags.snapshot().clone();

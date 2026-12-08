@@ -377,14 +377,10 @@ impl CanvasNode {
             return None;
         }
         if let Some(excerpt) = self.excerpt_body() {
-            let legacy_preview: String = excerpt
-                .lines()
-                .next()
-                .unwrap_or("")
-                .chars()
-                .take(120)
-                .collect();
-            if note == excerpt || (!legacy_preview.is_empty() && note == legacy_preview.trim()) {
+            let first_line = excerpt.lines().next().unwrap_or("");
+            let preview_end = first_line.char_indices().nth(120)
+                .map_or(first_line.len(), |(offset, _)| offset);
+            if note == excerpt || note == first_line[..preview_end].trim() {
                 return None;
             }
         }

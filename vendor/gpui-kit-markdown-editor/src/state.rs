@@ -1557,8 +1557,8 @@ impl BlockEditorState {
     }
 
     /// Window-space end-caret bounds for every `<mark>` highlight span currently
-    /// laid out in the visible viewport, returning `(quote, end_bounds)`.
-    pub fn visible_highlight_end_bounds(&self) -> Vec<(String, Bounds<Pixels>)> {
+    /// laid out in the visible viewport, returning its quote, end position and bounds.
+    pub fn visible_highlight_end_bounds(&self) -> Vec<(String, BlockPosition, Bounds<Pixels>)> {
         let frame = self.frame.borrow();
         let width = self.style.caret_width();
         let mut out = Vec::new();
@@ -1585,11 +1585,11 @@ impl BlockEditorState {
                 let (expanded, _, _) =
                     BlockEditorModel::expand_inline_plain(&inline.slice(range.clone()));
                 let quote = expanded.trim().to_string();
+                let end = BlockPosition::new(block, range.end);
                 if !quote.is_empty()
-                    && let Some(bounds) =
-                        frame.caret_bounds(BlockPosition::new(block, range.end), width)
+                    && let Some(bounds) = frame.caret_bounds(end, width)
                 {
-                    out.push((quote, bounds));
+                    out.push((quote, end, bounds));
                 }
                 ix += 1;
             }
@@ -1597,6 +1597,11 @@ impl BlockEditorState {
         out
     }
 
+    pub fn highlighted_end_bounds(&self, end: BlockPosition) -> Option<Bounds<Pixels>> {
+        let bounds = self.frame.borrow().caret_bounds(end, self.style.caret_width())?;
+        self.model.doc.inline(end.block)?.mark_before(end.offset)?.highlight?;
+        Some(bounds)
+    }
 }
 
 impl BlockEditorModel {
@@ -1682,36 +1687,9 @@ impl BlockEditorState {
             return None;
         }
         if anchor.block == head.block {
-            let block = anchor.block;
             let lo = anchor.offset.min(head.offset);
             let hi = anchor.offset.max(head.offset);
-            let (quote, range) = if let Some(inline) = self.model.doc.inline(block)
-                && inline.text()[lo..hi].contains(super::inline::ATOM_CHAR)
-            {
-                let (expanded, starts, ends) = BlockEditorModel::expand_inline_plain(&inline.slice(lo..hi));
-                let trimmed_start = expanded.trim_start();
-                let quote = trimmed_start.trim_end();
-                if quote.is_empty() {
-                    return None;
-                }
-                let start = expanded.len() - trimmed_start.len();
-                let range = lo + starts[start]..lo + ends[start + quote.len()];
-                (quote.to_owned(), range)
-            } else {
-                let text = &self.model.doc.leaf_text(block)?[lo..hi];
-                let trimmed_start = text.trim_start();
-                let quote = trimmed_start.trim_end();
-                let start = lo + text.len() - trimmed_start.len();
-                (quote.to_owned(), start..start + quote.len())
-            };
-            // Rank the actual selected range with the same overlapping matches as jump.
-            return self.model
-                .find_quote_match(&quote, |index, candidate| {
-                    (candidate.start == BlockPosition::new(block, range.start)
-                        && candidate.end == BlockPosition::new(block, range.end))
-                        .then_some(index)
-                })
-                .map(|index| (quote, index));
+            return self.quote_and_occurrence_in_span(anchor.block, lo..hi);
         }
         let doc = &self.model.doc;
         let selected = doc.resolve_selection(&self.model.selection).ok()?;
@@ -1728,6 +1706,40 @@ impl BlockEditorState {
             // serialize whole. Keep the existing default ordinal for those excerpts.
             .unwrap_or(0);
         Some((quote, occurrence))
+    }
+
+    fn quote_and_occurrence_in_span(
+        &self,
+        block: BlockId,
+        Range { start: lo, end: hi }: Range<usize>,
+    ) -> Option<(String, usize)> {
+        let (quote, range) = if let Some(inline) = self.model.doc.inline(block)
+            && inline.text()[lo..hi].contains(super::inline::ATOM_CHAR)
+        {
+            let (expanded, starts, ends) = BlockEditorModel::expand_inline_plain(&inline.slice(lo..hi));
+            let trimmed_start = expanded.trim_start();
+            let quote = trimmed_start.trim_end();
+            if quote.is_empty() {
+                return None;
+            }
+            let start = expanded.len() - trimmed_start.len();
+            let range = lo + starts[start]..lo + ends[start + quote.len()];
+            (quote.to_owned(), range)
+        } else {
+            let text = &self.model.doc.leaf_text(block)?[lo..hi];
+            let trimmed_start = text.trim_start();
+            let quote = trimmed_start.trim_end();
+            let start = lo + text.len() - trimmed_start.len();
+            (quote.to_owned(), start..start + quote.len())
+        };
+        // Rank the actual selected range with the same overlapping matches as jump.
+        self.model
+            .find_quote_match(&quote, |index, candidate| {
+                (candidate.start == BlockPosition::new(block, range.start)
+                    && candidate.end == BlockPosition::new(block, range.end))
+                    .then_some(index)
+            })
+            .map(|index| (quote, index))
     }
 
     /// Reveal a saved quote in the current document. A uniquely highlighted
@@ -3855,8 +3867,14 @@ impl BlockEditorState {
         self.link_range_at_caret().map(|(_, _, url)| url)
     }
 
-    /// If the caret is inside a `<mark>` highlight span, returns `(block_id, byte_range, text)`.
-    pub fn highlight_at_caret(&self) -> Option<(BlockId, Range<usize>, String)> {
+    /// If the caret is inside a highlight, return the span and its saved quote identity.
+    pub fn highlight_at_caret(&self) -> Option<(BlockId, Range<usize>, String, usize)> {
+        let (block, range) = self.highlight_span_at_caret()?;
+        let (quote, occurrence) = self.quote_and_occurrence_in_span(block, range.clone())?;
+        Some((block, range, quote, occurrence))
+    }
+
+    pub fn highlight_span_at_caret(&self) -> Option<(BlockId, Range<usize>)> {
         let head = match &self.model.selection {
             BlockSelection::Text { anchor, head } if anchor == head => *head,
             _ => return None,
@@ -3876,10 +3894,7 @@ impl BlockEditorState {
         while hi + 1 < pieces.len() && pieces[hi + 1].1 {
             hi += 1;
         }
-        let range = pieces[lo].0.start..pieces[hi].0.end;
-        let (expanded, _, _) = BlockEditorModel::expand_inline_plain(&inline.slice(range.clone()));
-        let quote = expanded.trim().to_string();
-        (!quote.is_empty()).then_some((head.block, range, quote))
+        Some((head.block, pieces[lo].0.start..pieces[hi].0.end))
     }
 
     fn link_range_at_caret(&self) -> Option<(BlockId, Range<usize>, SharedString)> {

@@ -126,13 +126,15 @@ impl KnowledgeAnchor {
     /// individual PDF annotations or Markdown highlights back to canvas nodes.
     pub fn anchor_ref(&self) -> String {
         match self {
-            Self::PdfAnnotation { annotation_id, .. } => format!("pdf_ann:{annotation_id}"),
-            Self::MarkdownQuote { quote, .. } => {
+            Self::PdfAnnotation { annotation_id, .. } if *annotation_id != 0 => {
+                format!("pdf_ann:{annotation_id}")
+            }
+            Self::MarkdownQuote { quote, occurrence, .. } => {
                 let trimmed = quote.trim();
                 if trimmed.is_empty() {
                     String::new()
                 } else {
-                    format!("md_quote:{trimmed}")
+                    format!("md_quote_at:{occurrence}:{trimmed}")
                 }
             }
             _ => String::new(),

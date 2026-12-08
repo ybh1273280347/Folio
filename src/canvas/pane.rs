@@ -43,9 +43,8 @@ use gpui_kit::{
     *,
 };
 use std::{
-    cell::Cell,
+    cell::{Cell, RefCell},
     collections::{BTreeSet, HashMap},
-    hash::{DefaultHasher, Hash, Hasher},
     path::{Path, PathBuf},
     rc::Rc,
     time::Duration,
@@ -103,7 +102,7 @@ pub struct CanvasExcerptDragView {
 impl CanvasExcerptDragView {
     pub fn new(drag: &CanvasExcerptDrag) -> Self {
         Self {
-            preview: drag.preview.clone(),
+            preview: drag.preview.chars().take(72).collect(),
         }
     }
 }
@@ -112,7 +111,6 @@ impl Render for CanvasExcerptDragView {
     fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
         let palette = active_palette();
         let accent = gpui_kit::rgb(palette.accent);
-        let snippet: String = self.preview.chars().take(72).collect();
         div()
             .w(px(230.))
             .px_3()
@@ -140,10 +138,10 @@ impl Render for CanvasExcerptDragView {
                     .text_xs()
                     .line_height(relative(1.45))
                     .text_color(gpui_kit::rgb(palette.text))
-                    .child(if snippet.is_empty() {
+                    .child(if self.preview.is_empty() {
                         "拖入画布创建摘录".to_owned()
                     } else {
-                        snippet
+                        self.preview.clone()
                     }),
             )
     }
@@ -197,11 +195,12 @@ pub struct CanvasPane {
     editing_node: Option<String>,
     edit_input: Entity<TextareaState>,
     md_extensions: MarkdownExtensions,
-    normalized_md_cache: HashMap<(String, u64), String>,
+    normalized_md_cache: RefCell<HashMap<String, SharedString>>,
     excerpt_preview: Option<ExcerptPreviewState>,
     motion_generation: u64,
     entering_node: Option<(String, u64)>,
     focus_pulse_node: Option<(String, u64)>,
+    pending_focus_node: Option<String>,
     viewport_bounds: Rc<Cell<Bounds<Pixels>>>,
     focus_handle: FocusHandle,
     _subscriptions: Vec<Subscription>,
@@ -280,11 +279,12 @@ impl CanvasPane {
             editing_node: None,
             edit_input,
             md_extensions,
-            normalized_md_cache: HashMap::new(),
+            normalized_md_cache: RefCell::new(HashMap::new()),
             excerpt_preview: None,
             motion_generation: 0,
             entering_node: None,
             focus_pulse_node: None,
+            pending_focus_node: None,
             viewport_bounds: Rc::new(Cell::new(Bounds::default())),
             focus_handle: cx.focus_handle(),
             _subscriptions: vec![sub, math_sub],
@@ -335,18 +335,20 @@ impl CanvasPane {
     }
 
     pub fn focus_node(&mut self, node_id: &str, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(node) = self.document.node(node_id).cloned() {
+        if let Some(center) = self.document.node(node_id).map(CanvasNode::center) {
+            let viewport = self.viewport_bounds.get();
+            if viewport.size.width <= px(10.) || viewport.size.height <= px(10.) {
+                self.pending_focus_node = Some(node_id.to_owned());
+                return;
+            }
+            self.pending_focus_node = None;
             self.selection.clear();
             self.selection.insert(node_id.to_owned());
             self.selected_edge = None;
             self.motion_generation = self.motion_generation.wrapping_add(1);
             self.focus_pulse_node = Some((node_id.to_owned(), self.motion_generation));
-            let viewport = self.viewport_bounds.get();
-            if f32::from(viewport.size.width) > 10.0 && f32::from(viewport.size.height) > 10.0 {
-                let (cx_w, cy_w) = node.center();
-                self.camera.pan_x = f32::from(viewport.size.width) * 0.5 - cx_w * self.camera.zoom;
-                self.camera.pan_y = f32::from(viewport.size.height) * 0.5 - cy_w * self.camera.zoom;
-            }
+            self.camera.pan_x = f32::from(viewport.size.width) * 0.5 - center.0 * self.camera.zoom;
+            self.camera.pan_y = f32::from(viewport.size.height) * 0.5 - center.1 * self.camera.zoom;
             self.focus_handle.focus(window, cx);
             cx.notify();
         }
@@ -441,20 +443,23 @@ impl CanvasPane {
         &mut self,
         title_or_note: String,
         anchor: KnowledgeAnchor,
+        drop_position: Option<(f32, f32)>,
         cx: &mut Context<Self>,
-    ) -> String {
+    ) {
         let before = self.document.clone();
-        let parent_id = self.primary_selected_id();
-        let (x, y) = if let Some(pid) = parent_id.as_deref() {
+        let parent_id = drop_position.is_none().then(|| self.primary_selected_id()).flatten();
+        let viewport = self.viewport_bounds.get();
+        let node_id = CanvasDocument::new_id();
+        let mut node = CanvasNode::new_anchor(node_id.clone(), 0., 0., title_or_note, anchor);
+        (node.x, node.y) = if let Some(pid) = &parent_id {
+            node.ext_mut().parent_id = Some(pid.clone());
             self.document.suggest_child_position(pid)
         } else {
-            self.viewport_center_world()
+            let (wx, wy) = drop_position.unwrap_or_else(|| {
+                self.camera.screen_to_world(viewport.center(), viewport)
+            });
+            (wx - node.width * 0.5, wy - node.height * 0.5)
         };
-        let node_id = CanvasDocument::new_id();
-        let mut node = CanvasNode::new_anchor(node_id.clone(), x, y, title_or_note, anchor);
-        if let Some(pid) = &parent_id {
-            node.ext_mut().parent_id = Some(pid.clone());
-        }
         self.document.nodes.push(node);
         if let Some(pid) = parent_id {
             self.document.edges.push(CanvasEdge::new(
@@ -471,37 +476,12 @@ impl CanvasPane {
         self.selected_edge = None;
         self.motion_generation = self.motion_generation.wrapping_add(1);
         self.entering_node = Some((node_id.clone(), self.motion_generation));
+        // Sending can create a reading pane before its first layout.
+        if viewport.size.width <= px(10.) || viewport.size.height <= px(10.) {
+            self.pending_focus_node = Some(node_id);
+        }
         self.emit_change(cx);
         cx.notify();
-        node_id
-    }
-
-    pub fn add_anchor_node_at(
-        &mut self,
-        wx: f32,
-        wy: f32,
-        title_or_note: String,
-        anchor: KnowledgeAnchor,
-        color: Option<String>,
-        cx: &mut Context<Self>,
-    ) -> String {
-        let before = self.document.clone();
-        let node_id = CanvasDocument::new_id();
-        let mut node = CanvasNode::new_anchor(node_id.clone(), wx, wy, title_or_note, anchor);
-        node.x = wx - node.width * 0.5;
-        node.y = wy - node.height * 0.5;
-        node.color = color;
-        self.document.nodes.push(node);
-        self.document.auto_layout_if_tree();
-        self.history.record(before);
-        self.selection.clear();
-        self.selection.insert(node_id.clone());
-        self.selected_edge = None;
-        self.motion_generation = self.motion_generation.wrapping_add(1);
-        self.entering_node = Some((node_id.clone(), self.motion_generation));
-        self.emit_change(cx);
-        cx.notify();
-        node_id
     }
 
     pub fn switch_view_mode(&mut self, next: CanvasViewMode, cx: &mut Context<Self>) {
@@ -1542,18 +1522,16 @@ impl CanvasPane {
         }
     }
 
-    fn normalized_excerpt_markdown(&mut self, node_id: &str, raw: &str) -> String {
-        let mut hasher = DefaultHasher::new();
-        raw.hash(&mut hasher);
-        let key = (node_id.to_owned(), hasher.finish());
-        if let Some(cached) = self.normalized_md_cache.get(&key) {
+    fn normalized_excerpt_markdown(&self, raw: &str) -> SharedString {
+        let mut cache = self.normalized_md_cache.borrow_mut();
+        if let Some(cached) = cache.get(raw) {
             return cached.clone();
         }
-        let normalized = markdown_editor::normalize_math(raw);
-        if self.normalized_md_cache.len() > 256 {
-            self.normalized_md_cache.clear();
+        let normalized = SharedString::from(markdown_editor::normalize_math(raw));
+        if cache.len() >= 256 {
+            cache.clear();
         }
-        self.normalized_md_cache.insert(key, normalized.clone());
+        cache.insert(raw.to_owned(), normalized.clone());
         normalized
     }
 
@@ -1638,7 +1616,7 @@ impl CanvasPane {
         }
     }
 
-    fn render_excerpt_preview_popover(&mut self, cx: &mut Context<Self>) -> Option<AnyElement> {
+    fn render_excerpt_preview_popover(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let (node_id, generation, copied, scroll) = {
             let state = self.excerpt_preview.as_ref()?;
             (
@@ -1648,20 +1626,20 @@ impl CanvasPane {
                 state.scroll.clone(),
             )
         };
-        let node = self.document.node(&node_id)?.clone();
-        let excerpt = node.excerpt_body()?.to_owned();
+        let node = self.document.node(&node_id)?;
+        let excerpt = node.excerpt_body()?;
         let user_note = node.excerpt_user_note().map(str::to_owned);
-        let normalized = self.normalized_excerpt_markdown(&node_id, &excerpt);
+        let normalized = self.normalized_excerpt_markdown(excerpt);
         let palette = active_palette();
 
         let (lx, ly, lw, _lh) =
             self.camera
                 .world_rect_to_local_bounds(node.x, node.y, node.width, node.height);
         let viewport = self.viewport_bounds.get();
-        let vw = f32::from(viewport.size.width).max(600.0);
-        let vh = f32::from(viewport.size.height).max(400.0);
-        let card_w = 480.0_f32.min((vw - 32.0).max(300.0));
-        let est_popover_h = 400.0_f32.min((vh - 32.0).max(220.0));
+        let vw = f32::from(viewport.size.width);
+        let vh = f32::from(viewport.size.height);
+        let card_w = (vw - 24.0).clamp(0.0, 480.0);
+        let body_h = (vh - 24.0 - 42.0).clamp(0.0, 360.0);
 
         // Prefer opening to the right of the node; fall back to left, then centered above/below.
         let gap = 10.0;
@@ -1672,7 +1650,7 @@ impl CanvasPane {
         } else {
             ((lx + lw * 0.5) - card_w * 0.5).clamp(12.0, (vw - card_w - 12.0).max(12.0))
         };
-        let pop_top = ly.clamp(12.0, (vh - est_popover_h - 12.0).max(12.0));
+        let pop_top = ly.clamp(12.0, (vh - body_h - 42.0 - 12.0).max(12.0));
 
         let (source_title, jump_anchor, jump_file, jump_subpath) = {
             let title = node
@@ -1759,7 +1737,7 @@ impl CanvasPane {
 
         let body_size = px(14.0);
         let style = canvas_excerpt_markdown_style(body_size, true, cx);
-        let excerpt_for_copy = excerpt.clone();
+        let excerpt_for_copy = excerpt.to_owned();
         let jump_anchor_btn = jump_anchor.clone();
         let jump_file_btn = jump_file.clone();
         let jump_subpath_btn = jump_subpath.clone();
@@ -1897,7 +1875,7 @@ impl CanvasPane {
                             div()
                                 .id("canvas-excerpt-preview-scroll")
                                 .w_full()
-                                .max_h(px(360.))
+                                .max_h(px(body_h))
                                 .overflow_y_scroll()
                                 .track_scroll(&scroll)
                                 .on_scroll(cx.listener(|_, _: &ScrollEvent, _, cx| {
@@ -2005,8 +1983,9 @@ impl CanvasPane {
     }
 
     fn render_node_card(
-        &mut self,
+        &self,
         node: &CanvasNode,
+        has_children: bool,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let palette = active_palette();
@@ -2017,7 +1996,6 @@ impl CanvasPane {
         let selected = self.selection.contains(&node.id);
         let hovered = self.hovered_node.as_deref() == Some(node.id.as_str());
         let editing = self.editing_node.as_deref() == Some(node.id.as_str());
-        let has_children = !self.document.children_of(&node.id).is_empty();
         let is_image = node.is_image_file();
         let is_excerpt = node.is_excerpt_card();
         let drop_placement = match &self.interaction {
@@ -2212,7 +2190,7 @@ impl CanvasPane {
                     .child(excerpt.to_owned())
                     .into_any_element()
             } else {
-                let normalized = self.normalized_excerpt_markdown(&node.id, excerpt);
+                let normalized = self.normalized_excerpt_markdown(excerpt);
                 let style = canvas_excerpt_markdown_style(px(excerpt_font), false, cx);
                 div()
                     .w_full()
@@ -2568,6 +2546,8 @@ impl Render for CanvasPane {
         let bounds_cell = self.viewport_bounds.clone();
         let camera = self.camera;
         let pane = cx.entity();
+        let viewport_pane = pane.downgrade();
+        let focus_pending = self.pending_focus_node.is_some();
         let percent = (camera.zoom * 100.0).round() as u32;
 
         let header_bg = if palette.is_dark() {
@@ -2804,8 +2784,27 @@ impl Render for CanvasPane {
             )
             .child(
                 canvas(
-                    move |bounds, _, _| {
-                        bounds_cell.set(bounds);
+                    move |bounds, window, cx| {
+                        let previous = bounds_cell.replace(bounds);
+                        let size_changed = previous.size != bounds.size;
+                        // The split panel can assign its final width one layout after mounting.
+                        let focus_ready = focus_pending
+                            && !size_changed
+                            && bounds.size.width > px(10.)
+                            && bounds.size.height > px(10.);
+                        if size_changed || focus_ready {
+                            window.defer(cx, move |window, cx| {
+                                let _ = viewport_pane.update(cx, |pane, cx| {
+                                    if focus_ready
+                                        && let Some(id) = pane.pending_focus_node.take()
+                                    {
+                                        pane.focus_node(&id, window, cx);
+                                    } else {
+                                        cx.notify();
+                                    }
+                                });
+                            });
+                        }
                     },
                     move |bounds, (), window, cx| {
                         // Paint runs after render releases the pane, so borrow its geometry
@@ -2836,7 +2835,7 @@ impl Render for CanvasPane {
         let cull_margin = 160.0;
         let visible_in_viewport = |node: &CanvasNode| -> bool {
             if !cull_active {
-                return true;
+                return false;
             }
             let (lx, ly, lw, lh) =
                 camera.world_rect_to_local_bounds(node.x, node.y, node.width, node.height);
@@ -2845,37 +2844,25 @@ impl Render for CanvasPane {
                 && ly + lh >= -cull_margin
                 && ly <= vh + cull_margin
         };
-        let (group_nodes, regular_nodes): (Vec<CanvasNode>, Vec<CanvasNode>) = {
+        {
             let hidden = self.document.hidden_node_ids();
-            let groups = self
+            let parents: std::collections::HashSet<_> = self
                 .document
                 .nodes
                 .iter()
-                .filter(|n| {
-                    n.node_type == CanvasNodeType::Group
-                        && !hidden.contains(n.id.as_str())
-                        && visible_in_viewport(n)
-                })
-                .cloned()
+                .filter_map(CanvasNode::parent_id)
                 .collect();
-            let regulars = self
+            let (groups, regulars): (Vec<_>, Vec<_>) = self
                 .document
                 .nodes
                 .iter()
-                .filter(|n| {
-                    n.node_type != CanvasNodeType::Group
-                        && !hidden.contains(n.id.as_str())
-                        && visible_in_viewport(n)
-                })
-                .cloned()
-                .collect();
-            (groups, regulars)
-        };
-        for node in &group_nodes {
-            viewport = viewport.child(self.render_node_card(node, cx));
-        }
-        for node in &regular_nodes {
-            viewport = viewport.child(self.render_node_card(node, cx));
+                .filter(|n| !hidden.contains(n.id.as_str()) && visible_in_viewport(n))
+                .partition(|n| n.node_type == CanvasNodeType::Group);
+            for node in groups.into_iter().chain(regulars) {
+                viewport = viewport.child(self.render_node_card(
+                    node, parents.contains(node.id.as_str()), cx,
+                ));
+            }
         }
 
         if let InteractionState::BoxSelecting {

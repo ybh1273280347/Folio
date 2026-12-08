@@ -48,6 +48,13 @@ impl AnnotationItem {
     }
 }
 
+/// Canvas anchors outlive deleted PDF marks. Keep new IDs independent of the
+/// current mark list and within the exact integer range of the JS tool host.
+pub fn new_pdf_mark_id() -> u64 {
+    const PREFIX: u64 = 1 << 52;
+    (uuid::Uuid::new_v4().as_u128() as u64 & (PREFIX - 1)) | PREFIX
+}
+
 /// 5 fluorescent highlight colors (name, hex string for Markdown `<mark>`, RGB hex for UI).
 pub const HIGHLIGHT_COLORS: &[(&str, &str, u32)] = &[
     ("yellow", "#fef08a", 0xfacc15),
