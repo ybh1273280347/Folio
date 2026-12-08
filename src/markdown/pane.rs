@@ -37,6 +37,7 @@ use crate::rag::SearchHit;
 use std::{cell::RefCell, cmp::Reverse, collections::BTreeSet, ops::Range, path::PathBuf, rc::Rc};
 
 mod emoji;
+mod link_popover;
 mod outline;
 mod view;
 
@@ -499,9 +500,15 @@ pub struct MarkdownPane {
     color_hex_editing: Option<Option<usize>>,
     color_hex_input: Entity<InputState>,
     color_hex_error: Option<String>,
-    link_editing: bool,
+    link_edit: Option<link_popover::LinkEditSession>,
     link_input: Entity<InputState>,
-    hovered_link: Option<SharedString>,
+    link_text_input: Entity<InputState>,
+    link_hover: Option<link_popover::LinkHoverState>,
+    link_hover_gen: u64,
+    link_hover_dismiss_task: Task<()>,
+    link_hover_copied_task: Task<()>,
+    link_preview_scroll: ScrollHandle,
+    link_preview_cache: RefCell<Option<link_popover::LinkPreviewCache>>,
     pending_visual_jump: Option<PendingVisualJump>,
     // Inline search state
     search_open: bool,
@@ -895,15 +902,23 @@ impl MarkdownPane {
         cx.subscribe_in(
             &link_input,
             window,
-            |pane: &mut Self, state, event: &InputEvent, window, cx| {
-                if matches!(event, InputEvent::PressEnter { .. }) && pane.link_editing {
-                    let url = state.read(cx).value().trim().to_string();
-                    pane.visual_editor.update(cx, |editor, cx| {
-                        editor.set_link((!url.is_empty()).then_some(url.as_str()), cx);
-                        editor.focus(window, cx);
-                    });
-                    pane.link_editing = false;
-                    cx.notify();
+            |pane: &mut Self, _, event: &InputEvent, window, cx| {
+                if matches!(event, InputEvent::PressEnter { .. }) && pane.link_edit.is_some() {
+                    pane.apply_link_edit(window, cx);
+                }
+            },
+        )
+        .detach();
+        let link_text_input = cx.new(|cx| {
+            InputState::new(window, cx)
+                .placeholder(crate::i18n::markdown::LINK_TEXT_PLACEHOLDER.get())
+        });
+        cx.subscribe_in(
+            &link_text_input,
+            window,
+            |pane: &mut Self, _, event: &InputEvent, window, cx| {
+                if matches!(event, InputEvent::PressEnter { .. }) && pane.link_edit.is_some() {
+                    pane.apply_link_edit(window, cx);
                 }
             },
         )
@@ -1089,7 +1104,7 @@ impl MarkdownPane {
                         }
                     }
                     if !has_selection {
-                        pane.link_editing = false;
+                        pane.link_edit = None;
                         // If caret landed on an existing <mark> highlight, open either its saved
                         // annotation popover or a lightweight highlight card (matching PDF).
                         if let Some((block, range, quote)) = editor.read(cx).highlight_at_caret() {
@@ -1123,25 +1138,14 @@ impl MarkdownPane {
                 }
                 BlockEditorEvent::BlockDragEnded => cx.notify(),
                 BlockEditorEvent::EditLinkRequested { url } => {
-                    pane.link_editing = true;
-                    let initial = url.as_ref().map(|u| u.to_string()).unwrap_or_default();
-                    let link_input = pane.link_input.clone();
-                    window.defer(cx, move |window, cx| {
-                        link_input.update(cx, |input, cx| {
-                            input.set_value(initial, window, cx);
-                            input.focus(window, cx);
-                        });
-                    });
-                    cx.notify();
+                    pane.open_link_edit_from_editor(url.clone(), window, cx);
                 }
                 BlockEditorEvent::LinkClicked { url } => {
+                    pane.dismiss_link_hover(cx);
                     pane.handle_link_click(url.as_ref(), window, cx);
                 }
                 BlockEditorEvent::LinkHovered { url } => {
-                    if pane.hovered_link != *url {
-                        pane.hovered_link = url.clone();
-                        cx.notify();
-                    }
+                    pane.handle_link_hovered(url.clone(), cx);
                 }
                 BlockEditorEvent::PasteRequested { request, item } => {
                     let text_fallback = item.text().map(|s| s.to_string());
@@ -1190,7 +1194,8 @@ impl MarkdownPane {
                             pane.toolbar_rest_task = Task::ready(());
                             pane.clear_toolbar_nav();
                             pane.close_color_picker();
-                            pane.link_editing = false;
+                            pane.link_edit = None;
+                            pane.dismiss_link_hover(cx);
                             let editor = cx.new(|cx| {
                                 EditorState::new(window, cx)
                                     .line_number(false)
@@ -1312,9 +1317,15 @@ impl MarkdownPane {
             color_hex_editing: None,
             color_hex_input,
             color_hex_error: None,
-            link_editing: false,
+            link_edit: None,
             link_input,
-            hovered_link: None,
+            link_text_input,
+            link_hover: None,
+            link_hover_gen: 0,
+            link_hover_dismiss_task: Task::ready(()),
+            link_hover_copied_task: Task::ready(()),
+            link_preview_scroll: ScrollHandle::new(),
+            link_preview_cache: RefCell::new(None),
             pending_visual_jump: None,
             search_open: false,
             search_replace_open: false,
@@ -2638,6 +2649,9 @@ impl MarkdownPane {
         self.link_input.update(cx, |input, cx| {
             input.set_placeholder(crate::i18n::markdown::LINK_INPUT_PLACEHOLDER.get(), window, cx);
         });
+        self.link_text_input.update(cx, |input, cx| {
+            input.set_placeholder(crate::i18n::markdown::LINK_TEXT_PLACEHOLDER.get(), window, cx);
+        });
         self.color_hex_input.update(cx, |input, cx| {
             input.set_placeholder(crate::i18n::markdown::COLOR_HEX_PLACEHOLDER.get(), window, cx);
         });
@@ -2948,7 +2962,8 @@ impl MarkdownPane {
     pub fn toggle_source(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.source = !self.source;
         if self.source {
-            self.hovered_link = None;
+            self.dismiss_link_hover(cx);
+            self.link_edit = None;
             self.flush_visual_text_and_emit(cx);
             self.parse_outline();
             let source_editor = self.ensure_source_editor(window, cx);
@@ -3424,7 +3439,7 @@ impl MarkdownPane {
             return false;
         }
         self.shift_held = keystroke.modifiers.shift;
-        if self.link_editing || self.color_hex_editing.is_some() || self.search_open {
+        if self.link_edit.is_some() || self.color_hex_editing.is_some() || self.search_open {
             return false;
         }
         let key = keystroke.key.as_str();
@@ -3649,23 +3664,12 @@ impl MarkdownPane {
             }
             6 => {
                 self.clear_toolbar_nav();
-                self.link_editing = !self.link_editing;
-                if self.link_editing {
-                    let current = self
-                        .visual_editor
-                        .read(cx)
-                        .link_at_caret()
-                        .map(|u| u.to_string())
-                        .unwrap_or_default();
-                    let link_input = self.link_input.clone();
-                    window.defer(cx, move |window, cx| {
-                        link_input.update(cx, |input, cx| {
-                            input.set_value(current, window, cx);
-                            input.focus(window, cx);
-                        });
-                    });
+                if self.link_edit.is_some() {
+                    self.close_link_edit(true, window, cx);
+                } else {
+                    let current = self.visual_editor.read(cx).link_at_caret();
+                    self.open_link_edit_from_editor(current, window, cx);
                 }
-                cx.notify();
             }
             7 => {
                 self.clear_toolbar_nav();
@@ -3944,27 +3948,16 @@ impl MarkdownPane {
             .child(tool_btn(
                 "ft-link",
                 6,
-                marks.has(MarkKind::Link) || self.link_editing,
+                marks.has(MarkKind::Link) || self.link_edit.is_some(),
                 crate::ui::icon(IconName::Link).into_any_element(),
                 Box::new(cx.listener(|pane, _, window, cx| {
                     pane.clear_toolbar_nav();
-                    pane.link_editing = !pane.link_editing;
-                    if pane.link_editing {
-                        let current = pane
-                            .visual_editor
-                            .read(cx)
-                            .link_at_caret()
-                            .map(|u| u.to_string())
-                            .unwrap_or_default();
-                        let link_input = pane.link_input.clone();
-                        window.defer(cx, move |window, cx| {
-                            link_input.update(cx, |input, cx| {
-                                input.set_value(current, window, cx);
-                                input.focus(window, cx);
-                            });
-                        });
+                    if pane.link_edit.is_some() {
+                        pane.close_link_edit(true, window, cx);
+                    } else {
+                        let current = pane.visual_editor.read(cx).link_at_caret();
+                        pane.open_link_edit_from_editor(current, window, cx);
                     }
-                    cx.notify();
                 })),
             ))
             .child(sep())
@@ -4460,38 +4453,6 @@ impl MarkdownPane {
                             .children(hl_swatches),
                     ),
                 "md-color-picker-pop",
-                crate::ui::PopoverDirection::Down,
-            ));
-        }
-
-        if self.link_editing {
-            stack = stack.child(crate::ui::popover_enter(
-                crate::ui::popover_card("md-link-edit-card")
-                    .w(px(320.))
-                    .p_2()
-                    .flex()
-                    .items_center()
-                    .gap_2()
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .child(crate::ui::TextField::new(&self.link_input).compact()),
-                    )
-                    .child(
-                        crate::ui::button_primary("apply-md-link", crate::i18n::common::CONFIRM.get()).on_click(cx.listener(
-                            |pane, _, window, cx| {
-                                let url = pane.link_input.read(cx).value().trim().to_string();
-                                pane.visual_editor.update(cx, |editor, cx| {
-                                    editor.set_link((!url.is_empty()).then_some(url.as_str()), cx);
-                                });
-                                pane.defer_focus_visual(window, cx);
-                                pane.link_editing = false;
-                                cx.notify();
-                            },
-                        )),
-                    ),
-                "md-link-edit-pop",
                 crate::ui::PopoverDirection::Down,
             ));
         }

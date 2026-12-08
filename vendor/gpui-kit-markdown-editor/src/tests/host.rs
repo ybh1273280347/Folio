@@ -84,6 +84,43 @@ fn replace_captured_with_link_inserts_link_clears_stored_link_and_undoes_in_one_
 }
 
 #[test]
+fn edit_link_span_updates_text_url_and_unlinks_in_single_undo_steps() {
+    let mut editor = model("查看 [旧名称](https://old.example.com) 文档");
+    let block = editor.document().leaves().next().unwrap().id();
+    let start = "查看 ".len();
+    let end = start + "旧名称".len();
+
+    assert!(editor.edit_link_span(
+        block,
+        start..end,
+        Some("新名称"),
+        Some("https://new.example.com/path"),
+    ));
+    assert_eq!(
+        editor.source(),
+        "查看 [新名称](https://new.example.com/path) 文档"
+    );
+
+    // Unlink while keeping the updated text.
+    let new_end = start + "新名称".len();
+    assert!(editor.edit_link_span(block, start..new_end, None, None));
+    assert_eq!(editor.source(), "查看 新名称 文档");
+
+    // One undo restores the edited link; a second undo restores the original link.
+    assert!(editor.undo());
+    assert_eq!(
+        editor.source(),
+        "查看 [新名称](https://new.example.com/path) 文档"
+    );
+    assert!(editor.undo());
+    assert_eq!(
+        editor.source(),
+        "查看 [旧名称](https://old.example.com) 文档"
+    );
+    assert_invariants(&editor);
+}
+
+#[test]
 fn long_nested_source_is_shared_per_revision_not_per_selection() {
     let source = (0..1500)
         .map(|ix| format!("- **item {ix}**\n  - nested `code`\n"))

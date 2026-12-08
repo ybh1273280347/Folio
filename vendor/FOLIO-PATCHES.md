@@ -76,6 +76,7 @@
   - `BlockEditor::render` 先计算视口与钉住单元 `wanted`，按实际列表分块和折叠动画注册 fold/code/table/atom surfaces；`into_frame` 与 `EditorRoot::prepaint` 仅对可见表格构建几何；`FrameLayout` 按帧缓存 $O(V)$ `handle_targets` 消除鼠标移动分配。实时大纲从实际受影响的叶块判断是否更新，标题摘要保留行内公式和图片替代文本。
   - 消除 `parse_document` 重复解析与无 `<details` 时的 `details_tags` 全文 `to_mdast`，在导入完成后提前释放中间 `BlockNode` 树再写入 `EditorDocument`，并提供 `BlockEditorState::clear_projection_cache` 供隐藏标签页立即回收块投影缓存；`normalize_math_cow` 对纯 `$...$` 零拷贝直通；修复有序列表项双倍序列化，新增 `BlockSourceCache` 按顶层块 `block_revision` 增量拼接序列化结果。
 - **可视编辑器光标停帧**：呼吸重绘间隔为 50 ms，静止 6 秒后常亮，输入或重新获得焦点时启动下一轮。
+- **行内链接锚点与原地编辑**：在 `BlockEditorState` 增加 `HoveredLinkInfo`、`hovered_link_info`、`link_span_at_caret`、`selection_text_span`、`link_span_window_bounds` 与 `edit_link_span`（并在 `BlockEditorModel` 实现单步可撤销的 `edit_link_span` 事务），供宿主定位链接悬停浮窗、内部页面预览与双输入框编辑弹层。
 
 ## `gpui-pre 0.3.15`
 

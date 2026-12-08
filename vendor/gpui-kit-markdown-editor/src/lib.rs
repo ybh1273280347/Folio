@@ -95,9 +95,9 @@ pub use math::normalize_math;
 /// Shows or hides the optional toolbar. Unbound by default; bind it in the
 /// `"BlockEditor"` key context, e.g. `KeyBinding::new("cmd-shift-t", ToggleToolbar, Some("BlockEditor"))`.
 pub use state::{
-    BlockEditorEvent, BlockEditorState, BlockHandleTarget, ClipboardPolicy, EditLink, PasteRequest,
-    SubmitPolicy, ToggleBold, ToggleCode, ToggleHighlight, ToggleItalic, ToggleStrikethrough,
-    ToggleToolbar, ToggleUnderline,
+    BlockEditorEvent, BlockEditorState, BlockHandleTarget, ClipboardPolicy, EditLink,
+    HoveredLinkInfo, PasteRequest, SubmitPolicy, ToggleBold, ToggleCode, ToggleHighlight,
+    ToggleItalic, ToggleStrikethrough, ToggleToolbar, ToggleUnderline,
 };
 pub use style::{BlockEditorStyle, CalloutStyle, callout_container, callout_header};
 pub use table::{TableEdit, TableLine};
