@@ -1479,6 +1479,9 @@ impl Render for PdfPane {
             .children(drawer);
         div().size_full().track_focus(&self.annotation_list_focus)
             .on_mouse_down(MouseButton::Left, cx.listener(|this, _, _, cx| {
+                if this.translate.is_hovered() {
+                    return;
+                }
                 if this.active_annotation.is_some() {
                     this.close_inline_mark(cx);
                 }

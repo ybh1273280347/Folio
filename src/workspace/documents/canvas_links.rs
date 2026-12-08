@@ -418,7 +418,7 @@ impl Workspace {
                                     .whitespace_nowrap()
                                     .text_ellipsis()
                                     .overflow_hidden()
-                                    .text_xs()
+                                    .text_size(px(13.))
                                     .text_color(rgb(palette.text))
                                     .child(path),
                             ),
@@ -485,7 +485,9 @@ impl Workspace {
                     .gap_2()
                     .child(
                         div().flex_1().min_w_0().child(
-                            crate::ui::TextField::new(&pending.name_input).compact(),
+                            crate::ui::TextField::new(&pending.name_input)
+                                .compact()
+                                .text_size(px(13.)),
                         ),
                     )
                     .child(
@@ -494,6 +496,7 @@ impl Workspace {
                             crate::i18n::canvas::PICKER_BTN_CREATE_AND_ADD.get(),
                         )
                         .h(px(28.))
+                        .text_size(px(13.))
                         .on_click(cx.listener(|app, _, window, cx| {
                             app.create_and_insert_pending_canvas(window, cx);
                         })),

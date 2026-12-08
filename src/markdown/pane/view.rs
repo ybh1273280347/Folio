@@ -1478,7 +1478,7 @@ impl Render for MarkdownPane {
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(|pane, _, _, cx| {
-                    if pane.is_link_popover_hovered() {
+                    if pane.is_link_popover_hovered() || pane.translate.is_hovered() {
                         return;
                     }
                     pane.close_color_picker();

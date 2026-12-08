@@ -3,10 +3,9 @@ use crate::{
     model::TranslateSettings,
     theme::color as rgb,
 };
-use gpui::MouseButton;
 use gpui_kit::{
     assets::IconName,
-    base::StyledExt,
+    base::{SelectableText, StyledExt},
     component::tooltip::Tooltip,
     prelude::FluentBuilder,
     *,
@@ -43,6 +42,7 @@ pub struct TranslatePopover {
     loading: bool,
     error: Option<String>,
     copied: bool,
+    hovered: bool,
     anchor: Option<Point<Pixels>>,
     request_id: u64,
     task: Task<()>,
@@ -62,6 +62,7 @@ impl Default for TranslatePopover {
             loading: false,
             error: None,
             copied: false,
+            hovered: false,
             anchor: None,
             request_id: 0,
             task: Task::ready(()),
@@ -75,8 +76,13 @@ impl TranslatePopover {
         self.open
     }
 
+    pub fn is_hovered(&self) -> bool {
+        self.hovered
+    }
+
     pub fn dismiss(&mut self) {
         self.open = false;
+        self.hovered = false;
         self.loading = false;
         self.error = None;
         self.copied = false;
@@ -380,7 +386,11 @@ impl TranslatePopover {
             .text_size(px(small_size))
             .line_height(relative(1.45))
             .text_color(rgb(0x787774))
-            .child(self.source_text.clone());
+            .cursor(CursorStyle::IBeam)
+            .child(SelectableText::new(
+                SharedString::from(format!("{id_prefix}-source-text-{}", self.request_id)),
+                self.source_text.clone(),
+            ));
 
         let body = div()
             .id(SharedString::from(format!("{id_prefix}-body")))
@@ -427,41 +437,57 @@ impl TranslatePopover {
                 )
             })
             .when(!self.loading && self.error.is_none(), |box_| {
+                let req_id = self.request_id;
+                let target_lang = self.target_lang;
                 box_.child(
                     div()
                         .text_size(px(base_size))
                         .line_height(relative(1.55))
                         .text_color(rgb(0x1f2328))
-                        .child(self.translated_text.clone()),
+                        .cursor(CursorStyle::IBeam)
+                        .child(SelectableText::new(
+                            SharedString::from(format!(
+                                "{id_prefix}-result-text-{req_id}-{target_lang}"
+                            )),
+                            self.translated_text.clone(),
+                        )),
                 )
                 .when(!self.dict.is_empty(), |box_| {
                     box_.child(div().h(px(1.)).bg(rgb(0xf1f0eb))).child(
-                        div().flex().flex_col().gap_1().children(self.dict.iter().map(|entry| {
-                            div()
-                                .flex()
-                                .items_start()
-                                .gap_1p5()
-                                .text_size(px(small_size))
-                                .line_height(relative(1.45))
-                                .when(!entry.pos.is_empty(), |row| {
-                                    row.child(
+                        div().flex().flex_col().gap_1().children(
+                            self.dict.iter().enumerate().map(|(idx, entry)| {
+                                div()
+                                    .flex()
+                                    .items_start()
+                                    .gap_1p5()
+                                    .text_size(px(small_size))
+                                    .line_height(relative(1.45))
+                                    .when(!entry.pos.is_empty(), |row| {
+                                        row.child(
+                                            div()
+                                                .px_1()
+                                                .rounded(px(3.))
+                                                .bg(rgb(0xf2f3f5))
+                                                .text_color(rgb(0x5b5b58))
+                                                .flex_shrink_0()
+                                                .child(entry.pos.clone()),
+                                        )
+                                    })
+                                    .child(
                                         div()
-                                            .px_1()
-                                            .rounded(px(3.))
-                                            .bg(rgb(0xf2f3f5))
-                                            .text_color(rgb(0x5b5b58))
-                                            .flex_shrink_0()
-                                            .child(entry.pos.clone()),
+                                            .flex_1()
+                                            .min_w_0()
+                                            .text_color(rgb(0x4b4a45))
+                                            .cursor(CursorStyle::IBeam)
+                                            .child(SelectableText::new(
+                                                SharedString::from(format!(
+                                                    "{id_prefix}-dict-{req_id}-{target_lang}-{idx}"
+                                                )),
+                                                entry.terms.join("；"),
+                                            )),
                                     )
-                                })
-                                .child(
-                                    div()
-                                        .flex_1()
-                                        .min_w_0()
-                                        .text_color(rgb(0x4b4a45))
-                                        .child(entry.terms.join("；")),
-                                )
-                        })),
+                            }),
+                        ),
                     )
                 })
             });
@@ -482,7 +508,9 @@ impl TranslatePopover {
             .when_some(explicit_font, |s, f| s.font_family(f))
             .text_size(px(base_size))
             .occlude()
-            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .on_hover(cx.listener(move |owner, hovered: &bool, _, _| {
+                get_mut(owner).hovered = *hovered;
+            }))
             .on_scroll(|_, _, cx| cx.stop_propagation())
             .child(header)
             .child(source_box)
