@@ -1294,12 +1294,6 @@ impl Workspace {
                         drag.source_full_path.to_string_lossy().replace('\\', "/")
                     };
                     anchor.set_target_path(rel_path);
-                    let color_hex = drag.color.as_deref().and_then(|name| {
-                        crate::annotations::HIGHLIGHT_COLORS
-                            .iter()
-                            .find(|(n, _, _)| *n == name)
-                            .map(|(_, _, hex)| format!("#{hex:06x}"))
-                    });
                     let note = if anchor.excerpt_text().is_some() {
                         String::new()
                     } else {
@@ -1311,7 +1305,7 @@ impl Workspace {
                             world_pos.1,
                             note,
                             anchor,
-                            color_hex,
+                            None,
                             cx,
                         );
                     });

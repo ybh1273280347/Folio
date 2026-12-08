@@ -99,14 +99,12 @@ pub struct CanvasExcerptDrag {
 
 pub struct CanvasExcerptDragView {
     preview: String,
-    color: Option<String>,
 }
 
 impl CanvasExcerptDragView {
     pub fn new(drag: &CanvasExcerptDrag) -> Self {
         Self {
             preview: drag.preview.clone(),
-            color: drag.color.clone(),
         }
     }
 }
@@ -114,7 +112,7 @@ impl CanvasExcerptDragView {
 impl Render for CanvasExcerptDragView {
     fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
         let palette = active_palette();
-        let accent = resolve_node_accent(self.color.as_deref(), palette.accent);
+        let accent = gpui_kit::rgb(palette.accent);
         let snippet: String = self.preview.chars().take(72).collect();
         div()
             .w(px(230.))
@@ -173,6 +171,7 @@ impl EventEmitter<CanvasEvent> for CanvasPane {}
 
 struct ExcerptPreviewState {
     node_id: String,
+    generation: u64,
     trigger_hovered: bool,
     card_hovered: bool,
     copied: bool,
@@ -201,6 +200,9 @@ pub struct CanvasPane {
     md_extensions: MarkdownExtensions,
     normalized_md_cache: HashMap<(String, u64), String>,
     excerpt_preview: Option<ExcerptPreviewState>,
+    motion_generation: u64,
+    entering_node: Option<(String, u64)>,
+    focus_pulse_node: Option<(String, u64)>,
     viewport_bounds: Rc<Cell<Bounds<Pixels>>>,
     focus_handle: FocusHandle,
     _subscriptions: Vec<Subscription>,
@@ -281,6 +283,9 @@ impl CanvasPane {
             md_extensions,
             normalized_md_cache: HashMap::new(),
             excerpt_preview: None,
+            motion_generation: 0,
+            entering_node: None,
+            focus_pulse_node: None,
             viewport_bounds: Rc::new(Cell::new(Bounds::default())),
             focus_handle: cx.focus_handle(),
             _subscriptions: vec![sub, math_sub],
@@ -335,6 +340,8 @@ impl CanvasPane {
             self.selection.clear();
             self.selection.insert(node_id.to_owned());
             self.selected_edge = None;
+            self.motion_generation = self.motion_generation.wrapping_add(1);
+            self.focus_pulse_node = Some((node_id.to_owned(), self.motion_generation));
             let viewport = self.viewport_bounds.get();
             if f32::from(viewport.size.width) > 10.0 && f32::from(viewport.size.height) > 10.0 {
                 let (cx_w, cy_w) = node.center();
@@ -463,6 +470,8 @@ impl CanvasPane {
         self.selection.clear();
         self.selection.insert(node_id.clone());
         self.selected_edge = None;
+        self.motion_generation = self.motion_generation.wrapping_add(1);
+        self.entering_node = Some((node_id.clone(), self.motion_generation));
         self.emit_change(cx);
         cx.notify();
         node_id
@@ -489,6 +498,8 @@ impl CanvasPane {
         self.selection.clear();
         self.selection.insert(node_id.clone());
         self.selected_edge = None;
+        self.motion_generation = self.motion_generation.wrapping_add(1);
+        self.entering_node = Some((node_id.clone(), self.motion_generation));
         self.emit_change(cx);
         cx.notify();
         node_id
@@ -1556,8 +1567,10 @@ impl CanvasPane {
             cx.notify();
             return;
         }
+        self.motion_generation = self.motion_generation.wrapping_add(1);
         self.excerpt_preview = Some(ExcerptPreviewState {
             node_id,
+            generation: self.motion_generation,
             trigger_hovered: true,
             card_hovered: false,
             copied: false,
@@ -1627,9 +1640,14 @@ impl CanvasPane {
     }
 
     fn render_excerpt_preview_popover(&mut self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let (node_id, copied, scroll) = {
+        let (node_id, generation, copied, scroll) = {
             let state = self.excerpt_preview.as_ref()?;
-            (state.node_id.clone(), state.copied, state.scroll.clone())
+            (
+                state.node_id.clone(),
+                state.generation,
+                state.copied,
+                state.scroll.clone(),
+            )
         };
         let node = self.document.node(&node_id)?.clone();
         let excerpt = node.excerpt_body()?.to_owned();
@@ -1800,29 +1818,25 @@ impl CanvasPane {
                 pane.dismiss_excerpt_preview(cx);
             }));
 
-        Some(
-            div()
-                .id("canvas-excerpt-preview-card")
-                .absolute()
-                .left(px(pop_left))
-                .top(px(pop_top))
-                .w(px(card_w))
-                .bg(palette.elevated_surface())
-                .border_1()
-                .border_color(hairline_border)
-                .shadow(ambient_shadow)
-                .text_color(gpui_kit::rgb(palette.text))
-                .rounded(px(14.))
-                .overflow_hidden()
-                .flex()
-                .flex_col()
-                .occlude()
-                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                .on_scroll(|_, _, cx| cx.stop_propagation())
-                .on_hover(cx.listener(|pane, hovered: &bool, _, cx| {
-                    pane.set_excerpt_card_hovered(*hovered, cx);
-                }))
-                .child(
+        let popover_card = div()
+            .id("canvas-excerpt-preview-card")
+            .w(px(card_w))
+            .bg(palette.elevated_surface())
+            .border_1()
+            .border_color(hairline_border)
+            .shadow(ambient_shadow)
+            .text_color(gpui_kit::rgb(palette.text))
+            .rounded(px(14.))
+            .overflow_hidden()
+            .flex()
+            .flex_col()
+            .occlude()
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .on_scroll(|_, _, cx| cx.stop_propagation())
+            .on_hover(cx.listener(|pane, hovered: &bool, _, cx| {
+                pane.set_excerpt_card_hovered(*hovered, cx);
+            }))
+            .child(
                     div()
                         .px(px(16.))
                         .py(px(10.))
@@ -1961,7 +1975,18 @@ impl CanvasPane {
                                     )),
                             )
                         }),
-                )
+                );
+
+        Some(
+            div()
+                .absolute()
+                .left(px(pop_left))
+                .top(px(pop_top))
+                .child(crate::ui::popover_enter(
+                    popover_card,
+                    ("canvas-excerpt-preview-enter", generation as usize),
+                    crate::ui::PopoverDirection::Down,
+                ))
                 .into_any_element(),
         )
     }
@@ -2495,6 +2520,43 @@ impl CanvasPane {
                     }))
                     .cursor_nwse_resize(),
             );
+        }
+
+        if let Some((pulse_id, pulse_gen)) = &self.focus_pulse_node
+            && pulse_id == &node.id
+        {
+            let pulse_color = gpui_kit::rgb(palette.accent);
+            card = card.child(
+                div()
+                    .absolute()
+                    .inset_0()
+                    .rounded(px(radius))
+                    .border_2()
+                    .border_color(pulse_color)
+                    .with_animation(
+                        ("canvas-focus-pulse", *pulse_gen as usize),
+                        gpui::Animation::new(Duration::from_millis(650))
+                            .with_easing(gpui::ease_out_quint()),
+                        move |el, t| {
+                            let alpha = (1.0 - t).max(0.0);
+                            el.border_color(Hsla::from(pulse_color).alpha(alpha * 0.9))
+                                .bg(Hsla::from(pulse_color).alpha(alpha * 0.10))
+                        },
+                    ),
+            );
+        }
+
+        if let Some((enter_id, enter_gen)) = &self.entering_node
+            && enter_id == &node.id
+        {
+            return card
+                .with_animation(
+                    ("canvas-node-enter", *enter_gen as usize),
+                    gpui::Animation::new(Duration::from_millis(180))
+                        .with_easing(gpui::ease_out_quint()),
+                    move |el, t| el.opacity(0.25 + 0.75 * t).top(px(ly + 8.0 * (1.0 - t))),
+                )
+                .into_any_element();
         }
 
         card.into_any_element()
