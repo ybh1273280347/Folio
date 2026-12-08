@@ -5,14 +5,14 @@ use super::{
     export::{ExportFormat, export_canvas_to_file},
     history::CanvasHistory,
     interaction::{
-        Camera, EdgeHandleEnd, InteractionState, WHEEL_ZOOM_STEP, ZOOM_STEP, compute_drop_target,
-        edge_midpoint_local, hit_edge, hit_edge_endpoint, hit_node, hit_port, hit_resize_handle,
-        nearest_side, nodes_in_rect,
+        Camera, EdgeHandleEnd, InteractionState, ResizeEdge, WHEEL_ZOOM_STEP, ZOOM_STEP,
+        compute_drop_target, edge_midpoint_local, hit_edge, hit_edge_endpoint, hit_node, hit_port,
+        hit_resize_handle, nearest_side, nodes_in_rect,
     },
     model::{
         ApplyReport, CanvasDocument, CanvasEdge, CanvasNode, CanvasNodeType, CanvasOp,
         CanvasViewMode, DropPlacement, EdgeEnd, EdgeKind, EdgeSide, MIN_NODE_HEIGHT,
-        MIN_NODE_WIDTH, TreeLayoutMode, ViewportState,
+        MIN_NODE_WIDTH, TreeLayoutMode, ViewportState, estimate_excerpt_content_height,
     },
     routing::{
         EdgeRoute, edge_endpoints_for_doc, route_edge_for_doc, route_edge_points, tree_hierarchy_sides,
@@ -20,16 +20,19 @@ use super::{
 };
 use crate::{
     i18n::canvas as i18n_canvas,
+    math::{MathDisplaySize, MathReady, MathRenderer},
     theme::palette as active_palette,
     ui::{FolioDropdownMenuExt, FolioMenuItem},
 };
 use gpui::{
-    CursorStyle, EventEmitter, FocusHandle, Focusable, KeyBinding, KeyDownEvent, MouseButton,
-    MouseDownEvent, MouseMoveEvent, MouseUpEvent, ObjectFit, PathBuilder, Pixels, Point,
-    ScrollDelta, ScrollEvent, Subscription, Window, actions, canvas, img, point, px,
+    ClipboardItem, CursorStyle, EventEmitter, FocusHandle, Focusable, KeyBinding, KeyDownEvent,
+    MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ObjectFit, PathBuilder, Pixels,
+    Point, ScrollDelta, ScrollEvent, ScrollHandle, Subscription, Task, Window, actions, canvas,
+    img, linear_color_stop, linear_gradient, point, px,
 };
 use gpui_kit::{
     assets::IconName,
+    base::text::{MarkdownExtensions, TextView, TextViewStyle},
     component::{
         Disableable, Sizable,
         button::{Button, ButtonVariants},
@@ -41,9 +44,11 @@ use gpui_kit::{
 };
 use std::{
     cell::Cell,
-    collections::BTreeSet,
+    collections::{BTreeSet, HashMap},
+    hash::{DefaultHasher, Hash, Hasher},
     path::{Path, PathBuf},
     rc::Rc,
+    time::Duration,
 };
 
 actions!(
@@ -99,6 +104,15 @@ pub enum CanvasEvent {
 
 impl EventEmitter<CanvasEvent> for CanvasPane {}
 
+struct ExcerptPreviewState {
+    node_id: String,
+    trigger_hovered: bool,
+    card_hovered: bool,
+    copied: bool,
+    scroll: ScrollHandle,
+    dismiss_task: Option<Task<()>>,
+}
+
 pub struct CanvasPane {
     file_path: PathBuf,
     document: CanvasDocument,
@@ -110,12 +124,16 @@ pub struct CanvasPane {
     selection: BTreeSet<String>,
     selected_edge: Option<String>,
     hovered_node: Option<String>,
+    hovered_resize_edge: Option<ResizeEdge>,
     interaction: InteractionState,
     default_edge_kind: EdgeKind,
     color_picker_open: bool,
     space_pressed: bool,
     editing_node: Option<String>,
     edit_input: Entity<TextareaState>,
+    md_extensions: MarkdownExtensions,
+    normalized_md_cache: HashMap<(String, u64), String>,
+    excerpt_preview: Option<ExcerptPreviewState>,
     viewport_bounds: Rc<Cell<Bounds<Pixels>>>,
     focus_handle: FocusHandle,
     _subscriptions: Vec<Subscription>,
@@ -131,6 +149,7 @@ impl CanvasPane {
     pub fn new(
         initial_text: &str,
         file_path: PathBuf,
+        math: Entity<MathRenderer>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -148,6 +167,17 @@ impl CanvasPane {
                 zoom: vp.zoom.clamp(super::interaction::MIN_ZOOM, super::interaction::MAX_ZOOM),
             })
             .unwrap_or_default();
+
+        let md_extensions = crate::markdown::extensions::markdown_extensions(
+            &math,
+            MathDisplaySize::Ai,
+            cx,
+        );
+        let math_sub = cx.subscribe(&math, |_, _, event: &MathReady, cx| {
+            if matches!(event, MathReady::Ready) {
+                cx.notify();
+            }
+        });
 
         let edit_input = cx.new(|cx| {
             TextareaState::new(window, cx)
@@ -174,15 +204,19 @@ impl CanvasPane {
             selection: BTreeSet::new(),
             selected_edge: None,
             hovered_node: None,
+            hovered_resize_edge: None,
             interaction: InteractionState::Idle,
             default_edge_kind: EdgeKind::Reference,
             color_picker_open: false,
             space_pressed: false,
             editing_node: None,
             edit_input,
+            md_extensions,
+            normalized_md_cache: HashMap::new(),
+            excerpt_preview: None,
             viewport_bounds: Rc::new(Cell::new(Bounds::default())),
             focus_handle: cx.focus_handle(),
-            _subscriptions: vec![sub],
+            _subscriptions: vec![sub, math_sub],
         }
     }
 
@@ -748,6 +782,8 @@ impl CanvasPane {
             .is_some_and(|node| {
                 let current = if node.is_image_file() {
                     node.text.as_deref().unwrap_or_default()
+                } else if node.is_excerpt_card() {
+                    node.excerpt_user_note().unwrap_or_default()
                 } else {
                     node.display_text()
                 };
@@ -777,6 +813,8 @@ impl CanvasPane {
         };
         let initial = if node.is_image_file() {
             node.text.clone().unwrap_or_default()
+        } else if node.is_excerpt_card() {
+            node.excerpt_user_note().unwrap_or_default().to_owned()
         } else {
             node.display_text().to_owned()
         };
@@ -948,6 +986,7 @@ impl CanvasPane {
     ) {
         cx.emit(CanvasEvent::Focus);
         self.color_picker_open = false;
+        self.dismiss_excerpt_preview(cx);
         if self.editing_node.is_some() {
             self.commit_inline_edit(false, window, cx);
         }
@@ -984,9 +1023,17 @@ impl CanvasPane {
             return;
         }
 
-        if let Some(node) = hit_resize_handle(&self.document, &self.camera, wx, wy, &self.selection) {
+        if let Some((node, edge)) = hit_resize_handle(
+            &self.document,
+            &self.camera,
+            wx,
+            wy,
+            &self.selection,
+            self.hovered_node.as_deref(),
+        ) {
             self.interaction = InteractionState::ResizingNode {
                 node_id: node.id.clone(),
+                edge,
                 start_world: (wx, wy),
                 initial_size: (node.width, node.height),
                 snapshot_before: self.document.clone(),
@@ -1099,8 +1146,18 @@ impl CanvasPane {
         match &mut self.interaction {
             InteractionState::Idle => {
                 let next_hover = hit_node(&self.document, wx, wy).map(|n| n.id.clone());
-                if next_hover != self.hovered_node {
+                let next_resize = hit_resize_handle(
+                    &self.document,
+                    &self.camera,
+                    wx,
+                    wy,
+                    &self.selection,
+                    next_hover.as_deref().or(self.hovered_node.as_deref()),
+                )
+                .map(|(_, edge)| edge);
+                if next_hover != self.hovered_node || next_resize != self.hovered_resize_edge {
                     self.hovered_node = next_hover;
+                    self.hovered_resize_edge = next_resize;
                     cx.notify();
                 }
             }
@@ -1166,6 +1223,7 @@ impl CanvasPane {
             }
             InteractionState::ResizingNode {
                 node_id,
+                edge,
                 start_world,
                 initial_size,
                 moved,
@@ -1181,8 +1239,28 @@ impl CanvasPane {
                     return;
                 }
                 if let Some(node) = self.document.node_mut(node_id) {
-                    node.width = (initial_size.0 + dx).max(MIN_NODE_WIDTH);
-                    node.height = (initial_size.1 + dy).max(MIN_NODE_HEIGHT);
+                    let min_w = if node.is_excerpt_card() {
+                        200.0
+                    } else {
+                        MIN_NODE_WIDTH
+                    };
+                    let min_h = if node.is_excerpt_card() {
+                        88.0
+                    } else {
+                        MIN_NODE_HEIGHT
+                    };
+                    match edge {
+                        ResizeEdge::Corner => {
+                            node.width = (initial_size.0 + dx).max(min_w);
+                            node.height = (initial_size.1 + dy).max(min_h);
+                        }
+                        ResizeEdge::Right => {
+                            node.width = (initial_size.0 + dx).max(min_w);
+                        }
+                        ResizeEdge::Bottom => {
+                            node.height = (initial_size.1 + dy).max(min_h);
+                        }
+                    }
                 }
                 cx.notify();
             }
@@ -1361,6 +1439,440 @@ impl CanvasPane {
         }
     }
 
+    fn normalized_excerpt_markdown(&mut self, node_id: &str, raw: &str) -> String {
+        let mut hasher = DefaultHasher::new();
+        raw.hash(&mut hasher);
+        let key = (node_id.to_owned(), hasher.finish());
+        if let Some(cached) = self.normalized_md_cache.get(&key) {
+            return cached.clone();
+        }
+        let normalized = markdown_editor::normalize_math(raw);
+        if self.normalized_md_cache.len() > 256 {
+            self.normalized_md_cache.clear();
+        }
+        self.normalized_md_cache.insert(key, normalized.clone());
+        normalized
+    }
+
+    fn open_excerpt_preview(&mut self, node_id: String, cx: &mut Context<Self>) {
+        if let Some(state) = &mut self.excerpt_preview
+            && state.node_id == node_id
+        {
+            state.trigger_hovered = true;
+            state.dismiss_task = None;
+            cx.notify();
+            return;
+        }
+        self.excerpt_preview = Some(ExcerptPreviewState {
+            node_id,
+            trigger_hovered: true,
+            card_hovered: false,
+            copied: false,
+            scroll: ScrollHandle::new(),
+            dismiss_task: None,
+        });
+        cx.notify();
+    }
+
+    fn set_excerpt_trigger_hovered(
+        &mut self,
+        node_id: &str,
+        hovered: bool,
+        cx: &mut Context<Self>,
+    ) {
+        if hovered {
+            self.open_excerpt_preview(node_id.to_owned(), cx);
+            return;
+        }
+        if let Some(state) = &mut self.excerpt_preview
+            && state.node_id == node_id
+        {
+            state.trigger_hovered = false;
+            if !state.card_hovered {
+                self.schedule_excerpt_preview_dismiss(cx);
+            }
+        }
+    }
+
+    fn set_excerpt_card_hovered(&mut self, hovered: bool, cx: &mut Context<Self>) {
+        if let Some(state) = &mut self.excerpt_preview {
+            state.card_hovered = hovered;
+            if hovered {
+                state.dismiss_task = None;
+            } else if !state.trigger_hovered {
+                self.schedule_excerpt_preview_dismiss(cx);
+            }
+        }
+    }
+
+    fn schedule_excerpt_preview_dismiss(&mut self, cx: &mut Context<Self>) {
+        let Some(state) = &mut self.excerpt_preview else {
+            return;
+        };
+        let node_id = state.node_id.clone();
+        state.dismiss_task = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor()
+                .timer(Duration::from_millis(200))
+                .await;
+            let _ = this.update(cx, |pane, cx| {
+                if let Some(state) = &pane.excerpt_preview
+                    && state.node_id == node_id
+                    && !state.trigger_hovered
+                    && !state.card_hovered
+                {
+                    pane.excerpt_preview = None;
+                    cx.notify();
+                }
+            });
+        }));
+    }
+
+    fn dismiss_excerpt_preview(&mut self, cx: &mut Context<Self>) {
+        if self.excerpt_preview.take().is_some() {
+            cx.notify();
+        }
+    }
+
+    fn render_excerpt_preview_popover(&mut self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let (node_id, copied, scroll) = {
+            let state = self.excerpt_preview.as_ref()?;
+            (state.node_id.clone(), state.copied, state.scroll.clone())
+        };
+        let node = self.document.node(&node_id)?.clone();
+        let excerpt = node.excerpt_body()?.to_owned();
+        let user_note = node.excerpt_user_note().map(str::to_owned);
+        let normalized = self.normalized_excerpt_markdown(&node_id, &excerpt);
+        let palette = active_palette();
+
+        let (lx, ly, lw, _lh) =
+            self.camera
+                .world_rect_to_local_bounds(node.x, node.y, node.width, node.height);
+        let viewport = self.viewport_bounds.get();
+        let vw = f32::from(viewport.size.width).max(600.0);
+        let vh = f32::from(viewport.size.height).max(400.0);
+        let card_w = 480.0_f32.min((vw - 32.0).max(300.0));
+        let est_popover_h = 400.0_f32.min((vh - 32.0).max(220.0));
+
+        // Prefer opening to the right of the node; fall back to left, then centered above/below.
+        let gap = 10.0;
+        let pop_left = if lx + lw + gap + card_w <= vw - 12.0 {
+            lx + lw + gap
+        } else if lx - gap - card_w >= 12.0 {
+            lx - gap - card_w
+        } else {
+            ((lx + lw * 0.5) - card_w * 0.5).clamp(12.0, (vw - card_w - 12.0).max(12.0))
+        };
+        let pop_top = ly.clamp(12.0, (vh - est_popover_h - 12.0).max(12.0));
+
+        let (source_title, jump_anchor, jump_file, jump_subpath) = {
+            let title = node
+                .anchor()
+                .map(|a| {
+                    let name = Path::new(a.target_path())
+                        .file_name()
+                        .map(|n| n.to_string_lossy().into_owned())
+                        .unwrap_or_else(|| a.target_path().to_owned());
+                    match a {
+                        KnowledgeAnchor::PdfAnnotation { page, .. }
+                        | KnowledgeAnchor::PdfPage { page, .. } => format!("{name} · P.{page}"),
+                        _ => name,
+                    }
+                })
+                .or_else(|| {
+                    node.file.as_deref().map(|f| {
+                        Path::new(f)
+                            .file_name()
+                            .map(|n| n.to_string_lossy().into_owned())
+                            .unwrap_or_else(|| f.to_owned())
+                    })
+                })
+                .unwrap_or_else(|| "摘录".to_owned());
+            (
+                title,
+                node.anchor().cloned(),
+                node.file.clone(),
+                node.subpath.clone(),
+            )
+        };
+
+        let card_bg: Hsla = palette.elevated_surface().into();
+        let hairline_border: Hsla = if palette.is_dark() {
+            gpui::rgba(0xffffff16).into()
+        } else {
+            gpui::rgba(0x00000012).into()
+        };
+        let divider_color: Hsla = Hsla::from(gpui_kit::rgb(palette.border)).alpha(0.48);
+        let ambient_shadow = if palette.is_dark() {
+            vec![
+                gpui::BoxShadow {
+                    color: gpui::rgba(0x0000005c).into(),
+                    offset: point(px(0.), px(12.)),
+                    blur_radius: px(32.),
+                    spread_radius: px(-2.),
+                    inset: false,
+                },
+                gpui::BoxShadow {
+                    color: gpui::rgba(0x00000038).into(),
+                    offset: point(px(0.), px(2.)),
+                    blur_radius: px(8.),
+                    spread_radius: px(0.),
+                    inset: false,
+                },
+            ]
+        } else {
+            vec![
+                gpui::BoxShadow {
+                    color: gpui::rgba(0x00000017).into(),
+                    offset: point(px(0.), px(12.)),
+                    blur_radius: px(32.),
+                    spread_radius: px(-4.),
+                    inset: false,
+                },
+                gpui::BoxShadow {
+                    color: gpui::rgba(0x0000000a).into(),
+                    offset: point(px(0.), px(2.)),
+                    blur_radius: px(8.),
+                    spread_radius: px(0.),
+                    inset: false,
+                },
+            ]
+        };
+
+        let offset_y = f32::from(scroll.offset().y);
+        let max_y = f32::from(scroll.max_offset().y).max(0.0);
+        let top_alpha = ((-offset_y - 4.0) / 20.0).clamp(0.0, 1.0);
+        let bottom_alpha = if max_y > 1.0 {
+            (((max_y + offset_y) - 4.0) / 24.0).clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+
+        let body_size = px(14.0);
+        let style = canvas_excerpt_markdown_style(body_size, true, cx);
+        let excerpt_for_copy = excerpt.clone();
+        let jump_anchor_btn = jump_anchor.clone();
+        let jump_file_btn = jump_file.clone();
+        let jump_subpath_btn = jump_subpath.clone();
+
+        let icon_btn = |id: &'static str, icon_name: IconName, active: bool| {
+            let color = if active {
+                gpui_kit::rgb(palette.accent)
+            } else {
+                gpui_kit::rgb(palette.muted)
+            };
+            div()
+                .id(id)
+                .w(px(26.))
+                .h(px(26.))
+                .flex_shrink_0()
+                .flex()
+                .items_center()
+                .justify_center()
+                .rounded(px(6.))
+                .cursor_pointer()
+                .text_color(color)
+                .hover(move |s| {
+                    s.bg(gpui_kit::rgb(palette.hover))
+                        .text_color(gpui_kit::rgb(palette.text))
+                })
+                .child(crate::ui::icon(icon_name).size(px(13.)))
+                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+        };
+
+        let copy_btn = icon_btn(
+            "canvas-excerpt-preview-copy",
+            if copied { IconName::Check } else { IconName::Copy },
+            copied,
+        )
+        .on_click(cx.listener(move |pane, _, _, cx| {
+            cx.write_to_clipboard(ClipboardItem::new_string(excerpt_for_copy.clone()));
+            if let Some(state) = &mut pane.excerpt_preview {
+                state.copied = true;
+            }
+            cx.notify();
+        }));
+
+        let open_btn = icon_btn("canvas-excerpt-preview-open", IconName::ExternalLink, false)
+            .on_click(cx.listener(move |pane, _, _, cx| {
+                pane.dismiss_excerpt_preview(cx);
+                cx.emit(CanvasEvent::JumpToAnchor {
+                    anchor: jump_anchor_btn.clone(),
+                    fallback_file: jump_file_btn.clone(),
+                    fallback_subpath: jump_subpath_btn.clone(),
+                });
+            }));
+
+        let close_btn = icon_btn("canvas-excerpt-preview-close", IconName::Close, false)
+            .on_click(cx.listener(|pane, _, _, cx| {
+                pane.dismiss_excerpt_preview(cx);
+            }));
+
+        Some(
+            div()
+                .id("canvas-excerpt-preview-card")
+                .absolute()
+                .left(px(pop_left))
+                .top(px(pop_top))
+                .w(px(card_w))
+                .bg(palette.elevated_surface())
+                .border_1()
+                .border_color(hairline_border)
+                .shadow(ambient_shadow)
+                .text_color(gpui_kit::rgb(palette.text))
+                .rounded(px(14.))
+                .overflow_hidden()
+                .flex()
+                .flex_col()
+                .occlude()
+                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                .on_scroll(|_, _, cx| cx.stop_propagation())
+                .on_hover(cx.listener(|pane, hovered: &bool, _, cx| {
+                    pane.set_excerpt_card_hovered(*hovered, cx);
+                }))
+                .child(
+                    div()
+                        .px(px(16.))
+                        .py(px(10.))
+                        .border_b_1()
+                        .border_color(divider_color)
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .gap_2()
+                        .child(
+                            div()
+                                .id("canvas-excerpt-preview-title")
+                                .flex_1()
+                                .min_w_0()
+                                .flex()
+                                .items_center()
+                                .gap_2()
+                                .cursor_pointer()
+                                .text_color(gpui_kit::rgb(palette.muted))
+                                .hover(move |s| s.text_color(gpui_kit::rgb(palette.accent)))
+                                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                                .on_click(cx.listener(move |pane, _, _, cx| {
+                                    pane.dismiss_excerpt_preview(cx);
+                                    cx.emit(CanvasEvent::JumpToAnchor {
+                                        anchor: jump_anchor.clone(),
+                                        fallback_file: jump_file.clone(),
+                                        fallback_subpath: jump_subpath.clone(),
+                                    });
+                                }))
+                                .child(
+                                    crate::ui::icon(IconName::FileText)
+                                        .size(px(13.))
+                                        .flex_shrink_0(),
+                                )
+                                .child(
+                                    div()
+                                        .flex_1()
+                                        .min_w_0()
+                                        .text_size(px(13.))
+                                        .truncate()
+                                        .child(source_title),
+                                ),
+                        )
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap_1()
+                                .child(copy_btn)
+                                .child(open_btn)
+                                .child(close_btn),
+                        ),
+                )
+                .child(
+                    div()
+                        .relative()
+                        .w_full()
+                        .child(
+                            div()
+                                .id("canvas-excerpt-preview-scroll")
+                                .w_full()
+                                .max_h(px(360.))
+                                .overflow_y_scroll()
+                                .track_scroll(&scroll)
+                                .on_scroll(cx.listener(|_, _: &ScrollEvent, _, cx| {
+                                    cx.notify();
+                                }))
+                                .pl(px(20.))
+                                .pr(px(22.))
+                                .pt(px(14.))
+                                .pb(px(20.))
+                                .flex()
+                                .flex_col()
+                                .gap_2()
+                                .when_some(user_note, |el, note| {
+                                    el.child(
+                                        div()
+                                            .pb_2()
+                                            .border_b_1()
+                                            .border_color(divider_color)
+                                            .text_size(px(13.5))
+                                            .font_weight(FontWeight::MEDIUM)
+                                            .text_color(gpui_kit::rgb(palette.text))
+                                            .child(note),
+                                    )
+                                })
+                                .child(
+                                    div()
+                                        .w_full()
+                                        .min_w_0()
+                                        .text_size(body_size)
+                                        .line_height(relative(1.68))
+                                        .text_color(gpui_kit::rgb(palette.text))
+                                        .child(
+                                            TextView::markdown(
+                                                SharedString::from(format!(
+                                                    "canvas-excerpt-popover-md-{node_id}"
+                                                )),
+                                                normalized,
+                                            )
+                                            .selectable(true)
+                                            .markdown_extensions(self.md_extensions.clone())
+                                            .style(style)
+                                            .text_size(body_size),
+                                        ),
+                                ),
+                        )
+                        .child(crate::ui::scrollbar_vertical(&scroll))
+                        .when(top_alpha > 0.01, |el| {
+                            el.child(
+                                div()
+                                    .absolute()
+                                    .top_0()
+                                    .left_0()
+                                    .right(px(8.))
+                                    .h(px(22.))
+                                    .bg(linear_gradient(
+                                        180.,
+                                        linear_color_stop(card_bg.alpha(top_alpha), 0.),
+                                        linear_color_stop(card_bg.alpha(0.), 1.),
+                                    )),
+                            )
+                        })
+                        .when(bottom_alpha > 0.01, |el| {
+                            el.child(
+                                div()
+                                    .absolute()
+                                    .bottom_0()
+                                    .left_0()
+                                    .right(px(8.))
+                                    .h(px(26.))
+                                    .bg(linear_gradient(
+                                        0.,
+                                        linear_color_stop(card_bg.alpha(bottom_alpha), 0.),
+                                        linear_color_stop(card_bg.alpha(0.), 1.),
+                                    )),
+                            )
+                        }),
+                )
+                .into_any_element(),
+        )
+    }
+
     fn toggle_collapse(&mut self, node_id: &str, cx: &mut Context<Self>) {
         let before = self.document.clone();
         let Some(node) = self.document.node_mut(node_id) else {
@@ -1376,7 +1888,7 @@ impl CanvasPane {
     }
 
     fn render_node_card(
-        &self,
+        &mut self,
         node: &CanvasNode,
         cx: &mut Context<Self>,
     ) -> AnyElement {
@@ -1390,6 +1902,7 @@ impl CanvasPane {
         let editing = self.editing_node.as_deref() == Some(node.id.as_str());
         let has_children = !self.document.children_of(&node.id).is_empty();
         let is_image = node.is_image_file();
+        let is_excerpt = node.is_excerpt_card();
         let drop_placement = match &self.interaction {
             InteractionState::ReparentDragging {
                 target: Some((target_id, placement)),
@@ -1550,8 +2063,7 @@ impl CanvasPane {
                     .w_full()
                     .flex()
                     .flex_col()
-                    .items_center()
-                    .justify_center()
+                    .when(!is_excerpt, |el| el.items_center().justify_center())
                     .when(is_image, |el| el.p_1p5().bg(gpui_kit::rgb(palette.surface)))
                     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                     .child(
@@ -1559,9 +2071,161 @@ impl CanvasPane {
                             .appearance(false)
                             .bordered(false)
                             .w_full()
-                            .text_center()
+                            .when(!is_excerpt, |t| t.text_center())
                             .text_size(px(text_size)),
                     ),
+            );
+        } else if is_excerpt {
+            let excerpt = node.excerpt_body().unwrap_or("");
+            let user_note = node.excerpt_user_note();
+            let est_h = estimate_excerpt_content_height(excerpt, user_note, node.width);
+            let overflows = est_h > node.height - 6.0;
+            let excerpt_font = (13.0 * zoom).clamp(6.0, 28.0);
+            let divider_color: Hsla = Hsla::from(gpui_kit::rgb(palette.border)).alpha(0.5);
+            let card_bg_hsla: Hsla = card_bg.into();
+
+            let body_content: AnyElement = if zoom < 0.45 {
+                div()
+                    .w_full()
+                    .min_w_0()
+                    .text_left()
+                    .text_size(px(excerpt_font))
+                    .line_height(relative(1.42))
+                    .text_color(gpui_kit::rgb(palette.text))
+                    .child(excerpt.to_owned())
+                    .into_any_element()
+            } else {
+                let normalized = self.normalized_excerpt_markdown(&node.id, excerpt);
+                let style = canvas_excerpt_markdown_style(px(excerpt_font), false, cx);
+                div()
+                    .w_full()
+                    .min_w_0()
+                    .text_left()
+                    .text_size(px(excerpt_font))
+                    .line_height(relative(1.5))
+                    .text_color(gpui_kit::rgb(palette.text))
+                    .child(
+                        TextView::markdown(
+                            SharedString::from(format!("canvas-excerpt-md-{}", node.id)),
+                            normalized,
+                        )
+                        .selectable(false)
+                        .markdown_extensions(self.md_extensions.clone())
+                        .style(style)
+                        .text_size(px(excerpt_font)),
+                    )
+                    .into_any_element()
+            };
+
+            let preview_node_id = node.id.clone();
+            let preview_node_id_click = node.id.clone();
+            let show_label = lw >= 160.0 && zoom >= 0.6;
+            let bar_color = if node.color.is_some() {
+                accent
+            } else {
+                gpui_kit::rgb(palette.accent)
+            };
+
+            card = card.child(
+                div()
+                    .relative()
+                    .flex_1()
+                    .min_h_0()
+                    .w_full()
+                    .overflow_hidden()
+                    .flex()
+                    .flex_col()
+                    .gap(px((5.0 * zoom).clamp(2.0, 8.0)))
+                    .when_some(user_note, |el, note| {
+                        el.child(
+                            div()
+                                .w_full()
+                                .pb(px((4.0 * zoom).clamp(2.0, 6.0)))
+                                .border_b_1()
+                                .border_color(divider_color)
+                                .text_left()
+                                .text_size(px((13.0 * zoom).clamp(5.0, 28.0)))
+                                .font_weight(FontWeight::MEDIUM)
+                                .line_height(relative(1.38))
+                                .text_color(gpui_kit::rgb(palette.text))
+                                .child(note.to_owned()),
+                        )
+                    })
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_h_0()
+                            .w_full()
+                            .overflow_hidden()
+                            .pl(px((7.0 * zoom).clamp(3.0, 10.0)))
+                            .border_l(px((2.5 * zoom).clamp(1.5, 4.0)))
+                            .border_color(Hsla::from(bar_color).alpha(0.55))
+                            .child(body_content),
+                    )
+                    .when(overflows && zoom >= 0.4, |el| {
+                        el.child(
+                            div()
+                                .absolute()
+                                .bottom_0()
+                                .left_0()
+                                .right_0()
+                                .h(px((30.0 * zoom).clamp(16.0, 40.0)))
+                                .bg(linear_gradient(
+                                    0.,
+                                    linear_color_stop(card_bg_hsla.alpha(0.96), 0.),
+                                    linear_color_stop(card_bg_hsla.alpha(0.), 1.),
+                                ))
+                                .flex()
+                                .items_end()
+                                .justify_center()
+                                .pb(px((1.0 * zoom).clamp(0.5, 3.0)))
+                                .child(
+                                    div()
+                                        .id(SharedString::from(format!(
+                                            "canvas-excerpt-expand-{}",
+                                            node.id
+                                        )))
+                                        .px(px((7.0 * zoom).clamp(4.0, 10.0)))
+                                        .py(px((2.0 * zoom).clamp(1.0, 4.0)))
+                                        .rounded_full()
+                                        .bg(palette.elevated_surface())
+                                        .border_1()
+                                        .border_color(divider_color)
+                                        .shadow_xs()
+                                        .flex()
+                                        .items_center()
+                                        .gap(px((3.0 * zoom).clamp(2.0, 5.0)))
+                                        .text_size(px((10.5 * zoom).clamp(8.0, 13.0)))
+                                        .text_color(gpui_kit::rgb(palette.muted))
+                                        .hover(move |s| {
+                                            s.text_color(gpui_kit::rgb(palette.accent))
+                                                .border_color(gpui_kit::rgb(palette.accent))
+                                        })
+                                        .cursor_pointer()
+                                        .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                                            cx.stop_propagation();
+                                        })
+                                        .on_hover(cx.listener(move |pane, hovered: &bool, _, cx| {
+                                            pane.set_excerpt_trigger_hovered(
+                                                &preview_node_id,
+                                                *hovered,
+                                                cx,
+                                            );
+                                        }))
+                                        .on_click(cx.listener(move |pane, _, _, cx| {
+                                            pane.open_excerpt_preview(
+                                                preview_node_id_click.clone(),
+                                                cx,
+                                            );
+                                        }))
+                                        .child(
+                                            crate::ui::icon(IconName::Maximize)
+                                                .size(px((10.0 * zoom).clamp(8.0, 13.0))),
+                                        )
+                                        .when(show_label, |btn| btn.child("展开预览")),
+                                ),
+                        )
+                    }),
             );
         } else if is_image {
             let image_path = node
@@ -1722,7 +2386,7 @@ impl CanvasPane {
                 .child(port_dot(&format!("port-l-{}", node.id), EdgeSide::Left).left(-port_half).top(px(lh * 0.5 - 4.0)));
         }
 
-        if selected && !editing {
+        if (selected || hovered) && !editing {
             card = card.child(
                 div()
                     .absolute()
@@ -1731,7 +2395,11 @@ impl CanvasPane {
                     .w(px(9.0))
                     .h(px(9.0))
                     .rounded(px(2.0))
-                    .bg(gpui_kit::rgb(palette.accent))
+                    .bg(gpui_kit::rgb(if selected {
+                        palette.accent
+                    } else {
+                        palette.muted
+                    }))
                     .cursor_nwse_resize(),
             );
         }
@@ -1856,6 +2524,8 @@ impl Render for CanvasPane {
             .on_action(cx.listener(|pane, _: &CanvasEscape, window, cx| {
                 if pane.editing_node.is_some() {
                     pane.commit_inline_edit(true, window, cx);
+                } else if pane.excerpt_preview.is_some() {
+                    pane.dismiss_excerpt_preview(cx);
                 } else if pane.color_picker_open {
                     pane.color_picker_open = false;
                     cx.notify();
@@ -1894,8 +2564,18 @@ impl Render for CanvasPane {
                 | InteractionState::ReparentDragging { moved: true, .. } => CursorStyle::ClosedHand,
                 InteractionState::ConnectingEdge { .. }
                 | InteractionState::ReconnectEdge { .. } => CursorStyle::Crosshair,
+                InteractionState::ResizingNode { edge, .. } => match edge {
+                    ResizeEdge::Corner => CursorStyle::ResizeUpLeftDownRight,
+                    ResizeEdge::Right => CursorStyle::ResizeLeftRight,
+                    ResizeEdge::Bottom => CursorStyle::ResizeUpDown,
+                },
                 _ if self.space_pressed => CursorStyle::OpenHand,
-                _ => CursorStyle::Arrow,
+                _ => match self.hovered_resize_edge {
+                    Some(ResizeEdge::Corner) => CursorStyle::ResizeUpLeftDownRight,
+                    Some(ResizeEdge::Right) => CursorStyle::ResizeLeftRight,
+                    Some(ResizeEdge::Bottom) => CursorStyle::ResizeUpDown,
+                    None => CursorStyle::Arrow,
+                },
             })
             .on_scroll(cx.listener(|pane, event: &ScrollEvent, _, cx| {
                 pane.handle_scroll(event, cx);
@@ -1983,21 +2663,53 @@ impl Render for CanvasPane {
             );
 
         // Render Group nodes underneath regular nodes so cards sit cleanly on top.
-        let hidden = self.document.hidden_node_ids();
-        for node in self
-            .document
-            .nodes
-            .iter()
-            .filter(|n| n.node_type == CanvasNodeType::Group && !hidden.contains(n.id.as_str()))
-        {
+        // Cull cards far outside the viewport so large canvases with rich excerpt cards stay smooth.
+        let vp = self.viewport_bounds.get();
+        let vw = f32::from(vp.size.width);
+        let vh = f32::from(vp.size.height);
+        let cull_active = vw > 1.0 && vh > 1.0;
+        let cull_margin = 160.0;
+        let visible_in_viewport = |node: &CanvasNode| -> bool {
+            if !cull_active {
+                return true;
+            }
+            let (lx, ly, lw, lh) =
+                camera.world_rect_to_local_bounds(node.x, node.y, node.width, node.height);
+            lx + lw >= -cull_margin
+                && lx <= vw + cull_margin
+                && ly + lh >= -cull_margin
+                && ly <= vh + cull_margin
+        };
+        let (group_nodes, regular_nodes): (Vec<CanvasNode>, Vec<CanvasNode>) = {
+            let hidden = self.document.hidden_node_ids();
+            let groups = self
+                .document
+                .nodes
+                .iter()
+                .filter(|n| {
+                    n.node_type == CanvasNodeType::Group
+                        && !hidden.contains(n.id.as_str())
+                        && visible_in_viewport(n)
+                })
+                .cloned()
+                .collect();
+            let regulars = self
+                .document
+                .nodes
+                .iter()
+                .filter(|n| {
+                    n.node_type != CanvasNodeType::Group
+                        && !hidden.contains(n.id.as_str())
+                        && visible_in_viewport(n)
+                })
+                .cloned()
+                .collect();
+            (groups, regulars)
+        };
+        for node in &group_nodes {
             viewport = viewport.child(self.render_node_card(node, cx));
         }
-        for node in self
-            .document
-            .nodes
-            .iter()
-            .filter(|n| n.node_type != CanvasNodeType::Group && !hidden.contains(n.id.as_str()))
-        {
+        for node in &regular_nodes {
             viewport = viewport.child(self.render_node_card(node, cx));
         }
 
@@ -2716,8 +3428,53 @@ impl Render for CanvasPane {
                 ),
         );
 
+        if let Some(popover) = self.render_excerpt_preview_popover(cx) {
+            viewport = viewport.child(popover);
+        }
+
         root.child(top_bar).child(viewport)
     }
+}
+
+fn canvas_excerpt_markdown_style(
+    body_size: Pixels,
+    in_popover: bool,
+    cx: &App,
+) -> TextViewStyle {
+    let palette = active_palette();
+    let base = TextViewStyle::from_theme(&gpui_kit::base::Theme::global(cx));
+    let selection = Hsla::from(gpui_kit::rgb(palette.accent)).alpha(if palette.is_dark() {
+        0.28
+    } else {
+        0.16
+    });
+    let code_bg = gpui_kit::rgb(palette.code_background);
+    let body_f = f32::from(body_size);
+    base.with_paragraph_gap(rems(if in_popover { 0.65 } else { 0.4 }))
+        .with_heading(move |level| {
+            let scale = match level {
+                1 => 1.22,
+                2 => 1.14,
+                3 => 1.06,
+                _ => 1.0,
+            };
+            StyleRefinement::default()
+                .text_size(px(body_f * scale))
+                .font_weight(FontWeight::SEMIBOLD)
+        })
+        .with_inline_code_style(
+            StyleRefinement::default()
+                .text_size(px((body_f * 0.92).max(8.0)))
+                .bg(code_bg),
+        )
+        .with_code_block(
+            StyleRefinement::default()
+                .text_size(px((body_f * 0.9).max(8.0)))
+                .rounded(px(6.))
+                .bg(code_bg),
+        )
+        .with_table(crate::ui::markdown_table_style())
+        .with_selection(selection)
 }
 
 fn paint_grid(

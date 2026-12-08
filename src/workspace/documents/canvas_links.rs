@@ -293,8 +293,13 @@ impl Workspace {
         let Some(canvas_pane) = self.documents.canvas_panes.get(&target_key).cloned() else {
             return;
         };
+        let node_note = if anchor.excerpt_text().is_some() {
+            String::new()
+        } else {
+            preview
+        };
         canvas_pane.update(cx, |pane, cx| {
-            pane.add_anchor_node(preview, anchor, cx);
+            pane.add_anchor_node(node_note, anchor, cx);
         });
         let canvas_name = Path::new(&file.path)
             .file_name()

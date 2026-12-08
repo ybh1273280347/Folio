@@ -101,6 +101,27 @@ impl KnowledgeAnchor {
         }
     }
 
+    /// Full un-truncated excerpt text carried by this anchor, if any.
+    pub fn excerpt_text(&self) -> Option<&str> {
+        match self {
+            Self::MarkdownQuote { quote, .. } | Self::PdfAnnotation { quote, .. } => {
+                let trimmed = quote.trim();
+                (!trimmed.is_empty()).then_some(trimmed)
+            }
+            Self::PdfPage { quote: Some(q), .. } => {
+                let trimmed = q.trim();
+                (!trimmed.is_empty()).then_some(trimmed)
+            }
+            Self::KbChunk {
+                snippet: Some(s), ..
+            } => {
+                let trimmed = s.trim();
+                (!trimmed.is_empty()).then_some(trimmed)
+            }
+            _ => None,
+        }
+    }
+
     /// Standard JSON Canvas `subpath` representation for cross-tool interoperability.
     pub fn to_json_canvas_subpath(&self) -> Option<String> {
         match self {

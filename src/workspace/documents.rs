@@ -1229,7 +1229,8 @@ impl Workspace {
     ) {
         let text = self.documents.open[path].buffer.text().to_owned();
         let full = self.documents.open[path].path.clone();
-        let pane = cx.new(|cx| CanvasPane::new(&text, full, window, cx));
+        let math = self.math.clone();
+        let pane = cx.new(|cx| CanvasPane::new(&text, full, math, window, cx));
         cx.subscribe_in(&pane, window, move |app, pane, event: &CanvasEvent, window, cx| {
             let full = pane.read(cx).file_path().to_path_buf();
             let Some(file) = app

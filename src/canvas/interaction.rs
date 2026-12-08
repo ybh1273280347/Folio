@@ -94,6 +94,13 @@ pub enum EdgeHandleEnd {
     To,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ResizeEdge {
+    Corner,
+    Right,
+    Bottom,
+}
+
 #[derive(Clone, Debug)]
 pub enum InteractionState {
     Idle,
@@ -121,6 +128,7 @@ pub enum InteractionState {
     },
     ResizingNode {
         node_id: String,
+        edge: ResizeEdge,
         start_world: (f32, f32),
         initial_size: (f32, f32),
         snapshot_before: super::model::CanvasDocument,
@@ -162,16 +170,47 @@ pub fn hit_resize_handle<'a>(
     wx: f32,
     wy: f32,
     selected: &std::collections::BTreeSet<String>,
-) -> Option<&'a CanvasNode> {
-    let margin = RESIZE_HIT_SIZE_PX / camera.zoom;
-    doc.nodes.iter().rev().find(|node| {
-        selected.contains(&node.id)
-            && wx >= node.x + node.width - margin
-            && wx <= node.x + node.width + margin * 0.35
-            && wy >= node.y + node.height - margin
-            && wy <= node.y + node.height + margin * 0.35
-            && !doc.is_hidden_by_collapse(&node.id)
-    })
+    hovered: Option<&str>,
+) -> Option<(&'a CanvasNode, ResizeEdge)> {
+    let corner = RESIZE_HIT_SIZE_PX / camera.zoom;
+    let edge_band = (8.0 / camera.zoom).max(4.0);
+    let port_guard = (PORT_HIT_RADIUS_PX + 2.0) / camera.zoom;
+    for node in doc.nodes.iter().rev() {
+        let active = selected.contains(&node.id) || hovered == Some(node.id.as_str());
+        if !active || doc.is_hidden_by_collapse(&node.id) {
+            continue;
+        }
+        let right = node.x + node.width;
+        let bottom = node.y + node.height;
+        if wx >= right - corner
+            && wx <= right + corner * 0.35
+            && wy >= bottom - corner
+            && wy <= bottom + corner * 0.35
+        {
+            return Some((node, ResizeEdge::Corner));
+        }
+        // Right edge resize (avoiding the center connection port and top/bottom corners)
+        let mid_y = node.y + node.height * 0.5;
+        if wx >= right - edge_band * 0.5
+            && wx <= right + edge_band * 0.5
+            && wy >= node.y + corner
+            && wy <= bottom - corner
+            && (wy - mid_y).abs() > port_guard
+        {
+            return Some((node, ResizeEdge::Right));
+        }
+        // Bottom edge resize (avoiding the center connection port and left/right corners)
+        let mid_x = node.x + node.width * 0.5;
+        if wy >= bottom - edge_band * 0.5
+            && wy <= bottom + edge_band * 0.5
+            && wx >= node.x + corner
+            && wx <= right - corner
+            && (wx - mid_x).abs() > port_guard
+        {
+            return Some((node, ResizeEdge::Bottom));
+        }
+    }
+    None
 }
 
 pub fn hit_port<'a>(
