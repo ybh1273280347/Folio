@@ -2,6 +2,21 @@
 $ErrorActionPreference = 'Stop'
 $projectDirectory = Split-Path -Parent $PSScriptRoot
 $compiler = (Get-Command gcc).Source
+$releaseRoot = (Join-Path $projectDirectory 'dist\releases').TrimEnd('\') + '\'
+$legacyExecutable = Join-Path $projectDirectory 'dist\Folio\Folio.exe'
+$targetRoot = (Join-Path $projectDirectory 'target').TrimEnd('\') + '\'
+if (-not $KeepRunning) {
+    foreach ($process in Get-Process -Name 'Folio', 'folio-gpui-prototype' -ErrorAction SilentlyContinue | Where-Object {
+        $_.Path -and (
+            $_.Path.Equals($legacyExecutable, [StringComparison]::OrdinalIgnoreCase) -or
+            $_.Path.StartsWith($releaseRoot, [StringComparison]::OrdinalIgnoreCase) -or
+            $_.Path.StartsWith($targetRoot, [StringComparison]::OrdinalIgnoreCase)
+        )
+    }) {
+        Stop-Process -Id $process.Id -Force -ErrorAction SilentlyContinue
+        try { $null = $process.WaitForExit(5000) } catch {}
+    }
+}
 if (-not $SkipBuild) {
     $env:CARGO_TARGET_X86_64_PC_WINDOWS_GNU_LINKER = $compiler
     Push-Location $projectDirectory
@@ -15,16 +30,6 @@ $destination = Join-Path $projectDirectory ("dist\releases\$releaseName")
 $executable = Join-Path $destination 'Folio.exe'
 $stableDirectory = Join-Path $projectDirectory 'dist\Folio'
 $stableExecutable = Join-Path $stableDirectory 'Folio.exe'
-$releaseRoot = (Join-Path $projectDirectory 'dist\releases').TrimEnd('\') + '\'
-$legacyExecutable = Join-Path $projectDirectory 'dist\Folio\Folio.exe'
-if (-not $KeepRunning) {
-foreach ($process in Get-Process -Name Folio -ErrorAction SilentlyContinue | Where-Object { $_.Path -eq $legacyExecutable -or $_.Path.StartsWith($releaseRoot, [StringComparison]::OrdinalIgnoreCase) }) {
-    $null = $process.CloseMainWindow()
-    if (-not $process.WaitForExit(5000)) {
-        throw 'Save your drafts and close Folio GPUI, then run this script again.'
-    }
-}
-}
 New-Item -ItemType Directory -Path $destination -Force | Out-Null
 Copy-Item -LiteralPath (Join-Path $projectDirectory 'target\release\folio-gpui-prototype.exe') -Destination $executable
 $webview2Loader = Get-ChildItem -Path (Join-Path $projectDirectory 'target\release\build\webview2-com-sys-*\out\x64\WebView2Loader.dll') -ErrorAction SilentlyContinue | Sort-Object LastWriteTime -Descending | Select-Object -First 1
