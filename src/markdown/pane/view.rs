@@ -1015,7 +1015,6 @@ impl Render for MarkdownPane {
                             line_hint: None,
                         },
                         preview: quote.clone(),
-                        color: (!color.is_empty()).then(|| color.clone()),
                     };
 
                     annotations::ui::drawer_row(

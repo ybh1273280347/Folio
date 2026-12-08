@@ -932,7 +932,6 @@ impl PdfPane {
                                 } else {
                                     item.quote.clone()
                                 },
-                                color: (!item.color.is_empty()).then(|| item.color.clone()),
                             }
                         });
                         actions
@@ -1238,7 +1237,6 @@ impl PdfPane {
                         rects: drag_rects,
                     },
                     preview: quote.clone(),
-                    color: (!color.is_empty()).then(|| color.clone()),
                 };
 
                 annotations::ui::drawer_row(("pdf-ann-item", idx), is_selected, is_editing, palette)

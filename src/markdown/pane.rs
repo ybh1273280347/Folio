@@ -5712,7 +5712,6 @@ impl MarkdownPane {
                                             line_hint: None,
                                         },
                                         preview: quote_for_canvas.clone(),
-                                        color: Some(self.active_highlight_color.clone()),
                                     },
                                     |drag, _, _, cx| {
                                         cx.new(|_| crate::canvas::CanvasExcerptDragView::new(drag))

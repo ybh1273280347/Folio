@@ -94,7 +94,6 @@ pub struct CanvasExcerptDrag {
     pub source_full_path: PathBuf,
     pub anchor: KnowledgeAnchor,
     pub preview: String,
-    pub color: Option<String>,
 }
 
 pub struct CanvasExcerptDragView {
