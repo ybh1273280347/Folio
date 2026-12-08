@@ -26,6 +26,7 @@ pub enum PdfPaneEvent {
         quote: String,
         rects: Vec<AnnotationRect>,
     },
+    OpenCanvasBacklink(crate::canvas::CanvasBacklink),
 }
 impl EventEmitter<PdfPaneEvent> for PdfPane {}
 
@@ -43,6 +44,7 @@ pub struct PdfPane {
     view: Option<Entity<PdfView>>,
     visible: bool,
     annotations: Vec<AnnotationItem>,
+    canvas_backlinks: Vec<crate::canvas::CanvasBacklink>,
     active_annotation: Option<(u64, Point<Pixels>)>,
     editing_note: bool,
     new_note: Option<AnnotationItem>,
@@ -181,6 +183,7 @@ impl PdfPane {
             view: None,
             visible: true,
             annotations,
+            canvas_backlinks: Vec::new(),
             active_annotation: None,
             editing_note: false,
             new_note: None,
@@ -212,6 +215,28 @@ impl PdfPane {
         gpui_kit::rgb(hex).into()
     }
 
+    pub fn set_canvas_backlinks(
+        &mut self,
+        links: Vec<crate::canvas::CanvasBacklink>,
+        cx: &mut Context<Self>,
+    ) {
+        if self.canvas_backlinks == links {
+            return;
+        }
+        self.canvas_backlinks = links;
+        self.sync_highlights(cx);
+        cx.notify();
+    }
+
+    fn canvas_links_for_annotation(&self, id: u64) -> Vec<crate::canvas::CanvasBacklink> {
+        let key = format!("pdf_ann:{id}");
+        self.canvas_backlinks
+            .iter()
+            .filter(|l| l.anchor_ref == key)
+            .cloned()
+            .collect()
+    }
+
     fn build_highlights(&self) -> Vec<Highlight> {
         self.annotations
             .iter()
@@ -232,8 +257,11 @@ impl PdfPane {
                     w: r.w,
                     h: r.h,
                 });
+                let key = format!("pdf_ann:{}", a.id);
+                let has_canvas = self.canvas_backlinks.iter().any(|l| l.anchor_ref == key);
                 Highlight {
                     has_note: a.has_note(),
+                    has_canvas,
                     selected: self.selected_annotation_id == Some(a.id),
                     id: a.id,
                     page: a.page,
@@ -286,6 +314,7 @@ impl PdfPane {
         let weak_ask_ai = weak.clone();
         let weak_clear = weak.clone();
         let weak_canvas = weak.clone();
+        let weak_canvas_badge = weak.clone();
         let pending_jump = self.pending_jump_page;
         let highlights = self.build_highlights();
         view.update(cx, |v, cx| {
@@ -377,6 +406,18 @@ impl PdfPane {
                     }
                 });
             }));
+            v.set_on_canvas_badge(Rc::new(move |id, window, cx| {
+                let weak_canvas_badge = weak_canvas_badge.clone();
+                window.defer(cx, move |_, cx| {
+                    if let Some(pane) = weak_canvas_badge.upgrade() {
+                        pane.update(cx, |pane, cx| {
+                            if let Some(link) = pane.canvas_links_for_annotation(id).into_iter().next() {
+                                cx.emit(PdfPaneEvent::OpenCanvasBacklink(link));
+                            }
+                        });
+                    }
+                });
+            }));
             v.set_on_send_to_canvas(Rc::new(move |page, quote, rects, region, window, cx| {
                 let weak_canvas = weak_canvas.clone();
                 window.defer(cx, move |_, cx| {
@@ -390,9 +431,63 @@ impl PdfPane {
                                         .map(|r| AnnotationRect { x: r.x, y: r.y, w: r.w, h: r.h })
                                         .collect()
                                 });
+                            // Bind every PDF canvas excerpt to a real highlight so the bottom-right
+                            // canvas icon appears immediately on the PDF page.
+                            let ann_id = if let Some(existing) = pane.annotations.iter().find(|item| {
+                                item.page == page
+                                    && ((!quote.trim().is_empty()
+                                        && item.quote.trim() == quote.trim())
+                                        || (region.is_some()
+                                            && item.region
+                                                == region.map(|r| AnnotationRect {
+                                                    x: r.x,
+                                                    y: r.y,
+                                                    w: r.w,
+                                                    h: r.h,
+                                                })))
+                            }) {
+                                existing.id
+                            } else {
+                                let mut created_id = 0u64;
+                                let quote_cl = quote.clone();
+                                let region_ann = region.map(|r| AnnotationRect {
+                                    x: r.x,
+                                    y: r.y,
+                                    w: r.w,
+                                    h: r.h,
+                                });
+                                let rects_ann = if region.is_some() {
+                                    Vec::new()
+                                } else {
+                                    mapped.clone()
+                                };
+                                pane.save_marks(
+                                    |items| {
+                                        let next_id =
+                                            items.iter().map(|a| a.id).max().unwrap_or(0) + 1;
+                                        created_id = next_id;
+                                        items.push(AnnotationItem {
+                                            id: next_id,
+                                            file: String::new(),
+                                            page,
+                                            quote: quote_cl,
+                                            occurrence: 0,
+                                            color: "yellow".to_string(),
+                                            comment: String::new(),
+                                            is_note: false,
+                                            pinned: false,
+                                            region: region_ann,
+                                            rects: rects_ann,
+                                        });
+                                        Ok(())
+                                    },
+                                    cx,
+                                );
+                                created_id
+                            };
                             cx.emit(PdfPaneEvent::SendToCanvas {
                                 path: pane.path.clone(),
-                                annotation_id: 0,
+                                annotation_id: ann_id,
                                 page_1based: page + 1,
                                 quote,
                                 rects: mapped,
@@ -803,10 +898,53 @@ impl PdfPane {
                     .items_center()
                     .gap_0p5()
                     .when(id != 0, |actions| {
+                        let drag_payload = self.annotations.iter().find(|item| item.id == id).map(|item| {
+                            let rects: Vec<crate::canvas::anchor::NormalizedRect> = item
+                                .region
+                                .map(|r| vec![crate::canvas::anchor::NormalizedRect {
+                                    x: r.x,
+                                    y: r.y,
+                                    w: r.w,
+                                    h: r.h,
+                                }])
+                                .unwrap_or_else(|| {
+                                    item.rects
+                                        .iter()
+                                        .map(|r| crate::canvas::anchor::NormalizedRect {
+                                            x: r.x,
+                                            y: r.y,
+                                            w: r.w,
+                                            h: r.h,
+                                        })
+                                        .collect()
+                                });
+                            crate::canvas::CanvasExcerptDrag {
+                                source_full_path: self.path.clone(),
+                                anchor: crate::canvas::KnowledgeAnchor::PdfAnnotation {
+                                    path: self.path.to_string_lossy().into_owned(),
+                                    annotation_id: item.id,
+                                    page: item.page + 1,
+                                    quote: item.quote.clone(),
+                                    rects,
+                                },
+                                preview: if item.quote.trim().is_empty() {
+                                    crate::i18n::canvas::pdf_page_annotation_preview(item.page + 1)
+                                } else {
+                                    item.quote.clone()
+                                },
+                            }
+                        });
                         actions
                             .child(
                                 ui::control_sized("pdf-mark-canvas", IconName::LayoutGrid, 24., 13.5)
-                                    .tooltip(|window, cx| ui::tooltip("发送到画布", window, cx))
+                                    .tooltip(|window, cx| {
+                                        ui::tooltip("发送到画布（支持直接拖入画布）", window, cx)
+                                    })
+                                    .when_some(drag_payload, |btn, drag| {
+                                        btn.on_drag(drag, |drag, _, _, cx| {
+                                            cx.new(|_| crate::canvas::CanvasExcerptDragView::new(drag))
+                                        })
+                                    })
                                     .on_click(cx.listener(move |this, _, _, cx| {
                                         let payload = this.annotations.iter().find(|item| item.id == id).map(|item| {
                                             (
@@ -1070,7 +1208,43 @@ impl PdfPane {
                                 }))
                         });
 
+                let drag_rects: Vec<crate::canvas::anchor::NormalizedRect> = item
+                    .region
+                    .map(|r| vec![crate::canvas::anchor::NormalizedRect {
+                        x: r.x,
+                        y: r.y,
+                        w: r.w,
+                        h: r.h,
+                    }])
+                    .unwrap_or_else(|| {
+                        item.rects
+                            .iter()
+                            .map(|r| crate::canvas::anchor::NormalizedRect {
+                                x: r.x,
+                                y: r.y,
+                                w: r.w,
+                                h: r.h,
+                            })
+                            .collect()
+                    });
+                let drawer_drag = crate::canvas::CanvasExcerptDrag {
+                    source_full_path: self.path.clone(),
+                    anchor: crate::canvas::KnowledgeAnchor::PdfAnnotation {
+                        path: self.path.to_string_lossy().into_owned(),
+                        annotation_id: id,
+                        page: page + 1,
+                        quote: item.quote.clone(),
+                        rects: drag_rects,
+                    },
+                    preview: quote.clone(),
+                };
+
                 annotations::ui::drawer_row(("pdf-ann-item", idx), is_selected, is_editing, palette)
+                    .when(!is_editing, |row| {
+                        row.on_drag(drawer_drag, |drag, _, _, cx| {
+                            cx.new(|_| crate::canvas::CanvasExcerptDragView::new(drag))
+                        })
+                    })
                     .on_click(cx.listener({
                         let comment_for_click = comment.clone();
                         move |this, event: &ClickEvent, window, cx| {

@@ -668,6 +668,9 @@ impl Workspace {
                     cx,
                 );
             }
+            PdfPaneEvent::OpenCanvasBacklink(link) => {
+                app.open_canvas_backlink(link, window, cx);
+            }
             PdfPaneEvent::MarksSaved { path, items } => {
                 app.sync_document_annotations(path, items, cx);
                 app.schedule_rag_sync();
@@ -1108,7 +1111,12 @@ impl Workspace {
     ) {
         match kind {
             FileKind::Pdf if !self.documents.pdf_panes.contains_key(key) => {
-                self.documents.pdf_panes.insert(key.clone(), self.new_pdf_pane(full, window, cx));
+                let pane = self.new_pdf_pane(full, window, cx);
+                if let Some(db_path) = self.metadata_db_path() {
+                    let links = crate::canvas::index::backlinks_for(&db_path, &key.path);
+                    pane.update(cx, |pane, cx| pane.set_canvas_backlinks(links, cx));
+                }
+                self.documents.pdf_panes.insert(key.clone(), pane);
             }
             FileKind::Html if !self.documents.html_panes.contains_key(key) => {
                 let root = self.html_root_dir(&full);
@@ -1229,7 +1237,8 @@ impl Workspace {
     ) {
         let text = self.documents.open[path].buffer.text().to_owned();
         let full = self.documents.open[path].path.clone();
-        let pane = cx.new(|cx| CanvasPane::new(&text, full, window, cx));
+        let math = self.math.clone();
+        let pane = cx.new(|cx| CanvasPane::new(&text, full, math, window, cx));
         cx.subscribe_in(&pane, window, move |app, pane, event: &CanvasEvent, window, cx| {
             let full = pane.read(cx).file_path().to_path_buf();
             let Some(file) = app
@@ -1245,6 +1254,7 @@ impl Workspace {
                 CanvasEvent::Change(next_text) => {
                     if pane.read(cx).is_current_draft(next_text) {
                         app.edit_canvas_document(&file, next_text.clone(), cx);
+                        app.sync_canvas_index_from_text(&file, next_text, cx);
                     }
                 }
                 CanvasEvent::Focus => {
@@ -1271,6 +1281,39 @@ impl Workspace {
                         window,
                         cx,
                     );
+                }
+                CanvasEvent::DropExcerpt { drag, world_pos } => {
+                    let mut anchor = drag.anchor.clone();
+                    let rel_path = if let Some(project) = app.projects.directory()
+                        && let Ok(root) = dunce::canonicalize(&project.folder)
+                        && let Ok(canon_src) = dunce::canonicalize(&drag.source_full_path)
+                        && let Ok(rel) = canon_src.strip_prefix(&root)
+                    {
+                        rel.to_string_lossy().replace('\\', "/")
+                    } else {
+                        drag.source_full_path.to_string_lossy().replace('\\', "/")
+                    };
+                    anchor.set_target_path(rel_path);
+                    let note = if anchor.excerpt_text().is_some() {
+                        String::new()
+                    } else {
+                        drag.preview.clone()
+                    };
+                    pane.update(cx, |pane, cx| {
+                        pane.add_anchor_node_at(
+                            world_pos.0,
+                            world_pos.1,
+                            note,
+                            anchor,
+                            None,
+                            cx,
+                        );
+                    });
+                    let canvas_name = full
+                        .file_name()
+                        .map(|n| n.to_string_lossy().into_owned())
+                        .unwrap_or_else(|| file.clone());
+                    app.report(crate::i18n::canvas::toast_added_to_canvas(&canvas_name), cx);
                 }
             }
             cx.notify();
@@ -1465,6 +1508,9 @@ impl Workspace {
                         cx,
                     );
                 }
+                MarkdownEvent::OpenCanvasBacklink(link) => {
+                    app.open_canvas_backlink(link, window, cx);
+                }
                 MarkdownEvent::FilesChanged => {
                     if let Err(error) = app.refresh_files(window, cx) {
                         app.report(error, cx);
@@ -1482,6 +1528,10 @@ impl Workspace {
             cx.notify();
         })
         .detach();
+        if let Some(db_path) = self.metadata_db_path() {
+            let links = crate::canvas::index::backlinks_for(&db_path, path);
+            pane.update(cx, |pane, cx| pane.set_canvas_backlinks(links, cx));
+        }
         self.documents.markdown_panes.insert(
             PaneKey::new(path, if reading { PaneRole::Reading } else { PaneRole::Tab }),
             pane,

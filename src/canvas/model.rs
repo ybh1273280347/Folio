@@ -14,6 +14,84 @@ pub const DEFAULT_GROUP_WIDTH: f32 = 420.0;
 pub const DEFAULT_GROUP_HEIGHT: f32 = 280.0;
 pub const MIN_NODE_WIDTH: f32 = 120.0;
 pub const MIN_NODE_HEIGHT: f32 = 48.0;
+pub const EXCERPT_MIN_HEIGHT: f32 = 116.0;
+pub const EXCERPT_MAX_INITIAL_HEIGHT: f32 = 360.0;
+
+fn visual_char_units(line: &str) -> f32 {
+    line.chars()
+        .map(|ch| {
+            if ch.is_ascii() {
+                1.0
+            } else {
+                1.85
+            }
+        })
+        .sum()
+}
+
+/// Estimate the rendered height (in world pixels) required for an excerpt card at `width`.
+pub fn estimate_excerpt_content_height(
+    excerpt: &str,
+    user_note: Option<&str>,
+    width: f32,
+) -> f32 {
+    let inner_w = (width - 28.0).max(90.0);
+    // ~7.2px per ASCII unit at 13px font size (~13.3px per CJK char).
+    let units_per_line = (inner_w / 7.2).max(12.0);
+    let line_h = 20.5;
+    let para_gap = 7.0;
+
+    let mut total_h = 28.0 + 18.0; // header badge row + vertical padding & gap
+
+    if let Some(note) = user_note.map(str::trim).filter(|s| !s.is_empty()) {
+        let mut note_lines = 0usize;
+        for raw in note.lines() {
+            let u = visual_char_units(raw.trim());
+            note_lines += ((u / units_per_line).ceil() as usize).max(1);
+        }
+        total_h += note_lines as f32 * 19.0 + 10.0;
+    }
+
+    let mut non_empty_paras = 0usize;
+    let mut body_lines = 0usize;
+    for raw in excerpt.lines() {
+        let trimmed = raw.trim();
+        if trimmed.is_empty() {
+            total_h += para_gap;
+            continue;
+        }
+        non_empty_paras += 1;
+        // Strip common Markdown syntax markers so width estimation matches rendered text.
+        let cleaned = trimmed
+            .trim_start_matches(['#', '>', '-', '*', ' '])
+            .replace("**", "")
+            .replace("__", "")
+            .replace('`', "");
+        let u = visual_char_units(&cleaned);
+        body_lines += ((u / units_per_line).ceil() as usize).max(1);
+    }
+    if non_empty_paras > 1 {
+        total_h += (non_empty_paras - 1) as f32 * 4.0;
+    }
+    total_h += (body_lines.max(1) as f32) * line_h;
+    total_h
+}
+
+/// Choose a comfortable initial `(width, height)` for a newly created excerpt card.
+pub fn estimate_excerpt_initial_size(excerpt: &str, user_note: Option<&str>) -> (f32, f32) {
+    let total_units: f32 = excerpt.lines().map(visual_char_units).sum();
+    let line_count = excerpt.lines().filter(|l| !l.trim().is_empty()).count();
+    let width = if total_units <= 48.0 && line_count <= 1 {
+        290.0
+    } else if total_units <= 160.0 && line_count <= 3 {
+        340.0
+    } else {
+        380.0
+    };
+    let content_h = estimate_excerpt_content_height(excerpt, user_note, width);
+    let height = content_h.clamp(EXCERPT_MIN_HEIGHT, EXCERPT_MAX_INITIAL_HEIGHT);
+    (width, height)
+}
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -210,13 +288,19 @@ impl CanvasNode {
         let subpath = anchor.to_json_canvas_subpath();
         let file = anchor.target_path().to_owned();
         let note = title_or_note.into();
+        let (width, height) = if let Some(excerpt) = anchor.excerpt_text() {
+            let user_note = (!note.trim().is_empty()).then_some(note.as_str());
+            estimate_excerpt_initial_size(excerpt, user_note)
+        } else {
+            (DEFAULT_NODE_WIDTH + 30.0, DEFAULT_NODE_HEIGHT + 24.0)
+        };
         Self {
             id: id.into(),
             node_type: CanvasNodeType::File,
             x,
             y,
-            width: DEFAULT_NODE_WIDTH + 30.0,
-            height: DEFAULT_NODE_HEIGHT + 24.0,
+            width,
+            height,
             color: None,
             text: (!note.is_empty()).then_some(note),
             file: Some(file),
@@ -260,6 +344,8 @@ impl CanvasNode {
             CanvasNodeType::File => {
                 if let Some(text) = self.text.as_deref().filter(|s| !s.is_empty()) {
                     text
+                } else if let Some(excerpt) = self.excerpt_body() {
+                    excerpt
                 } else if let Some(label) = self.label.as_deref().filter(|s| !s.is_empty()) {
                     label
                 } else {
@@ -269,6 +355,40 @@ impl CanvasNode {
             CanvasNodeType::Link => self.url.as_deref().unwrap_or(""),
             CanvasNodeType::Group => self.label.as_deref().unwrap_or(""),
         }
+    }
+
+    /// Full un-truncated excerpt text carried by this node's knowledge anchor, if any.
+    pub fn excerpt_body(&self) -> Option<&str> {
+        self.anchor().and_then(KnowledgeAnchor::excerpt_text)
+    }
+
+    /// Whether this node is an excerpt card (carries a non-empty quoted excerpt).
+    pub fn is_excerpt_card(&self) -> bool {
+        !self.is_image_file() && self.excerpt_body().is_some()
+    }
+
+    /// Optional user note/title on an excerpt card.
+    ///
+    /// Legacy excerpt cards stored the first 120 chars of the first line of `anchor.quote`
+    /// in `node.text`. Detect and suppress that redundant prefix so the excerpt is not shown twice.
+    pub fn excerpt_user_note(&self) -> Option<&str> {
+        let note = self.text.as_deref()?.trim();
+        if note.is_empty() {
+            return None;
+        }
+        if let Some(excerpt) = self.excerpt_body() {
+            let legacy_preview: String = excerpt
+                .lines()
+                .next()
+                .unwrap_or("")
+                .chars()
+                .take(120)
+                .collect();
+            if note == excerpt || (!legacy_preview.is_empty() && note == legacy_preview.trim()) {
+                return None;
+            }
+        }
+        Some(note)
     }
 
     pub fn set_display_text(&mut self, value: String) {
@@ -1791,5 +1911,44 @@ mod tests {
         assert_eq!(doc.view_mode(), CanvasViewMode::Freeform);
         assert!((doc.node("isolated").unwrap().x - 950.0).abs() < 0.01);
         assert!((doc.node("isolated").unwrap().y - 720.0).abs() < 0.01);
+    }
+
+    #[test]
+    fn excerpt_card_estimates_size_and_separates_legacy_preview() {
+        let short_anchor = KnowledgeAnchor::MarkdownQuote {
+            path: "notes/a.md".into(),
+            quote: "Short quote".into(),
+            occurrence: 0,
+            heading_path: vec![],
+            line_hint: Some(1),
+        };
+        let short_node = CanvasNode::new_anchor("n1", 0.0, 0.0, "", short_anchor);
+        assert!(short_node.is_excerpt_card());
+        assert_eq!(short_node.excerpt_body(), Some("Short quote"));
+        assert_eq!(short_node.excerpt_user_note(), None);
+        assert_eq!(short_node.width, 290.0);
+        assert!(short_node.height >= EXCERPT_MIN_HEIGHT);
+
+        let long_quote = "这是一段很长的摘录内容，包含 **加粗语法** 和多行说明。\n\n".repeat(12);
+        let long_anchor = KnowledgeAnchor::MarkdownQuote {
+            path: "notes/b.md".into(),
+            quote: long_quote.clone(),
+            occurrence: 0,
+            heading_path: vec![],
+            line_hint: Some(5),
+        };
+        let legacy_prefix: String = long_quote.lines().next().unwrap().chars().take(120).collect();
+        let long_node = CanvasNode::new_anchor("n2", 0.0, 0.0, legacy_prefix, long_anchor);
+        assert_eq!(long_node.width, 380.0);
+        assert_eq!(long_node.height, EXCERPT_MAX_INITIAL_HEIGHT);
+        assert_eq!(long_node.excerpt_user_note(), None);
+        assert!(
+            estimate_excerpt_content_height(long_node.excerpt_body().unwrap(), None, long_node.width)
+                > long_node.height
+        );
+
+        let mut noted = long_node;
+        noted.text = Some("我的核心思考".into());
+        assert_eq!(noted.excerpt_user_note(), Some("我的核心思考"));
     }
 }

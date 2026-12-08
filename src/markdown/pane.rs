@@ -65,6 +65,7 @@ pub enum MarkdownEvent {
         heading_path: Vec<String>,
         line_hint: Option<usize>,
     },
+    OpenCanvasBacklink(crate::canvas::CanvasBacklink),
     FilesChanged,
     UpdateTextColorPresets(Vec<String>),
     OpenMermaidLightbox {
@@ -527,6 +528,7 @@ pub struct MarkdownPane {
     block_menu_turn_open: bool,
     // Annotations (Chrome-style highlights & comments)
     annotations: Vec<AnnotationItem>,
+    canvas_backlinks: Vec<crate::canvas::CanvasBacklink>,
     annotation_order: RefCell<Option<(u64, Vec<usize>)>>,
     active_annotation_id: Option<u64>,
     editing_popover_annotation: bool,
@@ -1352,6 +1354,7 @@ impl MarkdownPane {
             annotations,
             annotation_order: RefCell::default(),
             active_annotation_id: None,
+            canvas_backlinks: Vec::new(),
             editing_popover_annotation: false,
             active_highlight_span: None,
             selected_annotation_id: None,
@@ -2034,6 +2037,18 @@ impl MarkdownPane {
             }
             None => {}
         }
+    }
+
+    pub fn set_canvas_backlinks(
+        &mut self,
+        links: Vec<crate::canvas::CanvasBacklink>,
+        cx: &mut Context<Self>,
+    ) {
+        if self.canvas_backlinks == links {
+            return;
+        }
+        self.canvas_backlinks = links;
+        cx.notify();
     }
 
     pub fn jump_to_canvas_quote(
@@ -4040,33 +4055,51 @@ impl MarkdownPane {
                 })),
             ))
             // 11. Send to Canvas (添加到画布)
-            .child(tool_btn(
-                "ft-send-to-canvas",
-                11,
-                false,
-                crate::ui::icon(IconName::LayoutGrid).into_any_element(),
-                Box::new(cx.listener(move |pane, _, _window, cx| {
-                    pane.clear_toolbar_nav();
-                    let visual = pane.visual_editor.read(cx);
-                    let quote_pair = visual
-                        .selected_quote_and_occurrence()
-                        .or_else(|| {
+            .child({
+                let has_highlight = marks.has(MarkKind::Highlight);
+                tool_btn(
+                    "ft-send-to-canvas",
+                    11,
+                    false,
+                    crate::ui::icon(IconName::LayoutGrid).into_any_element(),
+                    Box::new(cx.listener(move |pane, _, _window, cx| {
+                        pane.clear_toolbar_nav();
+                        let quote_pair = {
+                            let visual = pane.visual_editor.read(cx);
                             visual
-                                .selected_plain_text()
-                                .filter(|s| !s.trim().is_empty())
-                                .map(|s| (s, 0))
-                        });
-                    if let Some((quote, occurrence)) = quote_pair {
-                        let (heading_path, line_hint) = pane.active_heading_context(cx);
-                        cx.emit(MarkdownEvent::SendToCanvas {
-                            quote,
-                            occurrence,
-                            heading_path,
-                            line_hint,
-                        });
-                    }
-                })),
-            ));
+                                .selected_quote_and_occurrence()
+                                .or_else(|| {
+                                    visual
+                                        .selected_plain_text()
+                                        .filter(|s| !s.trim().is_empty())
+                                        .map(|s| (s, 0))
+                                })
+                        };
+                        if let Some((quote, occurrence)) = quote_pair {
+                            // Bind every Markdown canvas excerpt to a real highlight so the
+                            // bottom-right canvas badge appears directly on the highlight.
+                            if !has_highlight {
+                                let hsla = hsla_for_color_name(&pane.active_highlight_color);
+                                pane.visual_editor.update(cx, |editor, cx| {
+                                    let _ = editor.run(
+                                        EditorCommand::ApplyMark(
+                                            MarkChange::new().with_highlight(hsla),
+                                        ),
+                                        cx,
+                                    );
+                                });
+                            }
+                            let (heading_path, line_hint) = pane.active_heading_context(cx);
+                            cx.emit(MarkdownEvent::SendToCanvas {
+                                quote,
+                                occurrence,
+                                heading_path,
+                                line_hint,
+                            });
+                        }
+                    })),
+                )
+            });
 
         let mut stack = div()
             .absolute()
@@ -5665,7 +5698,25 @@ impl MarkdownPane {
                                     24.,
                                     13.5,
                                 )
-                                .tooltip(|window, cx| crate::ui::tooltip("发送到画布", window, cx))
+                                .tooltip(|window, cx| {
+                                    crate::ui::tooltip("发送到画布（支持直接拖入画布）", window, cx)
+                                })
+                                .on_drag(
+                                    crate::canvas::CanvasExcerptDrag {
+                                        source_full_path: self.path.clone(),
+                                        anchor: crate::canvas::KnowledgeAnchor::MarkdownQuote {
+                                            path: self.path.to_string_lossy().into_owned(),
+                                            quote: quote_for_canvas.clone(),
+                                            occurrence: 0,
+                                            heading_path: Vec::new(),
+                                            line_hint: None,
+                                        },
+                                        preview: quote_for_canvas.clone(),
+                                    },
+                                    |drag, _, _, cx| {
+                                        cx.new(|_| crate::canvas::CanvasExcerptDragView::new(drag))
+                                    },
+                                )
                                 .on_click(cx.listener(move |pane, _, _, cx| {
                                     let (heading_path, line_hint) = pane.active_heading_context(cx);
                                     pane.active_highlight_span = None;
