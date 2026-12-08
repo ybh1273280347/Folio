@@ -11,6 +11,7 @@ pub struct CanvasBacklink {
     pub node_id: String,
     pub anchor_kind: String,
     pub label: String,
+    pub anchor_ref: String,
 }
 
 fn open_links_db(db_path: &Path, create: bool) -> Result<Option<Connection>, String> {
@@ -24,6 +25,7 @@ fn open_links_db(db_path: &Path, create: bool) -> Result<Option<Connection>, Str
             target_path TEXT NOT NULL,
             anchor_kind TEXT NOT NULL,
             label       TEXT NOT NULL,
+            anchor_ref  TEXT NOT NULL DEFAULT '',
             trash_id    TEXT NOT NULL DEFAULT '',
             PRIMARY KEY (canvas_path, node_id, trash_id)
         );",
@@ -31,6 +33,7 @@ fn open_links_db(db_path: &Path, create: bool) -> Result<Option<Connection>, Str
     .map_err(|e| e.to_string())?;
     let mut has_trash_col = false;
     let mut trash_in_pk = false;
+    let mut has_anchor_ref_col = false;
     {
         let mut stmt = conn
             .prepare("PRAGMA table_info(canvas_links)")
@@ -42,12 +45,19 @@ fn open_links_db(db_path: &Path, create: bool) -> Result<Option<Connection>, Str
             if name == "trash_id" {
                 has_trash_col = true;
                 trash_in_pk = pk > 0;
+            } else if name == "anchor_ref" {
+                has_anchor_ref_col = true;
             }
         }
     }
     if !trash_in_pk {
         let trash_expr = if has_trash_col {
             "COALESCE(trash_id, '')"
+        } else {
+            "''"
+        };
+        let anchor_ref_expr = if has_anchor_ref_col {
+            "COALESCE(anchor_ref, '')"
         } else {
             "''"
         };
@@ -59,15 +69,21 @@ fn open_links_db(db_path: &Path, create: bool) -> Result<Option<Connection>, Str
                  target_path TEXT NOT NULL,
                  anchor_kind TEXT NOT NULL,
                  label       TEXT NOT NULL,
+                 anchor_ref  TEXT NOT NULL DEFAULT '',
                  trash_id    TEXT NOT NULL DEFAULT '',
                  PRIMARY KEY (canvas_path, node_id, trash_id)
              );
-             INSERT OR IGNORE INTO canvas_links_v2 (canvas_path, node_id, target_path, anchor_kind, label, trash_id)
-             SELECT canvas_path, node_id, target_path, anchor_kind, label, {trash_expr} FROM canvas_links;
+             INSERT OR IGNORE INTO canvas_links_v2 (canvas_path, node_id, target_path, anchor_kind, label, anchor_ref, trash_id)
+             SELECT canvas_path, node_id, target_path, anchor_kind, label, {anchor_ref_expr}, {trash_expr} FROM canvas_links;
              DROP TABLE canvas_links;
              ALTER TABLE canvas_links_v2 RENAME TO canvas_links;
              COMMIT;"
         ))
+        .map_err(|e| e.to_string())?;
+    } else if !has_anchor_ref_col {
+        conn.execute_batch(
+            "ALTER TABLE canvas_links ADD COLUMN anchor_ref TEXT NOT NULL DEFAULT '';",
+        )
         .map_err(|e| e.to_string())?;
     }
     conn.execute_batch(
@@ -88,9 +104,13 @@ pub fn sync_canvas_links(
     for node in &doc.nodes {
         let target = node
             .anchor()
-            .map(|a| (a.target_path().replace('\\', "/"), a.kind_label()))
-            .or_else(|| node.file.as_deref().map(|f| (f.replace('\\', "/"), "file")));
-        if let Some((target_path, anchor_kind)) = target
+            .map(|a| (a.target_path().replace('\\', "/"), a.kind_label(), a.anchor_ref()))
+            .or_else(|| {
+                node.file
+                    .as_deref()
+                    .map(|f| (f.replace('\\', "/"), "file", String::new()))
+            });
+        if let Some((target_path, anchor_kind, anchor_ref)) = target
             && !target_path.is_empty()
         {
             let preview = node
@@ -101,7 +121,7 @@ pub fn sync_canvas_links(
                 .chars()
                 .take(48)
                 .collect::<String>();
-            links.push((node.id.as_str(), target_path, anchor_kind, preview));
+            links.push((node.id.as_str(), target_path, anchor_kind, preview, anchor_ref));
         }
     }
 
@@ -122,17 +142,18 @@ pub fn sync_canvas_links(
     if !links.is_empty() {
         let mut stmt = tx
             .prepare(
-                "INSERT INTO canvas_links (canvas_path, node_id, target_path, anchor_kind, label, trash_id)
-                 VALUES (?1, ?2, ?3, ?4, ?5, '')",
+                "INSERT INTO canvas_links (canvas_path, node_id, target_path, anchor_kind, label, anchor_ref, trash_id)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, '')",
             )
             .map_err(|e| e.to_string())?;
-        for (node_id, target_path, anchor_kind, label) in links {
+        for (node_id, target_path, anchor_kind, label, anchor_ref) in links {
             stmt.execute(params![
                 normalized_canvas,
                 node_id,
                 target_path,
                 anchor_kind,
-                label
+                label,
+                anchor_ref
             ])
             .map_err(|e| e.to_string())?;
         }
@@ -236,7 +257,7 @@ pub fn backlinks_for(db_path: &Path, target_path: &str) -> Vec<CanvasBacklink> {
     };
     let normalized = target_path.replace('\\', "/");
     let Ok(mut stmt) = conn.prepare(
-        "SELECT canvas_path, node_id, anchor_kind, label
+        "SELECT canvas_path, node_id, anchor_kind, label, anchor_ref
          FROM canvas_links
          WHERE target_path = ?1 AND trash_id = ''
          ORDER BY canvas_path, node_id",
@@ -249,6 +270,7 @@ pub fn backlinks_for(db_path: &Path, target_path: &str) -> Vec<CanvasBacklink> {
             node_id: row.get(1)?,
             anchor_kind: row.get(2)?,
             label: row.get(3)?,
+            anchor_ref: row.get(4)?,
         })
     }) else {
         return Vec::new();
@@ -362,6 +384,46 @@ mod tests {
         trash_canvas_links(&db, "maps/other (1).canvas", "trash-2").unwrap();
         purge_trashed_canvas_links(&db, "trash-2").unwrap();
         assert_eq!(backlinks_for(&db, "notes/b.md").len(), 1);
+    }
+
+    #[test]
+    fn anchor_ref_roundtrips_for_pdf_and_markdown_highlights() {
+        let temp = tempfile::tempdir().unwrap();
+        let db = temp.path().join(".folio").join("metadata.sqlite3");
+        let mut doc = CanvasDocument::default();
+        doc.nodes.push(CanvasNode::new_anchor(
+            "n-pdf",
+            0.0,
+            0.0,
+            "",
+            KnowledgeAnchor::PdfAnnotation {
+                path: "papers/viki.pdf".into(),
+                annotation_id: 42,
+                page: 3,
+                quote: "Spatial hypertext".into(),
+                rects: vec![],
+            },
+        ));
+        doc.nodes.push(CanvasNode::new_anchor(
+            "n-md",
+            0.0,
+            0.0,
+            "",
+            KnowledgeAnchor::MarkdownQuote {
+                path: "notes/intro.md".into(),
+                quote: "Core insight".into(),
+                occurrence: 0,
+                heading_path: vec![],
+                line_hint: Some(2),
+            },
+        ));
+        sync_canvas_links(&db, "maps/board.canvas", &doc).unwrap();
+        let pdf_links = backlinks_for(&db, "papers/viki.pdf");
+        assert_eq!(pdf_links.len(), 1);
+        assert_eq!(pdf_links[0].anchor_ref, "pdf_ann:42");
+        let md_links = backlinks_for(&db, "notes/intro.md");
+        assert_eq!(md_links.len(), 1);
+        assert_eq!(md_links[0].anchor_ref, "md_quote:Core insight");
     }
 
     #[test]

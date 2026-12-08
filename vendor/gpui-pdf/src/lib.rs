@@ -595,6 +595,8 @@ pub type PdfQualityFn = Rc<dyn Fn() -> f32>;
 pub struct Highlight {
     /// A note can share this anchor with an independently removable fill.
     pub has_note: bool,
+    /// Whether this highlight is linked to at least one canvas excerpt node.
+    pub has_canvas: bool,
     pub selected: bool,
     /// Host identifier, echoed back on click (e.g. to jump to the source note).
     pub id: u64,
@@ -618,6 +620,10 @@ pub struct Highlight {
 /// Invoked with the highlight ID and whether the click completes a double-click.
 #[cfg(feature = "markup")]
 pub type HighlightClickFn = Rc<dyn Fn(u64, bool, &mut Window, &mut gpui::App)>;
+
+/// Invoked with the highlight ID when its bottom-right canvas badge is clicked.
+#[cfg(feature = "markup")]
+pub type CanvasBadgeClickFn = Rc<dyn Fn(u64, &mut Window, &mut gpui::App)>;
 
 /// Invoked when the user finishes a drag-selection in "highlight mode": the page
 /// (0-based), the selected one-line quote, which occurrence of it on the page, and the
@@ -846,6 +852,8 @@ pub struct PdfView {
     /// Click handler for a highlight (markup).
     #[cfg(feature = "markup")]
     on_highlight: Option<HighlightClickFn>,
+    #[cfg(feature = "markup")]
+    on_canvas_badge: Option<CanvasBadgeClickFn>,
     /// The next page drag selects a rectangular region.
     #[cfg(feature = "markup")]
     area_mode: bool,
@@ -1036,6 +1044,8 @@ impl PdfView {
             page_text: std::collections::HashMap::new(),
             #[cfg(feature = "markup")]
             on_highlight: None,
+            #[cfg(feature = "markup")]
+            on_canvas_badge: None,
             #[cfg(feature = "markup")]
             #[cfg(feature = "markup")]
             text_sel: None,
@@ -1327,6 +1337,12 @@ impl PdfView {
         self.on_highlight = Some(handler);
     }
 
+    /// Set the handler invoked when a highlight's bottom-right canvas icon is clicked.
+    #[cfg(feature = "markup")]
+    pub fn set_on_canvas_badge(&mut self, handler: CanvasBadgeClickFn) {
+        self.on_canvas_badge = Some(handler);
+    }
+
     /// Set the handler invoked when a drag-selection finishes. (`markup` feature.)
     #[cfg(feature = "markup")]
     pub fn set_on_create_highlight(&mut self, handler: CreateHighlightFn) {
@@ -1502,6 +1518,7 @@ impl PdfView {
             } else {
                 self.highlights.push(Highlight {
                     has_note: false,
+                    has_canvas: false,
                     selected: false,
                     id: self.highlights.len() as u64 + 1,
                     page: pg,
@@ -1538,6 +1555,7 @@ impl PdfView {
             } else {
                 self.highlights.push(Highlight {
                     has_note: false,
+                    has_canvas: false,
                     selected: false,
                     id: self.highlights.len() as u64 + 1,
                     page: pg,
@@ -2808,7 +2826,7 @@ impl Render for PdfView {
                             hl = hl.border_1().border_color(ring);
                         }
                         slot = slot.child(hl);
-                        if ri + 1 == rect_count && h.has_note {
+                        if ri + 1 == rect_count && (h.has_note || h.has_canvas) {
                             let base_color = if h.color.a > 0.0 {
                                 h.color
                             } else {
@@ -2819,26 +2837,56 @@ impl Render for PdfView {
                                 ..base_color
                             };
                             let hover_color = Hsla { a: 1.0, ..base_color };
-                            slot = slot.child(
-                                div()
-                                    .id(("pdf-note", id as usize))
-                                    .absolute()
-                                    .left(px(((r.x + r.w) * page_width + 2.).min(page_width - 16.)))
-                                    .top(px(((r.y + r.h) * disp_h - 12.).max(2.)))
-                                    .size(px(14.))
-                                    .flex()
-                                    .items_center()
-                                    .justify_center()
-                                    .text_color(subtle_color)
-                                    .hover(move |s| s.text_color(hover_color))
-                                    .child(Icon::new(IconName::MessageSquareText).size(px(12.)))
-                                    .cursor_pointer()
-                                    .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
-                                        if let Some(cb) = this.on_highlight.clone() {
-                                            cb(id, event.click_count() >= 2, window, cx);
-                                        }
-                                    })),
-                            );
+                            let badge_top = ((r.y + r.h) * disp_h - 12.).max(2.);
+                            let mut next_left = ((r.x + r.w) * page_width + 2.).min(page_width - 16.);
+                            if h.has_note {
+                                slot = slot.child(
+                                    div()
+                                        .id(("pdf-note", id as usize))
+                                        .absolute()
+                                        .left(px(next_left))
+                                        .top(px(badge_top))
+                                        .size(px(14.))
+                                        .flex()
+                                        .items_center()
+                                        .justify_center()
+                                        .text_color(subtle_color)
+                                        .hover(move |s| s.text_color(hover_color))
+                                        .child(Icon::new(IconName::MessageSquareText).size(px(12.)))
+                                        .cursor_pointer()
+                                        .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
+                                            if let Some(cb) = this.on_highlight.clone() {
+                                                cb(id, event.click_count() >= 2, window, cx);
+                                            }
+                                        })),
+                                );
+                                next_left = (next_left + 15.).min(page_width - 16.);
+                            }
+                            if h.has_canvas {
+                                slot = slot.child(
+                                    div()
+                                        .id(("pdf-canvas-badge", id as usize))
+                                        .absolute()
+                                        .left(px(next_left))
+                                        .top(px(badge_top))
+                                        .size(px(14.))
+                                        .flex()
+                                        .items_center()
+                                        .justify_center()
+                                        .text_color(subtle_color)
+                                        .hover(move |s| s.text_color(hover_color))
+                                        .child(Icon::new(IconName::LayoutGrid).size(px(11.5)))
+                                        .cursor_pointer()
+                                        .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                                            cx.stop_propagation();
+                                        })
+                                        .on_click(cx.listener(move |this, _, window, cx| {
+                                            if let Some(cb) = this.on_canvas_badge.clone() {
+                                                cb(id, window, cx);
+                                            }
+                                        })),
+                                );
+                            }
                         }
                     }
                 }

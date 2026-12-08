@@ -183,81 +183,128 @@ impl Render for MarkdownPane {
                     .render("md-translate", None, None, Some(pane_size), cx, |this| {
                         &mut this.translate
                     });
-            let note_badges: Vec<AnyElement> = if !self.source && !self.annotations.is_empty() {
-                let mut seen_ids = std::collections::HashSet::new();
-                self.visual_editor
-                    .read(cx)
-                    .visible_highlight_end_bounds()
-                    .into_iter()
-                    .filter_map(|(quote, bounds)| {
-                        let item = self.annotations.iter().find(|a| {
-                            a.quote.trim() == quote && !seen_ids.contains(&a.id)
-                        })?;
-                        seen_ids.insert(item.id);
-                        let id = item.id;
-                        let comment = item.comment.clone();
-                        let badge_rgb = HIGHLIGHT_COLORS
-                            .iter()
-                            .find(|(n, _, _)| *n == item.color)
-                            .map(|(_, _, hex)| *hex)
-                            .unwrap_or(0xfacc15);
-                        let base_color: Hsla = gpui_kit::rgb(badge_rgb).into();
-                        let is_active = self.active_annotation_id == Some(id);
-                        let subtle_color = Hsla {
-                            a: if is_active { 0.95 } else { 0.68 },
-                            ..base_color
-                        };
-                        let hover_color = Hsla { a: 1.0, ..base_color };
-                        let rel_x = (bounds.right() - pane_origin.x + px(2.))
-                            .clamp(px(8.), (pane_size.width - px(18.)).max(px(8.)));
+            let note_badges: Vec<AnyElement> =
+                if !self.source && (!self.annotations.is_empty() || !self.canvas_backlinks.is_empty())
+                {
+                    let mut seen_ids = std::collections::HashSet::new();
+                    let mut badges = Vec::new();
+                    let palette = crate::theme::palette();
+                    for (idx, (quote, bounds)) in self
+                        .visual_editor
+                        .read(cx)
+                        .visible_highlight_end_bounds()
+                        .into_iter()
+                        .enumerate()
+                    {
                         let rel_y = bounds.bottom() - pane_origin.y - px(12.);
                         if rel_y < px(0.) || rel_y > pane_size.height - px(14.) {
-                            return None;
+                            continue;
                         }
-                        Some(
-                            div()
-                                .id(("md-note-badge", id as usize))
-                                .absolute()
-                                .left(rel_x)
-                                .top(rel_y)
-                                .size(px(14.))
-                                .flex()
-                                .items_center()
-                                .justify_center()
-                                .text_color(subtle_color)
-                                .hover(move |s| s.text_color(hover_color))
-                                .cursor_pointer()
-                                .child(
-                                    crate::ui::icon(IconName::MessageSquareText).size(px(12.)),
-                                )
-                                .on_mouse_down(MouseButton::Left, |_, _, cx| {
-                                    cx.stop_propagation();
-                                })
-                                .on_click(cx.listener(move |pane, _, window, cx| {
-                                    pane.active_highlight_span = None;
-                                    pane.active_annotation_id = Some(id);
-                                    pane.selected_annotation_id = Some(id);
-                                    let is_empty = comment.trim().is_empty();
-                                    pane.editing_popover_annotation = is_empty;
-                                    let note_input = pane.note_input.clone();
-                                    let comment_cl = comment.clone();
-                                    window.defer(cx, move |window, cx| {
-                                        note_input.update(cx, |input, cx| {
-                                            input.set_value(comment_cl, window, cx);
-                                            if is_empty {
-                                                input.focus(window, cx);
-                                            }
+                        let mut next_x = (bounds.right() - pane_origin.x + px(2.))
+                            .clamp(px(8.), (pane_size.width - px(18.)).max(px(8.)));
+                        let item = self.annotations.iter().find(|a| {
+                            a.quote.trim() == quote && !seen_ids.contains(&a.id)
+                        });
+                        let mut base_color: Hsla = gpui_kit::rgb(palette.accent).into();
+                        if let Some(item) = item {
+                            seen_ids.insert(item.id);
+                            let id = item.id;
+                            let comment = item.comment.clone();
+                            let badge_rgb = HIGHLIGHT_COLORS
+                                .iter()
+                                .find(|(n, _, _)| *n == item.color)
+                                .map(|(_, _, hex)| *hex)
+                                .unwrap_or(0xfacc15);
+                            base_color = gpui_kit::rgb(badge_rgb).into();
+                            let is_active = self.active_annotation_id == Some(id);
+                            let subtle_color = Hsla {
+                                a: if is_active { 0.95 } else { 0.68 },
+                                ..base_color
+                            };
+                            let hover_color = Hsla { a: 1.0, ..base_color };
+                            badges.push(
+                                div()
+                                    .id(("md-note-badge", id as usize))
+                                    .absolute()
+                                    .left(next_x)
+                                    .top(rel_y)
+                                    .size(px(14.))
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .text_color(subtle_color)
+                                    .hover(move |s| s.text_color(hover_color))
+                                    .cursor_pointer()
+                                    .child(
+                                        crate::ui::icon(IconName::MessageSquareText).size(px(12.)),
+                                    )
+                                    .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                                        cx.stop_propagation();
+                                    })
+                                    .on_click(cx.listener(move |pane, _, window, cx| {
+                                        pane.active_highlight_span = None;
+                                        pane.active_annotation_id = Some(id);
+                                        pane.selected_annotation_id = Some(id);
+                                        let is_empty = comment.trim().is_empty();
+                                        pane.editing_popover_annotation = is_empty;
+                                        let note_input = pane.note_input.clone();
+                                        let comment_cl = comment.clone();
+                                        window.defer(cx, move |window, cx| {
+                                            note_input.update(cx, |input, cx| {
+                                                input.set_value(comment_cl, window, cx);
+                                                if is_empty {
+                                                    input.focus(window, cx);
+                                                }
+                                            });
                                         });
-                                    });
-                                    cx.notify();
-                                }))
-                                .into_any_element(),
-                        )
-                    })
-                    .collect()
-            } else {
-                Vec::new()
-            };
+                                        cx.notify();
+                                    }))
+                                    .into_any_element(),
+                            );
+                            next_x = (next_x + px(15.))
+                                .min((pane_size.width - px(18.)).max(px(8.)));
+                        }
+
+                        let quote_key = format!("md_quote:{}", quote.trim());
+                        if let Some(link) = self
+                            .canvas_backlinks
+                            .iter()
+                            .find(|l| l.anchor_ref == quote_key)
+                            .cloned()
+                        {
+                            let subtle_color = Hsla { a: 0.72, ..base_color };
+                            let hover_color = Hsla { a: 1.0, ..base_color };
+                            badges.push(
+                                div()
+                                    .id(("md-canvas-badge", idx))
+                                    .absolute()
+                                    .left(next_x)
+                                    .top(rel_y)
+                                    .size(px(14.))
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .text_color(subtle_color)
+                                    .hover(move |s| s.text_color(hover_color))
+                                    .cursor_pointer()
+                                    .tooltip(|window, cx| {
+                                        crate::ui::tooltip("在画布中查看", window, cx)
+                                    })
+                                    .child(crate::ui::icon(IconName::LayoutGrid).size(px(11.5)))
+                                    .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                                        cx.stop_propagation();
+                                    })
+                                    .on_click(cx.listener(move |_, _, _, cx| {
+                                        cx.emit(MarkdownEvent::OpenCanvasBacklink(link.clone()));
+                                    }))
+                                    .into_any_element(),
+                            );
+                        }
+                    }
+                    badges
+                } else {
+                    Vec::new()
+                };
 
             let show_templates = self.show_empty_templates(cx);
             let template_pills = show_templates.then(|| {

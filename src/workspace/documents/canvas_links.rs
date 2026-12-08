@@ -32,6 +32,7 @@ impl Workspace {
             self.report(error, cx);
         }
         self.refresh_active_canvas_backlinks();
+        self.push_canvas_backlinks_to_open_panes(cx);
         self.mark_graph_dirty(cx);
     }
 
@@ -73,6 +74,7 @@ impl Workspace {
             self.report(error, cx);
         }
         self.refresh_active_canvas_backlinks();
+        self.push_canvas_backlinks_to_open_panes(cx);
         self.mark_graph_dirty(cx);
     }
 
@@ -101,6 +103,23 @@ impl Workspace {
         self.documents.active_canvas_backlinks = live;
     }
 
+    pub(in crate::workspace) fn push_canvas_backlinks_to_open_panes(
+        &self,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(db_path) = self.metadata_db_path() else {
+            return;
+        };
+        for (key, pane) in &self.documents.pdf_panes {
+            let links = canvas_index::backlinks_for(&db_path, &key.path);
+            pane.update(cx, |pane, cx| pane.set_canvas_backlinks(links, cx));
+        }
+        for (key, pane) in &self.documents.markdown_panes {
+            let links = canvas_index::backlinks_for(&db_path, &key.path);
+            pane.update(cx, |pane, cx| pane.set_canvas_backlinks(links, cx));
+        }
+    }
+
     pub(in crate::workspace) fn open_canvas_backlink(
         &mut self,
         backlink: &CanvasBacklink,
@@ -111,6 +130,18 @@ impl Workspace {
         if !full.is_file() {
             self.remove_canvas_index(&backlink.canvas_path, cx);
             self.report(crate::i18n::workspace::err_file_not_found(&full), cx);
+            return;
+        }
+        // If this canvas is already open side-by-side in a reading split, focus it in place
+        // instead of replacing the source document tab.
+        if let Some(pane) = self
+            .documents
+            .canvas_panes
+            .get(&PaneKey::reading(&backlink.canvas_path))
+            .cloned()
+        {
+            let node_id = backlink.node_id.clone();
+            pane.update(cx, |pane, cx| pane.focus_node(&node_id, window, cx));
             return;
         }
         let file = ProjectFile {

@@ -122,6 +122,23 @@ impl KnowledgeAnchor {
         }
     }
 
+    /// Stable highlight-level reference key used by `canvas_links` to match
+    /// individual PDF annotations or Markdown highlights back to canvas nodes.
+    pub fn anchor_ref(&self) -> String {
+        match self {
+            Self::PdfAnnotation { annotation_id, .. } => format!("pdf_ann:{annotation_id}"),
+            Self::MarkdownQuote { quote, .. } => {
+                let trimmed = quote.trim();
+                if trimmed.is_empty() {
+                    String::new()
+                } else {
+                    format!("md_quote:{trimmed}")
+                }
+            }
+            _ => String::new(),
+        }
+    }
+
     /// Standard JSON Canvas `subpath` representation for cross-tool interoperability.
     pub fn to_json_canvas_subpath(&self) -> Option<String> {
         match self {
