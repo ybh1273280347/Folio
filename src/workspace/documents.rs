@@ -1282,6 +1282,45 @@ impl Workspace {
                         cx,
                     );
                 }
+                CanvasEvent::DropExcerpt { drag, world_pos } => {
+                    let mut anchor = drag.anchor.clone();
+                    let rel_path = if let Some(project) = app.projects.directory()
+                        && let Ok(root) = dunce::canonicalize(&project.folder)
+                        && let Ok(canon_src) = dunce::canonicalize(&drag.source_full_path)
+                        && let Ok(rel) = canon_src.strip_prefix(&root)
+                    {
+                        rel.to_string_lossy().replace('\\', "/")
+                    } else {
+                        drag.source_full_path.to_string_lossy().replace('\\', "/")
+                    };
+                    anchor.set_target_path(rel_path);
+                    let color_hex = drag.color.as_deref().and_then(|name| {
+                        crate::annotations::HIGHLIGHT_COLORS
+                            .iter()
+                            .find(|(n, _, _)| *n == name)
+                            .map(|(_, _, hex)| format!("#{hex:06x}"))
+                    });
+                    let note = if anchor.excerpt_text().is_some() {
+                        String::new()
+                    } else {
+                        drag.preview.clone()
+                    };
+                    pane.update(cx, |pane, cx| {
+                        pane.add_anchor_node_at(
+                            world_pos.0,
+                            world_pos.1,
+                            note,
+                            anchor,
+                            color_hex,
+                            cx,
+                        );
+                    });
+                    let canvas_name = full
+                        .file_name()
+                        .map(|n| n.to_string_lossy().into_owned())
+                        .unwrap_or_else(|| file.clone());
+                    app.report(crate::i18n::canvas::toast_added_to_canvas(&canvas_name), cx);
+                }
             }
             cx.notify();
         })

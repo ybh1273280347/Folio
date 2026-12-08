@@ -90,6 +90,69 @@ pub fn bind_shortcuts(cx: &mut App) {
 }
 
 #[derive(Clone, Debug)]
+pub struct CanvasExcerptDrag {
+    pub source_full_path: PathBuf,
+    pub anchor: KnowledgeAnchor,
+    pub preview: String,
+    pub color: Option<String>,
+}
+
+pub struct CanvasExcerptDragView {
+    preview: String,
+    color: Option<String>,
+}
+
+impl CanvasExcerptDragView {
+    pub fn new(drag: &CanvasExcerptDrag) -> Self {
+        Self {
+            preview: drag.preview.clone(),
+            color: drag.color.clone(),
+        }
+    }
+}
+
+impl Render for CanvasExcerptDragView {
+    fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+        let palette = active_palette();
+        let accent = resolve_node_accent(self.color.as_deref(), palette.accent);
+        let snippet: String = self.preview.chars().take(72).collect();
+        div()
+            .w(px(230.))
+            .px_3()
+            .py_2()
+            .rounded(px(10.))
+            .bg(palette.elevated_surface())
+            .border_1()
+            .border_color(accent)
+            .shadow_md()
+            .opacity(0.92)
+            .flex()
+            .items_start()
+            .gap_2()
+            .child(
+                crate::ui::icon(IconName::LayoutGrid)
+                    .size(px(13.))
+                    .text_color(accent)
+                    .mt(px(2.))
+                    .flex_shrink_0(),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .text_xs()
+                    .line_height(relative(1.45))
+                    .text_color(gpui_kit::rgb(palette.text))
+                    .child(if snippet.is_empty() {
+                        "拖入画布创建摘录".to_owned()
+                    } else {
+                        snippet
+                    }),
+            )
+    }
+}
+
+#[derive(Clone, Debug)]
 pub enum CanvasEvent {
     Change(String),
     Focus,
@@ -99,6 +162,10 @@ pub enum CanvasEvent {
         anchor: Option<KnowledgeAnchor>,
         fallback_file: Option<String>,
         fallback_subpath: Option<String>,
+    },
+    DropExcerpt {
+        drag: CanvasExcerptDrag,
+        world_pos: (f32, f32),
     },
 }
 
@@ -391,6 +458,32 @@ impl CanvasPane {
                 EdgeKind::Hierarchy,
             ));
         }
+        self.document.auto_layout_if_tree();
+        self.history.record(before);
+        self.selection.clear();
+        self.selection.insert(node_id.clone());
+        self.selected_edge = None;
+        self.emit_change(cx);
+        cx.notify();
+        node_id
+    }
+
+    pub fn add_anchor_node_at(
+        &mut self,
+        wx: f32,
+        wy: f32,
+        title_or_note: String,
+        anchor: KnowledgeAnchor,
+        color: Option<String>,
+        cx: &mut Context<Self>,
+    ) -> String {
+        let before = self.document.clone();
+        let node_id = CanvasDocument::new_id();
+        let mut node = CanvasNode::new_anchor(node_id.clone(), wx, wy, title_or_note, anchor);
+        node.x = wx - node.width * 0.5;
+        node.y = wy - node.height * 0.5;
+        node.color = color;
+        self.document.nodes.push(node);
         self.document.auto_layout_if_tree();
         self.history.record(before);
         self.selection.clear();
@@ -2579,6 +2672,17 @@ impl Render for CanvasPane {
             })
             .on_scroll(cx.listener(|pane, event: &ScrollEvent, _, cx| {
                 pane.handle_scroll(event, cx);
+            }))
+            .drag_over::<CanvasExcerptDrag>(move |style, _, _, _| {
+                style.border_2().border_color(gpui_kit::rgb(palette.accent))
+            })
+            .on_drop(cx.listener(|pane, drag: &CanvasExcerptDrag, window, cx| {
+                let viewport = pane.viewport_bounds.get();
+                let world_pos = pane.camera.screen_to_world(window.mouse_position(), viewport);
+                cx.emit(CanvasEvent::DropExcerpt {
+                    drag: drag.clone(),
+                    world_pos,
+                });
             }))
             .on_mouse_down(
                 MouseButton::Left,

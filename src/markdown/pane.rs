@@ -5698,7 +5698,26 @@ impl MarkdownPane {
                                     24.,
                                     13.5,
                                 )
-                                .tooltip(|window, cx| crate::ui::tooltip("发送到画布", window, cx))
+                                .tooltip(|window, cx| {
+                                    crate::ui::tooltip("发送到画布（支持直接拖入画布）", window, cx)
+                                })
+                                .on_drag(
+                                    crate::canvas::CanvasExcerptDrag {
+                                        source_full_path: self.path.clone(),
+                                        anchor: crate::canvas::KnowledgeAnchor::MarkdownQuote {
+                                            path: self.path.to_string_lossy().into_owned(),
+                                            quote: quote_for_canvas.clone(),
+                                            occurrence: 0,
+                                            heading_path: Vec::new(),
+                                            line_hint: None,
+                                        },
+                                        preview: quote_for_canvas.clone(),
+                                        color: Some(self.active_highlight_color.clone()),
+                                    },
+                                    |drag, _, _, cx| {
+                                        cx.new(|_| crate::canvas::CanvasExcerptDragView::new(drag))
+                                    },
+                                )
                                 .on_click(cx.listener(move |pane, _, _, cx| {
                                     let (heading_path, line_hint) = pane.active_heading_context(cx);
                                     pane.active_highlight_span = None;

@@ -1005,12 +1005,30 @@ impl Render for MarkdownPane {
                                     }))
                             });
 
+                    let drawer_drag = crate::canvas::CanvasExcerptDrag {
+                        source_full_path: self.path.clone(),
+                        anchor: crate::canvas::KnowledgeAnchor::MarkdownQuote {
+                            path: self.path.to_string_lossy().into_owned(),
+                            quote: quote.clone(),
+                            occurrence: item.occurrence,
+                            heading_path: Vec::new(),
+                            line_hint: None,
+                        },
+                        preview: quote.clone(),
+                        color: (!color.is_empty()).then(|| color.clone()),
+                    };
+
                     annotations::ui::drawer_row(
                         SharedString::from(format!("md-ann-card-{id}")),
                         is_selected,
                         is_editing,
                         palette,
                     )
+                    .when(!is_editing, |row| {
+                        row.on_drag(drawer_drag, |drag, _, _, cx| {
+                            cx.new(|_| crate::canvas::CanvasExcerptDragView::new(drag))
+                        })
+                    })
                     .child(annotations::ui::color_dot(&color, palette))
                     .child(
                         div()

@@ -898,10 +898,54 @@ impl PdfPane {
                     .items_center()
                     .gap_0p5()
                     .when(id != 0, |actions| {
+                        let drag_payload = self.annotations.iter().find(|item| item.id == id).map(|item| {
+                            let rects: Vec<crate::canvas::anchor::NormalizedRect> = item
+                                .region
+                                .map(|r| vec![crate::canvas::anchor::NormalizedRect {
+                                    x: r.x,
+                                    y: r.y,
+                                    w: r.w,
+                                    h: r.h,
+                                }])
+                                .unwrap_or_else(|| {
+                                    item.rects
+                                        .iter()
+                                        .map(|r| crate::canvas::anchor::NormalizedRect {
+                                            x: r.x,
+                                            y: r.y,
+                                            w: r.w,
+                                            h: r.h,
+                                        })
+                                        .collect()
+                                });
+                            crate::canvas::CanvasExcerptDrag {
+                                source_full_path: self.path.clone(),
+                                anchor: crate::canvas::KnowledgeAnchor::PdfAnnotation {
+                                    path: self.path.to_string_lossy().into_owned(),
+                                    annotation_id: item.id,
+                                    page: item.page + 1,
+                                    quote: item.quote.clone(),
+                                    rects,
+                                },
+                                preview: if item.quote.trim().is_empty() {
+                                    crate::i18n::canvas::pdf_page_annotation_preview(item.page + 1)
+                                } else {
+                                    item.quote.clone()
+                                },
+                                color: (!item.color.is_empty()).then(|| item.color.clone()),
+                            }
+                        });
                         actions
                             .child(
                                 ui::control_sized("pdf-mark-canvas", IconName::LayoutGrid, 24., 13.5)
-                                    .tooltip(|window, cx| ui::tooltip("发送到画布", window, cx))
+                                    .tooltip(|window, cx| {
+                                        ui::tooltip("发送到画布（支持直接拖入画布）", window, cx)
+                                    })
+                                    .when_some(drag_payload, |btn, drag| {
+                                        btn.on_drag(drag, |drag, _, _, cx| {
+                                            cx.new(|_| crate::canvas::CanvasExcerptDragView::new(drag))
+                                        })
+                                    })
                                     .on_click(cx.listener(move |this, _, _, cx| {
                                         let payload = this.annotations.iter().find(|item| item.id == id).map(|item| {
                                             (
@@ -1165,7 +1209,44 @@ impl PdfPane {
                                 }))
                         });
 
+                let drag_rects: Vec<crate::canvas::anchor::NormalizedRect> = item
+                    .region
+                    .map(|r| vec![crate::canvas::anchor::NormalizedRect {
+                        x: r.x,
+                        y: r.y,
+                        w: r.w,
+                        h: r.h,
+                    }])
+                    .unwrap_or_else(|| {
+                        item.rects
+                            .iter()
+                            .map(|r| crate::canvas::anchor::NormalizedRect {
+                                x: r.x,
+                                y: r.y,
+                                w: r.w,
+                                h: r.h,
+                            })
+                            .collect()
+                    });
+                let drawer_drag = crate::canvas::CanvasExcerptDrag {
+                    source_full_path: self.path.clone(),
+                    anchor: crate::canvas::KnowledgeAnchor::PdfAnnotation {
+                        path: self.path.to_string_lossy().into_owned(),
+                        annotation_id: id,
+                        page: page + 1,
+                        quote: item.quote.clone(),
+                        rects: drag_rects,
+                    },
+                    preview: quote.clone(),
+                    color: (!color.is_empty()).then(|| color.clone()),
+                };
+
                 annotations::ui::drawer_row(("pdf-ann-item", idx), is_selected, is_editing, palette)
+                    .when(!is_editing, |row| {
+                        row.on_drag(drawer_drag, |drag, _, _, cx| {
+                            cx.new(|_| crate::canvas::CanvasExcerptDragView::new(drag))
+                        })
+                    })
                     .on_click(cx.listener({
                         let comment_for_click = comment.clone();
                         move |this, event: &ClickEvent, window, cx| {

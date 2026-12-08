@@ -14,4 +14,4 @@ mod routing;
 pub use anchor::KnowledgeAnchor;
 pub use index::CanvasBacklink;
 pub use model::TreeLayoutMode;
-pub use pane::{CanvasEvent, CanvasPane, bind_shortcuts};
+pub use pane::{CanvasEvent, CanvasExcerptDrag, CanvasExcerptDragView, CanvasPane, bind_shortcuts};
