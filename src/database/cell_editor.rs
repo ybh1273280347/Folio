@@ -283,6 +283,7 @@ impl DatabasePane {
         row_idx: usize,
         col_idx: usize,
         db_type: DbType,
+        group_key: &SharedString,
         row_group: SharedString,
         cx: &mut Context<Self>,
     ) -> AnyElement {
@@ -302,16 +303,17 @@ impl DatabasePane {
         let is_selected = self
             .selected_cell
             .as_ref()
-            .is_some_and(|(p, c)| p == &row.path && c == col);
-        let is_editing = self
-            .editing_cell
-            .as_ref()
-            .is_some_and(|(p, c)| p == &row.path && c == col);
+            .is_some_and(|(p, c, g)| p == &row.path && c == col && g == group_key);
+        let is_editing = is_selected
+            && self
+                .editing_cell
+                .as_ref()
+                .is_some_and(|(p, c)| p == &row.path && c == col);
 
         let path = row.path.clone();
         let col_clone = col.clone();
         let cell_id = SharedString::from(format!("db-cell-{row_idx}-{col_idx}"));
-        let cell_anchor = Self::cell_anchor_key(&row.path, col);
+        let cell_anchor = Self::cell_anchor_key(&row.path, col, group_key);
 
         if is_editing {
             return div()
@@ -341,7 +343,10 @@ impl DatabasePane {
             ColumnKey::BuiltIn(BuiltInColumn::Title) => {
                 let menu_path = row.path.clone();
                 let check_path = row.path.clone();
-                let menu_anchor_key = format!("row-menu:{}", row.path);
+                let menu_anchor_key = format!("row-menu:{group_key:?}:{}", row.path);
+                let menu_group = group_key.clone();
+                let check_group = group_key.clone();
+                let title_group = group_key.clone();
                 let click_title_path = row.path.clone();
                 let is_row_checked = self.selected_rows.contains(&row.path);
                 let has_any_selection = !self.selected_rows.is_empty();
@@ -392,6 +397,7 @@ impl DatabasePane {
                                         cx.stop_propagation();
                                         this.toggle_row_selection(
                                             &check_path,
+                                            check_group.clone(),
                                             ev.modifiers().shift,
                                             cx,
                                         );
@@ -459,6 +465,7 @@ impl DatabasePane {
                                             true,
                                             ActiveOverlay::RowMenu {
                                                 path: menu_path.clone(),
+                                                group: menu_group.clone(),
                                             },
                                             cx,
                                         );
@@ -474,6 +481,7 @@ impl DatabasePane {
                             this.select_cell(
                                 click_title_path.clone(),
                                 col_clone.clone(),
+                                title_group.clone(),
                                 window,
                                 cx,
                             );
@@ -481,16 +489,15 @@ impl DatabasePane {
                                 path: click_title_path.clone(),
                                 in_reading_pane: true,
                             });
-                        } else if this
-                            .selected_cell
-                            .as_ref()
-                            .is_some_and(|(p, c)| p == &click_title_path && c == &col_clone)
-                        {
+                        } else if this.selected_cell.as_ref().is_some_and(|(p, c, g)| {
+                            p == &click_title_path && c == &col_clone && g == &title_group
+                        }) {
                             this.clear_selected_cell(cx);
                         } else {
                             this.select_cell(
                                 click_title_path.clone(),
                                 col_clone.clone(),
+                                title_group.clone(),
                                 window,
                                 cx,
                             );
@@ -583,6 +590,7 @@ impl DatabasePane {
                     let checked = matches!(cell_val, CellValue::Bool(true));
                     let toggle_path = row.path.clone();
                     let toggle_key = prop_key.clone();
+                    let toggle_group = group_key.clone();
                     div()
                         .size_full()
                         .flex()
@@ -613,6 +621,7 @@ impl DatabasePane {
                                     this.select_cell(
                                         toggle_path.clone(),
                                         ColumnKey::Property(toggle_key.clone()),
+                                        toggle_group.clone(),
                                         window,
                                         cx,
                                     );
@@ -735,6 +744,7 @@ impl DatabasePane {
 
         let click_path = path;
         let click_col = col.clone();
+        let click_group = group_key.clone();
         let trigger_key_for_click = cell_anchor.clone();
         let mut cell = div()
             .id(cell_id)
@@ -784,30 +794,46 @@ impl DatabasePane {
                 {
                     let url = row_data.cell_value(&click_col, Some(ty)).as_plain_text();
                     if url.starts_with("http://") || url.starts_with("https://") {
-                        this.select_cell(click_path.clone(), click_col.clone(), window, cx);
+                        this.select_cell(
+                            click_path.clone(),
+                            click_col.clone(),
+                            click_group.clone(),
+                            window,
+                            cx,
+                        );
                         cx.open_url(&url);
                         return;
                     }
                 }
                 if ev.click_count() < 2 {
-                    if this
-                        .selected_cell
-                        .as_ref()
-                        .is_some_and(|(p, c)| p == &click_path && c == &click_col)
-                    {
+                    if this.selected_cell.as_ref().is_some_and(|(p, c, g)| {
+                        p == &click_path && c == &click_col && g == &click_group
+                    }) {
                         this.clear_selected_cell(cx);
                     } else {
-                        this.select_cell(click_path.clone(), click_col.clone(), window, cx);
+                        this.select_cell(
+                            click_path.clone(),
+                            click_col.clone(),
+                            click_group.clone(),
+                            window,
+                            cx,
+                        );
                     }
                     return;
                 }
 
-                this.select_cell(click_path.clone(), click_col.clone(), window, cx);
+                this.select_cell(
+                    click_path.clone(),
+                    click_col.clone(),
+                    click_group.clone(),
+                    window,
+                    cx,
+                );
                 match &click_col {
                     ColumnKey::BuiltIn(BuiltInColumn::Folder) => {
                         this.open_folder_editor(
                             vec![click_path.clone()],
-                            Some(trigger_key_for_click.clone()),
+                            &trigger_key_for_click,
                             false,
                             window,
                             cx,
@@ -816,7 +842,7 @@ impl DatabasePane {
                     ColumnKey::BuiltIn(BuiltInColumn::Tags) => {
                         this.open_tags_editor(
                             vec![click_path.clone()],
-                            Some(trigger_key_for_click.clone()),
+                            &trigger_key_for_click,
                             false,
                             window,
                             cx,
@@ -828,7 +854,7 @@ impl DatabasePane {
                                 &click_path,
                                 prop_key,
                                 false,
-                                Some(trigger_key_for_click.clone()),
+                                &trigger_key_for_click,
                                 window,
                                 cx,
                             );
@@ -838,7 +864,7 @@ impl DatabasePane {
                                 &click_path,
                                 prop_key,
                                 true,
-                                Some(trigger_key_for_click.clone()),
+                                &trigger_key_for_click,
                                 window,
                                 cx,
                             );
@@ -847,7 +873,7 @@ impl DatabasePane {
                             this.open_date_editor(
                                 &click_path,
                                 prop_key,
-                                Some(trigger_key_for_click.clone()),
+                                &trigger_key_for_click,
                                 window,
                                 cx,
                             );
@@ -2288,12 +2314,13 @@ impl DatabasePane {
 
                 Some(self.attach_dismiss_outside(card, cx).into_any_element())
             }
-            ActiveOverlay::RowMenu { path } => {
+            ActiveOverlay::RowMenu { path, group } => {
                 let p_tab = path.clone();
                 let p_split = path.clone();
                 let p_rename = path.clone();
                 let p_move = path.clone();
                 let p_delete = path.clone();
+                let rename_group = group.clone();
 
                 let card = popover_card("db-row-menu")
                     .w(px(192.))
@@ -2346,7 +2373,12 @@ impl DatabasePane {
                             .on_click(cx.listener(move |this, _, window, cx| {
                                 cx.stop_propagation();
                                 this.close_overlay(None, cx);
-                                this.start_renaming_file(&p_rename, window, cx);
+                                this.start_renaming_file(
+                                    &p_rename,
+                                    rename_group.clone(),
+                                    window,
+                                    cx,
+                                );
                             }))
                             .child(
                                 crate::ui::icon(IconName::PencilLine)
@@ -2370,21 +2402,19 @@ impl DatabasePane {
                             .hover(move |s| s.bg(hover_bg))
                             .on_click(cx.listener(move |this, _, window, cx| {
                                 cx.stop_propagation();
-                                if this.overlay_trigger_key.is_none()
-                                    && let Some((pos, anchor)) = this.overlay_anchor
-                                {
+                                if let Some(trigger_key) = this.overlay_trigger_key.clone() {
+                                    this.open_folder_editor(
+                                        vec![p_move.clone()],
+                                        &trigger_key,
+                                        false,
+                                        window,
+                                        cx,
+                                    );
+                                } else if let Some((pos, anchor)) = this.overlay_anchor {
                                     this.open_folder_editor_at(
                                         vec![p_move.clone()],
                                         pos,
                                         anchor,
-                                        window,
-                                        cx,
-                                    );
-                                } else {
-                                    this.open_folder_editor(
-                                        vec![p_move.clone()],
-                                        Some(format!("row-menu:{p_move}")),
-                                        false,
                                         window,
                                         cx,
                                     );

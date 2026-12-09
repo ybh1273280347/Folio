@@ -185,6 +185,7 @@ pub(crate) enum ActiveOverlay {
     },
     RowMenu {
         path: String,
+        group: SharedString,
     },
     DateEditor {
         path: String,
@@ -391,9 +392,10 @@ pub struct DatabasePane {
     pub(crate) table_scroll: ScrollHandle,
     pub(crate) selected_cell_scroll: ScrollHandle,
     pub(crate) hx: f32,
-    pub(crate) selected_cell: Option<(String, ColumnKey)>,
+    // A file can appear in several groups, each with its own focus and editor position.
+    pub(crate) selected_cell: Option<(String, ColumnKey, SharedString)>,
     pub(crate) selected_rows: std::collections::BTreeSet<String>,
-    pub(crate) selection_anchor: Option<String>,
+    pub(crate) selection_anchor: Option<(String, SharedString)>,
     pub(crate) editing_cell: Option<(String, ColumnKey)>,
     pub(crate) cell_input: Entity<InputState>,
     pub(crate) option_search_input: Entity<InputState>,
@@ -989,7 +991,7 @@ impl DatabasePane {
             let live: std::collections::HashSet<&str> =
                 self.rows.iter().map(|r| r.path.as_str()).collect();
             self.selected_rows.retain(|p| live.contains(p.as_str()));
-            if let Some(anchor) = &self.selection_anchor
+            if let Some((anchor, _)) = &self.selection_anchor
                 && !live.contains(anchor.as_str())
             {
                 self.selection_anchor = None;
@@ -1006,20 +1008,27 @@ impl DatabasePane {
     pub(crate) fn toggle_row_selection(
         &mut self,
         path: &str,
+        group: SharedString,
         shift: bool,
         cx: &mut Context<Self>,
     ) {
         if shift
-            && let Some(anchor) = self.selection_anchor.as_deref()
+            && let Some((anchor, anchor_group)) = &self.selection_anchor
         {
-            let flat = self.visible_row_indices_flat();
-            let a_pos = flat.iter().position(|&idx| self.rows[idx].path == anchor);
-            let b_pos = flat.iter().position(|&idx| self.rows[idx].path == path);
+            let flat = self.visible_rows_flat();
+            let a_pos = flat.iter().position(|&(idx, key)| {
+                &self.rows[idx].path == anchor && key == anchor_group.as_ref()
+            });
+            let b_pos = flat
+                .iter()
+                .position(|&(idx, key)| self.rows[idx].path == path && key == group.as_ref());
             if let (Some(a), Some(b)) = (a_pos, b_pos) {
                 let (lo, hi) = if a <= b { (a, b) } else { (b, a) };
-                for &idx in &flat[lo..=hi] {
-                    self.selected_rows.insert(self.rows[idx].path.clone());
-                }
+                let paths: Vec<_> = flat[lo..=hi]
+                    .iter()
+                    .map(|&(idx, _)| self.rows[idx].path.clone())
+                    .collect();
+                self.selected_rows.extend(paths);
                 cx.notify();
                 return;
             }
@@ -1027,12 +1036,12 @@ impl DatabasePane {
         if !self.selected_rows.remove(path) {
             self.selected_rows.insert(path.to_owned());
         }
-        self.selection_anchor = Some(path.to_owned());
+        self.selection_anchor = Some((path.to_owned(), group));
         cx.notify();
     }
 
     pub(crate) fn toggle_select_all_visible(&mut self, cx: &mut Context<Self>) {
-        let flat = self.visible_row_indices_flat();
+        let flat = self.visible_rows_flat();
         if flat.is_empty() {
             self.selected_rows.clear();
             self.selection_anchor = None;
@@ -1041,14 +1050,16 @@ impl DatabasePane {
         }
         let all_selected = flat
             .iter()
-            .all(|&idx| self.selected_rows.contains(&self.rows[idx].path));
+            .all(|&(idx, _)| self.selected_rows.contains(&self.rows[idx].path));
         if all_selected {
             self.selected_rows.clear();
             self.selection_anchor = None;
         } else {
-            for &idx in &flat {
-                self.selected_rows.insert(self.rows[idx].path.clone());
-            }
+            let paths: Vec<_> = flat
+                .into_iter()
+                .map(|(idx, _)| self.rows[idx].path.clone())
+                .collect();
+            self.selected_rows.extend(paths);
         }
         cx.notify();
     }
@@ -1064,7 +1075,7 @@ impl DatabasePane {
     pub(crate) fn selected_paths_in_order(&self) -> Vec<String> {
         let mut out = Vec::with_capacity(self.selected_rows.len());
         let mut seen = std::collections::HashSet::with_capacity(self.selected_rows.len());
-        for idx in self.visible_row_indices_flat() {
+        for (idx, _) in self.visible_rows_flat() {
             let p = &self.rows[idx].path;
             if self.selected_rows.contains(p) && seen.insert(p.as_str()) {
                 out.push(p.clone());
@@ -1395,14 +1406,15 @@ impl DatabasePane {
         &mut self,
         path: String,
         col: ColumnKey,
+        group: SharedString,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         let changed = self
             .selected_cell
             .as_ref()
-            .is_none_or(|(p, c)| p != &path || c != &col);
-        self.selected_cell = Some((path, col));
+            .is_none_or(|(p, c, g)| p != &path || c != &col || g != &group);
+        self.selected_cell = Some((path, col, group));
         if changed {
             self.selected_cell_scroll.set_offset(point(px(0.), px(0.)));
         }
@@ -1417,8 +1429,8 @@ impl DatabasePane {
         }
     }
 
-    pub(crate) fn cell_anchor_key(path: &str, col: &ColumnKey) -> String {
-        format!("cell:{path}:{}", col.as_str())
+    pub(crate) fn cell_anchor_key(path: &str, col: &ColumnKey, group: &str) -> String {
+        format!("cell:{group:?}:{path}:{}", col.as_str())
     }
 
     pub(crate) fn start_editing_cell(
@@ -1463,6 +1475,7 @@ impl DatabasePane {
     pub(crate) fn start_renaming_file(
         &mut self,
         path: &str,
+        group: SharedString,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -1472,7 +1485,7 @@ impl DatabasePane {
             .unwrap_or_default()
             .to_owned();
         let col = ColumnKey::BuiltIn(BuiltInColumn::Title);
-        self.selected_cell = Some((path.to_owned(), col.clone()));
+        self.selected_cell = Some((path.to_owned(), col.clone(), group));
         self.editing_cell = Some((path.to_owned(), col));
         self.cell_input.update(cx, |input, cx| {
             input.set_value(initial, window, cx);
@@ -1546,19 +1559,17 @@ impl DatabasePane {
         path: &str,
         key: &str,
         multi: bool,
-        trigger_key: Option<String>,
+        trigger_key: &str,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let resolved_key = trigger_key
-            .unwrap_or_else(|| Self::cell_anchor_key(path, &ColumnKey::Property(key.to_owned())));
         self.option_search_input.update(cx, |input, cx| {
             input.set_placeholder(i18n_db::PLACEHOLDER_OPTION_SEARCH.get(), window, cx);
             input.set_value(String::new(), window, cx);
             input.focus(window, cx);
         });
         self.open_anchored_overlay(
-            &resolved_key,
+            trigger_key,
             false,
             false,
             ActiveOverlay::SelectEditor {
@@ -1574,7 +1585,7 @@ impl DatabasePane {
     pub(crate) fn open_tags_editor(
         &mut self,
         paths: Vec<String>,
-        trigger_key: Option<String>,
+        trigger_key: &str,
         above: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -1582,16 +1593,13 @@ impl DatabasePane {
         if paths.is_empty() {
             return;
         }
-        let resolved_key = trigger_key.unwrap_or_else(|| {
-            Self::cell_anchor_key(&paths[0], &ColumnKey::BuiltIn(BuiltInColumn::Tags))
-        });
         self.option_search_input.update(cx, |input, cx| {
             input.set_placeholder(i18n_db::PLACEHOLDER_TAG_SEARCH.get(), window, cx);
             input.set_value(String::new(), window, cx);
             input.focus(window, cx);
         });
         self.open_anchored_overlay(
-            &resolved_key,
+            trigger_key,
             false,
             above,
             ActiveOverlay::TagsEditor { paths },
@@ -1602,7 +1610,7 @@ impl DatabasePane {
     pub(crate) fn open_folder_editor(
         &mut self,
         paths: Vec<String>,
-        trigger_key: Option<String>,
+        trigger_key: &str,
         above: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -1610,12 +1618,9 @@ impl DatabasePane {
         if paths.is_empty() {
             return;
         }
-        let resolved_key = trigger_key.unwrap_or_else(|| {
-            Self::cell_anchor_key(&paths[0], &ColumnKey::BuiltIn(BuiltInColumn::Folder))
-        });
         self.prepare_folder_search_input(window, cx);
         self.open_anchored_overlay(
-            &resolved_key,
+            trigger_key,
             false,
             above,
             ActiveOverlay::FolderEditor { paths },
@@ -1650,12 +1655,10 @@ impl DatabasePane {
         &mut self,
         path: &str,
         key: &str,
-        trigger_key: Option<String>,
+        trigger_key: &str,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let resolved_key = trigger_key
-            .unwrap_or_else(|| Self::cell_anchor_key(path, &ColumnKey::Property(key.to_owned())));
         let current = self
             .rows
             .iter()
@@ -1671,7 +1674,7 @@ impl DatabasePane {
             input.focus(window, cx);
         });
         self.open_anchored_overlay(
-            &resolved_key,
+            trigger_key,
             false,
             false,
             ActiveOverlay::DateEditor {
@@ -2033,15 +2036,15 @@ impl DatabasePane {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let flat_rows = self.visible_row_indices_flat();
+        let flat_rows = self.visible_rows_flat();
         let cols = self.visible_table_columns();
         if flat_rows.is_empty() || cols.is_empty() {
             return;
         }
-        let (cur_r, cur_c) = if let Some((ref path, ref col)) = self.selected_cell {
+        let (cur_r, cur_c) = if let Some((path, col, group)) = &self.selected_cell {
             let r = flat_rows
                 .iter()
-                .position(|&idx| self.rows[idx].path == *path)
+                .position(|&(idx, key)| self.rows[idx].path == *path && key == group.as_ref())
                 .unwrap_or(0);
             let c = cols.iter().position(|c| &c.key == col).unwrap_or(0);
             (r as isize, c as isize)
@@ -2050,11 +2053,13 @@ impl DatabasePane {
         };
         let next_r = (cur_r + d_row).clamp(0, flat_rows.len() as isize - 1) as usize;
         let next_c = (cur_c + d_col).clamp(0, cols.len() as isize - 1) as usize;
-        let next_path = self.rows[flat_rows[next_r]].path.clone();
+        let (next_idx, next_group) = flat_rows[next_r];
+        let next_path = self.rows[next_idx].path.clone();
+        let next_group = SharedString::from(next_group.to_owned());
         let next_col = cols[next_c].key.clone();
         self.reveal_column(next_c);
         self.reveal_row(next_r, DbType::from_cx(cx));
-        self.select_cell(next_path, next_col, window, cx);
+        self.select_cell(next_path, next_col, next_group, window, cx);
     }
 
     fn handle_key_down(
@@ -2172,7 +2177,7 @@ impl DatabasePane {
                     cx.emit(DatabaseEvent::DeleteFiles { paths });
                     return;
                 }
-                if let Some((path, col)) = self.selected_cell.clone() {
+                if let Some((path, col, _)) = self.selected_cell.clone() {
                     cx.stop_propagation();
                     match &col {
                         ColumnKey::BuiltIn(BuiltInColumn::Title) if key == "delete" => {
@@ -2196,13 +2201,14 @@ impl DatabasePane {
                 }
             }
             "enter" | "f2" => {
-                if let Some((path, col)) = self.selected_cell.clone() {
+                if let Some((path, col, group)) = self.selected_cell.clone() {
                     cx.stop_propagation();
                     let ty = self.document.column_type(&col);
+                    let trigger_key = Self::cell_anchor_key(&path, &col, group.as_ref());
                     match &col {
                         ColumnKey::BuiltIn(BuiltInColumn::Title) => {
                             if key == "f2" {
-                                self.start_renaming_file(&path, window, cx);
+                                self.start_renaming_file(&path, group, window, cx);
                             } else {
                                 cx.emit(DatabaseEvent::OpenDocument {
                                     path,
@@ -2211,10 +2217,10 @@ impl DatabasePane {
                             }
                         }
                         ColumnKey::BuiltIn(BuiltInColumn::Folder) => {
-                            self.open_folder_editor(vec![path], None, false, window, cx);
+                            self.open_folder_editor(vec![path], &trigger_key, false, window, cx);
                         }
                         ColumnKey::BuiltIn(BuiltInColumn::Tags) => {
-                            self.open_tags_editor(vec![path], None, false, window, cx);
+                            self.open_tags_editor(vec![path], &trigger_key, false, window, cx);
                         }
                         ColumnKey::Property(prop_key) => match ty {
                             PropertyType::Bool => {
@@ -2235,13 +2241,17 @@ impl DatabasePane {
                                 });
                             }
                             PropertyType::Select => {
-                                self.open_select_editor(&path, prop_key, false, None, window, cx);
+                                self.open_select_editor(
+                                    &path, prop_key, false, &trigger_key, window, cx,
+                                );
                             }
                             PropertyType::MultiSelect => {
-                                self.open_select_editor(&path, prop_key, true, None, window, cx);
+                                self.open_select_editor(
+                                    &path, prop_key, true, &trigger_key, window, cx,
+                                );
                             }
                             PropertyType::Date => {
-                                self.open_date_editor(&path, prop_key, None, window, cx);
+                                self.open_date_editor(&path, prop_key, &trigger_key, window, cx);
                             }
                             PropertyType::Text | PropertyType::Number | PropertyType::Url => {
                                 self.start_editing_cell(&path, &col, window, cx);
@@ -2252,7 +2262,7 @@ impl DatabasePane {
                 }
             }
             "space" => {
-                if let Some((path, col)) = self.selected_cell.clone() {
+                if let Some((path, col, _)) = self.selected_cell.clone() {
                     cx.stop_propagation();
                     let ty = self.document.column_type(&col);
                     if let ColumnKey::Property(prop_key) = &col
@@ -2281,7 +2291,7 @@ impl DatabasePane {
                     && let Some(ch) = ev.keystroke.key_char.as_deref()
                     && !ch.is_empty()
                     && !ch.chars().all(char::is_control)
-                    && let Some((path, col)) = self.selected_cell.clone()
+                    && let Some((path, col, _)) = self.selected_cell.clone()
                 {
                     let ty = self.document.column_type(&col);
                     if matches!(col, ColumnKey::Property(_))
@@ -2833,7 +2843,7 @@ impl Render for DatabasePane {
                                     cx.stop_propagation();
                                     this.open_folder_editor(
                                         move_paths.clone(),
-                                        Some("db-batch-move".to_owned()),
+                                        "db-batch-move",
                                         true,
                                         window,
                                         cx,
@@ -2844,7 +2854,7 @@ impl Render for DatabasePane {
                                         this.dragging_rows.store(false, Ordering::Relaxed);
                                         this.open_folder_editor(
                                             dragged.paths.clone(),
-                                            Some("db-batch-move".to_owned()),
+                                            "db-batch-move",
                                             true,
                                             window,
                                             cx,
@@ -2880,7 +2890,7 @@ impl Render for DatabasePane {
                                     cx.stop_propagation();
                                     this.open_tags_editor(
                                         tag_paths.clone(),
-                                        Some("db-batch-tags".to_owned()),
+                                        "db-batch-tags",
                                         true,
                                         window,
                                         cx,

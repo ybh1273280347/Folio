@@ -633,10 +633,6 @@ fn group_key_and_label(cell: &CellValue, col: &ColumnKey) -> (String, String) {
     match cell {
         CellValue::Bool(true) => ("true".to_owned(), "是 (true)".to_owned()),
         CellValue::Bool(false) => ("false".to_owned(), "否 (false)".to_owned()),
-        CellValue::List(items) => {
-            let first = items.first().cloned().unwrap_or_default();
-            (first.clone(), first)
-        }
         other => {
             let s = other.as_plain_text();
             (s.clone(), s)
@@ -657,19 +653,35 @@ fn group_rows_table(
     };
 
     let mut groups_map: BTreeMap<String, (String, Option<u8>, Vec<usize>)> = BTreeMap::new();
+    let mut add_member = |key: String, label: String, idx| {
+        let (_, _, members) = groups_map
+            .entry(key)
+            .or_insert_with_key(|key| {
+                let color = if key == UNSET_GROUP_KEY {
+                    None
+                } else {
+                    schema.and_then(|s| s.option_color(key))
+                };
+                (label, color, Vec::new())
+            });
+        // All memberships of a file are processed together, so repeated options count once.
+        if members.last() != Some(&idx) {
+            members.push(idx);
+        }
+    };
     for &idx in indices {
         let cell = rows[idx].cell_value(col, Some(ty));
-        let (key, label) = group_key_and_label(&cell, col);
-        let color = if key == UNSET_GROUP_KEY {
-            None
-        } else {
-            schema.and_then(|s| s.option_color(&key))
-        };
-        groups_map
-            .entry(key)
-            .or_insert_with(|| (label, color, Vec::new()))
-            .2
-            .push(idx);
+        match cell {
+            CellValue::List(items) if !items.is_empty() => {
+                for item in items {
+                    add_member(item.clone(), item, idx);
+                }
+            }
+            _ => {
+                let (key, label) = group_key_and_label(&cell, col);
+                add_member(key, label, idx);
+            }
+        }
     }
 
     let mut ordered = Vec::new();
@@ -950,6 +962,32 @@ mod tests {
             defaults,
             vec![("status".into(), FrontMatterValue::Text("待读".into()))]
         );
+    }
+
+    #[test]
+    fn groups_files_under_each_tag_and_counts_each_file_once_per_group() {
+        let mut rows = sample_rows();
+        rows[0].tags = vec!["已学习".into(), "待复习".into(), "已学习".into()];
+        rows[1].tags = vec!["待复习".into()];
+        let mut doc = BaseDocument::default_for_folder(None);
+        doc.active_view_mut().group_by = Some(ColumnKey::BuiltIn(BuiltInColumn::Tags));
+
+        let result = execute_query(&rows, &doc, doc.active_view(), "", &BTreeMap::new());
+        let groups: BTreeMap<_, _> = result
+            .groups
+            .iter()
+            .map(|group| (group.key.as_str(), group.row_indices.as_slice()))
+            .collect();
+
+        assert_eq!(
+            groups,
+            BTreeMap::from([
+                ("已学习", [0].as_slice()),
+                ("待复习", [1, 0].as_slice()),
+                (UNSET_GROUP_KEY, [2].as_slice()),
+            ])
+        );
+        assert_eq!(result.filtered_rows, 3);
     }
 
     #[test]

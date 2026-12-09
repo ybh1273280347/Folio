@@ -36,6 +36,7 @@ pub const BTN_EXPAND_ALL: BiText = BiText::new("全部展开", "Expand all");
 pub const SORT_ASC: BiText = BiText::new("升序", "Asc");
 pub const SORT_DESC: BiText = BiText::new("降序", "Desc");
 pub const GROUP_NONE: BiText = BiText::new("不分组", "No grouping");
+pub const GROUP_UNSET: BiText = BiText::new("未设置", "Unset");
 
 pub const PLACEHOLDER_NOTE_TITLE: BiText = BiText::new("输入文件名，回车创建…", "File name, Enter to create…");
 pub const PLACEHOLDER_NOTE_TITLE_OTHERS: BiText = BiText::new("输入文件名（含后缀，如 main.cpp）…", "File name with extension (e.g. main.cpp)…");

@@ -49,6 +49,7 @@ enum TableEntry<'a> {
         collapsed: bool,
     },
     Rows {
+        group_key: &'a str,
         row_indices: &'a [usize],
         fold: Option<(f32, bool)>,
     },
@@ -73,7 +74,7 @@ impl DatabasePane {
         out
     }
 
-    pub(crate) fn visible_row_indices_flat(&self) -> Vec<usize> {
+    pub(crate) fn visible_rows_flat(&self) -> Vec<(usize, &str)> {
         let view = self.document.active_view();
         let show_groups = view.group_by.is_some() || self.query_result.groups.len() > 1;
         let mut out = Vec::new();
@@ -81,7 +82,9 @@ impl DatabasePane {
             if show_groups && view.collapsed_groups.contains(&group.key) {
                 continue;
             }
-            out.extend(group.row_indices.iter().copied());
+            out.extend(
+                group.row_indices.iter().map(|&idx| (idx, group.key.as_str())),
+            );
         }
         out
     }
@@ -381,7 +384,11 @@ impl DatabasePane {
             }
             let fold = active_folds.get(&group.key).copied();
             if (!collapsed || fold.is_some()) && !group.row_indices.is_empty() {
-                entries.push(TableEntry::Rows { row_indices: &group.row_indices, fold });
+                entries.push(TableEntry::Rows {
+                    group_key: &group.key,
+                    row_indices: &group.row_indices,
+                    fold,
+                });
             }
         }
 
@@ -391,7 +398,7 @@ impl DatabasePane {
             match entry {
                 TableEntry::GroupSpacer => GROUP_GAP_H,
                 TableEntry::GroupHeader { .. } => group_h,
-                TableEntry::Rows { row_indices, fold } => {
+                TableEntry::Rows { row_indices, fold, .. } => {
                     row_indices.len() as f32 * row_h * fold.map_or(1.0, |(progress, _)| progress)
                 }
             }
@@ -845,9 +852,12 @@ impl DatabasePane {
                     ),
             );
         } else {
-            let render_data_row = |row_idx: usize, cx: &mut Context<Self>| -> Stateful<Div> {
+            let render_data_row = |row_idx: usize,
+                                   group_key: &SharedString,
+                                   cx: &mut Context<Self>|
+             -> Stateful<Div> {
                 let row = &self.rows[row_idx];
-                let row_group_name = SharedString::from(format!("db-row-grp-{row_idx}"));
+                let row_group_name = SharedString::from(format!("db-row-grp-{row_idx}-{group_key}"));
                 let scroll_cells: Vec<AnyElement> = scroll_cols
                     .iter()
                     .enumerate()
@@ -891,6 +901,7 @@ impl DatabasePane {
                                 row_idx,
                                 abs_c_idx,
                                 db_type,
+                                group_key,
                                 row_group_name.clone(),
                                 cx,
                             ))
@@ -925,6 +936,8 @@ impl DatabasePane {
                     vec![row.path.clone()]
                 };
                 let drag_path = row.path.clone();
+                let drag_group = group_key.clone();
+                let menu_group = group_key.clone();
                 let drag_title = row.title.clone();
                 let drag_move_bounds = self.batch_move_bounds.clone();
                 let drag_trash_bounds = self.batch_trash_bounds.clone();
@@ -941,7 +954,8 @@ impl DatabasePane {
                                 if !this.selected_rows.contains(&drag_path) {
                                     this.selected_rows.clear();
                                     this.selected_rows.insert(drag_path.clone());
-                                    this.selection_anchor = Some(drag_path.clone());
+                                    this.selection_anchor =
+                                        Some((drag_path.clone(), drag_group.clone()));
                                 }
                                 cx.notify();
                             });
@@ -971,6 +985,7 @@ impl DatabasePane {
                             this.select_cell(
                                 right_click_path.clone(),
                                 ColumnKey::BuiltIn(BuiltInColumn::Title),
+                                menu_group.clone(),
                                 window,
                                 cx,
                             );
@@ -979,6 +994,7 @@ impl DatabasePane {
                                 gpui::Anchor::TopLeft,
                                 ActiveOverlay::RowMenu {
                                     path: right_click_path.clone(),
+                                    group: menu_group.clone(),
                                 },
                                 cx,
                             );
@@ -991,6 +1007,7 @@ impl DatabasePane {
                             row_idx,
                             0,
                             db_type,
+                            group_key,
                             row_group_name.clone(),
                             cx,
                         );
@@ -1070,9 +1087,14 @@ impl DatabasePane {
                         let toggle_key = key.to_owned();
                         let is_unset = key == UNSET_GROUP_KEY;
                         let display_label = if is_unset {
-                            i18n_db::GROUP_NONE.get().to_owned()
+                            match active_view.group_by.as_ref() {
+                                Some(ColumnKey::BuiltIn(BuiltInColumn::Folder)) => {
+                                    i18n_db::QF_ROOT_FOLDER.get()
+                                }
+                                _ => i18n_db::GROUP_UNSET.get(),
+                            }
                         } else {
-                            label.to_owned()
+                            label
                         };
                         body_list = body_list.child(
                             div()
@@ -1127,7 +1149,7 @@ impl DatabasePane {
                                 ))
                                 .when_some(color, |d, c| {
                                     d.child(render_colored_pill(
-                                        &display_label,
+                                        display_label,
                                         c,
                                         None,
                                         dark,
@@ -1140,7 +1162,7 @@ impl DatabasePane {
                                             .text_size(px(db_type.body))
                                             .font_semibold()
                                             .text_color(if is_unset { muted } else { text_color })
-                                            .child(display_label),
+                                            .child(display_label.to_owned()),
                                     )
                                 })
                                 .child(
@@ -1151,7 +1173,8 @@ impl DatabasePane {
                                 ),
                         );
                     }
-                    TableEntry::Rows { row_indices, fold } => {
+                    TableEntry::Rows { group_key, row_indices, fold } => {
+                        let group_key = SharedString::from(group_key.to_owned());
                         let start = ((viewport_top - top).max(0.0) / row_h).floor() as usize;
                         let end = (((viewport_bottom - top).min(height) / row_h).ceil() as usize)
                             .min(row_indices.len());
@@ -1159,7 +1182,7 @@ impl DatabasePane {
                             .iter()
                             .enumerate()
                             .map(|(i, &row_idx)| {
-                                let row = render_data_row(row_idx, cx);
+                                let row = render_data_row(row_idx, &group_key, cx);
                                 if fold.is_some() {
                                     let reveal = (height / row_h - (start + i) as f32).clamp(0.0, 1.0);
                                     row.opacity(0.55 + 0.45 * reveal)
@@ -1532,6 +1555,7 @@ impl DatabasePane {
                     .blur_radius(px(6. * lift)),
             ];
             let mut body = div().flex().flex_col().w_full();
+            let preview_group = SharedString::from("\0db-col-drag-preview");
             for (r_ix, row) in preview_rows.iter().enumerate() {
                 body = body.child(
                     div()
@@ -1546,6 +1570,7 @@ impl DatabasePane {
                             r_ix,
                             col_idx,
                             db_type,
+                            &preview_group,
                             SharedString::from(format!("db-col-drag-preview-{r_ix}")),
                             cx,
                         )),
