@@ -53,7 +53,7 @@ const DRAG_SETTLE_GLIDE_MS: f32 = 180.;
 /// without re-running layout on the document.
 struct DragSettleShift {
     child: AnyElement,
-    card_origin: Option<gpui::Point<Pixels>>,
+    card_origin: gpui::Point<Pixels>,
     group_origin: Rc<Cell<Option<gpui::Point<Pixels>>>>,
     remaining: f32,
 }
@@ -89,16 +89,12 @@ impl Element for DragSettleShift {
         window: &mut Window,
         cx: &mut App,
     ) {
-        let delta = if let Some(card_origin) = self.card_origin {
-            let origin = self.group_origin.get().unwrap_or_else(|| {
-                self.group_origin.set(Some(bounds.origin));
-                bounds.origin
-            });
-            card_origin - origin
-        } else {
-            point(px(0.), px(-3.))
-        };
-        window.with_element_offset(delta * self.remaining, |window| {
+        let origin = self.group_origin.get().unwrap_or_else(|| {
+            self.group_origin.set(Some(bounds.origin));
+            bounds.origin
+        });
+        let delta = (self.card_origin - origin) * self.remaining;
+        window.with_element_offset(delta, |window| {
             self.child.prepaint(window, cx);
         });
     }
@@ -1615,11 +1611,8 @@ impl RenderOnce for BlockEditor {
             let card_content_w = drag.width.clamp(px(180.), px(820.));
             let pad_x = px(10.);
             let pad_y = px(8.);
-            let lift_y = px(3. * drag_lift);
-            let card_pos = point(
-                drag.current.x - drag.grab_offset.x - pad_x,
-                drag.current.y - drag.grab_offset.y - pad_y - lift_y,
-            );
+            let card_pos = block_drag_card_origin(drag.current, drag.grab_offset, drag_lift)
+                - point(pad_x, pad_y);
             let mut body = div().flex().flex_col().w(card_content_w);
             let preview_len = preview_nodes.len();
             for (ix, pnode) in preview_nodes.iter().enumerate() {

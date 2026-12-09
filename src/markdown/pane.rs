@@ -3352,7 +3352,7 @@ impl MarkdownPane {
 
         // If a later file fails, references for the earlier published copies still enter the document.
         if !images.is_empty() {
-            match self.visual_editor.update(cx, |editor, cx| editor.drop_image_blocks(gap, images, cx)) {
+            match self.visual_editor.update(cx, |editor, cx| editor.drop_image_blocks(gap, at, images, cx)) {
                 Ok(()) => self.focus(window, cx),
                 Err(error) => self.image_error = Some(format!("{error:?}")),
             }

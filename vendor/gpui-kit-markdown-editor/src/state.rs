@@ -420,13 +420,23 @@ pub(crate) struct BlockDrag {
     pub(crate) drop: Option<BlockDropTarget>,
 }
 
+const DEFAULT_BLOCK_GRAB_OFFSET: Point<Pixels> = point(px(12.), px(12.));
+
+/// The content origin used by both the floating preview and its drop animation.
+pub(crate) fn block_drag_card_origin(
+    pointer: Point<Pixels>,
+    grab_offset: Point<Pixels>,
+    lift: f32,
+) -> Point<Pixels> {
+    pointer - grab_offset - point(px(0.), px(3. * lift))
+}
+
 /// Post-release glide-in and subtle landing flash for dropped or cancelled block drags.
 #[derive(Clone, Debug)]
 pub(crate) struct BlockDropSettle {
     pub(crate) blocks: Vec<BlockId>,
-    /// Window-coordinate origin of the floating reorder card. Imported blocks
-    /// have no card and settle vertically at the insertion gap.
-    pub(crate) card_origin: Option<Point<Pixels>>,
+    /// Window-coordinate origin of the dragged content on release.
+    pub(crate) card_origin: Point<Pixels>,
     /// True when the blocks actually moved (triggers soft landing glow).
     pub(crate) moved: bool,
     pub(crate) started_at: std::time::Instant,
@@ -4414,6 +4424,7 @@ impl BlockEditorState {
     pub fn drop_image_blocks(
         &mut self,
         gap: usize,
+        release: Point<Pixels>,
         images: Vec<ImageNode>,
         cx: &mut Context<Self>,
     ) -> Result<(), CommandError> {
@@ -4451,7 +4462,8 @@ impl BlockEditorState {
         self.reveal.set(false);
         self.block_drop_settle = Some(BlockDropSettle {
             blocks: ids,
-            card_origin: None,
+            // A file drag has no measured source block, just like an unmeasured block drag.
+            card_origin: block_drag_card_origin(release, DEFAULT_BLOCK_GRAB_OFFSET, 1.),
             moved: true,
             started_at: Instant::now(),
         });
@@ -4536,7 +4548,7 @@ impl BlockEditorState {
                 let w = if b.size.width > px(40.) { b.size.width } else { fallback_width };
                 (gpui::point(clamped_x, clamped_y), w)
             }
-            None => (gpui::point(px(12.), px(12.)), fallback_width),
+            None => (DEFAULT_BLOCK_GRAB_OFFSET, fallback_width),
         };
         BlockDrag {
             blocks,
@@ -4722,10 +4734,10 @@ impl BlockEditorState {
                     1. - (1. - t).powi(3)
                 })
                 .unwrap_or(1.);
-            let card_origin = drag.current - drag.grab_offset - gpui::point(px(0.), px(3. * lift));
+            let card_origin = block_drag_card_origin(drag.current, drag.grab_offset, lift);
             self.block_drop_settle = Some(BlockDropSettle {
                 blocks: drag.blocks,
-                card_origin: Some(card_origin),
+                card_origin,
                 moved: false,
                 started_at: std::time::Instant::now(),
             });
@@ -4779,7 +4791,7 @@ impl BlockEditorState {
                     1. - (1. - t).powi(3)
                 })
                 .unwrap_or(1.);
-            let card_origin = at - drag.grab_offset - gpui::point(px(0.), px(3. * lift));
+            let card_origin = block_drag_card_origin(at, drag.grab_offset, lift);
             let mut moved = false;
             // Resolve against the current layout and release position, including any scroll.
             if let Some(target) = self.drop_target_at(at, &drag.blocks) {
@@ -4805,7 +4817,7 @@ impl BlockEditorState {
             }
             self.block_drop_settle = Some(BlockDropSettle {
                 blocks: drag.blocks,
-                card_origin: Some(card_origin),
+                card_origin,
                 moved,
                 started_at: std::time::Instant::now(),
             });
