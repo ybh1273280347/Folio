@@ -424,8 +424,9 @@ pub(crate) struct BlockDrag {
 #[derive(Clone, Debug)]
 pub(crate) struct BlockDropSettle {
     pub(crate) blocks: Vec<BlockId>,
-    /// Window-coordinate origin of the floating card's content when released.
-    pub(crate) card_origin: Point<Pixels>,
+    /// Window-coordinate origin of the floating reorder card. Imported blocks
+    /// have no card and settle vertically at the insertion gap.
+    pub(crate) card_origin: Option<Point<Pixels>>,
     /// True when the blocks actually moved (triggers soft landing glow).
     pub(crate) moved: bool,
     pub(crate) started_at: std::time::Instant,
@@ -574,6 +575,7 @@ pub struct BlockEditorState {
     pub(crate) dragging: bool,
     /// A press on a block handle, and the drag to reorder it (D22).
     pub(crate) block_drag: Option<BlockDrag>,
+    pub(crate) external_block_drag_over: bool,
     /// Smooth settle glide-in / landing flash after a block drag ends.
     pub(crate) block_drop_settle: Option<BlockDropSettle>,
     /// A press in blank space that becomes a block marquee once dragged past threshold.
@@ -695,6 +697,7 @@ impl BlockEditorState {
             goal_x: None,
             dragging: false,
             block_drag: None,
+            external_block_drag_over: false,
             block_drop_settle: None,
             marquee: None,
             image_resize: None,
@@ -4370,7 +4373,10 @@ impl BlockEditorState {
     }
 
     /// D22: the gap between top-level blocks nearest the pointer in the editor viewport.
-    fn drop_gap_at(&self, at: Point<Pixels>) -> Option<usize> {
+    pub fn block_insertion_gap_at(&self, at: Point<Pixels>) -> Option<usize> {
+        if self.readonly {
+            return None;
+        }
         // An untracked scroll handle has empty bounds, as in a standalone editor.
         if let Some(handle) = &self.scroll_handle {
             let viewport = handle.bounds();
@@ -4393,6 +4399,63 @@ impl BlockEditorState {
         let doc = &self.model.doc;
         let has_header = matches!(doc.kind(doc.children(doc.root)[0]), Some(BlockKindData::FrontMatter { .. }));
         Some(gap.max(usize::from(has_header)))
+    }
+
+    /// Show the block insertion mark for an external drag accepted by the host.
+    pub fn set_external_block_drag_over(&mut self, over: bool, cx: &mut Context<Self>) {
+        if self.external_block_drag_over != over {
+            self.external_block_drag_over = over;
+            cx.notify();
+        }
+    }
+
+    /// Insert standalone image blocks at a gap from the current layout, in
+    /// one undo step. The drop leaves the viewport anchored at the gap.
+    pub fn drop_image_blocks(
+        &mut self,
+        gap: usize,
+        images: Vec<ImageNode>,
+        cx: &mut Context<Self>,
+    ) -> Result<(), CommandError> {
+        use super::step::DetachedBlock;
+
+        if self.readonly || images.is_empty() {
+            return Ok(());
+        }
+        let blocks: Vec<_> = images
+            .into_iter()
+            .map(|image| DetachedBlock::paragraph(InlineText::atom(InlineAtom::Image(image), TextMark::default())))
+            .collect();
+        let ids: Vec<_> = blocks.iter().map(|block| block.id).collect();
+        let last = *ids.last().expect("drop contains images");
+        let origin = EditOrigin::Command("drop_image_blocks");
+        self.end_composition();
+        self.model.transact(origin, |tx| {
+            let root = tx.doc.root;
+            let children = tx.doc.children(root);
+            // Replace the sole empty editing paragraph in a blank document.
+            let gap = if let [only] = children
+                && matches!(tx.doc.kind(*only), Some(BlockKindData::Paragraph))
+                && tx.doc.leaf_len(*only) == Some(0)
+            {
+                tx.remove(root, 0..1)?;
+                0
+            } else {
+                gap
+            };
+            tx.insert(root, gap, blocks)?;
+            let caret = tx.doc.last_leaf_in(last);
+            Ok(Some(BlockSelection::Text { anchor: caret, head: caret }))
+        })?;
+        self.after_edit(origin, cx);
+        self.reveal.set(false);
+        self.block_drop_settle = Some(BlockDropSettle {
+            blocks: ids,
+            card_origin: None,
+            moved: true,
+            started_at: Instant::now(),
+        });
+        Ok(())
     }
 
     /// D22: mouse-down on a handle arms a drag (the click itself is handled
@@ -4500,7 +4563,7 @@ impl BlockEditorState {
 
     fn drop_target_at(&self, at: Point<Pixels>, blocks: &[BlockId]) -> Option<BlockDropTarget> {
         let Some(dragged_item) = self.is_single_list_item_drag(blocks) else {
-            return self.drop_gap_at(at).map(BlockDropTarget::TopGap);
+            return self.block_insertion_gap_at(at).map(BlockDropTarget::TopGap);
         };
         if let Some(handle) = &self.scroll_handle {
             let viewport = handle.bounds();
@@ -4662,7 +4725,7 @@ impl BlockEditorState {
             let card_origin = drag.current - drag.grab_offset - gpui::point(px(0.), px(3. * lift));
             self.block_drop_settle = Some(BlockDropSettle {
                 blocks: drag.blocks,
-                card_origin,
+                card_origin: Some(card_origin),
                 moved: false,
                 started_at: std::time::Instant::now(),
             });
@@ -4742,7 +4805,7 @@ impl BlockEditorState {
             }
             self.block_drop_settle = Some(BlockDropSettle {
                 blocks: drag.blocks,
-                card_origin,
+                card_origin: Some(card_origin),
                 moved,
                 started_at: std::time::Instant::now(),
             });
@@ -4779,19 +4842,7 @@ impl BlockEditorState {
                         return None;
                     }
                 }
-                let blocks = self.top_level_bounds();
-                let prev = blocks.iter().rev().find(|(ix, _, _)| *ix < to);
-                let next = blocks.iter().find(|(ix, _, _)| *ix >= to);
-                let y = match (prev, next) {
-                    (Some((_, _, a)), Some((_, _, b))) => (a.bottom() + b.top()) / 2.,
-                    (None, Some((_, _, b))) => b.top() - px(3.),
-                    (Some((_, _, a)), None) => a.bottom() + px(3.),
-                    (None, None) => return None,
-                };
-                Some(gpui::Bounds::new(
-                    point(content.left(), y - px(1.)),
-                    size(content.size.width, px(2.)),
-                ))
+                self.block_insertion_line(to)
             }
             BlockDropTarget::ListGap { list, index } => {
                 let dragged_item = self.is_single_list_item_drag(&drag.blocks)?;
@@ -4826,6 +4877,23 @@ impl BlockEditorState {
                 ))
             }
         }
+    }
+
+    pub(crate) fn block_insertion_line(&self, gap: usize) -> Option<Bounds<Pixels>> {
+        let content = self.frame.borrow().content?;
+        let blocks = self.top_level_bounds();
+        let prev = blocks.iter().rev().find(|(ix, _, _)| *ix < gap);
+        let next = blocks.iter().find(|(ix, _, _)| *ix >= gap);
+        let y = match (prev, next) {
+            (Some((_, _, a)), Some((_, _, b))) => (a.bottom() + b.top()) / 2.,
+            (None, Some((_, _, b))) => b.top() - px(3.),
+            (Some((_, _, a)), None) => a.bottom() + px(3.),
+            (None, None) => return None,
+        };
+        Some(Bounds::new(
+            point(content.left(), y - px(1.)),
+            size(content.size.width, px(2.)),
+        ))
     }
 
     fn current_scroll_offset(&self) -> Point<Pixels> {

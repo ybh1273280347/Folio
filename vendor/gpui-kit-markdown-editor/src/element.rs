@@ -48,12 +48,13 @@ const DRAG_SOURCE_OPACITY: f32 = 0.35;
 const DRAG_CARD_MAX_HEIGHT: f32 = 360.;
 const DRAG_CARD_MAX_BLOCKS: usize = 8;
 const DRAG_SETTLE_GLIDE_MS: f32 = 180.;
+const IMAGE_DROP_SETTLE_MS: f32 = 240.;
 
 /// Draws a block offset from its laid-out bounds during post-drop glide-in,
 /// without re-running layout on the document.
 struct DragSettleShift {
     child: AnyElement,
-    card_origin: gpui::Point<Pixels>,
+    card_origin: Option<gpui::Point<Pixels>>,
     group_origin: Rc<Cell<Option<gpui::Point<Pixels>>>>,
     remaining: f32,
 }
@@ -89,14 +90,15 @@ impl Element for DragSettleShift {
         window: &mut Window,
         cx: &mut App,
     ) {
-        let origin = match self.group_origin.get() {
-            Some(o) => o,
-            None => {
+        let delta = if let Some(card_origin) = self.card_origin {
+            let origin = self.group_origin.get().unwrap_or_else(|| {
                 self.group_origin.set(Some(bounds.origin));
                 bounds.origin
-            }
+            });
+            (card_origin - origin) * self.remaining
+        } else {
+            point(px(0.), px(-18. * self.remaining))
         };
-        let delta = (self.card_origin - origin) * self.remaining;
         window.with_element_offset(delta, |window| {
             self.child.prepaint(window, cx);
         });
@@ -1131,8 +1133,10 @@ impl RenderOnce for BlockEditor {
             let settle = self.state.read(cx).block_drop_settle.clone();
             match settle {
                 Some(s) => {
+                    let image_drop = s.card_origin.is_none();
+                    let duration = if image_drop { IMAGE_DROP_SETTLE_MS } else { DRAG_SETTLE_GLIDE_MS };
                     let elapsed_ms = s.started_at.elapsed().as_secs_f32() * 1000.;
-                    if reduce || elapsed_ms >= DRAG_SETTLE_GLIDE_MS {
+                    if reduce || elapsed_ms >= duration {
                         let entity = self.state.clone();
                         window.defer(cx, move |_, cx| {
                             entity.update(cx, |st, _| st.block_drop_settle = None);
@@ -1140,11 +1144,18 @@ impl RenderOnce for BlockEditor {
                         None
                     } else {
                         window.request_animation_frame();
-                        let glide_t = (elapsed_ms / DRAG_SETTLE_GLIDE_MS).clamp(0., 1.);
-                        let glide_eased = 1. - (1. - glide_t).powi(3);
-                        let remaining = 1. - glide_eased;
+                        let t = elapsed_ms / duration;
+                        let remaining = if !image_drop {
+                            (1. - t).powi(3)
+                        } else if t < 0.6 {
+                            // Accelerate downward, then rebound once with much less height.
+                            1. - (t / 0.6).powi(2)
+                        } else {
+                            let rebound = (t - 0.6) / 0.4;
+                            0.72 * rebound * (1. - rebound)
+                        };
                         let restore_opacity = if !s.moved && remaining > 0.001 {
-                            Some(DRAG_SOURCE_OPACITY + (1. - DRAG_SOURCE_OPACITY) * glide_eased)
+                            Some(1. - (1. - DRAG_SOURCE_OPACITY) * remaining)
                         } else {
                             None
                         };
@@ -1828,30 +1839,50 @@ impl RenderOnce for BlockEditor {
                 .with_priority(2)
             })
         };
-        let drop_indicator_overlay = active_drag.is_some().then(|| {
+        let external_drag = cx.has_active_drag() && s.read(cx).external_block_drag_over;
+        let drop_indicator_overlay = (active_drag.is_some() || external_drag).then(|| {
             let state = self.state.clone();
             deferred(
                 canvas(
                     |_, _, _| {},
                     move |_, _, window, cx| {
-                        let Some(line) = state.read(cx).drop_indicator() else {
+                        let state = state.read(cx);
+                        let line = if external_drag {
+                            state.block_insertion_gap_at(window.mouse_position())
+                                .and_then(|gap| state.block_insertion_line(gap))
+                        } else {
+                            state.drop_indicator()
+                        };
+                        let Some(line) = line else {
                             return;
                         };
                         let theme = gpui_kit::base::Theme::global(cx);
                         let colors = &theme.tokens.colors;
-                        window.paint_quad(fill(line, colors.primary).corner_radii(px(1.)));
-                        let dot = Bounds::new(
-                            point(line.left() - px(4.), line.center().y - px(4.)),
-                            size(px(8.), px(8.)),
-                        );
-                        window.paint_quad(gpui::quad(
-                            dot,
-                            px(4.),
-                            colors.surface,
-                            px(1.5),
-                            colors.primary,
-                            gpui::BorderStyle::Solid,
-                        ));
+                        let viewport = state.scroll_handle.as_ref()
+                            .map(|handle| handle.bounds())
+                            .filter(|bounds| !bounds.is_empty());
+                        window.with_content_mask(viewport.map(|bounds| ContentMask { bounds }), |window| {
+                            if external_drag {
+                                let halo = Bounds::new(
+                                    point(line.left(), line.center().y - px(4.)),
+                                    size(line.size.width, px(8.)),
+                                );
+                                window.paint_quad(fill(halo, colors.primary.opacity(0.22)).corner_radii(px(4.)));
+                            }
+                            window.paint_quad(fill(line, colors.primary).corner_radii(px(1.)));
+                            let dot = Bounds::new(
+                                point(line.left() - px(4.), line.center().y - px(4.)),
+                                size(px(8.), px(8.)),
+                            );
+                            window.paint_quad(gpui::quad(
+                                dot,
+                                px(4.),
+                                colors.surface,
+                                px(1.5),
+                                colors.primary,
+                                gpui::BorderStyle::Solid,
+                            ));
+                        });
                     },
                 )
                 .absolute()
