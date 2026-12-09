@@ -1,6 +1,6 @@
 use std::{
     collections::HashMap,
-    fs,
+    fs, io,
     path::{Path, PathBuf},
     sync::{Arc, Mutex},
     time::SystemTime,
@@ -21,9 +21,10 @@ pub enum PastedImageSource {
 }
 
 pub fn is_supported_image_path(path: &Path) -> bool {
-    if !path.is_file() {
-        return false;
-    }
+    has_supported_image_extension(path) && path.is_file()
+}
+
+pub(crate) fn has_supported_image_extension(path: &Path) -> bool {
     let Some(ext) = path.extension().and_then(|ext| ext.to_str()) else {
         return false;
     };
@@ -126,7 +127,7 @@ pub fn extract_images_from_clipboard(item: &ClipboardItem) -> Result<Vec<PastedI
     }
 }
 
-pub fn unique_destination_path(target_dir: &Path, stem: &str, extension: &str) -> PathBuf {
+fn unique_destination_path(target_dir: &Path, stem: &str, extension: &str) -> PathBuf {
     let clean_stem = if stem.trim().is_empty() {
         "image"
     } else {
@@ -154,6 +155,24 @@ pub fn unique_destination_path(target_dir: &Path, stem: &str, extension: &str) -
     unreachable!("unbounded range always produces a unique path")
 }
 
+/// Copy a file received by paste or drop into a prepared image directory.
+pub(crate) fn copy_image_to_dir(source: &Path, target_dir: &Path) -> Result<PathBuf, String> {
+    let stem = source.file_stem().and_then(|stem| stem.to_str()).unwrap_or("image");
+    let ext = source.extension().and_then(|ext| ext.to_str()).unwrap_or("png");
+    let target = unique_destination_path(target_dir, stem, ext);
+    // Publish only a complete copy, without replacing a file created meanwhile.
+    let copy = (|| -> io::Result<()> {
+        let mut staged = tempfile::NamedTempFile::new_in(target_dir)?;
+        io::copy(&mut fs::File::open(source)?, staged.as_file_mut())?;
+        staged.persist_noclobber(&target).map_err(|error| error.error)?;
+        Ok(())
+    })();
+    copy.map_err(|err| {
+        format!("Failed to copy {} to {}: {err}", source.display(), target.display())
+    })?;
+    Ok(target)
+}
+
 /// Persist all extracted clipboard images/SVGs into `target_dir` without prompting.
 pub fn save_clipboard_images_to_dir(
     item: &ClipboardItem,
@@ -178,22 +197,7 @@ pub fn save_clipboard_images_to_dir(
                     .map_err(|err| format!("Failed to write {}: {err}", dest.display()))?;
                 dest
             }
-            PastedImageSource::CopyFile(src) => {
-                let stem = src
-                    .file_stem()
-                    .and_then(|s| s.to_str())
-                    .filter(|s| !s.is_empty())
-                    .unwrap_or("image");
-                let ext = src
-                    .extension()
-                    .and_then(|s| s.to_str())
-                    .unwrap_or("png");
-                let dest = unique_destination_path(target_dir, stem, ext);
-                fs::copy(&src, &dest).map_err(|err| {
-                    format!("Failed to copy {} to {}: {err}", src.display(), dest.display())
-                })?;
-                dest
-            }
+            PastedImageSource::CopyFile(src) => copy_image_to_dir(&src, target_dir)?,
         };
         saved.push(dest);
     }
@@ -201,7 +205,7 @@ pub fn save_clipboard_images_to_dir(
     Ok(saved)
 }
 
-/// Directory `<md_dir>/images/<md_stem>/` for Markdown clipboard image pastes.
+/// Directory `<md_dir>/images/<md_stem>/` for pasted and dropped Markdown images.
 pub fn markdown_paste_image_dir(markdown_path: &Path) -> PathBuf {
     let parent = markdown_path.parent().unwrap_or_else(|| Path::new("."));
     let stem = markdown_path

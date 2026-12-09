@@ -41,11 +41,9 @@ pub const ANNOTATION_PLACEHOLDER: BiText = BiText::new("输入批注内容 (回�
 // Image insertion
 pub const DIALOG_INSERT_IMAGE: BiText = BiText::new("插入本地图片", "Insert Local Image");
 pub const IMAGE_FILTER_LABEL: BiText = BiText::new("图片", "Images");
+pub const IMAGE_ALT: BiText = BiText::new("图片", "Image");
 pub fn image_markdown_insertion(filename: &str) -> String {
-    match locale() {
-        Locale::ZhCn => format!("![图片](<{filename}>)"),
-        Locale::En => format!("![Image](<{filename}>)"),
-    }
+    format!("![{}](<{filename}>)", IMAGE_ALT.get())
 }
 
 // Toolbar & menus

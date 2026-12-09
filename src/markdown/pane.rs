@@ -3309,6 +3309,63 @@ impl MarkdownPane {
         self.insert_visual_markdown(&insertion, cx);
     }
 
+    fn drop_image_files(&mut self, paths: &ExternalPaths, window: &mut Window, cx: &mut Context<Self>) {
+        use crate::image::clipboard::{copy_image_to_dir, is_supported_image_path};
+        use gpui_kit::base::text::editor_host::ImageNode;
+
+        let at = window.mouse_position();
+        let gap = self.visual_editor.update(cx, |editor, cx| {
+            editor.set_external_block_drag_over(false, cx);
+            editor.block_insertion_gap_at(at)
+        });
+        let Some(gap) = gap else {
+            return;
+        };
+
+        let mut sources = paths.paths().iter().filter(|path| is_supported_image_path(path)).peekable();
+        if sources.peek().is_none() {
+            return;
+        }
+        let directory = crate::image::markdown_paste_image_dir(&self.path);
+        if let Err(error) = std::fs::create_dir_all(&directory) {
+            self.image_error = Some(format!("{}: {error}", directory.display()));
+            cx.notify();
+            return;
+        }
+
+        let mut images = Vec::new();
+        let mut copied = false;
+        let import = sources.try_for_each(|source| -> Result<(), String> {
+            let target = if source.parent() == Some(directory.as_path()) {
+                source.clone()
+            } else {
+                let target = copy_image_to_dir(source, &directory)?;
+                copied = true;
+                target
+            };
+            let mut image = ImageNode::default();
+            image.url = crate::image::markdown_relative_image_ref(&self.path, &target).into();
+            image.alt = Some(crate::i18n::markdown::IMAGE_ALT.get().into());
+            images.push(image);
+            Ok(())
+        });
+
+        // If a later file fails, references for the earlier published copies still enter the document.
+        if !images.is_empty() {
+            match self.visual_editor.update(cx, |editor, cx| editor.drop_image_blocks(gap, at, images, cx)) {
+                Ok(()) => self.focus(window, cx),
+                Err(error) => self.image_error = Some(format!("{error:?}")),
+            }
+        }
+        if copied {
+            cx.emit(MarkdownEvent::FilesChanged);
+        }
+        if let Err(error) = import {
+            self.image_error = Some(error);
+        }
+        cx.notify();
+    }
+
     fn insert_visual_markdown(&mut self, markdown: &str, cx: &mut Context<Self>) {
         self.visual_editor.update(cx, |editor, cx| {
             let Ok(mut range) = editor.capture_selection() else {
