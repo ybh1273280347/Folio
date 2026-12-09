@@ -48,7 +48,6 @@ const DRAG_SOURCE_OPACITY: f32 = 0.35;
 const DRAG_CARD_MAX_HEIGHT: f32 = 360.;
 const DRAG_CARD_MAX_BLOCKS: usize = 8;
 const DRAG_SETTLE_GLIDE_MS: f32 = 180.;
-const IMAGE_DROP_SETTLE_MS: f32 = 240.;
 
 /// Draws a block offset from its laid-out bounds during post-drop glide-in,
 /// without re-running layout on the document.
@@ -95,11 +94,11 @@ impl Element for DragSettleShift {
                 self.group_origin.set(Some(bounds.origin));
                 bounds.origin
             });
-            (card_origin - origin) * self.remaining
+            card_origin - origin
         } else {
-            point(px(0.), px(-18. * self.remaining))
+            point(px(0.), px(-3.))
         };
-        window.with_element_offset(delta, |window| {
+        window.with_element_offset(delta * self.remaining, |window| {
             self.child.prepaint(window, cx);
         });
     }
@@ -1133,10 +1132,8 @@ impl RenderOnce for BlockEditor {
             let settle = self.state.read(cx).block_drop_settle.clone();
             match settle {
                 Some(s) => {
-                    let image_drop = s.card_origin.is_none();
-                    let duration = if image_drop { IMAGE_DROP_SETTLE_MS } else { DRAG_SETTLE_GLIDE_MS };
                     let elapsed_ms = s.started_at.elapsed().as_secs_f32() * 1000.;
-                    if reduce || elapsed_ms >= duration {
+                    if reduce || elapsed_ms >= DRAG_SETTLE_GLIDE_MS {
                         let entity = self.state.clone();
                         window.defer(cx, move |_, cx| {
                             entity.update(cx, |st, _| st.block_drop_settle = None);
@@ -1144,16 +1141,7 @@ impl RenderOnce for BlockEditor {
                         None
                     } else {
                         window.request_animation_frame();
-                        let t = elapsed_ms / duration;
-                        let remaining = if !image_drop {
-                            (1. - t).powi(3)
-                        } else if t < 0.6 {
-                            // Accelerate downward, then rebound once with much less height.
-                            1. - (t / 0.6).powi(2)
-                        } else {
-                            let rebound = (t - 0.6) / 0.4;
-                            0.72 * rebound * (1. - rebound)
-                        };
+                        let remaining = (1. - elapsed_ms / DRAG_SETTLE_GLIDE_MS).powi(3);
                         let restore_opacity = if !s.moved && remaining > 0.001 {
                             Some(1. - (1. - DRAG_SOURCE_OPACITY) * remaining)
                         } else {
@@ -1862,13 +1850,6 @@ impl RenderOnce for BlockEditor {
                             .map(|handle| handle.bounds())
                             .filter(|bounds| !bounds.is_empty());
                         window.with_content_mask(viewport.map(|bounds| ContentMask { bounds }), |window| {
-                            if external_drag {
-                                let halo = Bounds::new(
-                                    point(line.left(), line.center().y - px(4.)),
-                                    size(line.size.width, px(8.)),
-                                );
-                                window.paint_quad(fill(halo, colors.primary.opacity(0.22)).corner_radii(px(4.)));
-                            }
                             window.paint_quad(fill(line, colors.primary).corner_radii(px(1.)));
                             let dot = Bounds::new(
                                 point(line.left() - px(4.), line.center().y - px(4.)),
