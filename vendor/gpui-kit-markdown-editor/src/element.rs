@@ -2398,7 +2398,7 @@ impl Element for EditorRoot {
             }).collect();
         let show_caret = state.show_caret(window, cx) && collapsed && !state.is_marquee_active();
         let marquee_rect = state.marquee_rect();
-        let marquee_needs_autoscroll = state.marquee_needs_autoscroll();
+        let drag_needs_autoscroll = state.drag_needs_autoscroll();
         let frame = state.frame.clone();
         let menu_line = state.table_menu.as_ref().map(|m| (m.table, m.line));
         let grips = state.table_grips_at(window.mouse_position());
@@ -2960,10 +2960,10 @@ impl Element for EditorRoot {
                 fill(rect, colors.surface_foreground.opacity(0.10)).corner_radii(px(2.)),
             );
         }
-        if marquee_needs_autoscroll {
+        if drag_needs_autoscroll {
             let entity = self.state.clone();
             window.on_next_frame(move |window, cx| {
-                entity.update(cx, |state, cx| state.step_marquee_autoscroll(cx));
+                entity.update(cx, |state, cx| state.step_drag_autoscroll(cx));
                 window.refresh();
             });
         }

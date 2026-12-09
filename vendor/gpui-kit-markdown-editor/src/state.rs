@@ -416,8 +416,6 @@ pub(crate) struct BlockDrag {
     /// When the press crossed the drag threshold (drives lift-in motion).
     pub(crate) started_at: Option<std::time::Instant>,
     pub(crate) active: bool,
-    /// Where the dragged block(s) or list item would drop.
-    pub(crate) drop: Option<BlockDropTarget>,
 }
 
 const DEFAULT_BLOCK_GRAB_OFFSET: Point<Pixels> = point(px(12.), px(12.));
@@ -4558,7 +4556,6 @@ impl BlockEditorState {
             width,
             started_at: None,
             active: false,
-            drop: None,
         }
     }
 
@@ -4772,7 +4769,6 @@ impl BlockEditorState {
             }
         }
         drag.current = at;
-        drag.drop = self.drop_target_at(at, &drag.blocks);
         self.block_drag = Some(drag);
         cx.notify();
         true
@@ -4831,7 +4827,8 @@ impl BlockEditorState {
     pub(crate) fn drop_indicator(&self) -> Option<Bounds<Pixels>> {
         use gpui::{point, px, size};
         let drag = self.block_drag.as_ref().filter(|d| d.active)?;
-        let target = drag.drop?;
+        // Scrolling changes the hit geometry even while the pointer stays still.
+        let target = self.drop_target_at(drag.current, &drag.blocks)?;
         let content = self.frame.borrow().content?;
         let doc = &self.model.doc;
 
@@ -5132,25 +5129,27 @@ impl BlockEditorState {
         }
     }
 
-    /// Desired per-frame vertical scroll delta while dragging a marquee near
-    /// the top or bottom edge of the scroll viewport.
-    fn marquee_autoscroll_delta(&self) -> Option<Pixels> {
+    /// Desired per-frame vertical scroll delta for an active drag at a viewport edge.
+    fn drag_autoscroll_delta(&self) -> Option<Pixels> {
         use gpui::px;
-        let m = self.marquee.as_ref().filter(|m| m.active)?;
         let scroll = self.scroll_handle.as_ref()?;
         let viewport = scroll.bounds();
         if viewport.is_empty() {
             return None;
         }
-        let edge = px(44.);
-        let delta = if m.current.y < viewport.top() + edge {
-            let depth = (viewport.top() + edge - m.current.y).min(edge * 2.);
-            let ratio = f32::from(depth / edge).clamp(0.15, 2.0);
-            px(10. * ratio)
-        } else if m.current.y > viewport.bottom() - edge {
-            let depth = (m.current.y - (viewport.bottom() - edge)).min(edge * 2.);
-            let ratio = f32::from(depth / edge).clamp(0.15, 2.0);
-            px(-10. * ratio)
+        let y = if let Some(drag) = self.block_drag.as_ref().filter(|drag| drag.active) {
+            if drag.current.x < viewport.left() || drag.current.x > viewport.right() {
+                return None;
+            }
+            drag.current.y
+        } else {
+            self.marquee.as_ref().filter(|m| m.active)?.current.y
+        };
+        let edge = px(44.).min(viewport.size.height / 2.);
+        let delta = if y < viewport.top() + edge {
+            px(10. * f32::from((viewport.top() + edge - y) / edge).clamp(0.15, 2.0))
+        } else if y > viewport.bottom() - edge {
+            px(-10. * f32::from((y - (viewport.bottom() - edge)) / edge).clamp(0.15, 2.0))
         } else {
             return None;
         };
@@ -5160,13 +5159,13 @@ impl BlockEditorState {
         ((next_y - cur.y).abs() >= px(0.5)).then_some(next_y - cur.y)
     }
 
-    pub(crate) fn marquee_needs_autoscroll(&self) -> bool {
-        self.marquee_autoscroll_delta().is_some()
+    pub(crate) fn drag_needs_autoscroll(&self) -> bool {
+        self.drag_autoscroll_delta().is_some()
     }
 
-    /// Advance auto-scroll by one frame during an active marquee drag.
-    pub(crate) fn step_marquee_autoscroll(&mut self, cx: &mut Context<Self>) {
-        let Some(delta_y) = self.marquee_autoscroll_delta() else {
+    pub(crate) fn step_drag_autoscroll(&mut self, cx: &mut Context<Self>) {
+        // The gesture may have ended since the frame was requested.
+        let Some(delta_y) = self.drag_autoscroll_delta() else {
             return;
         };
         if let Some(scroll) = &self.scroll_handle {
