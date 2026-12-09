@@ -3310,9 +3310,8 @@ impl MarkdownPane {
     }
 
     fn drop_image_files(&mut self, paths: &ExternalPaths, window: &mut Window, cx: &mut Context<Self>) {
-        use crate::image::clipboard::{is_supported_image_path, unique_destination_path};
+        use crate::image::clipboard::{copy_image_to_dir, is_supported_image_path};
         use gpui_kit::base::text::editor_host::ImageNode;
-        use std::{fs::File, io};
 
         let at = window.mouse_position();
         let gap = self.visual_editor.update(cx, |editor, cx| {
@@ -3323,35 +3322,33 @@ impl MarkdownPane {
             return;
         };
 
-        let directory = self.path.parent().expect("Markdown file has parent");
+        let mut sources = paths.paths().iter().filter(|path| is_supported_image_path(path)).peekable();
+        if sources.peek().is_none() {
+            return;
+        }
+        let directory = crate::image::markdown_paste_image_dir(&self.path);
+        if let Err(error) = std::fs::create_dir_all(&directory) {
+            self.image_error = Some(format!("{}: {error}", directory.display()));
+            cx.notify();
+            return;
+        }
+
         let mut images = Vec::new();
         let mut copied = false;
-        let import = paths.paths().iter().filter(|path| is_supported_image_path(path))
-            .try_for_each(|source| -> Result<(), String> {
-                let target = if source.parent() == Some(directory) {
-                    source.clone()
-                } else {
-                    let stem = source.file_stem().expect("image has a name").to_string_lossy();
-                    let ext = source.extension().expect("supported image extension").to_string_lossy();
-                    let target = unique_destination_path(directory, &stem, &ext);
-                    // Publish a complete copy and never overwrite an existing image.
-                    let copy = (|| -> io::Result<()> {
-                        let mut staged = tempfile::NamedTempFile::new_in(directory)?;
-                        io::copy(&mut File::open(source)?, staged.as_file_mut())?;
-                        staged.persist_noclobber(&target).map_err(|error| error.error)?;
-                        Ok(())
-                    })();
-                    copy.map_err(|error| format!("{}: {error}", source.display()))?;
-                    copied = true;
-                    target
-                };
-                let filename = target.file_name().expect("imported image has a name").to_string_lossy();
-                let mut image = ImageNode::default();
-                image.url = SharedUri::from(filename.into_owned());
-                image.alt = Some(crate::i18n::markdown::IMAGE_ALT.get().into());
-                images.push(image);
-                Ok(())
-            });
+        let import = sources.try_for_each(|source| -> Result<(), String> {
+            let target = if source.parent() == Some(directory.as_path()) {
+                source.clone()
+            } else {
+                let target = copy_image_to_dir(source, &directory)?;
+                copied = true;
+                target
+            };
+            let mut image = ImageNode::default();
+            image.url = crate::image::markdown_relative_image_ref(&self.path, &target).into();
+            image.alt = Some(crate::i18n::markdown::IMAGE_ALT.get().into());
+            images.push(image);
+            Ok(())
+        });
 
         // If a later file fails, references for the earlier published copies still enter the document.
         if !images.is_empty() {
