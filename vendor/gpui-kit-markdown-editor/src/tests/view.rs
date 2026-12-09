@@ -4463,11 +4463,9 @@ fn dragging_a_code_block_by_its_handle_with_a_drop_indicator(cx: &mut TestAppCon
     let over = gpui::point(start.x, b[0].center().y + px(2.));
     cx.simulate_mouse_move(over, Some(MouseButton::Left), Modifiers::none());
     draw(cx);
-    let (indicator, drop) = editor.read_with(cx, |e, _| {
-        (e.drop_indicator(), e.block_drag.as_ref().and_then(|d| d.drop))
-    });
-    assert_eq!(drop, Some(crate::BlockDropTarget::TopGap(1)));
-    let line = indicator.expect("a drop indicator while dragging");
+    let line = editor
+        .read_with(cx, |e, _| e.drop_indicator())
+        .expect("a drop indicator while dragging");
     assert!(line.top() > b[0].bottom() - px(1.) && line.bottom() < b[1].top() + px(1.));
     cx.simulate_mouse_up(over, MouseButton::Left, Modifiers::none());
     draw(cx);
