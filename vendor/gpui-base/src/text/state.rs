@@ -28,7 +28,7 @@ use crate::{
         TextViewStyle,
         document::ParsedDocument,
         format,
-        node::{self, NodeContext},
+        node::{self, BlockNode, NodeContext},
         range_highlight::{
             LeafRemap, PendingReveal, RangeHighlightFrame, RenderedIndex, RevealRequest,
         },
@@ -1448,8 +1448,9 @@ fn parse_content(
         .flatten();
 
     let mut source = String::new();
+    let mut previous_tail = None;
     if let Some(span) = last_span {
-        Arc::make_mut(&mut content.document.blocks).pop();
+        previous_tail = Arc::make_mut(&mut content.document.blocks).pop();
         node_cx.offset = span.start;
         source.push_str(&content.document.source[span.start..]);
         source.push_str(&options.pending_text);
@@ -1460,12 +1461,18 @@ fn parse_content(
         source.push_str(&options.pending_text);
     }
 
-    let new_document = match format {
+    let mut new_document = match format {
         TextViewFormat::Markdown => format::markdown::parse(&source, &mut node_cx),
         TextViewFormat::Html => format::html::parse(&source, &mut node_cx),
     }?;
 
     if options.append {
+        if let Some(BlockNode::CodeBlock(previous)) = previous_tail
+            && let Some(BlockNode::CodeBlock(current)) =
+                Arc::make_mut(&mut new_document.blocks).first_mut()
+        {
+            current.continue_streaming_from(&previous);
+        }
         content.document.source =
             format!("{}{}", content.document.source, options.pending_text).into();
         Arc::make_mut(&mut content.document.blocks)

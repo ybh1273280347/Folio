@@ -2556,6 +2556,7 @@ pub struct CodeBlock {
     meta: Option<SharedString>,
     state: Arc<Mutex<InlineState>>,
     highlight_cache: Arc<Mutex<Option<CachedCodeBlockHighlights>>>,
+    stream_highlights: Option<Arc<Mutex<StreamCodeHighlights>>>,
     /// Rendered UTF-8 byte spans of the code paired with their exact Markdown
     /// source spans.
     pub(crate) source_segments: Vec<SourceSegment>,
@@ -2566,6 +2567,16 @@ struct CachedCodeBlockHighlights {
     highlighter: Arc<CodeBlockHighlighterFn>,
     styles: Vec<(Range<usize>, HighlightStyle)>,
 }
+
+// Syntax highlighting is independent of Markdown parsing and of layout. Keep
+// one job per growing block; a frame after completion picks up the newest code.
+#[derive(Debug, Default)]
+struct StreamCodeHighlights {
+    ready: Option<(SharedString, CachedCodeBlockHighlights)>,
+    running: bool,
+}
+
+const BACKGROUND_CODE_HIGHLIGHT_BYTES: usize = 8 * 1024;
 
 impl std::fmt::Debug for CachedCodeBlockHighlights {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -2642,6 +2653,7 @@ impl CodeBlock {
             meta: None,
             state,
             highlight_cache: Arc::new(Mutex::new(None)),
+            stream_highlights: None,
             source_segments: vec![],
             span: span.map(|s| s.into()),
         }
@@ -2650,6 +2662,16 @@ impl CodeBlock {
     pub(crate) fn source_segments(mut self, source_segments: Vec<SourceSegment>) -> Self {
         self.source_segments = source_segments;
         self
+    }
+
+    pub(super) fn continue_streaming_from(&mut self, previous: &Self) {
+        if self.span.map(|span| span.start) == previous.span.map(|span| span.start)
+            && self.lang == previous.lang
+            && self.meta == previous.meta
+            && self.code().starts_with(previous.code().as_ref())
+        {
+            self.stream_highlights = Some(previous.stream_highlights.clone().unwrap_or_default());
+        }
     }
 
     #[cfg(test)]
@@ -2697,6 +2719,69 @@ impl CodeBlock {
             });
         }
         styles
+    }
+
+    fn render_highlights(
+        &self,
+        highlighter: &Arc<CodeBlockHighlighterFn>,
+        window: &Window,
+        cx: &App,
+    ) -> Vec<(Range<usize>, InlineHighlight)> {
+        let code = self.code();
+        let Some(stream) = self.stream_highlights.as_ref().filter(|_| {
+            code.len() >= BACKGROUND_CODE_HIGHLIGHT_BYTES && self.lang.is_some()
+        }) else {
+            return self
+                .highlighted_styles(highlighter)
+                .into_iter()
+                .map(|(range, style)| (range, style.into()))
+                .collect();
+        };
+
+        let mut state = stream.lock().expect("stream highlights lock");
+        let mut complete = false;
+        let mut highlights = Vec::new();
+        if let Some((source, cached)) = &state.ready
+            && Arc::ptr_eq(&cached.highlighter, highlighter)
+            && code.starts_with(source.as_ref())
+        {
+            complete = source == &code;
+            // The final line may have been only partly written in this result.
+            let end = if complete {
+                source.len()
+            } else {
+                source.rfind('\n').map_or(0, |i| i + 1)
+            };
+            highlights.extend(cached.styles.iter().filter_map(|(range, style)| {
+                let limit = range.end.min(end);
+                (range.start < limit).then(|| (range.start..limit, (*style).into()))
+            }));
+        }
+
+        if !complete && !state.running {
+            state.running = true;
+            let stream = stream.clone();
+            let highlighter = highlighter.clone();
+            let block = self.clone();
+            let current_view = window.current_view();
+            let job = cx.background_executor().spawn(async move {
+                let styles = highlighter(&block)
+                    .into_iter()
+                    .filter(|(range, _)| range.start <= range.end && range.end <= code.len())
+                    .collect();
+                (code, CachedCodeBlockHighlights { highlighter, styles })
+            });
+            cx.spawn(async move |cx| {
+                let result = job.await;
+                {
+                    let mut state = stream.lock().expect("stream highlights lock");
+                    state.ready = Some(result);
+                    state.running = false;
+                }
+                let _ = cx.update(|cx| cx.notify(current_view));
+            }).detach();
+        }
+        highlights
     }
 
     pub(super) fn selected_text(&self) -> String {
@@ -2803,11 +2888,8 @@ impl CodeBlock {
                         node_cx
                             .code_block_highlighter
                             .as_ref()
-                            .map(|highlighter| self.highlighted_styles(highlighter))
-                            .unwrap_or_default()
-                            .into_iter()
-                            .map(|(range, style)| (range, InlineHighlight::from(style)))
-                            .collect(),
+                            .map(|highlighter| self.render_highlights(highlighter, window, cx))
+                            .unwrap_or_default(),
                         node_cx.stream_fades(leaf_key),
                     ),
                     node_cx.link_click_handler.clone(),
