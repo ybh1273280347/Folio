@@ -173,6 +173,11 @@ impl Render for Reply {
 fn main() {
     gpui_kit::application().run(|cx| {
         gpui_kit::init(cx);
+        if std::env::args().nth(1).as_deref() == Some("--costs") {
+            replay_costs(cx);
+            cx.quit();
+            return;
+        }
         let language = std::env::args().nth(2).unwrap_or_else(|| "rust".into());
         let state = cx.new(|cx| TextViewState::markdown(&format!("Here is the [guide].\n\n```{language}\n"), cx));
         let (window, _) = gpui_kit::open_window(
@@ -242,4 +247,51 @@ fn main() {
             cx.update(|cx| cx.quit());
         }).detach();
     });
+}
+
+fn replay_costs(cx: &App) {
+    use gpui_kit::base::text::{CodeBlock, TextViewDefaults};
+    let highlight = cx.global::<TextViewDefaults>().code_block_highlighter().unwrap();
+    let mut source = String::new();
+    for i in 0..4000 {
+        writeln!(source, "    let value_{i} = parse_input({i}, \"example string for highlighting\");").unwrap();
+    }
+    source.push_str("/* literal \\(x\\)\n");
+    let mut previous = CodeBlock::from_code("", Some("rust"));
+    let mut math_source = format!("An equation \\(x\\).\n\n```rust\n{source}");
+    let mut times = [Vec::new(), Vec::new(), Vec::new()];
+    for i in 0..=120 {
+        let chunk = match i {
+            0 => String::new(),
+            1 => " multiline */ let s = r#\"".into(),
+            2 => "汉字\n".into(),
+            3 => "end\"#;".into(),
+            i if i % 2 == 1 => format!("    let row_{i} ="),
+            i => format!(" parse_input({i}, \"payload\");\n"),
+        };
+        source.push_str(&chunk);
+        math_source.push_str(&chunk);
+        let mut block = CodeBlock::from_code(source.clone(), Some("rust"));
+        let start = Instant::now();
+        let expected = highlight(&block);
+        let whole = start.elapsed();
+        block.continue_streaming_from(&previous);
+        let start = Instant::now();
+        let styles = highlight(&block);
+        let incremental = start.elapsed();
+        assert_eq!(styles, expected);
+        let start = Instant::now();
+        std::hint::black_box(markdown_editor::normalize_math(&math_source));
+        let math = start.elapsed();
+        if i > 0 {
+            for (samples, cost) in times.iter_mut().zip([whole, incremental, math]) {
+                samples.push(cost.as_secs_f64() * 1000.);
+            }
+        }
+        previous = block;
+    }
+    for (label, mut samples) in ["highlight_full", "highlight_stream", "math_full"].into_iter().zip(times) {
+        samples.sort_by(f64::total_cmp);
+        println!("{label} samples={} p95_ms={:.3} total_ms={:.3}", samples.len(), samples[114], samples.iter().sum::<f64>());
+    }
 }

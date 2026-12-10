@@ -2574,6 +2574,7 @@ type CodeStyles = [(Range<usize>, HighlightStyle)];
 // one job per growing block; a frame after completion picks up the newest code.
 #[derive(Debug, Default)]
 struct StreamCodeHighlights {
+    checkpoint: Option<Arc<dyn std::any::Any + Send + Sync>>,
     ready: Option<(SharedString, CachedCodeBlockHighlights)>,
     running: bool,
 }
@@ -2757,7 +2758,8 @@ impl CodeBlock {
         self
     }
 
-    pub(super) fn continue_streaming_from(&mut self, previous: &Self) {
+    /// Reuse the prior snapshot's background highlighting session when the fence still matches.
+    pub fn continue_streaming_from(&mut self, previous: &Self) {
         let source = previous.code();
         let complete_lines = source.rsplit_once('\n').map_or("", |(prefix, _)| prefix);
         if self.span.map(|span| span.start) == previous.span.map(|span| span.start)
@@ -2772,6 +2774,25 @@ impl CodeBlock {
 
     pub(super) fn prepare_streaming_highlights(&mut self) {
         self.stream_highlights.get_or_insert_with(Default::default);
+    }
+
+    /// Per-block lexer state for background highlighting. Small synchronous blocks
+    /// never wait for an in-flight lexer. The render lock only hands out the handle.
+    pub fn highlight_checkpoint<T: Send + 'static>(
+        &self,
+        init: impl FnOnce() -> T,
+    ) -> Option<Arc<Mutex<T>>> {
+        let stream = self.stream_highlights.as_ref()?;
+        if self.code().len() < BACKGROUND_CODE_HIGHLIGHT_BYTES {
+            return None;
+        }
+        let mut state = stream.lock().expect("stream highlights lock");
+        if let Some(checkpoint) = state.checkpoint.as_ref().and_then(|s| s.clone().downcast().ok()) {
+            return Some(checkpoint);
+        }
+        let checkpoint = Arc::new(Mutex::new(init()));
+        state.checkpoint = Some(checkpoint.clone());
+        Some(checkpoint)
     }
 
     #[cfg(test)]

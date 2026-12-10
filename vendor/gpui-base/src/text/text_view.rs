@@ -54,7 +54,7 @@ impl TextViewDefaults {
     }
 
     /// The syntax highlighter for fenced code blocks, when set.
-    pub(crate) fn code_block_highlighter(&self) -> Option<Arc<CodeBlockHighlighterFn>> {
+    pub fn code_block_highlighter(&self) -> Option<Arc<CodeBlockHighlighterFn>> {
         self.code_block_highlighter.clone()
     }
 
