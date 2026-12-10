@@ -382,6 +382,8 @@ icon_assets!(
         Sigma,
         Table2,
         Ellipsis,
+        EllipsisVertical,
+        SquarePen,
         Download,
         FolderPlus,
         Link,

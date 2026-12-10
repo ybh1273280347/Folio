@@ -45,9 +45,14 @@ pub const HERO_EMPTY: BiText = BiText::new("今天想做点什么？", "What wou
 pub const MODEL_FALLBACK: BiText = BiText::new("模型", "Model");
 pub const TOOLTIP_ATTACH_FILE: BiText = BiText::new("选择文件附加", "Attach file");
 pub const NO_OPEN_FILE: BiText = BiText::new("当前无打开文件", "No open file");
-pub const TOOLTIP_PERM_MODE: BiText = BiText::new("切换命令与脚本的确认权限", "Toggle approval mode for commands & scripts");
-pub const PERM_FULL_ACCESS: BiText = BiText::new("完全访问", "Full Access");
-pub const PERM_ASK: BiText = BiText::new("需确认", "Ask");
+pub fn perm_mode_tooltip(auto_approve: bool) -> String {
+    match (locale(), auto_approve) {
+        (Locale::ZhCn, false) => "权限：需确认（点击切换为完全访问）".to_owned(),
+        (Locale::ZhCn, true) => "权限：完全访问（点击切换为需确认）".to_owned(),
+        (Locale::En, false) => "Permission: Ask (click to switch to Full Access)".to_owned(),
+        (Locale::En, true) => "Permission: Full Access (click to switch to Ask)".to_owned(),
+    }
+}
 pub const IMAGE_MESSAGE: BiText = BiText::new("图片消息", "Image message");
 pub const SCROLL_TO_BOTTOM: BiText = BiText::new("回到底部", "Scroll to bottom");
 pub const ERR_PASTE_SVG: BiText = BiText::new("不支持直接粘贴 SVG 矢量图片", "Pasting SVG images directly is not supported");
@@ -360,29 +365,15 @@ pub const HOST_EXITED_REOPEN_BANNER: BiText = BiText::new(
     "AI 宿主已退出；重新打开 AI 面板以恢复历史，任务不会自动重发。",
     "AI host exited; reopen the AI panel to restore history. Running tasks will not auto-resend.",
 );
-pub const SESSION_STATUS_WAITING: BiText = BiText::new("等待操作", "Waiting");
-pub const SESSION_STATUS_RUNNING: BiText = BiText::new("运行中", "Running");
-pub const SESSION_STATUS_FAILED: BiText = BiText::new("失败", "Failed");
 pub const PIN: BiText = BiText::new("置顶", "Pin");
 pub const UNPIN: BiText = BiText::new("取消置顶", "Unpin");
 pub const RENAME: BiText = BiText::new("重命名", "Rename");
 pub const DELETE_SESSION: BiText = BiText::new("删除会话", "Delete session");
-pub fn session_meta_line(pinned: bool, count: usize, status: &str) -> String {
-    match locale() {
-        Locale::ZhCn => format!("{}{} 条 {}", if pinned { "置顶 · " } else { "" }, count, status),
-        Locale::En => {
-            let pin_prefix = if pinned { "Pinned · " } else { "" };
-            let msg_word = if count == 1 { "msg" } else { "msgs" };
-            if status.is_empty() {
-                format!("{pin_prefix}{count} {msg_word}")
-            } else {
-                format!("{pin_prefix}{count} {msg_word} {status}")
-            }
-        }
-    }
-}
-pub const SESSION_HISTORY: BiText = BiText::new("会话历史", "Session history");
-pub const CLOSE_TAB_KEEP_RUNNING: BiText = BiText::new("关闭标签，任务继续运行", "Close tab (keep task running)");
+pub const MORE_MENU: BiText = BiText::new("更多", "More");
+pub const MORE_SESSIONS: BiText = BiText::new("更多对话", "More conversations");
+pub const START_NEW_CHAT: BiText = BiText::new("发起新对话", "New conversation");
+pub const BACK: BiText = BiText::new("返回", "Back");
+pub const NO_MATCHING_SESSIONS: BiText = BiText::new("无匹配对话", "No matching conversations");
 pub const MAXIMIZE_RESTORE: BiText = BiText::new("最大化 / 还原", "Maximize / Restore");
 pub const DELETE_ACTIVE_SESSION_MSG: BiText = BiText::new("停止任务并删除该会话？", "Stop the running task and delete this session?");
 pub const DELETE_SESSION_MSG: BiText = BiText::new("确认删除该会话？此操作不可恢复。", "Delete this session? This cannot be undone.");
