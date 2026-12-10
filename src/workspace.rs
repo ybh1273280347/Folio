@@ -44,7 +44,9 @@ use gpui_kit::{
     *,
 };
 use std::{
+    cell::{Cell, RefCell},
     path::{Path, PathBuf},
+    rc::Rc,
     sync::Arc,
     time::{Duration, Instant},
 };
@@ -83,6 +85,32 @@ const SIDEBAR_COLLAPSE_THRESHOLD: f32 = 110.0;
 const SIDEBAR_PEEK_OPEN_DELAY_MS: u64 = 70;
 const SIDEBAR_PEEK_CLOSE_DELAY_MS: u64 = 130;
 const NETWORK_REAP_INTERVAL: Duration = Duration::from_secs(15);
+const PROJECT_SELECTION_DURATION: Duration = Duration::from_millis(180);
+
+struct ProjectSelection {
+    visible_projects: Vec<String>,
+    selected: String,
+    target: Bounds<Pixels>,
+    motion: Option<(Instant, Bounds<Pixels>)>,
+}
+
+impl ProjectSelection {
+    fn bounds_at(&self, now: Instant) -> Bounds<Pixels> {
+        let Some((started, from)) = self.motion else {
+            return self.target;
+        };
+        let progress = (now.duration_since(started).as_secs_f32()
+            / PROJECT_SELECTION_DURATION.as_secs_f32()).min(1.0);
+        let eased = progress * progress * (3.0 - 2.0 * progress);
+        Bounds::new(
+            from.origin + (self.target.origin - from.origin) * eased,
+            size(
+                from.size.width + (self.target.size.width - from.size.width) * eased,
+                self.target.size.height,
+            ),
+        )
+    }
+}
 
 #[derive(Clone, Copy)]
 struct SidebarDragState {
@@ -239,6 +267,7 @@ pub struct Workspace {
     tool_requests: tools::ToolRequests,
     rag_sync: RagSyncState,
     projects: Projects,
+    project_selection: Rc<RefCell<Option<ProjectSelection>>>,
     project_menu: ProjectMenu,
     settings: AppSettings,
     backdrop: appearance::Backdrop,
@@ -388,6 +417,7 @@ impl Workspace {
             tool_requests: tools::ToolRequests::default(),
             rag_sync: RagSyncState::default(),
             projects,
+            project_selection: Rc::default(),
             project_menu,
             settings,
             backdrop: appearance::Backdrop::default(),
@@ -1137,6 +1167,9 @@ impl Render for Workspace {
         let shell_canvas = palette.island_canvas();
         let shell_hover = palette.island_shell_hover();
         let shell_active = palette.island_shell_active();
+        if self.zen_mode {
+            self.project_selection.replace(None);
+        }
         let shell_text = gpui_kit::rgb(palette.text);
         let titlebar_control = |id, icon, box_size, icon_size| {
             crate::ui::control_sized_with_hover(id, icon, box_size, icon_size, move |s| {
@@ -1373,11 +1406,18 @@ impl Render for Workspace {
                     }
                     recent_projects.push(active);
                 }
+                // Recency chooses membership. Registration order keeps the slots stable.
+                recent_projects.sort_by_key(|project| {
+                    self.projects.registered().iter().position(|entry| entry.id == project.id)
+                });
                 let active_project_id = if trash_open {
                     None
                 } else {
                     self.projects.active_id().map(str::to_owned)
                 };
+                if active_project_id.is_none() {
+                    self.project_selection.replace(None);
+                }
                 let pill_text = shell_text;
                 let pill_muted = gpui_kit::rgb(palette.muted);
                 let panels = self.build.panel_visibility();
@@ -1406,10 +1446,65 @@ impl Render for Workspace {
                         .into_any_element()
                 } else {
                     let app_entity = cx.entity();
+                    let selected_bounds = Rc::new(Cell::new(Bounds::default()));
+                    let selection_layer = active_project_id.clone().map(|selected| {
+                        let visible_projects: Vec<_> =
+                            recent_projects.iter().map(|project| project.id.clone()).collect();
+                        let selected_bounds = selected_bounds.clone();
+                        let selection = self.project_selection.clone();
+                        let dark = palette.is_dark();
+                        canvas(
+                            |_, _, _| (),
+                            move |row, _, window, cx| {
+                                // All pills have completed layout before the background paints.
+                                let mut target = selected_bounds.get();
+                                target.origin -= row.origin;
+                                let now = Instant::now();
+                                let mut state = selection.borrow_mut();
+                                let motion = state.as_ref().and_then(|previous| {
+                                    if cx.reduce_motion() || previous.visible_projects != visible_projects {
+                                        None
+                                    } else if previous.selected != selected {
+                                        Some((now, previous.bounds_at(now)))
+                                    } else if previous.target == target {
+                                        previous.motion.filter(|(started, _)| {
+                                            now.duration_since(*started) < PROJECT_SELECTION_DURATION
+                                        })
+                                    } else {
+                                        None
+                                    }
+                                });
+                                let next = ProjectSelection { visible_projects, selected, target, motion };
+                                let mut bounds = next.bounds_at(now);
+                                bounds.origin += row.origin;
+                                if next.motion.is_some() {
+                                    window.request_animation_frame();
+                                }
+                                *state = Some(next);
+                                let radii = Corners::all(px(6.));
+                                if !dark {
+                                    window.paint_drop_shadows(
+                                        bounds,
+                                        radii,
+                                        &[BoxShadow::new(px(0.), px(1.), hsla(0., 0., 0., 0.06))
+                                            .blur_radius(px(2.))],
+                                    );
+                                }
+                                window.paint_quad(quad(
+                                    bounds, radii, shell_active, px(0.), transparent_black(),
+                                    BorderStyle::Solid,
+                                ));
+                            },
+                        )
+                        .absolute()
+                        .inset_0()
+                    });
                     div()
+                        .relative()
                         .flex()
                         .items_center()
                         .gap(px(4.))
+                        .children(selection_layer)
                         .children(recent_projects.into_iter().map(|project| {
                             let id = project.id.clone();
                             let rename_id = id.clone();
@@ -1421,6 +1516,7 @@ impl Render for Workspace {
                             let is_active = active_project_id.as_deref() == Some(id.as_str());
                             div()
                                 .id(SharedString::from(format!("top-project-{id}")))
+                                .relative()
                                 .h(px(28.))
                                 .px(px(10.))
                                 .max_w(px(156.))
@@ -1431,19 +1527,15 @@ impl Render for Workspace {
                                 .text_size(px(12.5))
                                 .text_ellipsis()
                                 .when(is_active, |pill| {
-                                    pill.bg(shell_active)
-                                        .font_medium()
-                                        .text_color(pill_text)
-                                        .when(!palette.is_dark(), |pill| {
-                                            pill.shadow(vec![
-                                                BoxShadow::new(
-                                                    px(0.),
-                                                    px(1.),
-                                                    hsla(0., 0., 0., 0.06),
-                                                )
-                                                .blur_radius(px(2.)),
-                                            ])
-                                        })
+                                    let selected_bounds = selected_bounds.clone();
+                                    pill.text_color(pill_text).child(
+                                        canvas(
+                                            move |bounds, _, _| selected_bounds.set(bounds),
+                                            |_, _, _, _| {},
+                                        )
+                                        .absolute()
+                                        .inset_0(),
+                                    )
                                 })
                                 .when(!is_active, |pill| {
                                     pill.text_color(pill_muted)
