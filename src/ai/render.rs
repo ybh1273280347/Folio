@@ -483,7 +483,7 @@ impl ChatPane {
                     .font_family(ui_font.clone())
                     .text_size(typo.body)
                     .code_block_actions(move |block, _, _| {
-                        let code = block.code().to_string();
+                        let code = block.code();
                         let lang = block.lang().filter(|l| !l.is_empty());
                         let span_start = block.span.as_ref().map(|s| s.start).unwrap_or(0);
                         div()

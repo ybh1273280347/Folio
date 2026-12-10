@@ -2623,13 +2623,13 @@ fn ai_copy_button(
     id: impl Into<ElementId>,
     idle_tip: &'static str,
     copied_tip: &'static str,
-    text: String,
+    text: impl Into<SharedString>,
 ) -> impl IntoElement {
     AiCopyButton {
         id: id.into(),
         idle_tip,
         copied_tip,
-        text,
+        text: text.into(),
     }
 }
 
@@ -2638,7 +2638,7 @@ struct AiCopyButton {
     id: ElementId,
     idle_tip: &'static str,
     copied_tip: &'static str,
-    text: String,
+    text: SharedString,
 }
 
 struct AiCopyFeedback {
@@ -2685,7 +2685,7 @@ impl RenderOnce for AiCopyButton {
             )
             .tooltip(move |window, cx| Tooltip::new(tip).build(window, cx))
             .on_click(move |_, _, cx| {
-                cx.write_to_clipboard(gpui::ClipboardItem::new_string(text.clone()));
+                cx.write_to_clipboard(gpui::ClipboardItem::new_string(text.to_string()));
                 feedback.update(cx, |feedback, cx| {
                     feedback.copied = true;
                     cx.notify();
