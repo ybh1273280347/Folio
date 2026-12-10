@@ -28,7 +28,6 @@ const IMAGE_LEN: usize = 1;
 pub(super) const INLINE_CODE_PADDING: f32 = 4.;
 
 pub(super) struct InlineFlow {
-    link_icon_renderer: Option<fn(&str) -> AnyElement>,
     id: ElementId,
     items: Vec<InlineFlowItem>,
     link_click_handler: Option<Arc<LinkClickHandlerFn>>,
@@ -331,16 +330,10 @@ impl InlineFlow {
         Self {
             id: id.into(),
             items,
-            link_icon_renderer: None,
             link_click_handler,
             editor_key: None,
             mark_backgrounds: Vec::new(),
         }
-    }
-
-    pub(super) fn link_icon_renderer(mut self, renderer: Option<fn(&str) -> AnyElement>) -> Self {
-        self.link_icon_renderer = renderer;
-        self
     }
 
     pub(super) fn editor_key(mut self, key: Option<u64>) -> Self {
@@ -691,18 +684,6 @@ impl Element for InlineFlow {
                     }
 
                     let insets = code_insets(highlights, font_size, window.rem_size());
-                    if let Some(render) = self.link_icon_renderer
-                        && let Some(icon) = highlights.iter().find_map(|(_, h)| h.link_icon.as_ref())
-                    {
-                        let mut element = render(icon);
-                        let extent = size(AvailableSpace::MaxContent, AvailableSpace::MaxContent);
-                        let measured = element.layout_as_root(extent, window, cx);
-                        element.prepaint_at(
-                            bounds.origin + origin + point(px(0.), (fragment_size.height - measured.height) / 2.),
-                            window, cx,
-                        );
-                        elements.push(FlowPaintItem { element, background: None, overlays: Vec::new() });
-                    }
                     let background = code_background
                         .as_ref()
                         .map(|code| code.clone().offset(bounds.origin));
@@ -2193,7 +2174,7 @@ fn push_text_wrap_fragments<'a>(
     let font_size = text_style.font_size.to_pixels(window.rem_size());
     let mut cursor = range.start;
     for (highlight_range, highlight) in highlights {
-        if highlight.font_family.is_none() && highlight.link_icon.is_none() {
+        if highlight.font_family.is_none() {
             continue;
         }
         let start = highlight_range.start.max(cursor);
@@ -2716,7 +2697,6 @@ mod tests {
             font_family: Some(SharedString::from(MONO)),
             font_size_scale: None,
             code_style: None,
-            link_icon: None,
         };
         let items = vec![
             MeasureItem::Text {
@@ -2963,7 +2943,6 @@ mod tests {
             font_family: Some(SharedString::from(MONO)),
             font_size_scale: None,
             code_style: None,
-            link_icon: None,
         };
         let mut lines = |text: &'static str, span: &str| {
             let code = text.find(span).unwrap();
@@ -3327,7 +3306,6 @@ mod tests {
                     font_family: Some(MONO.into()),
                     font_size_scale: Some(0.875),
                     code_style: Some(code_style.clone()),
-                    link_icon: None,
                     style: HighlightStyle {
                         background_color: Some(gpui::green()),
                         ..Default::default()

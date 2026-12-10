@@ -1717,8 +1717,6 @@ impl ParagraphRender {
 /// which cannot be compared. Fades, range backgrounds, the reveal and host
 /// foregrounds are layered on every frame, as on the plain path.
 struct FlowRender {
-    extensions_revision: u64,
-    primary: Hsla,
     style: RenderStyle,
     /// The paragraph's text, split at each object and image, in order.
     texts: Vec<FlowText>,
@@ -1730,8 +1728,6 @@ struct FlowRender {
 impl FlowRender {
     fn is_current(&self, node_cx: &NodeContext, cx: &App) -> bool {
         self.style.is_current(node_cx, cx)
-            && self.extensions_revision == node_cx.markdown_extensions.revision()
-            && self.primary == cx.theme().tokens.colors.primary
             && self
                 .links
                 .iter()
@@ -3301,7 +3297,6 @@ fn mark_highlight(mark: &TextMark, node_cx: &NodeContext, cx: &App) -> InlineHig
         font_family,
         font_size_scale: mark.code.then_some(0.875),
         code_style: mark.code.then(|| node_cx.style.inline_code_style().clone()),
-        link_icon: None,
     }
 }
 
@@ -3373,16 +3368,12 @@ impl Paragraph {
             }
         }
 
-        let link_icons = node_cx.markdown_extensions.link_icons;
-        if self.should_render_inline_flow() || (link_icons.is_some() && children.iter().any(|child| {
-            child.marks.iter().any(|(_, mark)| mark.link.is_some())
-        })) {
+        if self.should_render_inline_flow() {
             return InlineFlow::new(
                 self.element_id(fade_key),
                 self.inline_flow_items(fade_key, fades, backgrounds, node_cx, cx),
                 node_cx.link_click_handler.clone(),
             )
-            .link_icon_renderer(link_icons.map(|(_, render)| render))
             .editor_key(self.leaf_key())
             .mark_backgrounds(mark_backgrounds)
             .into_any_element();
@@ -3752,25 +3743,8 @@ impl Paragraph {
                 if let Some(link_mark) = &style.link {
                     let link = node_cx.link(link_mark, cx);
                     if let Some(link) = &link {
-                        let icon = node_cx.markdown_extensions.link_icons
-                            .and_then(|(resolve, _)| resolve(&link.url));
-                        let color = if icon.is_some() { cx.theme().tokens.colors.primary } else { node_cx.style.link() };
-                        highlight.style.color = Some(color);
-                        highlight.style.underline = Some(gpui::UnderlineStyle {
-                            color: Some(color.opacity(0.4)),
-                            ..link_underline(&node_cx.style)
-                        });
-                        if let Some(icon) = icon
-                            && !links.last().is_some_and(|(r, previous)| r.end == inner_range.start && previous == link)
-                        {
-                            use unicode_segmentation::UnicodeSegmentation as _;
-                            if let Some(first) = inline_node.text[range.clone()].graphemes(true).next() {
-                                node_highlights.push((inner_range.start..inner_range.start + first.len(), InlineHighlight {
-                                    link_icon: Some(icon),
-                                    ..Default::default()
-                                }));
-                            }
-                        }
+                        highlight.style.color = Some(node_cx.style.link());
+                        highlight.style.underline = Some(link_underline(&node_cx.style));
                         links.push((inner_range.clone(), link.clone()));
                     }
                     written.push((link_mark.clone(), link));
@@ -3788,8 +3762,6 @@ impl Paragraph {
         });
 
         let render = Arc::new(FlowRender {
-            extensions_revision: node_cx.markdown_extensions.revision(),
-            primary: cx.theme().tokens.colors.primary,
             style: RenderStyle::new(node_cx, cx),
             texts,
             links: written,
@@ -4039,12 +4011,7 @@ fn measure_table_text_columns(
                 continue;
             }
             let text = cell.children.text();
-            let highlights = if node_cx.markdown_extensions.link_icons.is_some() {
-                // This path measures text-only cells, so the flow has a single text run.
-                cell.children.flow_render(node_cx, cx).texts[0].highlights.clone()
-            } else {
-                cell.children.inline_highlights(node_cx, cx).into()
-            };
+            let highlights = cell.children.inline_highlights(node_cx, cx);
             let mut w = 0.0_f32;
             let mut line_start = 0;
             for line in text.split('\n') {

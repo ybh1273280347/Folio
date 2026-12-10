@@ -8,7 +8,7 @@ use gpui::{App, ParentElement as _, SharedString, TextAlign, Window, div};
 use gpui_kit::base::text::{
     InlineElement, InlineRenderContext, MarkdownExtensions, MarkdownNode, MarkdownParseContext,
     MarkdownPlugin,
-    editor_host::{BlockNode, FlowPosition, RenderContext, TextMark},
+    editor_host::{BlockNode, FlowPosition, TextMark},
 };
 use html5ever::{
     Attribute, QualName, local_name, namespace_url, ns, serialize,
@@ -410,7 +410,7 @@ impl MarkdownPlugin for CellFragment {
     ) -> Option<InlineElement> {
         let fragment = node.data::<Fragment>().expect("HTML cell fragment");
         let context =
-            RenderContext::from_app(cx).with_markdown_extensions(fragment.extensions.clone());
+            crate::style::markdown_render_context(cx).with_markdown_extensions(fragment.extensions.clone());
         let nodes: Vec<_> = fragment.blocks.iter().collect();
         Some(InlineElement::new(div().children(
             nodes.iter().enumerate().map(|(index, block)| {

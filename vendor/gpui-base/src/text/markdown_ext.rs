@@ -247,7 +247,6 @@ impl PartialEq for MarkdownNode {
 /// Registry for custom Markdown parsing and rendering.
 #[derive(Clone, Default)]
 pub struct MarkdownExtensions {
-    pub(super) link_icons: Option<(fn(&str) -> Option<SharedString>, fn(&str) -> AnyElement)>,
     enable_mdx: bool,
     enable_frontmatter: bool,
     disable_raw_html: bool,
@@ -261,13 +260,6 @@ pub struct MarkdownExtensions {
 }
 
 impl MarkdownExtensions {
-    /// Decorate matching text links with a leading icon and the theme's primary color.
-    pub fn link_icons(mut self, resolve: fn(&str) -> Option<SharedString>, render: fn(&str) -> AnyElement) -> Self {
-        self.link_icons = Some((resolve, render));
-        self.bump_revision();
-        self
-    }
-
     /// Change this revision when parser captures or plugin configuration change.
     /// Reusing it allows equivalent registrations rebuilt during rendering to
     /// retain the parsed document. Renderer-only changes do not need a new value.

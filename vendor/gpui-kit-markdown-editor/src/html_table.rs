@@ -17,7 +17,7 @@ use gpui_kit::{
         ScrollableMask, Scrollbar, ScrollbarMode, Theme,
         text::{
             MarkdownExtensions, MarkdownNode,
-            editor_host::{BlockNode, FlowPosition, RenderContext},
+            editor_host::{BlockNode, FlowPosition},
         },
     },
     prelude::FluentBuilder as _,
@@ -406,7 +406,7 @@ fn render_grid(
     cx: &mut App,
 ) -> Div {
     let border = Theme::global(cx).tokens.colors.border;
-    let render_context = RenderContext::from_app(cx)
+    let render_context = crate::style::markdown_render_context(cx)
         .with_markdown_extensions(table.extensions.clone())
         .with_body_font_size(window.text_style().font_size.to_pixels(window.rem_size()));
     div()

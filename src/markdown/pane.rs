@@ -740,22 +740,7 @@ impl MarkdownPane {
         }).detach();
         let scroll = ScrollHandle::new();
         let mermaid = cx.new(|cx| MermaidRenderer::new(reading, cx));
-        let extensions = markdown_extensions(&math, MathDisplaySize::Markdown, cx).link_icons(
-            |url| {
-                if url.starts_with("//") {
-                    return None;
-                }
-                if url.starts_with('#') {
-                    return Some("page.md".into());
-                }
-                use crate::markdown::links::{classify_markdown_link, MarkdownLinkTarget};
-                match classify_markdown_link(std::path::Path::new(""), None, url) {
-                    MarkdownLinkTarget::Local { path, .. } => Some(path.to_string_lossy().into_owned().into()),
-                    _ => None,
-                }
-            },
-            |path| crate::ui::file_icon(path, crate::files::is_asset(std::path::Path::new(path)), false),
-        );
+        let extensions = markdown_extensions(&math, MathDisplaySize::Markdown, cx);
         let callout_styles: Vec<_> = CALLOUTS
             .iter()
             .map(|&(name, title, color)| CalloutStyle {

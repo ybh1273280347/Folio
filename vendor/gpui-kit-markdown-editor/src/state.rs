@@ -2560,7 +2560,7 @@ impl BlockEditorState {
 
     /// Editing and document export must shape the same glyphs and line breaks.
     pub(crate) fn render_context(&self, cx: &App) -> RenderContext {
-        let mut context = RenderContext::from_app(cx).on_link_click(|_, _, _, _| {});
+        let mut context = crate::style::markdown_render_context(cx).on_link_click(|_, _, _, _| {});
         if let Some(resolver) = self.image_source.clone() {
             context = context.with_image_source(move |uri| resolver(uri));
         }

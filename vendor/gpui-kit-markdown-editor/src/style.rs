@@ -1,6 +1,13 @@
 use gpui::{Div, FontWeight, Hsla, ParentElement as _, Pixels, SharedString, Styled as _, div, px};
 
-use gpui_kit::base::SemanticThemeTokens;
+use gpui_kit::base::{SemanticThemeTokens, Theme, text::editor_host::RenderContext};
+
+pub(crate) fn markdown_render_context(cx: &gpui::App) -> RenderContext {
+    let context = RenderContext::from_app(cx);
+    let accent = Theme::global(cx).tokens.colors.primary;
+    let style = context.style().clone().with_link(accent).with_link_hover(accent);
+    context.with_style(style)
+}
 
 /// Presentation for a `[!name]` / `[!name]-` / `[!name]+` callout block.
 #[derive(Clone, Debug, PartialEq)]
