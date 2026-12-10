@@ -1248,14 +1248,79 @@ fn code_source_segments(
     } else {
         (0, raw.len())
     };
+    let body = &raw[body_start..body_end];
+    if !code.is_empty() && matches!(body.strip_prefix(code), Some("" | "\n" | "\r\n")) {
+        let start = span.start + body_start;
+        return vec![SourceSegment {
+            rendered: 0..code.len(),
+            source: start..start + code.len(),
+            linear: true,
+        }];
+    }
 
     aligned_source_segments(
-        &raw[body_start..body_end],
+        body,
         code,
         span.start + body_start,
         false,
         false,
     )
+}
+
+/// A column-zero fence with a literal body can grow without tokenizing its
+/// complete body again. Only the previous last line and new lines can close it.
+/// Use the normal AST converter, including the registered block parsers.
+pub(in crate::text) fn append_open_fence(
+    source: &str,
+    previous_end: usize,
+    previous: &CodeBlock,
+    cx: &mut NodeContext,
+) -> Option<BlockNode> {
+    let span = previous.span?;
+    if span.end != previous_end || (span.start > 0 && source.as_bytes()[span.start - 1] != b'\n') {
+        return None;
+    }
+    let raw = &source[span.start..];
+    let old = &source[span.start..previous_end];
+    let (opening, body) = old.split_once('\n')?;
+    let marker = *opening.as_bytes().first()?;
+    if !matches!(marker, b'`' | b'~') {
+        return None;
+    }
+    let count = opening.bytes().take_while(|&byte| byte == marker).count();
+    if count < 3 || body.strip_suffix('\n').unwrap_or(body) != previous.code().as_ref() {
+        return None;
+    }
+
+    let changed_start = old.rfind('\n')? + 1;
+    let changed = &raw[changed_start..];
+    let last_line = changed.rsplit('\n').next().expect("first line");
+    if changed.contains('\r')
+        || last_line.contains('\t')
+        || changed
+            .lines()
+            .any(|line| line.trim_start().starts_with(&opening[..count]))
+    {
+        return None;
+    }
+
+    let body = &raw[opening.len() + 1..];
+    let body = body.strip_suffix('\n').unwrap_or(body);
+    let position = markdown::unist::Position::new(
+        1,
+        1,
+        0,
+        1 + raw.bytes().filter(|&byte| byte == b'\n').count(),
+        1 + last_line.len(),
+        raw.len(),
+    );
+    let code = Node::Code(mdast::Code {
+        value: body.to_owned(),
+        position: Some(position),
+        lang: previous.lang().map(|value| value.to_string()),
+        meta: previous.meta().map(|value| value.to_string()),
+    });
+    Some(ast_to_node(raw, code, cx))
 }
 
 fn mapped_inline(
@@ -1528,7 +1593,8 @@ fn parse_paragraph(
 
 /// Definitions may follow their references or live inside a container. The
 /// parser normalizes identifiers; CommonMark uses the first definition.
-fn collect_definitions(node: &Node, definitions: &mut BTreeMap<String, LinkMark>) {
+fn collect_definitions(node: &Node, definitions: &mut BTreeMap<String, LinkMark>) -> bool {
+    let mut found = matches!(node, Node::Definition(_) | Node::FootnoteDefinition(_));
     if let Node::Definition(def) = node {
         definitions
             .entry(def.identifier.clone())
@@ -1540,14 +1606,15 @@ fn collect_definitions(node: &Node, definitions: &mut BTreeMap<String, LinkMark>
     }
     if let Some(children) = node.children() {
         for child in children {
-            collect_definitions(child, definitions);
+            found |= collect_definitions(child, definitions);
         }
     }
+    found
 }
 
 fn ast_to_document(source: &str, root: mdast::Node, cx: &mut NodeContext) -> ParsedDocument {
     let mut definitions = BTreeMap::new();
-    collect_definitions(&root, &mut definitions);
+    cx.has_reference_definitions = collect_definitions(&root, &mut definitions);
     for (identifier, definition) in definitions {
         cx.add_ref(identifier.into(), definition);
     }

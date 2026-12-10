@@ -7,7 +7,7 @@ use crate::{
 };
 use anyhow::Context as _;
 use gpui_util::ResultExt;
-use itertools::Itertools;
+use itertools::{Either, Itertools};
 use smallvec::SmallVec;
 use std::{
     borrow::Cow,
@@ -370,6 +370,7 @@ pub struct StyledText {
     delayed_highlights: Option<Vec<(Range<usize>, HighlightStyle)>>,
     delayed_font_family_overrides: Option<Vec<(Range<usize>, SharedString)>>,
     layout: TextLayout,
+    chunks: Vec<StyledTextChunk>,
 }
 
 impl StyledText {
@@ -381,6 +382,7 @@ impl StyledText {
             delayed_highlights: None,
             delayed_font_family_overrides: None,
             layout: TextLayout::default(),
+            chunks: Vec::new(),
         }
     }
 
@@ -513,6 +515,117 @@ impl StyledText {
         self.runs = Some(runs);
         self
     }
+
+    /// Styles a long text as retained chunks separated by single line feeds.
+    /// The combined layout still uses byte offsets in the full source text.
+    pub fn with_chunks(mut self, chunks: Vec<StyledTextChunk>) -> Self {
+        self.chunks = chunks;
+        self
+    }
+}
+
+/// An immutable piece of a text element ending at a logical line boundary.
+/// Reuse the chunk across frames to retain its wrapped lines and decorations.
+#[derive(Clone)]
+pub struct StyledTextChunk(Rc<StyledTextChunkInner>);
+
+struct StyledTextChunkInner {
+    text: SharedString,
+    highlights: Vec<(Range<usize>, HighlightStyle)>,
+    shapes: RefCell<Vec<(ChunkGeometry, ShapedLines)>>,
+}
+
+type ShapedLines = SmallVec<[Arc<WrappedLine>; 1]>;
+
+#[derive(Clone)]
+enum LayoutLines {
+    Plain(SmallVec<[WrappedLine; 1]>),
+    Chunked(ShapedLines),
+}
+
+impl Default for LayoutLines {
+    fn default() -> Self {
+        Self::Plain(SmallVec::new())
+    }
+}
+
+impl LayoutLines {
+    fn iter(&self) -> impl Iterator<Item = &WrappedLine> {
+        match self {
+            Self::Plain(lines) => Either::Left(lines.iter()),
+            Self::Chunked(lines) => Either::Right(lines.iter().map(Arc::as_ref)),
+        }
+    }
+}
+
+#[derive(PartialEq)]
+struct ChunkGeometry {
+    style: TextStyle,
+    font_size: Pixels,
+    wrap_width: Option<Pixels>,
+    scale_factor: f32,
+    font_generation: usize,
+}
+
+impl PartialEq for StyledTextChunk {
+    fn eq(&self, other: &Self) -> bool {
+        Rc::ptr_eq(&self.0, &other.0)
+    }
+}
+
+impl StyledTextChunk {
+    /// Creates a chunk from text and non-overlapping highlights in chunk-local UTF-8 bytes.
+    pub fn new(text: SharedString, highlights: Vec<(Range<usize>, HighlightStyle)>) -> Self {
+        Self(Rc::new(StyledTextChunkInner {
+            text,
+            highlights,
+            shapes: RefCell::new(Vec::new()),
+        }))
+    }
+
+    /// The unshaped source and highlight ranges for this chunk.
+    pub fn source(&self) -> (&str, &[(Range<usize>, HighlightStyle)]) {
+        (&self.0.text, &self.0.highlights)
+    }
+
+    fn shape(
+        &self,
+        measurement: &TextMeasure,
+        wrap_width: Option<Pixels>,
+        window: &Window,
+    ) -> anyhow::Result<ShapedLines> {
+        let geometry = ChunkGeometry {
+            style: measurement.text_style.clone(),
+            font_size: measurement.font_size,
+            wrap_width,
+            scale_factor: measurement.scale_factor,
+            font_generation: measurement.font_generation,
+        };
+        let mut shapes = self.0.shapes.borrow_mut();
+        if let Some(ix) = shapes.iter().position(|(key, _)| *key == geometry) {
+            let entry = shapes.remove(ix);
+            let lines = entry.1.clone();
+            shapes.push(entry);
+            return Ok(lines);
+        }
+        let runs = StyledText::compute_runs(
+            &self.0.text,
+            &measurement.text_style,
+            self.0.highlights.iter().cloned(),
+        );
+        let lines: ShapedLines = window
+            .text_system()
+            .shape_text(self.0.text.clone(), measurement.font_size, &runs, wrap_width, None)?
+            .into_iter()
+            .map(Arc::new)
+            .collect();
+        // Taffy may probe the unconstrained width before laying out the same chunk.
+        if shapes.len() == 2 {
+            shapes.remove(0);
+        }
+        shapes.push((geometry, lines.clone()));
+        Ok(lines)
+    }
 }
 
 impl Element for StyledText {
@@ -534,6 +647,33 @@ impl Element for StyledText {
         window: &mut Window,
         cx: &mut App,
     ) -> (LayoutId, Self::RequestLayoutState) {
+        if !self.chunks.is_empty() {
+            let mut measurement = self.layout.measurement(self.text.clone(), None, window);
+            let chunks = mem::take(&mut self.chunks);
+            if measurement.text_style.line_clamp.is_some()
+                || measurement.text_style.text_overflow.is_some()
+            {
+                let mut offset = 0;
+                let highlights = chunks.iter().flat_map(|chunk| {
+                    let start = offset;
+                    offset += chunk.0.text.len() + 1;
+                    chunk.0.highlights.iter().map(move |(range, style)| {
+                        (start + range.start..start + range.end, *style)
+                    })
+                });
+                measurement.runs =
+                    Self::compute_runs(&self.text, &measurement.text_style, highlights);
+            } else {
+                measurement.chunks = chunks;
+            }
+            let layout_id = window.request_keyed_measure(
+                &crate::Style::default(),
+                measurement,
+                TextMeasure::reuse_measurement,
+                TextMeasure::measure,
+            );
+            return (layout_id, ());
+        }
         let font_family_overrides = self.delayed_font_family_overrides.take();
         let mut runs = self.runs.take().or_else(|| {
             self.delayed_highlights.take().map(|delayed_highlights| {
@@ -590,7 +730,7 @@ enum TextPaintPass {
 
 struct TextLayoutInner {
     len: usize,
-    lines: SmallVec<[WrappedLine; 1]>,
+    lines: LayoutLines,
     line_height: Pixels,
     wrap_width: Option<Pixels>,
     truncate_width: Option<Pixels>,
@@ -609,6 +749,7 @@ pub(crate) struct TextMeasure {
     scale_factor: f32,
     font_generation: usize,
     element_state: TextLayout,
+    chunks: Vec<StyledTextChunk>,
 }
 
 impl TextMeasure {
@@ -621,6 +762,7 @@ impl TextMeasure {
             || self.scale_factor != previous.scale_factor
             || self.font_generation != previous.font_generation
             || self.runs != previous.runs
+            || self.chunks != previous.chunks
             || self.text_style != previous.text_style
         {
             return false;
@@ -752,21 +894,27 @@ impl TextMeasure {
         let len = text.len();
 
         // Text that fails to shape is measured as empty.
-        let (lines, len) = window
-            .text_system()
-            .shape_text(
-                text,
-                font_size,
-                &runs,
-                wrap_width,            // Wrap if we know the width.
-                text_style.line_clamp, // Limit the number of lines if line_clamp is set.
-            )
+        let shaped = if self.chunks.is_empty() {
+            window
+                .text_system()
+                .shape_text(text, font_size, &runs, wrap_width, text_style.line_clamp)
+                .map(LayoutLines::Plain)
+        } else {
+            self.chunks
+                .iter()
+                .try_fold(ShapedLines::new(), |mut lines, chunk| {
+                    lines.extend(chunk.shape(self, wrap_width, window)?);
+                    Ok(lines)
+                })
+                .map(LayoutLines::Chunked)
+        };
+        let (lines, len) = shaped
             .log_err()
             .map(|lines| (lines, len))
             .unwrap_or_default();
 
         let mut size: Size<Pixels> = Size::default();
-        for line in &lines {
+        for line in lines.iter() {
             let line_size = line.size(line_height);
             size.height += line_size.height;
             size.width = size.width.max(line_size.width).ceil();
@@ -790,15 +938,7 @@ impl TextLayoutInner {
     fn clone_measurement(&self) -> Self {
         Self {
             len: self.len,
-            lines: self
-                .lines
-                .iter()
-                .map(|line| WrappedLine {
-                    layout: line.layout.clone(),
-                    text: line.text.clone(),
-                    decoration_runs: line.decoration_runs.clone(),
-                })
-                .collect(),
+            lines: self.lines.clone(),
             line_height: self.line_height,
             wrap_width: self.wrap_width,
             truncate_width: self.truncate_width,
@@ -852,6 +992,7 @@ impl TextLayout {
             scale_factor: window.scale_factor(),
             font_generation: window.text_system().font_generation(),
             element_state: self.clone(),
+            chunks: Vec::new(),
         }
     }
 
@@ -899,7 +1040,7 @@ impl TextLayout {
         let line_height = element_state.line_height;
         let mut line_origin = bounds.origin;
         let text_style = window.text_style();
-        for line in &element_state.lines {
+        for line in element_state.lines.iter() {
             if matches!(pass, TextPaintPass::All | TextPaintPass::Background) {
                 line.paint_background(
                     line_origin,
@@ -944,7 +1085,7 @@ impl TextLayout {
         let line_height = element_state.line_height;
         let mut line_origin = bounds.origin;
         let mut line_start_ix = 0;
-        for line in &element_state.lines {
+        for line in element_state.lines.iter() {
             let line_bottom = line_origin.y + line.size(line_height).height;
             if position.y > line_bottom {
                 line_origin.y = line_bottom;
@@ -975,7 +1116,7 @@ impl TextLayout {
         let mut line_origin = bounds.origin;
         let mut line_start_ix = 0;
 
-        for line in &element_state.lines {
+        for line in element_state.lines.iter() {
             let line_end_ix = line_start_ix + line.len();
             if index < line_start_ix {
                 break;
@@ -1000,7 +1141,7 @@ impl TextLayout {
             .expect("measurement has not been performed");
         let mut line_start_ix = 0;
 
-        for line in &element_state.lines {
+        for line in element_state.lines.iter() {
             let line_end_ix = line_start_ix + line.len();
             if index < line_start_ix {
                 break;

@@ -446,7 +446,7 @@ impl LineLayout {
 }
 
 /// A line of text that has been shaped, decorated, and wrapped by the text layout system.
-#[derive(Default, Debug, Deref, DerefMut)]
+#[derive(Clone, Default, Debug, Deref, DerefMut)]
 pub struct WrappedLine {
     #[deref]
     #[deref_mut]
@@ -547,6 +547,25 @@ fn paint_line(
         &mut Window,
     ),
 ) -> Result<()> {
+    let clip = window.content_mask().bounds;
+    let last_row = origin.y + line_height * wrap_boundaries.len() as f32;
+    // The glyph loop tests each font's maximum glyph box from its row
+    // origin. Use that same envelope to skip entire clipped lines. Strokes
+    // have their own geometry and keep the normal paint path.
+    if (origin.y >= clip.bottom() || last_row < clip.top())
+        && decoration_runs
+            .iter()
+            .all(|run| run.underline.is_none() && run.strikethrough.is_none())
+        && (origin.y >= clip.bottom() || {
+            let text_system = cx.text_system();
+            let font_size = layout.font_size * text_system.cjk_font_scale().max(1.0);
+            layout.runs.iter().all(|run| {
+                last_row + text_system.bounding_box(run.font_id, font_size).size.height <= clip.top()
+            })
+        })
+    {
+        return Ok(());
+    }
     window.paint_layer(|window| {
         let padding_top = (line_height - layout.ascent - layout.descent) / 2.;
         let baseline_offset = point(px(0.), padding_top + layout.ascent);
@@ -830,6 +849,11 @@ fn paint_line_background(
     window: &mut Window,
     cx: &mut App,
 ) -> Result<()> {
+    let clip = window.content_mask().bounds;
+    let bottom = origin.y + line_height * (wrap_boundaries.len() + 1) as f32;
+    if origin.y >= clip.bottom() || bottom <= clip.top() {
+        return Ok(());
+    }
     window.paint_layer(|window| {
         let mut decoration_runs = decoration_runs.iter();
         let mut wraps = wrap_boundaries.iter().peekable();

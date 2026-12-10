@@ -132,7 +132,61 @@ pub fn normalize_math(source: &str) -> String {
     normalize_math_cow(source).into_owned()
 }
 
+/// Raw assistant text remains authoritative for copy/export. The projection is
+/// refreshed lazily so several model deltas can share one render.
+#[derive(Clone, Debug, Default)]
+pub struct StreamingMath {
+    raw: String,
+    projection: std::cell::RefCell<MathProjection>,
+}
+
+#[derive(Clone, Debug, Default)]
+struct MathProjection {
+    end: usize,
+    text: SharedString,
+    // A top-level fenced Code node verified by GFM, with its actual delimiter.
+    open_fence: Option<String>,
+}
+
+impl From<String> for StreamingMath {
+    fn from(raw: String) -> Self {
+        Self { raw, projection: Default::default() }
+    }
+}
+
+impl StreamingMath {
+    pub fn as_str(&self) -> &str { &self.raw }
+    pub fn push_str(&mut self, delta: &str) { self.raw.push_str(delta); }
+
+    pub fn normalized(&self) -> SharedString {
+        let mut cache = self.projection.borrow_mut();
+        if cache.end == self.raw.len() { return cache.text.clone(); }
+        let appended = &self.raw[cache.end..];
+        if let Some(marker) = &cache.open_fence {
+            // Include the unfinished line: a closing fence can arrive one byte
+            // at a time. CR is also a Markdown line ending.
+            let changed = self.raw[..cache.end].rfind(['\n', '\r']).map_or(0, |i| i + 1);
+            if !self.raw[changed..].split(['\r', '\n']).any(|line| line.trim_start().starts_with(marker)) {
+                let mut text = String::with_capacity(cache.text.len() + appended.len());
+                text.push_str(&cache.text);
+                text.push_str(appended);
+                cache.text = text.into();
+                cache.end = self.raw.len();
+                return cache.text.clone();
+            }
+        }
+        cache.open_fence = None;
+        cache.text = normalize_with_fence(&self.raw, Some(&mut cache.open_fence)).into_owned().into();
+        cache.end = self.raw.len();
+        cache.text.clone()
+    }
+}
+
 pub(crate) fn normalize_math_cow(source: &str) -> Cow<'_, str> {
+    normalize_with_fence(source, None)
+}
+
+fn normalize_with_fence<'a>(source: &'a str, fence: Option<&mut Option<String>>) -> Cow<'a, str> {
     // Only display fences (`$$`, `\[`, `\\[`), paren TeX (`\(`, `\\(`), or
     // double-escaped TeX commands inside `$...$` (`\\`) can ever be rewritten.
     // Plain `$x$` formulas without `\\` are identity under normalization.
@@ -158,9 +212,30 @@ pub(crate) fn normalize_math_cow(source: &str) -> Cow<'_, str> {
         }
     }
     let mut code = Vec::new();
-    let ast = markdown::to_mdast(source, &markdown::ParseOptions::gfm())
-        .expect("GFM without MDX accepts editor source");
-    code_ranges(&ast, &mut code);
+    // Inline code needs backticks, fenced code a marker run, and indented
+    // code a tab or four spaces. Ordinary TeX prose needs no Markdown AST.
+    if source.contains('`') || source.contains("~~~") || source.contains('\t') || source.contains("    ") {
+        let ast = markdown::to_mdast(source, &markdown::ParseOptions::gfm())
+            .expect("GFM without MDX accepts editor source");
+        if let Some(fence) = fence
+            && let Some(markdown::mdast::Node::Code(last)) = ast.children().and_then(|nodes| nodes.last())
+        {
+            let pos = last.position.as_ref().expect("GFM code position");
+            let raw = &source[pos.start.offset..];
+            if pos.start.column == 1 && !raw.contains('\r')
+                && let Some((opening, body)) = raw.split_once('\n')
+                && let Some(marker @ (b'`' | b'~')) = opening.bytes().next()
+            {
+                let count = opening.bytes().take_while(|&c| c == marker).count();
+                // Reject a possibly closed block, including one at EOF. Checking
+                // every body line here happens only when acquiring a checkpoint.
+                if count >= 3 && !body.lines().any(|line| line.trim_start().starts_with(&opening[..count])) {
+                    *fence = Some(opening[..count].to_owned());
+                }
+            }
+        }
+        code_ranges(&ast, &mut code);
+    }
     let mut code = code.into_iter().peekable();
     let mut result = String::with_capacity(source.len());
     let mut cursor = 0;

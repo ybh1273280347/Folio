@@ -394,6 +394,8 @@ pub(super) struct Inline {
     links: Rc<Vec<(Range<usize>, LinkMark)>>,
     highlights: Vec<(Range<usize>, InlineHighlight)>,
     styled_text: StyledText,
+    #[cfg(feature = "gpui-pre")]
+    chunked_code: bool,
     /// The resolved style from a parent deferred layout, when there is one.
     text_style: Option<TextStyle>,
     paint_origin: Option<Point<Pixels>>,
@@ -805,6 +807,8 @@ impl Inline {
             highlights,
             text: text.clone(),
             styled_text: StyledText::new(text),
+            #[cfg(feature = "gpui-pre")]
+            chunked_code: false,
             text_style: None,
             paint_origin: None,
             selection_bounds: None,
@@ -821,6 +825,13 @@ impl Inline {
             editor_piece: None,
             state,
         }
+    }
+
+    #[cfg(feature = "gpui-pre")]
+    pub(super) fn with_code_chunks(mut self, chunks: Vec<gpui::StyledTextChunk>) -> Self {
+        self.styled_text = StyledText::new(self.text.clone()).with_chunks(chunks);
+        self.chunked_code = true;
+        self
     }
 
     /// Use the resolved style captured by a deferred parent layout.
@@ -1232,6 +1243,12 @@ impl Element for Inline {
         window: &mut Window,
         cx: &mut App,
     ) -> (LayoutId, Self::RequestLayoutState) {
+        #[cfg(feature = "gpui-pre")]
+        if self.chunked_code {
+            return self
+                .styled_text
+                .request_layout(global_element_id, inspector_id, window, cx);
+        }
         let text_style = self
             .text_style
             .clone()

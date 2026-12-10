@@ -580,7 +580,7 @@ impl Session {
                                         .unwrap_or("")
                                         .to_owned();
                                     if !t.is_empty() || active {
-                                        parts.push(AssistantPart::Text(t));
+                                        parts.push(AssistantPart::Text(t.into()));
                                     }
                                 }
                                 Some("toolCall") => {
@@ -994,13 +994,13 @@ impl Session {
                 self.scroll_to_bottom();
             }
             "text_start" => {
-                let idx = self.push_assistant_part(AssistantPart::Text(String::new()));
+                let idx = self.push_assistant_part(AssistantPart::Text(Default::default()));
                 self.active_part_map.insert(content_index, idx);
                 self.scroll_to_bottom();
             }
             "text_delta" => {
                 let delta = ame.get("delta").and_then(|v| v.as_str()).unwrap_or("");
-                let idx = self.get_or_create_part(content_index, || AssistantPart::Text(String::new()));
+                let idx = self.get_or_create_part(content_index, || AssistantPart::Text(Default::default()));
                 if let Some(ChatMessage::Assistant { parts, .. }) = self.messages.last_mut()
                     && let Some(AssistantPart::Text(text)) = parts.get_mut(idx)
                 {
@@ -1014,7 +1014,9 @@ impl Session {
                     && let Some(ChatMessage::Assistant { parts, .. }) = self.messages.last_mut()
                     && let Some(AssistantPart::Text(text)) = parts.get_mut(idx)
                 {
-                    *text = content.to_owned();
+                    if text.as_str() != content {
+                        *text = content.to_owned().into();
+                    }
                 }
                 self.scroll_to_bottom();
             }
