@@ -51,6 +51,8 @@ pub(super) struct InlineHighlight {
     pub(super) font_size_scale: Option<f32>,
     /// Typography and box refinements for an inline code span.
     pub(super) code_style: Option<StyleRefinement>,
+    /// Present only on the first grapheme of a decorated link.
+    pub(super) link_icon: Option<SharedString>,
 }
 
 impl InlineHighlight {
@@ -66,7 +68,7 @@ impl InlineHighlight {
     /// Insets used by shaping, wrapping, painting, and table measurement alike.
     pub(super) fn code_insets(&self, font_size: Pixels, rem_size: Pixels) -> Edges<Pixels> {
         if self.font_size_scale.is_none() {
-            return Edges::default();
+            return Edges { left: if self.link_icon.is_some() { px(20.) } else { px(0.) }, ..Default::default() };
         }
         let mut insets = Edges {
             top: Pixels::ZERO,
@@ -103,6 +105,9 @@ impl InlineHighlight {
                 }
             }
         }
+        if self.link_icon.is_some() {
+            insets.left += px(20.);
+        }
         insets
     }
 
@@ -118,6 +123,9 @@ impl InlineHighlight {
         if other.code_style.is_some() {
             self.code_style = other.code_style.clone();
         }
+        if other.link_icon.is_some() {
+            self.link_icon = other.link_icon.clone();
+        }
         self
     }
 }
@@ -129,6 +137,7 @@ impl From<HighlightStyle> for InlineHighlight {
             font_family: None,
             font_size_scale: None,
             code_style: None,
+            link_icon: None,
         }
     }
 }
@@ -341,7 +350,7 @@ pub(super) fn code_insets(
 ) -> Edges<Pixels> {
     highlights
         .iter()
-        .find(|(_, highlight)| highlight.font_size_scale.is_some())
+        .find(|(_, highlight)| highlight.font_size_scale.is_some() || highlight.link_icon.is_some())
         .map(|(_, highlight)| highlight.code_insets(font_size, rem_size))
         .unwrap_or_default()
 }
@@ -355,31 +364,35 @@ pub(super) fn text_size_ranges(
     rem_size: Pixels,
 ) -> Vec<(Range<usize>, f32)> {
     let mut ranges: Vec<(Range<usize>, f32, bool)> = Vec::new();
-    let mut push = |range: Range<usize>, scale: f32, code: bool| {
+    let mut previous_icon = false;
+    let mut push = |range: Range<usize>, scale: f32, code: bool, icon: bool| {
         if range.is_empty() {
             return;
         }
         if let Some((last, last_scale, last_code)) = ranges.last_mut()
             && *last_scale == scale
             && *last_code == code
+            && !previous_icon && !icon
             && last.end == range.start
         {
             last.end = range.end;
         } else {
             ranges.push((range, scale, code));
         }
+        previous_icon = icon;
     };
     let mut cursor = 0;
     for (range, highlight) in highlights {
-        push(cursor..range.start, 1., false);
+        push(cursor..range.start, 1., false, false);
         push(
             range.clone(),
             highlight.font_size(font_size, rem_size) / font_size,
             highlight.font_size_scale.is_some(),
+            highlight.link_icon.is_some(),
         );
         cursor = range.end;
     }
-    push(cursor..text_len, 1., false);
+    push(cursor..text_len, 1., false, false);
     ranges
         .into_iter()
         .map(|(range, scale, _)| (range, scale))
@@ -2781,6 +2794,7 @@ mod tests {
             font_family: Some(SharedString::from("Mono")),
             font_size_scale: None,
             code_style: None,
+            link_icon: None,
         }
     }
 
