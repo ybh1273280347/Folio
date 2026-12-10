@@ -139,7 +139,7 @@ enum AssistantPart {
         duration_ms: Option<u64>,
         streaming: bool,
     },
-    Text(String),
+    Text(markdown_editor::StreamingMath),
     Tool(ToolBlock),
 }
 

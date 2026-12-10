@@ -259,7 +259,8 @@ fn replay_costs(cx: &App) {
     source.push_str("/* literal \\(x\\)\n");
     let mut previous = CodeBlock::from_code("", Some("rust"));
     let mut math_source = format!("An equation \\(x\\).\n\n```rust\n{source}");
-    let mut times = [Vec::new(), Vec::new(), Vec::new()];
+    let mut projection = markdown_editor::StreamingMath::from(math_source.clone());
+    let mut times = [Vec::new(), Vec::new(), Vec::new(), Vec::new()];
     for i in 0..=120 {
         let chunk = match i {
             0 => String::new(),
@@ -281,17 +282,29 @@ fn replay_costs(cx: &App) {
         let incremental = start.elapsed();
         assert_eq!(styles, expected);
         let start = Instant::now();
-        std::hint::black_box(markdown_editor::normalize_math(&math_source));
+        let expected_math = markdown_editor::normalize_math(&math_source);
         let math = start.elapsed();
+        let start = Instant::now();
+        projection.push_str(&chunk);
+        let normalized = projection.normalized();
+        let math_stream = start.elapsed();
+        assert_eq!(normalized.as_ref(), expected_math);
         if i > 0 {
-            for (samples, cost) in times.iter_mut().zip([whole, incremental, math]) {
+            for (samples, cost) in times.iter_mut().zip([whole, incremental, math, math_stream]) {
                 samples.push(cost.as_secs_f64() * 1000.);
             }
         }
         previous = block;
     }
-    for (label, mut samples) in ["highlight_full", "highlight_stream", "math_full"].into_iter().zip(times) {
+    for (label, mut samples) in ["highlight_full", "highlight_stream", "math_full", "math_stream"].into_iter().zip(times) {
         samples.sort_by(f64::total_cmp);
         println!("{label} samples={} p95_ms={:.3} total_ms={:.3}", samples.len(), samples[114], samples.iter().sum::<f64>());
     }
+    let mut check_append = |chunk: &str| {
+        projection.push_str(chunk);
+        assert_eq!(projection.normalized().as_ref(), markdown_editor::normalize_math(projection.as_str()));
+    };
+    check_append("\n``");
+    check_append("`\r\n\n> \\[a\n> + b\\]\n\n\\(across\n\n");
+    check_append("paragraphs\\) and `literal \\(x\\)`\n[guide]: /late\n");
 }

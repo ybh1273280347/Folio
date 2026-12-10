@@ -406,7 +406,7 @@ impl ChatPane {
     pub(super) fn render_markdown_block(
         &self,
         id: SharedString,
-        text: &str,
+        text: &markdown_editor::StreamingMath,
         msg_idx: usize,
         part_idx: usize,
         md_style: &TextViewStyle,
@@ -415,7 +415,7 @@ impl ChatPane {
         typo: AiTypography,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let normalized = markdown_editor::normalize_math(text);
+        let normalized = text.normalized();
         let chat = cx.entity().downgrade();
         div()
             .id(SharedString::from(format!(
@@ -589,7 +589,7 @@ impl ChatPane {
         // Only a trailing text block is an answer; tools/thinking after earlier prose must remain in the timeline.
         let final_text_pos = all_parts
             .last()
-            .filter(|(_, _, p)| matches!(p, AssistantPart::Text(t) if !t.trim().is_empty()))
+            .filter(|(_, _, p)| matches!(p, AssistantPart::Text(t) if !t.as_str().trim().is_empty()))
             .map(|_| all_parts.len() - 1);
 
         enum TimelineNode<'a> {
@@ -598,7 +598,7 @@ impl ChatPane {
             Prose {
                 msg_idx: usize,
                 part_idx: usize,
-                text: &'a str,
+                text: &'a markdown_editor::StreamingMath,
             },
         }
 
@@ -654,7 +654,7 @@ impl ChatPane {
                     });
                 }
                 AssistantPart::Text(text) => {
-                    if text.trim().is_empty() {
+                    if text.as_str().trim().is_empty() {
                         continue;
                     }
                     if !pending_steps.is_empty() {
@@ -780,8 +780,8 @@ impl ChatPane {
         let final_answer_el = final_text_pos.map(|pos| {
             let (m_idx, p_idx, part) = all_parts[pos];
             let text = match part {
-                AssistantPart::Text(t) => t.as_str(),
-                _ => "",
+                AssistantPart::Text(t) => t,
+                _ => unreachable!("final text part"),
             };
             self.render_markdown_block(
                 SharedString::from(format!("ai-assistant-md-{m_idx}-{p_idx}")),
@@ -802,7 +802,7 @@ impl ChatPane {
                 all_parts
                     .iter()
                     .filter_map(|(_, _, p)| match p {
-                        AssistantPart::Text(t) if !t.trim().is_empty() => Some(t.as_str()),
+                        AssistantPart::Text(t) if !t.as_str().trim().is_empty() => Some(t.as_str()),
                         _ => None,
                     })
                     .collect::<Vec<_>>()
