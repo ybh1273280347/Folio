@@ -277,9 +277,7 @@ impl ChatPane {
                                                         .child(turn.preview.clone()))
                                                     .on_click(cx.listener(move |pane, _, _, cx| {
                                                         pane.turn_navigation_open = false;
-                                                        pane.stick_to_bottom = false;
-                                                        pane.scroll.scroll_to_top_of_item(item);
-                                                        cx.notify();
+                                                        pane.smooth_scroll_to_item(item, cx);
                                                     }))
                                             })),
                                     )
@@ -2554,12 +2552,16 @@ impl ChatPane {
                     )
                     .child(
                         div()
+                            .w_full()
+                            .min_w_0()
                             .flex()
                             .items_center()
                             .justify_between()
                             .gap_1()
+                            .overflow_hidden()
                             .child(
                                 div()
+                                    .flex_shrink_0()
                                     .flex()
                                     .items_center()
                                     .gap_1()
@@ -2640,30 +2642,43 @@ impl ChatPane {
                                                     })),
                                             )
                                     })
-                                    .child(
+                                    .child({
+                                        let auto_approve = self.session.borrow().auto_approve_shell;
+                                        let perm_tip =
+                                            crate::i18n::ai::perm_mode_tooltip(auto_approve);
+                                        let perm_bg = if auto_approve {
+                                            mix_color(
+                                                palette.surface,
+                                                palette.danger,
+                                                if palette.is_dark() { 0.22 } else { 0.10 },
+                                            )
+                                        } else {
+                                            gpui_kit::rgb(palette.surface).into()
+                                        };
                                         div()
                                             .id("ai-perm-toggle")
-                                            .px_2()
-                                            .h(px(24.))
-                                            .rounded(px(6.))
+                                            .size(px(26.))
+                                            .rounded(px(7.))
+                                            .bg(perm_bg)
+                                            .when(auto_approve, |el| {
+                                                el.border_1().border_color(mix_color(
+                                                    palette.border,
+                                                    palette.danger,
+                                                    0.45,
+                                                ))
+                                            })
                                             .cursor_pointer()
                                             .flex()
                                             .items_center()
-                                            .gap_1()
-                                            .text_size(typo.sm)
-                                            .text_color(gpui_kit::rgb(
-                                                if self.session.borrow().auto_approve_shell {
-                                                    palette.danger
-                                                } else {
-                                                    palette.muted
-                                                },
-                                            ))
+                                            .justify_center()
+                                            .text_color(gpui_kit::rgb(if auto_approve {
+                                                palette.danger
+                                            } else {
+                                                palette.muted
+                                            }))
                                             .hover(move |s| s.bg(gpui_kit::rgb(palette.hover)))
-                                            .tooltip(|window, cx| {
-                                                Tooltip::new(
-                                                    crate::i18n::ai::TOOLTIP_PERM_MODE.get(),
-                                                )
-                                                .build(window, cx)
+                                            .tooltip(move |window, cx| {
+                                                Tooltip::new(perm_tip.clone()).build(window, cx)
                                             })
                                             .on_click(cx.listener(|pane, _, _, cx| {
                                                 let mut session = pane.session.borrow_mut();
@@ -2672,36 +2687,39 @@ impl ChatPane {
                                                 cx.notify();
                                             }))
                                             .child(
-                                                crate::ui::icon(
-                                                    if self.session.borrow().auto_approve_shell {
-                                                        IconName::ShieldAlert
-                                                    } else {
-                                                        IconName::Shield
-                                                    },
-                                                )
-                                                .w(px(13.))
-                                                .h(px(13.)),
+                                                crate::ui::icon(if auto_approve {
+                                                    IconName::ShieldAlert
+                                                } else {
+                                                    IconName::Shield
+                                                })
+                                                .w(px(13.5))
+                                                .h(px(13.5)),
                                             )
-                                            .child(if self.session.borrow().auto_approve_shell {
-                                                crate::i18n::ai::PERM_FULL_ACCESS.get()
-                                            } else {
-                                                crate::i18n::ai::PERM_ASK.get()
-                                            }),
-                                    ),
+                                    }),
                             )
                             .child(
                                 div()
+                                    .flex_1()
+                                    .min_w_0()
                                     .flex()
                                     .items_center()
+                                    .justify_end()
                                     .gap_1()
-                                    .min_w_0()
-                                    .child(self.render_context_ring(palette))
+                                    .overflow_hidden()
+                                    .child(
+                                        div()
+                                            .flex_shrink_0()
+                                            .child(self.render_context_ring(palette)),
+                                    )
                                     .child({
                                         let open = self.model_popover_open;
                                         let hover_bg = fg_alpha(palette.text, 0.06);
                                         div()
                                             .id("ai-model-effort-pill")
                                             .group("ai-model-effort-pill")
+                                            .min_w_0()
+                                            .flex_shrink(1.)
+                                            .overflow_hidden()
                                             .h(px(26.))
                                             .px_2()
                                             .rounded(px(8.))
@@ -2735,14 +2753,19 @@ impl ChatPane {
                                                 }
                                                 cx.notify();
                                             }))
-                                            .child(render_model_icon(
-                                                selected_model,
-                                                px(13.),
-                                                palette.muted,
-                                            ))
+                                            .child(
+                                                div().flex_shrink_0().child(render_model_icon(
+                                                    selected_model,
+                                                    px(13.),
+                                                    palette.muted,
+                                                )),
+                                            )
                                             .child(
                                                 div()
-                                                    .max_w(px(140.))
+                                                    .min_w_0()
+                                                    .flex_shrink(1.)
+                                                    .whitespace_nowrap()
+                                                    .overflow_hidden()
                                                     .text_ellipsis()
                                                     .font_medium()
                                                     .text_color(gpui_kit::rgb(palette.text))
@@ -2752,6 +2775,7 @@ impl ChatPane {
                                                 btn.child(
                                                     div()
                                                         .flex_shrink_0()
+                                                        .whitespace_nowrap()
                                                         .text_color(fg_alpha(palette.text, 0.40))
                                                         .child(thinking_short_label(
                                                             &self.session.borrow().current_thinking,
@@ -2784,6 +2808,7 @@ impl ChatPane {
                                     .child(if self.session.borrow().is_streaming {
                                         div()
                                             .id("ai-abort")
+                                            .flex_shrink_0()
                                             .size(px(28.))
                                             .rounded_full()
                                             .bg(gpui_kit::rgb(palette.danger))
@@ -2804,6 +2829,7 @@ impl ChatPane {
                                     } else {
                                         div()
                                             .id("ai-send")
+                                            .flex_shrink_0()
                                             .size(px(28.))
                                             .rounded_full()
                                             .bg(gpui_kit::rgb(if can_send {

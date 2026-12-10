@@ -285,7 +285,130 @@ struct ChatPane {
     md_extensions: MarkdownExtensions,
     scroll: ScrollHandle,
     stick_to_bottom: bool,
+    scroll_glide: ScrollGlide,
+    scroll_glide_target: Option<ScrollGlideTarget>,
     _subscriptions: Vec<Subscription>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ScrollGlideTarget {
+    Item(usize),
+    Bottom,
+}
+
+/// Critically damped viewport glide matching Markdown outline jumps.
+#[derive(Clone, Debug, Default)]
+struct ScrollGlide {
+    moving: bool,
+    to: f32,
+    lead: f32,
+    carry: f32,
+    rate: f32,
+    deadline: Duration,
+    started: Option<std::time::Instant>,
+    last_applied: Option<f32>,
+}
+
+impl ScrollGlide {
+    const FOCUS_SHARPNESS: f32 = 7.0;
+    const SETTLE_EPS: f32 = 0.35;
+    const STILL_EPS: f32 = 8.0;
+    const JUMP_DURATION: Duration = Duration::from_millis(420);
+
+    fn is_moving(&self) -> bool {
+        self.moving
+    }
+
+    fn cancel(&mut self) {
+        self.moving = false;
+        self.last_applied = None;
+    }
+
+    fn sync_external(&mut self, actual_y: f32) -> bool {
+        if let Some(last) = self.last_applied
+            && (actual_y - last).abs() > 1.5
+        {
+            self.cancel();
+            return true;
+        }
+        false
+    }
+
+    fn to(&mut self, current: f32, target: f32, now: std::time::Instant, duration: Duration) {
+        let rate = Self::FOCUS_SHARPNESS * std::f32::consts::LN_2 / duration.as_secs_f32().max(0.05);
+        if self.moving && (self.to - target).abs() <= 0.25 {
+            return;
+        }
+        let mut lead = current - target;
+        let mut carry = 0.0_f32;
+        if self.moving {
+            let (pos, vel, moving) = self.sample(now);
+            lead = pos - target;
+            if moving {
+                carry = vel + rate * lead;
+            }
+        }
+        self.moving = true;
+        self.to = target;
+        self.lead = lead;
+        self.carry = carry;
+        self.rate = rate;
+        self.deadline = duration.mul_f32(1.5);
+        self.started = Some(now);
+        self.last_applied = Some(current);
+    }
+
+    fn step(
+        &mut self,
+        current: f32,
+        min_y: f32,
+        max_y: f32,
+        now: std::time::Instant,
+        animate: bool,
+    ) -> (f32, bool) {
+        if !self.moving {
+            return (current, false);
+        }
+        if self.sync_external(current) {
+            return (current, false);
+        }
+        let clamped_to = self.to.clamp(min_y, max_y);
+        if (clamped_to - self.to).abs() > 0.25 {
+            self.to = clamped_to;
+        }
+        let (pos, _, moving) = if animate {
+            self.sample(now)
+        } else {
+            (self.to, 0.0, false)
+        };
+        let pos = pos.clamp(min_y, max_y);
+        self.moving = moving && (pos - self.to).abs() > Self::SETTLE_EPS;
+        if !self.moving {
+            self.last_applied = None;
+            return (self.to, false);
+        }
+        self.last_applied = Some(pos);
+        (pos, true)
+    }
+
+    fn sample(&self, now: std::time::Instant) -> (f32, f32, bool) {
+        let elapsed = self
+            .started
+            .map(|s| now.saturating_duration_since(s))
+            .unwrap_or_default();
+        if elapsed >= self.deadline {
+            return (self.to, 0.0, false);
+        }
+        let t = elapsed.as_secs_f32();
+        let decay = (-self.rate * t).exp();
+        let offset = (self.lead + self.carry * t) * decay;
+        let velocity = (self.carry - self.rate * (self.lead + self.carry * t)) * decay;
+        if offset.abs() < Self::SETTLE_EPS && velocity.abs() < Self::STILL_EPS && !elapsed.is_zero()
+        {
+            return (self.to, 0.0, false);
+        }
+        (self.to + offset, velocity, true)
+    }
 }
 
 impl ChatPane {
@@ -473,6 +596,8 @@ impl ChatPane {
             md_extensions,
             scroll: ScrollHandle::new(),
             stick_to_bottom: true,
+            scroll_glide: ScrollGlide::default(),
+            scroll_glide_target: None,
             _subscriptions: vec![
                 sub_input,
                 sub_edit,
@@ -1171,8 +1296,104 @@ impl ChatPane {
     }
 
     fn scroll_to_bottom(&self) {
-        if self.stick_to_bottom {
+        if self.stick_to_bottom && !self.scroll_glide.is_moving() {
             self.scroll.scroll_to_bottom();
+        }
+    }
+
+    pub(super) fn cancel_scroll_glide(&mut self) {
+        self.scroll_glide.cancel();
+        self.scroll_glide_target = None;
+    }
+
+    pub(super) fn smooth_scroll_to_item(&mut self, item: usize, cx: &mut Context<Self>) {
+        self.stick_to_bottom = false;
+        let max_y = f32::from(self.scroll.max_offset().y).max(0.0);
+        let current_y = f32::from(self.scroll.offset().y);
+        let Some(item_bounds) = self.scroll.bounds_for_item(item) else {
+            self.cancel_scroll_glide();
+            self.scroll.scroll_to_top_of_item(item);
+            cx.notify();
+            return;
+        };
+        let view_top = f32::from(self.scroll.bounds().top());
+        let item_top = f32::from(item_bounds.top());
+        let top_inset = 14.0_f32;
+        let target_y = (current_y + (view_top + top_inset - item_top)).clamp(-max_y, 0.0);
+        if (target_y - current_y).abs() <= 0.5 {
+            self.cancel_scroll_glide();
+            cx.notify();
+            return;
+        }
+        if cx.reduce_motion() {
+            self.cancel_scroll_glide();
+            let offset = self.scroll.offset();
+            self.scroll.set_offset(point(offset.x, px(target_y)));
+        } else {
+            self.scroll_glide_target = Some(ScrollGlideTarget::Item(item));
+            self.scroll_glide.to(
+                current_y,
+                target_y,
+                std::time::Instant::now(),
+                ScrollGlide::JUMP_DURATION,
+            );
+        }
+        cx.notify();
+    }
+
+    fn smooth_scroll_to_bottom(&mut self, cx: &mut Context<Self>) {
+        let max_y = f32::from(self.scroll.max_offset().y).max(0.0);
+        let current_y = f32::from(self.scroll.offset().y);
+        let target_y = -max_y;
+        if (target_y - current_y).abs() <= 0.5 || cx.reduce_motion() {
+            self.cancel_scroll_glide();
+            self.stick_to_bottom = true;
+            self.scroll.scroll_to_bottom();
+        } else {
+            self.stick_to_bottom = false;
+            self.scroll_glide_target = Some(ScrollGlideTarget::Bottom);
+            self.scroll_glide.to(
+                current_y,
+                target_y,
+                std::time::Instant::now(),
+                ScrollGlide::JUMP_DURATION,
+            );
+        }
+        cx.notify();
+    }
+
+    fn step_scroll_glide(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.scroll_glide.is_moving() {
+            return;
+        }
+        let now = std::time::Instant::now();
+        let offset = self.scroll.offset();
+        let current_y = f32::from(offset.y);
+        let max_y = f32::from(self.scroll.max_offset().y).max(0.0);
+        if self.scroll_glide.sync_external(current_y) {
+            self.scroll_glide_target = None;
+            return;
+        }
+        if self.scroll_glide_target == Some(ScrollGlideTarget::Bottom) {
+            self.scroll_glide
+                .to(current_y, -max_y, now, ScrollGlide::JUMP_DURATION);
+        }
+        let animate = !cx.reduce_motion();
+        let (next_y, moving) = self.scroll_glide.step(current_y, -max_y, 0.0, now, animate);
+        if (next_y - current_y).abs() > 0.05 {
+            self.scroll.set_offset(point(offset.x, px(next_y)));
+        }
+        if moving {
+            let this = cx.entity().downgrade();
+            window.on_next_frame(move |_, cx| {
+                let _ = this.update(cx, |_, cx| cx.notify());
+            });
+        } else {
+            let reached_bottom = self.scroll_glide_target == Some(ScrollGlideTarget::Bottom);
+            self.scroll_glide_target = None;
+            if reached_bottom {
+                self.stick_to_bottom = true;
+            }
         }
     }
 
@@ -1361,7 +1582,11 @@ impl Render for ChatPane {
                 root.child(self.render_welcome(palette, typo, &ui_font, window, cx))
             })
             .when(!is_welcome, |root| {
-                if self.session.borrow().is_streaming && self.stick_to_bottom {
+                self.step_scroll_glide(window, cx);
+                if self.session.borrow().is_streaming
+                    && self.stick_to_bottom
+                    && !self.scroll_glide.is_moving()
+                {
                     self.scroll.scroll_to_bottom();
                 }
                 let thumb_bg = if palette.is_dark() { 0x45474b } else { 0xd9d9d7 };
@@ -1381,6 +1606,7 @@ impl Render for ChatPane {
                                 .size_full()
                                 .overflow_y_scroll()
                                 .on_scroll(cx.listener(|pane, event: &ScrollEvent, _, cx| {
+                                    pane.cancel_scroll_glide();
                                     let delta_y = f32::from(event.delta.pixel_delta(px(20.)).y);
                                     let max_y = f32::from(pane.scroll.max_offset().y);
                                     let cur_y = -f32::from(pane.scroll.offset().y);
@@ -1779,7 +2005,9 @@ impl Render for ChatPane {
                         {
                             let max_y = f32::from(self.scroll.max_offset().y);
                             let cur_y = -f32::from(self.scroll.offset().y);
-                            max_y > 20.0 && cur_y < (max_y - 28.0).max(0.0)
+                            max_y > 20.0
+                                && cur_y < (max_y - 28.0).max(0.0)
+                                && self.scroll_glide_target != Some(ScrollGlideTarget::Bottom)
                         },
                         |container| {
                             container.child(
@@ -1818,9 +2046,7 @@ impl Render for ChatPane {
                                                 cx.stop_propagation();
                                             })
                                             .on_click(cx.listener(|pane, _, _, cx| {
-                                                pane.stick_to_bottom = true;
-                                                pane.scroll.scroll_to_bottom();
-                                                cx.notify();
+                                                pane.smooth_scroll_to_bottom(cx);
                                             })),
                                     ),
                             )
@@ -3068,4 +3294,49 @@ fn path_for_prompt(cwd: &Path, file: &Path) -> String {
         return rel.to_string_lossy().replace('\\', "/");
     }
     file.to_string_lossy().replace('\\', "/")
+}
+
+#[cfg(test)]
+mod scroll_glide_tests {
+    use super::*;
+
+    #[::core::prelude::v1::test]
+    fn glide_approaches_target_monotonically_without_overshoot() {
+        let mut glide = ScrollGlide::default();
+        let t0 = std::time::Instant::now();
+        glide.to(0.0, -1000.0, t0, ScrollGlide::JUMP_DURATION);
+        let mut prev = 0.0_f32;
+        for step_ms in (16..=640).step_by(16) {
+            let (pos, moving) = glide.step(
+                prev,
+                -1000.0,
+                0.0,
+                t0 + Duration::from_millis(step_ms),
+                true,
+            );
+            assert!(pos <= prev + 0.01, "expected monotonic decrease, got {pos} after {prev}");
+            assert!(pos >= -1000.0, "expected no overshoot past target, got {pos}");
+            prev = pos;
+            if !moving {
+                break;
+            }
+        }
+        assert!((prev - (-1000.0)).abs() <= ScrollGlide::SETTLE_EPS);
+        assert!(!glide.is_moving());
+    }
+
+    #[::core::prelude::v1::test]
+    fn external_scroll_cancels_active_glide() {
+        let mut glide = ScrollGlide::default();
+        let t0 = std::time::Instant::now();
+        glide.to(0.0, -800.0, t0, ScrollGlide::JUMP_DURATION);
+        let (pos, moving) = glide.step(0.0, -800.0, 0.0, t0 + Duration::from_millis(32), true);
+        assert!(moving);
+        let user_pos = pos + 40.0;
+        let (after, still_moving) =
+            glide.step(user_pos, -800.0, 0.0, t0 + Duration::from_millis(48), true);
+        assert!(!still_moving);
+        assert_eq!(after, user_pos);
+        assert!(!glide.is_moving());
+    }
 }

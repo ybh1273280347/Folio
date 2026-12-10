@@ -22,8 +22,6 @@ struct HistoryEntry {
     name: Option<String>,
     #[serde(default, rename = "firstMessage")]
     preview: String,
-    #[serde(default, rename = "messageCount")]
-    count: usize,
     #[serde(default)]
     modified: String,
     #[serde(default)]
@@ -65,6 +63,11 @@ pub struct AiPane {
     rename: Entity<InputState>,
     renaming: Option<String>,
     drawer: bool,
+    drawer_anim_gen: u64,
+    history_expanded: bool,
+    history_page_anim_gen: u64,
+    history_page_direction: i8,
+    history_from_height: f32,
     history_scroll: ScrollHandle,
     pending_focus: Option<(String, String)>,
     displayed_view: Option<(String, String)>,
@@ -153,6 +156,11 @@ impl AiPane {
             rename,
             renaming: None,
             drawer: false,
+            drawer_anim_gen: 0,
+            history_expanded: false,
+            history_page_anim_gen: 0,
+            history_page_direction: 0,
+            history_from_height: 0.,
             history_scroll: ScrollHandle::new(),
             pending_focus: None,
             displayed_view: None,
@@ -264,6 +272,8 @@ impl AiPane {
     }
     fn create(&mut self, cx: &mut Context<Self>) {
         self.drawer = false;
+        self.history_expanded = false;
+        self.history_page_direction = 0;
         self.renaming = None;
         if self.creating.insert(self.project()) {
             self.command(json!({"type":"create_session"}), cx);
@@ -307,46 +317,40 @@ impl AiPane {
         out
     }
 
-    pub fn activate(&mut self, id: String, cx: &mut Context<Self>) {
-        let project = self.project();
-        if self.sessions.contains_key(&(project.clone(), id.clone())) {
-            self.command(json!({"type":"retain", "sessionId":id}), cx);
-        }
-        let tabs = self.store.projects.entry(project).or_default();
-        if !tabs.tabs.contains(&id) {
-            tabs.tabs.push(id.clone());
-        }
-        tabs.active = Some(id);
-        self.drawer = false;
-        self.renaming = None;
-        self.save();
-        cx.notify();
-    }
-    fn close(&mut self, id: &str, cx: &mut Context<Self>) {
-        let project = self.project();
-        let tabs = self.store.projects.entry(project.clone()).or_default();
-        let index = tabs.tabs.iter().position(|tab| tab == id).unwrap_or(0);
-        tabs.tabs.retain(|tab| tab != id);
-        if tabs.active.as_deref() == Some(id) {
-            tabs.active = tabs
-                .tabs
-                .get(index.min(tabs.tabs.len().saturating_sub(1)))
-                .cloned();
-        }
-        let identity = (project, id.to_owned());
-        let running = self
-            .sessions
-            .get(&identity)
-            .is_some_and(|tab| {
-                let session = tab.state.borrow();
-                session.is_streaming || session.pending_ui.is_some()
-            });
+    fn release_if_idle(&mut self, project: &str, id: &str, cx: &mut Context<Self>) {
+        let identity = (project.to_owned(), id.to_owned());
+        let running = self.sessions.get(&identity).is_some_and(|tab| {
+            let session = tab.state.borrow();
+            session.is_streaming || session.pending_ui.is_some()
+        });
         if self.sessions.contains_key(&identity) {
             self.command(json!({"type":"release", "sessionId":id}), cx);
             if !running {
                 self.sessions.remove(&identity);
             }
         }
+    }
+
+    pub fn activate(&mut self, id: String, cx: &mut Context<Self>) {
+        let project = self.project();
+        let previous = self
+            .store
+            .projects
+            .get(&project)
+            .and_then(|tabs| tabs.active.clone());
+        if self.sessions.contains_key(&(project.clone(), id.clone())) {
+            self.command(json!({"type":"retain", "sessionId":id}), cx);
+        }
+        let tabs = self.store.projects.entry(project.clone()).or_default();
+        tabs.tabs = vec![id.clone()];
+        tabs.active = Some(id.clone());
+        if let Some(prev_id) = previous.filter(|prev| prev != &id) {
+            self.release_if_idle(&project, &prev_id, cx);
+        }
+        self.drawer = false;
+        self.history_expanded = false;
+        self.history_page_direction = 0;
+        self.renaming = None;
         self.save();
         cx.notify();
     }
@@ -429,9 +433,17 @@ impl AiPane {
                                 .as_str()
                                 .expect("created session id")
                                 .to_owned();
+                            let previous = self
+                                .store
+                                .projects
+                                .get(&project)
+                                .and_then(|tabs| tabs.active.clone());
                             let tabs = self.store.projects.entry(project.clone()).or_default();
-                            tabs.tabs.push(id.clone());
+                            tabs.tabs = vec![id.clone()];
                             tabs.active = Some(id.clone());
+                            if let Some(prev_id) = previous.filter(|prev| prev != &id) {
+                                self.release_if_idle(&project, &prev_id, cx);
+                            }
                             self.pending_focus = Some((project.clone(), id));
                             self.save();
                             if let Some(client) = self.controls.get(&project) {
@@ -439,17 +451,24 @@ impl AiPane {
                             }
                         }
                         "delete_session" => {
+                            let mut need_create = false;
                             if let Some(id) = self.deleted.remove(&project) {
                                 let tabs = self.store.projects.entry(project.clone()).or_default();
                                 tabs.tabs.retain(|tab| tab != &id);
                                 if tabs.active.as_ref() == Some(&id) {
                                     tabs.active = tabs.tabs.last().cloned();
+                                    need_create = tabs.active.is_none()
+                                        && project == self.project()
+                                        && self.opened;
                                 }
                                 self.sessions.remove(&(project.clone(), id));
                                 self.save();
                             }
                             if let Some(client) = self.controls.get(&project) {
                                 let _ = client.send(json!({"type":"list_sessions"}));
+                            }
+                            if need_create {
+                                self.create(cx);
                             }
                         }
                         "set_pinned" => {
@@ -553,6 +572,8 @@ impl AiPane {
             return false;
         }
         self.drawer = false;
+        self.history_expanded = false;
+        self.history_page_direction = 0;
         self.renaming = None;
         self.pending_deletion = None;
         self.focus(window, cx);
@@ -585,6 +606,8 @@ impl AiPane {
         self.cwd = cwd;
         self.project_key = project_key;
         self.drawer = false;
+        self.history_expanded = false;
+        self.history_page_direction = 0;
         self.renaming = None;
         self.pending_deletion = None;
         if self.opened {
@@ -750,32 +773,37 @@ impl AiPane {
         self.pending_deletion = None;
     }
 
-    fn history(&self, cx: &mut Context<Self>) -> AnyElement {
-        let palette = active_palette();
-        let ui_font = crate::ui::sans_font(&self.settings.ai_font);
-        let font_size = (self.settings.ai_font_size as f32 - 2.).clamp(11., 13.5);
-        let meta_size = (font_size - 1.5).max(10.);
-        let active_id = self
-            .store
-            .projects
-            .get(&self.project())
-            .and_then(|tabs| tabs.active.as_deref());
-        let query = self.search.read(cx).value().to_lowercase();
-        let mut rows: Vec<_> = self
-            .histories
-            .get(&self.project())
-            .into_iter()
-            .flatten()
-            .filter_map(|entry| {
-                fuzzy_rank(&entry.title(), &query).map(|rank| (rank, entry.clone()))
-            })
-            .collect();
-        // Apply the saved pin response locally, using the same grouping as the host list.
-        rows.sort_by(|(left_rank, left), (right_rank, right)| {
-            left_rank.cmp(right_rank)
-                .then_with(|| right.pinned.cmp(&left.pinned))
-                .then_with(|| right.modified.cmp(&left.modified))
-        });
+    fn render_history_row(
+        &self,
+        entry: &HistoryEntry,
+        active_id: Option<&str>,
+        palette: Palette,
+        font_size: f32,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let project = self.project();
+        let id = entry.id.clone();
+        let open = id.clone();
+        let pin = id.clone();
+        let rename = id.clone();
+        let delete = id.clone();
+        let session = self
+            .sessions
+            .get(&(project, id.clone()))
+            .map(|tab| tab.state.borrow());
+        let waiting = session.as_ref().is_some_and(|v| v.pending_ui.is_some()) || entry.waiting;
+        let running = session.as_ref().is_some_and(|v| v.is_streaming) || entry.running;
+        let failed = entry.failed;
+        let title = session
+            .as_ref()
+            .and_then(|v| v.session_name.clone())
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or_else(|| entry.title());
+        let initial = title.clone();
+        let pinned = entry.pinned;
+        let is_active = active_id == Some(id.as_str());
+        let is_renaming = self.renaming.as_ref() == Some(&id);
+        let row_group: SharedString = format!("history-row-{id}").into();
 
         let text_color = gpui_kit::rgb(palette.text);
         let muted_color = gpui_kit::rgb(palette.muted);
@@ -784,248 +812,501 @@ impl AiPane {
         let accent_color = gpui_kit::rgb(palette.accent);
         let danger_fg = gpui_kit::rgb(palette.danger);
         let danger_bg = palette.danger_surface();
+        let active_bg = mix_color(
+            palette.surface,
+            palette.accent,
+            if palette.is_dark() { 0.24 } else { 0.14 },
+        );
         let pin_tint = mix_color(palette.surface, palette.accent, 0.045);
 
-        crate::ui::popover_card("ai-history-popover")
-            .w(px(316.))
-            .max_h(px(368.))
-            .font_family(ui_font.clone())
+        let status_dot = if waiting {
+            Some(gpui_kit::rgb(0xd97706))
+        } else if running {
+            Some(accent_color)
+        } else if failed {
+            Some(danger_fg)
+        } else {
+            None
+        };
+        let pin_tip = if pinned {
+            crate::i18n::ai::UNPIN.get()
+        } else {
+            crate::i18n::ai::PIN.get()
+        };
+
+        div()
+            .id(SharedString::from(format!("history-{id}")))
+            .group(row_group.clone())
+            .h(px(34.))
+            .flex_shrink_0()
+            .px_2p5()
+            .rounded(px(7.))
+            .flex()
+            .items_center()
+            .gap_2()
+            .when(is_active, |row| row.bg(active_bg))
+            .when(!is_active && pinned, |row| row.bg(pin_tint))
+            .cursor_pointer()
+            .when(!is_active, |row| row.hover(move |s| s.bg(hover_bg)))
+            .on_click(cx.listener(move |pane, _, _, cx| {
+                if pane.renaming.as_ref() != Some(&open) {
+                    pane.activate(open.clone(), cx);
+                }
+            }))
+            .child(
+                div()
+                    .w(px(14.))
+                    .flex_shrink_0()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .child(if let Some(dot) = status_dot {
+                        div()
+                            .size(px(6.))
+                            .rounded_full()
+                            .bg(dot)
+                            .into_any_element()
+                    } else {
+                        crate::ui::icon(IconName::TextAlignStart)
+                            .size(px(13.5))
+                            .text_color(if is_active { accent_color } else { muted_color })
+                            .into_any_element()
+                    }),
+            )
+            .child(if is_renaming {
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    .child(
+                        crate::ui::TextField::new(&self.rename)
+                            .compact()
+                            .surface_bg()
+                            .text_size(px(font_size)),
+                    )
+                    .into_any_element()
+            } else {
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .whitespace_nowrap()
+                    .overflow_hidden()
+                    .text_ellipsis()
+                    .when(is_active, |el| el.font_medium())
+                    .text_color(text_color)
+                    .child(title)
+                    .into_any_element()
+            })
+            .when(!is_renaming, |row| {
+                row.child(
+                    div()
+                        .flex_shrink_0()
+                        .flex()
+                        .items_center()
+                        .gap(px(2.))
+                        .child(
+                            div()
+                                .id(SharedString::from(format!("pin-{id}")))
+                                .size(px(22.))
+                                .rounded(px(5.))
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .cursor_pointer()
+                                .text_color(if pinned { accent_color } else { muted_color })
+                                .when(!pinned, |btn| {
+                                    btn.opacity(0.0)
+                                        .group_hover(row_group.clone(), |s| s.opacity(1.0))
+                                })
+                                .hover(move |s| {
+                                    s.bg(pressed_bg)
+                                        .text_color(if pinned { accent_color } else { text_color })
+                                })
+                                .tooltip(move |w, cx| crate::ui::tooltip(pin_tip, w, cx))
+                                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                                .on_click(cx.listener(move |pane, _, _, cx| {
+                                    cx.stop_propagation();
+                                    pane.command(
+                                        json!({"type":"set_pinned","sessionId":pin,"pinned":!pinned}),
+                                        cx,
+                                    );
+                                }))
+                                .child(crate::ui::icon(IconName::Pin).size(px(12.5))),
+                        )
+                        .child(
+                            div()
+                                .id(SharedString::from(format!("rename-{id}")))
+                                .size(px(22.))
+                                .rounded(px(5.))
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .cursor_pointer()
+                                .text_color(muted_color)
+                                .opacity(0.0)
+                                .group_hover(row_group.clone(), |s| s.opacity(1.0))
+                                .hover(move |s| s.bg(pressed_bg).text_color(text_color))
+                                .tooltip(|w, cx| crate::ui::tooltip(crate::i18n::ai::RENAME.get(), w, cx))
+                                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                                .on_click(cx.listener(move |pane, _, window, cx| {
+                                    cx.stop_propagation();
+                                    pane.renaming = Some(rename.clone());
+                                    pane.rename.update(cx, |input, cx| {
+                                        input.set_value(initial.clone(), window, cx);
+                                        input.focus(window, cx);
+                                    });
+                                    cx.notify();
+                                }))
+                                .child(crate::ui::icon(IconName::PencilLine).size(px(12.5))),
+                        )
+                        .child(
+                            div()
+                                .id(SharedString::from(format!("delete-{id}")))
+                                .size(px(22.))
+                                .rounded(px(5.))
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .cursor_pointer()
+                                .text_color(muted_color)
+                                .opacity(0.0)
+                                .group_hover(row_group, |s| s.opacity(1.0))
+                                .hover(move |s| s.bg(danger_bg).text_color(danger_fg))
+                                .tooltip(|w, cx| {
+                                    crate::ui::tooltip(crate::i18n::ai::DELETE_SESSION.get(), w, cx)
+                                })
+                                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                                .on_click(cx.listener(move |pane, _, _, cx| {
+                                    cx.stop_propagation();
+                                    pane.pending_deletion =
+                                        Some((delete.clone(), running || waiting));
+                                    cx.notify();
+                                }))
+                                .child(crate::ui::icon(IconName::Trash).size(px(12.5))),
+                        ),
+                )
+            })
+            .into_any_element()
+    }
+
+    fn history(&self, cx: &mut Context<Self>) -> AnyElement {
+        const RECENT_LIMIT: usize = 5;
+        const ROW_H: f32 = 34.;
+        const ROW_GAP: f32 = 2.;
+        const LIST_PAD: f32 = 12.;
+
+        let palette = active_palette();
+        let ui_font = crate::ui::sans_font(&self.settings.ai_font);
+        let font_size = (self.settings.ai_font_size as f32 - 2.).clamp(11.5, 13.5);
+        let active_id = self
+            .store
+            .projects
+            .get(&self.project())
+            .and_then(|tabs| tabs.active.as_deref());
+
+        let mut all_rows: Vec<HistoryEntry> = self
+            .histories
+            .get(&self.project())
+            .cloned()
+            .unwrap_or_default();
+        // Keep pinned sessions first, then most recently modified.
+        all_rows.sort_by(|left, right| {
+            right
+                .pinned
+                .cmp(&left.pinned)
+                .then_with(|| right.modified.cmp(&left.modified))
+        });
+
+        let has_more = all_rows.len() > RECENT_LIMIT;
+        let compact_shown = all_rows.len().min(RECENT_LIMIT);
+        let compact_height = if compact_shown == 0 {
+            48.
+        } else {
+            LIST_PAD
+                + compact_shown as f32 * ROW_H
+                + compact_shown.saturating_sub(1) as f32 * ROW_GAP
+                + if has_more { ROW_H + 6. } else { 0. }
+        };
+
+        let query = if self.history_expanded {
+            self.search.read(cx).value().to_lowercase()
+        } else {
+            String::new()
+        };
+        let mut filtered_rows: Vec<(usize, HistoryEntry)> = if self.history_expanded {
+            all_rows
+                .iter()
+                .filter_map(|entry| {
+                    fuzzy_rank(&entry.title(), &query).map(|rank| (rank, entry.clone()))
+                })
+                .collect()
+        } else {
+            Vec::new()
+        };
+        filtered_rows.sort_by(|(left_rank, left), (right_rank, right)| {
+            left_rank
+                .cmp(right_rank)
+                .then_with(|| right.pinned.cmp(&left.pinned))
+                .then_with(|| right.modified.cmp(&left.modified))
+        });
+
+        let expanded_list_h = if filtered_rows.is_empty() {
+            52.
+        } else {
+            (LIST_PAD
+                + filtered_rows.len() as f32 * ROW_H
+                + filtered_rows.len().saturating_sub(1) as f32 * ROW_GAP)
+                .min(340.)
+        };
+        // Header (38px) + Search bar (42px) + list
+        let expanded_height = 80. + expanded_list_h;
+
+        let target_height = if self.history_expanded {
+            expanded_height
+        } else {
+            compact_height
+        };
+        let from_height = if self.history_page_direction != 0 && self.history_from_height > 0. {
+            self.history_from_height
+        } else {
+            target_height
+        };
+
+        let text_color = gpui_kit::rgb(palette.text);
+        let muted_color = gpui_kit::rgb(palette.muted);
+        let hover_bg = gpui_kit::rgb(palette.hover);
+
+        let page_content: AnyElement = if !self.history_expanded {
+            div()
+                .p_1p5()
+                .flex()
+                .flex_col()
+                .gap(px(ROW_GAP))
+                .children(
+                    all_rows
+                        .iter()
+                        .take(RECENT_LIMIT)
+                        .map(|entry| self.render_history_row(entry, active_id, palette, font_size, cx)),
+                )
+                .when(has_more, |list| {
+                    list.child(
+                        div()
+                            .mt(px(2.))
+                            .pt(px(2.))
+                            .border_t_1()
+                            .border_color(palette.divider())
+                            .child(
+                                div()
+                                    .id("ai-history-more")
+                                    .h(px(ROW_H))
+                                    .px_2p5()
+                                    .rounded(px(7.))
+                                    .flex()
+                                    .items_center()
+                                    .gap_2()
+                                    .cursor_pointer()
+                                    .text_color(text_color)
+                                    .hover(move |s| s.bg(hover_bg))
+                                    .on_click(cx.listener(move |pane, _, window, cx| {
+                                        pane.history_from_height = compact_height;
+                                        pane.history_expanded = true;
+                                        pane.history_page_direction = 1;
+                                        pane.history_page_anim_gen =
+                                            pane.history_page_anim_gen.wrapping_add(1);
+                                        pane.history_scroll.set_offset(point(px(0.), px(0.)));
+                                        pane.search.update(cx, |input, cx| {
+                                            input.set_value(String::new(), window, cx);
+                                            input.focus(window, cx);
+                                        });
+                                        cx.notify();
+                                    }))
+                                    .child(
+                                        div()
+                                            .w(px(14.))
+                                            .flex_shrink_0()
+                                            .flex()
+                                            .items_center()
+                                            .justify_center()
+                                            .child(
+                                                crate::ui::icon(IconName::Ellipsis)
+                                                    .size(px(14.))
+                                                    .text_color(muted_color),
+                                            ),
+                                    )
+                                    .child(
+                                        div()
+                                            .flex_1()
+                                            .min_w_0()
+                                            .child(crate::i18n::ai::MORE_SESSIONS.get()),
+                                    )
+                                    .child(
+                                        crate::ui::icon(IconName::ChevronRight)
+                                            .size(px(13.5))
+                                            .text_color(muted_color),
+                                    ),
+                            ),
+                    )
+                })
+                .into_any_element()
+        } else {
+            div()
+                .flex_1()
+                .min_h_0()
+                .flex()
+                .flex_col()
+                .child(
+                    div()
+                        .h(px(38.))
+                        .flex_shrink_0()
+                        .px_1p5()
+                        .flex()
+                        .items_center()
+                        .border_b_1()
+                        .border_color(palette.divider())
+                        .child(
+                            div()
+                                .id("ai-history-back")
+                                .flex_1()
+                                .h(px(30.))
+                                .px_2()
+                                .rounded(px(6.))
+                                .flex()
+                                .items_center()
+                                .gap_1p5()
+                                .cursor_pointer()
+                                .text_color(text_color)
+                                .hover(move |s| s.bg(hover_bg))
+                                .on_click(cx.listener(move |pane, _, window, cx| {
+                                    pane.history_from_height = expanded_height;
+                                    pane.history_expanded = false;
+                                    pane.history_page_direction = -1;
+                                    pane.history_page_anim_gen =
+                                        pane.history_page_anim_gen.wrapping_add(1);
+                                    pane.renaming = None;
+                                    pane.search.update(cx, |input, cx| {
+                                        input.set_value(String::new(), window, cx);
+                                    });
+                                    cx.notify();
+                                }))
+                                .child(
+                                    crate::ui::icon(IconName::ChevronLeft)
+                                        .size(px(14.))
+                                        .text_color(muted_color),
+                                )
+                                .child(div().font_medium().child(crate::i18n::ai::BACK.get())),
+                        ),
+                )
+                .child(
+                    div()
+                        .h(px(42.))
+                        .flex_shrink_0()
+                        .px_2()
+                        .flex()
+                        .items_center()
+                        .border_b_1()
+                        .border_color(palette.divider())
+                        .child(
+                            div().w_full().child(
+                                crate::ui::SearchField::new("ai-history-search", &self.search)
+                                    .text_size(px(font_size))
+                                    .font_family(ui_font.clone()),
+                            ),
+                        ),
+                )
+                .child(
+                    div()
+                        .relative()
+                        .flex_1()
+                        .min_h_0()
+                        .child(
+                            div()
+                                .id("ai-history-list")
+                                .size_full()
+                                .p_1p5()
+                                .flex()
+                                .flex_col()
+                                .gap(px(ROW_GAP))
+                                .overflow_y_scroll()
+                                .track_scroll(&self.history_scroll)
+                                .when(filtered_rows.is_empty(), |list| {
+                                    list.child(
+                                        div()
+                                            .py_3()
+                                            .text_center()
+                                            .text_color(muted_color)
+                                            .child(crate::i18n::ai::NO_MATCHING_SESSIONS.get()),
+                                    )
+                                })
+                                .children(filtered_rows.into_iter().map(|(_, entry)| {
+                                    self.render_history_row(
+                                        &entry, active_id, palette, font_size, cx,
+                                    )
+                                })),
+                        )
+                        .child(
+                            div()
+                                .absolute()
+                                .right_0()
+                                .top(px(4.))
+                                .bottom(px(4.))
+                                .child(crate::ui::scrollbar_vertical(&self.history_scroll)),
+                        ),
+                )
+                .into_any_element()
+        };
+
+        let animated_page: AnyElement =
+            if self.history_page_direction != 0 && !cx.reduce_motion() {
+                let slide_from = if self.history_page_direction > 0 {
+                    18.0_f32
+                } else {
+                    -18.0_f32
+                };
+                div()
+                    .flex_1()
+                    .min_h_0()
+                    .flex()
+                    .flex_col()
+                    .child(page_content)
+                    .with_animation(
+                        ("ai-history-page-slide", self.history_page_anim_gen),
+                        Animation::new(Duration::from_millis(210)).with_easing(ease_out_quint()),
+                        move |el, t| el.ml(px(slide_from * (1. - t))).opacity(0.25 + 0.75 * t),
+                    )
+                    .into_any_element()
+            } else {
+                div()
+                    .flex_1()
+                    .min_h_0()
+                    .flex()
+                    .flex_col()
+                    .child(page_content)
+                    .into_any_element()
+            };
+
+        let card = crate::ui::popover_card("ai-history-popover")
+            .w(px(304.))
+            .font_family(ui_font)
             .text_size(px(font_size))
             .flex()
             .flex_col()
             .overflow_hidden()
-            .child(
-                div()
-                    .px_2p5()
-                    .py_2()
-                    .border_b_1()
-                    .border_color(palette.divider())
-                    .child(
-                        crate::ui::SearchField::new("ai-history-search", &self.search)
-                            .text_size(px(font_size))
-                            .font_family(ui_font.clone()),
-                    ),
-            )
-            .child(
-                div()
-                    .relative()
-                    .flex_1()
-                    .min_h_0()
-                    .child(
-                        div()
-                            .id("ai-history-list")
-                            .max_h(px(310.))
-                            .p_1p5()
-                            .flex()
-                            .flex_col()
-                            .gap(px(2.))
-                            .overflow_y_scroll()
-                            .track_scroll(&self.history_scroll)
-                            .children(rows.into_iter().map(|(_, entry)| {
-                                let id = entry.id.clone();
-                                let open = id.clone();
-                                let pin = id.clone();
-                                let rename = id.clone();
-                                let delete = id.clone();
-                                let running = entry.running;
-                                let waiting = entry.waiting;
-                                let failed = entry.failed;
-                                let title = entry.title();
-                                let initial = title.clone();
-                                let pinned = entry.pinned;
-                                let is_active = active_id == Some(id.as_str());
-                                let is_renaming = self.renaming.as_ref() == Some(&id);
-                                let row_group: SharedString = format!("history-row-{id}").into();
-                                let status = if waiting {
-                                    crate::i18n::ai::SESSION_STATUS_WAITING.get()
-                                } else if running {
-                                    crate::i18n::ai::SESSION_STATUS_RUNNING.get()
-                                } else if failed {
-                                    crate::i18n::ai::SESSION_STATUS_FAILED.get()
-                                } else {
-                                    ""
-                                };
-                                let status_dot = if waiting {
-                                    Some(gpui_kit::rgb(0xd97706))
-                                } else if running {
-                                    Some(accent_color)
-                                } else if failed {
-                                    Some(danger_fg)
-                                } else {
-                                    None
-                                };
-                                let pin_tip = if pinned {
-                                    crate::i18n::ai::UNPIN.get()
-                                } else {
-                                    crate::i18n::ai::PIN.get()
-                                };
-                                let modified = chrono::DateTime::parse_from_rfc3339(&entry.modified)
-                                    .map(|t| t.with_timezone(&chrono::Local).format("%m-%d %H:%M").to_string())
-                                    .unwrap_or_default();
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .child(animated_page);
 
-                                div()
-                                    .id(SharedString::from(format!("history-{id}")))
-                                    .group(row_group.clone())
-                                    .px_2()
-                                    .py_1p5()
-                                    .rounded(px(6.))
-                                    .flex()
-                                    .flex_col()
-                                    .gap(px(3.))
-                                    .when(is_active, |row| row.bg(gpui_kit::rgb(palette.selection)))
-                                    .when(!is_active && pinned, |row| row.bg(pin_tint))
-                                    .cursor_pointer()
-                                    .hover(move |s| s.bg(hover_bg))
-                                    .on_click(cx.listener(move |pane, _, _, cx| {
-                                        if pane.renaming.as_ref() != Some(&open) {
-                                            pane.activate(open.clone(), cx);
-                                        }
-                                    }))
-                                    .child(
-                                        div()
-                                            .flex()
-                                            .items_center()
-                                            .gap_1()
-                                            .child(if is_renaming {
-                                                div()
-                                                    .flex_1()
-                                                    .min_w_0()
-                                                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                                                    .child(
-                                                        crate::ui::TextField::new(&self.rename)
-                                                            .compact()
-                                                            .surface_bg()
-                                                            .text_size(px(font_size)),
-                                                    )
-                                                    .into_any_element()
-                                            } else {
-                                                div()
-                                                    .flex_1()
-                                                    .min_w_0()
-                                                    .text_ellipsis()
-                                                    .font_medium()
-                                                    .text_color(text_color)
-                                                    .child(title)
-                                                    .into_any_element()
-                                            })
-                                            .when(!is_renaming, |top| {
-                                                top.child(
-                                                    div()
-                                                        .flex_shrink_0()
-                                                        .flex()
-                                                        .items_center()
-                                                        .gap(px(2.))
-                                                        .child(
-                                                            div()
-                                                                .id(SharedString::from(format!("pin-{id}")))
-                                                                .size(px(22.))
-                                                                .rounded(px(5.))
-                                                                .flex()
-                                                                .items_center()
-                                                                .justify_center()
-                                                                .cursor_pointer()
-                                                                .text_color(if pinned { accent_color } else { muted_color })
-                                                                .when(!pinned, |btn| {
-                                                                    btn.opacity(0.0).group_hover(row_group.clone(), |s| s.opacity(1.0))
-                                                                })
-                                                                .hover(move |s| s.bg(pressed_bg).text_color(if pinned { accent_color } else { text_color }))
-                                                                .tooltip(move |w, cx| crate::ui::tooltip(pin_tip, w, cx))
-                                                                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                                                                .on_click(cx.listener(move |pane, _, _, cx| {
-                                                                    cx.stop_propagation();
-                                                                    pane.command(json!({"type":"set_pinned","sessionId":pin,"pinned":!pinned}), cx);
-                                                                }))
-                                                                .child(crate::ui::icon(IconName::Pin).size(px(12.5))),
-                                                        )
-                                                        .child(
-                                                            div()
-                                                                .id(SharedString::from(format!("rename-{id}")))
-                                                                .size(px(22.))
-                                                                .rounded(px(5.))
-                                                                .flex()
-                                                                .items_center()
-                                                                .justify_center()
-                                                                .cursor_pointer()
-                                                                .text_color(muted_color)
-                                                                .opacity(0.0)
-                                                                .group_hover(row_group.clone(), |s| s.opacity(1.0))
-                                                                .hover(move |s| s.bg(pressed_bg).text_color(text_color))
-                                                                .tooltip(|w, cx| crate::ui::tooltip(crate::i18n::ai::RENAME.get(), w, cx))
-                                                                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                                                                .on_click(cx.listener(move |pane, _, window, cx| {
-                                                                    cx.stop_propagation();
-                                                                    pane.renaming = Some(rename.clone());
-                                                                    pane.rename.update(cx, |input, cx| {
-                                                                        input.set_value(initial.clone(), window, cx);
-                                                                        input.focus(window, cx);
-                                                                    });
-                                                                    cx.notify();
-                                                                }))
-                                                                .child(crate::ui::icon(IconName::PencilLine).size(px(12.5))),
-                                                        )
-                                                        .child(
-                                                            div()
-                                                                .id(SharedString::from(format!("delete-{id}")))
-                                                                .size(px(22.))
-                                                                .rounded(px(5.))
-                                                                .flex()
-                                                                .items_center()
-                                                                .justify_center()
-                                                                .cursor_pointer()
-                                                                .text_color(muted_color)
-                                                                .opacity(0.0)
-                                                                .group_hover(row_group, |s| s.opacity(1.0))
-                                                                .hover(move |s| s.bg(danger_bg).text_color(danger_fg))
-                                                                .tooltip(|w, cx| crate::ui::tooltip(crate::i18n::ai::DELETE_SESSION.get(), w, cx))
-                                                                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                                                                .on_click(cx.listener(move |pane, _, _, cx| {
-                                                                    cx.stop_propagation();
-                                                                    pane.pending_deletion = Some((delete.clone(), running || waiting));
-                                                                    cx.notify();
-                                                                }))
-                                                                .child(crate::ui::icon(IconName::Trash).size(px(12.5))),
-                                                        ),
-                                                )
-                                            }),
-                                    )
-                                    .child(
-                                        div()
-                                            .flex()
-                                            .items_center()
-                                            .justify_between()
-                                            .gap_2()
-                                            .text_size(px(meta_size))
-                                            .text_color(muted_color)
-                                            .child(
-                                                div()
-                                                    .flex()
-                                                    .items_center()
-                                                    .gap_1()
-                                                    .when_some(status_dot, |meta, dot| {
-                                                        meta.child(
-                                                            div()
-                                                                .w(px(5.))
-                                                                .h(px(5.))
-                                                                .rounded_full()
-                                                                .bg(dot),
-                                                        )
-                                                    })
-                                                    .child(crate::i18n::ai::session_meta_line(pinned, entry.count, status)),
-                                            )
-                                            .child(modified),
-                                    )
-                            })),
-                    )
-                    .child(
-                        div()
-                            .absolute()
-                            .right_0()
-                            .top(px(4.))
-                            .bottom(px(4.))
-                            .child(crate::ui::scrollbar_vertical(&self.history_scroll)),
-                    ),
+        if self.history_page_direction != 0
+            && (from_height - target_height).abs() > 0.5
+            && !cx.reduce_motion()
+        {
+            card.with_animation(
+                ("ai-history-height", self.history_page_anim_gen),
+                Animation::new(Duration::from_millis(210)).with_easing(ease_out_quint()),
+                move |el, t| el.h(px(from_height + (target_height - from_height) * t)),
             )
             .into_any_element()
+        } else {
+            card.h(px(target_height)).into_any_element()
+        }
     }
 }
 
@@ -1070,12 +1351,6 @@ impl Render for AiPane {
         }
         let project = self.project();
         let palette = active_palette();
-        let tabs = self
-            .store
-            .projects
-            .get(&project)
-            .map(|tabs| tabs.tabs.clone())
-            .unwrap_or_default();
         let active = self
             .store
             .projects
@@ -1089,6 +1364,36 @@ impl Render for AiPane {
             }
             self.displayed_view = displayed_view;
         }
+        let active_entry = active.as_ref().and_then(|id| {
+            self.histories
+                .get(&project)
+                .into_iter()
+                .flatten()
+                .find(|entry| &entry.id == id)
+        });
+        let active_session = active
+            .as_ref()
+            .and_then(|id| self.sessions.get(&(project.clone(), id.clone())))
+            .map(|tab| tab.state.borrow());
+        let active_title = active_session
+            .as_ref()
+            .and_then(|v| v.session_name.clone())
+            .filter(|s| !s.trim().is_empty())
+            .or_else(|| active_entry.map(HistoryEntry::title))
+            .unwrap_or_else(|| crate::i18n::ai::NEW_SESSION.get().into());
+        let active_waiting = active_session.as_ref().is_some_and(|v| v.pending_ui.is_some())
+            || active_entry.is_some_and(|e| e.waiting);
+        let active_running = active_session.as_ref().is_some_and(|v| v.is_streaming)
+            || active_entry.is_some_and(|e| e.running);
+        let active_dot = if active_waiting {
+            Some(gpui_kit::rgb(0xd97706))
+        } else if active_running {
+            Some(gpui_kit::rgb(palette.accent))
+        } else {
+            None
+        };
+        drop(active_session);
+
         let header_bg = if palette.is_dark() {
             palette.background
         } else {
@@ -1106,6 +1411,18 @@ impl Render for AiPane {
             .text_color(gpui_kit::rgb(palette.text))
             .font_family(crate::ui::sans_font(&self.settings.ai_font))
             .text_size(px(self.settings.ai_font_size as f32))
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|pane, _, _, cx| {
+                    if pane.drawer {
+                        pane.drawer = false;
+                        pane.history_expanded = false;
+                        pane.history_page_direction = 0;
+                        pane.renaming = None;
+                        cx.notify();
+                    }
+                }),
+            )
             .child(
                 div()
                     .h(px(crate::ui::PANE_HEADER_HEIGHT))
@@ -1124,139 +1441,88 @@ impl Render for AiPane {
                             .on_click(cx.listener(|_, _, _, cx| cx.emit(AiPaneEvent::BackToHub))),
                     )
                     .child(
-                        crate::ui::panel_toolbar_button("ai-history", palette, cx)
-                            .selected(self.drawer)
-                            .toggled(self.drawer)
-                            .icon(crate::ui::icon(IconName::Clock).size(px(15.)))
-                            .tooltip(crate::i18n::ai::SESSION_HISTORY.get())
-                            .on_click(cx.listener(|pane, _, _, cx| {
-                                pane.drawer = !pane.drawer;
-                                if pane.drawer {
-                                    pane.refresh(cx);
-                                }
-                                cx.notify();
-                            })),
-                    )
-                    .child(
                         div()
-                            .id("ai-tabs")
                             .flex_1()
                             .min_w_0()
+                            .px_1()
                             .flex()
                             .items_center()
-                            .gap_1()
-                            .overflow_hidden()
-                            .children(tabs.into_iter().map(|id| {
-                                let entry = self
-                                    .histories
-                                    .get(&project)
-                                    .into_iter()
-                                    .flatten()
-                                    .find(|entry| entry.id == id);
-                                let session = self
-                                    .sessions
-                                    .get(&(project.clone(), id.clone()))
-                                    .map(|tab| tab.state.borrow());
-                                let title = session.as_ref()
-                                    .and_then(|v| v.session_name.clone())
-                                    .or_else(|| entry.map(HistoryEntry::title))
-                                    .unwrap_or_else(|| crate::i18n::ai::NEW_SESSION.get().into());
-                                let waiting = session.as_ref().is_some_and(|v| v.pending_ui.is_some())
-                                    || entry.is_some_and(|e| e.waiting);
-                                let running = session.as_ref().is_some_and(|v| v.is_streaming)
-                                    || entry.is_some_and(|e| e.running);
-                                let current = active.as_ref() == Some(&id);
-                                let open = id.clone();
-                                let close = id.clone();
-                                // Selected tab stays wider via flex_shrink_0; keep all tabs inside the clipped tab strip.
-                                let tab_hover_bg = fg_alpha(palette.text, 0.07);
-                                let tab = div()
-                                    .id(SharedString::from(format!("tab-{id}")))
-                                    .w(px(156.))
-                                    .min_w_0()
-                                    .flex_shrink(1.)
-                                    .when(current, |tab| tab.flex_shrink_0().max_w(relative(0.65)))
-                                    .h(px(crate::ui::TAB_HEIGHT))
-                                    .px_2()
-                                    .rounded(px(6.))
-                                    .flex()
-                                    .overflow_hidden()
-                                    .items_center()
-                                    .gap_1()
-                                    .cursor_pointer()
-                                    .text_color(fg_alpha(palette.text, 0.78))
-                                    .when(current, |s| {
-                                        s.bg(gpui_kit::rgb(palette.surface))
-                                            .text_color(gpui_kit::rgb(palette.text))
-                                    })
-                                    .when(!current, |s| {
-                                        s.hover(move |h| {
-                                            h.bg(tab_hover_bg)
-                                                .text_color(gpui_kit::rgb(palette.text))
-                                        })
-                                    })
-                                    .on_click(cx.listener(move |pane, _, _, cx| {
-                                        pane.activate(open.clone(), cx)
-                                    }))
-                                    .child(
-                                        div()
-                                            .text_xs()
-                                            .text_color(gpui_kit::rgb(if waiting {
-                                                palette.danger
-                                            } else {
-                                                palette.accent
-                                            }))
-                                            .child(if waiting {
-                                                "!"
-                                            } else if running {
-                                                "●"
-                                            } else {
-                                                ""
-                                            }),
-                                    )
-                                    .child(
-                                        div()
-                                            .flex_1()
-                                            .min_w_0()
-                                            .text_size(px(12.5))
-                                            .whitespace_nowrap()
-                                            .overflow_hidden()
-                                            .text_ellipsis()
-                                            .child(title),
-                                    )
-                                    .child(
-                                        crate::ui::panel_toolbar_button(
-                                            SharedString::from(format!("close-{id}")),
-                                            palette,
-                                            cx,
-                                        )
-                                            .w(px(18.))
-                                            .h(px(18.))
-                                            .flex_shrink_0()
-                                            .icon(crate::ui::icon(IconName::Close).size(px(12.)))
-                                            .tooltip(crate::i18n::ai::CLOSE_TAB_KEEP_RUNNING.get())
-                                            .on_click(cx.listener(move |pane, _, _, cx| {
-                                                cx.stop_propagation();
-                                                pane.close(&close, cx);
-                                            })),
-                                    );
-                                tab.into_any_element()
-                            }))
+                            .gap_1p5()
+                            .when_some(active_dot, |el, dot| {
+                                el.child(
+                                    div()
+                                        .size(px(6.))
+                                        .flex_shrink_0()
+                                        .rounded_full()
+                                        .bg(dot),
+                                )
+                            })
                             .child(
-                                crate::ui::panel_toolbar_button("ai-add-tab", palette, cx)
-                                    .flex_shrink_0()
-                                    .ml_0p5()
-                                    .icon(crate::ui::icon(IconName::Plus).size(px(15.)))
-                                    .tooltip(crate::i18n::ai::NEW_SESSION.get())
-                                    .on_click(cx.listener(|pane, _, _, cx| pane.create(cx))),
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .text_size(px(13.))
+                                    .font_medium()
+                                    .whitespace_nowrap()
+                                    .overflow_hidden()
+                                    .text_ellipsis()
+                                    .child(active_title),
                             ),
                     )
                     .child(
-                        crate::ui::panel_toolbar_button("ai-maximize", palette, cx)
-                            .icon(crate::ui::icon(IconName::Maximize2).size(px(15.)))
-                            .tooltip(crate::i18n::ai::MAXIMIZE_RESTORE.get())
-                            .on_click(
-                                cx.listener(|_, _, _, cx| cx.emit(AiPaneEvent::ToggleMaximize)),
+                        div()
+                            .flex_shrink_0()
+                            .flex()
+                            .items_center()
+                            .gap_0p5()
+                            .child(
+                                div()
+                                    .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                                        cx.stop_propagation()
+                                    })
+                                    .child(
+                                        crate::ui::panel_toolbar_button(
+                                            "ai-history",
+                                            palette,
+                                            cx,
+                                        )
+                                        .selected(self.drawer)
+                                        .toggled(self.drawer)
+                                        .icon(
+                                            crate::ui::icon(IconName::EllipsisVertical)
+                                                .size(px(15.)),
+                                        )
+                                        .tooltip(crate::i18n::ai::MORE_MENU.get())
+                                        .on_click(cx.listener(|pane, _, window, cx| {
+                                            pane.drawer = !pane.drawer;
+                                            pane.history_expanded = false;
+                                            pane.history_page_direction = 0;
+                                            pane.renaming = None;
+                                            if pane.drawer {
+                                                pane.drawer_anim_gen =
+                                                    pane.drawer_anim_gen.wrapping_add(1);
+                                                pane.search.update(cx, |input, cx| {
+                                                    input.set_value(String::new(), window, cx);
+                                                });
+                                                pane.refresh(cx);
+                                            }
+                                            cx.notify();
+                                        })),
+                                    ),
+                            )
+                            .child(
+                                crate::ui::panel_toolbar_button("ai-add-tab", palette, cx)
+                                    .icon(crate::ui::icon(IconName::SquarePen).size(px(15.)))
+                                    .tooltip(crate::i18n::ai::START_NEW_CHAT.get())
+                                    .on_click(cx.listener(|pane, _, _, cx| pane.create(cx))),
+                            )
+                            .child(
+                                crate::ui::panel_toolbar_button("ai-maximize", palette, cx)
+                                    .icon(crate::ui::icon(IconName::Maximize2).size(px(15.)))
+                                    .tooltip(crate::i18n::ai::MAXIMIZE_RESTORE.get())
+                                    .on_click(cx.listener(|_, _, _, cx| {
+                                        cx.emit(AiPaneEvent::ToggleMaximize)
+                                    })),
                             ),
                     ),
             )
@@ -1295,15 +1561,14 @@ impl Render for AiPane {
                 let history = div()
                     .absolute()
                     .top(px(42.))
-                    .left_2()
+                    .right_2()
                     .child(self.history(cx));
                 let history = if cx.reduce_motion() {
                     history.into_any_element()
                 } else {
-                    // Keep the animation state across history refreshes while the drawer is mounted.
                     history
                         .with_animation(
-                            "ai-history-open",
+                            ("ai-history-open", self.drawer_anim_gen),
                             Animation::new(Duration::from_millis(140))
                                 .with_easing(ease_out_quint()),
                             |el, t| el.top(px(38. + 4. * t)).opacity(t),
@@ -1331,6 +1596,7 @@ impl Render for AiPane {
                     .flex_col()
                     .gap_3()
                     .text_size(px(12.5))
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                     .child(div().text_color(gpui_kit::rgb(palette.text)).child(prompt))
                     .child(
                         div()
@@ -1362,7 +1628,7 @@ impl Render for AiPane {
                         div()
                             .absolute()
                             .top(px(44.))
-                            .left_2()
+                            .right_2()
                             .child(crate::ui::popover_enter(
                                 confirm_card,
                                 "ai-delete-confirm-enter",
