@@ -2583,8 +2583,14 @@ const BACKGROUND_CODE_HIGHLIGHT_BYTES: usize = 8 * 1024;
 #[cfg(feature = "gpui-pre")]
 #[derive(Default)]
 struct CodeRenderChunks {
-    snapshot: Option<(Arc<CodeStyles>, usize)>,
-    chunks: Vec<gpui::StyledTextChunk>,
+    chunks: Vec<Option<CodeRenderChunk>>,
+}
+
+#[cfg(feature = "gpui-pre")]
+struct CodeRenderChunk {
+    styles: Arc<CodeStyles>,
+    styled_end: usize,
+    layout: gpui::StyledTextChunk,
 }
 
 #[cfg(feature = "gpui-pre")]
@@ -2594,55 +2600,74 @@ impl CodeRenderChunks {
         code: &str,
         styles: Arc<CodeStyles>,
         styled_end: usize,
-    ) -> Vec<gpui::StyledTextChunk> {
+    ) -> (Vec<gpui::StyledTextChunk>, bool) {
         const LINES_PER_CHUNK: usize = 64;
-        let previous = self.snapshot.as_ref();
-        let same_styles = previous.is_some_and(|(styles_before, _)| Arc::ptr_eq(styles_before, &styles));
         // Each separator already occupies one byte in the complete Inline's
         // text. Leave it out of the chunks so it does not add a blank row.
-        let ends = code
+        let mut start = 0;
+        let ranges: Vec<_> = code
             .match_indices('\n')
             .skip(LINES_PER_CHUNK - 1)
             .step_by(LINES_PER_CHUNK)
             .map(|(offset, _)| offset)
-            .chain([code.len()]);
-        let mut start = 0;
-        let mut count = 0;
-        for (ix, end) in ends.enumerate() {
-            let text = &code[start..end];
-            let limit = end.min(styled_end);
-            let old_chunk = self.chunks.get(ix);
-            let old_source = old_chunk.map(|chunk| chunk.source());
-            let unchanged = old_source.is_some_and(|(old, _)| old == text);
-            let styles_unchanged = same_styles
-                && previous.is_some_and(|(_, old_end)| end.min(*old_end) == limit);
-            if !unchanged || !styles_unchanged {
-                let first = styles.partition_point(|(range, _)| range.end <= start);
-                let styles = styles[first..]
-                    .iter()
-                    .take_while(|(range, _)| range.start < limit)
-                    .filter_map(|(range, style)| {
-                        let low = range.start.max(start);
-                        let high = range.end.min(limit);
-                        (low < high).then(|| (low - start..high - start, *style))
-                    });
-                if !unchanged
-                    || !old_source.is_some_and(|(_, old)| old.iter().cloned().eq(styles.clone()))
-                {
-                    let chunk = gpui::StyledTextChunk::new(SharedString::new(text), styles.collect());
-                    if let Some(old) = self.chunks.get_mut(ix) {
-                        *old = chunk;
-                    } else {
-                        self.chunks.push(chunk);
-                    }
-                }
+            .chain([code.len()])
+            .map(|end| {
+                let range = start..end;
+                start = end + 1;
+                range
+            })
+            .collect();
+        self.chunks.resize_with(ranges.len(), || None);
+
+        // A large highlight result may arrive in a single update. Budget the
+        // reshaping of already displayed text, starting where the chat follows
+        // the stream. Newly streamed text always enters the current frame.
+        let mut may_restyle = true;
+        let mut pending = false;
+        for (range, slot) in ranges.into_iter().zip(&mut self.chunks).rev() {
+            let text = &code[range.clone()];
+            let limit = styled_end.clamp(range.start, range.end);
+            let same_text = slot.as_ref().is_some_and(|old| old.layout.source().0 == text);
+            if same_text
+                && slot.as_ref().is_some_and(|old| {
+                    old.styled_end == limit && Arc::ptr_eq(&old.styles, &styles)
+                })
+            {
+                continue;
             }
-            start = end + 1;
-            count = ix + 1;
+            let first = styles.partition_point(|(mark, _)| mark.end <= range.start);
+            let chunk_styles = styles[first..]
+                .iter()
+                .take_while(|(mark, _)| mark.start < limit)
+                .filter_map(|(mark, style)| {
+                    let start = mark.start.max(range.start);
+                    let end = mark.end.min(limit);
+                    (start < end).then(|| (start - range.start..end - range.start, *style))
+                });
+            if let Some(old) = slot.as_mut().filter(|_| same_text) {
+                if old.layout.source().1.iter().cloned().eq(chunk_styles.clone()) {
+                    old.styles = styles.clone();
+                    old.styled_end = limit;
+                    continue;
+                }
+                if !may_restyle {
+                    pending = true;
+                    continue;
+                }
+                may_restyle = false;
+            }
+            *slot = Some(CodeRenderChunk {
+                layout: gpui::StyledTextChunk::new(SharedString::new(text), chunk_styles.collect()),
+                styles: styles.clone(),
+                styled_end: limit,
+            });
         }
-        self.chunks.truncate(count);
-        self.snapshot = Some((styles, styled_end));
-        self.chunks.clone()
+        let layouts = self
+            .chunks
+            .iter()
+            .map(|slot| slot.as_ref().expect("rendered code chunk").layout.clone())
+            .collect();
+        (layouts, pending)
     }
 }
 
@@ -2940,9 +2965,13 @@ impl CodeBlock {
             && fades.is_empty())
         .then(|| {
             let id = block_element_id("codeblock-chunks", self.span, options.ix);
-            window
+            let (chunks, pending) = window
                 .use_keyed_state(id, cx, |_, _| CodeRenderChunks::default())
-                .update(cx, |chunks, _| chunks.update(&code, highlights.clone(), styled_end))
+                .update(cx, |chunks, _| chunks.update(&code, highlights.clone(), styled_end));
+            if pending {
+                window.request_animation_frame();
+            }
+            chunks
         });
         let mut inline_highlights = Vec::new();
         #[cfg(feature = "gpui-pre")]

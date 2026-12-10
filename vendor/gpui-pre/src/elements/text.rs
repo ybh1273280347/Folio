@@ -7,7 +7,7 @@ use crate::{
 };
 use anyhow::Context as _;
 use gpui_util::ResultExt;
-use itertools::Itertools;
+use itertools::{Either, Itertools};
 use smallvec::SmallVec;
 use std::{
     borrow::Cow,
@@ -537,6 +537,27 @@ struct StyledTextChunkInner {
 
 type ShapedLines = SmallVec<[Arc<WrappedLine>; 1]>;
 
+#[derive(Clone)]
+enum LayoutLines {
+    Plain(SmallVec<[WrappedLine; 1]>),
+    Chunked(ShapedLines),
+}
+
+impl Default for LayoutLines {
+    fn default() -> Self {
+        Self::Plain(SmallVec::new())
+    }
+}
+
+impl LayoutLines {
+    fn iter(&self) -> impl Iterator<Item = &WrappedLine> {
+        match self {
+            Self::Plain(lines) => Either::Left(lines.iter()),
+            Self::Chunked(lines) => Either::Right(lines.iter().map(Arc::as_ref)),
+        }
+    }
+}
+
 #[derive(PartialEq)]
 struct ChunkGeometry {
     style: TextStyle,
@@ -709,7 +730,7 @@ enum TextPaintPass {
 
 struct TextLayoutInner {
     len: usize,
-    lines: ShapedLines,
+    lines: LayoutLines,
     line_height: Pixels,
     wrap_width: Option<Pixels>,
     truncate_width: Option<Pixels>,
@@ -877,12 +898,15 @@ impl TextMeasure {
             window
                 .text_system()
                 .shape_text(text, font_size, &runs, wrap_width, text_style.line_clamp)
-                .map(|lines| lines.into_iter().map(Arc::new).collect::<ShapedLines>())
+                .map(LayoutLines::Plain)
         } else {
-            self.chunks.iter().try_fold(ShapedLines::new(), |mut lines, chunk| {
-                lines.extend(chunk.shape(self, wrap_width, window)?);
-                Ok(lines)
-            })
+            self.chunks
+                .iter()
+                .try_fold(ShapedLines::new(), |mut lines, chunk| {
+                    lines.extend(chunk.shape(self, wrap_width, window)?);
+                    Ok(lines)
+                })
+                .map(LayoutLines::Chunked)
         };
         let (lines, len) = shaped
             .log_err()
@@ -890,7 +914,7 @@ impl TextMeasure {
             .unwrap_or_default();
 
         let mut size: Size<Pixels> = Size::default();
-        for line in &lines {
+        for line in lines.iter() {
             let line_size = line.size(line_height);
             size.height += line_size.height;
             size.width = size.width.max(line_size.width).ceil();
@@ -1016,7 +1040,7 @@ impl TextLayout {
         let line_height = element_state.line_height;
         let mut line_origin = bounds.origin;
         let text_style = window.text_style();
-        for line in &element_state.lines {
+        for line in element_state.lines.iter() {
             if matches!(pass, TextPaintPass::All | TextPaintPass::Background) {
                 line.paint_background(
                     line_origin,
@@ -1061,7 +1085,7 @@ impl TextLayout {
         let line_height = element_state.line_height;
         let mut line_origin = bounds.origin;
         let mut line_start_ix = 0;
-        for line in &element_state.lines {
+        for line in element_state.lines.iter() {
             let line_bottom = line_origin.y + line.size(line_height).height;
             if position.y > line_bottom {
                 line_origin.y = line_bottom;
@@ -1092,7 +1116,7 @@ impl TextLayout {
         let mut line_origin = bounds.origin;
         let mut line_start_ix = 0;
 
-        for line in &element_state.lines {
+        for line in element_state.lines.iter() {
             let line_end_ix = line_start_ix + line.len();
             if index < line_start_ix {
                 break;
@@ -1117,7 +1141,7 @@ impl TextLayout {
             .expect("measurement has not been performed");
         let mut line_start_ix = 0;
 
-        for line in &element_state.lines {
+        for line in element_state.lines.iter() {
             let line_end_ix = line_start_ix + line.len();
             if index < line_start_ix {
                 break;
