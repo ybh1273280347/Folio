@@ -1285,7 +1285,7 @@ impl AiPane {
             };
 
         let card = crate::ui::popover_card("ai-history-popover")
-            .w(px(304.))
+            .w(px(256.))
             .font_family(ui_font)
             .text_size(px(font_size))
             .flex()
