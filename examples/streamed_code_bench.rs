@@ -2,16 +2,82 @@
 //! Measures CPU time for a native GPUI draw after each parsed append.
 
 use std::{
+    cell::Cell,
     fmt::Write as _,
-    time::{Duration, Instant},
+    future::poll_fn,
+    rc::Rc,
+    task::{Poll, Waker},
+    time::Instant,
 };
 
 use gpui_kit::{
-    base::text::{TextView, TextViewState},
+    base::text::{RenderedText, TextView, TextViewState},
     *,
 };
 
 struct Reply(Entity<TextViewState>);
+
+async fn append(state: &Entity<TextViewState>, chunk: &str, cx: &mut AsyncApp) -> RenderedText {
+    let pending = Rc::new(Cell::<Option<Waker>>::new(None));
+    let _subscription = cx.update(|cx| {
+        let pending = pending.clone();
+        cx.observe(state, move |_, _| {
+            if let Some(waker) = pending.take() {
+                waker.wake();
+            }
+        })
+    });
+    state.update(cx, |state, cx| state.push_str(chunk, cx));
+    poll_fn(|task| {
+        let rendered = state.read_with(cx, |state, _| state.rendered_text());
+        if rendered.source().ends_with(chunk) {
+            Poll::Ready(rendered)
+        } else {
+            pending.set(Some(task.waker().clone()));
+            Poll::Pending
+        }
+    })
+    .await
+}
+
+async fn verify_streaming(cx: &mut AsyncApp) {
+    let late =
+        cx.update(|cx| cx.new(|cx| TextViewState::markdown("[guide] works.\n\nMore text.", cx)));
+    let ready = append(&late, " More still.", cx).await;
+    assert!(ready.as_str().contains("[guide] works."));
+    let ready = append(&late, "\n\n[guide]: https://example.com/guide\n", cx).await;
+    assert!(ready.as_str().contains("guide works."));
+    assert!(!ready.as_str().contains("[guide] works."));
+
+    let early = cx.update(|cx| {
+        cx.new(|cx| TextViewState::markdown("[guide]: https://example.com/guide\n\nMore text.", cx))
+    });
+    let ready = append(&early, " More still.", cx).await;
+    assert!(ready.as_str().contains("More text. More still."));
+    let ready = append(&early, "\n\n[guide] works.\n", cx).await;
+    assert!(ready.as_str().contains("guide works."));
+    assert!(!ready.as_str().contains("[guide] works."));
+
+    let mut source = String::from("```rust\n");
+    source.push_str(&"let total = 0;\n".repeat(700));
+    let fenced = cx.update(|cx| cx.new(|cx| TextViewState::markdown("```rust\n", cx)));
+    append(&fenced, &source[8..], cx).await;
+    let ready = append(&fenced, "let 汉字 = 1;\n", cx).await;
+    let start = source.len();
+    let end = start + "let 汉字 = 1;".len();
+    let range = ready
+        .range_for_source(start..end)
+        .expect("code source range");
+    assert_eq!(&ready.as_str()[range], "let 汉字 = 1;");
+    let ready = append(&fenced, "``", cx).await;
+    assert!(ready.as_str().trim_end().ends_with("``"));
+    let ready = append(&fenced, "`\n\nThe block ended.\n", cx).await;
+    assert!(ready.as_str().trim_end().ends_with("The block ended."));
+    assert!(!ready.as_str().contains("``"));
+    println!(
+        "streamed Markdown verified: early and late links, UTF-8 code mapping, split closing fence"
+    );
+}
 
 impl Render for Reply {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
@@ -46,6 +112,13 @@ fn main() {
             cx,
             |_, cx| cx.new(|_| Reply(state.clone())),
         ).expect("open benchmark window");
+        if std::env::args().nth(1).as_deref() == Some("--verify") {
+            cx.spawn(async |cx| {
+                verify_streaming(cx).await;
+                cx.update(|cx| cx.quit());
+            }).detach();
+            return;
+        }
         let initial_lines = std::env::args().nth(1).map_or(1000, |arg| arg.parse().expect("initial line count"));
         cx.spawn(async move |cx| {
             let mut code = String::new();
@@ -53,6 +126,7 @@ fn main() {
                 writeln!(code, "    let value_{i} = parse_input({i}, \"example string for highlighting\");").unwrap();
             }
             let mut samples = Vec::new();
+            let mut parse_samples = Vec::new();
             for i in 0..121 {
                 let chunk = if i == 0 {
                     code.clone()
@@ -61,13 +135,9 @@ fn main() {
                 } else {
                     format!(" parse_input({i}, \"payload\");\n")
                 };
-                state.update(cx, |state, cx| state.push_str(&chunk, cx));
-                let expected = chunk.trim_end_matches('\n');
-                let deadline = Instant::now() + Duration::from_secs(5);
-                while !state.read_with(cx, |state, _| state.rendered_text().as_str().trim_end().ends_with(expected)) {
-                    assert!(Instant::now() < deadline, "streamed Markdown never reached chunk {i}");
-                    cx.background_executor().timer(Duration::from_millis(1)).await;
-                }
+                let parse_start = Instant::now();
+                append(&state, &chunk, cx).await;
+                let parse_elapsed = parse_start.elapsed();
                 let elapsed = window.update(cx, |_, window, cx| {
                     let start = Instant::now();
                     window.refresh();
@@ -76,11 +146,14 @@ fn main() {
                 }).unwrap();
                 if i > 0 {
                     samples.push(elapsed.as_secs_f64() * 1000.);
+                    parse_samples.push(parse_elapsed.as_secs_f64() * 1000.);
                 }
             }
             samples.sort_by(f64::total_cmp);
-            println!("language={language} initial_lines={initial_lines} samples={} draw_p50_ms={:.3} draw_p95_ms={:.3} draw_max_ms={:.3}",
-                samples.len(), samples[samples.len() / 2], samples[samples.len() * 95 / 100], samples[samples.len() - 1]);
+            parse_samples.sort_by(f64::total_cmp);
+            let p95 = samples.len() * 95 / 100;
+            println!("language={language} initial_lines={initial_lines} samples={} draw_p50_ms={:.3} draw_p95_ms={:.3} draw_max_ms={:.3} append_to_parse_p95_ms={:.3}",
+                samples.len(), samples[samples.len() / 2], samples[p95], samples[samples.len() - 1], parse_samples[p95]);
             cx.update(|cx| cx.quit());
         }).detach();
     });

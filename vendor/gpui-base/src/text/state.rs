@@ -1210,6 +1210,7 @@ impl Render for TextViewState {
         let node_cx = NodeContext {
             offset: self.parsed_content.node_cx.offset,
             link_refs: self.parsed_content.node_cx.link_refs.clone(),
+            has_reference_definitions: false,
             style: self.text_view_style.clone(),
             code_block_actions: self.code_block_actions.clone(),
             code_block_highlighter: self.code_block_highlighter.clone(),
@@ -1309,6 +1310,7 @@ impl Render for TextViewState {
 pub(crate) struct ParsedContent {
     pub(crate) document: ParsedDocument,
     pub(crate) node_cx: node::NodeContext,
+    reparsed_prefix: bool,
 }
 
 struct UpdateFuture {
@@ -1344,13 +1346,15 @@ impl Future for UpdateFuture {
                         merge_pending_options(&mut options, self.rx.as_ref().get_ref());
 
                     let res = parse_content(self.format, self.content.clone(), &options);
+                    let reparsed_prefix = res.as_ref().is_ok_and(|content| content.reparsed_prefix);
                     if let Ok(content) = &res {
                         self.content = content.clone();
                     }
                     _ = self.tx_result.try_send(ParsedUpdate {
                         revision: options.revision,
-                        full_parse: !options.append,
-                        selection_compatible: options.mode == ParseMode::Compatible,
+                        full_parse: !options.append || reparsed_prefix,
+                        selection_compatible: options.mode == ParseMode::Compatible
+                            && !reparsed_prefix,
                         baseline_ack: options.mode == ParseMode::BaselineAck,
                         result: res,
                     });
@@ -1447,38 +1451,88 @@ fn parse_content(
         })
         .flatten();
 
-    let mut source = String::new();
-    let mut previous_tail = None;
-    if let Some(span) = last_span {
-        previous_tail = Arc::make_mut(&mut content.document.blocks).pop();
-        node_cx.offset = span.start;
-        source.push_str(&content.document.source[span.start..]);
-        source.push_str(&options.pending_text);
+    let old_source = if options.append {
+        content.document.source.clone()
     } else {
-        if options.append {
-            node_cx.offset = content.document.source.len();
+        SharedString::default()
+    };
+    let mut source = String::with_capacity(old_source.len() + options.pending_text.len());
+    source.push_str(&old_source);
+    source.push_str(&options.pending_text);
+    let tail_start = if options.append {
+        last_span.map_or(old_source.len(), |span| span.start)
+    } else {
+        0
+    };
+    node_cx.offset = tail_start;
+
+    if options.append
+        && format == TextViewFormat::Markdown
+        && let Some(BlockNode::CodeBlock(previous)) = content.document.blocks.last()
+        && let Some(mut block) =
+            format::markdown::append_open_fence(&source, old_source.len(), previous, &mut node_cx)
+    {
+        if let BlockNode::CodeBlock(current) = &mut block {
+            current.continue_streaming_from(previous);
         }
-        source.push_str(&options.pending_text);
+        *Arc::make_mut(&mut content.document.blocks)
+            .last_mut()
+            .expect("previous code block") = block;
+        content.document.source = source.into();
+        content.reparsed_prefix = false;
+        return Ok(content);
     }
 
+    // A reference is only recognized by MDAST if its definition was visible
+    // in the same parse. A newly parsed definition may also change old
+    // paragraphs. Unrelated appends still only parse the tail.
+    if format == TextViewFormat::Markdown
+        && content.node_cx.has_reference_definitions
+        && source[tail_start..].contains('[')
+    {
+        node_cx.offset = 0;
+    }
     let mut new_document = match format {
-        TextViewFormat::Markdown => format::markdown::parse(&source, &mut node_cx),
-        TextViewFormat::Html => format::html::parse(&source, &mut node_cx),
+        TextViewFormat::Markdown => format::markdown::parse(&source[node_cx.offset..], &mut node_cx),
+        TextViewFormat::Html => format::html::parse(&source[node_cx.offset..], &mut node_cx),
     }?;
+    if node_cx.offset > 0 && node_cx.has_reference_definitions {
+        node_cx.offset = 0;
+        node_cx.link_refs.clear();
+        new_document = format::markdown::parse(&source, &mut node_cx)?;
+    }
 
-    if options.append {
+    content.reparsed_prefix = tail_start > 0 && node_cx.offset == 0;
+    if options.append && !content.reparsed_prefix {
+        let previous_tail =
+            last_span.and_then(|_| Arc::make_mut(&mut content.document.blocks).pop());
         if let Some(BlockNode::CodeBlock(previous)) = previous_tail
             && let Some(BlockNode::CodeBlock(current)) =
                 Arc::make_mut(&mut new_document.blocks).first_mut()
         {
             current.continue_streaming_from(&previous);
         }
-        content.document.source =
-            format!("{}{}", content.document.source, options.pending_text).into();
+        if let Some(BlockNode::CodeBlock(current)) =
+            Arc::make_mut(&mut new_document.blocks).last_mut()
+        {
+            current.prepare_streaming_highlights();
+        }
+        content.document.source = source.into();
         Arc::make_mut(&mut content.document.blocks)
             .extend(Arc::unwrap_or_clone(new_document.blocks));
+        content.node_cx.has_reference_definitions |= node_cx.has_reference_definitions;
+        if tail_start == 0 {
+            content.node_cx = node_cx;
+        }
     } else {
+        if options.mode == ParseMode::Compatible
+            && let Some(BlockNode::CodeBlock(current)) =
+                Arc::make_mut(&mut new_document.blocks).last_mut()
+        {
+            current.prepare_streaming_highlights();
+        }
         content.document = new_document;
+        content.node_cx = node_cx;
     }
 
     Ok(content)

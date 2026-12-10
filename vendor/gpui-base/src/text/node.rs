@@ -2674,6 +2674,10 @@ impl CodeBlock {
         }
     }
 
+    pub(super) fn prepare_streaming_highlights(&mut self) {
+        self.stream_highlights.get_or_insert_with(Default::default);
+    }
+
     #[cfg(test)]
     pub(crate) fn set_selection(&self, selection: Range<usize>) {
         if let Ok(mut state) = self.state.lock() {
@@ -2967,6 +2971,7 @@ pub(crate) struct NodeContext {
     /// Used for incremental updates.
     pub(crate) offset: usize,
     pub(crate) link_refs: HashMap<SharedString, LinkMark>,
+    pub(super) has_reference_definitions: bool,
     pub(crate) style: Arc<TextViewStyle>,
     pub(crate) code_block_actions: Option<Arc<CodeBlockActionsFn>>,
     pub(crate) code_block_highlighter: Option<Arc<CodeBlockHighlighterFn>>,
