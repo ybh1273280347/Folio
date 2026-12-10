@@ -2,7 +2,7 @@
 //! Measures CPU time for a native GPUI draw after each parsed append.
 
 use std::{
-    cell::Cell,
+    cell::{Cell, RefCell},
     fmt::Write as _,
     future::poll_fn,
     rc::Rc,
@@ -16,6 +16,74 @@ use gpui_kit::{
 };
 
 struct Reply(Entity<TextViewState>);
+
+struct LayoutComparison {
+    text: SharedString,
+    chunks: Vec<StyledTextChunk>,
+    layouts: Rc<RefCell<(TextLayout, TextLayout)>>,
+    width: Pixels,
+}
+
+impl Render for LayoutComparison {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        let whole = StyledText::new(self.text.clone());
+        let chunked = StyledText::new(self.text.clone()).with_chunks(self.chunks.clone());
+        self.layouts
+            .replace((whole.layout().clone(), chunked.layout().clone()));
+        div()
+            .flex()
+            .flex_col()
+            .w(self.width)
+            .child(whole)
+            .child(chunked)
+    }
+}
+
+fn verify_chunk_layout(window: AnyWindowHandle, cx: &mut AsyncApp) {
+    let first = "let statement = call(漢字, \"A long line to wrap across this narrow panel\");";
+    let last = "let tail = 1;\n";
+    let text: SharedString = format!("{first}\n{last}").into();
+    let boundary = first.len() + 1;
+    window
+        .update(cx, |_, window, cx| {
+            let layouts = Rc::new(RefCell::new((TextLayout::default(), TextLayout::default())));
+            let comparison = window.replace_root(cx, |_, _| LayoutComparison {
+                text,
+                chunks: vec![
+                    StyledTextChunk::new(first.into(), vec![]),
+                    StyledTextChunk::new(last.into(), vec![]),
+                ],
+                layouts: layouts.clone(),
+                width: px(150.),
+            });
+            window.refresh();
+            window.draw(cx).clear(cx);
+            {
+                let layouts = layouts.borrow();
+                assert_eq!(layouts.0.bounds().size, layouts.1.bounds().size);
+                assert_eq!(
+                    layouts.0.position_for_index(boundary).unwrap() - layouts.0.bounds().origin,
+                    layouts.1.position_for_index(boundary).unwrap() - layouts.1.bounds().origin,
+                );
+            }
+            comparison.update(cx, |view, cx| {
+                view.width = px(255.);
+                cx.notify();
+            });
+            window.refresh();
+            window.draw(cx).clear(cx);
+            let layouts = layouts.borrow();
+            assert_eq!(layouts.0.bounds().size, layouts.1.bounds().size);
+            let offset = point(px(1.), px(1.));
+            let whole = layouts.0.position_for_index(boundary).unwrap() + offset;
+            let chunked = layouts.1.position_for_index(boundary).unwrap() + offset;
+            assert_eq!(
+                layouts.0.index_for_position(whole),
+                layouts.1.index_for_position(chunked),
+            );
+        })
+        .expect("draw chunked and whole text");
+}
 
 async fn append(state: &Entity<TextViewState>, chunk: &str, cx: &mut AsyncApp) -> RenderedText {
     let pending = Rc::new(Cell::<Option<Waker>>::new(None));
@@ -113,8 +181,10 @@ fn main() {
             |_, cx| cx.new(|_| Reply(state.clone())),
         ).expect("open benchmark window");
         if std::env::args().nth(1).as_deref() == Some("--verify") {
-            cx.spawn(async |cx| {
+            cx.spawn(async move |cx| {
                 verify_streaming(cx).await;
+                verify_chunk_layout(window, cx);
+                println!("chunked GPUI layout verified at two widths, including the byte offset across a chunk boundary");
                 cx.update(|cx| cx.quit());
             }).detach();
             return;
@@ -127,6 +197,7 @@ fn main() {
             }
             let mut samples = Vec::new();
             let mut parse_samples = Vec::new();
+            let mut slowest = (0, 0.);
             for i in 0..121 {
                 let chunk = if i == 0 {
                     code.clone()
@@ -145,15 +216,19 @@ fn main() {
                     start.elapsed()
                 }).unwrap();
                 if i > 0 {
-                    samples.push(elapsed.as_secs_f64() * 1000.);
+                    let draw_ms = elapsed.as_secs_f64() * 1000.;
+                    if draw_ms > slowest.1 {
+                        slowest = (i, draw_ms);
+                    }
+                    samples.push(draw_ms);
                     parse_samples.push(parse_elapsed.as_secs_f64() * 1000.);
                 }
             }
             samples.sort_by(f64::total_cmp);
             parse_samples.sort_by(f64::total_cmp);
             let p95 = samples.len() * 95 / 100;
-            println!("language={language} initial_lines={initial_lines} samples={} draw_p50_ms={:.3} draw_p95_ms={:.3} draw_max_ms={:.3} append_to_parse_p95_ms={:.3}",
-                samples.len(), samples[samples.len() / 2], samples[p95], samples[samples.len() - 1], parse_samples[p95]);
+            println!("language={language} initial_lines={initial_lines} samples={} draw_p50_ms={:.3} draw_p95_ms={:.3} draw_max_ms={:.3} slowest_chunk={} append_to_parse_p95_ms={:.3}",
+                samples.len(), samples[samples.len() / 2], samples[p95], slowest.1, slowest.0, parse_samples[p95]);
             cx.update(|cx| cx.quit());
         }).detach();
     });

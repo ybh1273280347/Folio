@@ -2565,8 +2565,10 @@ pub struct CodeBlock {
 
 struct CachedCodeBlockHighlights {
     highlighter: Arc<CodeBlockHighlighterFn>,
-    styles: Vec<(Range<usize>, HighlightStyle)>,
+    styles: Arc<CodeStyles>,
 }
+
+type CodeStyles = [(Range<usize>, HighlightStyle)];
 
 // Syntax highlighting is independent of Markdown parsing and of layout. Keep
 // one job per growing block; a frame after completion picks up the newest code.
@@ -2577,6 +2579,72 @@ struct StreamCodeHighlights {
 }
 
 const BACKGROUND_CODE_HIGHLIGHT_BYTES: usize = 8 * 1024;
+
+#[cfg(feature = "gpui-pre")]
+#[derive(Default)]
+struct CodeRenderChunks {
+    snapshot: Option<(Arc<CodeStyles>, usize)>,
+    chunks: Vec<gpui::StyledTextChunk>,
+}
+
+#[cfg(feature = "gpui-pre")]
+impl CodeRenderChunks {
+    fn update(
+        &mut self,
+        code: &str,
+        styles: Arc<CodeStyles>,
+        styled_end: usize,
+    ) -> Vec<gpui::StyledTextChunk> {
+        const LINES_PER_CHUNK: usize = 64;
+        let previous = self.snapshot.as_ref();
+        let same_styles = previous.is_some_and(|(styles_before, _)| Arc::ptr_eq(styles_before, &styles));
+        // Each separator already occupies one byte in the complete Inline's
+        // text. Leave it out of the chunks so it does not add a blank row.
+        let ends = code
+            .match_indices('\n')
+            .skip(LINES_PER_CHUNK - 1)
+            .step_by(LINES_PER_CHUNK)
+            .map(|(offset, _)| offset)
+            .chain([code.len()]);
+        let mut start = 0;
+        let mut count = 0;
+        for (ix, end) in ends.enumerate() {
+            let text = &code[start..end];
+            let limit = end.min(styled_end);
+            let old_chunk = self.chunks.get(ix);
+            let old_source = old_chunk.map(|chunk| chunk.source());
+            let unchanged = old_source.is_some_and(|(old, _)| old == text);
+            let styles_unchanged = same_styles
+                && previous.is_some_and(|(_, old_end)| end.min(*old_end) == limit);
+            if !unchanged || !styles_unchanged {
+                let first = styles.partition_point(|(range, _)| range.end <= start);
+                let styles = styles[first..]
+                    .iter()
+                    .take_while(|(range, _)| range.start < limit)
+                    .filter_map(|(range, style)| {
+                        let low = range.start.max(start);
+                        let high = range.end.min(limit);
+                        (low < high).then(|| (low - start..high - start, *style))
+                    });
+                if !unchanged
+                    || !old_source.is_some_and(|(_, old)| old.iter().cloned().eq(styles.clone()))
+                {
+                    let chunk = gpui::StyledTextChunk::new(SharedString::new(text), styles.collect());
+                    if let Some(old) = self.chunks.get_mut(ix) {
+                        *old = chunk;
+                    } else {
+                        self.chunks.push(chunk);
+                    }
+                }
+            }
+            start = end + 1;
+            count = ix + 1;
+        }
+        self.chunks.truncate(count);
+        self.snapshot = Some((styles, styled_end));
+        self.chunks.clone()
+    }
+}
 
 impl std::fmt::Debug for CachedCodeBlockHighlights {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -2703,7 +2771,7 @@ impl CodeBlock {
     fn highlighted_styles(
         &self,
         highlighter: &Arc<CodeBlockHighlighterFn>,
-    ) -> Vec<(Range<usize>, HighlightStyle)> {
+    ) -> Arc<CodeStyles> {
         if let Ok(cache) = self.highlight_cache.lock()
             && let Some(cache) = cache.as_ref()
             && Arc::ptr_eq(&cache.highlighter, highlighter)
@@ -2715,7 +2783,7 @@ impl CodeBlock {
         let styles = highlighter(self)
             .into_iter()
             .filter(|(range, _)| range.start <= range.end && range.end <= code_len)
-            .collect::<Vec<_>>();
+            .collect::<Arc<CodeStyles>>();
         if let Ok(mut cache) = self.highlight_cache.lock() {
             *cache = Some(CachedCodeBlockHighlights {
                 highlighter: highlighter.clone(),
@@ -2730,21 +2798,17 @@ impl CodeBlock {
         highlighter: &Arc<CodeBlockHighlighterFn>,
         window: &Window,
         cx: &App,
-    ) -> Vec<(Range<usize>, InlineHighlight)> {
+    ) -> (Arc<CodeStyles>, usize) {
         let code = self.code();
         let Some(stream) = self.stream_highlights.as_ref().filter(|_| {
             code.len() >= BACKGROUND_CODE_HIGHLIGHT_BYTES && self.lang.is_some()
         }) else {
-            return self
-                .highlighted_styles(highlighter)
-                .into_iter()
-                .map(|(range, style)| (range, style.into()))
-                .collect();
+            return (self.highlighted_styles(highlighter), code.len());
         };
 
         let mut state = stream.lock().expect("stream highlights lock");
         let mut complete = false;
-        let mut highlights = Vec::new();
+        let mut highlights = (Arc::default(), 0);
         if let Some((source, cached)) = &state.ready
             && Arc::ptr_eq(&cached.highlighter, highlighter)
             && code.starts_with(source.as_ref())
@@ -2756,10 +2820,7 @@ impl CodeBlock {
             } else {
                 source.rfind('\n').map_or(0, |i| i + 1)
             };
-            highlights.extend(cached.styles.iter().filter_map(|(range, style)| {
-                let limit = range.end.min(end);
-                (range.start < limit).then(|| (range.start..limit, (*style).into()))
-            }));
+            highlights = (cached.styles.clone(), end);
         }
 
         if !complete && !state.running {
@@ -2866,6 +2927,49 @@ impl CodeBlock {
                     .child(lang)
             });
 
+        let code = self.code();
+        let (highlights, styled_end) = node_cx
+            .code_block_highlighter
+            .as_ref()
+            .map(|highlighter| self.render_highlights(highlighter, window, cx))
+            .unwrap_or_default();
+        let fades = node_cx.stream_fades(leaf_key);
+        #[cfg(feature = "gpui-pre")]
+        let chunks = (self.stream_highlights.is_some()
+            && code.len() >= BACKGROUND_CODE_HIGHLIGHT_BYTES
+            && fades.is_empty())
+        .then(|| {
+            let id = block_element_id("codeblock-chunks", self.span, options.ix);
+            window
+                .use_keyed_state(id, cx, |_, _| CodeRenderChunks::default())
+                .update(cx, |chunks, _| chunks.update(&code, highlights.clone(), styled_end))
+        });
+        let mut inline_highlights = Vec::new();
+        #[cfg(feature = "gpui-pre")]
+        let chunked = chunks.is_some();
+        #[cfg(not(feature = "gpui-pre"))]
+        let chunked = false;
+        if !chunked {
+            inline_highlights.extend(highlights.iter().filter_map(|(range, style)| {
+                let end = range.end.min(styled_end);
+                (range.start < end).then(|| (range.start..end, (*style).into()))
+            }));
+        }
+        let inline = Inline::new(
+            self.state.clone(),
+            vec![],
+            fade_highlights(inline_highlights, fades),
+            node_cx.link_click_handler.clone(),
+        )
+        .range_backgrounds(node_cx.range_backgrounds(leaf_key).to_vec())
+        .reveal(node_cx.reveal_at(leaf_key, 0, code.len()));
+        #[cfg(feature = "gpui-pre")]
+        let inline = if let Some(chunks) = chunks {
+            inline.with_code_chunks(chunks)
+        } else {
+            inline
+        };
+
         let block = div()
             .w_full()
             .min_w_0()
@@ -2884,23 +2988,7 @@ impl CodeBlock {
             .line_height(relative(1.6))
             .relative()
             .refine_style(&style.code_block())
-            .child(
-                Inline::new(
-                    self.state.clone(),
-                    vec![],
-                    fade_highlights(
-                        node_cx
-                            .code_block_highlighter
-                            .as_ref()
-                            .map(|highlighter| self.render_highlights(highlighter, window, cx))
-                            .unwrap_or_default(),
-                        node_cx.stream_fades(leaf_key),
-                    ),
-                    node_cx.link_click_handler.clone(),
-                )
-                .range_backgrounds(node_cx.range_backgrounds(leaf_key).to_vec())
-                .reveal(node_cx.reveal_at(leaf_key, 0, self.code().len())),
-            );
+            .child(inline);
         let actions = node_cx.code_block_actions.clone().map(|actions| {
             div()
                 .id("actions")
