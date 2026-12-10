@@ -1306,20 +1306,23 @@ impl ChatPane {
         self.scroll_glide_target = None;
     }
 
+    fn turn_scroll_offset(&self, item: usize) -> Option<f32> {
+        // ScrollHandle stores child bounds before applying the viewport's scroll offset.
+        let bounds = self.scroll.bounds_for_item(item)?;
+        Some(f32::from(self.scroll.bounds().top() + px(14.) - bounds.top()))
+    }
+
     pub(super) fn smooth_scroll_to_item(&mut self, item: usize, cx: &mut Context<Self>) {
         self.stick_to_bottom = false;
         let max_y = f32::from(self.scroll.max_offset().y).max(0.0);
         let current_y = f32::from(self.scroll.offset().y);
-        let Some(item_bounds) = self.scroll.bounds_for_item(item) else {
+        let Some(target_y) = self.turn_scroll_offset(item) else {
             self.cancel_scroll_glide();
             self.scroll.scroll_to_top_of_item(item);
             cx.notify();
             return;
         };
-        let view_top = f32::from(self.scroll.bounds().top());
-        let item_top = f32::from(item_bounds.top());
-        let top_inset = 14.0_f32;
-        let target_y = (current_y + (view_top + top_inset - item_top)).clamp(-max_y, 0.0);
+        let target_y = target_y.clamp(-max_y, 0.0);
         if (target_y - current_y).abs() <= 0.5 {
             self.cancel_scroll_glide();
             cx.notify();
@@ -1374,9 +1377,14 @@ impl ChatPane {
             self.scroll_glide_target = None;
             return;
         }
-        if self.scroll_glide_target == Some(ScrollGlideTarget::Bottom) {
+        let target = match self.scroll_glide_target {
+            Some(ScrollGlideTarget::Item(item)) => self.turn_scroll_offset(item),
+            Some(ScrollGlideTarget::Bottom) => Some(-max_y),
+            None => None,
+        };
+        if let Some(target) = target {
             self.scroll_glide
-                .to(current_y, -max_y, now, ScrollGlide::JUMP_DURATION);
+                .to(current_y, target.clamp(-max_y, 0.0), now, ScrollGlide::JUMP_DURATION);
         }
         let animate = !cx.reduce_motion();
         let (next_y, moving) = self.scroll_glide.step(current_y, -max_y, 0.0, now, animate);

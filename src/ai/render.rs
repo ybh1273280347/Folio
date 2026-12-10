@@ -124,8 +124,10 @@ impl ChatPane {
         ui_font: &SharedString,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let top = self.scroll.top_item();
-        let active = turns.partition_point(|turn| turn.item <= top).saturating_sub(1);
+        let offset = f32::from(self.scroll.offset().y);
+        let active = turns.partition_point(|turn| {
+            self.turn_scroll_offset(turn.item).is_some_and(|target| offset <= target + 0.5)
+        }).saturating_sub(1);
         let row_height = (typo.sm * 1.7).max(px(26.));
         let trigger_size = px(26.);
         let gap = px(6.);
