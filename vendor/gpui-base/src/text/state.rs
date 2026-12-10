@@ -1525,6 +1525,20 @@ fn parse_content(
             content.node_cx = node_cx;
         }
     } else {
+        // A newly arrived definition can force a full parse as the fence
+        // settles. Keep the code's independent highlight state in that parse.
+        if content.reparsed_prefix
+            && let Some(BlockNode::CodeBlock(previous)) = content.document.blocks.last()
+            && let Some(BlockNode::CodeBlock(current)) = Arc::make_mut(&mut new_document.blocks)
+                .iter_mut()
+                .find(|block| {
+                    block.span().zip(previous.span).is_some_and(|(current, previous)| {
+                        current.start == previous.start
+                    })
+                })
+        {
+            current.continue_streaming_from(previous);
+        }
         if options.mode == ParseMode::Compatible
             && let Some(BlockNode::CodeBlock(current)) =
                 Arc::make_mut(&mut new_document.blocks).last_mut()

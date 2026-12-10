@@ -2758,10 +2758,13 @@ impl CodeBlock {
     }
 
     pub(super) fn continue_streaming_from(&mut self, previous: &Self) {
+        let source = previous.code();
+        let complete_lines = source.rsplit_once('\n').map_or("", |(prefix, _)| prefix);
         if self.span.map(|span| span.start) == previous.span.map(|span| span.start)
             && self.lang == previous.lang
             && self.meta == previous.meta
-            && self.code().starts_with(previous.code().as_ref())
+            // Closing a fence may remove the last line of tentative backticks.
+            && self.code().starts_with(complete_lines)
         {
             self.stream_highlights = Some(previous.stream_highlights.clone().unwrap_or_default());
         }
@@ -2836,14 +2839,17 @@ impl CodeBlock {
         let mut highlights = (Arc::default(), 0);
         if let Some((source, cached)) = &state.ready
             && Arc::ptr_eq(&cached.highlighter, highlighter)
-            && code.starts_with(source.as_ref())
         {
             complete = source == &code;
             // The final line may have been only partly written in this result.
             let end = if complete {
                 source.len()
-            } else {
+            } else if code.starts_with(source.as_ref()) {
                 source.rfind('\n').map_or(0, |i| i + 1)
+            } else if source.starts_with(code.as_ref()) {
+                code.rfind('\n').map_or(0, |i| i + 1)
+            } else {
+                0
             };
             highlights = (cached.styles.clone(), end);
         }

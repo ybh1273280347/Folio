@@ -174,7 +174,7 @@ fn main() {
     gpui_kit::application().run(|cx| {
         gpui_kit::init(cx);
         let language = std::env::args().nth(2).unwrap_or_else(|| "rust".into());
-        let state = cx.new(|cx| TextViewState::markdown(&format!("Here is the implementation.\n\n```{language}\n"), cx));
+        let state = cx.new(|cx| TextViewState::markdown(&format!("Here is the [guide].\n\n```{language}\n"), cx));
         let (window, _) = gpui_kit::open_window(
             WindowOptions { focus: false, show: false, ..Default::default() },
             cx,
@@ -227,7 +227,17 @@ fn main() {
             samples.sort_by(f64::total_cmp);
             parse_samples.sort_by(f64::total_cmp);
             let p95 = samples.len() * 95 / 100;
-            println!("language={language} initial_lines={initial_lines} samples={} draw_p50_ms={:.3} draw_p95_ms={:.3} draw_max_ms={:.3} slowest_chunk={} append_to_parse_p95_ms={:.3}",
+            let settle = append(&state, "``", cx).await;
+            assert!(settle.as_str().trim_end().ends_with("``"));
+            let settled = append(&state, "`\n\n[guide]: https://example.com/guide\n", cx).await;
+            assert!(settled.as_str().starts_with("Here is the guide."));
+            let settled_draw = window.update(cx, |_, window, cx| {
+                let start = Instant::now();
+                window.refresh();
+                window.draw(cx).clear(cx);
+                start.elapsed().as_secs_f64() * 1000.
+            }).unwrap();
+            println!("language={language} initial_lines={initial_lines} samples={} draw_p50_ms={:.3} draw_p95_ms={:.3} draw_max_ms={:.3} slowest_chunk={} append_to_parse_p95_ms={:.3} settled_draw_ms={settled_draw:.3}",
                 samples.len(), samples[samples.len() / 2], samples[p95], slowest.1, slowest.0, parse_samples[p95]);
             cx.update(|cx| cx.quit());
         }).detach();
