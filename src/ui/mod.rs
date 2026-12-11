@@ -21,6 +21,7 @@ use gpui_kit::{
     *,
 };
 use std::borrow::Cow;
+use std::time::{Duration, Instant};
 
 pub fn init(cx: &mut App) {
     menu::init(cx);
@@ -29,11 +30,33 @@ pub fn init(cx: &mut App) {
 pub const TITLEBAR_HEIGHT: f32 = 40.0;
 pub const PANE_HEADER_HEIGHT: f32 = 36.0;
 pub const TAB_HEIGHT: f32 = 27.0;
+pub const SELECTION_ANIMATION_DURATION: Duration = Duration::from_millis(250);
 
 /// Quintic interpolation keeps velocity and acceleration continuous at both ends.
 pub fn smooth_selection_progress(progress: f32) -> f32 {
     let t = progress.clamp(0.0, 1.0);
     t * t * t * (t * (t * 6.0 - 15.0) + 10.0)
+}
+
+pub fn selection_bounds_at(
+    target: Bounds<Pixels>,
+    motion: Option<(Instant, Bounds<Pixels>)>,
+    now: Instant,
+) -> Bounds<Pixels> {
+    let Some((started, from)) = motion else {
+        return target;
+    };
+    let progress = (now.duration_since(started).as_secs_f32()
+        / SELECTION_ANIMATION_DURATION.as_secs_f32())
+    .min(1.0);
+    let eased = smooth_selection_progress(progress);
+    Bounds::new(
+        from.origin + (target.origin - from.origin) * eased,
+        size(
+            from.size.width + (target.size.width - from.size.width) * eased,
+            target.size.height,
+        ),
+    )
 }
 
 pub fn sans_font(family: &str) -> SharedString {

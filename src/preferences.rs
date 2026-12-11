@@ -23,9 +23,7 @@ use gpui_kit::{
     *,
 };
 use gpui_kit::component::scroll::ScrollableElement;
-use std::{cell::{Cell, RefCell}, rc::Rc, time::{Duration, Instant}};
-
-const TAB_SELECTION_DURATION: Duration = Duration::from_millis(220);
+use std::{cell::{Cell, RefCell}, rc::Rc, time::Instant};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum PreferencesTab {
@@ -45,19 +43,7 @@ struct TabSelection {
 
 impl TabSelection {
     fn bounds_at(&self, now: Instant) -> Bounds<Pixels> {
-        let Some((started, from)) = self.motion else {
-            return self.target;
-        };
-        let progress = (now.duration_since(started).as_secs_f32()
-            / TAB_SELECTION_DURATION.as_secs_f32()).min(1.0);
-        let eased = crate::ui::smooth_selection_progress(progress);
-        Bounds::new(
-            from.origin + (self.target.origin - from.origin) * eased,
-            size(
-                from.size.width + (self.target.size.width - from.size.width) * eased,
-                self.target.size.height,
-            ),
-        )
+        crate::ui::selection_bounds_at(self.target, self.motion, now)
     }
 }
 
@@ -2030,7 +2016,8 @@ impl Render for Preferences {
                             Some((now, previous.bounds_at(now)))
                         } else if previous.target == target {
                             previous.motion.filter(|(started, _)| {
-                                now.duration_since(*started) < TAB_SELECTION_DURATION
+                                now.duration_since(*started)
+                                    < crate::ui::SELECTION_ANIMATION_DURATION
                             })
                         } else {
                             None

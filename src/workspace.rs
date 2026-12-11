@@ -85,8 +85,6 @@ const SIDEBAR_COLLAPSE_THRESHOLD: f32 = 110.0;
 const SIDEBAR_PEEK_OPEN_DELAY_MS: u64 = 70;
 const SIDEBAR_PEEK_CLOSE_DELAY_MS: u64 = 130;
 const NETWORK_REAP_INTERVAL: Duration = Duration::from_secs(15);
-const PROJECT_SELECTION_DURATION: Duration = Duration::from_millis(220);
-
 struct ProjectSelection {
     visible_projects: Vec<String>,
     selected: String,
@@ -94,21 +92,22 @@ struct ProjectSelection {
     motion: Option<(Instant, Bounds<Pixels>)>,
 }
 
+struct DocumentTabSelection {
+    visible_tabs: Vec<String>,
+    selected: String,
+    target: Bounds<Pixels>,
+    motion: Option<(Instant, Bounds<Pixels>)>,
+}
+
+impl DocumentTabSelection {
+    fn bounds_at(&self, now: Instant) -> Bounds<Pixels> {
+        crate::ui::selection_bounds_at(self.target, self.motion, now)
+    }
+}
+
 impl ProjectSelection {
     fn bounds_at(&self, now: Instant) -> Bounds<Pixels> {
-        let Some((started, from)) = self.motion else {
-            return self.target;
-        };
-        let progress = (now.duration_since(started).as_secs_f32()
-            / PROJECT_SELECTION_DURATION.as_secs_f32()).min(1.0);
-        let eased = crate::ui::smooth_selection_progress(progress);
-        Bounds::new(
-            from.origin + (self.target.origin - from.origin) * eased,
-            size(
-                from.size.width + (self.target.size.width - from.size.width) * eased,
-                self.target.size.height,
-            ),
-        )
+        crate::ui::selection_bounds_at(self.target, self.motion, now)
     }
 }
 
@@ -268,6 +267,9 @@ pub struct Workspace {
     rag_sync: RagSyncState,
     projects: Projects,
     project_selection: Rc<RefCell<Option<ProjectSelection>>>,
+    tab_selection: Rc<RefCell<Option<DocumentTabSelection>>>,
+    tab_more_open: bool,
+    tab_more_scroll: ScrollHandle,
     project_menu: ProjectMenu,
     settings: AppSettings,
     backdrop: appearance::Backdrop,
@@ -418,6 +420,9 @@ impl Workspace {
             rag_sync: RagSyncState::default(),
             projects,
             project_selection: Rc::default(),
+            tab_selection: Rc::default(),
+            tab_more_open: false,
+            tab_more_scroll: ScrollHandle::new(),
             project_menu,
             settings,
             backdrop: appearance::Backdrop::default(),
@@ -497,6 +502,21 @@ impl Workspace {
         self.settings.sidebar_open = !self.settings.sidebar_open;
         self.persist_settings(cx);
         cx.notify();
+    }
+
+    pub(super) fn toggle_tab_more(&mut self, cx: &mut Context<Self>) {
+        self.tab_more_open = !self.tab_more_open;
+        if self.tab_more_open {
+            self.tab_more_scroll.set_offset(point(px(0.), px(0.)));
+        }
+        cx.notify();
+    }
+
+    pub(super) fn close_tab_more(&mut self, cx: &mut Context<Self>) {
+        if self.tab_more_open {
+            self.tab_more_open = false;
+            cx.notify();
+        }
     }
 
     fn can_peek_sidebar(&self) -> bool {
@@ -1468,7 +1488,8 @@ impl Render for Workspace {
                                         Some((now, previous.bounds_at(now)))
                                     } else if previous.target == target {
                                         previous.motion.filter(|(started, _)| {
-                                            now.duration_since(*started) < PROJECT_SELECTION_DURATION
+                                            now.duration_since(*started)
+                                                < crate::ui::SELECTION_ANIMATION_DURATION
                                         })
                                     } else {
                                         None
