@@ -22,6 +22,10 @@ use gpui_kit::{
     prelude::FluentBuilder,
     *,
 };
+use gpui_kit::component::scroll::ScrollableElement;
+use std::{cell::{Cell, RefCell}, rc::Rc, time::{Duration, Instant}};
+
+const TAB_SELECTION_DURATION: Duration = Duration::from_millis(220);
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum PreferencesTab {
@@ -31,6 +35,30 @@ pub enum PreferencesTab {
     Shortcuts,
     Terminal,
     Api,
+}
+
+struct TabSelection {
+    selected: PreferencesTab,
+    target: Bounds<Pixels>,
+    motion: Option<(Instant, Bounds<Pixels>)>,
+}
+
+impl TabSelection {
+    fn bounds_at(&self, now: Instant) -> Bounds<Pixels> {
+        let Some((started, from)) = self.motion else {
+            return self.target;
+        };
+        let progress = (now.duration_since(started).as_secs_f32()
+            / TAB_SELECTION_DURATION.as_secs_f32()).min(1.0);
+        let eased = crate::ui::smooth_selection_progress(progress);
+        Bounds::new(
+            from.origin + (self.target.origin - from.origin) * eased,
+            size(
+                from.size.width + (self.target.size.width - from.size.width) * eased,
+                self.target.size.height,
+            ),
+        )
+    }
 }
 
 /// A preference edit is relative to the panel's last published values. Layout
@@ -91,6 +119,7 @@ pub struct Preferences {
     settings: AppSettings,
     published_settings: AppSettings,
     tab: PreferencesTab,
+    tab_selection: Rc<RefCell<Option<TabSelection>>>,
     appearance_expanded: bool,
     recording: Option<&'static str>,
     focus: FocusHandle,
@@ -666,6 +695,7 @@ impl Preferences {
             published_settings: settings.clone(),
             settings,
             tab: PreferencesTab::Fonts,
+            tab_selection: Rc::default(),
             appearance_expanded: true,
             recording: None,
             focus: cx.focus_handle(),
@@ -1939,6 +1969,7 @@ fn choice_button(id: impl Into<ElementId>, label: &'static str, selected: bool) 
 impl Render for Preferences {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let ui_font_size = px(self.settings.interface_font_size as f32);
+        let selected_bounds = Rc::new(Cell::new(Bounds::default()));
         let nav_item = |id: &'static str,
                         tab: PreferencesTab,
                         icon_name: IconName,
@@ -1956,10 +1987,17 @@ impl Render for Preferences {
                 .cursor_pointer()
                 .text_size(ui_font_size)
                 .when(active, |s| {
-                    s.bg(rgb(0xe8e7e4))
-                        .font_semibold()
+                    let selected_bounds = selected_bounds.clone();
+                    s.font_semibold()
                         .text_color(rgb(0x1f2328))
-                        .active(|a| a.bg(rgb(0xdddcda)))
+                        .child(
+                            canvas(
+                                move |bounds, _, _| selected_bounds.set(bounds),
+                                |_, _, _, _| {},
+                            )
+                            .absolute()
+                            .inset_0(),
+                        )
                 })
                 .when(!active, |s| {
                     s.text_color(rgb(0x57606a))
@@ -1973,6 +2011,50 @@ impl Render for Preferences {
                     panel.recording = None;
                     cx.notify();
                 }))
+        };
+        let selection_layer = {
+            let selected_bounds = selected_bounds.clone();
+            let selection = self.tab_selection.clone();
+            let selected = self.tab;
+            canvas(
+                |_, _, _| (),
+                move |row, _, window, cx| {
+                    let mut target = selected_bounds.get();
+                    target.origin -= row.origin;
+                    let now = Instant::now();
+                    let mut state = selection.borrow_mut();
+                    let motion = state.as_ref().and_then(|previous| {
+                        if cx.reduce_motion() {
+                            None
+                        } else if previous.selected != selected {
+                            Some((now, previous.bounds_at(now)))
+                        } else if previous.target == target {
+                            previous.motion.filter(|(started, _)| {
+                                now.duration_since(*started) < TAB_SELECTION_DURATION
+                            })
+                        } else {
+                            None
+                        }
+                    });
+                    let next = TabSelection { selected, target, motion };
+                    let mut bounds = next.bounds_at(now);
+                    bounds.origin += row.origin;
+                    if next.motion.is_some() {
+                        window.request_animation_frame();
+                    }
+                    *state = Some(next);
+                    window.paint_quad(quad(
+                        bounds,
+                        Corners::all(px(6.)),
+                        rgb(0xe8e7e4),
+                        px(0.),
+                        transparent_black(),
+                        BorderStyle::Solid,
+                    ));
+                },
+            )
+            .absolute()
+            .inset_0()
         };
         let body = match self.tab {
             PreferencesTab::Fonts => self.render_fonts(cx),
@@ -2081,6 +2163,7 @@ impl Render for Preferences {
                 panel.changed(cx);
             }))
             .flex()
+            .h_full()
             .w_full()
             .min_h(px(460.))
             .gap_6()
@@ -2097,6 +2180,8 @@ impl Render for Preferences {
                     .pr_4()
                     .border_r_1()
                     .border_color(rgb(0xe8e7e3))
+                    .relative()
+                    .child(selection_layer)
                     .child(
                         div()
                             .px_2()
@@ -2146,15 +2231,19 @@ impl Render for Preferences {
             .child(
                 div()
                     .flex_1()
+                    .h_full()
                     .min_w_0()
-                    .flex()
-                    .flex_col()
-                    .gap_4()
-                    .child(body)
-                    .children(
-                        self.error
-                            .iter()
-                            .map(|error| div().text_color(rgb(0xa16b60)).child(error.clone())),
+                    .min_h_0()
+                    .overflow_y_scrollbar()
+                    .child(
+                        div()
+                            .pr_7()
+                            .child(body)
+                            .children(
+                                self.error
+                                    .iter()
+                                    .map(|error| div().text_color(rgb(0xa16b60)).child(error.clone())),
+                            ),
                     ),
             )
     }

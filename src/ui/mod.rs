@@ -30,6 +30,12 @@ pub const TITLEBAR_HEIGHT: f32 = 40.0;
 pub const PANE_HEADER_HEIGHT: f32 = 36.0;
 pub const TAB_HEIGHT: f32 = 27.0;
 
+/// Quintic interpolation keeps velocity and acceleration continuous at both ends.
+pub fn smooth_selection_progress(progress: f32) -> f32 {
+    let t = progress.clamp(0.0, 1.0);
+    t * t * t * (t * (t * 6.0 - 15.0) + 10.0)
+}
+
 pub fn sans_font(family: &str) -> SharedString {
     crate::model::sans_family(family).to_owned().into()
 }

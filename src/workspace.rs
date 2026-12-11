@@ -34,7 +34,7 @@ use crate::{
 use crate::ui::{FolioContextMenuExt, FolioDropdownMenuExt, FolioMenuItem};
 use gpui_kit::{
     assets::IconName,
-    base::{Easing, StyledExt, Transition, transition_with_status},
+    base::{Easing, Transition, transition_with_status},
     component::{
         button::{Button, ButtonVariants},
         progress::Progress,
@@ -85,7 +85,7 @@ const SIDEBAR_COLLAPSE_THRESHOLD: f32 = 110.0;
 const SIDEBAR_PEEK_OPEN_DELAY_MS: u64 = 70;
 const SIDEBAR_PEEK_CLOSE_DELAY_MS: u64 = 130;
 const NETWORK_REAP_INTERVAL: Duration = Duration::from_secs(15);
-const PROJECT_SELECTION_DURATION: Duration = Duration::from_millis(180);
+const PROJECT_SELECTION_DURATION: Duration = Duration::from_millis(220);
 
 struct ProjectSelection {
     visible_projects: Vec<String>,
@@ -101,7 +101,7 @@ impl ProjectSelection {
         };
         let progress = (now.duration_since(started).as_secs_f32()
             / PROJECT_SELECTION_DURATION.as_secs_f32()).min(1.0);
-        let eased = progress * progress * (3.0 - 2.0 * progress);
+        let eased = crate::ui::smooth_selection_progress(progress);
         Bounds::new(
             from.origin + (self.target.origin - from.origin) * eased,
             size(
@@ -2160,10 +2160,14 @@ impl Render for Workspace {
             && let Some(preferences) = self.preferences.clone()
         {
             let palette = crate::theme::palette();
+            let preferences_content_height =
+                (f32::from(window.viewport_size().height) * 0.92 - 56.).max(460.);
             let card = div()
                 .w(px(680.))
+                .h(px(preferences_content_height + 56.))
                 .max_h(relative(0.92))
                 .p_7()
+                .pr_0()
                 .rounded(px(12.))
                 .border_1()
                 .border_color(palette.card_border())
@@ -2182,8 +2186,8 @@ impl Render for Workspace {
                 .child(
                     div()
                         .id("preferences-content")
-                        .max_h(px(f32::from(window.viewport_size().height) * 0.92 - 56.))
-                        .overflow_y_scroll()
+                        .h(px(preferences_content_height))
+                        .min_h_0()
                         .child(preferences),
                 );
             app = app.child(
