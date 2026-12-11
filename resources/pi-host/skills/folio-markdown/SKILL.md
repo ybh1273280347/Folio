@@ -10,16 +10,18 @@ disable-model-invocation: false
 
 ## 基础格式
 
-标准 CommonMark / GFM 均可用：标题、列表、引用、`**粗体**`、`*斜体*`、行内 `` `code` ``、`~~删除线~~`、裸 URL 自动链接、任务列表 `- [ ]` / `- [x]`、脚注。
+标准 CommonMark / GFM 均可用：标题、列表、引用、`**粗体**`、`*斜体*`、行内 `` `code` ``、`~~删除线~~`、裸 URL 自动链接、任务列表 `- [ ]` / `- [x]`，以及 Folio 已实现的上下标。
 
 ```markdown
 正文 **粗体** *斜体* ~~删除线~~ 和行内 `code`。
 - [x] 已完成
 - [ ] 待办
-脚注示例[^1]，文末写：[^1]: 脚注说明。
+上标：x<sup>2</sup>；下标：H<sub>2</sub>O。
 ```
 
-原始 HTML **不会**被当作网页渲染：`<script>`、`<div>`、`<b>` 等会原样显示为文本。只有 `<u> <mark> <em> <strong> <s> <del> <br>`、`<span>`（仅 `style="color: ..."` 生效）、`<font color="...">` 和 `<details>` 有特殊含义。别用 HTML 做排版。
+脚注语法目前只保留源码，尚未显示脚注编号、脚注区域或跳转关系。需要可靠显示的脚注不要写成 `[^1]`；完整设计见仓库中的 `FOLIO_FOOTNOTES.md`。
+
+Markdown 中的 HTML 只支持有限标签，不执行脚本，也不把 HTML 当作浏览器页面处理。可用的常用标签包括 `<strong> <b> <em> <i> <u> <ins> <var> <s> <del> <strike> <mark> <code> <kbd> <samp> <tt> <a> <sup> <sub> <br>` 和 `<details>/<summary>`。`<span>` 只建议用于 `style="color: ..."`，图片使用 Markdown 的 `![alt](path)` 写法。现有 `<div>` 容器和 HTML 表格可以保留，但不要用它们、`style`、`align` 或任意 CSS 做普通文档排版。
 
 ## 字体颜色与荧光高亮
 
@@ -47,7 +49,7 @@ Folio 支持行内**字体前景色**与**荧光笔背景高亮**，可与 `**�
 组合：<mark color="#fef08a"><span style="color: #dc2626">**黄底红字加粗**</span></mark>。
 ```
 
-- `<span>` 只有 `style="color: ..."` 会生效；`font-size`、`margin` 等其他 CSS 不会被渲染。
+- `<span>` 只有 `style="color: ..."` 会生效；`font-size`、`margin`、`text-align` 等其他 CSS 不会被渲染。
 - 若需要给文档加带评论的阅读批注，请使用 `folio_annotation_create` 工具（见 `folio-annotations` 技能），不要手写 `<mark>` 冒充批注。
 
 ## 数学公式
@@ -120,7 +122,7 @@ GFM 管道表格，支持左/中/右对齐（`:---` / `:---:` / `---:`），单�
 
 ## 代码块
 
-围栏写法 ```lang ... ```，语言 token 会被保留并用于语法高亮（Syntect）。代码块内不解析公式。
+围栏写法 ```lang ... ```，语言 token 会被保留并用于语法高亮（tree-sitter）。代码块内不解析公式。
 
 ````markdown
 ```python
@@ -157,6 +159,6 @@ def f(x):
 | `<div style="color:red">` / `font-size` | `<span style="color: #dc2626">...</span>` | 仅 `<span style="color: ...">` 生效，不做其他 CSS 排版 |
 | `> [!note] 标题` | `> [!NOTE]+ 标题` | alert marker 必须独占首行，带标题用 `+`/`-` |
 | `$$a+b$$` 紧贴正文 | 三行独占块 | 块级公式围栏要单独成行 |
-| 用 HTML 排版 | 用 Markdown 语法 | HTML 不渲染，原样显示 |
+| 用 HTML 做排版或对齐 | 用 Markdown 语法 | Folio 只处理有限 HTML 标签，不支持任意 CSS 布局 |
 | `` `$ x $` `` 想当公式 | 去掉代码标记 | 代码内不识别公式 |
 | 靠折叠隐藏内容 | 内容照常写 | 折叠是视图状态，导出时全部可见 |
