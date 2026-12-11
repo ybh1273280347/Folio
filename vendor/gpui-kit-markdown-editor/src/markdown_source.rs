@@ -198,6 +198,12 @@ impl MarkdownSource {
         if mark.underline {
             layers.push(TextMark::default().underline());
         }
+        if let Some(script) = mark.script {
+            layers.push(TextMark {
+                script: Some(script),
+                ..Default::default()
+            });
+        }
         if mark.strikethrough {
             layers.push(TextMark::default().strikethrough());
         }
@@ -430,6 +436,16 @@ fn wrap_with_mark(text: &str, mark: &TextMark) -> String {
         // Markdown has no underline syntax, and `__` reads as bold to most
         // parsers, so fall back to the inline HTML `<u>` parses from.
         out = format!("<u>{}</u>", out);
+    }
+    if let Some(script) = mark.script {
+        out = match script {
+            gpui_kit::base::text::editor_host::TextScript::Super => {
+                format!("<sup>{}</sup>", out)
+            }
+            gpui_kit::base::text::editor_host::TextScript::Sub => {
+                format!("<sub>{}</sub>", out)
+            }
+        };
     }
     if let Some(color) = mark.color {
         out = format!("<span style=\"color: {}\">{}</span>", hex_color(color), out);

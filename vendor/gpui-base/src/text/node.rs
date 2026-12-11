@@ -816,6 +816,13 @@ pub struct LinkMark {
     pub title: Option<SharedString>,
 }
 
+/// Baseline adjustment for spans marked `<sup>` or `<sub>`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TextScript {
+    Super,
+    Sub,
+}
+
 #[derive(Debug, Default, Clone, PartialEq)]
 pub struct TextMark {
     pub bold: bool,
@@ -830,6 +837,7 @@ pub struct TextMark {
     /// Explicit foreground text color (`<span style="color: ...">`).
     pub color: Option<Hsla>,
     pub link: Option<LinkMark>,
+    pub script: Option<TextScript>,
 }
 
 impl TextMark {
@@ -875,6 +883,16 @@ impl TextMark {
         self
     }
 
+    pub fn superscript(mut self) -> Self {
+        self.script = Some(TextScript::Super);
+        self
+    }
+
+    pub fn subscript(mut self) -> Self {
+        self.script = Some(TextScript::Sub);
+        self
+    }
+
     pub fn merge(&mut self, other: TextMark) {
         self.bold |= other.bold;
         self.italic |= other.italic;
@@ -889,6 +907,9 @@ impl TextMark {
         }
         if let Some(link) = other.link {
             self.link = Some(link);
+        }
+        if self.script.is_none() {
+            self.script = other.script;
         }
     }
 }
@@ -1135,6 +1156,12 @@ pub(crate) fn wrap_with_mark(text: &str, mark: &TextMark) -> String {
         // parsers, so fall back to the inline HTML `<u>` parses from.
         out = format!("<u>{}</u>", out);
     }
+    if let Some(script) = mark.script {
+        out = match script {
+            TextScript::Super => format!("<sup>{}</sup>", out),
+            TextScript::Sub => format!("<sub>{}</sub>", out),
+        };
+    }
     if let Some(color) = mark.color {
         out = format!("<span style=\"color: {}\">{}</span>", format_hex_color(color), out);
     }
@@ -1193,6 +1220,12 @@ impl MarkdownSource {
         }
         if mark.underline {
             layers.push(TextMark::default().underline());
+        }
+        if let Some(script) = mark.script {
+            layers.push(TextMark {
+                script: Some(script),
+                ..Default::default()
+            });
         }
         if mark.strikethrough {
             layers.push(TextMark::default().strikethrough());
@@ -3238,7 +3271,7 @@ fn mark_text_color(highlight: Hsla, background: Hsla) -> Hsla {
 
 /// The highlight a text mark renders with. The link decoration is applied by
 /// the caller, which also has to record the link range.
-fn mark_highlight(mark: &TextMark, node_cx: &NodeContext, cx: &App) -> InlineHighlight {
+pub(crate) fn mark_highlight(mark: &TextMark, node_cx: &NodeContext, cx: &App) -> InlineHighlight {
     let mut highlight = HighlightStyle::default();
     if mark.bold {
         highlight.font_weight = Some(FontWeight::BOLD);
@@ -3292,11 +3325,23 @@ fn mark_highlight(mark: &TextMark, node_cx: &NodeContext, cx: &App) -> InlineHig
     if let Some(color) = mark.color {
         highlight.color = Some(color);
     }
+    let font_size_scale = match (mark.code, mark.script) {
+        (true, Some(_)) => Some(0.875 * 0.75),
+        (true, None) => Some(0.875),
+        (false, Some(_)) => Some(0.75),
+        (false, None) => None,
+    };
+    let baseline_shift_em = match mark.script {
+        Some(TextScript::Super) => Some(0.5),
+        Some(TextScript::Sub) => Some(-0.25),
+        None => None,
+    };
     InlineHighlight {
         style: highlight,
         font_family,
-        font_size_scale: mark.code.then_some(0.875),
+        font_size_scale,
         code_style: mark.code.then(|| node_cx.style.inline_code_style().clone()),
+        baseline_shift_em,
     }
 }
 
@@ -3563,10 +3608,12 @@ impl Paragraph {
         self.children.iter().any(|child| child.custom.is_some())
             || images > 1
             || (images > 0 && has_text)
-            || self
-                .children
-                .iter()
-                .any(|child| child.marks.iter().any(|(_, mark)| mark.code))
+            || self.children.iter().any(|child| {
+                child
+                    .marks
+                    .iter()
+                    .any(|(_, mark)| mark.code || mark.script.is_some())
+            })
     }
 
     /// The items an inline flow lays out for this paragraph. The text comes
@@ -4106,6 +4153,10 @@ impl Paragraph {
                     }
                     if style.highlight.is_some() {
                         text = format!("=={}==", &text_node.text[range.clone()]);
+                    }
+                    if style.script.is_some() {
+                        text = wrap_with_mark(&text_node.text[range.clone()], style);
+                        continue;
                     }
                     if let Some(link) = &style.link {
                         text = format!("[{}]({})", &text_node.text[range.clone()], link.url);

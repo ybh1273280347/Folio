@@ -464,6 +464,12 @@ fn parse_paragraph(paragraph: &mut HtmlParagraph, node: &Rc<Node>) {
             local_name!("u") => {
                 merge_children_with_mark(node, paragraph, Some(TextMark::default().underline()));
             }
+            local_name!("sup") => {
+                merge_children_with_mark(node, paragraph, Some(TextMark::default().superscript()));
+            }
+            local_name!("sub") => {
+                merge_children_with_mark(node, paragraph, Some(TextMark::default().subscript()));
+            }
             local_name!("code") => {
                 merge_children_with_mark(node, paragraph, Some(TextMark::default().code()));
             }

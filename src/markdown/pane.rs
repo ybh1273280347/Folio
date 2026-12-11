@@ -5981,6 +5981,29 @@ mod tests {
     }
 
     #[test]
+    fn scripts_round_trip_through_the_editor_model() {
+        use super::{BlockEditorModel, MarkdownExtensions};
+        use gpui_kit::base::text::editor_host::{BlockNode, TextScript, parse_markdown};
+        use std::sync::Arc;
+
+        let source = "mc<sup>2</sup> and H<sub>2</sub>O";
+        let editor = BlockEditorModel::from_markdown(source, MarkdownExtensions::default()).unwrap();
+        assert_eq!(editor.source(), source);
+
+        let nodes = parse_markdown(source, Arc::new(MarkdownExtensions::default())).unwrap();
+        let BlockNode::Paragraph(paragraph) = &nodes[0] else {
+            panic!("expected one paragraph");
+        };
+        let scripts = paragraph
+            .children()
+            .iter()
+            .flat_map(|node| node.mark_runs())
+            .filter_map(|(_, mark)| mark.script)
+            .collect::<Vec<_>>();
+        assert_eq!(scripts, [TextScript::Super, TextScript::Sub]);
+    }
+
+    #[test]
     fn html_table_removing_first_row_keeps_the_surviving_merged_cell() {
         use super::{BlockEditorModel, BlockPosition, BlockSelection, EditorCommand, MarkdownExtensions};
         use markdown_editor::TableEdit;

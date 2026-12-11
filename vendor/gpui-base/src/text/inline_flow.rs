@@ -1215,7 +1215,7 @@ fn layout_measured_flow(
                         let segment_font_size = font_size * *scale;
                         let shaped_line =
                             shape_line(subtext.clone(), segment_font_size, &runs, window);
-                        let is_code = highlights.iter().any(|(_, h)| h.font_size_scale.is_some());
+                        let is_code = highlights.iter().any(|(_, h)| h.code_style.is_some());
                         let insets = code_insets(&highlights, segment_font_size, window.rem_size());
                         let width = shaped_line.width() + insets.left + insets.right;
                         // Measure the run by its glyph box. The body strut already
@@ -1329,7 +1329,19 @@ fn layout_measured_flow(
             };
             fragment.size.height += leading * 2.;
             fragment.baseline += leading;
-            let origin = point(x, y + line_ascent - fragment.baseline);
+            let baseline_shift = match &fragment.kind {
+                LineFragmentKind::Text {
+                    font_size,
+                    highlights,
+                    ..
+                } => highlights
+                    .iter()
+                    .find_map(|(_, highlight)| highlight.baseline_shift_em)
+                    .map(|em| *font_size * em)
+                    .unwrap_or(Pixels::ZERO),
+                _ => Pixels::ZERO,
+            };
+            let origin = point(x, y + line_ascent - fragment.baseline - baseline_shift);
             let selection_bounds = Bounds::new(
                 point(x, y),
                 size(fragment.size.width, line_ascent + line_descent),

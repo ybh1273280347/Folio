@@ -28,6 +28,12 @@ fn underline_round_trips() {
 }
 
 #[test]
+fn scripts_round_trip_through_the_editor_model() {
+    let source = "mc<sup>2</sup> and H<sub>2</sub>O";
+    assert_eq!(round_trip(source), source);
+}
+
+#[test]
 fn highlight_round_trips_as_mark() {
     assert_eq!(round_trip("a <mark>x</mark> b"), "a <mark>x</mark> b");
 }

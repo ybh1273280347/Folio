@@ -19,6 +19,7 @@
 - **关闭 vendored crate 编译警告**：在 vendored crate 的 Cargo 清单中关闭该 crate 的编译警告。
 - **与 `gpui-kit-markdown-editor` 协同项**（详见下节协同说明）：列表分组与容器留白、行内代码与标记底色淡化、行内图片选区与等比缩放、全局平滑光标 `SmoothCaretSettings` / `SmoothCaretMotion`。
 - **按需投影的块间距**：`FlowPosition::from_prev` 接收前一个可见块的类型，供块编辑器在不投影离屏块的情况下计算间距。
+- **上标、下标与内联 HTML 标记**：同步 GPUI Kit 上游对 `<sup>`、`<sub>`、`<code>`、`<kbd>`、`<samp>`、`<tt>`、`<a href>`、`<ins>` 与 `<var>` 的解析。上标和下标使用独立的 `TextMark` 脚本标记、缩小字号和基线偏移，编辑器导出保持为 HTML 标记。
 
 ## `gpui-kit-markdown-editor`
 
@@ -62,6 +63,7 @@
 - **代码块与控件鼠标隔离**：调整 `EditorRoot` 在 `prepaint`/`paint` 中注册命中盒与 `MouseDownEvent`/`MouseMoveEvent` 监听的顺序（先于子元素，保持 `MouseUpEvent` 在后以清理拖拽态），确保子控件的 `stop_propagation()` 与遮挡命中盒先于编辑器正文生效；并为代码块工具栏 `code_ui::header` 添加 `block_mouse_except_scroll()`，防止连续点击语言下拉框等工具栏控件时误触编辑器选区。
 - **上游 `0.3.0`–`0.5.1` 精选吸收**：移除与 `gpui-pre 0.3.14+` blanket `IntoElement` 冲突的重复实现；在 `frame.rs` 中适配 `gpui-kit 0.10+` 居中/右对齐表格列的内容盒布局与光标定位；在 `command.rs` 中吸收文末粘贴容器块（如引用块）后在顶层新段落续写且支持单步撤销的修复。
 - **Unicode 标点强调边界对齐 CommonMark**：在 `markdown_source::delimiters_flank` 中将 `is_ascii_punctuation()` 扩展为完整的 CommonMark Unicode 标点/符号分类（`P*` / `S*`），使紧贴中文标点与正文字符的加粗/斜体/删除线（如 `定理：` 紧跟 `在`）在序列化时回落为 `<strong>`/`<em>`/`<s>`，避免重新解析后强调失效。
+- **上标、下标序列化**：`markdown_source` 透传 `TextMark.script`，保证编辑器加载、保存和再次加载 `<sup>`/`<sub>` 时保留原有语义。
 - **图片文件拖入 Markdown**：宿主接收文件并提供本地图片引用。块编辑器将同一批图片作为独立块一次插入，复用块手柄的主题色引导线和松手位置到文档落点的归位动画，并尊重系统的减少动画设置。
 - **Notion 风格单列表项块控制与统一转换**：
   - 列表项与待办项首段行首按 `Backspace`（及顶层按 `Shift+Tab`）先剥离标志/退缩进并保留文字与子项，不直接粗暴合并前块；
