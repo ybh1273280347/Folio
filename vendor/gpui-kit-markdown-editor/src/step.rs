@@ -266,7 +266,7 @@ impl Step {
                     return Err(StepError::KindMismatch);
                 }
                 let prev = std::mem::replace(&mut entry.kind, kind.clone());
-                doc.structure_dirty = true;
+                doc.mark_kind_changed(*block);
                 Ok((
                     Step::SetKind {
                         block: *block,

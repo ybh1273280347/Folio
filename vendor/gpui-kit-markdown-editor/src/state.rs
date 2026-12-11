@@ -3,7 +3,7 @@
 use super::input_rule::RuleKind;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
-use std::{borrow::Cow, cell::RefCell, ops::Range, rc::Rc};
+use std::{borrow::Cow, cell::RefCell, collections::HashMap, ops::Range, rc::Rc};
 
 use gpui::{
     AnyElement, App, AppContext, Bounds, ClipboardItem, Context, Entity, EntityInputHandler, EventEmitter,
@@ -527,6 +527,16 @@ impl ListIndentMotion {
     pub(crate) const DURATION: Duration = Duration::from_millis(170);
 }
 
+struct SearchCache {
+    query: String,
+    case_sensitive: bool,
+    whole_word: bool,
+    revision: u64,
+    structure_revision: u64,
+    order: Vec<BlockId>,
+    matches: HashMap<BlockId, Vec<(usize, usize)>>,
+}
+
 pub struct BlockEditorState {
     /// Hidden by [`ToggleToolbar`] / [`Self::set_toolbar_hidden`].
     pub(crate) toolbar_hidden: bool,
@@ -556,6 +566,7 @@ pub struct BlockEditorState {
     pub(crate) content_folding: bool,
     /// The accessible value (document text), cached per revision (D8).
     pub(crate) a11y_value: RefCell<Option<(u64, SharedString)>>,
+    search_cache: RefCell<Option<SearchCache>>,
     /// Scroll container to keep the caret in view (see `set_scroll_handle`).
     pub(crate) scroll_handle: Option<gpui::ScrollHandle>,
     /// Unified critically-damped viewport glide (discrete wheel notches + caret/jump reveals).
@@ -699,6 +710,7 @@ impl BlockEditorState {
             fold_body_heights: Default::default(),
             content_folding: false,
             a11y_value: RefCell::default(),
+            search_cache: RefCell::default(),
             scroll_handle: Some(gpui::ScrollHandle::new()),
             scroll_glide: RefCell::default(),
             reveal: Default::default(),
@@ -1091,6 +1103,7 @@ impl BlockEditorState {
         self.fold_body_heights.lock().expect("fold body heights").clear();
         self.reveal_selection_folds();
         self.projection.invalidate();
+        self.search_cache.get_mut().take();
         self
     }
 
@@ -1117,6 +1130,7 @@ impl BlockEditorState {
         self.fold_body_heights.lock().expect("fold body heights").clear();
         self.reveal_selection_folds();
         self.projection.invalidate();
+        self.search_cache.get_mut().take();
         cx.notify();
         Ok(())
     }
@@ -1138,6 +1152,7 @@ impl BlockEditorState {
         self.composition_open = false;
         self.pending_paste = None;
         self.projection.invalidate();
+        self.search_cache.get_mut().take();
         cx.notify();
         Ok(())
     }
@@ -1176,6 +1191,7 @@ impl BlockEditorState {
     pub fn set_model(&mut self, mut model: BlockEditorModel, cx: &mut Context<Self>) {
         model.doc.revision = self.model.revision().max(model.revision()) + 1;
         model.doc.structure_revision = self.model.structure_revision().max(model.structure_revision()) + 1;
+        model.doc.frame_revision = self.model.frame_revision().max(model.frame_revision()) + 1;
         model.callout_names = std::mem::take(&mut self.model.callout_names);
         self.model = model;
         self.reveal.set(false);
@@ -1190,6 +1206,7 @@ impl BlockEditorState {
         self.composition_open = false;
         self.pending_paste = None;
         self.projection.invalidate();
+        self.search_cache.get_mut().take();
         cx.notify();
     }
     /// Select the exact custom object chosen by the host's rendered editor.
@@ -1382,6 +1399,10 @@ impl BlockEditorState {
         self.model.structure_revision()
     }
 
+    pub fn frame_revision(&self) -> u64 {
+        self.model.frame_revision()
+    }
+
     /// Kinds of edited leaves since a revision within the current structure.
     /// `None` means the retained edit history does not cover that revision.
     pub fn edited_block_kinds_since(&self, revision: u64) -> Option<impl Iterator<Item = BlockKind> + '_> {
@@ -1475,7 +1496,7 @@ impl BlockEditorState {
             return Some(0);
         };
         let doc = &self.model.doc;
-        if !cull.index.is_current(doc.structure_revision) {
+        if !cull.index.is_current(doc.frame_revision) {
             return Some(0);
         }
         let cutoff = visible_top + trigger_offset;
@@ -1988,6 +2009,57 @@ impl BlockEditorModel {
 impl BlockEditorState {
     /// Case-insensitively selects and reveals the wrapped `index`-th match of `query`,
     /// returning `(1_based_index, total_matches)` or `(0, 0)` when no matches exist.
+    fn scan_leaf_matches(
+        text: &str,
+        query: &str,
+        case_sensitive: bool,
+        whole_word: bool,
+    ) -> Vec<(usize, usize)> {
+        let is_word_char = |ch: char| ch.is_alphanumeric() || ch == '_';
+        let query_chars: Vec<char> = if case_sensitive {
+            Vec::new()
+        } else {
+            query.chars().flat_map(char::to_lowercase).collect()
+        };
+        let mut matches = Vec::new();
+        for (start, _) in text.char_indices() {
+            let matched_end = if case_sensitive {
+                text[start..].starts_with(query).then_some(start + query.len())
+            } else {
+                let mut qi = 0usize;
+                let mut end = start;
+                let mut matched = true;
+                for (offset, ch) in text[start..].char_indices() {
+                    for lc in ch.to_lowercase() {
+                        if qi < query_chars.len() && lc == query_chars[qi] {
+                            qi += 1;
+                        } else {
+                            matched = false;
+                            break;
+                        }
+                    }
+                    end = start + offset + ch.len_utf8();
+                    if !matched || qi == query_chars.len() {
+                        break;
+                    }
+                }
+                (matched && qi == query_chars.len()).then_some(end)
+            };
+            let Some(end) = matched_end else {
+                continue;
+            };
+            if whole_word {
+                let prev_word = text[..start].chars().next_back().is_some_and(is_word_char);
+                let next_word = text[end..].chars().next().is_some_and(is_word_char);
+                if prev_word || next_word {
+                    continue;
+                }
+            }
+            matches.push((start, end));
+        }
+        matches
+    }
+
     fn collect_search_matches(
         &self,
         query: &str,
@@ -1997,54 +2069,70 @@ impl BlockEditorState {
         if query.is_empty() {
             return Vec::new();
         }
-        let is_word_char = |ch: char| ch.is_alphanumeric() || ch == '_';
-        let query_chars: Vec<char> = if case_sensitive {
-            Vec::new()
-        } else {
-            query.chars().flat_map(char::to_lowercase).collect()
-        };
-        let mut matches = Vec::new();
-        for leaf in self.model.document().leaves() {
-            let Some(text) = self.model.doc.leaf_text(leaf.id()) else {
-                continue;
-            };
-            for (start, _) in text.char_indices() {
-                let matched_end = if case_sensitive {
-                    text[start..].starts_with(query).then_some(start + query.len())
+        let revision = self.model.revision();
+        let structure_revision = self.model.structure_revision();
+        let mut cache = self.search_cache.borrow_mut();
+        let reusable = cache.as_ref().is_some_and(|cached| {
+            cached.query == query
+                && cached.case_sensitive == case_sensitive
+                && cached.whole_word == whole_word
+        });
+        if reusable {
+            let cached = cache.as_mut().expect("search cache exists");
+            if cached.revision != revision {
+                if cached.structure_revision == structure_revision
+                    && let Some(changed) = self.model.doc.edited_leaves_since(cached.revision)
+                {
+                    let changed: Vec<_> = changed.collect();
+                    for id in changed {
+                        let next = self
+                            .model
+                            .doc
+                            .leaf_text(id)
+                            .map(|text| Self::scan_leaf_matches(text, query, case_sensitive, whole_word))
+                            .unwrap_or_default();
+                        cached.matches.insert(id, next);
+                    }
+                    cached.revision = revision;
                 } else {
-                    let mut qi = 0usize;
-                    let mut end = start;
-                    let mut matched = true;
-                    for (offset, ch) in text[start..].char_indices() {
-                        for lc in ch.to_lowercase() {
-                            if qi < query_chars.len() && lc == query_chars[qi] {
-                                qi += 1;
-                            } else {
-                                matched = false;
-                                break;
-                            }
-                        }
-                        end = start + offset + ch.len_utf8();
-                        if !matched || qi == query_chars.len() {
-                            break;
-                        }
-                    }
-                    (matched && qi == query_chars.len()).then_some(end)
-                };
-                let Some(end) = matched_end else {
-                    continue;
-                };
-                if whole_word {
-                    let prev_word = text[..start].chars().next_back().is_some_and(is_word_char);
-                    let next_word = text[end..].chars().next().is_some_and(is_word_char);
-                    if prev_word || next_word {
-                        continue;
-                    }
+                    cache.take();
                 }
-                matches.push((leaf.id(), start, end));
             }
         }
-        matches
+        if cache.is_none() {
+            let order: Vec<_> = self.model.document().leaves().map(|leaf| leaf.id()).collect();
+            let matches = order
+                .iter()
+                .filter_map(|&id| {
+                    self.model
+                        .doc
+                        .leaf_text(id)
+                        .map(|text| (id, Self::scan_leaf_matches(text, query, case_sensitive, whole_word)))
+                })
+                .collect();
+            *cache = Some(SearchCache {
+                query: query.to_owned(),
+                case_sensitive,
+                whole_word,
+                revision,
+                structure_revision,
+                order,
+                matches,
+            });
+        }
+        let cached = cache.as_ref().expect("search cache initialized");
+        cached
+            .order
+            .iter()
+            .flat_map(|id| {
+                cached
+                    .matches
+                    .get(id)
+                    .into_iter()
+                    .flatten()
+                    .map(move |&(start, end)| (*id, start, end))
+            })
+            .collect()
     }
 
     pub fn search_occurrence(
