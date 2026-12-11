@@ -1073,7 +1073,7 @@ impl RenderOnce for BlockEditor {
                     state.model.doc.extensions.clone(),
                     state.pinned_blocks(),
                     // Only needed to rebuild the cached cull units when structure changes.
-                    (!state.cull.borrow().index.is_current(state.model.structure_revision())).then(|| {
+                    (!state.cull.borrow().index.is_current(state.model.frame_revision())).then(|| {
                         let doc = &state.model.doc;
                         doc.children(doc.root)
                             .iter()
@@ -1097,9 +1097,9 @@ impl RenderOnce for BlockEditor {
         // before deriving body-relative node metrics and culling geometry.
         let mut typography = window.text_style();
         typography.refine(&self.style.text);
-        let (cull, structure_revision) = {
+        let (cull, frame_revision) = {
             let state = self.state.read(cx);
-            (state.cull.clone(), state.model.structure_revision())
+            (state.cull.clone(), state.model.frame_revision())
         };
         let active_drag = self
             .state
@@ -1151,7 +1151,7 @@ impl RenderOnce for BlockEditor {
         };
         let settle_group_origin = Rc::new(Cell::new(None));
 
-        // Phase 1: Update cull units (only on structure_revision change) and
+        // Phase 1: Update cull units (only on frame_revision change) and
         // determine the exact visible/pinned `wanted` units BEFORE registering
         // per-block surfaces, keeping per-frame work O(visible) instead of O(doc).
         let (wanted, visible_blocks) = {
@@ -1224,7 +1224,7 @@ impl RenderOnce for BlockEditor {
                     node_ix += 1;
                 }
                 cull_state.index.rebuild(
-                    structure_revision,
+                    frame_revision,
                     units.iter().map(|u| {
                         let covered: &[BlockId] = match &u.items {
                             Some((range, ids)) => &ids[range.clone()],

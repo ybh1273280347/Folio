@@ -45,11 +45,15 @@ pub(crate) struct EditorDocument {
     pub(crate) revision: u64,
     /// Bumped only when block tree structure or block kinds change (attach/detach/SetKind).
     pub(crate) structure_revision: u64,
+    /// Revision for the top-level cull units. Nested structure changes leave
+    /// this unchanged so the document window can retain its unit index.
+    pub(crate) frame_revision: u64,
     pub(crate) root: BlockId,
     pub(crate) blocks: HashMap<BlockId, BlockEntry>,
     pub(crate) order: OrderIndex,
     /// Set by structural steps; the order index is rebuilt at commit.
     pub(crate) structure_dirty: bool,
+    frame_dirty: bool,
     pub(crate) extensions: Arc<MarkdownExtensions>,
     /// Per-block content revision, bumped for a block and all its ancestors
     /// by every step that touches it; absent means never edited. The view
@@ -90,10 +94,12 @@ impl EditorDocument {
         let mut doc = Self {
             revision: 0,
             structure_revision: 0,
+            frame_revision: 0,
             root,
             blocks,
             order: OrderIndex::default(),
             structure_dirty: true,
+            frame_dirty: true,
             extensions,
             block_revisions: HashMap::new(),
             edit_counter: 0,
@@ -278,6 +284,10 @@ impl EditorDocument {
             self.order = OrderIndex::build(self);
             self.structure_dirty = false;
             self.structure_revision += 1;
+            if self.frame_dirty {
+                self.frame_revision += 1;
+                self.frame_dirty = false;
+            }
             self.recent_leaf_edits.clear();
             self.pending_leaf_edits.clear();
             self.recent_leaf_base_rev = self.revision;
@@ -349,8 +359,33 @@ impl EditorDocument {
         }
         children.insert(index, block.id);
         self.attach_entry(Some(parent), block);
-        self.structure_dirty = true;
+        self.mark_structure_changed(parent);
         true
+    }
+
+    /// Mark a structural edit and retain a narrower invalidation boundary for
+    /// the top-level cull units. Root children and long-list item children
+    /// change the unit list. Nested edits only affect measured heights.
+    pub(crate) fn mark_structure_changed(&mut self, parent: BlockId) {
+        self.structure_dirty = true;
+        if parent == self.root
+            || (self.path(parent).len() == 2
+                && matches!(self.kind(parent), Some(BlockKindData::List { .. })))
+        {
+            self.frame_dirty = true;
+        }
+    }
+
+    pub(crate) fn mark_kind_changed(&mut self, block: BlockId) {
+        self.structure_dirty = true;
+        let top_level = self.path(block).len() == 2;
+        let list_item = self.parent(block).is_some_and(|parent| {
+            self.path(parent).len() == 2
+                && matches!(self.kind(parent), Some(BlockKindData::List { .. }))
+        });
+        if top_level || list_item {
+            self.frame_dirty = true;
+        }
     }
 
     fn attach_entry(&mut self, parent: Option<BlockId>, block: DetachedBlock) {
@@ -387,7 +422,7 @@ impl EditorDocument {
             return None;
         }
         let id = children.remove(index);
-        self.structure_dirty = true;
+        self.mark_structure_changed(parent);
         self.detach_entry(id)
     }
 

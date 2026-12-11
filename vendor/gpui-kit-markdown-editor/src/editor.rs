@@ -72,9 +72,11 @@ impl BlockEditorModel {
     pub fn set_source(&mut self, source: &str) -> Result<(), SharedString> {
         let revision = self.doc.revision;
         let structure_revision = self.doc.structure_revision;
+        let frame_revision = self.doc.frame_revision;
         self.doc = parse_document(source, self.doc.extensions.clone())?;
         self.doc.revision = revision + 1;
         self.doc.structure_revision = structure_revision + 1;
+        self.doc.frame_revision = frame_revision + 1;
         self.source_cache.borrow_mut().take();
         self.block_source_cache.borrow_mut().clear();
         self.prefix_cache.borrow_mut().take();
@@ -98,6 +100,11 @@ impl BlockEditorModel {
     /// change kind. Plain text edits leave this unchanged.
     pub fn structure_revision(&self) -> u64 {
         self.doc.structure_revision
+    }
+
+    /// Top-level frame revision; nested structure changes may leave it stable.
+    pub fn frame_revision(&self) -> u64 {
+        self.doc.frame_revision
     }
 
     /// Read-only view of the block tree.

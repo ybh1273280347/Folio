@@ -39,13 +39,18 @@ fn print_sample(
     before: markdown_editor::BlockEditorPerfStats,
     after: markdown_editor::BlockEditorPerfStats,
     frames: &[std::time::Duration],
+    searches: &[std::time::Duration],
 ) {
     let mut sorted = frames.to_vec();
     sorted.sort_unstable();
     let p95 = sorted[(sorted.len() * 95 / 100).min(sorted.len() - 1)];
     let p99 = sorted[(sorted.len() * 99 / 100).min(sorted.len() - 1)];
+    let mut searches_sorted = searches.to_vec();
+    searches_sorted.sort_unstable();
+    let search_p95 = searches_sorted[(searches_sorted.len() * 95 / 100).min(searches_sorted.len() - 1)];
+    let search_p99 = searches_sorted[(searches_sorted.len() * 99 / 100).min(searches_sorted.len() - 1)];
     println!(
-        "{label}: changed_blocks=1 structure_changed={} projection_nodes={} rendered_units={} layout_leaves={} frame_p95={p95:?} frame_p99={p99:?}",
+        "{label}: changed_blocks=1 structure_changed={} projection_nodes={} rendered_units={} layout_leaves={} search_p95={search_p95:?} search_p99={search_p99:?} frame_p95={p95:?} frame_p99={p99:?}",
         before.structure_revision != after.structure_revision,
         after.projected_nodes.saturating_sub(before.projected_nodes),
         after.rendered_units,
@@ -80,8 +85,41 @@ fn main() {
 
             let baseline = editor.read_with(cx, |editor, _| editor.perf_stats());
 
+            let mut full_frames = Vec::with_capacity(8);
+            let mut full_searches = Vec::with_capacity(8);
+            for ix in 0..8 {
+                let search_started = Instant::now();
+                editor.update(cx, |editor, cx| {
+                    editor.replace_search_occurrence(
+                        "item 1000",
+                        "item 1000 changed",
+                        0,
+                        true,
+                        ix % 2 == 0,
+                        cx,
+                    );
+                });
+                full_searches.push(search_started.elapsed());
+                full_frames.push(draw_frame(window, cx));
+            }
+            let after_full = editor.read_with(cx, |editor, _| editor.perf_stats());
+            print_sample("search full rescan", baseline, after_full, &full_frames, &full_searches);
+
+            editor.update(cx, |editor, cx| {
+                editor.replace_search_occurrence(
+                    "item 1000",
+                    "item 1000 changed",
+                    0,
+                    true,
+                    false,
+                    cx,
+                );
+            });
+            let cached_baseline = editor.read_with(cx, |editor, _| editor.perf_stats());
             let mut frames = Vec::with_capacity(8);
+            let mut searches = Vec::with_capacity(8);
             for _ in 0..8 {
+                let search_started = Instant::now();
                 editor.update(cx, |editor, cx| {
                     editor.replace_search_occurrence(
                         "item 1000",
@@ -92,14 +130,17 @@ fn main() {
                         cx,
                     );
                 });
+                searches.push(search_started.elapsed());
                 frames.push(draw_frame(window, cx));
             }
             let after_text = editor.read_with(cx, |editor, _| editor.perf_stats());
-            print_sample("local text edit", baseline, after_text, &frames);
+            print_sample("local text edit", cached_baseline, after_text, &frames, &searches);
 
             let mut frames = Vec::with_capacity(8);
+            let mut searches = Vec::with_capacity(8);
             let before_insert = editor.read_with(cx, |editor, _| editor.perf_stats());
             for _ in 0..8 {
+                let search_started = Instant::now();
                 editor.update(cx, |editor, cx| {
                     editor.replace_search_occurrence(
                         "item 1000",
@@ -110,10 +151,11 @@ fn main() {
                         cx,
                     );
                 });
+                searches.push(search_started.elapsed());
                 frames.push(draw_frame(window, cx));
             }
             let after_insert = editor.read_with(cx, |editor, _| editor.perf_stats());
-            print_sample("local structural insert", before_insert, after_insert, &frames);
+            print_sample("local structural insert", before_insert, after_insert, &frames, &searches);
             cx.update(|cx| cx.quit());
         })
         .detach();
