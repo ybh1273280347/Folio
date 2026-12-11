@@ -1380,11 +1380,21 @@ impl RenderOnce for BlockEditor {
             let n = units.len();
             let mut cursor = px(0.);
             let mut rendered = 0;
+            let projection_keys: Vec<_> = wanted
+                .iter()
+                .map(|&unit_ix| {
+                    let unit = &units[unit_ix];
+                    (unit.block_id, unit.items.as_ref().map(|(range, _)| range.clone()))
+                })
+                .collect();
             let projected_wanted: Vec<Option<Rc<super::projection::ProjectedBlock>>> =
                 self.state.update(cx, |state, _| {
-                    let blocks: Vec<_> = wanted
-                        .iter()
-                        .map(|&unit_ix| state.project_block(units[unit_ix].block_id))
+                    let blocks: Vec<_> = projection_keys
+                        .into_iter()
+                        .map(|(id, range)| match range {
+                            Some(range) => state.project_list_chunk(id, range),
+                            None => state.project_block(id),
+                        })
                         .collect();
                     state.trim_projection_cache();
                     blocks
@@ -1429,7 +1439,7 @@ impl RenderOnce for BlockEditor {
                     ) => {
                         let last_chunk = range.end == ids.len();
                         let chunk = BlockNode::List {
-                            children: items[range.clone()].iter().zip(&ids[range.clone()])
+                            children: items.iter().zip(&ids[range.clone()])
                                 .map(|(node, id)| with_live_surfaces(
                                     node,
                                     *id,

@@ -58,6 +58,7 @@ pub(crate) struct ProjectionCache {
     structure_revision: Option<u64>,
     snapshot: Rc<Snapshot>,
     by_id: HashMap<BlockId, (u64, Rc<ProjectedBlock>)>,
+    chunks: HashMap<(BlockId, usize, usize), (u64, Rc<ProjectedBlock>)>,
     access_tick: u64,
     /// Top-level blocks invalidated by non-document changes (e.g. image resize override).
     dirty_top: Vec<BlockId>,
@@ -99,6 +100,7 @@ impl ProjectionCache {
             }
             for top_id in tops_to_invalidate {
                 self.by_id.remove(&top_id);
+                self.chunks.retain(|(id, _, _), _| *id != top_id);
             }
             self.revision = Some(doc.revision);
             return self.snapshot.clone();
@@ -106,12 +108,16 @@ impl ProjectionCache {
 
         for top_id in std::mem::take(&mut self.dirty_top) {
             self.by_id.remove(&top_id);
+            self.chunks.retain(|(id, _, _), _| *id != top_id);
         }
         let top = doc.children(doc.root);
         let top_ids = top.to_vec();
         let top_set: HashSet<BlockId> = top.iter().copied().collect();
         self.by_id.retain(|id, (_, block)| {
             top_set.contains(id) && block.revision == doc.block_revision(*id)
+        });
+        self.chunks.retain(|(id, _, _), (revision, _)| {
+            top_set.contains(id) && *revision == doc.block_revision(*id)
         });
         self.nodes.collect_garbage(doc);
         let leaves: Vec<_> = doc
@@ -169,6 +175,29 @@ impl ProjectionCache {
         Some(block)
     }
 
+    pub(crate) fn list_chunk(
+        &mut self,
+        doc: &EditorDocument,
+        id: BlockId,
+        range: std::ops::Range<usize>,
+    ) -> Option<Rc<ProjectedBlock>> {
+        let key = (id, range.start, range.end);
+        let revision = doc.block_revision(id);
+        self.access_tick = self.access_tick.wrapping_add(1);
+        if let Some((cached_revision, cached)) = self.chunks.get(&key)
+            && *cached_revision == revision
+        {
+            return Some(cached.clone());
+        }
+        let node = self.nodes.list_chunk(doc, id, range)?;
+        let block = Rc::new(ProjectedBlock {
+            revision,
+            nodes: vec![node],
+        });
+        self.chunks.insert(key, (revision, block.clone()));
+        Some(block)
+    }
+
     /// Evict least-recently-used off-screen blocks once the projection cache exceeds its bound.
     pub(crate) fn trim_cache(&mut self, doc: &EditorDocument) {
         if self.by_id.len() <= MAX_CACHED_TOP_BLOCKS {
@@ -184,14 +213,22 @@ impl ProjectionCache {
         for (_, id) in order.into_iter().take(remove_count) {
             self.by_id.remove(&id);
         }
-        let live_tops: HashSet<BlockId> = self.by_id.keys().copied().collect();
+        let live_tops: HashSet<BlockId> = self
+            .by_id
+            .keys()
+            .copied()
+            .chain(self.chunks.keys().map(|(id, _, _)| *id))
+            .collect();
         self.nodes.retain_for_tops(doc, &live_tops);
+        self.chunks
+            .retain(|(id, _, _), _| doc.top_level_ancestor(*id).is_some_and(|top| live_tops.contains(&top)));
     }
 
     /// Release all projected block subtrees (e.g. when a tab is hidden) while
     /// keeping the lightweight structural snapshot metadata intact.
     pub(crate) fn clear_projected_blocks(&mut self) {
         self.by_id.clear();
+        self.chunks.clear();
         self.nodes.clear();
     }
 
@@ -220,6 +257,7 @@ impl ProjectionCache {
             self.nodes.invalidate_path(&path);
             if let Some(&top) = path.get(1) {
                 self.by_id.remove(&top);
+                self.chunks.retain(|(id, _, _), _| *id != top);
                 if !self.dirty_top.contains(&top) {
                     self.dirty_top.push(top);
                 }
@@ -232,6 +270,7 @@ impl ProjectionCache {
         self.revision = None;
         self.structure_revision = None;
         self.by_id.clear();
+        self.chunks.clear();
         self.dirty_top.clear();
         self.nodes.clear();
     }

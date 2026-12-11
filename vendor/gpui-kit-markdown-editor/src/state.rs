@@ -623,6 +623,15 @@ pub struct BlockEditorState {
     _subscriptions: Vec<Subscription>,
 }
 
+#[derive(Clone, Copy, Debug)]
+pub struct BlockEditorPerfStats {
+    pub revision: u64,
+    pub structure_revision: u64,
+    pub projected_nodes: usize,
+    pub rendered_units: usize,
+    pub layout_leaves: usize,
+}
+
 impl EventEmitter<BlockEditorEvent> for BlockEditorState {}
 
 impl Focusable for BlockEditorState {
@@ -2460,6 +2469,16 @@ impl BlockEditorState {
         self.model.revision()
     }
 
+    pub fn perf_stats(&self) -> BlockEditorPerfStats {
+        BlockEditorPerfStats {
+            revision: self.model.revision(),
+            structure_revision: self.model.structure_revision(),
+            projected_nodes: self.projection.built(),
+            rendered_units: self.cull.borrow().rendered,
+            layout_leaves: self.frame.borrow().leaves.len(),
+        }
+    }
+
     /// The current selection.
     pub fn selection(&self) -> &BlockSelection {
         self.model.selection()
@@ -2743,6 +2762,14 @@ impl BlockEditorState {
         id: BlockId,
     ) -> Option<Rc<super::projection::ProjectedBlock>> {
         self.projection.block(&self.model.doc, id)
+    }
+
+    pub(crate) fn project_list_chunk(
+        &mut self,
+        id: BlockId,
+        range: std::ops::Range<usize>,
+    ) -> Option<Rc<super::projection::ProjectedBlock>> {
+        self.projection.list_chunk(&self.model.doc, id, range)
     }
 
     pub(crate) fn trim_projection_cache(&mut self) {

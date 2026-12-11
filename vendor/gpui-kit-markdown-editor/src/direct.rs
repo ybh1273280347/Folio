@@ -166,6 +166,32 @@ impl NodeCache {
         Some(node)
     }
 
+    /// Project only one visible chunk of a long top-level list. Item nodes keep
+    /// their per-id cache, while the list wrapper is rebuilt for the chunk.
+    pub(crate) fn list_chunk(
+        &mut self,
+        doc: &EditorDocument,
+        id: BlockId,
+        range: std::ops::Range<usize>,
+    ) -> Option<BlockNode> {
+        let entry = doc.get(id)?;
+        let BlockKindData::List { ordered, start } = &entry.kind else {
+            return self.node(doc, id);
+        };
+        let children = doc.children(id).get(range)?;
+        let children = children
+            .iter()
+            .filter_map(|child| self.node(doc, *child))
+            .collect();
+        self.built += 1;
+        Some(BlockNode::List {
+            children,
+            ordered: *ordered,
+            start: *start,
+            span: None,
+        })
+    }
+
     pub(crate) fn node(&mut self, doc: &EditorDocument, id: BlockId) -> Option<BlockNode> {
         let revision = doc.block_revision(id);
         let node = match self.nodes.get(&id) {
