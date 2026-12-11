@@ -8,10 +8,29 @@ use crate::{
 use crate::workspace::{MUTED, button, panels::RightPanelView};
 use gpui_kit::{
     assets::IconName, base::StyledExt,
-    component::{Sizable, button::{Button, ButtonVariants}, input::{Editor, EditorState}},
+    component::{
+        Sizable,
+        button::{Button, ButtonVariants},
+        input::{Editor, EditorState},
+    },
     prelude::FluentBuilder, *,
 };
-use std::path::Path;
+use std::{cell::Cell, path::Path, rc::Rc, time::Instant};
+
+fn mix_color(base: u32, tint: u32, weight: f32) -> Rgba {
+    let weight = weight.clamp(0.0, 1.0);
+    let channel = |shift: u32| {
+        let base = ((base >> shift) & 0xff) as f32;
+        let tint = ((tint >> shift) & 0xff) as f32;
+        (base + (tint - base) * weight) / 255.0
+    };
+    Rgba {
+        r: channel(16),
+        g: channel(8),
+        b: channel(0),
+        a: 1.0,
+    }
+}
 
 pub(super) fn markdown_toolbar_actions(
     mut bar: Div,
@@ -160,7 +179,12 @@ pub(super) fn pdf_toolbar_actions(
 }
 
 impl Workspace {
-    fn render_editor_tab_bar(&self, show_background: bool, cx: &mut Context<Self>) -> AnyElement {
+    fn render_editor_tab_bar(
+        &self,
+        show_background: bool,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let fg_alpha = |hex: u32, alpha: f32| -> Rgba {
             let r = ((hex >> 16) & 0xff) as f32 / 255.0;
             let g = ((hex >> 8) & 0xff) as f32 / 255.0;
@@ -244,10 +268,105 @@ impl Workspace {
             );
         }
 
+        if !special_open && !self.documents.tabs.is_empty() {
+            bar = bar.child(
+                Button::new("editor-tabs-more")
+                    .ghost()
+                    .compact()
+                    .with_size(px(16.))
+                    .w(px(26.))
+                    .h(px(26.))
+                    .rounded(px(6.))
+                    .when(self.tab_more_open, |button| {
+                        button.bg(gpui_kit::rgb(palette.selection))
+                    })
+                    .icon(crate::ui::icon(IconName::Ellipsis).size(px(15.)))
+                    .tooltip("更多标签")
+                    .on_click(cx.listener(|app, _, _, cx| app.toggle_tab_more(cx))),
+            );
+        }
+
         let tab_hover_bg = fg_alpha(palette.text, if palette.is_dark() { 0.08 } else { 0.06 });
-        let tab_shell = |id: SharedString, title: String, current: bool| {
+        let max_tabs = if f32::from(window.viewport_size().width) >= 1150. {
+            4
+        } else if f32::from(window.viewport_size().width) >= 880. {
+            3
+        } else if f32::from(window.viewport_size().width) >= 660. {
+            2
+        } else {
+            1
+        };
+        let visible_tabs = self.documents.recent_tabs(max_tabs);
+        let indicator_path = visible_tabs
+            .iter()
+            .any(|path| path == &self.documents.active)
+            .then(|| self.documents.active.clone());
+        let selected_bounds = Rc::new(Cell::new(Bounds::default()));
+        let selection_layer = indicator_path.clone().map(|selected| {
+            let visible_tabs = visible_tabs.clone();
+            let selected_bounds = selected_bounds.clone();
+            let selection = self.tab_selection.clone();
+            canvas(
+                |_, _, _| (),
+                move |row, _, window, cx| {
+                    let mut target = selected_bounds.get();
+                    target.origin -= row.origin;
+                    let now = Instant::now();
+                    let mut state = selection.borrow_mut();
+                    let motion = state.as_ref().and_then(|previous| {
+                        if cx.reduce_motion() || previous.visible_tabs != visible_tabs {
+                            None
+                        } else if previous.selected != selected {
+                            Some((now, previous.bounds_at(now)))
+                        } else if previous.target == target {
+                            previous.motion.filter(|(started, _)| {
+                                now.duration_since(*started)
+                                    < crate::ui::SELECTION_ANIMATION_DURATION
+                            })
+                        } else {
+                            None
+                        }
+                    });
+                    let next = crate::workspace::DocumentTabSelection {
+                        visible_tabs,
+                        selected,
+                        target,
+                        motion,
+                    };
+                    let mut bounds = next.bounds_at(now);
+                    bounds.origin += row.origin;
+                    if next.motion.is_some() {
+                        window.request_animation_frame();
+                    }
+                    *state = Some(next);
+                    window.paint_quad(quad(
+                        bounds,
+                        Corners::all(px(6.)),
+                        mix_color(
+                            palette.surface,
+                            palette.accent,
+                            if palette.is_dark() { 0.24 } else { 0.14 },
+                        ),
+                        px(0.),
+                        transparent_black(),
+                        BorderStyle::Solid,
+                    ));
+                },
+            )
+            .absolute()
+            .inset_0()
+        });
+        let tab_shell = |
+            id: SharedString,
+            title: String,
+            current: bool,
+            animated: bool,
+            indicator_target: bool,
+        | {
+            let selected_bounds = selected_bounds.clone();
             div()
                 .id(id)
+                .relative()
                 .w(px(164.))
                 .min_w_0()
                 .flex_shrink(1.)
@@ -264,14 +383,25 @@ impl Workspace {
                 .when(current, |s| {
                     s.font_medium()
                         .text_color(gpui_kit::rgb(palette.text))
-                        .when(!show_background, |s| s.bg(active_tab_bg))
-                        .when(show_background, |s| s.bg(tab_hover_bg))
+                        .when(!animated && !show_background, |s| s.bg(active_tab_bg))
+                        .when(!animated && show_background, |s| s.bg(tab_hover_bg))
                 })
                 .when(!current, |s| {
-                    s.hover(move |h| {
-                        h.bg(tab_hover_bg)
-                            .text_color(gpui_kit::rgb(palette.text))
+                    s.when(!animated, |s| {
+                        s.hover(move |h| {
+                            h.bg(tab_hover_bg).text_color(gpui_kit::rgb(palette.text))
+                        })
                     })
+                })
+                .when(indicator_target, |tab| {
+                    tab.child(
+                        canvas(
+                            move |bounds, _, _| selected_bounds.set(bounds),
+                            |_, _, _, _| {},
+                        )
+                        .absolute()
+                        .inset_0(),
+                    )
                 })
                 .when(show_background, |tab| {
                     tab.focusable().tab_stop(true).focus_visible(move |s| s.bg(tab_hover_bg))
@@ -291,13 +421,15 @@ impl Workspace {
         bar = bar.child(
             div()
                 .id("editor-tabs")
+                .relative()
                 .flex_1()
                 .min_w_0()
                 .flex()
                 .items_center()
                 .gap_1()
                 .overflow_hidden()
-                .children(self.documents.tabs.iter().map(|path| {
+                .children(selection_layer)
+                .children(visible_tabs.iter().map(|path| {
                     let current = !special_open && self.documents.active == *path;
                     let title = Path::new(path)
                         .file_name()
@@ -310,6 +442,8 @@ impl Workspace {
                         SharedString::from(format!("editor-tab-{path}")),
                         title,
                         current,
+                        true,
+                        indicator_path.as_deref() == Some(path.as_str()),
                     )
                         .tooltip(move |window, cx| {
                             gpui_kit::component::tooltip::Tooltip::new(tooltip_path.clone())
@@ -341,6 +475,8 @@ impl Workspace {
                             SharedString::from("editor-tab-trash"),
                             crate::i18n::workspace::TRASH_LABEL.get().to_owned(),
                             true,
+                            false,
+                            false,
                         )
                         .tooltip(|window, cx| {
                             gpui_kit::component::tooltip::Tooltip::new(
@@ -371,6 +507,8 @@ impl Workspace {
                             SharedString::from("editor-tab-graph"),
                             crate::i18n::graph::TAB_TITLE.get().to_owned(),
                             true,
+                            false,
+                            false,
                         )
                         .tooltip(|window, cx| {
                             gpui_kit::component::tooltip::Tooltip::new(
@@ -401,6 +539,8 @@ impl Workspace {
                             SharedString::from("editor-tab-database"),
                             crate::i18n::database::TAB_TITLE.get().to_owned(),
                             true,
+                            false,
+                            false,
                         )
                         .tooltip(|window, cx| {
                             gpui_kit::component::tooltip::Tooltip::new(
@@ -593,6 +733,116 @@ impl Workspace {
         bar.into_any_element()
     }
 
+    fn render_editor_tab_more(&self, cx: &mut Context<Self>) -> AnyElement {
+        let palette = crate::theme::palette();
+        let active = self.documents.active.clone();
+        let font_family = crate::ui::sans_font(&self.settings.interface_font);
+        let font_size = px((self.settings.interface_font_size as f32 - 2.0).clamp(11.5, 13.5));
+        let text = gpui_kit::rgb(palette.text);
+        let muted = gpui_kit::rgb(palette.muted);
+        let hover = gpui_kit::rgb(palette.hover);
+        let selection = mix_color(
+            palette.surface,
+            palette.accent,
+            if palette.is_dark() { 0.24 } else { 0.14 },
+        );
+        let rows = self.documents.tabs.iter().map(|path| {
+            let title = Path::new(path)
+                .file_name()
+                .map(|name| name.to_string_lossy().into_owned())
+                .unwrap_or_else(|| path.clone());
+            let switch_path = path.clone();
+            let current = active == *path;
+            div()
+                .id(SharedString::from(format!("editor-tabs-more-{path}")))
+                .h(px(32.))
+                .px_2p5()
+                .rounded(px(6.))
+                .flex()
+                .items_center()
+                .gap_2()
+                .cursor_pointer()
+                .text_color(if current { text } else { muted })
+                .when(current, |row| row.bg(selection).font_medium())
+                .when(!current, |row| row.hover(|hovered| hovered.bg(hover)))
+                .on_click(cx.listener(move |app, _, window, cx| {
+                    cx.stop_propagation();
+                    app.close_tab_more(cx);
+                    app.activate_tab(&switch_path, window, cx);
+                }))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .whitespace_nowrap()
+                        .overflow_hidden()
+                        .text_ellipsis()
+                        .child(title),
+                )
+                .when(current, |row| {
+                    row.child(crate::ui::icon(IconName::Check).size(px(13.)).text_color(text))
+                })
+        });
+        let popover = crate::ui::popover_card("editor-tabs-more-popover")
+            .absolute()
+            .top(px(crate::ui::PANE_HEADER_HEIGHT + 4.))
+            .left(px(8.))
+            .w(px(280.))
+            .max_h(px(340.))
+            .font_family(font_family)
+            .text_size(font_size)
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .child(
+                div()
+                    .id("editor-tabs-more-list")
+                    .relative()
+                    .h(px(320.))
+                    .min_h_0()
+                    .overflow_hidden()
+                    .child(
+                        div()
+                            .id("editor-tabs-more-scroll")
+                            .size_full()
+                            .p_1p5()
+                            .flex()
+                            .flex_col()
+                            .gap(px(2.))
+                            .overflow_y_scroll()
+                            .track_scroll(&self.tab_more_scroll)
+                            .children(rows),
+                    )
+                    .child(
+                        div()
+                            .absolute()
+                            .right_0()
+                            .top(px(4.))
+                            .bottom(px(4.))
+                            .child(crate::ui::scrollbar_vertical(&self.tab_more_scroll)),
+                    ),
+            )
+            .with_animation(
+                ("editor-tabs-more-popover", self.tab_more_open as usize),
+                Animation::new(std::time::Duration::from_millis(160))
+                    .with_easing(gpui_kit::base::animation::ease_out_cubic),
+                |card, t| {
+                    card.top(px(crate::ui::PANE_HEADER_HEIGHT + 4. - 8. * (1. - t)))
+                        .opacity(0.25 + 0.75 * t)
+                },
+            );
+        deferred(
+            div()
+                .id("editor-tabs-more-backdrop")
+                .absolute()
+                .inset_0()
+                .on_mouse_down(MouseButton::Left, cx.listener(|app, _, _, cx| {
+                    app.close_tab_more(cx);
+                }))
+                .child(popover),
+        )
+        .with_priority(10)
+        .into_any_element()
+    }
+
     pub(in crate::workspace) fn render_editor(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let trash_open = self.trash.is_open();
         let graph_open = self.graph.is_open();
@@ -616,7 +866,10 @@ impl Workspace {
                 cx.listener(|app, _, _, _| app.documents.clear_reading_focus()),
             );
         if !self.zen_mode && (!self.documents.tabs.is_empty() || trash_open || graph_open || database_open) {
-            area = area.child(self.render_editor_tab_bar(show_background, cx));
+            area = area.child(self.render_editor_tab_bar(show_background, window, cx));
+        }
+        if self.tab_more_open && !self.zen_mode {
+            area = area.child(self.render_editor_tab_more(cx));
         }
         if trash_open {
             area = area.child(div().flex_1().min_h_0().child(self.render_trash(window, cx)));

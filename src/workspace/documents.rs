@@ -95,6 +95,7 @@ pub(super) struct PendingCanvasInsert {
 pub(super) struct Documents {
     open: BTreeMap<String, OpenDocument>,
     tabs: Vec<String>,
+    recent_tabs: Vec<String>,
     active: String,
     reading_panes: Vec<String>,
     reading_pane_initial_widths: BTreeMap<String, f32>,
@@ -132,6 +133,28 @@ impl Documents {
 
     pub(super) fn tabs(&self) -> &[String] {
         &self.tabs
+    }
+
+    pub(super) fn recent_tabs(&self, limit: usize) -> Vec<String> {
+        let recent: BTreeSet<_> = self.recent_tabs.iter().take(limit).collect();
+        let visible: Vec<_> = self
+            .tabs
+            .iter()
+            .filter(|tab| recent.contains(tab))
+            .cloned()
+            .collect();
+        if visible.is_empty() {
+            self.tabs.iter().take(limit).cloned().collect()
+        } else {
+            visible
+        }
+    }
+
+    fn touch_recent_tab(&mut self, path: &str) {
+        self.recent_tabs.retain(|tab| tab != path);
+        if self.tabs.iter().any(|tab| tab == path) {
+            self.recent_tabs.insert(0, path.to_owned());
+        }
     }
 
     pub(super) fn reading_panes(&self) -> &[String] {
@@ -338,12 +361,15 @@ impl Documents {
     pub(super) fn restore_active_tab(&mut self, saved: &str) {
         if self.tabs.iter().any(|tab| tab == saved) {
             self.active = saved.to_owned();
+            self.touch_recent_tab(saved);
         }
     }
 
     pub(super) fn select_last_tab_if_closed(&mut self) {
         if !self.tabs.contains(&self.active) {
             self.active = self.tabs.last().cloned().unwrap_or_default();
+            let active = self.active.clone();
+            self.touch_recent_tab(&active);
         }
     }
 
@@ -740,6 +766,7 @@ impl Workspace {
         self.documents.reading_panes.retain(|pane| pane != path);
         self.documents.reading_pane_initial_widths.remove(path);
         self.documents.tabs.retain(|tab| tab != path);
+        self.documents.recent_tabs.retain(|tab| tab != path);
         self.documents.canvas_changed.remove(path);
         self.documents.base_changed.remove(path);
         self.documents.clear_reading_focus_for(path);
@@ -768,6 +795,8 @@ impl Workspace {
     }
 
     pub(super) fn clear_open_documents(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.tab_more_open = false;
+        self.tab_selection.replace(None);
         self.release_all_pdf_panes(window, cx);
         self.release_all_html_panes(window, cx);
         self.release_all_drawio_panes(window, cx);
@@ -777,6 +806,7 @@ impl Workspace {
         self.documents.open.clear();
         self.documents.reading_editors.clear();
         self.documents.tabs.clear();
+        self.documents.recent_tabs.clear();
         self.documents.active.clear();
         self.documents.reading_panes.clear();
         self.documents.reading_pane_initial_widths.clear();
@@ -971,6 +1001,7 @@ impl Workspace {
             self.documents.tabs.push(file.path.clone());
         }
         self.documents.active = file.path.clone();
+        self.documents.touch_recent_tab(&file.path);
         self.sync_graph_active_document(&file.path, cx);
         if self.projects.directory().is_none() {
             self.mark_graph_dirty(cx);
@@ -1763,6 +1794,7 @@ impl Workspace {
         self.graph.dismiss();
         self.database.dismiss();
         self.documents.active = path.to_owned();
+        self.documents.touch_recent_tab(path);
         self.sync_graph_active_document(path, cx);
         self.refresh_active_backlinks(cx);
         if focus_editor {
@@ -1789,6 +1821,7 @@ impl Workspace {
         self.database.dismiss();
         self.documents.clear_reading_focus();
         self.documents.active = path.to_owned();
+        self.documents.touch_recent_tab(path);
         self.sync_graph_active_document(path, cx);
         self.refresh_active_backlinks(cx);
         self.focus_document_tab(path, window, cx);
@@ -1836,6 +1869,7 @@ impl Workspace {
         self.documents.clear_reading_focus_for(&path);
         self.documents.tabs.push(path.clone());
         self.documents.active = path.clone();
+        self.documents.touch_recent_tab(&path);
         self.sync_graph_active_document(&path, cx);
         self.refresh_active_backlinks(cx);
         if focus_editor {
@@ -1890,7 +1924,10 @@ impl Workspace {
             }
         }
         match role {
-            PaneRole::Tab => self.documents.tabs.retain(|tab| tab != path),
+            PaneRole::Tab => {
+                self.documents.tabs.retain(|tab| tab != path);
+                self.documents.recent_tabs.retain(|tab| tab != path);
+            }
             PaneRole::Reading => {
                 self.documents.reading_panes.retain(|pane| pane != path);
                 self.documents.reading_pane_initial_widths.remove(path);
@@ -1909,6 +1946,7 @@ impl Workspace {
         if role == PaneRole::Tab && self.documents.active == path {
             self.documents.active = self.documents.tabs.last().cloned().unwrap_or_default();
             let active = self.documents.active.clone();
+            self.documents.touch_recent_tab(&active);
             self.sync_graph_active_document(&active, cx);
             if !self.trash.is_open() && !self.graph.is_open() && !self.documents.active.is_empty() {
                 self.focus_document_tab(&active, window, cx);
@@ -2367,6 +2405,9 @@ impl Workspace {
             }
         }
         for path in self.documents.tabs.iter_mut().chain(self.documents.reading_panes.iter_mut()) {
+            if path == key { *path = renamed.clone(); }
+        }
+        for path in &mut self.documents.recent_tabs {
             if path == key { *path = renamed.clone(); }
         }
         if self.documents.active == key {
