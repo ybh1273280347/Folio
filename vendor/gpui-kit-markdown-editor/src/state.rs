@@ -6445,6 +6445,12 @@ impl BlockEditorState {
                 self.apply_mark_rule(cx);
             } else if !is_plain && ch == ')' && self.rule_on(RuleKind::Link) {
                 self.apply_link_rule(cx);
+            } else if !is_plain && ch == ']' && self.rule_on(RuleKind::Footnote) {
+                self.edit(
+                    EditOrigin::InputRule("footnote"),
+                    |model| model.apply_typed_footnote().map(|_| ()),
+                    cx,
+                );
             }
             return true;
         }
@@ -6614,21 +6620,51 @@ impl BlockEditorState {
         true
     }
     fn paste_text(&mut self, text: &str, plain: bool, copy: CopyKind, cx: &mut Context<Self>) {
+        let convert_footnotes =
+            !plain && self.rule_on(RuleKind::Footnote) && text.contains("[^") && text.contains(']');
         self.edit(
             EditOrigin::Paste,
             |model| {
+                let before_snapshot = convert_footnotes.then(|| {
+                    let start_block = model.caret().map(|pos| pos.block);
+                    let leaves: std::collections::HashSet<BlockId> =
+                        model.doc.walk_leaves().into_iter().collect();
+                    (start_block, leaves)
+                });
+                let apply_pasted_footnotes =
+                    |model: &mut BlockEditorModel| -> Result<(), super::command::CommandError> {
+                        if let Some((start_block, before_leaves)) = &before_snapshot {
+                            let end_block = model.caret().map(|pos| pos.block);
+                            let touched: Vec<BlockId> = model
+                                .doc
+                                .walk_leaves()
+                                .into_iter()
+                                .filter(|id| {
+                                    !before_leaves.contains(id)
+                                        || *start_block == Some(*id)
+                                        || end_block == Some(*id)
+                                })
+                                .collect();
+                            model.apply_footnote_rules_in_blocks(&touched, EditOrigin::Paste)?;
+                        }
+                        Ok(())
+                    };
                 if !plain && copy == CopyKind::Blocks && model.paste_blocks_markdown(text)? {
+                    apply_pasted_footnotes(model)?;
                     return Ok(());
                 }
                 if !plain && copy != CopyKind::External && model.paste_inline_markdown(text)? {
                     model.apply_math_rule()?;
+                    apply_pasted_footnotes(model)?;
                     return Ok(());
                 }
                 if !plain && model.paste_blocks(text)? {
+                    apply_pasted_footnotes(model)?;
                     return Ok(());
                 }
                 model.insert_text(text, EditOrigin::Paste)?;
-                model.apply_math_rule()
+                model.apply_math_rule()?;
+                apply_pasted_footnotes(model)
             },
             cx,
         );
@@ -7035,10 +7071,25 @@ impl EntityInputHandler for BlockEditorState {
             self.apply_mark_rule(cx);
         } else if text.ends_with(')') && self.rule_on(RuleKind::Link) {
             self.apply_link_rule(cx);
-        } else if text.ends_with(']') && self.rule_on(RuleKind::Footnote) {
+        } else if (text.ends_with([']', '[', '^'])
+            || (text.contains("[^") && text.contains(']')))
+            && self.rule_on(RuleKind::Footnote)
+        {
             self.edit(
                 EditOrigin::InputRule("footnote"),
-                |model| model.apply_typed_footnote().map(|_| ()),
+                |model| {
+                    if !model.apply_typed_footnote()?
+                        && text.contains("[^")
+                        && text.contains(']')
+                        && let Some(pos) = model.caret()
+                    {
+                        model.apply_footnote_rules_in_blocks(
+                            &[pos.block],
+                            EditOrigin::InputRule("footnote"),
+                        )?;
+                    }
+                    Ok(())
+                },
                 cx,
             );
         }

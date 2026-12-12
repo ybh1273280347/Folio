@@ -1438,29 +1438,46 @@ impl RenderOnce for BlockEditor {
                 };
                 let element = match (&unit.items, &live_node) {
                     (
-                        Some((range, ids)),
+                        items_slice,
                         BlockNode::List {
                             children: items,
-                            ordered,
-                            start,
                             ..
-                        }
+                        },
                     ) if is_footnote_section => {
                         let body_font = typography.font_size.to_pixels(window.rem_size());
-                        let indent = body_font * 1.4;
-                        let last_chunk = range.end == ids.len();
+                        let footnote_font = body_font * 0.9;
+                        let footnote_node_cx = node_cx.clone().with_body_font_size(footnote_font);
+                        let indent = footnote_font * 1.4;
+                        let (range_start, last_chunk, item_ids, needs_live) = match items_slice {
+                            Some((range, ids)) => (
+                                range.start,
+                                range.end == ids.len(),
+                                ids[range.clone()].to_vec(),
+                                true,
+                            ),
+                            None => (
+                                0,
+                                true,
+                                self.state.read(cx).model.doc.children(block_id).to_vec(),
+                                false,
+                            ),
+                        };
                         let rows: Vec<AnyElement> = items
                             .iter()
-                            .zip(&ids[range.clone()])
+                            .zip(item_ids.iter())
                             .enumerate()
                             .map(|(item_ix, (node, id))| {
-                                let item = with_live_surfaces(
-                                    node,
-                                    *id,
-                                    self.state.read(cx),
-                                    &self.state,
-                                    Some(&live),
-                                );
+                                let item = if needs_live {
+                                    with_live_surfaces(
+                                        node,
+                                        *id,
+                                        self.state.read(cx),
+                                        &self.state,
+                                        Some(&live),
+                                    )
+                                } else {
+                                    node.clone()
+                                };
                                 let BlockNode::ListItem { children, .. } = item else {
                                     return div().into_any_element();
                                 };
@@ -1487,13 +1504,13 @@ impl RenderOnce for BlockEditor {
                                 }
                                 .render(
                                     node_ix,
-                                    if range.start == 0 && item_ix == 0 {
+                                    if range_start == 0 && item_ix == 0 {
                                         flow
                                     } else {
                                         flow.first(false)
                                     }
                                     .last(!(last_chunk && item_ix + 1 == items.len()) || is_last_node),
-                                    &node_cx,
+                                    &footnote_node_cx,
                                     window,
                                     cx,
                                 );
@@ -1505,7 +1522,7 @@ impl RenderOnce for BlockEditor {
                                             .min_w(indent)
                                             .pr(indent * 0.3)
                                             .text_right()
-                                            .text_color(footnote_colors.muted_foreground)
+                                            .text_color(footnote_colors.primary)
                                             .child(format!("{number}."))
                                             .into_any_element()
                                     },
@@ -1514,7 +1531,7 @@ impl RenderOnce for BlockEditor {
                                     .w_full()
                                     .flex()
                                     .items_start()
-                                    .when(item_ix > 0, |row| row.pt(body_font * 0.45))
+                                    .when(item_ix > 0, |row| row.pt(footnote_font * 0.45))
                                     .when(unused, |row| {
                                         row.text_color(footnote_colors.muted_foreground)
                                     })
@@ -1523,7 +1540,11 @@ impl RenderOnce for BlockEditor {
                                     .into_any_element()
                             })
                             .collect();
-                        div().w_full().children(rows).into_any_element()
+                        div()
+                            .w_full()
+                            .text_size(footnote_font)
+                            .children(rows)
+                            .into_any_element()
                     }
                     (
                         Some((range, ids)),
@@ -1605,13 +1626,17 @@ impl RenderOnce for BlockEditor {
                     }
                     _ => live_node.render(node_ix, flow.last(is_last_node), &node_cx, window, cx),
                 };
-                let element = if is_footnote_section {
+                let is_first_footnote_chunk = unit
+                    .items
+                    .as_ref()
+                    .is_none_or(|(range, _)| range.start == 0);
+                let element = if is_footnote_section && is_first_footnote_chunk {
                     div()
                         .w_full()
-                        .mt(px(18.))
-                        .pt(px(12.))
+                        .mt(px(22.))
+                        .pt(px(14.))
                         .border_t_1()
-                        .border_color(footnote_colors.border.opacity(0.35))
+                        .border_color(footnote_colors.muted_foreground.opacity(0.32))
                         .child(element)
                         .into_any_element()
                 } else {

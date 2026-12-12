@@ -623,14 +623,14 @@ impl MarkdownPane {
             LinkHoverTarget::InternalMarkdown { .. } | LinkHoverTarget::Footnote { .. }
         );
         let card_w = if is_footnote {
-            px(320.)
+            px(300.)
         } else if is_preview {
             px(444.)
         } else {
             px(420.)
         };
         let est_h = if is_footnote {
-            px(220.)
+            px(180.)
         } else if is_preview {
             px(416.)
         } else {
@@ -958,23 +958,24 @@ impl MarkdownPane {
                 let identifier = identifier.clone();
                 let copy_syntax = format!("[^{identifier}]");
                 let body = body.clone();
-                let body_size = px(self.settings.markdown_font_size as f32);
+                let body_size = px(12.5);
                 let body_font = crate::ui::sans_font(&self.settings.markdown_font);
                 let body_el = if body.trim().is_empty() {
                     div()
-                        .py_6()
-                        .text_xs()
+                        .py_2()
+                        .text_size(body_size)
                         .text_color(gpui_kit::rgb(palette.muted))
                         .child("脚注暂无内容")
                         .into_any_element()
                 } else {
-                    let style = link_preview_markdown_style(&self.settings, body_size, cx);
+                    let style = link_preview_markdown_style(&self.settings, body_size, cx)
+                        .with_paragraph_gap(rems(0.45));
                     div()
                         .w_full()
                         .min_w_0()
                         .font_family(body_font)
                         .text_size(body_size)
-                        .line_height(relative(1.7))
+                        .line_height(relative(1.5))
                         .text_color(gpui_kit::rgb(palette.text))
                         .child(
                             TextView::markdown(
@@ -990,6 +991,9 @@ impl MarkdownPane {
                 };
                 let identifier_for_edit = identifier.clone();
                 let anchor_bounds = state.info.bounds;
+                // Avoid `on_mouse_down(stop_propagation)` on the card container:
+                // `gpui-base`'s `WindowSelectionState` starts `TextView` selection
+                // on bubble-phase `MouseDownEvent` at the window root.
                 div()
                     .id("md-footnote-hover-card")
                     .bg(palette.elevated_surface())
@@ -1009,41 +1013,38 @@ impl MarkdownPane {
                     .text_color(gpui_kit::rgb(palette.text))
                     .occlude()
                     .on_scroll(|_, _, cx| cx.stop_propagation())
-                    .on_mouse_down(MouseButton::Left, |_, _, cx| {
-                        cx.stop_propagation();
-                    })
                     .on_hover(cx.listener(|pane, hovered: &bool, _, cx| {
                         pane.set_link_card_hovered(*hovered, cx);
                     }))
                     .w(card_w)
-                    .rounded(px(14.))
+                    .rounded(px(10.))
                     .overflow_hidden()
                     .flex()
                     .flex_col()
                     .child(
                         div()
-                            .px(px(12.))
-                            .py(px(8.))
+                            .px(px(10.))
+                            .py(px(5.))
                             .border_b_1()
                             .border_color(Hsla::from(gpui_kit::rgb(palette.border)).alpha(0.48))
                             .flex()
                             .items_center()
                             .justify_between()
-                            .gap_2()
+                            .gap_1p5()
                             .child(
                                 div()
                                     .flex_1()
                                     .min_w_0()
                                     .flex()
                                     .items_center()
-                                    .gap_2()
+                                    .gap_1p5()
                                     .text_color(gpui_kit::rgb(palette.muted))
-                                    .child(crate::ui::icon(IconName::NotebookPen).size(px(13.)))
+                                    .child(crate::ui::icon(IconName::NotebookPen).size(px(12.)))
                                     .child(
                                         div()
                                             .flex_1()
                                             .min_w_0()
-                                            .text_size(px(12.5))
+                                            .text_size(body_size)
                                             .truncate()
                                             .child(identifier),
                                     ),
@@ -1052,7 +1053,7 @@ impl MarkdownPane {
                                 div()
                                     .flex()
                                     .items_center()
-                                    .gap_1()
+                                    .gap_0p5()
                                     .child(
                                         icon_btn(
                                             "md-footnote-hover-copy",
@@ -1096,13 +1097,16 @@ impl MarkdownPane {
                                 div()
                                     .id("md-footnote-preview-scroll")
                                     .w_full()
-                                    .max_h(px(180.))
+                                    .max_h(px(160.))
                                     .overflow_y_scroll()
                                     .track_scroll(&self.link_preview_scroll)
-                                    .pl(px(14.))
-                                    .pr(px(16.))
-                                    .pt(px(10.))
-                                    .pb(px(14.))
+                                    .on_scroll(cx.listener(|_, _: &ScrollEvent, _, cx| {
+                                        cx.notify();
+                                    }))
+                                    .pl(px(10.))
+                                    .pr(px(12.))
+                                    .pt(px(7.))
+                                    .pb(px(9.))
                                     .child(body_el),
                             )
                             .child(crate::ui::scrollbar_vertical(&self.link_preview_scroll)),
