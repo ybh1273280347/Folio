@@ -3010,7 +3010,7 @@ impl Element for EditorRoot {
                 && drag.blocks.len() == 1
                 && matches!(
                     state_ref.model.doc.kind(drag.blocks[0]),
-                    Some(BlockKindData::ListItem { .. })
+                    Some(BlockKindData::ListItem { .. } | BlockKindData::Footnote { .. })
                 )
                 && let Some(target) = state_ref
                     .handle_targets()

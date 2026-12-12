@@ -672,6 +672,28 @@ impl BlockEditorState {
         }
     }
 
+    pub fn create_footnote_at_selection(
+        &mut self,
+        selection: BlockSelection,
+        identifier: &str,
+        body: &str,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if self.readonly || self.marked.is_some() {
+            return false;
+        }
+        let revision = self.model.revision();
+        let result = self
+            .model
+            .create_footnote_at_selection(selection, identifier, body);
+        if result.is_ok() && self.model.revision() != revision {
+            self.after_edit(EditOrigin::Api, cx);
+            true
+        } else {
+            false
+        }
+    }
+
     /// Create an editor holding one empty paragraph.
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let focus_handle = cx.focus_handle();
@@ -2263,7 +2285,7 @@ impl BlockEditorState {
         count
     }
 
-    /// Target metadata for a left-gutter block handle (either a single `ListItem`
+    /// Target metadata for a left-gutter block handle (either a single list item
     /// or a non-list top-level block). Uses per-frame cached targets so mouse-move
     /// hit testing performs zero allocations.
     pub fn block_handle_at_or_active(
@@ -2383,7 +2405,8 @@ impl BlockEditorState {
     }
 
     /// Viewport-local actionable block targets in document order: each visible
-    /// `ListItem` is its own target, while non-list blocks map to their top-level block.
+    /// list item or footnote is its own target, while other blocks map to their
+    /// top-level block.
     pub(crate) fn handle_targets(&self) -> Vec<BlockHandleTarget> {
         let frame = self.frame.borrow();
         self.ensure_handle_targets(&frame);
@@ -4003,10 +4026,11 @@ impl BlockEditorState {
     /// under `at`. Returns whether there was one.
     pub(crate) fn follow_link_at(&mut self, at: Point<Pixels>, cx: &mut Context<Self>) -> bool {
         match self.link_at(at) {
-            Some((_, _, url)) => {
+            Some((_, _, url)) if !url.starts_with(REFERENCE_URL_PREFIX) => {
                 cx.emit(BlockEditorEvent::LinkClicked { url });
                 true
             }
+            Some(_) => false,
             None => false,
         }
     }
@@ -4534,7 +4558,8 @@ impl BlockEditorState {
         let doc = &self.model.doc;
         // A code block's handle is its leaf; tables report the table.
         let top = doc.path(block).get(1).copied()?;
-        (top == block).then_some(block)
+        (top == block || matches!(doc.kind(block), Some(BlockKindData::Footnote { .. })))
+            .then_some(block)
     }
 
     /// D22: the gap between top-level blocks nearest the pointer in the editor viewport.
@@ -4630,15 +4655,20 @@ impl BlockEditorState {
     pub(crate) fn arm_block_drag(&mut self, at: Point<Pixels>) {
         self.block_drag = None;
         if let Some(block) = self.drag_handle_at(at) {
-            self.arm_top_block_drag(block, at);
+            self.arm_block_target_drag(block, at);
         }
     }
 
-    /// Arm reordering from a host-provided handle for either a single `ListItem`
+    /// Arm reordering from a host-provided handle for either a single list item
     /// or a top-level document block (respecting active multi-block selection).
     pub fn arm_block_target_drag(&mut self, block: BlockId, at: Point<Pixels>) {
         let doc = &self.model.doc;
-        if self.readonly || matches!(doc.kind(block), Some(BlockKindData::FrontMatter { .. })) {
+        if self.readonly
+            || matches!(
+                doc.kind(block),
+                Some(BlockKindData::FrontMatter { .. } | BlockKindData::FootnoteSection)
+            )
+        {
             self.block_drag = None;
             return;
         }
@@ -4646,7 +4676,10 @@ impl BlockEditorState {
             self.arm_top_block_drag(block, at);
             return;
         }
-        if matches!(doc.kind(block), Some(BlockKindData::ListItem { .. })) {
+        if matches!(
+            doc.kind(block),
+            Some(BlockKindData::ListItem { .. } | BlockKindData::Footnote { .. })
+        ) {
             if let Some((parent, range)) = self.model.selected_blocks()
                 && parent == doc.root
                 && range.len() > 1
@@ -4671,7 +4704,7 @@ impl BlockEditorState {
     }
 
     fn drag_group_bounds(&self, blocks: &[BlockId]) -> Option<Bounds<Pixels>> {
-        if let Some(item) = self.is_single_list_item_drag(blocks) {
+        if let Some(item) = self.is_single_reorderable_item_drag(blocks) {
             if let Some(target) = self.handle_targets().into_iter().find(|t| t.block == item) {
                 return Some(target.bounds);
             }
@@ -4716,19 +4749,29 @@ impl BlockEditorState {
         }
     }
 
-    fn is_single_list_item_drag(&self, blocks: &[BlockId]) -> Option<BlockId> {
+    fn is_single_reorderable_item_drag(&self, blocks: &[BlockId]) -> Option<BlockId> {
         let &[item] = blocks else {
             return None;
         };
         matches!(
             self.model.doc.kind(item),
-            Some(BlockKindData::ListItem { .. })
+            Some(BlockKindData::ListItem { .. } | BlockKindData::Footnote { .. })
         )
         .then_some(item)
     }
 
     fn drop_target_at(&self, at: Point<Pixels>, blocks: &[BlockId]) -> Option<BlockDropTarget> {
-        let Some(dragged_item) = self.is_single_list_item_drag(blocks) else {
+        let Some(dragged_item) = self.is_single_reorderable_item_drag(blocks) else {
+            if self
+                .top_level_bounds()
+                .iter()
+                .any(|(_, id, bounds)| {
+                    self.model.doc.kind(*id) == Some(&BlockKindData::FootnoteSection)
+                        && bounds.contains(&at)
+                })
+            {
+                return None;
+            }
             return self.block_insertion_gap_at(at).map(BlockDropTarget::TopGap);
         };
         let dragged_from_footnotes = self
@@ -4763,7 +4806,10 @@ impl BlockEditorState {
         let next = targets.get(gap_ix);
 
         let list_gap_for = |item_id: BlockId, after: bool| -> Option<BlockDropTarget> {
-            if !matches!(doc.kind(item_id), Some(BlockKindData::ListItem { .. })) {
+            if !matches!(
+                doc.kind(item_id),
+                Some(BlockKindData::ListItem { .. } | BlockKindData::Footnote { .. })
+            ) {
                 return None;
             }
             let (list, ix) = doc.index_in_parent(item_id)?;
@@ -4782,11 +4828,25 @@ impl BlockEditorState {
         };
 
         if let (Some(p), Some(n)) = (prev, next) {
+            let next_is_footnote = doc
+                .path(n.block)
+                .get(1)
+                .and_then(|top| doc.kind(*top))
+                == Some(&BlockKindData::FootnoteSection);
+            if next_is_footnote {
+                return list_gap_for(n.block, false);
+            }
             if let (Some((p_list, _)), Some((n_list, n_ix))) = (
-                matches!(doc.kind(p.block), Some(BlockKindData::ListItem { .. }))
+                matches!(
+                    doc.kind(p.block),
+                    Some(BlockKindData::ListItem { .. } | BlockKindData::Footnote { .. })
+                )
                     .then(|| doc.index_in_parent(p.block))
                     .flatten(),
-                matches!(doc.kind(n.block), Some(BlockKindData::ListItem { .. }))
+                matches!(
+                    doc.kind(n.block),
+                    Some(BlockKindData::ListItem { .. } | BlockKindData::Footnote { .. })
+                )
                     .then(|| doc.index_in_parent(n.block))
                     .flatten(),
             ) {
@@ -4814,15 +4874,17 @@ impl BlockEditorState {
         }
 
         if let Some(n) = next {
-            if let Some(gap) = list_gap_for(n.block, false)
+            if let Some(gap) = list_gap_for(n.block, false) {
+                return Some(gap);
+            }
+            if !dragged_from_footnotes
                 && doc
                     .path(n.block)
                     .get(1)
-                    .and_then(|top| doc.index_in_parent(*top))
-                    .map(|(_, ix)| ix)
-                    == Some(usize::from(has_header))
+                    .and_then(|top| doc.kind(*top))
+                    == Some(&BlockKindData::FootnoteSection)
             {
-                return Some(gap);
+                return None;
             }
             let top_block = doc.path(n.block).get(1).copied()?;
             let (_, root_ix) = doc.index_in_parent(top_block)?;
@@ -4848,7 +4910,10 @@ impl BlockEditorState {
         let doc = &self.model.doc;
         if self.readonly
             || doc.parent(block) != Some(doc.root)
-            || matches!(doc.kind(block), Some(BlockKindData::FrontMatter { .. }))
+            || matches!(
+                doc.kind(block),
+                Some(BlockKindData::FrontMatter { .. } | BlockKindData::FootnoteSection)
+            )
         {
             self.block_drag = None;
             return;
@@ -4968,7 +5033,7 @@ impl BlockEditorState {
             if let Some(target) = self.drop_target_at(at, &drag.blocks) {
                 let before_rev = self.model.structure_revision();
                 self.model.break_coalescing();
-                if let Some(item) = self.is_single_list_item_drag(&drag.blocks) {
+                if let Some(item) = self.is_single_reorderable_item_drag(&drag.blocks) {
                     self.edit(
                         EditOrigin::Command("move_list_item"),
                         |m| m.move_list_item_to(item, target).map(|_| ()),
@@ -5009,7 +5074,7 @@ impl BlockEditorState {
 
         match target {
             BlockDropTarget::TopGap(to) => {
-                if let Some(item) = self.is_single_list_item_drag(&drag.blocks) {
+                if let Some(item) = self.is_single_reorderable_item_drag(&drag.blocks) {
                     if let Some((orig_list, _)) = doc.index_in_parent(item)
                         && doc.parent(orig_list) == Some(doc.root)
                         && doc.children(orig_list).len() == 1
@@ -5029,7 +5094,7 @@ impl BlockEditorState {
                 self.block_insertion_line(to)
             }
             BlockDropTarget::ListGap { list, index } => {
-                let dragged_item = self.is_single_list_item_drag(&drag.blocks)?;
+                let dragged_item = self.is_single_reorderable_item_drag(&drag.blocks)?;
                 if let Some((orig_list, orig_ix)) = doc.index_in_parent(dragged_item)
                     && orig_list == list
                     && (index == orig_ix || index == orig_ix + 1)

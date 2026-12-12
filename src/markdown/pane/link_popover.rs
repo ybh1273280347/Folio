@@ -68,6 +68,7 @@ pub(super) struct FootnoteEditSession {
     pub anchor_bounds: Bounds<Pixels>,
     pub identifier: String,
     pub is_new: bool,
+    pub selection: Option<markdown_editor::BlockSelection>,
 }
 
 impl MarkdownPane {
@@ -476,6 +477,7 @@ impl MarkdownPane {
             anchor_bounds,
             identifier: identifier.clone(),
             is_new: false,
+            selection: None,
         });
         let body = self
             .visual_editor
@@ -501,18 +503,31 @@ impl MarkdownPane {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let editor = self.visual_editor.read(cx);
+        let selection = editor.selection().clone();
+        let Some((_, _, selected_text, _)) = editor.selection_text_span() else {
+            return;
+        };
+        let markdown_editor::BlockSelection::Text { anchor, head } = &selection else {
+            return;
+        };
+        if anchor.block != head.block || anchor.offset == head.offset {
+            return;
+        }
+        let identifier = selected_text.to_string();
         self.dismiss_link_hover(cx);
         self.link_edit = None;
         self.footnote_edit = Some(FootnoteEditSession {
             anchor_bounds,
-            identifier: String::from("note"),
+            identifier: identifier.clone(),
             is_new: true,
+            selection: Some(selection),
         });
         let identifier_input = self.footnote_identifier_input.clone();
         let body_input = self.footnote_body_input.clone();
         window.defer(cx, move |window, cx| {
             identifier_input.update(cx, |input, cx| {
-                input.set_value("note", window, cx);
+                input.set_value(identifier, window, cx);
                 input.focus(window, cx);
             });
             body_input.update(cx, |input, cx| input.set_value("", window, cx));
@@ -549,8 +564,12 @@ impl MarkdownPane {
         }
         let body = self.footnote_body_input.read(cx).value().to_string();
         if session.is_new {
+            let Some(selection) = session.selection.clone() else {
+                self.footnote_edit = Some(session);
+                return;
+            };
             let created = self.visual_editor.update(cx, |editor, cx| {
-                editor.create_footnote_from_selection(&identifier, &body, cx)
+                editor.create_footnote_at_selection(selection, &identifier, &body, cx)
             });
             if !created {
                 self.footnote_edit = Some(session);
@@ -924,7 +943,6 @@ impl MarkdownPane {
             }
             LinkHoverTarget::Footnote { identifier, body } => {
                 let identifier = identifier.clone();
-                let footnote_url = format!("{FOOTNOTE_REFERENCE_PREFIX}{identifier}");
                 let copy_syntax = format!("[^{identifier}]");
                 let body = body.clone();
                 let body_size = px(self.settings.markdown_font_size as f32);
@@ -981,10 +999,6 @@ impl MarkdownPane {
                     .on_mouse_down(MouseButton::Left, |_, _, cx| {
                         cx.stop_propagation();
                     })
-                    .on_click(cx.listener(move |pane, _, window, cx| {
-                        pane.dismiss_link_hover(cx);
-                        pane.handle_link_click(&footnote_url, window, cx);
-                    }))
                     .on_hover(cx.listener(|pane, hovered: &bool, _, cx| {
                         pane.set_link_card_hovered(*hovered, cx);
                     }))
@@ -1045,9 +1059,9 @@ impl MarkdownPane {
                                     .child(
                                         icon_btn(
                                             "md-footnote-hover-edit",
-                                            IconName::PencilLine,
+                                            IconName::NotebookPen,
                                             false,
-                                            crate::i18n::markdown::LINK_EDIT.get(),
+                                            "编辑脚注",
                                         )
                                         .on_click(cx.listener(move |pane, _, window, cx| {
                                             cx.stop_propagation();

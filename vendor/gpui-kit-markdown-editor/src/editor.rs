@@ -214,7 +214,16 @@ impl BlockEditorModel {
         identifier: &str,
         body: &str,
     ) -> Result<bool, CommandError> {
-        let BlockSelection::Text { anchor, head } = self.selection.clone() else {
+        self.create_footnote_at_selection(self.selection.clone(), identifier, body)
+    }
+
+    pub(crate) fn create_footnote_at_selection(
+        &mut self,
+        selection: BlockSelection,
+        identifier: &str,
+        body: &str,
+    ) -> Result<bool, CommandError> {
+        let BlockSelection::Text { anchor, head } = selection else {
             return Ok(false);
         };
         if anchor.block != head.block || anchor.offset == head.offset {

@@ -142,6 +142,45 @@ fn is_list_item(kind: &BlockKindData) -> bool {
     matches!(kind, BlockKindData::ListItem { .. })
 }
 
+fn is_reorderable_item(kind: &BlockKindData) -> bool {
+    matches!(kind, BlockKindData::ListItem { .. } | BlockKindData::Footnote { .. })
+}
+
+fn footnote_section_for(doc: &EditorDocument, block: BlockId) -> Option<BlockId> {
+    doc.parent(block)
+        .filter(|parent| doc.kind(*parent) == Some(&BlockKindData::FootnoteSection))
+}
+
+fn footnote_item_for_leaf(doc: &EditorDocument, leaf: BlockId) -> Option<BlockId> {
+    let mut current = leaf;
+    loop {
+        if matches!(doc.kind(current), Some(BlockKindData::Footnote { .. })) {
+            return Some(current);
+        }
+        current = doc.parent(current)?;
+    }
+}
+
+fn crosses_footnote_boundary(doc: &EditorDocument, a: BlockId, b: BlockId) -> bool {
+    let a_item = footnote_item_for_leaf(doc, a);
+    let b_item = footnote_item_for_leaf(doc, b);
+    a_item != b_item && (a_item.is_some() || b_item.is_some())
+}
+
+fn clear_footnote_item_in_tx(
+    tx: &mut TransactionBuilder<'_>,
+    item: BlockId,
+) -> Result<BlockId, CommandError> {
+    let child_count = tx.doc.children(item).len();
+    if child_count > 0 {
+        tx.remove(item, 0..child_count)?;
+    }
+    let paragraph = DetachedBlock::paragraph(InlineText::new());
+    let id = paragraph.id;
+    tx.insert(item, 0, vec![paragraph])?;
+    Ok(id)
+}
+
 fn caret(pos: BlockPosition) -> Option<BlockSelection> {
     Some(BlockSelection::caret(pos))
 }
@@ -339,6 +378,30 @@ impl BlockEditorModel {
     /// the caret (like Select All + typing).
     fn replace_blocks_with_paragraph(&mut self, origin: EditOrigin) -> Result<bool, CommandError> {
         if let Some((parent, range)) = self.selected_blocks() {
+            if self.doc.kind(parent) == Some(&BlockKindData::FootnoteSection) {
+                let selected = self.doc.children(parent)[range].to_vec();
+                return self.transact(origin, |tx| {
+                    for id in selected.iter().rev() {
+                        if tx.doc.children(parent).len() == 1 {
+                            clear_footnote_item_in_tx(tx, *id)?;
+                        } else {
+                            tx.remove_block(*id)?;
+                        }
+                    }
+                    let item = *tx
+                        .doc
+                        .children(parent)
+                        .first()
+                        .ok_or(StepError::UnknownBlock(parent))?;
+                    Ok(caret(tx.doc.first_leaf_in(item)))
+                });
+            }
+            if self.doc.children(parent)[range.clone()]
+                .iter()
+                .any(|id| self.doc.kind(*id) == Some(&BlockKindData::FootnoteSection))
+            {
+                return Ok(false);
+            }
             return self.transact(origin, |tx| {
                 let start = range.start;
                 tx.remove(parent, range)?;
@@ -662,6 +725,11 @@ impl BlockEditorModel {
             return self.delete_blocks().map(|_| ());
         }
         let range = self.resolved()?;
+        if !range.is_collapsed()
+            && crosses_footnote_boundary(&self.doc, range.start.block, range.end.block)
+        {
+            return Ok(());
+        }
         if !forward && range.is_collapsed() && range.start.offset == 0
             && let Some((fold, 0)) = self.doc.index_in_parent(range.start.block)
             && matches!(self.doc.kind(fold), Some(BlockKindData::Fold { .. }))
@@ -825,6 +893,9 @@ impl BlockEditorModel {
                     None => return Ok(None),
                 }
             };
+            if crosses_footnote_boundary(doc, first, second) {
+                return Ok(None);
+            }
             if doc.kind(first).is_some_and(BlockKindData::is_table_cell)
                 || doc.kind(second).is_some_and(BlockKindData::is_table_cell)
             {
@@ -1646,6 +1717,30 @@ impl BlockEditorModel {
     /// their place (an empty paragraph when nothing is left).
     fn delete_blocks(&mut self) -> Result<bool, CommandError> {
         if let Some((parent, range)) = self.selected_blocks() {
+            if self.doc.kind(parent) == Some(&BlockKindData::FootnoteSection) {
+                let selected = self.doc.children(parent)[range].to_vec();
+                return self.transact(EditOrigin::Command("delete_blocks"), |tx| {
+                    for id in selected.iter().rev() {
+                        if tx.doc.children(parent).len() == 1 {
+                            clear_footnote_item_in_tx(tx, *id)?;
+                        } else {
+                            tx.remove_block(*id)?;
+                        }
+                    }
+                    let item = *tx
+                        .doc
+                        .children(parent)
+                        .first()
+                        .ok_or(StepError::UnknownBlock(parent))?;
+                    Ok(caret(tx.doc.first_leaf_in(item)))
+                });
+            }
+            if self.doc.children(parent)[range.clone()]
+                .iter()
+                .any(|id| self.doc.kind(*id) == Some(&BlockKindData::FootnoteSection))
+            {
+                return Ok(false);
+            }
             return self.transact(EditOrigin::Command("delete_blocks"), |tx| {
                 let start = range.start;
                 let leaves = tx.doc.walk_leaves();
@@ -1692,6 +1787,12 @@ impl BlockEditorModel {
             return Ok(false);
         };
         if targets.is_empty() {
+            return Ok(false);
+        }
+        if targets
+            .iter()
+            .any(|id| self.doc.kind(*id) == Some(&BlockKindData::FootnoteSection))
+        {
             return Ok(false);
         }
         self.transact(EditOrigin::Command("delete_blocks"), |tx| {
@@ -2373,6 +2474,9 @@ impl BlockEditorModel {
         if parent != root {
             return Err(CommandError::Unsupported("move a nested block"));
         }
+        if matches!(self.doc.kind(first), Some(BlockKindData::FootnoteSection)) {
+            return Ok(false);
+        }
         let children = self.doc.children(root);
         let len = children.len();
         let end = start + blocks.len();
@@ -2415,6 +2519,13 @@ impl BlockEditorModel {
         {
             let children = self.doc.children(parent);
             let len = children.len();
+            if parent == self.doc.root
+                && children[range.clone()]
+                    .iter()
+                    .any(|id| self.doc.kind(*id) == Some(&BlockKindData::FootnoteSection))
+            {
+                return Ok(false);
+            }
             if parent == self.doc.root
                 && (range.start == 0 || (!down && range.start == 1))
                 && matches!(self.doc.kind(children[0]), Some(BlockKindData::FrontMatter { .. }))
@@ -2560,7 +2671,10 @@ pub(crate) fn actionable_block_for_leaf_in_doc(
     let mut current = leaf;
     let mut top = leaf;
     while let Some(parent) = doc.parent(current) {
-        if matches!(doc.kind(current), Some(BlockKindData::ListItem { .. })) {
+        if matches!(
+            doc.kind(current),
+            Some(BlockKindData::ListItem { .. } | BlockKindData::Footnote { .. })
+        ) {
             return Some(current);
         }
         if parent == doc.root {
@@ -2597,9 +2711,19 @@ fn remove_block_targets_in_tx(
         if tx.doc.get(id).is_none() {
             continue;
         }
+        if matches!(tx.doc.kind(id), Some(BlockKindData::FootnoteSection)) {
+            continue;
+        }
         let Some((parent, ix)) = tx.doc.index_in_parent(id) else {
             continue;
         };
+        if matches!(tx.doc.kind(id), Some(BlockKindData::Footnote { .. }))
+            && tx.doc.kind(parent) == Some(&BlockKindData::FootnoteSection)
+            && tx.doc.children(parent).len() == 1
+        {
+            clear_footnote_item_in_tx(tx, id)?;
+            continue;
+        }
         if matches!(tx.doc.kind(id), Some(BlockKindData::ListItem { .. })) {
             let nested_lists: Vec<BlockId> = tx
                 .doc
@@ -2727,11 +2851,20 @@ impl BlockEditorModel {
     /// removing empty parent containers and placing the caret on a neighbour.
     pub fn delete_block_target(&mut self, block: BlockId) -> Result<bool, CommandError> {
         if self.doc.get(block).is_none()
-            || matches!(self.doc.kind(block), Some(BlockKindData::FrontMatter { .. }))
+            || matches!(
+                self.doc.kind(block),
+                Some(BlockKindData::FrontMatter { .. } | BlockKindData::FootnoteSection)
+            )
         {
             return Ok(false);
         }
         self.transact(EditOrigin::Command("delete_block"), |tx| {
+            if let Some(section) = footnote_section_for(&tx.doc, block)
+                && tx.doc.children(section).len() == 1
+            {
+                let leaf = clear_footnote_item_in_tx(tx, block)?;
+                return Ok(caret(BlockPosition::new(leaf, 0)));
+            }
             let leaves = tx.doc.walk_leaves();
             let first_removed = leaves
                 .iter()
@@ -2764,7 +2897,7 @@ impl BlockEditorModel {
         item: BlockId,
         target: BlockDropTarget,
     ) -> Result<bool, CommandError> {
-        if !self.doc.kind(item).is_some_and(is_list_item) {
+        if !self.doc.kind(item).is_some_and(is_reorderable_item) {
             return Ok(false);
         }
         let Some((orig_list, orig_index)) = self.doc.index_in_parent(item) else {
