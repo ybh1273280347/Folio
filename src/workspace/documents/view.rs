@@ -196,11 +196,7 @@ impl Workspace {
         let graph_open = self.graph.is_open();
         let database_open = self.database.is_open();
         let special_open = trash_open || graph_open || database_open;
-        let active_tab_bg = if palette.is_dark() {
-            gpui_kit::rgb(palette.selection)
-        } else {
-            gpui_kit::rgb(palette.hover)
-        };
+        let active_tab_bg = gpui_kit::rgb(palette.selection);
         let mut bar = div()
             .h(px(crate::ui::PANE_HEADER_HEIGHT))
             .px_2()
@@ -342,11 +338,7 @@ impl Workspace {
                     window.paint_quad(quad(
                         bounds,
                         Corners::all(px(6.)),
-                        mix_color(
-                            palette.surface,
-                            palette.accent,
-                            if palette.is_dark() { 0.24 } else { 0.14 },
-                        ),
+                        gpui_kit::rgb(palette.selection),
                         px(0.),
                         transparent_black(),
                         BorderStyle::Solid,
