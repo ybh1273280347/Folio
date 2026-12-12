@@ -1416,6 +1416,15 @@ impl RenderOnce for BlockEditor {
                 rendered += 1;
                 let flow = unit.flow;
                 let is_last_node = node_ix + 1 == count;
+                let block_id = unit.block_id;
+                let is_footnote_section = self
+                    .state
+                    .read(cx)
+                    .model
+                    .doc
+                    .kind(block_id)
+                    == Some(&BlockKindData::FootnoteSection);
+                let footnote_colors = theme.tokens.colors.clone();
                 let live_node = if unit.items.is_none() {
                     with_live_surfaces(
                         node,
@@ -1428,6 +1437,115 @@ impl RenderOnce for BlockEditor {
                     node.clone()
                 };
                 let element = match (&unit.items, &live_node) {
+                    (
+                        items_slice,
+                        BlockNode::List {
+                            children: items,
+                            ..
+                        },
+                    ) if is_footnote_section => {
+                        let body_font = typography.font_size.to_pixels(window.rem_size());
+                        let footnote_font = body_font * 0.9;
+                        let footnote_node_cx = node_cx.clone().with_body_font_size(footnote_font);
+                        let indent = footnote_font * 1.4;
+                        let (range_start, last_chunk, item_ids, needs_live) = match items_slice {
+                            Some((range, ids)) => (
+                                range.start,
+                                range.end == ids.len(),
+                                ids[range.clone()].to_vec(),
+                                true,
+                            ),
+                            None => (
+                                0,
+                                true,
+                                self.state.read(cx).model.doc.children(block_id).to_vec(),
+                                false,
+                            ),
+                        };
+                        let rows: Vec<AnyElement> = items
+                            .iter()
+                            .zip(item_ids.iter())
+                            .enumerate()
+                            .map(|(item_ix, (node, id))| {
+                                let item = if needs_live {
+                                    with_live_surfaces(
+                                        node,
+                                        *id,
+                                        self.state.read(cx),
+                                        &self.state,
+                                        Some(&live),
+                                    )
+                                } else {
+                                    node.clone()
+                                };
+                                let BlockNode::ListItem { children, .. } = item else {
+                                    return div().into_any_element();
+                                };
+                                let (number, unused) = match self
+                                    .state
+                                    .read(cx)
+                                    .model
+                                    .doc
+                                    .kind(*id)
+                                {
+                                    Some(BlockKindData::Footnote { identifier }) => {
+                                        let number = self
+                                            .state
+                                            .read(cx)
+                                            .model
+                                            .footnote_number(identifier);
+                                        (number, number.is_none())
+                                    }
+                                    _ => (None, true),
+                                };
+                                let body = BlockNode::Root {
+                                    children,
+                                    span: None,
+                                }
+                                .render(
+                                    node_ix,
+                                    if range_start == 0 && item_ix == 0 {
+                                        flow
+                                    } else {
+                                        flow.first(false)
+                                    }
+                                    .last(!(last_chunk && item_ix + 1 == items.len()) || is_last_node),
+                                    &footnote_node_cx,
+                                    window,
+                                    cx,
+                                );
+                                let prefix = number.map_or_else(
+                                    || div().w(indent).into_any_element(),
+                                    |number| {
+                                        div()
+                                            .flex_none()
+                                            .min_w(indent)
+                                            .pr(indent * 0.3)
+                                            .text_right()
+                                            .text_color(footnote_colors.primary)
+                                            .child(format!("{number}."))
+                                            .into_any_element()
+                                    },
+                                );
+                                div()
+                                    .w_full()
+                                    .flex()
+                                    .items_start()
+                                    .when(item_ix > 0, |row| row.pt(footnote_font * 0.45))
+                                    .when(unused, |row| {
+                                        row.text_color(footnote_colors.muted_foreground)
+                                    })
+                                    .child(prefix)
+                                    .child(div().flex_1().min_w_0().child(body))
+                                    .into_any_element()
+                            })
+                            .collect();
+                        div()
+                            .w_full()
+                            .text_size(footnote_font)
+                            .children(rows)
+                            .into_any_element()
+                    }
                     (
                         Some((range, ids)),
                         BlockNode::List {
@@ -1508,7 +1626,22 @@ impl RenderOnce for BlockEditor {
                     }
                     _ => live_node.render(node_ix, flow.last(is_last_node), &node_cx, window, cx),
                 };
-                let block_id = unit.block_id;
+                let is_first_footnote_chunk = unit
+                    .items
+                    .as_ref()
+                    .is_none_or(|(range, _)| range.start == 0);
+                let element = if is_footnote_section && is_first_footnote_chunk {
+                    div()
+                        .w_full()
+                        .mt(px(22.))
+                        .pt(px(14.))
+                        .border_t_1()
+                        .border_color(footnote_colors.muted_foreground.opacity(0.32))
+                        .child(element)
+                        .into_any_element()
+                } else {
+                    element
+                };
                 let is_dragged_block = dragged_blocks.contains(&block_id);
                 let is_settle_block = settle_state
                     .as_ref()
@@ -2567,7 +2700,8 @@ impl Element for EditorRoot {
             entity.update(cx, |state, cx| {
                 let focus = state.focus_handle.clone();
                 window.focus(&focus, cx);
-                if secondary_modifier().is_subset_of(&event.modifiers)
+                if (secondary_modifier().is_subset_of(&event.modifiers)
+                    || state.footnote_link_at(event.position))
                     && state.follow_link_at(event.position, cx)
                 {
                     return;
@@ -2986,7 +3120,7 @@ impl Element for EditorRoot {
                 && drag.blocks.len() == 1
                 && matches!(
                     state_ref.model.doc.kind(drag.blocks[0]),
-                    Some(BlockKindData::ListItem { .. })
+                    Some(BlockKindData::ListItem { .. } | BlockKindData::Footnote { .. })
                 )
                 && let Some(target) = state_ref
                     .handle_targets()

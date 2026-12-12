@@ -504,6 +504,9 @@ pub struct MarkdownPane {
     link_edit: Option<link_popover::LinkEditSession>,
     link_input: Entity<InputState>,
     link_text_input: Entity<InputState>,
+    footnote_edit: Option<link_popover::FootnoteEditSession>,
+    footnote_identifier_input: Entity<InputState>,
+    footnote_body_input: Entity<TextareaState>,
     link_hover: Option<link_popover::LinkHoverState>,
     link_hover_gen: u64,
     link_hover_dismiss_task: Task<()>,
@@ -935,6 +938,14 @@ impl MarkdownPane {
             },
         )
         .detach();
+        let footnote_identifier_input = cx.new(|cx| {
+            InputState::new(window, cx).placeholder("脚注标识")
+        });
+        let footnote_body_input = cx.new(|cx| {
+            TextareaState::new(window, cx)
+                .auto_grow(4, 12)
+                .placeholder("脚注内容")
+        });
         let color_hex_input = cx.new(|cx| {
             InputState::new(window, cx).placeholder(crate::i18n::markdown::COLOR_HEX_PLACEHOLDER.get())
         });
@@ -1154,7 +1165,13 @@ impl MarkdownPane {
                 }
                 BlockEditorEvent::BlockDragEnded => cx.notify(),
                 BlockEditorEvent::EditLinkRequested { url } => {
-                    pane.open_link_edit_from_editor(url.clone(), window, cx);
+                    let is_footnote = url.as_ref().is_some_and(|url| {
+                        url.starts_with("#folio-footnote:")
+                            || url.starts_with("#folio-footnote-ref:")
+                    });
+                    if !is_footnote {
+                        pane.open_link_edit_from_editor(url.clone(), window, cx);
+                    }
                 }
                 BlockEditorEvent::LinkClicked { url } => {
                     pane.dismiss_link_hover(cx);
@@ -1336,6 +1353,9 @@ impl MarkdownPane {
             link_edit: None,
             link_input,
             link_text_input,
+            footnote_edit: None,
+            footnote_identifier_input,
+            footnote_body_input,
             link_hover: None,
             link_hover_gen: 0,
             link_hover_dismiss_task: Task::ready(()),
@@ -1810,6 +1830,9 @@ impl MarkdownPane {
     fn handle_link_click(&mut self, raw: &str, window: &mut Window, cx: &mut Context<Self>) {
         let url = raw.trim();
         if url.is_empty() {
+            return;
+        }
+        if url.starts_with("#folio-footnote:") || url.starts_with("#folio-footnote-ref:") {
             return;
         }
         if let Some(fragment) = url.strip_prefix('#') {
@@ -3484,7 +3507,7 @@ impl MarkdownPane {
         }
     }
 
-    const TOOLBAR_ITEM_COUNT: usize = 12;
+    const TOOLBAR_ITEM_COUNT: usize = 13;
 
     fn clear_toolbar_nav(&mut self) {
         self.toolbar_nav_index = None;
@@ -3772,13 +3795,19 @@ impl MarkdownPane {
             }
             7 => {
                 self.clear_toolbar_nav();
-                self.open_search(window, cx);
+                if let Some(bounds) = self.visual_editor.read(cx).selection_window_bounds() {
+                    self.open_new_footnote_edit(bounds, window, cx);
+                }
             }
             8 => {
                 self.clear_toolbar_nav();
-                self.create_or_focus_annotation(window, cx);
+                self.open_search(window, cx);
             }
             9 => {
+                self.clear_toolbar_nav();
+                self.create_or_focus_annotation(window, cx);
+            }
+            10 => {
                 self.clear_toolbar_nav();
                 if let Some(text) = self.visual_editor.read(cx).selected_plain_text() {
                     let pane_bounds = self.scroll.bounds();
@@ -3808,7 +3837,7 @@ impl MarkdownPane {
                     );
                 }
             }
-            10 => {
+            11 => {
                 self.clear_toolbar_nav();
                 if let Some(text) = self.visual_editor.read(cx).selected_plain_text()
                     && !text.trim().is_empty()
@@ -3816,7 +3845,7 @@ impl MarkdownPane {
                     cx.emit(MarkdownEvent::AskAi(text));
                 }
             }
-            11 => {
+            12 => {
                 self.clear_toolbar_nav();
                 let visual = self.visual_editor.read(cx);
                 let quote_pair = visual.selected_quote_and_occurrence().or_else(|| {
@@ -4060,10 +4089,24 @@ impl MarkdownPane {
                 })),
             ))
             .child(sep())
-            // 6. Search selected text
+            // 6. Footnote selected text
+            .child(tool_btn(
+                "ft-footnote",
+                7,
+                self.footnote_edit.is_some(),
+                crate::ui::icon(IconName::TextQuote).into_any_element(),
+                Box::new(cx.listener(|pane, _, window, cx| {
+                    pane.clear_toolbar_nav();
+                    if let Some(bounds) = pane.visual_editor.read(cx).selection_window_bounds() {
+                        pane.open_new_footnote_edit(bounds, window, cx);
+                    }
+                })),
+            ))
+            .child(sep())
+            // 7. Search selected text
             .child(tool_btn(
                 "ft-search",
-                7,
+                8,
                 self.search_open,
                 crate::ui::icon(IconName::Search).into_any_element(),
                 Box::new(cx.listener(|pane, _, window, cx| {
@@ -4074,7 +4117,7 @@ impl MarkdownPane {
             // 7. Add Comment / Annotation (💬+)
             .child(tool_btn(
                 "ft-comment",
-                8,
+                9,
                 self.active_annotation_id.is_some(),
                 crate::ui::icon(IconName::MessageSquarePlus).into_any_element(),
                 Box::new(cx.listener(|pane, _, window, cx| {
@@ -4085,7 +4128,7 @@ impl MarkdownPane {
             // 9. Translate selection
             .child(tool_btn(
                 "ft-translate",
-                9,
+                10,
                 self.translate.is_open(),
                 crate::ui::icon(IconName::Languages).into_any_element(),
                 Box::new(cx.listener(move |pane, _, window, cx| {
@@ -4106,7 +4149,7 @@ impl MarkdownPane {
             // 10. Ask AI (问 AI)
             .child(tool_btn(
                 "ft-ask-ai",
-                10,
+                11,
                 false,
                 crate::ui::icon(IconName::Sparkles).into_any_element(),
                 Box::new(cx.listener(move |pane, _, window, cx| {
@@ -4124,7 +4167,7 @@ impl MarkdownPane {
                 let has_highlight = marks.has(MarkKind::Highlight);
                 tool_btn(
                     "ft-send-to-canvas",
-                    11,
+                    12,
                     false,
                     crate::ui::icon(IconName::LayoutGrid).into_any_element(),
                     Box::new(cx.listener(move |pane, _, _window, cx| {
@@ -4889,6 +4932,7 @@ impl MarkdownPane {
         };
         let target_id = target.block;
         let current_turn = target.turn_kind;
+        let is_footnote = target.is_footnote;
 
         let badge_el: AnyElement = match current_turn {
             Some(BlockTurnTarget::TaskList) => crate::ui::icon(IconName::ListTodo)
@@ -4983,18 +5027,26 @@ impl MarkdownPane {
             .flex()
             .items_center()
             .gap_0p5()
-            .cursor(CursorStyle::OpenHand)
+            .cursor(if is_footnote {
+                CursorStyle::PointingHand
+            } else {
+                CursorStyle::OpenHand
+            })
             .text_color(rgb(0x2b6cb0))
             .when(open_menu.is_some(), |s| s.bg(rgb(0xeef4fb)))
             .hover(|s| s.bg(rgb(0xeef4fb)))
             .active(|s| s.bg(rgb(0xdde9f6)))
             .child(div().w(px(16.)).flex().justify_center().child(badge_el))
-            .child(crate::ui::icon(IconName::GripVertical))
+            .when(!is_footnote, |handle| {
+                handle.child(crate::ui::icon(IconName::GripVertical))
+            })
             .on_mouse_down(MouseButton::Left, cx.listener(move |pane, event: &MouseDownEvent, _, cx| {
                 // Only arm the drag here. A press below the drag threshold is still a menu click.
-                pane.visual_editor.update(cx, |editor, _| {
-                    editor.arm_block_target_drag(target_id, event.position);
-                });
+                if !is_footnote {
+                    pane.visual_editor.update(cx, |editor, _| {
+                        editor.arm_block_target_drag(target_id, event.position);
+                    });
+                }
                 cx.stop_propagation();
             }))
             .on_click(cx.listener(move |pane, _, _, cx| {
@@ -6001,6 +6053,87 @@ mod tests {
             .filter_map(|(_, mark)| mark.script)
             .collect::<Vec<_>>();
         assert_eq!(scripts, [TextScript::Super, TextScript::Sub]);
+    }
+
+    #[test]
+    fn footnotes_project_numbers_bodies_and_distinct_return_targets() {
+        use super::{BlockEditorModel, MarkdownExtensions};
+        use markdown_editor::BlockSelection;
+
+        let source = "正文 [^long] 后有 [^short]，再次引用 [^long]。\n\n[^short]: short\n\n[^long]: first\n\n    second";
+        let editor = BlockEditorModel::from_markdown(source, MarkdownExtensions::default()).unwrap();
+        assert_eq!(
+            editor.source(),
+            "正文 [^long] 后有 [^short]，再次引用 [^long]。\n\n[^long]: first\n\n    second\n\n[^short]: short"
+        );
+
+        let body = editor.document().leaves().next().unwrap();
+        assert_eq!(body.text(), Some("正文 1 后有 2，再次引用 1。"));
+
+        let long_definition = editor.footnote_selection("long", None).unwrap();
+        let BlockSelection::Text { anchor, .. } = long_definition else {
+            panic!("expected a text caret");
+        };
+        assert_eq!(editor.document().block(anchor.block).unwrap().text(), Some("first"));
+
+        let first_return = editor.footnote_selection("long", Some(0)).unwrap();
+        let second_return = editor.footnote_selection("long", Some(1)).unwrap();
+        let BlockSelection::Text { anchor: first, .. } = first_return else {
+            panic!("expected a text caret");
+        };
+        let BlockSelection::Text { anchor: second, .. } = second_return else {
+            panic!("expected a text caret");
+        };
+        assert_eq!(first.block, body.id());
+        assert_eq!(second.block, body.id());
+        assert_ne!(first.offset, second.offset);
+    }
+
+    #[test]
+    fn editing_a_footnote_body_only_rewrites_that_definition() {
+        use super::{BlockEditorModel, BlockPosition, BlockSelection, MarkdownExtensions};
+        use markdown_editor::EditOrigin;
+
+        let source = "正文 [^n]\n\n[^n]: first\n\n    second";
+        let mut editor = BlockEditorModel::from_markdown(source, MarkdownExtensions::default()).unwrap();
+        let body = editor
+            .document()
+            .leaves()
+            .find(|leaf| leaf.text() == Some("first"))
+            .unwrap()
+            .id();
+        editor
+            .set_selection(BlockSelection::caret(BlockPosition::new(body, 0)))
+            .unwrap();
+        editor.insert_text("edited ", EditOrigin::Typing).unwrap();
+
+        assert_eq!(
+            editor.source(),
+            "正文 [^n]\n\n[^n]: edited first\n\n    second"
+        );
+        assert!(editor.undo());
+        assert_eq!(editor.source(), source);
+        assert!(editor.redo());
+        assert_eq!(
+            editor.source(),
+            "正文 [^n]\n\n[^n]: edited first\n\n    second"
+        );
+    }
+
+    #[test]
+    fn editing_a_footnote_identifier_updates_all_references_and_keeps_multiline_body() {
+        let source = "正文 [^old]，再次引用 [^old]。\n\n[^old]: 第一段\n\n    第二段";
+        let edited = super::link_popover::replace_footnote_source(
+            source,
+            "old",
+            "new title",
+            "新的第一段\n\n新的第二段",
+        );
+
+        assert_eq!(
+            edited,
+            "正文 [^new title]，再次引用 [^new title]。\n\n[^new title]: 新的第一段\n    \n    新的第二段"
+        );
     }
 
     #[test]

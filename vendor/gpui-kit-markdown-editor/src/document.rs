@@ -55,6 +55,9 @@ pub(crate) struct EditorDocument {
     pub(crate) structure_dirty: bool,
     frame_dirty: bool,
     pub(crate) extensions: Arc<MarkdownExtensions>,
+    /// Definitions without a body reference remain source-only and are
+    /// appended after the rendered footnote section when serialized.
+    pub(crate) unreferenced_footnotes: Vec<String>,
     /// Per-block content revision, bumped for a block and all its ancestors
     /// by every step that touches it; absent means never edited. The view
     /// re-projects a top-level block only when its revision changes.
@@ -101,6 +104,7 @@ impl EditorDocument {
             structure_dirty: true,
             frame_dirty: true,
             extensions,
+            unreferenced_footnotes: Vec::new(),
             block_revisions: HashMap::new(),
             edit_counter: 0,
             pending_leaf_edits: Vec::new(),

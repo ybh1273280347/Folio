@@ -277,6 +277,19 @@ impl NodeCache {
                 children: children(self),
                 span: None,
             },
+            BlockKindData::FootnoteSection => BlockNode::List {
+                children: children(self),
+                ordered: true,
+                start: Some(1),
+                span: None,
+            },
+            BlockKindData::Footnote { .. } => BlockNode::ListItem {
+                children: children(self),
+                spread: true,
+                checked: None,
+                task_marker: None,
+                span: None,
+            },
             BlockKindData::List { ordered, start } => BlockNode::List {
                 children: children(self),
                 ordered: *ordered,

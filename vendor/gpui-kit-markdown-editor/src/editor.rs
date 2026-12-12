@@ -1,5 +1,6 @@
 use std::{
     cell::RefCell,
+    collections::{HashMap, HashSet},
     sync::{
         Arc,
         atomic::{AtomicU64, Ordering},
@@ -13,6 +14,8 @@ use gpui::SharedString;
 use super::{
     command::CommandError,
     document::{DocumentRef, EditorDocument},
+    footnote::REFERENCE_URL_PREFIX,
+    inline::InlineText,
     id::BlockId,
     import::parse_document,
     kind::BlockKind,
@@ -23,7 +26,7 @@ use super::{
     transaction::{EditOrigin, Transaction, TransactionBuilder},
     undo::BlockUndoManager,
 };
-use gpui_kit::base::text::{MarkdownExtensions, editor_host::TextMark};
+use gpui_kit::base::text::{MarkdownExtensions, editor_host::{LinkMark, TextMark, TextScript}};
 
 /// Headless editor facade (spike name). Phase 3 wraps this in the
 /// `BlockEditorState` entity.
@@ -91,6 +94,220 @@ impl BlockEditorModel {
         self.source_snapshot().text().to_string()
     }
 
+    /// Convert a just-completed `[^identifier]` around the caret into a semantic
+    /// reference and ensure its editable definition exists in the footnote section.
+    pub fn apply_typed_footnote(&mut self) -> Result<bool, CommandError> {
+        let BlockSelection::Text { anchor, head } = &self.selection else {
+            return Ok(false);
+        };
+        if anchor != head {
+            return Ok(false);
+        }
+        let caret = *head;
+        if is_footnote_leaf(&self.doc, caret.block) {
+            return Ok(false);
+        }
+        let Some(inline) = self.doc.inline(caret.block) else {
+            return Ok(false);
+        };
+        let text = inline.text().to_owned();
+        let Some((start, end, identifier)) = footnote_range_at(&text, caret.offset) else {
+            return Ok(false);
+        };
+        if inline.pieces().any(|(range, mark, atom)| {
+            range.start < end && range.end > start && (mark.code || mark.link.is_some() || atom.is_some())
+        }) {
+            return Ok(false);
+        }
+        let mut mark = inline.mark_after(start).cloned().unwrap_or_default();
+        mark.script = Some(TextScript::Super);
+        mark.link = Some(LinkMark {
+            url: crate::footnote::FootnoteContext::reference_url(&identifier),
+            identifier: Some(identifier.into()),
+            title: None,
+        });
+        self.transact(EditOrigin::InputRule("footnote"), |tx| {
+            tx.replace_text(
+                caret.block,
+                start..end,
+                InlineText::plain("1", mark),
+            )?;
+            normalize_footnote_numbers(tx)?;
+            let next_offset = tx
+                .doc
+                .inline(caret.block)
+                .and_then(|inline| {
+                    inline.pieces().find_map(|(range, _, _)| {
+                        (range.start == start).then_some(range.end)
+                    })
+                })
+                .unwrap_or(start + 1);
+            Ok(Some(BlockSelection::caret(BlockPosition::new(
+                caret.block,
+                next_offset,
+            ))))
+        })
+    }
+
+    /// Convert all valid `[^identifier]` references inside `blocks` (plain text
+    /// or `editor-source-inline` atoms) into semantic footnote references.
+    pub fn apply_footnote_rules_in_blocks(
+        &mut self,
+        blocks: &[BlockId],
+        origin: EditOrigin,
+    ) -> Result<bool, CommandError> {
+        let mut matches: Vec<(BlockId, std::ops::Range<usize>, String, TextMark)> = Vec::new();
+        for &block in blocks {
+            if is_footnote_leaf(&self.doc, block) {
+                continue;
+            }
+            let Some(inline) = self.doc.inline(block) else {
+                continue;
+            };
+            // 1. Custom `editor-source-inline` atoms from multi-line Markdown paste.
+            for (range, mark, atom) in inline.pieces() {
+                if let Some(crate::inline::InlineAtom::Custom(custom)) = atom
+                    && custom.name() == "editor-source-inline"
+                    && let Some(identifier) = crate::footnote::reference_identifier(custom.as_text())
+                {
+                    let mut next_mark = mark.clone();
+                    next_mark.script = Some(TextScript::Super);
+                    next_mark.link = Some(LinkMark {
+                        url: crate::footnote::FootnoteContext::reference_url(&identifier),
+                        identifier: Some(identifier.clone().into()),
+                        title: None,
+                    });
+                    matches.push((block, range, identifier, next_mark));
+                }
+            }
+            // 2. Plain text `[^identifier]` occurrences outside code/links/atoms.
+            let text = inline.text();
+            for (start, end, identifier) in find_footnote_ranges(text) {
+                if inline.pieces().any(|(range, mark, atom)| {
+                    range.start < end
+                        && range.end > start
+                        && (mark.code || mark.link.is_some() || atom.is_some())
+                }) {
+                    continue;
+                }
+                let mut next_mark = inline.mark_after(start).cloned().unwrap_or_default();
+                next_mark.script = Some(TextScript::Super);
+                next_mark.link = Some(LinkMark {
+                    url: crate::footnote::FootnoteContext::reference_url(&identifier),
+                    identifier: Some(identifier.clone().into()),
+                    title: None,
+                });
+                matches.push((block, start..end, identifier, next_mark));
+            }
+        }
+        if matches.is_empty() {
+            return Ok(false);
+        }
+        matches.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| b.1.start.cmp(&a.1.start)));
+        self.transact(origin, |tx| {
+            for (block, range, _, mark) in matches {
+                tx.replace_text(block, range, InlineText::plain("1", mark))?;
+            }
+            Ok(None)
+        })
+    }
+
+    /// Create a footnote from a single-block text selection. The selected text
+    /// becomes the numbered reference, while `body` becomes the editable item.
+    pub(crate) fn create_footnote_from_selection(
+        &mut self,
+        identifier: &str,
+        body: &str,
+    ) -> Result<bool, CommandError> {
+        self.create_footnote_at_selection(self.selection.clone(), identifier, body)
+    }
+
+    pub(crate) fn create_footnote_at_selection(
+        &mut self,
+        selection: BlockSelection,
+        identifier: &str,
+        body: &str,
+    ) -> Result<bool, CommandError> {
+        let BlockSelection::Text { anchor, head } = selection else {
+            return Ok(false);
+        };
+        if anchor.block != head.block || anchor.offset == head.offset {
+            return Ok(false);
+        }
+        let lo = anchor.offset.min(head.offset);
+        let hi = anchor.offset.max(head.offset);
+        let key = identifier.trim().to_lowercase();
+        if key.is_empty() || identifier.contains(['[', ']', '\n', '\r']) {
+            return Ok(false);
+        }
+        let mut numbers = std::collections::HashMap::new();
+        for block in self.doc.walk_leaves() {
+            if is_footnote_leaf(&self.doc, block) {
+                continue;
+            }
+            if let Some(inline) = self.doc.inline(block) {
+                for (_, mark, _) in inline.pieces() {
+                    if let Some(link) = &mark.link
+                        && link.url.starts_with(REFERENCE_URL_PREFIX)
+                        && let Some(id) = &link.identifier
+                    {
+                        let id = id.to_lowercase();
+                        if !numbers.contains_key(&id) {
+                            let number = numbers.len() + 1;
+                            numbers.insert(id, number);
+                        }
+                    }
+                }
+            }
+        }
+        let number = numbers.get(&key).copied().unwrap_or(numbers.len() + 1);
+        let mut mark = TextMark::default();
+        mark.script = Some(TextScript::Super);
+        mark.link = Some(LinkMark {
+            url: crate::footnote::FootnoteContext::reference_url(identifier),
+            identifier: Some(identifier.into()),
+            title: None,
+        });
+        self.transact(EditOrigin::Api, |tx| {
+            tx.replace_text(
+                anchor.block,
+                lo..hi,
+                InlineText::plain(&number.to_string(), mark),
+            )?;
+            let body = if body.is_empty() {
+                vec![DetachedBlock::paragraph(InlineText::new())]
+            } else {
+                body.split('\n')
+                    .map(|line| DetachedBlock::paragraph(InlineText::plain(line, TextMark::default())))
+                    .collect()
+            };
+            let item = DetachedBlock::container(
+                crate::kind::BlockKindData::Footnote {
+                    identifier: identifier.into(),
+                },
+                body,
+            );
+            if let Some(section) = tx.doc.children(tx.doc.root).iter().copied().find(|id| {
+                matches!(tx.doc.kind(*id), Some(crate::kind::BlockKindData::FootnoteSection))
+            }) {
+                tx.insert(section, tx.doc.children(section).len(), vec![item])?;
+            } else {
+                tx.insert(
+                    tx.doc.root,
+                    tx.doc.children(tx.doc.root).len(),
+                    vec![DetachedBlock::container(
+                        crate::kind::BlockKindData::FootnoteSection,
+                        vec![item],
+                    )],
+                )?;
+            }
+            Ok(Some(BlockSelection::caret(BlockPosition::new(
+                anchor.block,
+                lo + number.to_string().len(),
+            ))))
+        })
+    }
+
     /// Document revision; bumped by every committed transaction.
     pub fn revision(&self) -> u64 {
         self.doc.revision
@@ -110,6 +327,194 @@ impl BlockEditorModel {
     /// Read-only view of the block tree.
     pub fn document(&self) -> DocumentRef<'_> {
         DocumentRef { doc: &self.doc }
+    }
+
+    /// Resolve a rendered footnote reference or return marker to a live caret.
+    pub fn footnote_selection(
+        &self,
+        identifier: &str,
+        occurrence: Option<usize>,
+    ) -> Option<BlockSelection> {
+        let identifier = identifier.to_lowercase();
+        if let Some(occurrence) = occurrence {
+            let mut seen = 0;
+            for block in self.doc.leaves() {
+                let Some(inline) = self.doc.inline(*block) else {
+                    continue;
+                };
+                for (range, mark, _) in inline.pieces() {
+                    let Some(link) = &mark.link else {
+                        continue;
+                    };
+                    if !link.url.starts_with(REFERENCE_URL_PREFIX)
+                        || link.identifier.as_deref().map(str::to_lowercase).as_deref()
+                            != Some(identifier.as_str())
+                    {
+                        continue;
+                    }
+                    if seen == occurrence {
+                        return Some(BlockSelection::caret(BlockPosition::new(
+                            *block,
+                            range.start,
+                        )));
+                    }
+                    seen += 1;
+                }
+            }
+            return None;
+        }
+
+        let mut stack = vec![self.doc.root];
+        while let Some(id) = stack.pop() {
+            if let Some(crate::kind::BlockKindData::Footnote { identifier: target }) = self.doc.kind(id)
+                && target.to_lowercase() == identifier
+            {
+                return Some(BlockSelection::caret(self.doc.first_leaf_in(id)));
+            }
+            stack.extend(self.doc.children(id).iter().copied());
+        }
+        None
+    }
+
+    /// A short excerpt around one rendered reference for the hover preview.
+    pub fn footnote_reference_preview(
+        &self,
+        block: BlockId,
+        range: std::ops::Range<usize>,
+    ) -> Option<String> {
+        let inline = self.doc.inline(block)?;
+        let (plain, starts, ends) = Self::expand_inline_plain(inline);
+        let start = starts.get(range.start).copied().unwrap_or_default();
+        let end = ends
+            .get(range.end.saturating_sub(1))
+            .copied()
+            .unwrap_or(start);
+        let lo = plain[..start.min(plain.len())]
+            .char_indices()
+            .rev()
+            .nth(42)
+            .map_or(0, |(ix, _)| ix);
+        let hi = plain[end.min(plain.len())..]
+            .char_indices()
+            .nth(42)
+            .map_or(plain.len(), |(ix, _)| end + ix);
+        let excerpt = plain[lo..hi].trim().to_owned();
+        (!excerpt.is_empty()).then_some(excerpt)
+    }
+
+    pub fn footnote_occurrence_preview(
+        &self,
+        identifier: &str,
+        occurrence: usize,
+    ) -> Option<String> {
+        let identifier = identifier.to_lowercase();
+        let mut seen = 0;
+        for block in self.doc.leaves() {
+            let Some(inline) = self.doc.inline(*block) else {
+                continue;
+            };
+            for (range, mark, _) in inline.pieces() {
+                let Some(link) = &mark.link else {
+                    continue;
+                };
+                if !link.url.starts_with(REFERENCE_URL_PREFIX)
+                    || link.identifier.as_deref().map(str::to_lowercase).as_deref()
+                        != Some(identifier.as_str())
+                {
+                    continue;
+                }
+                if seen == occurrence {
+                    return self.footnote_reference_preview(*block, range);
+                }
+                seen += 1;
+            }
+        }
+        None
+    }
+
+    pub fn footnote_body_preview(&self, identifier: &str) -> Option<String> {
+        let identifier = identifier.to_lowercase();
+        let mut stack = vec![self.doc.root];
+        while let Some(id) = stack.pop() {
+            if let Some(crate::kind::BlockKindData::Footnote { identifier: target }) = self.doc.kind(id)
+                && target.to_lowercase() == identifier
+            {
+                let body = self
+                    .doc
+                    .leaves()
+                    .iter()
+                    .filter(|leaf| self.doc.path(**leaf).contains(&id))
+                    .filter_map(|leaf| self.doc.leaf_text(*leaf))
+                    .filter(|text| !text.is_empty())
+                    .collect::<Vec<_>>()
+                    .join("\n");
+                return Some(body);
+            }
+            stack.extend(self.doc.children(id).iter().copied());
+        }
+        None
+    }
+
+    pub fn footnote_number(&self, identifier: &str) -> Option<usize> {
+        let mut numbers = HashMap::new();
+        for block in self.doc.walk_leaves() {
+            if is_footnote_leaf(&self.doc, block) {
+                continue;
+            }
+            let Some(inline) = self.doc.inline(block) else {
+                continue;
+            };
+            for (_, mark, _) in inline.pieces() {
+                let Some(link) = &mark.link else {
+                    continue;
+                };
+                if !link.url.starts_with(REFERENCE_URL_PREFIX) {
+                    continue;
+                }
+                let Some(target) = &link.identifier else {
+                    continue;
+                };
+                let key = target.to_lowercase();
+                if !numbers.contains_key(&key) {
+                    let number = numbers.len() + 1;
+                    numbers.insert(key, number);
+                }
+            }
+        }
+        numbers.get(&identifier.to_lowercase()).copied()
+    }
+
+    /// Return the Markdown body of a defined footnote for a rich hover preview
+    /// and the host's footnote editor.
+    pub fn footnote_body_markdown(&self, identifier: &str) -> Option<String> {
+        let source = self.source();
+        let identifier = identifier.trim();
+        let marker = format!("[^{}]:", identifier);
+        let mut lines = source.lines();
+        while let Some(line) = lines.next() {
+            let trimmed = line.trim_start();
+            let Some(rest) = trimmed.strip_prefix(&marker) else {
+                continue;
+            };
+            let mut body = rest.strip_prefix(' ').unwrap_or(rest).to_owned();
+            for line in lines.by_ref() {
+                if line.is_empty() {
+                    body.push('\n');
+                    continue;
+                }
+                if let Some(continuation) = line.strip_prefix("    ") {
+                    body.push('\n');
+                    body.push_str(continuation);
+                } else if let Some(continuation) = line.strip_prefix('\t') {
+                    body.push('\n');
+                    body.push_str(continuation);
+                } else {
+                    break;
+                }
+            }
+            return Some(body);
+        }
+        None
     }
 
     /// The current selection.
@@ -295,6 +700,7 @@ impl BlockEditorModel {
                 return Err(err);
             }
         };
+        normalize_footnote_numbers(&mut tx)?;
         let tx = tx
             .finish(origin, before.clone(), before.clone())
             .map_err(CommandError::from)?;
@@ -315,6 +721,197 @@ impl BlockEditorModel {
     pub(crate) fn doc(&self) -> &EditorDocument {
         &self.doc
     }
+}
+
+fn normalize_footnote_numbers(
+    tx: &mut TransactionBuilder<'_>,
+) -> Result<(), CommandError> {
+    let mut numbers = std::collections::HashMap::new();
+    let mut ordered_identifiers: Vec<(String, SharedString)> = Vec::new();
+    let mut replacements = Vec::new();
+    for block in tx.doc.walk_leaves() {
+        if is_footnote_leaf(&tx.doc, block) {
+            continue;
+        }
+        let Some(inline) = tx.doc.inline(block) else {
+            continue;
+        };
+        for (range, mark, _) in inline.pieces() {
+            let Some(link) = &mark.link else {
+                continue;
+            };
+            if !link.url.starts_with(REFERENCE_URL_PREFIX) {
+                continue;
+            }
+            let Some(identifier) = &link.identifier else {
+                continue;
+            };
+            let key = identifier.to_lowercase();
+            let number = if let Some(number) = numbers.get(&key) {
+                *number
+            } else {
+                let number = numbers.len() + 1;
+                numbers.insert(key.clone(), number);
+                ordered_identifiers.push((key, identifier.clone()));
+                number
+            };
+            let display = number.to_string();
+            if inline.text().get(range.clone()) != Some(display.as_str()) {
+                replacements.push((block, range, InlineText::plain(&display, mark.clone())));
+            }
+        }
+    }
+
+    let mut definitions = HashSet::new();
+    let mut section = None;
+    for id in tx.doc.children(tx.doc.root).iter().copied() {
+        if tx.doc.kind(id) == Some(&crate::kind::BlockKindData::FootnoteSection) {
+            section = Some(id);
+            break;
+        }
+    }
+    if let Some(section_id) = section {
+        for id in tx.doc.children(section_id).iter().copied() {
+            if let Some(crate::kind::BlockKindData::Footnote { identifier }) = tx.doc.kind(id) {
+                definitions.insert(identifier.to_lowercase());
+            }
+        }
+    }
+    let missing: Vec<SharedString> = ordered_identifiers
+        .into_iter()
+        .filter(|(key, _)| !definitions.contains(key))
+        .map(|(_, identifier)| identifier)
+        .collect();
+    if !missing.is_empty() {
+        let section_id = if let Some(section_id) = section {
+            section_id
+        } else {
+            let section = DetachedBlock::container(
+                crate::kind::BlockKindData::FootnoteSection,
+                Vec::new(),
+            );
+            let section_id = section.id;
+            tx.insert(
+                tx.doc.root,
+                tx.doc.children(tx.doc.root).len(),
+                vec![section],
+            )?;
+            section_id
+        };
+        for identifier in missing {
+            let item = DetachedBlock::container(
+                crate::kind::BlockKindData::Footnote { identifier },
+                vec![DetachedBlock::paragraph(InlineText::new())],
+            );
+            let index = tx.doc.children(section_id).len();
+            tx.insert(section_id, index, vec![item])?;
+        }
+    }
+
+    if let Some(section_id) = section.or_else(|| {
+        tx.doc.children(tx.doc.root).iter().copied().find(|id| {
+            tx.doc.kind(*id) == Some(&crate::kind::BlockKindData::FootnoteSection)
+        })
+    }) {
+        let mut ordered = tx.doc.children(section_id).to_vec();
+        ordered.sort_by_key(|id| {
+            tx.doc
+                .kind(*id)
+                .and_then(|kind| match kind {
+                    crate::kind::BlockKindData::Footnote { identifier } => {
+                        Some(numbers.get(&identifier.to_lowercase()).copied().unwrap_or(usize::MAX))
+                    }
+                    _ => None,
+                })
+                .unwrap_or(usize::MAX)
+        });
+        for (index, id) in ordered.into_iter().enumerate() {
+            let Some((_, current)) = tx.doc.index_in_parent(id) else {
+                continue;
+            };
+            if current != index {
+                tx.move_block(id, section_id, index)?;
+            }
+        }
+    }
+
+    for (block, range, insert) in replacements.into_iter().rev() {
+        tx.replace_text(block, range, insert)
+            .map_err(CommandError::from)?;
+    }
+    Ok(())
+}
+
+fn is_footnote_leaf(doc: &EditorDocument, leaf: BlockId) -> bool {
+    doc.path(leaf).into_iter().any(|id| {
+        matches!(
+            doc.kind(id),
+            Some(crate::kind::BlockKindData::Footnote { .. })
+        )
+    })
+}
+
+fn valid_footnote_identifier(raw: &str) -> Option<String> {
+    let identifier = raw.trim();
+    if identifier.is_empty() || identifier.contains(['[', ']', '\n', '\r']) {
+        return None;
+    }
+    Some(identifier.to_owned())
+}
+
+/// Find a `[^identifier]` span completed at `caret` whether the user closed it
+/// with `]`, prefixed `^id]` with `[`, or inserted `^` into `[id]`.
+fn footnote_range_at(text: &str, caret: usize) -> Option<(usize, usize, String)> {
+    let prefix = text.get(..caret)?;
+    let suffix = text.get(caret..)?;
+    // Case 1: caret right after `]` (e.g. `[^id]|`).
+    if prefix.ends_with(']') {
+        let start = prefix.rfind("[^")?;
+        let raw = prefix.get(start + 2..prefix.len() - 1)?;
+        let identifier = valid_footnote_identifier(raw)?;
+        return Some((start, caret, identifier));
+    }
+    // Case 2: caret right after `[` before `^id]` (e.g. `[|^id]`).
+    if prefix.ends_with('[') && suffix.starts_with('^') {
+        let start = caret - 1;
+        let close_rel = suffix[1..].find(']')?;
+        let end = caret + 1 + close_rel + 1;
+        let raw = suffix.get(1..1 + close_rel)?;
+        let identifier = valid_footnote_identifier(raw)?;
+        return Some((start, end, identifier));
+    }
+    // Case 3: caret right after `[^` before `id]` (e.g. `[^|id]`).
+    if prefix.ends_with("[^") {
+        let start = caret - 2;
+        let close_rel = suffix.find(']')?;
+        let end = caret + close_rel + 1;
+        let raw = suffix.get(..close_rel)?;
+        let identifier = valid_footnote_identifier(raw)?;
+        return Some((start, end, identifier));
+    }
+    None
+}
+
+/// Scan `text` left-to-right for all non-overlapping `[^identifier]` spans.
+fn find_footnote_ranges(text: &str) -> Vec<(usize, usize, String)> {
+    let mut out = Vec::new();
+    let mut cursor = 0;
+    while let Some(rel_start) = text[cursor..].find("[^") {
+        let start = cursor + rel_start;
+        let body_start = start + 2;
+        let Some(rel_end) = text[body_start..].find(']') else {
+            break;
+        };
+        let end = body_start + rel_end + 1;
+        let raw = &text[body_start..body_start + rel_end];
+        if let Some(identifier) = valid_footnote_identifier(raw) {
+            out.push((start, end, identifier));
+            cursor = end;
+        } else {
+            cursor = body_start;
+        }
+    }
+    out
 }
 
 /// Collect post-replay `(BlockId, byte_range)` spans touched by `steps` for

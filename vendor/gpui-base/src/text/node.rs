@@ -1877,9 +1877,9 @@ impl Paragraph {
             for (range, style) in &inline_node.marks {
                 let inner_range = (offset + range.start)..(offset + range.end);
                 let mut highlight = mark_highlight(style, node_cx, cx);
-                if let Some(link_mark) = style.link.clone() {
+                    if let Some(link_mark) = style.link.clone() {
                     let link = node_cx.link(&link_mark, cx);
-                    if link.is_some() {
+                        if link.is_some() && !is_footnote_link(&link_mark) {
                         if style.color.is_none() {
                             highlight.style.color = Some(node_cx.style.link());
                         }
@@ -3325,6 +3325,18 @@ pub(crate) fn mark_highlight(mark: &TextMark, node_cx: &NodeContext, cx: &App) -
     if let Some(color) = mark.color {
         highlight.color = Some(color);
     }
+    // Footnote references and return markers use the link mark as their
+    // semantic navigation payload. They have their own document styling and
+    // must not inherit ordinary hyperlink color or underline.
+    let is_footnote = mark.link.as_ref().is_some_and(|link| {
+        link.url.starts_with("#folio-footnote:")
+            || link.url.starts_with("#folio-footnote-ref:")
+    });
+    if is_footnote {
+        highlight.color = Some(cx.theme().tokens.colors.primary);
+        highlight.background_color = None;
+        highlight.underline = None;
+    }
     let font_size_scale = match (mark.code, mark.script) {
         (true, Some(_)) => Some(0.875 * 0.75),
         (true, None) => Some(0.875),
@@ -3518,10 +3530,12 @@ impl Paragraph {
                     if let Some(link_mark) = style.link.as_ref()
                         && let Some(link) = node_cx.link(link_mark, cx)
                     {
-                        if style.color.is_none() {
+                        if !is_footnote_link(link_mark) && style.color.is_none() {
                             highlight.style.color = Some(node_cx.style.link());
                         }
-                        highlight.style.underline = Some(link_underline(&node_cx.style));
+                        if !is_footnote_link(link_mark) {
+                            highlight.style.underline = Some(link_underline(&node_cx.style));
+                        }
                         links.push((inner_range.clone(), link));
                     }
 
@@ -3670,8 +3684,10 @@ impl Paragraph {
                     object_style = object_style.highlight(mark_highlight(mark, node_cx, cx).style);
                     if let Some(link) = mark.link.as_ref().and_then(|link| node_cx.link(link, cx)) {
                         object_link = Some(link);
-                        object_style.color = Some(node_cx.style.link());
-                        object_style.underline = Some(link_underline(&node_cx.style));
+                        if !is_footnote_link(mark.link.as_ref().expect("link exists")) {
+                            object_style.color = Some(node_cx.style.link());
+                            object_style.underline = Some(link_underline(&node_cx.style));
+                        }
                     }
                 }
                 let rendered_node = node.clone();
@@ -3790,8 +3806,10 @@ impl Paragraph {
                 if let Some(link_mark) = &style.link {
                     let link = node_cx.link(link_mark, cx);
                     if let Some(link) = &link {
-                        highlight.style.color = Some(node_cx.style.link());
-                        highlight.style.underline = Some(link_underline(&node_cx.style));
+                        if !is_footnote_link(link_mark) {
+                            highlight.style.color = Some(node_cx.style.link());
+                            highlight.style.underline = Some(link_underline(&node_cx.style));
+                        }
                         links.push((inner_range.clone(), link.clone()));
                     }
                     written.push((link_mark.clone(), link));
@@ -3826,6 +3844,10 @@ impl Paragraph {
 /// their siblings: unique among them, though not across nesting levels.
 fn block_element_id(kind: &'static str, span: Option<Span>, ix: usize) -> ElementId {
     (kind, span.map_or(ix, |span| span.start)).into()
+}
+
+fn is_footnote_link(link: &LinkMark) -> bool {
+    link.url.starts_with("#folio-footnote:") || link.url.starts_with("#folio-footnote-ref:")
 }
 
 /// A link's underline: a hairline in a translucent link color, so a run of

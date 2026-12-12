@@ -52,6 +52,7 @@ mod document;
 mod editor;
 mod element;
 mod frame;
+mod footnote;
 mod host;
 mod html_table;
 mod html_table_model;

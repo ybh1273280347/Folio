@@ -7,6 +7,7 @@ use gpui::SharedString;
 
 use super::{
     document::{AtomData, BlockContent, EditorDocument},
+    footnote::{self, FootnoteContext},
     inline::{InlineAtom, InlineText},
     kind::{BlockKindData, FoldSyntax},
     step::DetachedBlock,
@@ -15,7 +16,7 @@ use super::{
 use gpui_kit::base::text::editor_host::parse_markdown;
 use gpui_kit::base::text::{
     MarkdownExtensions,
-    editor_host::{BlockNode, InlineNode, LinkMark, Paragraph, TextMark},
+    editor_host::{BlockNode, InlineNode, LinkMark, Paragraph, TextMark, TextScript},
 };
 
 /// Borrow the leading YAML block and its source boundaries without parsing its values.
@@ -141,6 +142,9 @@ pub(crate) fn parse_document(
     // Parse once on the already-normalized source and reuse the AST for both
     // block import and footer-trivia span inspection.
     let parsed = parse_markdown(source, extensions.clone())?;
+    let footnotes = FootnoteContext::from_nodes(&parsed);
+    let mut defs = Defs::new();
+    collect_definitions(&parsed, &mut defs);
     let mut doc = EditorDocument::empty(extensions.clone());
     let root = doc.root;
     // Drop the placeholder paragraph of the empty document.
@@ -161,7 +165,13 @@ pub(crate) fn parse_document(
         );
         attach_ix += 1;
     }
-    let blocks = import_markdown_with_defs_parsed(source, &parsed, extensions.clone(), &Defs::new())?;
+    let blocks = import_markdown_with_defs_parsed(
+        source,
+        &parsed,
+        extensions.clone(),
+        &defs,
+        Some(&footnotes),
+    )?;
     let exterior_start = parsed
         .last()
         .and_then(BlockNode::span)
@@ -172,6 +182,29 @@ pub(crate) fn parse_document(
         doc.attach(root, attach_ix, block);
         attach_ix += 1;
     }
+    let mut footnote_blocks = Vec::new();
+    for definition in &footnotes.definitions {
+        let children = import_markdown_with_defs(
+            &definition.body,
+            extensions.clone(),
+            &defs,
+            Some(&footnotes),
+        )?;
+        footnote_blocks.push(DetachedBlock::container(
+            BlockKindData::Footnote {
+                identifier: definition.identifier.clone(),
+            },
+            children,
+        ));
+    }
+    if !footnote_blocks.is_empty() {
+        doc.attach(
+            root,
+            attach_ix,
+            DetachedBlock::container(BlockKindData::FootnoteSection, footnote_blocks),
+        );
+    }
+    doc.unreferenced_footnotes = footnotes.unreferenced.clone();
     // Same structural rules as after every transaction (empty list items
     // get a paragraph, an empty document gets one leaf). The steps of this
     // pass are not history.
@@ -477,12 +510,17 @@ fn without_container_prefix(source: &str, prefix: &str) -> String {
 
 /// Import normalized source, including details whose HTML spans multiple AST nodes.
 pub(crate) fn import_markdown_blocks(source: &str, extensions: Arc<MarkdownExtensions>) -> Result<Vec<DetachedBlock>, SharedString> {
-    import_markdown_with_defs(source, extensions, &Defs::new())
+    import_markdown_with_defs(source, extensions, &Defs::new(), None)
 }
 
-fn import_markdown_with_defs(source: &str, extensions: Arc<MarkdownExtensions>, inherited: &Defs) -> Result<Vec<DetachedBlock>, SharedString> {
+fn import_markdown_with_defs(
+    source: &str,
+    extensions: Arc<MarkdownExtensions>,
+    inherited: &Defs,
+    footnotes: Option<&FootnoteContext>,
+) -> Result<Vec<DetachedBlock>, SharedString> {
     let original = parse_markdown(source, extensions.clone())?;
-    import_markdown_with_defs_parsed(source, &original, extensions, inherited)
+    import_markdown_with_defs_parsed(source, &original, extensions, inherited, footnotes)
 }
 
 fn import_markdown_with_defs_parsed(
@@ -490,6 +528,7 @@ fn import_markdown_with_defs_parsed(
     original: &[BlockNode],
     extensions: Arc<MarkdownExtensions>,
     inherited: &Defs,
+    footnotes: Option<&FootnoteContext>,
 ) -> Result<Vec<DetachedBlock>, SharedString> {
     let mut defs = inherited.clone();
     collect_definitions(original, &mut defs);
@@ -526,7 +565,15 @@ fn import_markdown_with_defs_parsed(
     if ranges.is_empty() {
         let mut blocks = Vec::new();
         for node in original {
-            import_block_with_folds(node, &defs, &mut blocks, Some(source), None, Some(&extensions));
+            import_block_with_folds(
+                node,
+                &defs,
+                &mut blocks,
+                Some(source),
+                None,
+                Some(&extensions),
+                footnotes,
+            );
         }
         return Ok(blocks);
     }
@@ -552,13 +599,18 @@ fn import_markdown_with_defs_parsed(
         let mut title_defs = defs.clone();
         collect_definitions(&parsed_title, &mut title_defs);
         let title = parsed_title.iter().find_map(|node| match node {
-            BlockNode::Paragraph(paragraph) => Some(import_inline(paragraph, &title_defs)),
+            BlockNode::Paragraph(paragraph) => Some(import_inline_with_footnotes(paragraph, &title_defs, footnotes)),
             _ => None,
         }).unwrap_or_else(|| InlineText::plain(title, TextMark::default()));
         let body = without_container_prefix(&body, prefix);
         let mut children = vec![DetachedBlock::paragraph(title)];
         if !body.trim().is_empty() {
-            children.extend(import_markdown_with_defs(body.trim_matches(['\r', '\n']), extensions.clone(), &defs)?);
+            children.extend(import_markdown_with_defs(
+                body.trim_matches(['\r', '\n']),
+                extensions.clone(),
+                &defs,
+                footnotes,
+            )?);
         }
         let block = DetachedBlock::container(BlockKindData::Fold {
             syntax: FoldSyntax::Details {
@@ -587,7 +639,15 @@ fn import_markdown_with_defs_parsed(
     collect_definitions(&parsed, &mut defs);
     let mut blocks = Vec::new();
     for node in &parsed {
-        import_block_with_folds(node, &defs, &mut blocks, Some(&transformed), Some(&folds), Some(&extensions));
+        import_block_with_folds(
+            node,
+            &defs,
+            &mut blocks,
+            Some(&transformed),
+            Some(&folds),
+            Some(&extensions),
+            footnotes,
+        );
     }
     Ok(blocks)
 }
@@ -596,10 +656,17 @@ fn leaf(kind: BlockKindData, content: BlockContent) -> DetachedBlock {
     DetachedBlock::leaf(kind, content)
 }
 
-fn import_children(nodes: &[BlockNode], defs: &Defs, source: Option<&str>, folds: Option<&HashMap<String, DetachedBlock>>, extensions: Option<&Arc<MarkdownExtensions>>) -> Vec<DetachedBlock> {
+fn import_children(
+    nodes: &[BlockNode],
+    defs: &Defs,
+    source: Option<&str>,
+    folds: Option<&HashMap<String, DetachedBlock>>,
+    extensions: Option<&Arc<MarkdownExtensions>>,
+    footnotes: Option<&FootnoteContext>,
+) -> Vec<DetachedBlock> {
     let mut out = Vec::new();
     for node in nodes {
-        import_block_with_folds(node, defs, &mut out, source, folds, extensions);
+        import_block_with_folds(node, defs, &mut out, source, folds, extensions, footnotes);
     }
     out
 }
@@ -609,31 +676,46 @@ pub(crate) fn import_block(node: &BlockNode, defs: &Defs, out: &mut Vec<Detached
 }
 
 pub(crate) fn import_block_source(node: &BlockNode, defs: &Defs, out: &mut Vec<DetachedBlock>, source: Option<&str>) {
-    import_block_with_folds(node, defs, out, source, None, None);
+    import_block_with_folds(node, defs, out, source, None, None, None);
 }
 
-fn import_block_with_folds(node: &BlockNode, defs: &Defs, out: &mut Vec<DetachedBlock>, source: Option<&str>, folds: Option<&HashMap<String, DetachedBlock>>, extensions: Option<&Arc<MarkdownExtensions>>) {
+fn import_block_with_folds(
+    node: &BlockNode,
+    defs: &Defs,
+    out: &mut Vec<DetachedBlock>,
+    source: Option<&str>,
+    folds: Option<&HashMap<String, DetachedBlock>>,
+    extensions: Option<&Arc<MarkdownExtensions>>,
+    footnotes: Option<&FootnoteContext>,
+) {
+    if footnotes.is_some()
+        && let BlockNode::Custom { node, .. } = node
+        && node.name() == "editor-source-block"
+        && footnote::definition_source(node.as_text()).is_some()
+    {
+        return;
+    }
     let block = match node {
         // An HTML container: splice its children in place.
         BlockNode::Root { children, .. } => {
             for child in children {
-                import_block_with_folds(child, defs, out, source, folds, extensions);
+            import_block_with_folds(child, defs, out, source, folds, extensions, footnotes);
             }
             return;
         }
         BlockNode::Paragraph(paragraph) => leaf(
             BlockKindData::Paragraph,
-            BlockContent::Inline(import_inline(paragraph, defs)),
+            BlockContent::Inline(import_inline_with_footnotes(paragraph, defs, footnotes)),
         ),
         BlockNode::Heading {
             level, children, ..
         } => leaf(
             BlockKindData::Heading { level: *level },
-            BlockContent::Inline(import_inline(children, defs)),
+            BlockContent::Inline(import_inline_with_footnotes(children, defs, footnotes)),
         ),
         BlockNode::Blockquote { children, .. } => {
             if let Some(BlockNode::Paragraph(paragraph)) = children.first() {
-                let inline = import_inline(paragraph, defs);
+                let inline = import_inline_with_footnotes(paragraph, defs, footnotes);
                 let text = inline.text();
                 if let Some(rest) = text.strip_prefix("[!")
                     && let Some(end) = rest.find(']')
@@ -653,7 +735,7 @@ fn import_block_with_folds(node: &BlockNode, defs: &Defs, out: &mut Vec<Detached
                             .ok()
                             .and_then(|nodes| {
                                 nodes.into_iter().find_map(|node| match node {
-                                    BlockNode::Paragraph(p) => Some(import_inline(&p, defs).len()),
+                                    BlockNode::Paragraph(p) => Some(import_inline_with_footnotes(&p, defs, footnotes).len()),
                                     _ => None,
                                 })
                             })
@@ -674,20 +756,33 @@ fn import_block_with_folds(node: &BlockNode, defs: &Defs, out: &mut Vec<Detached
                             blocks.push(DetachedBlock::paragraph(inline.slice(rest_start..text.len())));
                         }
                     }
-                    blocks.extend(import_children(&children[1..], defs, source, folds, extensions));
+                    blocks.extend(import_children(
+                        &children[1..],
+                        defs,
+                        source,
+                        folds,
+                        extensions,
+                        footnotes,
+                    ));
                     DetachedBlock::container(BlockKindData::Fold {
                         syntax: FoldSyntax::Alert { name },
                         initially_open: *sign == b'+',
                     }, blocks)
                 } else {
-                    DetachedBlock::container(BlockKindData::Blockquote, import_children(children, defs, source, folds, extensions))
+                    DetachedBlock::container(
+                        BlockKindData::Blockquote,
+                        import_children(children, defs, source, folds, extensions, footnotes),
+                    )
                 }
             } else {
-                DetachedBlock::container(BlockKindData::Blockquote, import_children(children, defs, source, folds, extensions))
+                DetachedBlock::container(
+                    BlockKindData::Blockquote,
+                    import_children(children, defs, source, folds, extensions, footnotes),
+                )
             }
         }
         BlockNode::Surface { name, children, .. } => {
-            let mut children = import_children(children, defs, source, folds, extensions);
+            let mut children = import_children(children, defs, source, folds, extensions, footnotes);
             if children.is_empty() {
                 children.push(leaf(BlockKindData::Paragraph, BlockContent::Inline(InlineText::new())));
             }
@@ -703,7 +798,7 @@ fn import_block_with_folds(node: &BlockNode, defs: &Defs, out: &mut Vec<Detached
                 ordered: *ordered,
                 start: *start,
             },
-            import_children(children, defs, source, folds, extensions),
+            import_children(children, defs, source, folds, extensions, footnotes),
         ),
         BlockNode::ListItem {
             children,
@@ -711,7 +806,7 @@ fn import_block_with_folds(node: &BlockNode, defs: &Defs, out: &mut Vec<Detached
             checked,
             ..
         } => {
-            let mut children = import_children(children, defs, source, folds, extensions);
+            let mut children = import_children(children, defs, source, folds, extensions, footnotes);
             // A parsed bare marker is an editable empty item, not an empty
             // container to prune during normalization.
             if children.is_empty() {
@@ -753,7 +848,7 @@ fn import_block_with_folds(node: &BlockNode, defs: &Defs, out: &mut Vec<Detached
                         row.map(|cell| {
                             leaf(
                                 BlockKindData::TableCell,
-                                BlockContent::Inline(import_inline(cell, defs)),
+                                BlockContent::Inline(import_inline_with_footnotes(cell, defs, footnotes)),
                             )
                         })
                         .collect(),
@@ -802,9 +897,17 @@ fn import_block_with_folds(node: &BlockNode, defs: &Defs, out: &mut Vec<Detached
 /// canonical output is an inline link. Unresolved references (and footnote
 /// links) lose their link mark: documented lossiness.
 pub(crate) fn import_inline(paragraph: &Paragraph, defs: &Defs) -> InlineText {
+    import_inline_with_footnotes(paragraph, defs, None)
+}
+
+fn import_inline_with_footnotes(
+    paragraph: &Paragraph,
+    defs: &Defs,
+    footnotes: Option<&FootnoteContext>,
+) -> InlineText {
     let mut out = InlineText::new();
     for node in paragraph.children() {
-        out.push(import_inline_node(node));
+        out.push(import_inline_node(node, footnotes));
     }
     let len = out.len();
     out.map_marks(0..len, |mark| match &mark.link {
@@ -853,7 +956,7 @@ pub(crate) fn collect_definitions(nodes: &[BlockNode], defs: &mut Defs) {
     }
 }
 
-fn import_inline_node(node: &InlineNode) -> InlineText {
+fn import_inline_node(node: &InlineNode, footnotes: Option<&FootnoteContext>) -> InlineText {
     let merged_marks = || {
         let mut mark = TextMark::default();
         for (_, layer) in node.mark_runs() {
@@ -862,6 +965,26 @@ fn import_inline_node(node: &InlineNode) -> InlineText {
         mark
     };
     if let Some(custom) = node.as_custom() {
+        if let Some(identifier) = footnotes
+            .filter(|_| custom.name() == "editor-source-inline")
+            .and_then(|_| footnote::reference_identifier(custom.as_text()))
+        {
+            let mut mark = merged_marks();
+            mark.script = Some(TextScript::Super);
+            let text = footnotes
+                .and_then(|context| context.number_for(&identifier))
+                .filter(|_| footnotes.is_some_and(|context| context.is_defined(&identifier)))
+                .map_or_else(|| "?".to_owned(), |number| number.to_string());
+            let mark = TextMark {
+                link: Some(LinkMark {
+                    url: FootnoteContext::reference_url(&identifier),
+                    identifier: Some(identifier.clone().into()),
+                    title: None,
+                }),
+                ..mark
+            };
+            return InlineText::plain(&text, mark);
+        }
         return InlineText::atom(InlineAtom::Custom(custom.clone()), merged_marks());
     }
     if let Some(image) = node.as_image() {

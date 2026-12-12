@@ -1,6 +1,7 @@
 use super::{
     document::{BlockContent, EditorDocument},
     editor::BlockEditorModel,
+    footnote::REFERENCE_URL_PREFIX,
     id::BlockId,
     inline::InlineText,
     kind::{BlockKind, BlockKindData, FoldSyntax},
@@ -11,6 +12,7 @@ use super::{
     transaction::{EditOrigin, TransactionBuilder},
 };
 use gpui::SharedString;
+use std::collections::HashSet;
 
 use gpui_kit::base::text::editor_host::TextMark;
 
@@ -140,6 +142,91 @@ impl ResolvedPosition {
 
 fn is_list_item(kind: &BlockKindData) -> bool {
     matches!(kind, BlockKindData::ListItem { .. })
+}
+
+fn is_reorderable_item(kind: &BlockKindData) -> bool {
+    matches!(kind, BlockKindData::ListItem { .. })
+}
+
+fn footnote_section_for(doc: &EditorDocument, block: BlockId) -> Option<BlockId> {
+    doc.parent(block)
+        .filter(|parent| doc.kind(*parent) == Some(&BlockKindData::FootnoteSection))
+}
+
+fn footnote_item_for_leaf(doc: &EditorDocument, leaf: BlockId) -> Option<BlockId> {
+    let mut current = leaf;
+    loop {
+        if matches!(doc.kind(current), Some(BlockKindData::Footnote { .. })) {
+            return Some(current);
+        }
+        current = doc.parent(current)?;
+    }
+}
+
+fn crosses_footnote_boundary(doc: &EditorDocument, a: BlockId, b: BlockId) -> bool {
+    let a_item = footnote_item_for_leaf(doc, a);
+    let b_item = footnote_item_for_leaf(doc, b);
+    a_item != b_item && (a_item.is_some() || b_item.is_some())
+}
+
+fn remove_footnote_items_in_tx(
+    tx: &mut TransactionBuilder<'_>,
+    items: &[BlockId],
+) -> Result<(), CommandError> {
+    let identifiers: HashSet<String> = items
+        .iter()
+        .filter_map(|id| match tx.doc.kind(*id) {
+            Some(BlockKindData::Footnote { identifier }) => Some(identifier.to_lowercase()),
+            _ => None,
+        })
+        .collect();
+    let mut references = Vec::new();
+    if !identifiers.is_empty() {
+        for leaf in tx.doc.walk_leaves() {
+            if footnote_item_for_leaf(&tx.doc, leaf).is_some() {
+                continue;
+            }
+            let Some(inline) = tx.doc.inline(leaf) else {
+                continue;
+            };
+            for (range, mark, _) in inline.pieces() {
+                let Some(link) = &mark.link else {
+                    continue;
+                };
+                let Some(identifier) = &link.identifier else {
+                    continue;
+                };
+                if link.url.starts_with(REFERENCE_URL_PREFIX)
+                    && identifiers.contains(&identifier.to_lowercase())
+                {
+                    references.push((leaf, range));
+                }
+            }
+        }
+    }
+    for (leaf, range) in references.into_iter().rev() {
+        tx.replace_text(leaf, range, InlineText::new())?;
+    }
+    let mut sections = Vec::new();
+    for item in items.iter().rev().copied() {
+        let Some(parent) = tx.doc.parent(item) else {
+            continue;
+        };
+        if tx.doc.kind(parent) == Some(&BlockKindData::FootnoteSection) {
+            sections.push(parent);
+        }
+        if tx.doc.get(item).is_some() {
+            tx.remove_block(item)?;
+        }
+    }
+    sections.sort_unstable();
+    sections.dedup();
+    for section in sections {
+        if tx.doc.get(section).is_some() && tx.doc.children(section).is_empty() {
+            tx.remove_block(section)?;
+        }
+    }
+    Ok(())
 }
 
 fn caret(pos: BlockPosition) -> Option<BlockSelection> {
@@ -339,6 +426,20 @@ impl BlockEditorModel {
     /// the caret (like Select All + typing).
     fn replace_blocks_with_paragraph(&mut self, origin: EditOrigin) -> Result<bool, CommandError> {
         if let Some((parent, range)) = self.selected_blocks() {
+            if self.doc.kind(parent) == Some(&BlockKindData::FootnoteSection) {
+                let selected = self.doc.children(parent)[range].to_vec();
+                return self.transact(origin, |tx| {
+                    remove_footnote_items_in_tx(tx, &selected)?;
+                    tx.normalize()?;
+                    Ok(caret(tx.doc.first_body_caret()))
+                });
+            }
+            if self.doc.children(parent)[range.clone()]
+                .iter()
+                .any(|id| self.doc.kind(*id) == Some(&BlockKindData::FootnoteSection))
+            {
+                return Ok(false);
+            }
             return self.transact(origin, |tx| {
                 let start = range.start;
                 tx.remove(parent, range)?;
@@ -662,6 +763,11 @@ impl BlockEditorModel {
             return self.delete_blocks().map(|_| ());
         }
         let range = self.resolved()?;
+        if !range.is_collapsed()
+            && crosses_footnote_boundary(&self.doc, range.start.block, range.end.block)
+        {
+            return Ok(());
+        }
         if !forward && range.is_collapsed() && range.start.offset == 0
             && let Some((fold, 0)) = self.doc.index_in_parent(range.start.block)
             && matches!(self.doc.kind(fold), Some(BlockKindData::Fold { .. }))
@@ -825,6 +931,9 @@ impl BlockEditorModel {
                     None => return Ok(None),
                 }
             };
+            if crosses_footnote_boundary(doc, first, second) {
+                return Ok(None);
+            }
             if doc.kind(first).is_some_and(BlockKindData::is_table_cell)
                 || doc.kind(second).is_some_and(BlockKindData::is_table_cell)
             {
@@ -1646,6 +1755,33 @@ impl BlockEditorModel {
     /// their place (an empty paragraph when nothing is left).
     fn delete_blocks(&mut self) -> Result<bool, CommandError> {
         if let Some((parent, range)) = self.selected_blocks() {
+            if self.doc.kind(parent) == Some(&BlockKindData::FootnoteSection) {
+                let selected = self.doc.children(parent)[range].to_vec();
+                let leaves = self.doc.walk_leaves();
+                let removed = |leaf: &BlockId| self.doc.path(*leaf).iter().any(|id| selected.contains(id));
+                let first_removed = leaves.iter().position(removed);
+                let last_removed = leaves.iter().rposition(removed);
+                let next_leaf = last_removed.and_then(|ix| leaves.get(ix + 1).copied());
+                let prev_leaf = first_removed.and_then(|ix| ix.checked_sub(1).and_then(|p| leaves.get(p).copied()));
+                return self.transact(EditOrigin::Command("delete_blocks"), |tx| {
+                    remove_footnote_items_in_tx(tx, &selected)?;
+                    tx.normalize()?;
+                    let pos = if let Some(leaf) = next_leaf.filter(|id| tx.doc.get(*id).is_some()) {
+                        BlockPosition::new(leaf, 0)
+                    } else if let Some(leaf) = prev_leaf.filter(|id| tx.doc.get(*id).is_some()) {
+                        BlockPosition::new(leaf, tx.doc.leaf_len(leaf).unwrap_or(0))
+                    } else {
+                        tx.doc.first_body_caret()
+                    };
+                    Ok(caret(pos))
+                });
+            }
+            if self.doc.children(parent)[range.clone()]
+                .iter()
+                .any(|id| self.doc.kind(*id) == Some(&BlockKindData::FootnoteSection))
+            {
+                return Ok(false);
+            }
             return self.transact(EditOrigin::Command("delete_blocks"), |tx| {
                 let start = range.start;
                 let leaves = tx.doc.walk_leaves();
@@ -1692,6 +1828,12 @@ impl BlockEditorModel {
             return Ok(false);
         };
         if targets.is_empty() {
+            return Ok(false);
+        }
+        if targets
+            .iter()
+            .any(|id| self.doc.kind(*id) == Some(&BlockKindData::FootnoteSection))
+        {
             return Ok(false);
         }
         self.transact(EditOrigin::Command("delete_blocks"), |tx| {
@@ -2373,6 +2515,9 @@ impl BlockEditorModel {
         if parent != root {
             return Err(CommandError::Unsupported("move a nested block"));
         }
+        if matches!(self.doc.kind(first), Some(BlockKindData::FootnoteSection)) {
+            return Ok(false);
+        }
         let children = self.doc.children(root);
         let len = children.len();
         let end = start + blocks.len();
@@ -2381,6 +2526,13 @@ impl BlockEditorModel {
         }
         if to > len {
             return Err(CommandError::Unsupported("gap out of range"));
+        }
+        if let Some(section) = children
+            .iter()
+            .position(|id| self.doc.kind(*id) == Some(&BlockKindData::FootnoteSection))
+            && to > section
+        {
+            return Ok(false);
         }
         if (start..=end).contains(&to) {
             return Ok(false);
@@ -2413,8 +2565,22 @@ impl BlockEditorModel {
         if let Some((parent, range)) = self.selected_blocks()
             && !range.is_empty()
         {
+            if self.doc.kind(parent) == Some(&BlockKindData::FootnoteSection)
+                || self.doc.children(parent)[range.clone()]
+                    .iter()
+                    .any(|id| matches!(self.doc.kind(*id), Some(BlockKindData::Footnote { .. })))
+            {
+                return Ok(false);
+            }
             let children = self.doc.children(parent);
             let len = children.len();
+            if parent == self.doc.root
+                && children[range.clone()]
+                    .iter()
+                    .any(|id| self.doc.kind(*id) == Some(&BlockKindData::FootnoteSection))
+            {
+                return Ok(false);
+            }
             if parent == self.doc.root
                 && (range.start == 0 || (!down && range.start == 1))
                 && matches!(self.doc.kind(children[0]), Some(BlockKindData::FrontMatter { .. }))
@@ -2444,6 +2610,9 @@ impl BlockEditorModel {
             });
         }
         let resolved = self.caret_resolved()?;
+        if footnote_item_for_leaf(&self.doc, resolved.pos.block).is_some() {
+            return Ok(false);
+        }
         let target = resolved
             .nearest(&self.doc, is_list_item)
             .unwrap_or(resolved.pos.block);
@@ -2560,7 +2729,10 @@ pub(crate) fn actionable_block_for_leaf_in_doc(
     let mut current = leaf;
     let mut top = leaf;
     while let Some(parent) = doc.parent(current) {
-        if matches!(doc.kind(current), Some(BlockKindData::ListItem { .. })) {
+        if matches!(
+            doc.kind(current),
+            Some(BlockKindData::ListItem { .. } | BlockKindData::Footnote { .. })
+        ) {
             return Some(current);
         }
         if parent == doc.root {
@@ -2593,13 +2765,27 @@ fn remove_block_targets_in_tx(
     tx: &mut TransactionBuilder<'_>,
     targets: &[BlockId],
 ) -> Result<(), CommandError> {
+    let footnote_targets: Vec<BlockId> = targets
+        .iter()
+        .copied()
+        .filter(|id| matches!(tx.doc.kind(*id), Some(BlockKindData::Footnote { .. })))
+        .collect();
+    remove_footnote_items_in_tx(tx, &footnote_targets)?;
     for &id in targets.iter().rev() {
         if tx.doc.get(id).is_none() {
+            continue;
+        }
+        if matches!(tx.doc.kind(id), Some(BlockKindData::FootnoteSection)) {
             continue;
         }
         let Some((parent, ix)) = tx.doc.index_in_parent(id) else {
             continue;
         };
+        if matches!(tx.doc.kind(id), Some(BlockKindData::Footnote { .. }))
+            && tx.doc.kind(parent) == Some(&BlockKindData::FootnoteSection)
+        {
+            continue;
+        }
         if matches!(tx.doc.kind(id), Some(BlockKindData::ListItem { .. })) {
             let nested_lists: Vec<BlockId> = tx
                 .doc
@@ -2635,7 +2821,16 @@ impl BlockEditorModel {
         if let Some(selected) = self.selected_block_targets() {
             let targets: Vec<BlockId> = selected
                 .into_iter()
-                .filter(|id| !matches!(self.doc.kind(*id), Some(BlockKindData::FrontMatter { .. })))
+                .filter(|id| {
+                    !matches!(
+                        self.doc.kind(*id),
+                        Some(
+                            BlockKindData::FrontMatter { .. }
+                                | BlockKindData::FootnoteSection
+                                | BlockKindData::Footnote { .. }
+                        )
+                    )
+                })
                 .collect();
             if targets.is_empty() {
                 return Ok(false);
@@ -2708,6 +2903,7 @@ impl BlockEditorModel {
     pub fn duplicate_block(&mut self, block: BlockId) -> Result<bool, CommandError> {
         if self.doc.get(block).is_none()
             || matches!(self.doc.kind(block), Some(BlockKindData::FrontMatter { .. }))
+            || footnote_section_for(&self.doc, block).is_some()
         {
             return Ok(false);
         }
@@ -2727,11 +2923,35 @@ impl BlockEditorModel {
     /// removing empty parent containers and placing the caret on a neighbour.
     pub fn delete_block_target(&mut self, block: BlockId) -> Result<bool, CommandError> {
         if self.doc.get(block).is_none()
-            || matches!(self.doc.kind(block), Some(BlockKindData::FrontMatter { .. }))
+            || matches!(
+                self.doc.kind(block),
+                Some(BlockKindData::FrontMatter { .. } | BlockKindData::FootnoteSection)
+            )
         {
             return Ok(false);
         }
         self.transact(EditOrigin::Command("delete_block"), |tx| {
+            if footnote_section_for(&tx.doc, block).is_some() {
+                let leaves = tx.doc.walk_leaves();
+                let first_removed = leaves
+                    .iter()
+                    .position(|leaf| tx.doc.path(*leaf).contains(&block));
+                let last_removed = leaves
+                    .iter()
+                    .rposition(|leaf| tx.doc.path(*leaf).contains(&block));
+                let next_leaf = last_removed.and_then(|ix| leaves.get(ix + 1).copied());
+                let prev_leaf = first_removed.and_then(|ix| ix.checked_sub(1).and_then(|p| leaves.get(p).copied()));
+                remove_footnote_items_in_tx(tx, &[block])?;
+                tx.normalize()?;
+                let pos = if let Some(leaf) = next_leaf.filter(|id| tx.doc.get(*id).is_some()) {
+                    BlockPosition::new(leaf, 0)
+                } else if let Some(leaf) = prev_leaf.filter(|id| tx.doc.get(*id).is_some()) {
+                    BlockPosition::new(leaf, tx.doc.leaf_len(leaf).unwrap_or(0))
+                } else {
+                    tx.doc.first_body_caret()
+                };
+                return Ok(caret(pos));
+            }
             let leaves = tx.doc.walk_leaves();
             let first_removed = leaves
                 .iter()
@@ -2764,7 +2984,7 @@ impl BlockEditorModel {
         item: BlockId,
         target: BlockDropTarget,
     ) -> Result<bool, CommandError> {
-        if !self.doc.kind(item).is_some_and(is_list_item) {
+        if !self.doc.kind(item).is_some_and(is_reorderable_item) {
             return Ok(false);
         }
         let Some((orig_list, orig_index)) = self.doc.index_in_parent(item) else {
@@ -2773,6 +2993,8 @@ impl BlockEditorModel {
         let Some(orig_list_kind) = self.doc.kind(orig_list).cloned() else {
             return Ok(false);
         };
+        let source_is_footnote = self.doc.kind(orig_list)
+            == Some(&BlockKindData::FootnoteSection);
         let orig_ordered = matches!(orig_list_kind, BlockKindData::List { ordered: true, .. });
 
         match target {
@@ -2780,11 +3002,19 @@ impl BlockEditorModel {
                 list: target_list,
                 index: target_index,
             } => {
-                if !matches!(self.doc.kind(target_list), Some(BlockKindData::List { .. })) {
+                if !matches!(
+                    self.doc.kind(target_list),
+                    Some(BlockKindData::List { .. } | BlockKindData::FootnoteSection)
+                ) {
                     return Ok(false);
                 }
                 // Never drop an item into a sublist inside itself.
                 if self.doc.path(target_list).contains(&item) {
+                    return Ok(false);
+                }
+                let target_is_footnote = self.doc.kind(target_list)
+                    == Some(&BlockKindData::FootnoteSection);
+                if source_is_footnote != target_is_footnote {
                     return Ok(false);
                 }
                 if orig_list == target_list
@@ -2827,8 +3057,18 @@ impl BlockEditorModel {
                 })
             }
             BlockDropTarget::TopGap(top_gap) => {
+                if self.doc.kind(orig_list) == Some(&BlockKindData::FootnoteSection) {
+                    return Ok(false);
+                }
                 let root = self.doc.root;
                 let root_children = self.doc.children(root);
+                if root_children
+                    .iter()
+                    .position(|id| self.doc.kind(*id) == Some(&BlockKindData::FootnoteSection))
+                    .is_some_and(|section| top_gap > section)
+                {
+                    return Ok(false);
+                }
                 let has_header = root_children
                     .first()
                     .and_then(|id| self.doc.kind(*id))

@@ -8,11 +8,12 @@ use super::{
     id::BlockId,
     inline::{InlineAtom, InlineText},
     kind::{BlockKindData, FoldSyntax},
+    footnote::{BACKREF_URL_PREFIX, REFERENCE_URL_PREFIX},
 };
 use crate::markdown_source::{
     MarkdownSource, MarkdownSourceOptions, markdown_destination, markdown_title,
 };
-use gpui_kit::base::text::editor_host::ColumnAlign;
+use gpui_kit::base::text::editor_host::{ColumnAlign, TextMark};
 
 pub(crate) fn editor_source_options() -> MarkdownSourceOptions {
     MarkdownSourceOptions {
@@ -69,7 +70,7 @@ pub(crate) fn block(doc: &EditorDocument, id: BlockId) -> String {
     };
     let children = doc.children(id);
     match (&entry.kind, &entry.content) {
-        (BlockKindData::Root, _) => join_blocks(doc, children),
+        (BlockKindData::Root, _) => root_source(doc, children),
         (BlockKindData::Paragraph, BlockContent::Inline(inline)) => inline_markdown(inline),
         (BlockKindData::Heading { level }, BlockContent::Inline(inline)) => {
             let text = inline_markdown(inline);
@@ -132,6 +133,25 @@ pub(crate) fn block(doc: &EditorDocument, id: BlockId) -> String {
                     result
                 }
             }
+        }
+        (BlockKindData::FootnoteSection, _) => join_blocks(doc, children),
+        (BlockKindData::Footnote { identifier }, _) => {
+            let body = join_blocks(doc, children);
+            let mut lines = body.lines();
+            let first = lines.next().unwrap_or_default();
+            let mut result = format!("[^{identifier}]:");
+            if !first.is_empty() {
+                result.push(' ');
+                result.push_str(first);
+            }
+            for line in lines {
+                result.push('\n');
+                if !line.is_empty() {
+                    result.push_str("    ");
+                    result.push_str(line);
+                }
+            }
+            result
         }
         (BlockKindData::List { ordered, start }, _) => {
             let loose = children.iter().any(|item| {
@@ -246,6 +266,17 @@ pub(crate) fn block(doc: &EditorDocument, id: BlockId) -> String {
     }
 }
 
+fn root_source(doc: &EditorDocument, children: &[BlockId]) -> String {
+    let mut source = join_blocks(doc, children);
+    for raw in &doc.unreferenced_footnotes {
+        if !source.is_empty() {
+            source.push_str("\n\n");
+        }
+        source.push_str(raw);
+    }
+    source
+}
+
 /// A list item with continuation lines indented by the marker width.
 fn list_item(doc: &EditorDocument, item: BlockId, marker: &str) -> String {
     let (checked, spread) = match doc.kind(item) {
@@ -318,6 +349,17 @@ fn list_item(doc: &EditorDocument, item: BlockId, marker: &str) -> String {
 pub(crate) fn inline_markdown(inline: &InlineText) -> String {
     let mut source = MarkdownSource::with_options(editor_source_options());
     for (range, marks, atom) in inline.pieces() {
+        if let Some(link) = &marks.link {
+            if link.url.starts_with(REFERENCE_URL_PREFIX)
+                && let Some(identifier) = &link.identifier
+            {
+                source.push_marked(&format!("[^{identifier}]"), &TextMark::default());
+                continue;
+            }
+            if link.url.starts_with(BACKREF_URL_PREFIX) {
+                continue;
+            }
+        }
         match atom {
             Some(InlineAtom::Custom(node)) => source.push_marked(&custom_markdown(node), marks),
             Some(InlineAtom::Image(image)) if image.width.is_some() || image.height.is_some() => {
