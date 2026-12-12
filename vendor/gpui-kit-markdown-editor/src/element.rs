@@ -1509,6 +1509,29 @@ impl RenderOnce for BlockEditor {
                     _ => live_node.render(node_ix, flow.last(is_last_node), &node_cx, window, cx),
                 };
                 let block_id = unit.block_id;
+                let is_footnote_section = self
+                    .state
+                    .read(cx)
+                    .model
+                    .doc
+                    .kind(block_id)
+                    == Some(&BlockKindData::FootnoteSection);
+                let footnote_font = typography.font_size.to_pixels(window.rem_size()) * 0.85;
+                let footnote_colors = theme.tokens.colors.clone();
+                let element = if is_footnote_section {
+                    div()
+                        .w_full()
+                        .mt(px(18.))
+                        .pt(px(12.))
+                        .border_t_1()
+                        .border_color(footnote_colors.border.opacity(0.35))
+                        .text_size(footnote_font)
+                        .text_color(footnote_colors.muted_foreground)
+                        .child(element)
+                        .into_any_element()
+                } else {
+                    element
+                };
                 let is_dragged_block = dragged_blocks.contains(&block_id);
                 let is_settle_block = settle_state
                     .as_ref()

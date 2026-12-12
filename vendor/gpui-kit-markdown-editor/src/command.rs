@@ -2773,6 +2773,8 @@ impl BlockEditorModel {
         let Some(orig_list_kind) = self.doc.kind(orig_list).cloned() else {
             return Ok(false);
         };
+        let source_is_footnote = self.doc.kind(orig_list)
+            == Some(&BlockKindData::FootnoteSection);
         let orig_ordered = matches!(orig_list_kind, BlockKindData::List { ordered: true, .. });
 
         match target {
@@ -2788,6 +2790,11 @@ impl BlockEditorModel {
                 }
                 // Never drop an item into a sublist inside itself.
                 if self.doc.path(target_list).contains(&item) {
+                    return Ok(false);
+                }
+                let target_is_footnote = self.doc.kind(target_list)
+                    == Some(&BlockKindData::FootnoteSection);
+                if source_is_footnote != target_is_footnote {
                     return Ok(false);
                 }
                 if orig_list == target_list

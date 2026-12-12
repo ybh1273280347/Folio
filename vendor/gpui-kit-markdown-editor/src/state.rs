@@ -4767,6 +4767,11 @@ impl BlockEditorState {
                 return None;
             }
             let (list, ix) = doc.index_in_parent(item_id)?;
+            let target_is_footnote = doc.kind(list)
+                == Some(&BlockKindData::FootnoteSection);
+            if dragged_from_footnotes != target_is_footnote {
+                return None;
+            }
             if doc.path(list).contains(&dragged_item) {
                 return None;
             }
@@ -4785,7 +4790,11 @@ impl BlockEditorState {
                     .then(|| doc.index_in_parent(n.block))
                     .flatten(),
             ) {
-                if p_list == n_list && !doc.path(n_list).contains(&dragged_item) {
+                if p_list == n_list
+                    && (doc.kind(p_list) == Some(&BlockKindData::FootnoteSection))
+                        == dragged_from_footnotes
+                    && !doc.path(n_list).contains(&dragged_item)
+                {
                     return Some(BlockDropTarget::ListGap {
                         list: n_list,
                         index: n_ix,

@@ -67,6 +67,7 @@ pub(super) struct LinkEditSession {
 pub(super) struct FootnoteEditSession {
     pub anchor_bounds: Bounds<Pixels>,
     pub identifier: String,
+    pub is_new: bool,
 }
 
 impl MarkdownPane {
@@ -474,6 +475,7 @@ impl MarkdownPane {
         self.footnote_edit = Some(FootnoteEditSession {
             anchor_bounds,
             identifier: identifier.clone(),
+            is_new: false,
         });
         let body = self
             .visual_editor
@@ -489,6 +491,31 @@ impl MarkdownPane {
                 input.focus(window, cx);
             });
             body_input.update(cx, |input, cx| input.set_value(body, window, cx));
+        });
+        cx.notify();
+    }
+
+    pub(super) fn open_new_footnote_edit(
+        &mut self,
+        anchor_bounds: Bounds<Pixels>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.dismiss_link_hover(cx);
+        self.link_edit = None;
+        self.footnote_edit = Some(FootnoteEditSession {
+            anchor_bounds,
+            identifier: String::from("note"),
+            is_new: true,
+        });
+        let identifier_input = self.footnote_identifier_input.clone();
+        let body_input = self.footnote_body_input.clone();
+        window.defer(cx, move |window, cx| {
+            identifier_input.update(cx, |input, cx| {
+                input.set_value("note", window, cx);
+                input.focus(window, cx);
+            });
+            body_input.update(cx, |input, cx| input.set_value("", window, cx));
         });
         cx.notify();
     }
@@ -521,6 +548,26 @@ impl MarkdownPane {
             return;
         }
         let body = self.footnote_body_input.read(cx).value().to_string();
+        if session.is_new {
+            let created = self.visual_editor.update(cx, |editor, cx| {
+                editor.create_footnote_from_selection(&identifier, &body, cx)
+            });
+            if !created {
+                self.footnote_edit = Some(session);
+                return;
+            }
+            self.visual_text_dirty = true;
+            self.source_needs_sync = true;
+            self.visual_needs_sync = false;
+            self.text = self.visual_editor.read(cx).source();
+            self.source_outline = None;
+            self.char_count = nonspace_char_count(&self.text);
+            self.sync_outline_from_visual(cx);
+            cx.emit(MarkdownEvent::Change(self.text.clone()));
+            self.defer_focus_visual(window, cx);
+            cx.notify();
+            return;
+        }
         let source = self.visual_editor.read(cx).source();
         let source = replace_footnote_source(&source, &session.identifier, &identifier, &body);
         self.visual_editor.update(cx, |editor, cx| {

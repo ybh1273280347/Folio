@@ -115,10 +115,13 @@ impl BlockEditorModel {
         let Some(prefix) = text.get(..caret.offset) else {
             return Ok(false);
         };
+        if !prefix.ends_with(']') {
+            return Ok(false);
+        }
         let Some(start) = prefix.rfind("[^") else {
             return Ok(false);
         };
-        let Some(identifier) = prefix.get(start + 2..) else {
+        let Some(identifier) = prefix.get(start + 2..prefix.len() - 1) else {
             return Ok(false);
         };
         let identifier = identifier.trim();

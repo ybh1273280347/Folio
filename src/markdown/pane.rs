@@ -3519,7 +3519,7 @@ impl MarkdownPane {
         }
     }
 
-    const TOOLBAR_ITEM_COUNT: usize = 12;
+    const TOOLBAR_ITEM_COUNT: usize = 13;
 
     fn clear_toolbar_nav(&mut self) {
         self.toolbar_nav_index = None;
@@ -3807,13 +3807,19 @@ impl MarkdownPane {
             }
             7 => {
                 self.clear_toolbar_nav();
-                self.open_search(window, cx);
+                if let Some(bounds) = self.visual_editor.read(cx).selection_window_bounds() {
+                    self.open_new_footnote_edit(bounds, window, cx);
+                }
             }
             8 => {
                 self.clear_toolbar_nav();
-                self.create_or_focus_annotation(window, cx);
+                self.open_search(window, cx);
             }
             9 => {
+                self.clear_toolbar_nav();
+                self.create_or_focus_annotation(window, cx);
+            }
+            10 => {
                 self.clear_toolbar_nav();
                 if let Some(text) = self.visual_editor.read(cx).selected_plain_text() {
                     let pane_bounds = self.scroll.bounds();
@@ -3843,7 +3849,7 @@ impl MarkdownPane {
                     );
                 }
             }
-            10 => {
+            11 => {
                 self.clear_toolbar_nav();
                 if let Some(text) = self.visual_editor.read(cx).selected_plain_text()
                     && !text.trim().is_empty()
@@ -3851,7 +3857,7 @@ impl MarkdownPane {
                     cx.emit(MarkdownEvent::AskAi(text));
                 }
             }
-            11 => {
+            12 => {
                 self.clear_toolbar_nav();
                 let visual = self.visual_editor.read(cx);
                 let quote_pair = visual.selected_quote_and_occurrence().or_else(|| {
@@ -4095,10 +4101,24 @@ impl MarkdownPane {
                 })),
             ))
             .child(sep())
-            // 6. Search selected text
+            // 6. Footnote selected text
+            .child(tool_btn(
+                "ft-footnote",
+                7,
+                self.footnote_edit.is_some(),
+                crate::ui::icon(IconName::TextQuote).into_any_element(),
+                Box::new(cx.listener(|pane, _, window, cx| {
+                    pane.clear_toolbar_nav();
+                    if let Some(bounds) = pane.visual_editor.read(cx).selection_window_bounds() {
+                        pane.open_new_footnote_edit(bounds, window, cx);
+                    }
+                })),
+            ))
+            .child(sep())
+            // 7. Search selected text
             .child(tool_btn(
                 "ft-search",
-                7,
+                8,
                 self.search_open,
                 crate::ui::icon(IconName::Search).into_any_element(),
                 Box::new(cx.listener(|pane, _, window, cx| {
@@ -4109,7 +4129,7 @@ impl MarkdownPane {
             // 7. Add Comment / Annotation (💬+)
             .child(tool_btn(
                 "ft-comment",
-                8,
+                9,
                 self.active_annotation_id.is_some(),
                 crate::ui::icon(IconName::MessageSquarePlus).into_any_element(),
                 Box::new(cx.listener(|pane, _, window, cx| {
@@ -4120,7 +4140,7 @@ impl MarkdownPane {
             // 9. Translate selection
             .child(tool_btn(
                 "ft-translate",
-                9,
+                10,
                 self.translate.is_open(),
                 crate::ui::icon(IconName::Languages).into_any_element(),
                 Box::new(cx.listener(move |pane, _, window, cx| {
@@ -4141,7 +4161,7 @@ impl MarkdownPane {
             // 10. Ask AI (问 AI)
             .child(tool_btn(
                 "ft-ask-ai",
-                10,
+                11,
                 false,
                 crate::ui::icon(IconName::Sparkles).into_any_element(),
                 Box::new(cx.listener(move |pane, _, window, cx| {
@@ -4159,7 +4179,7 @@ impl MarkdownPane {
                 let has_highlight = marks.has(MarkKind::Highlight);
                 tool_btn(
                     "ft-send-to-canvas",
-                    11,
+                    12,
                     false,
                     crate::ui::icon(IconName::LayoutGrid).into_any_element(),
                     Box::new(cx.listener(move |pane, _, _window, cx| {
