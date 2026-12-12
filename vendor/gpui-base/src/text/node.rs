@@ -3334,7 +3334,7 @@ pub(crate) fn mark_highlight(mark: &TextMark, node_cx: &NodeContext, cx: &App) -
     });
     if is_footnote {
         highlight.color = Some(cx.theme().tokens.colors.primary);
-        highlight.background_color = Some(cx.theme().tokens.colors.primary.opacity(0.10));
+        highlight.background_color = None;
         highlight.underline = None;
     }
     let font_size_scale = match (mark.code, mark.script) {

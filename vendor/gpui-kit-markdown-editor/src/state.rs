@@ -653,6 +653,25 @@ impl Focusable for BlockEditorState {
 }
 
 impl BlockEditorState {
+    pub fn create_footnote_from_selection(
+        &mut self,
+        identifier: &str,
+        body: &str,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if self.readonly || self.marked.is_some() {
+            return false;
+        }
+        let revision = self.model.revision();
+        let result = self.model.create_footnote_from_selection(identifier, body);
+        if result.is_ok() && self.model.revision() != revision {
+            self.after_edit(EditOrigin::Api, cx);
+            true
+        } else {
+            false
+        }
+    }
+
     /// Create an editor holding one empty paragraph.
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let focus_handle = cx.focus_handle();
@@ -4712,6 +4731,13 @@ impl BlockEditorState {
         let Some(dragged_item) = self.is_single_list_item_drag(blocks) else {
             return self.block_insertion_gap_at(at).map(BlockDropTarget::TopGap);
         };
+        let dragged_from_footnotes = self
+            .model
+            .doc
+            .parent(dragged_item)
+            .is_some_and(|parent| {
+                matches!(self.model.doc.kind(parent), Some(BlockKindData::FootnoteSection))
+            });
         if let Some(handle) = &self.scroll_handle {
             let viewport = handle.bounds();
             if !viewport.is_empty() && !viewport.contains(&at) {
@@ -4774,7 +4800,8 @@ impl BlockEditorState {
             }
             let top_block = doc.path(n.block).get(1).copied()?;
             let (_, root_ix) = doc.index_in_parent(top_block)?;
-            return Some(BlockDropTarget::TopGap(root_ix.max(usize::from(has_header))));
+            return (!dragged_from_footnotes)
+                .then_some(BlockDropTarget::TopGap(root_ix.max(usize::from(has_header))));
         }
 
         if let Some(n) = next {
@@ -4790,7 +4817,8 @@ impl BlockEditorState {
             }
             let top_block = doc.path(n.block).get(1).copied()?;
             let (_, root_ix) = doc.index_in_parent(top_block)?;
-            return Some(BlockDropTarget::TopGap(root_ix.max(usize::from(has_header))));
+            return (!dragged_from_footnotes)
+                .then_some(BlockDropTarget::TopGap(root_ix.max(usize::from(has_header))));
         }
 
         if let Some(p) = prev {
@@ -4799,7 +4827,7 @@ impl BlockEditorState {
             }
             let top_block = doc.path(p.block).get(1).copied()?;
             let (_, root_ix) = doc.index_in_parent(top_block)?;
-            return Some(BlockDropTarget::TopGap(root_ix + 1));
+            return (!dragged_from_footnotes).then_some(BlockDropTarget::TopGap(root_ix + 1));
         }
 
         None
@@ -6919,6 +6947,12 @@ impl EntityInputHandler for BlockEditorState {
             self.apply_mark_rule(cx);
         } else if text.ends_with(')') && self.rule_on(RuleKind::Link) {
             self.apply_link_rule(cx);
+        } else if text.ends_with(']') && self.rule_on(RuleKind::Footnote) {
+            self.edit(
+                EditOrigin::InputRule("footnote"),
+                |model| model.apply_typed_footnote().map(|_| ()),
+                cx,
+            );
         }
     }
 

@@ -2780,7 +2780,10 @@ impl BlockEditorModel {
                 list: target_list,
                 index: target_index,
             } => {
-                if !matches!(self.doc.kind(target_list), Some(BlockKindData::List { .. })) {
+                if !matches!(
+                    self.doc.kind(target_list),
+                    Some(BlockKindData::List { .. } | BlockKindData::FootnoteSection)
+                ) {
                     return Ok(false);
                 }
                 // Never drop an item into a sublist inside itself.
@@ -2827,6 +2830,9 @@ impl BlockEditorModel {
                 })
             }
             BlockDropTarget::TopGap(top_gap) => {
+                if self.doc.kind(orig_list) == Some(&BlockKindData::FootnoteSection) {
+                    return Ok(false);
+                }
                 let root = self.doc.root;
                 let root_children = self.doc.children(root);
                 let has_header = root_children

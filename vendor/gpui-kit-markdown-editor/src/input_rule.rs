@@ -20,6 +20,7 @@ pub(crate) enum RuleKind {
     InlineMarks,
     Math,
     Link,
+    Footnote,
     Table,
 }
 
@@ -65,6 +66,10 @@ impl InputRule {
     pub const fn link() -> Self {
         Self(RuleKind::Link)
     }
+    /// `[^identifier]` on the closing `]`: a numbered footnote reference.
+    pub const fn footnote() -> Self {
+        Self(RuleKind::Footnote)
+    }
 
     /// `| a | b |` then Enter at the end of a paragraph: a table whose
     /// header row holds those cells, plus one empty body row.
@@ -85,6 +90,7 @@ impl InputRule {
             Self::inline_marks(),
             Self::math(),
             Self::link(),
+            Self::footnote(),
             Self::table(),
         ]
     }
