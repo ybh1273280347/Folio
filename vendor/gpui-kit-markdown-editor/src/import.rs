@@ -10,7 +10,7 @@ use super::{
     footnote::{self, FootnoteContext},
     inline::{InlineAtom, InlineText},
     kind::{BlockKindData, FoldSyntax},
-    step::{DetachedBlock, DetachedContent},
+    step::DetachedBlock,
     transaction::TransactionBuilder,
 };
 use gpui_kit::base::text::editor_host::parse_markdown;
@@ -184,13 +184,12 @@ pub(crate) fn parse_document(
     }
     let mut footnote_blocks = Vec::new();
     for definition in &footnotes.definitions {
-        let mut children = import_markdown_with_defs(
+        let children = import_markdown_with_defs(
             &definition.body,
             extensions.clone(),
             &defs,
             Some(&footnotes),
         )?;
-        append_backrefs(&mut children, &definition.identifier, &footnotes);
         footnote_blocks.push(DetachedBlock::container(
             BlockKindData::Footnote {
                 identifier: definition.identifier.clone(),
@@ -657,46 +656,6 @@ fn leaf(kind: BlockKindData, content: BlockContent) -> DetachedBlock {
     DetachedBlock::leaf(kind, content)
 }
 
-fn append_backrefs(
-    blocks: &mut Vec<DetachedBlock>,
-    identifier: &str,
-    footnotes: &FootnoteContext,
-) {
-    let count = footnotes.occurrence_count(identifier);
-    for occurrence in 0..count {
-        let marker = InlineText::plain(
-            " ↩",
-            TextMark {
-                link: Some(LinkMark {
-                    url: FootnoteContext::backref_url(identifier, occurrence),
-                    identifier: Some(identifier.into()),
-                    title: None,
-                }),
-                ..Default::default()
-            },
-        );
-        let appended = blocks
-            .last_mut()
-            .is_some_and(|block| append_backref_to_block(block, marker.clone()));
-        if !appended {
-            blocks.push(DetachedBlock::paragraph(marker));
-        }
-    }
-}
-
-fn append_backref_to_block(block: &mut DetachedBlock, marker: InlineText) -> bool {
-    match &mut block.content {
-        DetachedContent::Leaf(BlockContent::Inline(inline)) => {
-            inline.push(marker);
-            true
-        }
-        DetachedContent::Children(children) => children
-            .last_mut()
-            .is_some_and(|child| append_backref_to_block(child, marker)),
-        DetachedContent::Leaf(_) => false,
-    }
-}
-
 fn import_children(
     nodes: &[BlockNode],
     defs: &Defs,
@@ -1011,16 +970,19 @@ fn import_inline_node(node: &InlineNode, footnotes: Option<&FootnoteContext>) ->
             .and_then(|_| footnote::reference_identifier(custom.as_text()))
         {
             let mut mark = merged_marks();
-            mark.link = Some(LinkMark {
-                url: FootnoteContext::reference_url(&identifier),
-                identifier: Some(identifier.clone().into()),
-                title: None,
-            });
             mark.script = Some(TextScript::Super);
             let text = footnotes
                 .and_then(|context| context.number_for(&identifier))
                 .filter(|_| footnotes.is_some_and(|context| context.is_defined(&identifier)))
                 .map_or_else(|| "?".to_owned(), |number| number.to_string());
+            let mark = TextMark {
+                link: Some(LinkMark {
+                    url: FootnoteContext::reference_url(&identifier),
+                    identifier: Some(identifier.clone().into()),
+                    title: None,
+                }),
+                ..mark
+            };
             return InlineText::plain(&text, mark);
         }
         return InlineText::atom(InlineAtom::Custom(custom.clone()), merged_marks());

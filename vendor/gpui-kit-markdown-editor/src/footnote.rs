@@ -17,7 +17,6 @@ pub(crate) struct FootnoteDefinitionSource {
 pub(crate) struct FootnoteContext {
     pub(crate) numbers: HashMap<String, usize>,
     pub(crate) defined: HashSet<String>,
-    pub(crate) occurrences: HashMap<String, usize>,
     pub(crate) definitions: Vec<FootnoteDefinitionSource>,
     pub(crate) unreferenced: Vec<String>,
 }
@@ -29,14 +28,12 @@ impl FootnoteContext {
         collect_nodes(nodes, &mut references, &mut definitions);
 
         let mut numbers = HashMap::new();
-        let mut occurrences = HashMap::new();
         for identifier in references {
             let key = normalize_identifier(&identifier);
             if !numbers.contains_key(&key) {
                 let number = numbers.len() + 1;
                 numbers.insert(key.clone(), number);
             }
-            *occurrences.entry(key).or_insert(0) += 1;
         }
 
         let mut defined = HashSet::new();
@@ -52,11 +49,16 @@ impl FootnoteContext {
                 unreferenced.push(definition.raw);
             }
         }
+        unique_definitions.sort_by_key(|definition| {
+            numbers
+                .get(&normalize_identifier(&definition.identifier))
+                .copied()
+                .expect("referenced footnote has a display number")
+        });
 
         Self {
             numbers,
             defined,
-            occurrences,
             definitions: unique_definitions,
             unreferenced,
         }
@@ -70,19 +72,8 @@ impl FootnoteContext {
         self.defined.contains(&normalize_identifier(identifier))
     }
 
-    pub(crate) fn occurrence_count(&self, identifier: &str) -> usize {
-        self.occurrences
-            .get(&normalize_identifier(identifier))
-            .copied()
-            .unwrap_or_default()
-    }
-
     pub(crate) fn reference_url(identifier: &str) -> SharedString {
         format!("{REFERENCE_URL_PREFIX}{identifier}").into()
-    }
-
-    pub(crate) fn backref_url(identifier: &str, occurrence: usize) -> SharedString {
-        format!("{BACKREF_URL_PREFIX}{identifier}:{occurrence}").into()
     }
 }
 

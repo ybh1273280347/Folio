@@ -178,6 +178,8 @@ impl Render for MarkdownPane {
                 self.render_link_hover_popover(pane_origin, pane_size, cx);
             let link_edit_popover =
                 self.render_link_edit_popover(pane_origin, pane_size, cx);
+            let footnote_edit_popover =
+                self.render_footnote_edit_popover(pane_origin, pane_size, cx);
             let translate_popover =
                 self.translate
                     .render("md-translate", None, None, Some(pane_size), cx, |this| {
@@ -649,6 +651,7 @@ impl Render for MarkdownPane {
                     .children(annotation_popover)
                     .children(link_hover_popover)
                     .children(link_edit_popover)
+                    .children(footnote_edit_popover)
                     .children(translate_popover)
                     .when(self.search_open && !self.source, |area| {
                         let palette = crate::theme::palette();

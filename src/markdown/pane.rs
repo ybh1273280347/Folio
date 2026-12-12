@@ -504,6 +504,9 @@ pub struct MarkdownPane {
     link_edit: Option<link_popover::LinkEditSession>,
     link_input: Entity<InputState>,
     link_text_input: Entity<InputState>,
+    footnote_edit: Option<link_popover::FootnoteEditSession>,
+    footnote_identifier_input: Entity<InputState>,
+    footnote_body_input: Entity<TextareaState>,
     link_hover: Option<link_popover::LinkHoverState>,
     link_hover_gen: u64,
     link_hover_dismiss_task: Task<()>,
@@ -935,6 +938,14 @@ impl MarkdownPane {
             },
         )
         .detach();
+        let footnote_identifier_input = cx.new(|cx| {
+            InputState::new(window, cx).placeholder("脚注标识")
+        });
+        let footnote_body_input = cx.new(|cx| {
+            TextareaState::new(window, cx)
+                .auto_grow(4, 12)
+                .placeholder("脚注内容")
+        });
         let color_hex_input = cx.new(|cx| {
             InputState::new(window, cx).placeholder(crate::i18n::markdown::COLOR_HEX_PLACEHOLDER.get())
         });
@@ -1154,7 +1165,13 @@ impl MarkdownPane {
                 }
                 BlockEditorEvent::BlockDragEnded => cx.notify(),
                 BlockEditorEvent::EditLinkRequested { url } => {
-                    pane.open_link_edit_from_editor(url.clone(), window, cx);
+                    let is_footnote = url.as_ref().is_some_and(|url| {
+                        url.starts_with("#folio-footnote:")
+                            || url.starts_with("#folio-footnote-ref:")
+                    });
+                    if !is_footnote {
+                        pane.open_link_edit_from_editor(url.clone(), window, cx);
+                    }
                 }
                 BlockEditorEvent::LinkClicked { url } => {
                     pane.dismiss_link_hover(cx);
@@ -1336,6 +1353,9 @@ impl MarkdownPane {
             link_edit: None,
             link_input,
             link_text_input,
+            footnote_edit: None,
+            footnote_identifier_input,
+            footnote_body_input,
             link_hover: None,
             link_hover_gen: 0,
             link_hover_dismiss_task: Task::ready(()),
@@ -6025,7 +6045,10 @@ mod tests {
 
         let source = "正文 [^long] 后有 [^short]，再次引用 [^long]。\n\n[^short]: short\n\n[^long]: first\n\n    second";
         let editor = BlockEditorModel::from_markdown(source, MarkdownExtensions::default()).unwrap();
-        assert_eq!(editor.source(), source);
+        assert_eq!(
+            editor.source(),
+            "正文 [^long] 后有 [^short]，再次引用 [^long]。\n\n[^long]: first\n\n    second\n\n[^short]: short"
+        );
 
         let body = editor.document().leaves().next().unwrap();
         assert_eq!(body.text(), Some("正文 1 后有 2，再次引用 1。"));
@@ -6077,6 +6100,22 @@ mod tests {
         assert_eq!(
             editor.source(),
             "正文 [^n]\n\n[^n]: edited first\n\n    second"
+        );
+    }
+
+    #[test]
+    fn editing_a_footnote_identifier_updates_all_references_and_keeps_multiline_body() {
+        let source = "正文 [^old]，再次引用 [^old]。\n\n[^old]: 第一段\n\n    第二段";
+        let edited = super::link_popover::replace_footnote_source(
+            source,
+            "old",
+            "new title",
+            "新的第一段\n\n新的第二段",
+        );
+
+        assert_eq!(
+            edited,
+            "正文 [^new title]，再次引用 [^new title]。\n\n[^new title]: 新的第一段\n    \n    新的第二段"
         );
     }
 

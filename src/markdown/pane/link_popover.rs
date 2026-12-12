@@ -3,6 +3,9 @@ use crate::markdown::links::{MarkdownLinkTarget, classify_markdown_link};
 use gpui_kit::base::text::TextView;
 use std::time::{Duration, SystemTime};
 
+const FOOTNOTE_REFERENCE_PREFIX: &str = "#folio-footnote:";
+const FOOTNOTE_BACKREF_PREFIX: &str = "#folio-footnote-ref:";
+
 const PREVIEW_MAX_BYTES: usize = 16 * 1024;
 const HOVER_LEAVE_LINK_MS: u64 = 180;
 const HOVER_LEAVE_POPOVER_MS: u64 = 120;
@@ -35,6 +38,10 @@ pub(super) enum LinkHoverTarget {
         body: String,
         truncated: bool,
     },
+    Footnote {
+        identifier: String,
+        body: String,
+    },
     LocalOther {
         exists: bool,
     },
@@ -54,6 +61,12 @@ pub(super) struct LinkEditSession {
     pub span: Option<(BlockId, std::ops::Range<usize>)>,
     pub anchor_bounds: Bounds<Pixels>,
     pub is_existing_link: bool,
+}
+
+#[derive(Clone, Debug)]
+pub(super) struct FootnoteEditSession {
+    pub anchor_bounds: Bounds<Pixels>,
+    pub identifier: String,
 }
 
 impl MarkdownPane {
@@ -106,7 +119,8 @@ impl MarkdownPane {
             return;
         }
 
-        let target = self.resolve_link_hover_target(info.url.as_ref());
+        let target = self.resolve_footnote_hover_target(&info, self.visual_editor.read(cx))
+            .unwrap_or_else(|| self.resolve_link_hover_target(info.url.as_ref()));
         self.link_preview_scroll.set_offset(point(px(0.), px(0.)));
         self.cancel_link_hover_dismiss();
         self.link_hover = Some(LinkHoverState {
@@ -244,6 +258,26 @@ impl MarkdownPane {
             }
             MarkdownLinkTarget::Invalid(_) => LinkHoverTarget::External,
         }
+    }
+
+    fn resolve_footnote_hover_target(
+        &self,
+        info: &markdown_editor::HoveredLinkInfo,
+        editor: &markdown_editor::BlockEditorState,
+    ) -> Option<LinkHoverTarget> {
+        let identifier = info
+            .url
+            .strip_prefix(FOOTNOTE_REFERENCE_PREFIX)
+            .or_else(|| {
+                info.url
+                    .strip_prefix(FOOTNOTE_BACKREF_PREFIX)
+                    .and_then(|value| value.rsplit_once(':').map(|(id, _)| id))
+            })?;
+        let body = editor.model().footnote_body_markdown(identifier)?;
+        Some(LinkHoverTarget::Footnote {
+            identifier: identifier.to_owned(),
+            body,
+        })
     }
 
     fn load_markdown_preview_body(
@@ -428,20 +462,101 @@ impl MarkdownPane {
         }
     }
 
+    pub(super) fn open_footnote_edit(
+        &mut self,
+        identifier: String,
+        anchor_bounds: Bounds<Pixels>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.dismiss_link_hover(cx);
+        self.link_edit = None;
+        self.footnote_edit = Some(FootnoteEditSession {
+            anchor_bounds,
+            identifier: identifier.clone(),
+        });
+        let body = self
+            .visual_editor
+            .read(cx)
+            .model()
+            .footnote_body_markdown(&identifier)
+            .unwrap_or_default();
+        let identifier_input = self.footnote_identifier_input.clone();
+        let body_input = self.footnote_body_input.clone();
+        window.defer(cx, move |window, cx| {
+            identifier_input.update(cx, |input, cx| {
+                input.set_value(identifier, window, cx);
+                input.focus(window, cx);
+            });
+            body_input.update(cx, |input, cx| input.set_value(body, window, cx));
+        });
+        cx.notify();
+    }
+
+    pub(super) fn close_footnote_edit(
+        &mut self,
+        restore_focus: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.footnote_edit.take().is_some() {
+            if restore_focus {
+                self.defer_focus_visual(window, cx);
+            }
+            cx.notify();
+        }
+    }
+
+    pub(super) fn apply_footnote_edit(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(session) = self.footnote_edit.take() else {
+            return;
+        };
+        let identifier = self.footnote_identifier_input.read(cx).value().trim().to_owned();
+        if identifier.is_empty() || identifier.contains(['\r', '\n', '[', ']']) {
+            self.footnote_edit = Some(session);
+            return;
+        }
+        let body = self.footnote_body_input.read(cx).value().to_string();
+        let source = self.visual_editor.read(cx).source();
+        let source = replace_footnote_source(&source, &session.identifier, &identifier, &body);
+        self.visual_editor.update(cx, |editor, cx| {
+            editor
+                .set_source(&source, cx)
+                .expect("edited footnote source parses with the configured Markdown extensions");
+        });
+        self.visual_text_dirty = false;
+        self.source_needs_sync = true;
+        self.visual_needs_sync = false;
+        self.text = source.clone();
+        self.source_outline = None;
+        self.char_count = nonspace_char_count(&source);
+        self.sync_outline_from_visual(cx);
+        cx.emit(MarkdownEvent::Change(source));
+        self.defer_focus_visual(window, cx);
+        cx.notify();
+    }
+
     pub(super) fn render_link_hover_popover(
         &self,
         pane_origin: Point<Pixels>,
         pane_size: Size<Pixels>,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
-        if self.source || self.link_edit.is_some() {
+        if self.source || self.link_edit.is_some() || self.footnote_edit.is_some() {
             return None;
         }
         let state = self.link_hover.as_ref()?;
         let palette = crate::theme::palette();
-        let is_internal = matches!(state.target, LinkHoverTarget::InternalMarkdown { .. });
-        let card_w = if is_internal { px(444.) } else { px(420.) };
-        let est_h = if is_internal { px(416.) } else { px(68.) };
+        let is_preview = matches!(
+            state.target,
+            LinkHoverTarget::InternalMarkdown { .. } | LinkHoverTarget::Footnote { .. }
+        );
+        let card_w = if is_preview { px(444.) } else { px(420.) };
+        let est_h = if is_preview { px(416.) } else { px(68.) };
 
         let rel_x = (state.info.bounds.origin.x - pane_origin.x)
             .max(px(16.))
@@ -760,6 +875,166 @@ impl MarkdownPane {
                     )
                     .into_any_element()
             }
+            LinkHoverTarget::Footnote { identifier, body } => {
+                let identifier = identifier.clone();
+                let footnote_url = format!("{FOOTNOTE_REFERENCE_PREFIX}{identifier}");
+                let copy_syntax = format!("[^{identifier}]");
+                let body = body.clone();
+                let body_size = px(self.settings.markdown_font_size as f32);
+                let body_font = crate::ui::sans_font(&self.settings.markdown_font);
+                let body_el = if body.trim().is_empty() {
+                    div()
+                        .py_6()
+                        .text_xs()
+                        .text_color(gpui_kit::rgb(palette.muted))
+                        .child("脚注暂无内容")
+                        .into_any_element()
+                } else {
+                    let style = link_preview_markdown_style(&self.settings, body_size, cx);
+                    div()
+                        .w_full()
+                        .min_w_0()
+                        .font_family(body_font)
+                        .text_size(body_size)
+                        .line_height(relative(1.7))
+                        .text_color(gpui_kit::rgb(palette.text))
+                        .child(
+                            TextView::markdown(
+                                "md-footnote-preview-md",
+                                markdown_editor::normalize_math(&body),
+                            )
+                            .selectable(true)
+                            .markdown_extensions(self.extensions.clone())
+                            .style(style)
+                            .text_size(body_size),
+                        )
+                        .into_any_element()
+                };
+                let identifier_for_edit = identifier.clone();
+                let anchor_bounds = state.info.bounds;
+                div()
+                    .id("md-footnote-hover-card")
+                    .bg(palette.elevated_surface())
+                    .border_1()
+                    .border_color(if palette.is_dark() {
+                        gpui::rgba(0xffffff16)
+                    } else {
+                        gpui::rgba(0x00000012)
+                    })
+                    .shadow(vec![gpui::BoxShadow {
+                        color: gpui::rgba(0x00000022).into(),
+                        offset: point(px(0.), px(10.)),
+                        blur_radius: px(26.),
+                        spread_radius: px(-3.),
+                        inset: false,
+                    }])
+                    .text_color(gpui_kit::rgb(palette.text))
+                    .occlude()
+                    .on_scroll(|_, _, cx| cx.stop_propagation())
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                        cx.stop_propagation();
+                    })
+                    .on_click(cx.listener(move |pane, _, window, cx| {
+                        pane.dismiss_link_hover(cx);
+                        pane.handle_link_click(&footnote_url, window, cx);
+                    }))
+                    .on_hover(cx.listener(|pane, hovered: &bool, _, cx| {
+                        pane.set_link_card_hovered(*hovered, cx);
+                    }))
+                    .w(card_w)
+                    .rounded(px(14.))
+                    .overflow_hidden()
+                    .flex()
+                    .flex_col()
+                    .child(
+                        div()
+                            .px(px(18.))
+                            .py(px(11.))
+                            .border_b_1()
+                            .border_color(Hsla::from(gpui_kit::rgb(palette.border)).alpha(0.48))
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .gap_2()
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .flex()
+                                    .items_center()
+                                    .gap_2()
+                                    .text_color(gpui_kit::rgb(palette.muted))
+                                    .child(crate::ui::icon(IconName::NotebookPen).size(px(13.)))
+                                    .child(
+                                        div()
+                                            .flex_1()
+                                            .min_w_0()
+                                            .text_size(px(13.5))
+                                            .truncate()
+                                            .child(identifier),
+                                    ),
+                            )
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap_1()
+                                    .child(
+                                        icon_btn(
+                                            "md-footnote-hover-copy",
+                                            if copied { IconName::Check } else { IconName::Copy },
+                                            copied,
+                                            if copied {
+                                                crate::i18n::markdown::LINK_COPIED.get()
+                                            } else {
+                                                crate::i18n::common::COPY.get()
+                                            },
+                                        )
+                                        .on_click(cx.listener(move |pane, _, _, cx| {
+                                            cx.stop_propagation();
+                                            pane.copy_hovered_link(copy_syntax.clone(), cx);
+                                        })),
+                                    )
+                                    .child(
+                                        icon_btn(
+                                            "md-footnote-hover-edit",
+                                            IconName::PencilLine,
+                                            false,
+                                            crate::i18n::markdown::LINK_EDIT.get(),
+                                        )
+                                        .on_click(cx.listener(move |pane, _, window, cx| {
+                                            cx.stop_propagation();
+                                            pane.open_footnote_edit(
+                                                identifier_for_edit.clone(),
+                                                anchor_bounds,
+                                                window,
+                                                cx,
+                                            );
+                                        })),
+                                    ),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .relative()
+                            .w_full()
+                            .child(
+                                div()
+                                    .id("md-footnote-preview-scroll")
+                                    .w_full()
+                                    .max_h(px(360.))
+                                    .overflow_y_scroll()
+                                    .track_scroll(&self.link_preview_scroll)
+                                    .pl(px(22.))
+                                    .pr(px(24.))
+                                    .pt(px(16.))
+                                    .pb(px(22.))
+                                    .child(body_el),
+                            )
+                            .child(crate::ui::scrollbar_vertical(&self.link_preview_scroll)),
+                    )
+                    .into_any_element()
+            }
             LinkHoverTarget::External
             | LinkHoverTarget::LocalOther { .. }
             | LinkHoverTarget::SameDocAnchor => {
@@ -977,6 +1252,144 @@ impl MarkdownPane {
             .into_any_element(),
         )
     }
+
+    pub(super) fn render_footnote_edit_popover(
+        &self,
+        pane_origin: Point<Pixels>,
+        pane_size: Size<Pixels>,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        if self.source {
+            return None;
+        }
+        let session = self.footnote_edit.as_ref()?;
+        let palette = crate::theme::palette();
+        let card_w = px(380.);
+        let est_h = px(330.);
+        let rel_x = (session.anchor_bounds.origin.x - pane_origin.x)
+            .max(px(16.))
+            .min((pane_size.width - card_w - px(16.)).max(px(16.)));
+        let below_y = session.anchor_bounds.bottom() - pane_origin.y + px(6.);
+        let above_y = session.anchor_bounds.top() - pane_origin.y - est_h - px(6.);
+        let place_above = below_y + est_h + px(12.) > pane_size.height && above_y >= px(12.);
+        let top_y = if place_above { above_y.max(px(12.)) } else { below_y.max(px(12.)) };
+        let direction = if place_above {
+            crate::ui::PopoverDirection::Up
+        } else {
+            crate::ui::PopoverDirection::Down
+        };
+        let card = crate::ui::popover_card("md-footnote-edit-card")
+            .w(card_w)
+            .p_3()
+            .flex()
+            .flex_col()
+            .gap_2p5()
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .child(crate::ui::icon(IconName::NotebookPen).size(px(14.)))
+                    .child(
+                        div()
+                            .text_size(px(13.5))
+                            .font_medium()
+                            .text_color(gpui_kit::rgb(palette.text))
+                            .child("编辑脚注"),
+                    ),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_1()
+                    .child(
+                        div()
+                            .text_xs()
+                            .font_medium()
+                            .text_color(gpui_kit::rgb(palette.muted))
+                            .child("脚注标识"),
+                    )
+                    .child(crate::ui::TextField::new(&self.footnote_identifier_input).compact()),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_1()
+                    .child(
+                        div()
+                            .text_xs()
+                            .font_medium()
+                            .text_color(gpui_kit::rgb(palette.muted))
+                            .child("脚注内容"),
+                    )
+                    .child(
+                        crate::ui::TextAreaField::new(&self.footnote_body_input)
+                            .h(px(150.))
+                            .text_size(px(12.5)),
+                    ),
+            )
+            .child(
+                div()
+                    .flex()
+                    .justify_end()
+                    .gap_1p5()
+                    .child(
+                        crate::ui::button_secondary("md-footnote-edit-cancel", crate::i18n::common::CANCEL.get())
+                            .on_click(cx.listener(|pane, _, window, cx| {
+                                pane.close_footnote_edit(true, window, cx);
+                            })),
+                    )
+                    .child(
+                        crate::ui::button_primary("md-footnote-edit-save", crate::i18n::common::SAVE.get())
+                            .on_click(cx.listener(|pane, _, window, cx| {
+                                pane.apply_footnote_edit(window, cx);
+                            })),
+                    ),
+            );
+        Some(
+            deferred(
+                div()
+                    .id("md-footnote-edit-overlay")
+                    .absolute()
+                    .left(rel_x)
+                    .top(top_y)
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    .child(crate::ui::popover_enter(card, "md-footnote-edit-pop", direction)),
+            )
+            .into_any_element(),
+        )
+    }
+}
+
+pub(super) fn replace_footnote_source(source: &str, old: &str, new: &str, body: &str) -> String {
+    let mut lines: Vec<String> = source.lines().map(str::to_owned).collect();
+    let marker = format!("[^{}]:", old);
+    let start = lines
+        .iter()
+        .position(|line| line.trim_start().starts_with(&marker))
+        .expect("footnote edit target exists");
+    let mut end = start + 1;
+    while end < lines.len()
+        && (lines[end].is_empty() || lines[end].starts_with("    ") || lines[end].starts_with('\t'))
+    {
+        end += 1;
+    }
+    let body_lines: Vec<&str> = body.lines().collect();
+    let mut replacement = Vec::with_capacity(body_lines.len().max(1) + 1);
+    if body_lines.is_empty() {
+        replacement.push(format!("[^{}]:", new));
+    } else {
+        replacement.push(format!("[^{}]: {}", new, body_lines[0]));
+        replacement.extend(body_lines.iter().skip(1).map(|line| format!("    {line}")));
+    }
+    if end > start + 1 && lines.get(end - 1).is_some_and(String::is_empty) {
+        replacement.push(String::new());
+    }
+    lines.splice(start..end, replacement);
+    let source = lines.join("\n");
+    source.replace(&format!("[^{old}]"), &format!("[^{new}]"))
 }
 
 fn truncate_preview_markdown(text: &str, max_bytes: usize) -> (String, bool) {

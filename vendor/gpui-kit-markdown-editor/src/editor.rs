@@ -162,6 +162,118 @@ impl BlockEditorModel {
         None
     }
 
+    /// A short excerpt around one rendered reference for the hover preview.
+    pub fn footnote_reference_preview(
+        &self,
+        block: BlockId,
+        range: std::ops::Range<usize>,
+    ) -> Option<String> {
+        let inline = self.doc.inline(block)?;
+        let (plain, starts, ends) = Self::expand_inline_plain(inline);
+        let start = starts.get(range.start).copied().unwrap_or_default();
+        let end = ends
+            .get(range.end.saturating_sub(1))
+            .copied()
+            .unwrap_or(start);
+        let lo = plain[..start.min(plain.len())]
+            .char_indices()
+            .rev()
+            .nth(42)
+            .map_or(0, |(ix, _)| ix);
+        let hi = plain[end.min(plain.len())..]
+            .char_indices()
+            .nth(42)
+            .map_or(plain.len(), |(ix, _)| end + ix);
+        let excerpt = plain[lo..hi].trim().to_owned();
+        (!excerpt.is_empty()).then_some(excerpt)
+    }
+
+    pub fn footnote_occurrence_preview(
+        &self,
+        identifier: &str,
+        occurrence: usize,
+    ) -> Option<String> {
+        let identifier = identifier.to_lowercase();
+        let mut seen = 0;
+        for block in self.doc.leaves() {
+            let Some(inline) = self.doc.inline(*block) else {
+                continue;
+            };
+            for (range, mark, _) in inline.pieces() {
+                let Some(link) = &mark.link else {
+                    continue;
+                };
+                if !link.url.starts_with(REFERENCE_URL_PREFIX)
+                    || link.identifier.as_deref().map(str::to_lowercase).as_deref()
+                        != Some(identifier.as_str())
+                {
+                    continue;
+                }
+                if seen == occurrence {
+                    return self.footnote_reference_preview(*block, range);
+                }
+                seen += 1;
+            }
+        }
+        None
+    }
+
+    pub fn footnote_body_preview(&self, identifier: &str) -> Option<String> {
+        let identifier = identifier.to_lowercase();
+        let mut stack = vec![self.doc.root];
+        while let Some(id) = stack.pop() {
+            if let Some(crate::kind::BlockKindData::Footnote { identifier: target }) = self.doc.kind(id)
+                && target.to_lowercase() == identifier
+            {
+                let body = self
+                    .doc
+                    .leaves()
+                    .iter()
+                    .filter(|leaf| self.doc.path(**leaf).contains(&id))
+                    .filter_map(|leaf| self.doc.leaf_text(*leaf))
+                    .filter(|text| !text.is_empty())
+                    .collect::<Vec<_>>()
+                    .join("\n");
+                return Some(body);
+            }
+            stack.extend(self.doc.children(id).iter().copied());
+        }
+        None
+    }
+
+    /// Return the Markdown body of a defined footnote for a rich hover preview
+    /// and the host's footnote editor.
+    pub fn footnote_body_markdown(&self, identifier: &str) -> Option<String> {
+        let source = self.source();
+        let identifier = identifier.trim();
+        let marker = format!("[^{}]:", identifier);
+        let mut lines = source.lines();
+        while let Some(line) = lines.next() {
+            let trimmed = line.trim_start();
+            let Some(rest) = trimmed.strip_prefix(&marker) else {
+                continue;
+            };
+            let mut body = rest.strip_prefix(' ').unwrap_or(rest).to_owned();
+            for line in lines.by_ref() {
+                if line.is_empty() {
+                    body.push('\n');
+                    continue;
+                }
+                if let Some(continuation) = line.strip_prefix("    ") {
+                    body.push('\n');
+                    body.push_str(continuation);
+                } else if let Some(continuation) = line.strip_prefix('\t') {
+                    body.push('\n');
+                    body.push_str(continuation);
+                } else {
+                    break;
+                }
+            }
+            return Some(body);
+        }
+        None
+    }
+
     /// The current selection.
     pub fn selection(&self) -> &BlockSelection {
         &self.selection
