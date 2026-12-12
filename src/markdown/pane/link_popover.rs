@@ -617,12 +617,25 @@ impl MarkdownPane {
         }
         let state = self.link_hover.as_ref()?;
         let palette = crate::theme::palette();
+        let is_footnote = matches!(&state.target, LinkHoverTarget::Footnote { .. });
         let is_preview = matches!(
-            state.target,
+            &state.target,
             LinkHoverTarget::InternalMarkdown { .. } | LinkHoverTarget::Footnote { .. }
         );
-        let card_w = if is_preview { px(444.) } else { px(420.) };
-        let est_h = if is_preview { px(416.) } else { px(68.) };
+        let card_w = if is_footnote {
+            px(320.)
+        } else if is_preview {
+            px(444.)
+        } else {
+            px(420.)
+        };
+        let est_h = if is_footnote {
+            px(220.)
+        } else if is_preview {
+            px(416.)
+        } else {
+            px(68.)
+        };
 
         let rel_x = (state.info.bounds.origin.x - pane_origin.x)
             .max(px(16.))
@@ -1009,8 +1022,8 @@ impl MarkdownPane {
                     .flex_col()
                     .child(
                         div()
-                            .px(px(18.))
-                            .py(px(11.))
+                            .px(px(12.))
+                            .py(px(8.))
                             .border_b_1()
                             .border_color(Hsla::from(gpui_kit::rgb(palette.border)).alpha(0.48))
                             .flex()
@@ -1030,7 +1043,7 @@ impl MarkdownPane {
                                         div()
                                             .flex_1()
                                             .min_w_0()
-                                            .text_size(px(13.5))
+                                            .text_size(px(12.5))
                                             .truncate()
                                             .child(identifier),
                                     ),
@@ -1083,13 +1096,13 @@ impl MarkdownPane {
                                 div()
                                     .id("md-footnote-preview-scroll")
                                     .w_full()
-                                    .max_h(px(360.))
+                                    .max_h(px(180.))
                                     .overflow_y_scroll()
                                     .track_scroll(&self.link_preview_scroll)
-                                    .pl(px(22.))
-                                    .pr(px(24.))
-                                    .pt(px(16.))
-                                    .pb(px(22.))
+                                    .pl(px(14.))
+                                    .pr(px(16.))
+                                    .pt(px(10.))
+                                    .pb(px(14.))
                                     .child(body_el),
                             )
                             .child(crate::ui::scrollbar_vertical(&self.link_preview_scroll)),

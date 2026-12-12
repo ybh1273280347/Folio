@@ -1,6 +1,6 @@
 use std::{
     cell::RefCell,
-    collections::HashSet,
+    collections::{HashMap, HashSet},
     sync::{
         Arc,
         atomic::{AtomicU64, Ordering},
@@ -131,6 +131,9 @@ impl BlockEditorModel {
         let key = identifier.to_lowercase();
         let mut numbers = std::collections::HashMap::new();
         for block in self.doc.walk_leaves() {
+            if is_footnote_leaf(&self.doc, block) {
+                continue;
+            }
             let Some(inline) = self.doc.inline(block) else {
                 continue;
             };
@@ -237,6 +240,9 @@ impl BlockEditorModel {
         }
         let mut numbers = std::collections::HashMap::new();
         for block in self.doc.walk_leaves() {
+            if is_footnote_leaf(&self.doc, block) {
+                continue;
+            }
             if let Some(inline) = self.doc.inline(block) {
                 for (_, mark, _) in inline.pieces() {
                     if let Some(link) = &mark.link
@@ -445,6 +451,35 @@ impl BlockEditorModel {
             stack.extend(self.doc.children(id).iter().copied());
         }
         None
+    }
+
+    pub fn footnote_number(&self, identifier: &str) -> Option<usize> {
+        let mut numbers = HashMap::new();
+        for block in self.doc.walk_leaves() {
+            if is_footnote_leaf(&self.doc, block) {
+                continue;
+            }
+            let Some(inline) = self.doc.inline(block) else {
+                continue;
+            };
+            for (_, mark, _) in inline.pieces() {
+                let Some(link) = &mark.link else {
+                    continue;
+                };
+                if !link.url.starts_with(REFERENCE_URL_PREFIX) {
+                    continue;
+                }
+                let Some(target) = &link.identifier else {
+                    continue;
+                };
+                let key = target.to_lowercase();
+                if !numbers.contains_key(&key) {
+                    let number = numbers.len() + 1;
+                    numbers.insert(key, number);
+                }
+            }
+        }
+        numbers.get(&identifier.to_lowercase()).copied()
     }
 
     /// Return the Markdown body of a defined footnote for a rich hover preview
@@ -689,18 +724,12 @@ impl BlockEditorModel {
 fn normalize_footnote_numbers(
     tx: &mut TransactionBuilder<'_>,
 ) -> Result<(), CommandError> {
-    let mut defined = HashSet::new();
-    let mut stack = vec![tx.doc.root];
-    while let Some(id) = stack.pop() {
-        if let Some(crate::kind::BlockKindData::Footnote { identifier }) = tx.doc.kind(id) {
-            defined.insert(identifier.to_lowercase());
-        }
-        stack.extend(tx.doc.children(id).iter().copied());
-    }
-
     let mut numbers = std::collections::HashMap::new();
     let mut replacements = Vec::new();
     for block in tx.doc.walk_leaves() {
+        if is_footnote_leaf(&tx.doc, block) {
+            continue;
+        }
         let Some(inline) = tx.doc.inline(block) else {
             continue;
         };
@@ -722,21 +751,100 @@ fn normalize_footnote_numbers(
                 numbers.insert(key.clone(), number);
                 number
             };
-            let display = if defined.contains(&key) {
-                number.to_string()
-            } else {
-                "?".to_owned()
-            };
+            let display = number.to_string();
             if inline.text().get(range.clone()) != Some(display.as_str()) {
                 replacements.push((block, range, InlineText::plain(&display, mark.clone())));
             }
         }
     }
+
+    let mut definitions = HashSet::new();
+    let mut section = None;
+    for id in tx.doc.children(tx.doc.root).iter().copied() {
+        if tx.doc.kind(id) == Some(&crate::kind::BlockKindData::FootnoteSection) {
+            section = Some(id);
+            break;
+        }
+    }
+    if let Some(section_id) = section {
+        for id in tx.doc.children(section_id).iter().copied() {
+            if let Some(crate::kind::BlockKindData::Footnote { identifier }) = tx.doc.kind(id) {
+                definitions.insert(identifier.to_lowercase());
+            }
+        }
+    }
+    let missing: Vec<SharedString> = numbers
+        .keys()
+        .filter(|identifier| !definitions.contains(*identifier))
+        .map(|identifier| identifier.clone().into())
+        .collect();
+    if !missing.is_empty() {
+        let section_id = if let Some(section_id) = section {
+            section_id
+        } else {
+            let section = DetachedBlock::container(
+                crate::kind::BlockKindData::FootnoteSection,
+                Vec::new(),
+            );
+            let section_id = section.id;
+            tx.insert(
+                tx.doc.root,
+                tx.doc.children(tx.doc.root).len(),
+                vec![section],
+            )?;
+            section_id
+        };
+        for identifier in missing {
+            let item = DetachedBlock::container(
+                crate::kind::BlockKindData::Footnote { identifier },
+                vec![DetachedBlock::paragraph(InlineText::new())],
+            );
+            let index = tx.doc.children(section_id).len();
+            tx.insert(section_id, index, vec![item])?;
+        }
+    }
+
+    if let Some(section_id) = section.or_else(|| {
+        tx.doc.children(tx.doc.root).iter().copied().find(|id| {
+            tx.doc.kind(*id) == Some(&crate::kind::BlockKindData::FootnoteSection)
+        })
+    }) {
+        let mut ordered = tx.doc.children(section_id).to_vec();
+        ordered.sort_by_key(|id| {
+            tx.doc
+                .kind(*id)
+                .and_then(|kind| match kind {
+                    crate::kind::BlockKindData::Footnote { identifier } => {
+                        Some(numbers.get(&identifier.to_lowercase()).copied().unwrap_or(usize::MAX))
+                    }
+                    _ => None,
+                })
+                .unwrap_or(usize::MAX)
+        });
+        for (index, id) in ordered.into_iter().enumerate() {
+            let Some((_, current)) = tx.doc.index_in_parent(id) else {
+                continue;
+            };
+            if current != index {
+                tx.move_block(id, section_id, index)?;
+            }
+        }
+    }
+
     for (block, range, insert) in replacements.into_iter().rev() {
         tx.replace_text(block, range, insert)
             .map_err(CommandError::from)?;
     }
     Ok(())
+}
+
+fn is_footnote_leaf(doc: &EditorDocument, leaf: BlockId) -> bool {
+    doc.path(leaf).into_iter().any(|id| {
+        matches!(
+            doc.kind(id),
+            Some(crate::kind::BlockKindData::Footnote { .. })
+        )
+    })
 }
 
 /// Collect post-replay `(BlockId, byte_range)` spans touched by `steps` for

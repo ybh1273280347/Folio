@@ -1832,19 +1832,7 @@ impl MarkdownPane {
         if url.is_empty() {
             return;
         }
-        if let Some(reference) = url.strip_prefix("#folio-footnote-ref:")
-            && let Some((identifier, occurrence)) = reference.rsplit_once(':')
-        {
-            let occurrence = occurrence.parse::<usize>().expect("editor footnote occurrence");
-            self.visual_editor.update(cx, |editor, cx| {
-                editor.navigate_to_footnote(identifier, Some(occurrence), cx);
-            });
-            return;
-        }
-        if let Some(identifier) = url.strip_prefix("#folio-footnote:") {
-            self.visual_editor.update(cx, |editor, cx| {
-                editor.navigate_to_footnote(identifier, None, cx);
-            });
+        if url.starts_with("#folio-footnote:") || url.starts_with("#folio-footnote-ref:") {
             return;
         }
         if let Some(fragment) = url.strip_prefix('#') {
@@ -4944,6 +4932,7 @@ impl MarkdownPane {
         };
         let target_id = target.block;
         let current_turn = target.turn_kind;
+        let is_footnote = target.is_footnote;
 
         let badge_el: AnyElement = match current_turn {
             Some(BlockTurnTarget::TaskList) => crate::ui::icon(IconName::ListTodo)
@@ -5038,18 +5027,26 @@ impl MarkdownPane {
             .flex()
             .items_center()
             .gap_0p5()
-            .cursor(CursorStyle::OpenHand)
+            .cursor(if is_footnote {
+                CursorStyle::PointingHand
+            } else {
+                CursorStyle::OpenHand
+            })
             .text_color(rgb(0x2b6cb0))
             .when(open_menu.is_some(), |s| s.bg(rgb(0xeef4fb)))
             .hover(|s| s.bg(rgb(0xeef4fb)))
             .active(|s| s.bg(rgb(0xdde9f6)))
             .child(div().w(px(16.)).flex().justify_center().child(badge_el))
-            .child(crate::ui::icon(IconName::GripVertical))
+            .when(!is_footnote, |handle| {
+                handle.child(crate::ui::icon(IconName::GripVertical))
+            })
             .on_mouse_down(MouseButton::Left, cx.listener(move |pane, event: &MouseDownEvent, _, cx| {
                 // Only arm the drag here. A press below the drag threshold is still a menu click.
-                pane.visual_editor.update(cx, |editor, _| {
-                    editor.arm_block_target_drag(target_id, event.position);
-                });
+                if !is_footnote {
+                    pane.visual_editor.update(cx, |editor, _| {
+                        editor.arm_block_target_drag(target_id, event.position);
+                    });
+                }
                 cx.stop_propagation();
             }))
             .on_click(cx.listener(move |pane, _, _, cx| {

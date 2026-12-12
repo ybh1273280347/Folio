@@ -307,6 +307,7 @@ pub struct BlockHandleTarget {
     pub block: BlockId,
     pub turn_kind: Option<BlockTurnTarget>,
     pub kind: BlockKind,
+    pub is_footnote: bool,
     /// Full laid-out bounds of this target's own leaves (for hover & marquee hit-testing).
     pub bounds: Bounds<Pixels>,
     /// Bounds of the first visible leaf of this target (for anchoring the left gutter handle).
@@ -2391,11 +2392,13 @@ impl BlockEditorState {
                     .map(super::kind::BlockKindData::public)
                     .unwrap_or(BlockKind::Paragraph);
                 let turn_kind = block_turn_target_in_doc(doc, block);
+                let is_footnote = matches!(doc.kind(block), Some(BlockKindData::Footnote { .. }));
                 index_by_block.insert(block, out.len());
                 out.push(BlockHandleTarget {
                     block,
                     turn_kind,
                     kind,
+                    is_footnote,
                     bounds: b,
                     first_line_bounds: b,
                 });
@@ -4672,6 +4675,10 @@ impl BlockEditorState {
             self.block_drag = None;
             return;
         }
+        if matches!(doc.kind(block), Some(BlockKindData::Footnote { .. })) {
+            self.block_drag = None;
+            return;
+        }
         if doc.parent(block) == Some(doc.root) {
             self.arm_top_block_drag(block, at);
             return;
@@ -4755,7 +4762,7 @@ impl BlockEditorState {
         };
         matches!(
             self.model.doc.kind(item),
-            Some(BlockKindData::ListItem { .. } | BlockKindData::Footnote { .. })
+            Some(BlockKindData::ListItem { .. })
         )
         .then_some(item)
     }
@@ -4928,6 +4935,13 @@ impl BlockEditorState {
                     .copied()
                     .filter(|id| !matches!(doc.kind(*id), Some(BlockKindData::FrontMatter { .. })))
                     .collect();
+                if slice
+                    .iter()
+                    .any(|id| doc.kind(*id) == Some(&BlockKindData::FootnoteSection))
+                {
+                    self.block_drag = None;
+                    return;
+                }
                 if slice.contains(&block) {
                     slice
                 } else {

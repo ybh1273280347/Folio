@@ -28,8 +28,8 @@ impl FootnoteContext {
         collect_nodes(nodes, &mut references, &mut definitions);
 
         let mut numbers = HashMap::new();
-        for identifier in references {
-            let key = normalize_identifier(&identifier);
+        for identifier in &references {
+            let key = normalize_identifier(identifier);
             if !numbers.contains_key(&key) {
                 let number = numbers.len() + 1;
                 numbers.insert(key.clone(), number);
@@ -43,17 +43,27 @@ impl FootnoteContext {
             let key = normalize_identifier(&definition.identifier);
             if !defined.insert(key.clone()) {
                 unreferenced.push(definition.raw);
-            } else if numbers.contains_key(&key) {
-                unique_definitions.push(definition);
             } else {
-                unreferenced.push(definition.raw);
+                unique_definitions.push(definition);
             }
         }
+
+        for identifier in references {
+            let key = normalize_identifier(&identifier);
+            if defined.insert(key) {
+                unique_definitions.push(FootnoteDefinitionSource {
+                    identifier: identifier.into(),
+                    body: String::new(),
+                    raw: String::new(),
+                });
+            }
+        }
+
         unique_definitions.sort_by_key(|definition| {
             numbers
                 .get(&normalize_identifier(&definition.identifier))
                 .copied()
-                .expect("referenced footnote has a display number")
+                .unwrap_or(usize::MAX)
         });
 
         Self {
