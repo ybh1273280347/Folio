@@ -2567,7 +2567,8 @@ impl Element for EditorRoot {
             entity.update(cx, |state, cx| {
                 let focus = state.focus_handle.clone();
                 window.focus(&focus, cx);
-                if secondary_modifier().is_subset_of(&event.modifiers)
+                if (secondary_modifier().is_subset_of(&event.modifiers)
+                    || state.footnote_link_at(event.position))
                     && state.follow_link_at(event.position, cx)
                 {
                     return;

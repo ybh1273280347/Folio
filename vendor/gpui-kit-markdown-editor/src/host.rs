@@ -148,6 +148,17 @@ impl BlockSourceCache {
                 total_len += text.len();
             }
         }
+        if !doc.unreferenced_footnotes.is_empty() {
+            if total_len > 0 {
+                total_len += 2;
+            }
+            total_len += doc
+                .unreferenced_footnotes
+                .iter()
+                .map(String::len)
+                .sum::<usize>();
+            total_len += doc.unreferenced_footnotes.len().saturating_sub(1) * 2;
+        }
         self.assembled.reserve(total_len);
         self.spans.reserve(self.ordered.len());
 
@@ -166,6 +177,12 @@ impl BlockSourceCache {
             self.assembled.push_str(text);
             let end = self.assembled.len();
             self.spans.push((start, end));
+        }
+        for (ix, raw) in doc.unreferenced_footnotes.iter().enumerate() {
+            if !self.assembled.is_empty() || ix > 0 {
+                self.assembled.push_str("\n\n");
+            }
+            self.assembled.push_str(raw);
         }
     }
 }

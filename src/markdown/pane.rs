@@ -1812,6 +1812,21 @@ impl MarkdownPane {
         if url.is_empty() {
             return;
         }
+        if let Some(reference) = url.strip_prefix("#folio-footnote-ref:")
+            && let Some((identifier, occurrence)) = reference.rsplit_once(':')
+        {
+            let occurrence = occurrence.parse::<usize>().expect("editor footnote occurrence");
+            self.visual_editor.update(cx, |editor, cx| {
+                editor.navigate_to_footnote(identifier, Some(occurrence), cx);
+            });
+            return;
+        }
+        if let Some(identifier) = url.strip_prefix("#folio-footnote:") {
+            self.visual_editor.update(cx, |editor, cx| {
+                editor.navigate_to_footnote(identifier, None, cx);
+            });
+            return;
+        }
         if let Some(fragment) = url.strip_prefix('#') {
             self.navigate_to_anchor(fragment, window, cx);
             return;
@@ -6001,6 +6016,68 @@ mod tests {
             .filter_map(|(_, mark)| mark.script)
             .collect::<Vec<_>>();
         assert_eq!(scripts, [TextScript::Super, TextScript::Sub]);
+    }
+
+    #[test]
+    fn footnotes_project_numbers_bodies_and_distinct_return_targets() {
+        use super::{BlockEditorModel, MarkdownExtensions};
+        use markdown_editor::BlockSelection;
+
+        let source = "正文 [^long] 后有 [^short]，再次引用 [^long]。\n\n[^short]: short\n\n[^long]: first\n\n    second";
+        let editor = BlockEditorModel::from_markdown(source, MarkdownExtensions::default()).unwrap();
+        assert_eq!(editor.source(), source);
+
+        let body = editor.document().leaves().next().unwrap();
+        assert_eq!(body.text(), Some("正文 1 后有 2，再次引用 1。"));
+
+        let long_definition = editor.footnote_selection("long", None).unwrap();
+        let BlockSelection::Text { anchor, .. } = long_definition else {
+            panic!("expected a text caret");
+        };
+        assert_eq!(editor.document().block(anchor.block).unwrap().text(), Some("first"));
+
+        let first_return = editor.footnote_selection("long", Some(0)).unwrap();
+        let second_return = editor.footnote_selection("long", Some(1)).unwrap();
+        let BlockSelection::Text { anchor: first, .. } = first_return else {
+            panic!("expected a text caret");
+        };
+        let BlockSelection::Text { anchor: second, .. } = second_return else {
+            panic!("expected a text caret");
+        };
+        assert_eq!(first.block, body.id());
+        assert_eq!(second.block, body.id());
+        assert_ne!(first.offset, second.offset);
+    }
+
+    #[test]
+    fn editing_a_footnote_body_only_rewrites_that_definition() {
+        use super::{BlockEditorModel, BlockPosition, BlockSelection, MarkdownExtensions};
+        use markdown_editor::EditOrigin;
+
+        let source = "正文 [^n]\n\n[^n]: first\n\n    second";
+        let mut editor = BlockEditorModel::from_markdown(source, MarkdownExtensions::default()).unwrap();
+        let body = editor
+            .document()
+            .leaves()
+            .find(|leaf| leaf.text() == Some("first"))
+            .unwrap()
+            .id();
+        editor
+            .set_selection(BlockSelection::caret(BlockPosition::new(body, 0)))
+            .unwrap();
+        editor.insert_text("edited ", EditOrigin::Typing).unwrap();
+
+        assert_eq!(
+            editor.source(),
+            "正文 [^n]\n\n[^n]: edited first\n\n    second"
+        );
+        assert!(editor.undo());
+        assert_eq!(editor.source(), source);
+        assert!(editor.redo());
+        assert_eq!(
+            editor.source(),
+            "正文 [^n]\n\n[^n]: edited first\n\n    second"
+        );
     }
 
     #[test]

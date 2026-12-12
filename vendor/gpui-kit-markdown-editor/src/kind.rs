@@ -91,6 +91,10 @@ pub(crate) enum BlockKindData {
         url: SharedString,
         title: Option<SharedString>,
     },
+    FootnoteSection,
+    Footnote {
+        identifier: SharedString,
+    },
     Unknown,
 }
 
@@ -112,6 +116,8 @@ impl BlockKindData {
             Self::Break { .. } => BlockKind::Break,
             Self::Custom => BlockKind::Custom,
             Self::Definition { .. } => BlockKind::Definition,
+            Self::FootnoteSection => BlockKind::Custom,
+            Self::Footnote { .. } => BlockKind::Custom,
             Self::Unknown => BlockKind::Unknown,
         }
     }
@@ -130,6 +136,8 @@ impl BlockKindData {
                 | Self::TableRow
                 | Self::HtmlTable(_)
                 | Self::HtmlTableRow(_)
+                | Self::FootnoteSection
+                | Self::Footnote { .. }
         )
     }
 

@@ -17,6 +17,7 @@ use super::{
         BlockDropTarget, BlockTurnTarget, CommandError, EditorCommand, block_turn_target_in_doc,
     },
     editor::BlockEditorModel,
+    footnote::{BACKREF_URL_PREFIX, REFERENCE_URL_PREFIX},
     frame::FrameLayout,
     id::BlockId,
     inline::{ATOM_LEN, InlineAtom, InlineText},
@@ -3963,7 +3964,10 @@ impl BlockEditorState {
         let link = self.link_at(at);
         let url = link.as_ref().map(|(_, _, url)| url.clone());
         let span = link.map(|(block, range, _)| (block, range));
-        let hand = self.task_checkbox_at(at).is_some() || (secondary && url.is_some());
+        let footnote_link = url.as_ref().is_some_and(|url| {
+            url.starts_with(REFERENCE_URL_PREFIX) || url.starts_with(BACKREF_URL_PREFIX)
+        });
+        let hand = self.task_checkbox_at(at).is_some() || footnote_link || (secondary && url.is_some());
         if hand != self.pointer_hand {
             self.pointer_hand = hand;
             cx.notify();
@@ -3986,6 +3990,25 @@ impl BlockEditorState {
             }
             None => false,
         }
+    }
+
+    pub(crate) fn footnote_link_at(&self, at: Point<Pixels>) -> bool {
+        self.link_at(at).is_some_and(|(_, _, url)| {
+            url.starts_with(REFERENCE_URL_PREFIX) || url.starts_with(BACKREF_URL_PREFIX)
+        })
+    }
+
+    /// Move to a footnote definition or to one specific body reference.
+    pub fn navigate_to_footnote(
+        &mut self,
+        identifier: &str,
+        occurrence: Option<usize>,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let Some(selection) = self.model.footnote_selection(identifier, occurrence) else {
+            return false;
+        };
+        self.navigate_to_selection(selection, cx).is_ok()
     }
 
     /// The url of the link at the caret (or the selection start).

@@ -1,5 +1,6 @@
 use std::{
     cell::RefCell,
+    collections::HashSet,
     sync::{
         Arc,
         atomic::{AtomicU64, Ordering},
@@ -13,6 +14,8 @@ use gpui::SharedString;
 use super::{
     command::CommandError,
     document::{DocumentRef, EditorDocument},
+    footnote::REFERENCE_URL_PREFIX,
+    inline::InlineText,
     id::BlockId,
     import::parse_document,
     kind::BlockKind,
@@ -110,6 +113,53 @@ impl BlockEditorModel {
     /// Read-only view of the block tree.
     pub fn document(&self) -> DocumentRef<'_> {
         DocumentRef { doc: &self.doc }
+    }
+
+    /// Resolve a rendered footnote reference or return marker to a live caret.
+    pub fn footnote_selection(
+        &self,
+        identifier: &str,
+        occurrence: Option<usize>,
+    ) -> Option<BlockSelection> {
+        let identifier = identifier.to_lowercase();
+        if let Some(occurrence) = occurrence {
+            let mut seen = 0;
+            for block in self.doc.leaves() {
+                let Some(inline) = self.doc.inline(*block) else {
+                    continue;
+                };
+                for (range, mark, _) in inline.pieces() {
+                    let Some(link) = &mark.link else {
+                        continue;
+                    };
+                    if !link.url.starts_with(REFERENCE_URL_PREFIX)
+                        || link.identifier.as_deref().map(str::to_lowercase).as_deref()
+                            != Some(identifier.as_str())
+                    {
+                        continue;
+                    }
+                    if seen == occurrence {
+                        return Some(BlockSelection::caret(BlockPosition::new(
+                            *block,
+                            range.start,
+                        )));
+                    }
+                    seen += 1;
+                }
+            }
+            return None;
+        }
+
+        let mut stack = vec![self.doc.root];
+        while let Some(id) = stack.pop() {
+            if let Some(crate::kind::BlockKindData::Footnote { identifier: target }) = self.doc.kind(id)
+                && target.to_lowercase() == identifier
+            {
+                return Some(BlockSelection::caret(self.doc.first_leaf_in(id)));
+            }
+            stack.extend(self.doc.children(id).iter().copied());
+        }
+        None
     }
 
     /// The current selection.
@@ -295,6 +345,7 @@ impl BlockEditorModel {
                 return Err(err);
             }
         };
+        normalize_footnote_numbers(&mut tx)?;
         let tx = tx
             .finish(origin, before.clone(), before.clone())
             .map_err(CommandError::from)?;
@@ -315,6 +366,59 @@ impl BlockEditorModel {
     pub(crate) fn doc(&self) -> &EditorDocument {
         &self.doc
     }
+}
+
+fn normalize_footnote_numbers(
+    tx: &mut TransactionBuilder<'_>,
+) -> Result<(), CommandError> {
+    let mut defined = HashSet::new();
+    let mut stack = vec![tx.doc.root];
+    while let Some(id) = stack.pop() {
+        if let Some(crate::kind::BlockKindData::Footnote { identifier }) = tx.doc.kind(id) {
+            defined.insert(identifier.to_lowercase());
+        }
+        stack.extend(tx.doc.children(id).iter().copied());
+    }
+
+    let mut numbers = std::collections::HashMap::new();
+    let mut replacements = Vec::new();
+    for block in tx.doc.walk_leaves() {
+        let Some(inline) = tx.doc.inline(block) else {
+            continue;
+        };
+        for (range, mark, _) in inline.pieces() {
+            let Some(link) = &mark.link else {
+                continue;
+            };
+            if !link.url.starts_with(REFERENCE_URL_PREFIX) {
+                continue;
+            }
+            let Some(identifier) = &link.identifier else {
+                continue;
+            };
+            let key = identifier.to_lowercase();
+            let number = if let Some(number) = numbers.get(&key) {
+                *number
+            } else {
+                let number = numbers.len() + 1;
+                numbers.insert(key.clone(), number);
+                number
+            };
+            let display = if defined.contains(&key) {
+                number.to_string()
+            } else {
+                "?".to_owned()
+            };
+            if inline.text().get(range.clone()) != Some(display.as_str()) {
+                replacements.push((block, range, InlineText::plain(&display, mark.clone())));
+            }
+        }
+    }
+    for (block, range, insert) in replacements.into_iter().rev() {
+        tx.replace_text(block, range, insert)
+            .map_err(CommandError::from)?;
+    }
+    Ok(())
 }
 
 /// Collect post-replay `(BlockId, byte_range)` spans touched by `steps` for
