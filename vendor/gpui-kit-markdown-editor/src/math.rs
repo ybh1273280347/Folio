@@ -29,6 +29,14 @@ fn formula_at(source: &str, start: usize) -> Option<(usize, String, bool)> {
     if body.trim().is_empty() {
         return None;
     }
+    // Escaped Markdown footnote syntax (`\[^id\]`) shares `\[`...`\]` with
+    // LaTeX display math, but valid display math never begins with a bare `^`.
+    if matches!(open, "\\[" | "\\\\[")
+        && body.starts_with('^')
+        && !body.contains(['[', ']', '\n', '\r'])
+    {
+        return None;
+    }
     // JSON-style copied TeX doubles control slashes. Ordinary aligned/matrix
     // formulas keep their real `\\` row separators, including during live input.
     let mut single_command = false;

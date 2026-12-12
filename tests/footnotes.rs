@@ -56,3 +56,16 @@ fn pasted_footnotes_convert_multiple_refs_and_skip_inline_code() {
     assert!(source.contains("[^任意文字]:"));
     assert!(source.contains("[^SecondRef]:"));
 }
+
+#[test]
+fn escaped_footnote_brackets_do_not_trigger_display_math() {
+    let raw = "正文 \\[^xxx\\] 与 \\[^中文\\]: 说明";
+    assert_eq!(markdown_editor::normalize_math(raw), raw);
+    assert_eq!(markdown_editor::normalize_math("\\[x = 1\\]"), "$$\nx = 1\n$$");
+
+    let m = model("正文 \\[^xxx\\] 尾巴");
+    assert_eq!(m.footnote_number("xxx"), None);
+    let leaf = m.document().leaves().next().unwrap();
+    assert_eq!(leaf.text(), Some("正文 [^xxx] 尾巴"));
+    assert!(!m.source().contains("$$"));
+}
