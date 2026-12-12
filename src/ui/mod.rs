@@ -151,29 +151,27 @@ pub fn markdown_paragraph_gap(body_size: Pixels, rem_size: Pixels) -> Rems {
     rems(MD_PARAGRAPH_GAP_EM * f32::from(body_size) / rem_px)
 }
 
-pub fn markdown_heading_style(body_size: Pixels, level: u8) -> StyleRefinement {
-    let scale = match level {
-        1 => Some(1.8),
-        2 => Some(1.5),
-        3 => Some(1.25),
-        4 => Some(1.1),
-        _ => None,
-    };
-    let heading_size = match level {
-        1 => body_size * 1.8,
-        2 => body_size * 1.5,
-        3 => body_size * 1.25,
-        4 => body_size * 1.1,
-        5 => body_size * (14.0 / 15.0),
-        _ => body_size * (13.0 / 15.0),
-    };
-    let mut style = StyleRefinement::default()
-        .font_weight(FontWeight(650.0))
-        .pb(heading_size * 0.6);
-    if let Some(scale) = scale {
-        style = style.text_size(body_size * scale);
+/// Relative size of a heading level against the body text it sits in.
+///
+/// Every Markdown surface scales headings through this one table, so no renderer
+/// pins heading pixels independently of the reader's body font size. Levels 1-4
+/// follow 1.8 / 1.5 / 1.25 / 1.1; deeper levels stay at the body size.
+pub fn markdown_heading_scale(level: u8) -> f32 {
+    match level {
+        1 => 1.8,
+        2 => 1.5,
+        3 => 1.25,
+        4 => 1.1,
+        _ => 1.0,
     }
-    style
+}
+
+pub fn markdown_heading_style(body_size: Pixels, level: u8) -> StyleRefinement {
+    let heading_size = body_size * markdown_heading_scale(level);
+    StyleRefinement::default()
+        .text_size(heading_size)
+        .font_weight(FontWeight(650.0))
+        .pb(heading_size * 0.6)
 }
 
 /// Insert before scrollable children so Ctrl+wheel is consumed in capture,

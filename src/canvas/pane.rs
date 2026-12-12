@@ -3604,12 +3604,7 @@ fn canvas_excerpt_markdown_style(
     let body_f = f32::from(body_size);
     base.with_paragraph_gap(rems(if in_popover { 0.65 } else { 0.4 }))
         .with_heading(move |level| {
-            let scale = match level {
-                1 => 1.22,
-                2 => 1.14,
-                3 => 1.06,
-                _ => 1.0,
-            };
+            let scale = crate::ui::markdown_heading_scale(level);
             StyleRefinement::default()
                 .text_size(px(body_f * scale))
                 .font_weight(FontWeight::SEMIBOLD)

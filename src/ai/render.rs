@@ -318,6 +318,7 @@ impl ChatPane {
         let soft_selection = base.selection().alpha(0.3);
         base.with_inline_code_style(crate::ui::inline_code_style(&self.settings, body_size))
             .with_code_block(crate::ui::block_code_style(&self.settings, body_size))
+            .with_heading(move |level| crate::ui::markdown_heading_style(body_size, level))
             .with_table(crate::ui::markdown_table_style())
             .with_selection(soft_selection)
     }

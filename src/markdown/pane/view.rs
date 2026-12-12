@@ -1517,7 +1517,7 @@ impl Render for MarkdownPane {
             .flex_col()
             // The workspace container supplies the surface and unified header bar.
             .child(crate::ui::ctrl_scroll_capture(cx.listener(
-                |pane, event: &ScrollEvent, _, cx| {
+                |pane, event: &ScrollEvent, window, cx| {
                     if event.modifiers.control {
                         let delta = if event.delta.pixel_delta(px(20.)).y > px(0.) {
                             1
@@ -1526,11 +1526,17 @@ impl Render for MarkdownPane {
                         };
                         pane.settings.markdown_font_size =
                             crate::model::adjust_body_font_size(pane.settings.markdown_font_size, delta);
+                        let rem_size = window.rem_size();
                         pane.visual_editor.update(cx, |editor, cx| {
                             let body_size = px(pane.settings.markdown_font_size as f32);
                             editor.set_code_styles(
                                 crate::ui::inline_code_style(&pane.settings, body_size),
                                 crate::ui::block_code_style(&pane.settings, body_size),
+                                cx,
+                            );
+                            editor.set_typography_styles(
+                                crate::ui::markdown_paragraph_gap(body_size, rem_size),
+                                move |level| crate::ui::markdown_heading_style(body_size, level),
                                 cx,
                             );
                         });

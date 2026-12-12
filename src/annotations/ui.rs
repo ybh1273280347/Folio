@@ -20,6 +20,9 @@ pub fn highlight_dot_color(color_name: &str, palette: Palette) -> Hsla {
         .unwrap_or_else(|| gpui_kit::rgb(palette.accent).into())
 }
 
+/// Body size of rendered annotation comments; heading levels scale from it.
+const ANNOTATION_BODY_SIZE: f32 = 12.5;
+
 /// Compact `TextViewStyle` tailored for rendered Markdown inside narrow annotation cards and popovers.
 pub fn annotation_markdown_style(cx: &App) -> TextViewStyle {
     let palette = crate::theme::palette();
@@ -28,12 +31,7 @@ pub fn annotation_markdown_style(cx: &App) -> TextViewStyle {
     let code_bg = gpui_kit::rgb(palette.code_background);
     base.with_paragraph_gap(rems(0.45))
         .with_heading(|level| {
-            let size = match level {
-                1 => px(15.),
-                2 => px(14.),
-                3 => px(13.),
-                _ => px(12.5),
-            };
+            let size = px(ANNOTATION_BODY_SIZE * crate::ui::markdown_heading_scale(level));
             StyleRefinement::default()
                 .text_size(size)
                 .font_weight(FontWeight::SEMIBOLD)
@@ -69,7 +67,7 @@ pub fn render_markdown_comment(
     div()
         .w_full()
         .min_w_0()
-        .text_size(px(12.5))
+        .text_size(px(ANNOTATION_BODY_SIZE))
         .line_height(relative(1.55))
         .text_color(gpui_kit::rgb(palette.text))
         .child(
@@ -89,7 +87,7 @@ pub fn render_markdown_comment(
                     }
                 })
                 .style(style)
-                .text_size(px(12.5)),
+                .text_size(px(ANNOTATION_BODY_SIZE)),
         )
         .into_any_element()
 }
@@ -169,7 +167,7 @@ pub fn inline_textarea(state: &Entity<TextareaState>, palette: Palette) -> AnyEl
     div()
         .w_full()
         .min_w_0()
-        .text_size(px(12.5))
+        .text_size(px(ANNOTATION_BODY_SIZE))
         .line_height(relative(1.55))
         .text_color(gpui_kit::rgb(palette.text))
         .child(Textarea::new(state))
