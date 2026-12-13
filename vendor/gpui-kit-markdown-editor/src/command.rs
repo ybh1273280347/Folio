@@ -742,13 +742,6 @@ impl BlockEditorModel {
     }
 
     fn apply_multiline_math_rule(&mut self, pos: BlockPosition) -> Result<bool, CommandError> {
-        let Some((parent, index)) = self.doc.index_in_parent(pos.block) else {
-            return Ok(false);
-        };
-        if self.doc.inline(pos.block).is_none() {
-            return Ok(false);
-        }
-        let siblings = self.doc.children(parent).to_vec();
         let is_prose = |id: BlockId| {
             self.doc.kind(id) == Some(&BlockKindData::Paragraph)
                 && self.doc.inline(id).is_some_and(|inline| {
@@ -760,6 +753,10 @@ impl BlockEditorModel {
         if !is_prose(pos.block) {
             return Ok(false);
         }
+        let Some((parent, index)) = self.doc.index_in_parent(pos.block) else {
+            return Ok(false);
+        };
+        let siblings = self.doc.children(parent);
         let first = siblings[..index]
             .iter()
             .rposition(|id| !is_prose(*id))
@@ -773,7 +770,7 @@ impl BlockEditorModel {
         // Typed Enter creates sibling paragraphs. Recognize the complete display
         // formula across those leaves, including edits inside existing fences.
         let mut source = String::new();
-        let mut offsets = Vec::new();
+        let mut offsets = Vec::with_capacity(last - first);
         let mut caret_offset = 0;
         for block in &siblings[first..last] {
             if !source.is_empty() {

@@ -475,7 +475,7 @@ fn encode_destination(path: &str, angle_bracketed: bool, preserve_percent_encodi
 }
 
 fn collect_located_links(source: &str) -> Vec<LocatedLink> {
-    let Ok(root) = markdown::to_mdast(source, &markdown_parse_options()) else {
+    let Ok(root) = gpui_kit::base::text::editor_host::parse_mdast(source, &markdown_parse_options()) else {
         return Vec::new();
     };
     let mut out = Vec::new();

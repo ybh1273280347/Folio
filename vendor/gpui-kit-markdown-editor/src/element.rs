@@ -3046,6 +3046,9 @@ impl EditorRoot {
         let current_y = f32::from(offset.y);
         let max_y = f32::from(handle.max_offset().y).max(0.0);
 
+        let already_stepped = state.glide_stepped_this_frame.replace(false);
+        let mut started_reveal = false;
+
         if state.scroll_glide.borrow_mut().sync_external(current_y) {
             state.reveal.set(false);
             state.navigation_jump.set(None);
@@ -3097,6 +3100,7 @@ impl EditorRoot {
                             .scroll_glide
                             .borrow_mut()
                             .to(current_y, target_y, now, duration);
+                        started_reveal = true;
                         if !is_jump {
                             state.reveal.set(false);
                         }
@@ -3110,6 +3114,15 @@ impl EditorRoot {
                 state.reveal.set(false);
                 state.navigation_jump.set(None);
             }
+        }
+
+        if already_stepped && !started_reveal {
+            let moving = state.scroll_glide.borrow().is_moving();
+            if !moving && state.navigation_jump.get().is_some() {
+                state.reveal.set(false);
+                state.navigation_jump.set(None);
+            }
+            return (px(0.), moving);
         }
 
         let (next_y, moving) = state
@@ -3190,8 +3203,8 @@ impl Element for EditorRoot {
                     // Editor geometry bypasses GPUI hitboxes. A moving body is paint-only
                     // until it settles, including nested controls and out-of-clip leaves.
                     geometries.retain(|key, _| {
-                        self.snapshot.leaf_indices.get(key)
-                            .is_some_and(|&index| !in_moving_body(self.snapshot.leaves[index].block))
+                        self.snapshot.leaf_index_for_key(*key)
+                            .is_some_and(|index| !in_moving_body(self.snapshot.leaves[index].block))
                     });
                     self.atom_bounds.lock().expect("atom bounds").retain(|id, _| !in_moving_body(*id));
                     self.fold_bounds.lock().expect("fold bounds").retain(|id, _| !in_moving_body(*id));

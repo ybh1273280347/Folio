@@ -47,6 +47,18 @@ pub use super::node::{
     LinkMark, Paragraph, Span, Table, TextMark, TextScript,
 };
 
+/// Parses Markdown into an MDAST in linear time for long inputs, using the
+/// same safe top-level chunking and definition fallback as [`parse_markdown`].
+pub fn parse_mdast(
+    source: &str,
+    options: &::markdown::ParseOptions,
+) -> Result<::markdown::mdast::Node, SharedString> {
+    match markdown::to_mdast(source, options) {
+        Some(result) => result,
+        None => Err(SharedString::from("markdown parser panicked")),
+    }
+}
+
 /// Parses Markdown with the parser [`TextView`](super::TextView) uses,
 /// including the given extensions, into the block tree.
 pub fn parse_markdown(

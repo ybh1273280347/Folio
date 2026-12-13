@@ -69,6 +69,7 @@ impl Transaction {
         for step in steps {
             step.apply(doc)?;
         }
+        doc.footnotes_dirty = false;
         doc.revision += 1;
         doc.refresh_order();
         doc.finalize_leaf_edits();
@@ -84,6 +85,13 @@ pub(crate) struct TransactionBuilder<'a> {
     steps: Vec<Step>,
     inverse: Vec<Step>,
     maps: Vec<StepMap>,
+    /// `None` forces a full-tree normalization walk (used on document import);
+    /// `Some(ids)` limits structural checks to containers touched by this
+    /// transaction so edits in long documents stay O(1).
+    dirty_containers: Option<Vec<BlockId>>,
+    /// `(parent, around_index)` hints for adjacent same-type list merging
+    /// without scanning every child of a large root container.
+    dirty_list_neighbors: Vec<(BlockId, usize)>,
 }
 
 impl<'a> TransactionBuilder<'a> {
@@ -93,11 +101,85 @@ impl<'a> TransactionBuilder<'a> {
             steps: Vec::new(),
             inverse: Vec::new(),
             maps: Vec::new(),
+            dirty_containers: Some(Vec::new()),
+            dirty_list_neighbors: Vec::new(),
+        }
+    }
+
+    pub(crate) fn new_full(doc: &'a mut EditorDocument) -> Self {
+        Self {
+            doc,
+            steps: Vec::new(),
+            inverse: Vec::new(),
+            maps: Vec::new(),
+            dirty_containers: None,
+            dirty_list_neighbors: Vec::new(),
+        }
+    }
+
+    fn mark_dirty_container(&mut self, id: BlockId) {
+        if let Some(dirty) = &mut self.dirty_containers
+            && !dirty.contains(&id)
+        {
+            dirty.push(id);
+        }
+    }
+
+    fn mark_dirty_subtree_containers(&mut self, block: &DetachedBlock) {
+        if let super::step::DetachedContent::Children(children) = &block.content {
+            self.mark_dirty_container(block.id);
+            for child in children {
+                self.mark_dirty_subtree_containers(child);
+            }
+        }
+    }
+
+    fn record_step_dirty(&mut self, step: &Step) {
+        if self.dirty_containers.is_none() {
+            return;
+        }
+        match step {
+            Step::ReplaceText { .. } | Step::ReplacePlain { .. } => {}
+            Step::InsertBlocks {
+                parent,
+                index,
+                blocks,
+            } => {
+                self.mark_dirty_container(*parent);
+                if let Some(grandparent) = self.doc.parent(*parent) {
+                    self.mark_dirty_container(grandparent);
+                }
+                for block in blocks {
+                    self.mark_dirty_subtree_containers(block);
+                }
+                self.dirty_list_neighbors.push((*parent, *index));
+                if blocks.len() > 1 {
+                    self.dirty_list_neighbors
+                        .push((*parent, index + blocks.len() - 1));
+                }
+            }
+            Step::RemoveBlocks { parent, range } => {
+                self.mark_dirty_container(*parent);
+                if let Some(grandparent) = self.doc.parent(*parent) {
+                    self.mark_dirty_container(grandparent);
+                }
+                self.dirty_list_neighbors.push((*parent, range.start));
+            }
+            Step::SetKind { block, .. } => {
+                self.mark_dirty_container(*block);
+                if let Some(parent) = self.doc.parent(*block) {
+                    self.mark_dirty_container(parent);
+                    if let Some((_, ix)) = self.doc.index_in_parent(*block) {
+                        self.dirty_list_neighbors.push((parent, ix));
+                    }
+                }
+            }
         }
     }
 
     pub(crate) fn step(&mut self, step: Step) -> Result<StepMap, StepError> {
         let (inverse, map) = step.apply(self.doc)?;
+        self.record_step_dirty(&step);
         self.steps.push(step);
         self.inverse.push(inverse);
         self.maps.push(map.clone());
@@ -325,87 +407,130 @@ impl<'a> TransactionBuilder<'a> {
         }
     }
 
-    fn find_violation(&self) -> Option<Fix> {
+    fn check_container(&self, id: BlockId, check_all_windows: bool) -> Option<Fix> {
         let doc = &*self.doc;
-        let mut has_leaf = false;
-        let mut stack = vec![doc.root];
-        while let Some(id) = stack.pop() {
-            let entry = doc.get(id)?;
-            if let BlockContent::Children(children) = &entry.content {
-                if matches!(entry.kind, BlockKindData::Fold { .. })
-                    && !children.first().is_some_and(|child| matches!(doc.kind(*child), Some(BlockKindData::Paragraph)))
-                {
-                    return Some(Fix::LeadingParagraph(id));
-                }
-                // A row may be entirely covered by cells starting above it.
-                if children.is_empty()
-                    && !matches!(entry.kind, BlockKindData::Root | BlockKindData::HtmlTableRow(_))
-                {
-                    return Some(Fix::RemoveEmpty(id));
-                }
-                if let BlockKindData::List { .. } = entry.kind
-                    && let Some(stray) = children
-                        .iter()
-                        .find(|c| !matches!(doc.kind(**c), Some(BlockKindData::ListItem { .. })))
-                {
-                    return Some(Fix::WrapInItem(*stray));
-                }
-                if let BlockKindData::ListItem { .. } = entry.kind
-                    && !children.first().is_some_and(|c| doc.is_caret_leaf(*c))
-                {
-                    return Some(Fix::LeadingParagraph(id));
-                }
-                if matches!(entry.kind, BlockKindData::Columns) {
-                    if doc.parent(id) != Some(doc.root) {
-                        return Some(Fix::UnwrapContainer(id));
-                    }
-                    if let Some(&stray) = children
-                        .iter()
-                        .find(|c| !matches!(doc.kind(**c), Some(BlockKindData::Column { .. })))
-                    {
-                        return Some(Fix::EjectNonColumn(stray));
-                    }
-                    if children.len() == 1 {
-                        return Some(Fix::UnwrapSingleColumn(id));
-                    }
-                    if children.len() > super::kind::MAX_COLUMNS {
-                        return Some(Fix::MergeOverflowColumn(id));
-                    }
-                    let raw: Vec<u16> = children
-                        .iter()
-                        .map(|c| match doc.kind(*c) {
-                            Some(BlockKindData::Column { width }) => *width,
-                            _ => 0,
-                        })
-                        .collect();
-                    let normalized = super::kind::normalize_column_widths(&raw);
-                    if raw != normalized {
-                        return Some(Fix::NormalizeColumnWidths(id));
-                    }
-                }
-                if matches!(entry.kind, BlockKindData::Column { .. })
-                    && !doc
-                        .parent(id)
-                        .is_some_and(|p| matches!(doc.kind(p), Some(BlockKindData::Columns)))
-                {
-                    return Some(Fix::UnwrapContainer(id));
-                }
-                for pair in children.windows(2) {
-                    if let (
-                        Some(BlockKindData::List { ordered: a, .. }),
-                        Some(BlockKindData::List { ordered: b, .. }),
-                    ) = (doc.kind(pair[0]), doc.kind(pair[1]))
-                        && a == b
-                    {
-                        return Some(Fix::MergeLists(pair[0], pair[1]));
-                    }
-                }
-                stack.extend(children.iter().copied());
-            } else {
-                has_leaf = true;
+        let entry = doc.get(id)?;
+        let BlockContent::Children(children) = &entry.content else {
+            return None;
+        };
+        if matches!(entry.kind, BlockKindData::Fold { .. })
+            && !children
+                .first()
+                .is_some_and(|child| matches!(doc.kind(*child), Some(BlockKindData::Paragraph)))
+        {
+            return Some(Fix::LeadingParagraph(id));
+        }
+        // A row may be entirely covered by cells starting above it.
+        if children.is_empty()
+            && !matches!(
+                entry.kind,
+                BlockKindData::Root | BlockKindData::HtmlTableRow(_)
+            )
+        {
+            return Some(Fix::RemoveEmpty(id));
+        }
+        if let BlockKindData::List { .. } = entry.kind
+            && let Some(stray) = children
+                .iter()
+                .find(|c| !matches!(doc.kind(**c), Some(BlockKindData::ListItem { .. })))
+        {
+            return Some(Fix::WrapInItem(*stray));
+        }
+        if let BlockKindData::ListItem { .. } = entry.kind
+            && !children.first().is_some_and(|c| doc.is_caret_leaf(*c))
+        {
+            return Some(Fix::LeadingParagraph(id));
+        }
+        if matches!(entry.kind, BlockKindData::Columns) {
+            if doc.parent(id) != Some(doc.root) {
+                return Some(Fix::UnwrapContainer(id));
+            }
+            if let Some(&stray) = children
+                .iter()
+                .find(|c| !matches!(doc.kind(**c), Some(BlockKindData::Column { .. })))
+            {
+                return Some(Fix::EjectNonColumn(stray));
+            }
+            if children.len() == 1 {
+                return Some(Fix::UnwrapSingleColumn(id));
+            }
+            if children.len() > super::kind::MAX_COLUMNS {
+                return Some(Fix::MergeOverflowColumn(id));
+            }
+            let raw: Vec<u16> = children
+                .iter()
+                .map(|c| match doc.kind(*c) {
+                    Some(BlockKindData::Column { width }) => *width,
+                    _ => 0,
+                })
+                .collect();
+            let normalized = super::kind::normalize_column_widths(&raw);
+            if raw != normalized {
+                return Some(Fix::NormalizeColumnWidths(id));
             }
         }
-        if !has_leaf {
+        if matches!(entry.kind, BlockKindData::Column { .. })
+            && !doc
+                .parent(id)
+                .is_some_and(|p| matches!(doc.kind(p), Some(BlockKindData::Columns)))
+        {
+            return Some(Fix::UnwrapContainer(id));
+        }
+        if check_all_windows {
+            for pair in children.windows(2) {
+                if let (
+                    Some(BlockKindData::List { ordered: a, .. }),
+                    Some(BlockKindData::List { ordered: b, .. }),
+                ) = (doc.kind(pair[0]), doc.kind(pair[1]))
+                    && a == b
+                {
+                    return Some(Fix::MergeLists(pair[0], pair[1]));
+                }
+            }
+        }
+        None
+    }
+
+    fn find_violation(&self) -> Option<Fix> {
+        let doc = &*self.doc;
+        if let Some(dirty) = &self.dirty_containers {
+            for &id in dirty {
+                if let Some(fix) = self.check_container(id, id != doc.root) {
+                    return Some(fix);
+                }
+            }
+            for &(parent, idx) in &self.dirty_list_neighbors {
+                let children = doc.children(parent);
+                let lo = idx.saturating_sub(1);
+                let hi = (idx + 2).min(children.len());
+                if lo < hi {
+                    for pair in children[lo..hi].windows(2) {
+                        if let (
+                            Some(BlockKindData::List { ordered: a, .. }),
+                            Some(BlockKindData::List { ordered: b, .. }),
+                        ) = (doc.kind(pair[0]), doc.kind(pair[1]))
+                            && a == b
+                        {
+                            return Some(Fix::MergeLists(pair[0], pair[1]));
+                        }
+                    }
+                }
+            }
+            if doc.leaf_count == 0 {
+                return Some(Fix::NoLeaf);
+            }
+            return None;
+        }
+        let mut stack = vec![doc.root];
+        while let Some(id) = stack.pop() {
+            if let Some(fix) = self.check_container(id, true) {
+                return Some(fix);
+            }
+            if let Some(BlockContent::Children(children)) = doc.get(id).map(|e| &e.content) {
+                stack.extend(children.iter().copied());
+            }
+        }
+        if doc.leaf_count == 0 {
             return Some(Fix::NoLeaf);
         }
         None
@@ -442,6 +567,7 @@ impl<'a> TransactionBuilder<'a> {
             step.apply(self.doc).expect("recorded inverse restores the applied step");
         }
         self.doc.pending_leaf_edits.clear();
+        self.doc.footnotes_dirty = false;
         self.doc.refresh_order();
     }
 }

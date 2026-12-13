@@ -21,6 +21,8 @@
 - **按需投影的块间距**：`FlowPosition::from_prev` 接收前一个可见块的类型，供块编辑器在不投影离屏块的情况下计算间距。
 - **上标、下标与内联 HTML 标记**：同步 GPUI Kit 上游对 `<sup>`、`<sub>`、`<code>`、`<kbd>`、`<samp>`、`<tt>`、`<a href>`、`<ins>` 与 `<var>` 的解析。上标和下标使用独立的 `TextMark` 脚本标记、缩小字号和基线偏移，编辑器导出保持为 HTML 标记。
 - **外部纯文本拖入预览与落点插入**：在 `InputBaseState` 与 `TextElement` 增加 `external_drop_cursor`，在外部 `ExternalText` 拖拽悬停时按指针命中位置实时绘制主题色光标预览（支持未聚焦输入框），释放后聚焦并原子插入文本（单行剥离换行，可一步撤销）。
+- **长 Markdown 线性分块解析**：在 `text/format/markdown.rs` 中对超过 16 KiB 的 Markdown 文档在安全顶层边界（空行后列首非列表项，避开代码围栏、数学围栏与跨空行 HTML 块）分块调用 `markdown::to_mdast` 并回移 `Position` 坐标，遇到链接或脚注定义时自动回退全文解析，并通过 `editor_host::parse_mdast` 复用于 `<details>`、反链索引与 AI 引文解析，消除 `markdown-rs 1.0.0` 的超线性解析瓶颈。
+- **滚动容器平滑鼠标滚轮（`ScrollBounce::smooth_wheel`）**：为 `ScrollBounce` 增加基于单调三次 Hermite 曲线的离散滚轮平滑插值（含首帧即时推进以消除 1 帧延迟、连续同向速度继承、反向即时响应，并在触控板像素滚动、滚动条拖拽或 `reduce_motion` 下即时让渡），由 `gpui-component::Scrollable` 在桌面端垂直/双向滚动区默认启用。
 
 ## `gpui-kit-markdown-editor`
 
@@ -80,6 +82,7 @@
   - **智能配对、Tab 跳出作用域与语义选区阶梯**：支持括号/引号/行内代码自动闭合、选中包裹（含选中文本按 `$` 一键转行内公式）、闭合符跳过（兼容中文 `）`）、`[[` 与 ```` ``` ```` 双敲防冲突；`Tab` 跳出行内格式/括号作用域并重置后续样式（`Shift+Tab` 对称回入）；新增 `ExpandSelection` / `ShrinkSelection` 动作（Windows `Alt+Shift+Up/Down` 或 `Left/Right`，macOS `Ctrl+Shift+Right/Left`）沿词→括号→格式→句→段→容器→全文逐级扩缩选。
 - **长文档增量引擎与视口级渲染优化**：
   - 拆分 `EditorDocument::structure_revision` 与 `revision`，并记录非结构编辑叶节点清单；纯文本输入跳过全文结构校验 `normalize` 与 `walk_leaves`，`first_caret`/`last_caret` 走 $O(1)$ 索引；`InlineText::replace`/`pieces`/`plain`/`normalize` 补齐无分配原地快路径与游标查找。
+  - 增量跟踪脚注脏标记（`footnotes_dirty`）与多行公式触发门控，跳过普通文字输入时的全文档脚注扫描与根子块克隆；`TransactionBuilder::normalize` 改为仅检查结构步触及的脏容器与相邻列表窗口，并用 `leaf_count` 实现 $O(1)$ 空文档检查；`BlockId` 内部哈希表改用轻量乘法哈希且 `Snapshot::leaf_indices` 直接复用 `OrderIndex::rank`；叶导航改走 $O(1)$ 索引、`accessible_value` 改为按叶增量缓存；`ViewportGlide` 新增首帧即时推进与布局前 `advance_scroll_glide` 消除滚轮 1 帧滞后。
   - `ProjectionCache` 改为按视口按需懒投影并设 192 块 LRU 淘汰上限（同步裁剪 `NodeCache` 离屏子块缓存），`UnitDesc` 与 `FlowPosition` 直接按 `EditorDocument::kind` 构建无需预投影全文；PDF 导出路径使用临时 `NodeCache` 避免污染交互缓存。`HeightIndex` 与 `UnitDesc` 按结构版本缓存，纯文本编辑无需重建单元。
   - `BlockEditor::render` 先计算视口与钉住单元 `wanted`，按实际列表分块和折叠动画注册 fold/code/table/atom surfaces；`into_frame` 与 `EditorRoot::prepaint` 仅对可见表格构建几何；`FrameLayout` 按帧缓存 $O(V)$ `handle_targets` 消除鼠标移动分配。实时大纲从实际受影响的叶块判断是否更新，标题摘要保留行内公式和图片替代文本。
   - 消除 `parse_document` 重复解析与无 `<details` 时的 `details_tags` 全文 `to_mdast`，在导入完成后提前释放中间 `BlockNode` 树再写入 `EditorDocument`，并提供 `BlockEditorState::clear_projection_cache` 供隐藏标签页立即回收块投影缓存；`normalize_math_cow` 对纯 `$...$` 零拷贝直通；修复有序列表项双倍序列化，新增 `BlockSourceCache` 按顶层块 `block_revision` 增量拼接序列化结果。
@@ -114,7 +117,7 @@
 - **IME 按键活动通知**：在 `WM_KEYDOWN`/`WM_KEYUP` 遇到 `VK_PROCESSKEY` 以及 `WM_IME_COMPOSITION` 时调用 `on_keyboard_activity`，避免中文输入法拼写期间光标继续闪烁。
 - **抓手光标映射与拖拽即时刷新**：在 `load_cursor` 中将 `CursorStyle::OpenHand` 与 `CursorStyle::ClosedHand` 映射为 Windows 系统手形光标 `IDC_HAND`；修复 `handle_cursor_changed` 仅在显隐切换时才调用 `SetCursor` 的问题，窗口悬停期间光标类型变化立即生效（解决右键/左键拖拽期间 `WM_SETCURSOR` 被抑制导致光标不切换的问题）。
 - **GPU 选卡与缓冲**：默认遵循 Windows GPU 路由，跳过软件适配器，支持 `GPUI_GPU_PREFERENCE=minimum_power|high_performance`。交换链使用双缓冲，HWND 路径用 `FLIP_DISCARD`，DirectComposition 用 `FLIP_SEQUENTIAL`。深度缓冲初始为 D16，单帧 quad ≥ 32,767 时升为 D32 并用到渲染器重建。图集初始为 512 × 512。
-- **按需 VSync 与回收**：`WindowsWindow` 经 `frame_waker` / `schedule_frame` 请求帧，`VSyncProvider` 用条件变量等待，空闲时以 500 ms 检查设备和窗口可见性。绘制前消费本次 `WM_PAINT`，绘制期间到达的失效请求保留到下一帧。DirectManipulation 在触控板接触和惯性阶段持续申请帧。最小化与空闲回收避开 `draw_window` 的绘制与提交阶段，空闲约 2 秒后由平台窗口调用 `IDXGIDevice3::Trim()` 和 `HeapCompact`。
+- **按需 VSync 与回收**：`WindowsWindow` 经 `frame_waker` / `schedule_frame` 请求帧，`VSyncProvider` 用条件变量等待，空闲时以 500 ms 检查设备和窗口可见性。空闲唤醒的首帧跳过前置 `DwmFlush()` 阻塞直接失效重绘以命中最近一次 VBlank、降低离散输入（按键/点击/滚轮）延迟，连续动画帧仍由 `DwmFlush()` 锁定刷新率；`VSyncProvider::wait_for_vsync` 仅在 `DwmFlush()` 失败或连续两次异常短返回（<1 ms）时才回退 `Sleep`。绘制前消费本次 `WM_PAINT`，绘制期间到达的失效请求保留到下一帧。DirectManipulation 在触控板接触和惯性阶段持续申请帧。最小化与空闲回收避开 `draw_window` 的绘制与提交阶段，空闲约 2 秒后由平台窗口调用 `IDXGIDevice3::Trim()` 和 `HeapCompact`。
 - **设备恢复**：向 UI 线程发送设备丢失通知前释放窗口表读锁。窗口收到通知后请求绘制，在下一次绘制时重建渲染器。
 - **OLE 纯文本拖入识别**：在 `WindowsDragDropHandler`（`IDropTarget`）中当 `CF_HDROP` 未命中时检测 `CF_UNICODETEXT`（`TYMED_HGLOBAL`），按 UTF-16LE 读取并归一化 `\r\n -> \n`，派发 `TextDropEvent` 并按拖拽类型管理 `DROPEFFECT_COPY`/`DROPEFFECT_NONE`。
 

@@ -95,7 +95,7 @@ fn quoted_markdown(body: &InputContent) -> (SharedString, Arc<[String]>) {
     // A quote inside literal Markdown, such as a code span, remains a visible excerpt.
     // Do not show the generated Markdown link syntax in a context that cannot parse it.
     let mut recognized = std::collections::BTreeSet::new();
-    if let Ok(root) = ::markdown::to_mdast(&markdown, &::markdown::ParseOptions::gfm()) {
+    if let Ok(root) = gpui_kit::base::text::editor_host::parse_mdast(&markdown, &::markdown::ParseOptions::gfm()) {
         let mut nodes = vec![&root];
         while let Some(node) = nodes.pop() {
             if let ::markdown::mdast::Node::Link(link) = node

@@ -206,6 +206,9 @@ impl ViewportGlide {
     const FOCUS_SHARPNESS: f32 = 7.0;
     const SETTLE_EPS: f32 = 0.35;
     const STILL_EPS: f32 = 8.0;
+    /// Small initial time lead when starting a fresh wheel glide from rest so
+    /// Frame 1 moves visibly instead of waiting an extra frame at elapsed=0.
+    const WHEEL_INITIAL_LEAD: Duration = Duration::from_millis(12);
     /// Snappy follow for caret reveal while typing or arrowing.
     pub(crate) const FOLLOW_DURATION: Duration = Duration::from_millis(210);
     /// Lens-focus pull for explicit jumps (outline, search, annotations).
@@ -306,7 +309,11 @@ impl ViewportGlide {
         } else {
             max_velocity * delta.signum()
         };
-        self.started = Some(now);
+        self.started = if continuing {
+            Some(now)
+        } else {
+            Some(now.checked_sub(Self::WHEEL_INITIAL_LEAD).unwrap_or(now))
+        };
         self.last_applied = Some(current);
     }
 

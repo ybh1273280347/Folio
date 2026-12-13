@@ -11,12 +11,13 @@
 use std::{
     collections::{HashMap, HashSet},
     rc::Rc,
+    sync::Arc,
 };
 
 use super::{
     direct::{ImageResizeOverride, NodeCache},
     document::{BlockContent, EditorDocument},
-    id::BlockId,
+    id::{BlockId, FastMap},
     kind::BlockKindData,
 };
 use gpui_kit::base::text::editor_host::BlockNode;
@@ -46,10 +47,24 @@ pub(crate) struct Snapshot {
     pub(crate) top_ids: Rc<Vec<BlockId>>,
     /// All caret leaves, including blocks without a text layout, in document order.
     pub(crate) leaves: Rc<Vec<LeafInfo>>,
-    /// Resolves renderer keys to document order without walking culled leaves.
-    pub(crate) leaf_indices: Rc<HashMap<u64, usize>>,
+    /// Resolves renderer keys to document order in O(1), shared directly with
+    /// `OrderIndex::rank` so structural edits avoid rebuilding a duplicate map.
+    pub(crate) leaf_indices: Arc<FastMap<BlockId, u32>>,
     /// Maps each table cell leaf to its owning table block for O(V) frame layout.
-    pub(crate) cell_to_table: Rc<HashMap<BlockId, BlockId>>,
+    pub(crate) cell_to_table: Rc<FastMap<BlockId, BlockId>>,
+}
+
+impl Snapshot {
+    #[inline]
+    pub(crate) fn leaf_index_for_key(&self, key: u64) -> Option<usize> {
+        let id = BlockId::from_raw(key)?;
+        self.leaf_indices.get(&id).map(|&ix| ix as usize)
+    }
+
+    #[inline]
+    pub(crate) fn leaf_index(&self, id: BlockId) -> Option<usize> {
+        self.leaf_indices.get(&id).map(|&ix| ix as usize)
+    }
 }
 
 #[derive(Default)]
@@ -86,10 +101,10 @@ impl ProjectionCache {
             if edited_leaves.peek().is_some() {
                 let leaves = Rc::make_mut(&mut snapshot.leaves);
                 for leaf_id in edited_leaves {
-                    if let Some(&leaf_ix) = snapshot.leaf_indices.get(&leaf_id.as_u64())
+                    if let Some(&leaf_ix) = snapshot.leaf_indices.get(&leaf_id)
                         && let Some(info) = leaf_info(doc, leaf_id)
                     {
-                        leaves[leaf_ix] = info;
+                        leaves[leaf_ix as usize] = info;
                     }
                     if let Some(top_id) = doc.top_level_ancestor(leaf_id)
                         && !tops_to_invalidate.contains(&top_id)
@@ -112,42 +127,57 @@ impl ProjectionCache {
         }
         let top = doc.children(doc.root);
         let top_ids = top.to_vec();
-        let top_set: HashSet<BlockId> = top.iter().copied().collect();
+        // `by_id` and `chunks` are LRU-bounded (<= 192 entries), so testing
+        // `doc.parent(*id) == Some(doc.root)` avoids allocating an O(N) HashSet
+        // of every top-level block on each structural edit.
         self.by_id.retain(|id, (_, block)| {
-            top_set.contains(id) && block.revision == doc.block_revision(*id)
+            doc.parent(*id) == Some(doc.root) && block.revision == doc.block_revision(*id)
         });
         self.chunks.retain(|(id, _, _), (revision, _)| {
-            top_set.contains(id) && *revision == doc.block_revision(*id)
+            doc.parent(*id) == Some(doc.root) && *revision == doc.block_revision(*id)
         });
         self.nodes.collect_garbage(doc);
-        let leaves: Vec<_> = doc
-            .leaves()
-            .iter()
-            .filter_map(|id| leaf_info(doc, *id))
-            .collect();
-        let mut cell_to_table: HashMap<BlockId, BlockId> = HashMap::new();
-        for id in doc.leaves() {
-            if doc.kind(*id) != Some(&BlockKindData::TableCell) {
+        let doc_leaves = doc.leaves();
+        let mut leaves = Vec::with_capacity(doc_leaves.len());
+        let mut cell_to_table: FastMap<BlockId, BlockId> = FastMap::default();
+        for &id in doc_leaves {
+            let Some(entry) = doc.get(id) else {
                 continue;
-            }
-            let mut cur = doc.parent(*id);
-            while let Some(b) = cur {
-                if matches!(doc.kind(b), Some(BlockKindData::Table { .. })) {
-                    cell_to_table.insert(*id, b);
-                    break;
+            };
+            let info = match &entry.content {
+                BlockContent::Inline(inline) => LeafInfo {
+                    block: id,
+                    atomic: false,
+                    len: inline.len(),
+                },
+                BlockContent::Plain(code) => LeafInfo {
+                    block: id,
+                    atomic: false,
+                    len: code.len(),
+                },
+                BlockContent::Atom(_) => LeafInfo {
+                    block: id,
+                    atomic: true,
+                    len: 1,
+                },
+                BlockContent::Children(_) => continue,
+            };
+            leaves.push(info);
+            if entry.kind == BlockKindData::TableCell {
+                let mut cur = entry.parent;
+                while let Some(b) = cur {
+                    if matches!(doc.kind(b), Some(BlockKindData::Table { .. })) {
+                        cell_to_table.insert(id, b);
+                        break;
+                    }
+                    cur = doc.parent(b);
                 }
-                cur = doc.parent(b);
             }
         }
-        let leaf_indices = leaves
-            .iter()
-            .enumerate()
-            .map(|(index, leaf)| (leaf.block.as_u64(), index))
-            .collect();
         self.snapshot = Rc::new(Snapshot {
             top_ids: Rc::new(top_ids),
             leaves: Rc::new(leaves),
-            leaf_indices: Rc::new(leaf_indices),
+            leaf_indices: doc.order.rank_map(),
             cell_to_table: Rc::new(cell_to_table),
         });
         self.revision = Some(doc.revision);
