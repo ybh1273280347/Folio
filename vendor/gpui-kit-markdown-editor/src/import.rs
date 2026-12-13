@@ -205,12 +205,13 @@ pub(crate) fn parse_document(
             attach_ix,
             DetachedBlock::container(BlockKindData::FootnoteSection, footnote_blocks),
         );
+        doc.has_footnotes = true;
     }
     doc.unreferenced_footnotes = footnotes.unreferenced.clone();
     // Same structural rules as after every transaction (empty list items
     // get a paragraph, an empty document gets one leaf). The steps of this
     // pass are not history.
-    let mut tx = TransactionBuilder::new(&mut doc);
+    let mut tx = TransactionBuilder::new_full(&mut doc);
     tx.normalize()
         .map_err(|e| SharedString::from(format!("{e:?}")))?;
     drop(tx);
@@ -333,8 +334,7 @@ fn details_tags(source: &str) -> Result<Vec<(usize, usize, DetailsTag)>, SharedS
     let mut options = ::markdown::ParseOptions::gfm();
     options.constructs.math_text = true;
     options.constructs.math_flow = true;
-    let ast = ::markdown::to_mdast(source, &options)
-        .map_err(|error| SharedString::from(error.to_string()))?;
+    let ast = gpui_kit::base::text::editor_host::parse_mdast(source, &options)?;
     let mut ranges = Vec::new();
     visit(&ast, &mut ranges);
     let mut tags = Vec::new();

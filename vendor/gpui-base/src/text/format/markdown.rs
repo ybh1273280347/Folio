@@ -16,18 +16,273 @@ use crate::text::{
     },
 };
 
+/// Target chunk size when splitting long Markdown inputs to avoid the
+/// super-linear tokenization cliff in `markdown-rs` 1.0.0.
+const LINEAR_PARSE_CHUNK_BYTES: usize = 16 * 1024;
+
 /// Run the `markdown` parser, catching a panic inside it.
 ///
 /// `markdown` 1.0.0 panics on some inputs (wooorm/markdown-rs#275), and the
 /// text being parsed often comes from outside the app, so the panic must not
 /// take the app down. Nothing the parser holds outlives the call. Returns
 /// `None` when the parser panicked.
-fn to_mdast(source: &str, options: &ParseOptions) -> Option<Result<Node, SharedString>> {
+fn to_mdast_whole(source: &str, options: &ParseOptions) -> Option<Result<Node, SharedString>> {
     std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         markdown::to_mdast(source, options)
     }))
     .ok()
     .map(|result| result.map_err(|e| SharedString::from(e.to_string())))
+}
+
+/// Parse Markdown into an MDAST in linear time by splitting long inputs
+/// (>16 KiB) at safe top-level boundaries and shifting chunk positions back to
+/// document coordinates. Falls back to whole-document parsing whenever a chunk
+/// holds a link or footnote definition so cross-chunk references resolve
+/// identically.
+pub(crate) fn to_mdast(source: &str, options: &ParseOptions) -> Option<Result<Node, SharedString>> {
+    to_mdast_with_chunk_size(source, options, LINEAR_PARSE_CHUNK_BYTES)
+}
+
+fn to_mdast_with_chunk_size(
+    source: &str,
+    options: &ParseOptions,
+    chunk_bytes: usize,
+) -> Option<Result<Node, SharedString>> {
+    if source.len() <= chunk_bytes {
+        return to_mdast_whole(source, options);
+    }
+    let chunks = split_markdown_chunks(source, chunk_bytes, options.constructs.math_flow);
+    if chunks.len() <= 1 {
+        return to_mdast_whole(source, options);
+    }
+
+    let mut merged = Vec::new();
+    let mut first_start: Option<Point> = None;
+    let mut last_end: Option<Point> = None;
+
+    for (start_offset, start_line, chunk) in chunks {
+        let root = match to_mdast_whole(chunk, options)? {
+            Ok(Node::Root(root)) => root,
+            Ok(other) => return Some(Ok(other)),
+            Err(err) => return Some(Err(err)),
+        };
+        if root.children.iter().any(contains_definition) {
+            return to_mdast_whole(source, options);
+        }
+        if let Some(pos) = root.position {
+            if first_start.is_none() {
+                first_start = Some(Point::new(
+                    pos.start.line + start_line - 1,
+                    pos.start.column,
+                    pos.start.offset + start_offset,
+                ));
+            }
+            last_end = Some(Point::new(
+                pos.end.line + start_line - 1,
+                pos.end.column,
+                pos.end.offset + start_offset,
+            ));
+        }
+        let origin = Point::new(start_line, 1, start_offset);
+        for mut child in root.children {
+            if start_offset > 0 || start_line > 1 {
+                shift_positions(&mut child, &origin);
+            }
+            merged.push(child);
+        }
+    }
+
+    let position = match (first_start, last_end) {
+        (Some(start), Some(end)) => Some(markdown::unist::Position { start, end }),
+        _ => None,
+    };
+    Some(Ok(Node::Root(mdast::Root {
+        children: merged,
+        position,
+    })))
+}
+
+fn contains_definition(node: &Node) -> bool {
+    match node {
+        Node::Definition(_) | Node::FootnoteDefinition(_) => true,
+        _ => node
+            .children()
+            .is_some_and(|children| children.iter().any(contains_definition)),
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum PersistentHtmlEnd {
+    /// CommonMark HTML block type 1 (`<pre>`, `<script>`, `<style>`, `<textarea>`).
+    Type1,
+    /// CommonMark HTML block type 2 (`<!-- ... -->`).
+    Comment,
+    /// CommonMark HTML block type 3 (`<? ... ?>`).
+    ProcessingInstruction,
+    /// CommonMark HTML block type 4 (`<![A-Z] ... >`).
+    Declaration,
+    /// CommonMark HTML block type 5 (`<![CDATA[ ... ]]>`).
+    Cdata,
+}
+
+fn starts_persistent_html(trimmed: &str) -> Option<PersistentHtmlEnd> {
+    if !trimmed.starts_with('<') {
+        return None;
+    }
+    if trimmed.starts_with("<!--") {
+        return Some(PersistentHtmlEnd::Comment);
+    }
+    if trimmed.starts_with("<?") {
+        return Some(PersistentHtmlEnd::ProcessingInstruction);
+    }
+    if trimmed.starts_with("<![CDATA[") {
+        return Some(PersistentHtmlEnd::Cdata);
+    }
+    let bytes = trimmed.as_bytes();
+    if bytes.len() >= 3 && bytes[1] == b'!' && bytes[2].is_ascii_uppercase() {
+        return Some(PersistentHtmlEnd::Declaration);
+    }
+    for tag in ["pre", "script", "style", "textarea"] {
+        let prefix_len = 1 + tag.len();
+        if trimmed.len() >= prefix_len && trimmed[1..prefix_len].eq_ignore_ascii_case(tag) {
+            let next = bytes.get(prefix_len).copied();
+            if matches!(next, None | Some(b' ' | b'\t' | b'>' | b'\r')) {
+                return Some(PersistentHtmlEnd::Type1);
+            }
+        }
+    }
+    None
+}
+
+fn ends_persistent_html(line: &str, kind: PersistentHtmlEnd) -> bool {
+    match kind {
+        PersistentHtmlEnd::Type1 => {
+            let bytes = line.as_bytes();
+            bytes.windows(6).any(|w| w.eq_ignore_ascii_case(b"</pre>"))
+                || bytes.windows(9).any(|w| w.eq_ignore_ascii_case(b"</script>"))
+                || bytes.windows(8).any(|w| w.eq_ignore_ascii_case(b"</style>"))
+                || bytes
+                    .windows(11)
+                    .any(|w| w.eq_ignore_ascii_case(b"</textarea>"))
+        }
+        PersistentHtmlEnd::Comment => line.contains("-->"),
+        PersistentHtmlEnd::ProcessingInstruction => line.contains("?>"),
+        PersistentHtmlEnd::Declaration => line.contains('>'),
+        PersistentHtmlEnd::Cdata => line.contains("]]>"),
+    }
+}
+
+/// Split `source` into `(byte_offset, line_1based, slice)` chunks at safe
+/// top-level boundaries where CommonMark/GFM block state is guaranteed idle.
+fn split_markdown_chunks(
+    source: &str,
+    chunk_bytes: usize,
+    track_math_flow: bool,
+) -> Vec<(usize, usize, &str)> {
+    let mut chunks = Vec::new();
+    let bytes = source.as_bytes();
+    let len = bytes.len();
+    let mut chunk_start = 0usize;
+    let mut chunk_start_line = 1usize;
+
+    let mut pos = 0usize;
+    let mut line_no = 1usize;
+    let mut prev_blank = false;
+    let mut fence: Option<(u8, usize)> = None;
+    let mut math_fence = false;
+    let mut html_end: Option<PersistentHtmlEnd> = None;
+
+    while pos < len {
+        let line_start = pos;
+        let line_end = match source[pos..].find('\n') {
+            Some(rel) => pos + rel + 1,
+            None => len,
+        };
+        let raw_line = &source[line_start..line_end];
+        let line = raw_line
+            .strip_suffix('\n')
+            .unwrap_or(raw_line)
+            .strip_suffix('\r')
+            .unwrap_or(raw_line.strip_suffix('\n').unwrap_or(raw_line));
+        let is_blank = line.bytes().all(|b| matches!(b, b' ' | b'\t'));
+
+        let first_byte = line.as_bytes().first().copied();
+        let can_split = prev_blank
+            && !is_blank
+            && fence.is_none()
+            && !math_fence
+            && html_end.is_none()
+            && line_start.saturating_sub(chunk_start) >= chunk_bytes
+            && first_byte.is_some_and(|b| {
+                !matches!(b, b' ' | b'\t' | b'-' | b'*' | b'+' | b'0'..=b'9')
+            })
+            && !line.starts_with(":::");
+
+        if can_split {
+            chunks.push((chunk_start, chunk_start_line, &source[chunk_start..line_start]));
+            chunk_start = line_start;
+            chunk_start_line = line_no;
+        }
+
+        // Update block-level state for subsequent lines.
+        if let Some(kind) = html_end {
+            if ends_persistent_html(line, kind) {
+                html_end = None;
+            }
+        } else if let Some((fence_ch, fence_len)) = fence {
+            let leading = line.bytes().take_while(|&b| b == b' ').count();
+            if leading <= 3 {
+                let rest = &line[leading..];
+                let count = rest.bytes().take_while(|&b| b == fence_ch).count();
+                if count >= fence_len
+                    && rest[count..].bytes().all(|b| matches!(b, b' ' | b'\t'))
+                {
+                    fence = None;
+                }
+            }
+        } else if math_fence {
+            let leading = line.bytes().take_while(|&b| b == b' ').count();
+            if leading <= 3 {
+                let rest = &line[leading..];
+                if rest.starts_with("$$")
+                    && rest[2..].bytes().all(|b| matches!(b, b' ' | b'\t'))
+                {
+                    math_fence = false;
+                }
+            }
+        } else if !is_blank {
+            let leading = line.bytes().take_while(|&b| b == b' ').count();
+            if leading <= 3 {
+                let rest = &line[leading..];
+                let ch = rest.as_bytes().first().copied();
+                if matches!(ch, Some(b'`' | b'~')) {
+                    let marker = ch.unwrap();
+                    let count = rest.bytes().take_while(|&b| b == marker).count();
+                    if count >= 3 && (marker == b'~' || !rest[count..].contains('`')) {
+                        fence = Some((marker, count));
+                    }
+                } else if track_math_flow && rest.starts_with("$$") {
+                    let after = &rest[2..];
+                    if !after.contains("$$") {
+                        math_fence = true;
+                    }
+                } else if let Some(kind) = starts_persistent_html(rest) {
+                    if !ends_persistent_html(rest, kind) {
+                        html_end = Some(kind);
+                    }
+                }
+            }
+        }
+
+        prev_blank = is_blank;
+        pos = line_end;
+        line_no += 1;
+    }
+
+    if chunk_start < len || chunks.is_empty() {
+        chunks.push((chunk_start, chunk_start_line, &source[chunk_start..]));
+    }
+    chunks
 }
 
 /// A tree that shows `source` as plain text, one paragraph keeping its line
@@ -3721,5 +3976,49 @@ mod tests {
                 symbol: "TSLA.US".to_string()
             })
         );
+    }
+
+    #[test]
+    fn chunked_mdast_matches_whole_document_across_constructs() {
+        let source = concat!(
+            "# Heading One\n\n",
+            "Paragraph with **bold**, *italic*, `code`, and **中文：**紧邻。\n\n",
+            "- tight 1\n- tight 2\n\n",
+            "- loose 1\n\n  continuation paragraph\n\n- loose 2\n\n",
+            "1. ordered one\n\n2. ordered two\n\n",
+            "> quote line 1\n> quote line 2\n\n",
+            "```rust\nfn main() {\n\n    println!(\"inside fence\");\n}\n```\n\n",
+            "<!--\nhtml comment\n\nwith blank line\n-->\n\n",
+            "<pre>\npreformatted\n\nwith blank line\n</pre>\n\n",
+            "$$\nE = mc^2\n\n+ 0\n$$\n\n",
+            "| Col A | Col B |\n| --- | ---: |\n| 1 | 2 |\n\n",
+            "    indented code\n\n    more indented\n\n",
+            "Final paragraph.\n",
+        );
+        let mut options = ParseOptions::gfm();
+        options.constructs.math_text = true;
+        options.constructs.math_flow = true;
+        let whole = to_mdast_whole(source, &options).unwrap().unwrap();
+        for chunk_size in [1usize, 64, 300] {
+            let chunked = to_mdast_with_chunk_size(source, &options, chunk_size)
+                .unwrap()
+                .unwrap();
+            assert_eq!(chunked, whole, "mismatch at chunk_size={chunk_size}");
+        }
+    }
+
+    #[test]
+    fn chunked_mdast_falls_back_for_cross_chunk_definitions() {
+        let mut source = String::from("See [ref][target] and footnote[^1].\n\n");
+        for i in 0..40 {
+            source.push_str(&format!("Paragraph {i} padding text to cross chunk boundaries.\n\n"));
+        }
+        source.push_str("[target]: https://example.com\n\n[^1]: Footnote body.\n");
+        let options = ParseOptions::gfm();
+        let whole = to_mdast_whole(&source, &options).unwrap().unwrap();
+        let chunked = to_mdast_with_chunk_size(&source, &options, 128)
+            .unwrap()
+            .unwrap();
+        assert_eq!(chunked, whole);
     }
 }

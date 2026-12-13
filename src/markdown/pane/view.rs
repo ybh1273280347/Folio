@@ -452,6 +452,12 @@ impl Render for MarkdownPane {
                     )
             });
 
+            // Advance any active smooth scroll glide before the scroll container
+            // lays out so wheel and jump frames paint with zero 1-frame lag.
+            if self.visual_editor.read(cx).advance_scroll_glide(!cx.reduce_motion()) {
+                window.request_animation_frame();
+            }
+
             content = content.child(
                 // Floating controls must be outside the scroll owner: their
                 // screen-relative positions otherwise enlarge its scroll bounds.

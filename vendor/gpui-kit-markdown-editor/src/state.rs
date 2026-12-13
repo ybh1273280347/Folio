@@ -638,11 +638,17 @@ pub struct BlockEditorState {
     pub(crate) content_folding: bool,
     /// The accessible value (document text), cached per revision (D8).
     pub(crate) a11y_value: RefCell<Option<(u64, SharedString)>>,
+    /// Per-leaf plain text cache so `accessible_value()` only re-reads edited
+    /// leaves on non-structural edits (matching nsh #3983's DocText cache).
+    a11y_leaves: RefCell<Option<(u64, u64, Vec<Option<String>>)>>,
     search_cache: RefCell<Option<SearchCache>>,
     /// Scroll container to keep the caret in view (see `set_scroll_handle`).
     pub(crate) scroll_handle: Option<gpui::ScrollHandle>,
     /// Unified critically-damped viewport glide (discrete wheel notches + caret/jump reveals).
     pub(crate) scroll_glide: RefCell<crate::support::ViewportGlide>,
+    /// Set when the host or wheel handler already advanced `scroll_glide` before
+    /// layout for the current frame, preventing 1-frame lag and double-stepping.
+    pub(crate) glide_stepped_this_frame: std::cell::Cell<bool>,
     /// The caret moved and should be scrolled into view after layout.
     pub(crate) reveal: std::cell::Cell<bool>,
     /// An explicit navigation target stays active until its caret has settled in the viewport.
@@ -827,9 +833,11 @@ impl BlockEditorState {
             fold_body_heights: Default::default(),
             content_folding: false,
             a11y_value: RefCell::default(),
+            a11y_leaves: RefCell::default(),
             search_cache: RefCell::default(),
             scroll_handle: Some(gpui::ScrollHandle::new()),
             scroll_glide: RefCell::default(),
+            glide_stepped_this_frame: std::cell::Cell::new(false),
             reveal: Default::default(),
             navigation_jump: Default::default(),
             heading_highlight: None,
@@ -3305,14 +3313,60 @@ impl BlockEditorState {
             return value.clone();
         }
         let doc = &self.model.doc;
-        let value: SharedString = doc
-            .leaves()
+        let structure = doc.structure_revision;
+        let leaf_text_clean = |id: BlockId| -> Option<String> {
+            doc.leaf_text(id).map(|text| {
+                if text.contains(super::inline::ATOM_CHAR) {
+                    text.replace(super::inline::ATOM_CHAR, "")
+                } else {
+                    text.to_owned()
+                }
+            })
+        };
+        let mut cache = self.a11y_leaves.borrow_mut();
+        let updated_incrementally = if let Some((cached_struct, cached_rev, leaf_texts)) =
+            cache.as_mut()
+            && *cached_struct == structure
+            && leaf_texts.len() == doc.leaves().len()
+            && let Some(edited) = doc.edited_leaves_since(*cached_rev)
+        {
+            for id in edited {
+                if let Some(rank) = doc.order.rank(id) {
+                    let ix = rank as usize;
+                    if ix < leaf_texts.len() {
+                        leaf_texts[ix] = leaf_text_clean(id);
+                    }
+                }
+            }
+            *cached_rev = revision;
+            true
+        } else {
+            false
+        };
+        if !updated_incrementally {
+            let texts: Vec<Option<String>> = doc
+                .leaves()
+                .iter()
+                .map(|&id| leaf_text_clean(id))
+                .collect();
+            *cache = Some((structure, revision, texts));
+        }
+        let (_, _, leaf_texts) = cache.as_ref().expect("a11y leaf cache populated");
+        let total_len: usize = leaf_texts
             .iter()
-            .filter_map(|id| doc.leaf_text(*id))
-            .map(|text| text.replace(super::inline::ATOM_CHAR, ""))
-            .collect::<Vec<_>>()
-            .join("\n")
-            .into();
+            .filter_map(Option::as_deref)
+            .map(|s| s.len() + 1)
+            .sum();
+        let mut joined = String::with_capacity(total_len);
+        let mut first = true;
+        for text in leaf_texts.iter().filter_map(Option::as_deref) {
+            if !first {
+                joined.push('\n');
+            }
+            first = false;
+            joined.push_str(text);
+        }
+        let value: SharedString = joined.into();
         *self.a11y_value.borrow_mut() = Some((revision, value.clone()));
         value
     }
@@ -3497,7 +3551,7 @@ impl BlockEditorState {
             return false;
         }
         let leaves = self.model.doc.leaves();
-        let Some(ix) = leaves.iter().position(|id| *id == pos.block) else { return false; };
+        let Some(ix) = self.model.doc.order.rank(pos.block).map(|r| r as usize) else { return false; };
         let next = if forward { leaves.get(ix + 1) } else { ix.checked_sub(1).and_then(|i| leaves.get(i)) };
         next.copied().is_some_and(|id| self.reveal_fold_ancestors(id) | self.reveal_content_fold(id))
     }
@@ -3546,6 +3600,34 @@ impl BlockEditorState {
         self.marked.as_ref().map(|m| (m.block, m.range.clone()))
     }
 
+    /// Advance any active smooth scroll glide before layout so the scroll
+    /// container paints the updated offset in the current frame (0-frame lag).
+    /// Returns whether the glide still has remaining animation frames.
+    pub fn advance_scroll_glide(&self, animate: bool) -> bool {
+        let Some(handle) = self.scroll_handle.as_ref() else {
+            self.scroll_glide.borrow_mut().cancel();
+            return false;
+        };
+        if !self.scroll_glide.borrow().is_moving() {
+            return false;
+        }
+        let offset = handle.offset();
+        let current_y = f32::from(offset.y);
+        let max_y = f32::from(handle.max_offset().y).max(0.0);
+        let (next_y, moving) = self.scroll_glide.borrow_mut().step(
+            current_y,
+            -max_y,
+            0.0,
+            std::time::Instant::now(),
+            animate,
+        );
+        if (next_y - current_y).abs() > 0.05 {
+            handle.set_offset(point(offset.x, px(next_y)));
+        }
+        self.glide_stepped_this_frame.set(true);
+        moving
+    }
+
     /// Smoothly glide discrete mouse-wheel notches along the vertical scroll handle.
     pub fn smooth_wheel_scroll(&mut self, delta_y: Pixels, cx: &mut Context<Self>) -> bool {
         let Some(handle) = self.scroll_handle.as_ref() else {
@@ -3565,6 +3647,9 @@ impl BlockEditorState {
             0.0,
             std::time::Instant::now(),
         );
+        // Apply the initial step immediately so Frame 1 renders the new scroll
+        // offset without waiting for post-prepaint deferral.
+        self.advance_scroll_glide(!cx.reduce_motion());
         cx.notify();
         true
     }
@@ -3760,8 +3845,9 @@ impl BlockEditorState {
         if let Ok(range) = self.model.doc.resolve_selection(self.model.selection()) {
             let mut target = if forward { range.end } else { range.start };
             if self.code_preview_hides_source(target.block) {
-                let leaves = self.snapshot().leaves.clone();
-                if let Some(ix) = leaves.iter().position(|l| l.block == target.block) {
+                let snapshot = self.snapshot();
+                let leaves = &snapshot.leaves;
+                if let Some(ix) = snapshot.leaf_index(target.block) {
                     let adjacent = if forward {
                         leaves.get(ix + 1)
                     } else {
@@ -3851,7 +3937,7 @@ impl BlockEditorState {
             return BlockPosition::new(pos.block, 0);
         }
         let leaves = doc.leaves();
-        let Some(ix) = leaves.iter().position(|id| *id == pos.block) else {
+        let Some(ix) = doc.order.rank(pos.block).map(|r| r as usize) else {
             return pos;
         };
         let neighbour = if forward {
@@ -3997,8 +4083,9 @@ impl BlockEditorState {
         let Some((_, head)) = self.head_anchor() else {
             return;
         };
-        let leaves = self.snapshot().leaves.clone();
-        let Some(ix) = leaves.iter().position(|l| l.block == head.block) else {
+        let snapshot = self.snapshot();
+        let leaves = snapshot.leaves.clone();
+        let Some(ix) = snapshot.leaf_index(head.block) else {
             return;
         };
         // The model-adjacent caret leaf, which may be culled (no geometry).
@@ -8271,7 +8358,16 @@ impl EntityInputHandler for BlockEditorState {
         self.edit(origin, |m| m.insert_text(text, origin), cx);
         self.end_composition();
         // A completed pair may already surround the caret (e.g. $$|$$).
-        if self.rule_on(RuleKind::Math) {
+        // Skip scanning multiline siblings on ordinary prose keystrokes that
+        // cannot possibly form a math delimiter.
+        if self.rule_on(RuleKind::Math)
+            && (text.contains(['$', '\\', '[', ']', '(', ')'])
+                || self
+                    .model
+                    .caret()
+                    .and_then(|pos| self.model.doc.leaf_text(pos.block))
+                    .is_some_and(|leaf| leaf.contains(['$', '\\'])))
+        {
             self.edit(
                 EditOrigin::InputRule("math"),
                 |model| model.apply_math_rule(),

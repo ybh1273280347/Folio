@@ -1,8 +1,7 @@
-use std::collections::HashMap;
 use std::sync::Arc;
 
 use super::{
-    id::BlockId,
+    id::{BlockId, FastMap},
     inline::InlineText,
     kind::{BlockKind, BlockKindData},
     order::OrderIndex,
@@ -49,7 +48,7 @@ pub(crate) struct EditorDocument {
     /// this unchanged so the document window can retain its unit index.
     pub(crate) frame_revision: u64,
     pub(crate) root: BlockId,
-    pub(crate) blocks: HashMap<BlockId, BlockEntry>,
+    pub(crate) blocks: FastMap<BlockId, BlockEntry>,
     pub(crate) order: OrderIndex,
     /// Set by structural steps; the order index is rebuilt at commit.
     pub(crate) structure_dirty: bool,
@@ -58,10 +57,18 @@ pub(crate) struct EditorDocument {
     /// Definitions without a body reference remain source-only and are
     /// appended after the rendered footnote section when serialized.
     pub(crate) unreferenced_footnotes: Vec<String>,
+    /// True when the document currently contains a `FootnoteSection` or at
+    /// least one footnote reference link.
+    pub(crate) has_footnotes: bool,
+    /// Set by steps that touch footnote references or footnote sections so
+    /// `normalize_footnote_numbers` stays O(1) for ordinary prose edits.
+    pub(crate) footnotes_dirty: bool,
+    /// O(1) count of caret-bearing leaves currently attached in `blocks`.
+    pub(crate) leaf_count: usize,
     /// Per-block content revision, bumped for a block and all its ancestors
     /// by every step that touches it; absent means never edited. The view
     /// re-projects a top-level block only when its revision changes.
-    pub(crate) block_revisions: HashMap<BlockId, u64>,
+    pub(crate) block_revisions: FastMap<BlockId, u64>,
     edit_counter: u64,
     /// Leaves touched by non-structural steps (`ReplaceText`/`ReplacePlain`)
     /// in the in-flight transaction.
@@ -77,7 +84,7 @@ impl EditorDocument {
     pub(crate) fn empty(extensions: Arc<MarkdownExtensions>) -> Self {
         let root = BlockId::next();
         let paragraph = BlockId::next();
-        let mut blocks = HashMap::new();
+        let mut blocks = FastMap::default();
         blocks.insert(
             root,
             BlockEntry {
@@ -105,7 +112,10 @@ impl EditorDocument {
             frame_dirty: true,
             extensions,
             unreferenced_footnotes: Vec::new(),
-            block_revisions: HashMap::new(),
+            has_footnotes: false,
+            footnotes_dirty: false,
+            leaf_count: 1,
+            block_revisions: FastMap::default(),
             edit_counter: 0,
             pending_leaf_edits: Vec::new(),
             recent_leaf_base_rev: 0,
@@ -271,7 +281,7 @@ impl EditorDocument {
     /// Caret leaves in document order, by walking the tree. Used inside
     /// transactions, where the order index may be stale.
     pub(crate) fn walk_leaves(&self) -> Vec<BlockId> {
-        let mut out = Vec::new();
+        let mut out = Vec::with_capacity(self.leaf_count);
         let mut stack = vec![self.root];
         while let Some(id) = stack.pop() {
             match self.blocks.get(&id).map(|entry| &entry.content) {
@@ -401,7 +411,10 @@ impl EditorDocument {
                 }
                 BlockContent::Children(ids)
             }
-            super::step::DetachedContent::Leaf(content) => content,
+            super::step::DetachedContent::Leaf(content) => {
+                self.leaf_count += 1;
+                content
+            }
         };
         self.blocks.insert(
             block.id,
@@ -439,7 +452,10 @@ impl EditorDocument {
                     .filter_map(|child| self.detach_entry(child))
                     .collect(),
             ),
-            other => super::step::DetachedContent::Leaf(other),
+            other => {
+                self.leaf_count = self.leaf_count.saturating_sub(1);
+                super::step::DetachedContent::Leaf(other)
+            }
         };
         Some(DetachedBlock {
             id,

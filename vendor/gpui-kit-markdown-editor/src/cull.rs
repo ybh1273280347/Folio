@@ -8,14 +8,14 @@
 //! from the measured heights (or an estimate). Navigation into a culled
 //! block falls back to the model (`BlockEditorState::vertical`).
 
-use std::{cell::RefCell, collections::HashMap, rc::Rc};
+use std::{cell::RefCell, rc::Rc};
 
 use gpui::{
     AnyElement, App, Bounds, Element, ElementId, Font, GlobalElementId, InspectorElementId,
     IntoElement, LayoutId, Pixels, TextOverflow, TextStyle, WhiteSpace, Window, px,
 };
 
-use super::id::BlockId;
+use super::id::{BlockId, FastMap};
 
 /// Estimated height of a never-measured top-level block.
 pub(crate) const ESTIMATE: Pixels = px(28.);
@@ -30,7 +30,7 @@ pub(crate) struct HeightIndex {
     revision: Option<u64>,
     /// Unit index of every block a unit covers (its id, or every item of a
     /// list chunk), for pinning and measurement updates.
-    pub(crate) unit_of: HashMap<BlockId, usize>,
+    pub(crate) unit_of: FastMap<BlockId, usize>,
     /// Each unit's own id.
     ids: Vec<BlockId>,
     heights: Vec<Pixels>,
@@ -53,13 +53,19 @@ impl HeightIndex {
         &mut self,
         revision: u64,
         units: impl Iterator<Item = (BlockId, &'a [BlockId])>,
-        heights: &HashMap<BlockId, Pixels>,
+        heights: &FastMap<BlockId, Pixels>,
     ) {
         self.revision = Some(revision);
         self.rebuilds += 1;
         self.unit_of.clear();
         self.ids.clear();
         self.heights.clear();
+        let (lower, _) = units.size_hint();
+        if lower > self.ids.capacity() {
+            self.ids.reserve(lower - self.ids.len());
+            self.heights.reserve(lower - self.heights.len());
+            self.unit_of.reserve(lower);
+        }
         for (ix, (id, covered)) in units.enumerate() {
             self.ids.push(id);
             self.heights
@@ -158,7 +164,7 @@ pub(crate) struct CullState {
     /// Top-level node count of that revision.
     pub(crate) node_count: usize,
     /// Top-to-next-top distance of each measured top-level block.
-    pub(crate) heights: HashMap<BlockId, Pixels>,
+    pub(crate) heights: FastMap<BlockId, Pixels>,
     /// Visible span of the editor in editor-local y, from the last prepaint.
     pub(crate) visible: Option<(Pixels, Pixels)>,
     /// Blocks measured in the current frame: (id, index, top, bottom).
@@ -318,7 +324,7 @@ mod tests {
     #[test]
     fn height_index_prefix_find_and_update() {
         let ids: Vec<BlockId> = (0..100).map(|_| BlockId::next()).collect();
-        let mut heights = HashMap::new();
+        let mut heights = FastMap::default();
         for (i, id) in ids.iter().enumerate() {
             heights.insert(*id, px(10. + (i % 3) as f32));
         }

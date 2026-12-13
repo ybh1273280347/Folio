@@ -726,6 +726,10 @@ impl BlockEditorModel {
 fn normalize_footnote_numbers(
     tx: &mut TransactionBuilder<'_>,
 ) -> Result<(), CommandError> {
+    if !tx.doc.footnotes_dirty {
+        return Ok(());
+    }
+    tx.doc.footnotes_dirty = false;
     let mut numbers = std::collections::HashMap::new();
     let mut ordered_identifiers: Vec<(String, SharedString)> = Vec::new();
     let mut replacements = Vec::new();
@@ -839,6 +843,13 @@ fn normalize_footnote_numbers(
         tx.replace_text(block, range, insert)
             .map_err(CommandError::from)?;
     }
+    tx.doc.has_footnotes = !numbers.is_empty()
+        || section.is_some()
+        || tx.doc
+            .children(tx.doc.root)
+            .iter()
+            .any(|id| tx.doc.kind(*id) == Some(&crate::kind::BlockKindData::FootnoteSection));
+    tx.doc.footnotes_dirty = false;
     Ok(())
 }
 

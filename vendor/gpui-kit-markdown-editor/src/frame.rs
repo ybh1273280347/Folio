@@ -29,7 +29,7 @@ pub(crate) fn into_frame(
     if !snapshot.cell_to_table.is_empty() {
         let mut table_bounds: HashMap<BlockId, Bounds<Pixels>> = HashMap::new();
         for (&key, geometry) in &geometries {
-            let Some(&index) = snapshot.leaf_indices.get(&key) else {
+            let Some(index) = snapshot.leaf_index_for_key(key) else {
                 continue;
             };
             let cell = snapshot.leaves[index].block;
@@ -47,7 +47,7 @@ pub(crate) fn into_frame(
     // testing and caret navigation still see text, atoms and previews in source order.
     let mut measured = Vec::with_capacity(geometries.len() + atoms.len() + previews.len());
     for (key, geometry) in geometries {
-        if let Some(&index) = snapshot.leaf_indices.get(&key) {
+        if let Some(index) = snapshot.leaf_index_for_key(key) {
             measured.push((
                 index,
                 LeafGeom {
@@ -60,7 +60,9 @@ pub(crate) fn into_frame(
         }
     }
     for (&id, &bounds) in atoms.iter().chain(previews) {
-        let index = snapshot.leaf_indices[&id.as_u64()];
+        let Some(index) = snapshot.leaf_index(id) else {
+            continue;
+        };
         measured.push((
             index,
             LeafGeom {
