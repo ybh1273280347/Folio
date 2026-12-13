@@ -19,9 +19,11 @@ use crate::rag::{
 };
 use gpui_kit::base::Disableable;
 use gpui_kit::component::button::ButtonCustomVariant;
+use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::rc::Rc;
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 enum KbFilter {
@@ -29,6 +31,18 @@ enum KbFilter {
     All,
     Notes,
     Pdf,
+}
+
+struct KbFilterSelection {
+    selected: KbFilter,
+    target: Bounds<Pixels>,
+    motion: Option<(Instant, Bounds<Pixels>)>,
+}
+
+impl KbFilterSelection {
+    fn bounds_at(&self, now: Instant) -> Bounds<Pixels> {
+        crate::ui::selection_bounds_at(self.target, self.motion, now)
+    }
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -76,6 +90,7 @@ pub(super) struct KbPanelState {
     searching: bool,
     snapshot: KbSearchSnapshots,
     filter: KbFilter,
+    filter_selection: Rc<RefCell<Option<KbFilterSelection>>>,
     expanded_files: HashSet<String>,
     collapsing_files: HashMap<String, u64>,
     card_anim_gen: HashMap<String, u64>,
@@ -132,6 +147,7 @@ impl KbPanelState {
             searching: false,
             snapshot: KbSearchSnapshots::default(),
             filter: KbFilter::All,
+            filter_selection: Rc::new(RefCell::new(None)),
             expanded_files: HashSet::new(),
             collapsing_files: HashMap::new(),
             card_anim_gen: HashMap::new(),
@@ -524,10 +540,12 @@ fn fg_alpha(hex: u32, alpha: f32) -> Rgba {
 }
 
 fn filter_chip(
-    id: &'static str, active: bool, palette: crate::theme::Palette, hover_bg: Rgba, text_size: f32,
+    id: &'static str, active: bool, paint_active_bg: bool, palette: crate::theme::Palette,
+    hover_bg: Rgba, text_size: f32,
 ) -> Stateful<Div> {
     div()
         .id(id)
+        .relative()
         .h(px(22.))
         .px_2()
         .rounded(px(5.))
@@ -537,7 +555,7 @@ fn filter_chip(
         .text_size(px(text_size))
         .cursor_pointer()
         .when(active, |el| {
-            el.bg(fg_alpha(palette.accent, 0.13))
+            el.when(paint_active_bg, |el| el.bg(fg_alpha(palette.accent, 0.13)))
                 .text_color(gpui_kit::rgb(palette.accent))
                 .font_medium()
         })
@@ -1108,8 +1126,68 @@ impl Workspace {
         let filtered_doc_count = groups.len();
         let total_doc_count = kb.stats.as_ref().map_or(0, |s| s.indexed_files);
 
+        let selected_bounds = Rc::new(Cell::new(Bounds::default()));
+        let selection_layer = {
+            let selected_bounds = selected_bounds.clone();
+            let selection = kb.filter_selection.clone();
+            let selected = kb.filter;
+            let active_bg = fg_alpha(palette.accent, 0.13);
+            canvas(
+                |_, _, _| (),
+                move |row, _, window, cx| {
+                    let mut target = selected_bounds.get();
+                    target.origin -= row.origin;
+                    let now = Instant::now();
+                    let mut state = selection.borrow_mut();
+                    let motion = state.as_ref().and_then(|previous| {
+                        if cx.reduce_motion() {
+                            None
+                        } else if previous.selected != selected {
+                            Some((now, previous.bounds_at(now)))
+                        } else if previous.target == target {
+                            previous.motion.filter(|(started, _)| {
+                                now.duration_since(*started)
+                                    < crate::ui::SELECTION_ANIMATION_DURATION
+                            })
+                        } else {
+                            None
+                        }
+                    });
+                    let next = KbFilterSelection { selected, target, motion };
+                    let mut bounds = next.bounds_at(now);
+                    bounds.origin += row.origin;
+                    if next.motion.is_some() {
+                        window.request_animation_frame();
+                    }
+                    *state = Some(next);
+                    window.paint_quad(quad(
+                        bounds,
+                        Corners::all(px(5.)),
+                        active_bg,
+                        px(0.),
+                        transparent_black(),
+                        BorderStyle::Solid,
+                    ));
+                },
+            )
+            .absolute()
+            .inset_0()
+        };
+
         let chip = |id: &'static str, filter_val: KbFilter, icon: Option<IconName>, label: &'static str| {
-            filter_chip(id, kb.filter == filter_val, palette, hover_bg, t.meta)
+            let active = kb.filter == filter_val;
+            let selected_bounds = selected_bounds.clone();
+            filter_chip(id, active, false, palette, hover_bg, t.meta)
+                .when(active, |el| {
+                    el.child(
+                        canvas(
+                            move |bounds, _, _| selected_bounds.set(bounds),
+                            |_, _, _, _| {},
+                        )
+                        .absolute()
+                        .inset_0(),
+                    )
+                })
                 .on_click(cx.listener(move |app, _, _, cx| {
                     if app.right_panel.kb.filter == filter_val {
                         return;
@@ -1140,12 +1218,14 @@ impl Workspace {
             .gap_2()
             .child(
                 div()
+                    .relative()
                     .flex()
                     .items_center()
                     .p(px(2.))
                     .rounded(px(7.))
                     .bg(seg_bg)
                     .gap_0p5()
+                    .child(selection_layer)
                     .child(chip("kb-filter-all", KbFilter::All, None, rp::KB_FILTER_ALL.get()))
                     .child(chip(
                         "kb-filter-notes",
@@ -2012,7 +2092,7 @@ impl Workspace {
                            label: &'static str,
                            count: usize| {
             let active = kb.pdf_filter == val;
-            filter_chip(id, active, palette, hover_bg, t.meta)
+            filter_chip(id, active, true, palette, hover_bg, t.meta)
                 .on_click(cx.listener(move |app, _, _, cx| {
                     app.right_panel.kb.pdf_filter = val;
                     cx.notify();
