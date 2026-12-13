@@ -35,6 +35,7 @@ pub(super) enum LinkHoverTarget {
     External,
     InternalMarkdown {
         title: String,
+        path: PathBuf,
         body: String,
         truncated: bool,
     },
@@ -251,6 +252,7 @@ impl MarkdownPane {
                         self.load_markdown_preview_body(&resolved, decoded_anchor.as_deref());
                     LinkHoverTarget::InternalMarkdown {
                         title,
+                        path: resolved,
                         body,
                         truncated,
                     }
@@ -260,6 +262,20 @@ impl MarkdownPane {
             }
             MarkdownLinkTarget::Invalid(_) => LinkHoverTarget::External,
         }
+    }
+
+    fn open_preview_link(
+        &mut self,
+        base: &std::path::Path,
+        raw_url: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(url) = preview_link_url(base, self.project_root.as_deref(), raw_url) else {
+            return;
+        };
+        self.dismiss_link_hover(cx);
+        self.handle_link_click(&url, window, cx);
     }
 
     fn resolve_footnote_hover_target(
@@ -727,11 +743,15 @@ impl MarkdownPane {
         let card = match &state.target {
             LinkHoverTarget::InternalMarkdown {
                 title,
+                path,
                 body,
                 truncated,
             } => {
                 let open_url_title = state.info.url.to_string();
-                let body_size = px(self.settings.markdown_font_size as f32);
+                let body_size = px(
+                    self.settings.markdown_font_size as f32
+                        * crate::ui::MARKDOWN_PREVIEW_BODY_SCALE,
+                );
                 let body_font = crate::ui::sans_font(&self.settings.markdown_font);
                 let body_el = if body.is_empty() {
                     div()
@@ -741,6 +761,7 @@ impl MarkdownPane {
                         .child(crate::i18n::markdown::LINK_PREVIEW_EMPTY.get())
                         .into_any_element()
                 } else {
+                    let preview_path = path.clone();
                     let normalized = markdown_editor::normalize_math(body);
                     let style = link_preview_markdown_style(&self.settings, body_size, cx);
                     div()
@@ -750,13 +771,51 @@ impl MarkdownPane {
                         .text_size(body_size)
                         .line_height(relative(1.7))
                         .text_color(gpui_kit::rgb(palette.text))
-                        .child(
+                        .child({
+                            let pane = cx.entity().downgrade();
                             TextView::markdown("md-link-preview-md", normalized)
                                 .selectable(true)
-                                .markdown_extensions(self.extensions.clone())
+                                .markdown_extensions(self.preview_extensions.clone())
+                                .on_link_click(move |url, event, window, cx| {
+                                    let modifiers = event.modifiers();
+                                    let secondary = if cfg!(target_os = "macos") {
+                                        modifiers.platform
+                                    } else {
+                                        modifiers.control
+                                    };
+                                    let primary = matches!(
+                                        event,
+                                        ClickEvent::Mouse(click)
+                                            if click.up.button == MouseButton::Left
+                                    );
+                                    if secondary && primary {
+                                        if let Some(pane) = pane.upgrade() {
+                                            pane.update(cx, |pane, cx| {
+                                                pane.open_preview_link(
+                                                    &preview_path,
+                                                    url.as_ref(),
+                                                    window,
+                                                    cx,
+                                                );
+                                            });
+                                        }
+                                        return;
+                                    }
+                                    let activate = match event {
+                                        ClickEvent::Mouse(click) => matches!(
+                                            click.up.button,
+                                            MouseButton::Left | MouseButton::Middle
+                                        ),
+                                        ClickEvent::Keyboard(_) => true,
+                                        ClickEvent::Touch(click) => !click.long_press,
+                                    };
+                                    if activate {
+                                        cx.open_url(url.as_ref());
+                                    }
+                                })
                                 .style(style)
-                                .text_size(body_size),
-                        )
+                                .text_size(body_size)
+                        })
                         .when(*truncated, |el| {
                             el.child(
                                 div()
@@ -1569,9 +1628,43 @@ fn link_preview_markdown_style(
         .with_selection(selection)
 }
 
+/// Resolve a link clicked inside the page-preview card. Relative links are
+/// relative to the previewed file, not to the document hosting the card.
+fn preview_link_url(
+    base: &std::path::Path,
+    project_root: Option<&std::path::Path>,
+    raw_url: &str,
+) -> Option<String> {
+    let raw = raw_url.trim();
+    if raw.is_empty()
+        || raw.starts_with(FOOTNOTE_REFERENCE_PREFIX)
+        || raw.starts_with(FOOTNOTE_BACKREF_PREFIX)
+    {
+        return None;
+    }
+    if let Some(fragment) = raw.strip_prefix('#') {
+        let mut target = url::Url::from_file_path(base).ok()?;
+        if !fragment.is_empty() {
+            target.set_fragment(Some(&crate::files::percent_decode(fragment)));
+        }
+        return Some(target.to_string());
+    }
+    match classify_markdown_link(base, project_root, raw) {
+        MarkdownLinkTarget::External(url) => Some(url),
+        MarkdownLinkTarget::Local { path, anchor } => {
+            let mut target = url::Url::from_file_path(&path).ok()?;
+            if let Some(anchor) = anchor.filter(|anchor| !anchor.is_empty()) {
+                target.set_fragment(Some(&crate::files::percent_decode(&anchor)));
+            }
+            Some(target.to_string())
+        }
+        MarkdownLinkTarget::Invalid(_) => None,
+    }
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{extract_anchor_section, truncate_preview_markdown};
+    use super::{extract_anchor_section, preview_link_url, truncate_preview_markdown};
 
     #[test]
     fn extract_anchor_section_slices_only_matching_heading_subtree() {
@@ -1628,6 +1721,41 @@ mod tests {
         assert_eq!(
             editor.source(),
             "查看 [旧名称](https://old.example.com) 文档"
+        );
+    }
+
+    #[test]
+    fn preview_link_url_resolves_against_the_previewed_file() {
+        let base = std::env::temp_dir().join("folio-preview-base.md");
+        let resolved = preview_link_url(&base, None, "sibling.md#section").expect("local link");
+        let parsed = url::Url::parse(&resolved).expect("file url");
+        assert_eq!(
+            parsed.to_file_path().expect("file path"),
+            base.parent().expect("base parent").join("sibling.md")
+        );
+        assert_eq!(parsed.fragment(), Some("section"));
+    }
+
+    #[test]
+    fn preview_link_url_maps_anchors_to_the_previewed_file() {
+        let base = std::env::temp_dir().join("folio-preview-base.md");
+        let resolved = preview_link_url(&base, None, "#A%20B").expect("anchor");
+        let parsed = url::Url::parse(&resolved).expect("file url");
+        assert_eq!(parsed.to_file_path().expect("file path"), base);
+        let fragment = parsed.fragment().expect("fragment");
+        assert_eq!(crate::files::percent_decode(fragment), "A B");
+    }
+
+    #[test]
+    fn preview_link_url_keeps_external_links_and_ignores_footnotes() {
+        let base = std::env::temp_dir().join("folio-preview-base.md");
+        assert_eq!(
+            preview_link_url(&base, None, "https://example.com/a"),
+            Some("https://example.com/a".to_owned())
+        );
+        assert_eq!(
+            preview_link_url(&base, None, "#folio-footnote:note"),
+            None
         );
     }
 }

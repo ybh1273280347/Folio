@@ -202,6 +202,7 @@ impl Drop for MathExport {
 pub(crate) enum MathDisplaySize {
     Markdown,
     Ai,
+    MarkdownPreview,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -559,6 +560,9 @@ impl MarkdownPlugin for MathPlugin {
         let size = match self.display_size {
             MathDisplaySize::Markdown => appearance.display_size,
             MathDisplaySize::Ai => appearance.ai_display_size,
+            MathDisplaySize::MarkdownPreview => {
+                appearance.display_size * crate::ui::MARKDOWN_PREVIEW_BODY_SCALE
+            }
         };
         let (element, _, _) = self.formula_element(content, size / 10., None);
         if matches!(self.display_size, MathDisplaySize::Ai) {

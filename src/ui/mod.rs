@@ -145,6 +145,8 @@ pub fn markdown_table_style() -> StyleRefinement {
 
 pub const MD_LINE_HEIGHT_RATIO: f32 = 1.82;
 pub const MD_PARAGRAPH_GAP_EM: f32 = 0.92;
+/// Body size of the Markdown link hover preview, relative to the document body.
+pub(crate) const MARKDOWN_PREVIEW_BODY_SCALE: f32 = 0.95;
 
 pub fn markdown_paragraph_gap(body_size: Pixels, rem_size: Pixels) -> Rems {
     let rem_px = f32::from(rem_size).max(1.0);

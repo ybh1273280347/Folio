@@ -455,6 +455,7 @@ pub struct MarkdownPane {
     source_heading_highlight_timer: Task<()>,
     visual_editor: Entity<BlockEditorState>,
     extensions: MarkdownExtensions,
+    preview_extensions: MarkdownExtensions,
     // The preview is never the saved document; editing resumes after the full model arrives.
     loading: Option<Task<()>>,
     source: bool,
@@ -744,6 +745,7 @@ impl MarkdownPane {
         let scroll = ScrollHandle::new();
         let mermaid = cx.new(|cx| MermaidRenderer::new(reading, cx));
         let extensions = markdown_extensions(&math, MathDisplaySize::Markdown, cx);
+        let preview_extensions = markdown_extensions(&math, MathDisplaySize::MarkdownPreview, cx);
         let callout_styles: Vec<_> = CALLOUTS
             .iter()
             .map(|&(name, title, color)| CalloutStyle {
@@ -1307,6 +1309,7 @@ impl MarkdownPane {
             source_heading_highlight_timer: Task::ready(()),
             visual_editor,
             extensions,
+            preview_extensions,
             loading: None,
             source: false,
             outline: false,
