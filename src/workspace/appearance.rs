@@ -1,6 +1,6 @@
 //! Applies settings from the window's authoritative copy to their consumers.
 
-use super::{AskAi, ToggleAi, ToggleTerminal, ToggleZen, Workspace, bind_shortcuts};
+use super::{AskAi, CANVAS_RADIUS, ToggleAi, ToggleTerminal, ToggleZen, Workspace, bind_shortcuts};
 use crate::{model::AppSettings, storage};
 use gpui_kit::*;
 use std::{sync::Arc, time::Duration};
@@ -57,6 +57,7 @@ impl Workspace {
                         .size_full()
                         .object_fit(ObjectFit::Cover)
                         .opacity(f32::from(opacity) / 100.)
+                        .rounded(px(if self.zen_mode { 0. } else { CANVAS_RADIUS }))
                 })),
         )
     }

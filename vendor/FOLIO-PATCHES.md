@@ -85,6 +85,7 @@
 - **可视编辑器光标停帧**：呼吸重绘间隔为 50 ms，静止 6 秒后常亮，输入或重新获得焦点时启动下一轮。
 - **行内链接锚点与原地编辑**：在 `BlockEditorState` 增加 `HoveredLinkInfo`、`hovered_link_info`、`link_span_at_caret`、`selection_text_span`、`link_span_window_bounds` 与 `edit_link_span`（并在 `BlockEditorModel` 实现单步可撤销的 `edit_link_span` 事务），供宿主定位链接悬停浮窗、内部页面预览与双输入框编辑弹层。
 - **默认排版覆盖**：在 `BlockEditorState` 增加 `set_typography_styles` 并在 `render_context` 中透传给 `TextViewStyle::with_paragraph_gap` 与 `TextViewStyle::with_heading`，使编辑视图与完整文档 PDF 导出共享一致的段距与标题层级排版。
+- **折叠块与 Callout 左侧强调条圆角内缩**：在 `element.rs` 的 `<details>` 容器与 `style.rs::callout_container` 中，将左侧 `3px` 强调条改为 `left(5px)`、`top/bottom(8px)` 与 `rounded_full()` 的内缩胶囊竖条，避免在 GPUI 矩形 `overflow_hidden` 裁剪下刺穿容器 `8px` 圆角及外框 `1px` 边框。
 
 ## `gpui-pre 0.3.15`
 

@@ -204,7 +204,12 @@ impl Workspace {
             .flex()
             .items_center()
             .gap_1()
-            .when(!show_background, |bar| bar.bg(gpui_kit::rgb(palette.surface)))
+            .when(!show_background, |bar| {
+                bar.bg(gpui_kit::rgb(palette.surface)).when(!self.zen_mode, |bar| {
+                    bar.rounded_tl(px(crate::workspace::CANVAS_RADIUS))
+                        .rounded_tr(px(crate::workspace::CANVAS_RADIUS))
+                })
+            })
             .border_b_1()
             .border_color(gpui_kit::rgb(palette.border));
 
@@ -852,7 +857,10 @@ impl Workspace {
             .size_full()
             .min_w_0()
             .overflow_hidden()
-            .when(!show_background, |area| area.bg(rgb(0xffffff)))
+            .when(!show_background, |area| {
+                area.bg(rgb(0xffffff))
+                    .when(!self.zen_mode, |area| area.rounded(px(crate::workspace::CANVAS_RADIUS)))
+            })
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(|app, _, _, _| app.documents.clear_reading_focus()),

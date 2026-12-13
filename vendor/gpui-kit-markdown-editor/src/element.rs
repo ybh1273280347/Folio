@@ -525,10 +525,11 @@ fn register_fold_surfaces(
                             .child(
                                 div()
                                     .absolute()
-                                    .left_0()
-                                    .top_0()
-                                    .bottom_0()
+                                    .left(px(5.))
+                                    .top(px(8.))
+                                    .bottom(px(8.))
                                     .w(px(3.))
+                                    .rounded_full()
                                     .bg(accent),
                             )
                     })
