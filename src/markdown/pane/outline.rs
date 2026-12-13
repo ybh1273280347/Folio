@@ -689,6 +689,8 @@ fn render_panel_body(
                     BoxShadow::new(px(6.), px(0.), hsla(0., 0., 0., 0.08)).blur_radius(px(20.)),
                     BoxShadow::new(px(1.), px(0.), hsla(0., 0., 0., 0.04)).blur_radius(px(4.)),
                 ])
+                .occlude()
+                .on_scroll(|_, _, cx| cx.stop_propagation())
         })
         .font_family(outline_font_family())
         .flex()
@@ -935,6 +937,8 @@ pub(super) fn render_overlay(
         .absolute()
         .inset_0()
         .bg(scrim)
+        .occlude()
+        .on_scroll(|_, _, cx| cx.stop_propagation())
         .on_mouse_down(
             MouseButton::Left,
             cx.listener(|pane, _, _, cx| {
