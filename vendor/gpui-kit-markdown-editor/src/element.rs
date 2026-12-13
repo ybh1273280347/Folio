@@ -47,20 +47,22 @@ type FoldProgress = HashMap<BlockId, Option<f32>>;
 const DRAG_SOURCE_OPACITY: f32 = 0.35;
 const DRAG_CARD_MAX_HEIGHT: f32 = 360.;
 const DRAG_CARD_MAX_BLOCKS: usize = 8;
-const DRAG_SETTLE_GLIDE_MS: f32 = 180.;
+const DRAG_SETTLE_GLIDE_MS: f32 = 190.;
+const DRAG_SETTLE_GLOW_MS: f32 = 250.;
 
 /// Draws a block offset from its laid-out bounds during post-drop glide-in,
-/// without re-running layout on the document.
+/// with an optional soft landing glow, without re-running layout on the document.
 struct DragSettleShift {
     child: AnyElement,
     card_origin: gpui::Point<Pixels>,
     group_origin: Rc<Cell<Option<gpui::Point<Pixels>>>>,
     remaining: f32,
+    landing_glow: Option<Hsla>,
 }
 
 impl Element for DragSettleShift {
     type RequestLayoutState = ();
-    type PrepaintState = ();
+    type PrepaintState = gpui::Point<Pixels>;
 
     fn id(&self) -> Option<ElementId> {
         None
@@ -88,7 +90,7 @@ impl Element for DragSettleShift {
         _: &mut (),
         window: &mut Window,
         cx: &mut App,
-    ) {
+    ) -> gpui::Point<Pixels> {
         let origin = self.group_origin.get().unwrap_or_else(|| {
             self.group_origin.set(Some(bounds.origin));
             bounds.origin
@@ -97,18 +99,26 @@ impl Element for DragSettleShift {
         window.with_element_offset(delta, |window| {
             self.child.prepaint(window, cx);
         });
+        delta
     }
 
     fn paint(
         &mut self,
         _: Option<&GlobalElementId>,
         _: Option<&InspectorElementId>,
-        _: Bounds<Pixels>,
+        bounds: Bounds<Pixels>,
         _: &mut (),
-        _: &mut (),
+        delta: &mut gpui::Point<Pixels>,
         window: &mut Window,
         cx: &mut App,
     ) {
+        if let Some(glow) = self.landing_glow {
+            let glow_bounds = Bounds::from_corners(
+                point(bounds.left() + delta.x - px(6.), bounds.top() + delta.y - px(4.)),
+                point(bounds.right() + delta.x + px(6.), bounds.bottom() + delta.y + px(4.)),
+            );
+            window.paint_quad(fill(glow_bounds, glow).corner_radii(px(6.)));
+        }
         self.child.paint(window, cx);
     }
 }
@@ -1363,14 +1373,36 @@ impl RenderOnce for BlockEditor {
         }
         let drag_source_opacity = 1. - (1. - DRAG_SOURCE_OPACITY) * drag_lift;
 
-        // Post-drop glide-in (or snap-back on cancel).
+        // Drive smooth column-width equalize animation when active.
+        {
+            let reduce = cx.reduce_motion();
+            let anim_info = self.state.read(cx).column_width_anim_progress(reduce);
+            if let Some((cols_id, _)) = anim_info {
+                window.request_animation_frame();
+                let path = self.state.read(cx).model.doc.path(cols_id);
+                self.state.update(cx, |st, _| st.invalidate_fold_height(&path));
+            } else if self.state.read(cx).column_width_anim.is_some() {
+                let entity = self.state.clone();
+                window.defer(cx, move |_, cx| {
+                    entity.update(cx, |st, _| {
+                        if let Some(anim) = st.column_width_anim.take() {
+                            let path = st.model.doc.path(anim.columns_id);
+                            st.invalidate_fold_height(&path);
+                        }
+                    });
+                });
+            }
+        }
+
+        // Post-drop glide-in + landing glow (or snap-back on cancel).
         let settle_state = {
             let reduce = cx.reduce_motion();
             let settle = self.state.read(cx).block_drop_settle.clone();
             match settle {
                 Some(s) => {
                     let elapsed_ms = s.started_at.elapsed().as_secs_f32() * 1000.;
-                    if reduce || elapsed_ms >= DRAG_SETTLE_GLIDE_MS {
+                    let total_ms = if s.moved { DRAG_SETTLE_GLOW_MS } else { DRAG_SETTLE_GLIDE_MS };
+                    if reduce || elapsed_ms >= total_ms {
                         let entity = self.state.clone();
                         window.defer(cx, move |_, cx| {
                             entity.update(cx, |st, _| st.block_drop_settle = None);
@@ -1378,13 +1410,20 @@ impl RenderOnce for BlockEditor {
                         None
                     } else {
                         window.request_animation_frame();
-                        let remaining = (1. - elapsed_ms / DRAG_SETTLE_GLIDE_MS).powi(3);
+                        let t_glide = (elapsed_ms / DRAG_SETTLE_GLIDE_MS).clamp(0., 1.);
+                        let remaining = (1. - t_glide).powi(3);
                         let restore_opacity = if !s.moved && remaining > 0.001 {
                             Some(1. - (1. - DRAG_SOURCE_OPACITY) * remaining)
                         } else {
                             None
                         };
-                        Some((s, remaining, restore_opacity))
+                        let glow_alpha = if s.moved {
+                            let t_glow = (elapsed_ms / DRAG_SETTLE_GLOW_MS).clamp(0., 1.);
+                            0.11 * (1. - t_glow).powi(2)
+                        } else {
+                            0.
+                        };
+                        Some((s, remaining, restore_opacity, glow_alpha))
                     }
                 }
                 None => None,
@@ -1857,6 +1896,11 @@ impl RenderOnce for BlockEditor {
                                     },
                                 );
                                 let child_dragged = dragged_blocks.contains(&child_id);
+                                let child_settle = settle_state
+                                    .as_ref()
+                                    .filter(|(s, _, _, _)| s.blocks.contains(&child_id));
+                                let child_restore_opacity =
+                                    child_settle.and_then(|(_, _, op, _)| *op);
                                 let c_extra_gap = if is_invisible_node(inner_node) {
                                     px(0.)
                                 } else if let Some(next_node) = inner_nodes[c_ix + 1..]
@@ -1872,15 +1916,33 @@ impl RenderOnce for BlockEditor {
                                 } else {
                                     px(0.)
                                 };
-                                col_children.push(
-                                    div()
-                                        .w_full()
-                                        .min_w_0()
-                                        .when(child_dragged, |d| d.opacity(drag_source_opacity))
-                                        .when(c_extra_gap > px(0.), |d| d.pb(c_extra_gap))
-                                        .child(rendered_child)
-                                        .into_any_element(),
-                                );
+                                let child_el = div()
+                                    .w_full()
+                                    .min_w_0()
+                                    .when(child_dragged, |d| d.opacity(drag_source_opacity))
+                                    .when_some(child_restore_opacity, |d, op| d.opacity(op))
+                                    .child(rendered_child)
+                                    .into_any_element();
+                                let child_el = if let Some((settle, remaining, _, glow_alpha)) = child_settle
+                                    && (*remaining > 0.002 || *glow_alpha > 0.002)
+                                {
+                                    DragSettleShift {
+                                        child: child_el,
+                                        card_origin: settle.card_origin,
+                                        group_origin: settle_group_origin.clone(),
+                                        remaining: *remaining,
+                                        landing_glow: (*glow_alpha > 0.002)
+                                            .then(|| theme.tokens.colors.primary.opacity(*glow_alpha)),
+                                    }
+                                    .into_any_element()
+                                } else {
+                                    child_el
+                                };
+                                col_children.push(if c_extra_gap > px(0.) {
+                                    div().w_full().min_w_0().pb(c_extra_gap).child(child_el).into_any_element()
+                                } else {
+                                    child_el
+                                });
                             }
                             let col_bounds_map = column_bounds.clone();
                             let col_el = div()
@@ -2263,11 +2325,11 @@ impl RenderOnce for BlockEditor {
                 let is_dragged_block = dragged_blocks.contains(&block_id);
                 let is_settle_block = settle_state
                     .as_ref()
-                    .is_some_and(|(s, _, _)| s.blocks.contains(&block_id));
+                    .is_some_and(|(s, _, _, _)| s.blocks.contains(&block_id));
                 let settle_restore_opacity = settle_state
                     .as_ref()
-                    .filter(|(s, _, _)| s.blocks.contains(&block_id))
-                    .and_then(|(_, _, op)| *op);
+                    .filter(|(s, _, _, _)| s.blocks.contains(&block_id))
+                    .and_then(|(_, _, op, _)| *op);
                 // Per-block accessibility node around the rendered block.
                 let element = match block_role(node) {
                     Some((role, level)) => div()
@@ -2283,14 +2345,16 @@ impl RenderOnce for BlockEditor {
                     None => element,
                 };
                 let element = if is_settle_block
-                    && let Some((settle, remaining, _)) = &settle_state
-                    && *remaining > 0.002
+                    && let Some((settle, remaining, _, glow_alpha)) = &settle_state
+                    && (*remaining > 0.002 || *glow_alpha > 0.002)
                 {
                     DragSettleShift {
                         child: element,
                         card_origin: settle.card_origin,
                         group_origin: settle_group_origin.clone(),
                         remaining: *remaining,
+                        landing_glow: (*glow_alpha > 0.002)
+                            .then(|| theme.tokens.colors.primary.opacity(*glow_alpha)),
                     }
                     .into_any_element()
                 } else {
@@ -2610,14 +2674,36 @@ impl RenderOnce for BlockEditor {
                         let Some(line) = line else {
                             return;
                         };
+                        let preview_zone = if external_text_gap.is_none() && !external_drag {
+                            state.drop_preview_zone()
+                        } else {
+                            None
+                        };
                         let theme = gpui_kit::base::Theme::global(cx);
                         let colors = &theme.tokens.colors;
                         let viewport = state.scroll_handle.as_ref()
                             .map(|handle| handle.bounds())
                             .filter(|bounds| !bounds.is_empty());
                         window.with_content_mask(viewport.map(|bounds| ContentMask { bounds }), |window| {
+                            if let Some((zone, alpha)) = preview_zone {
+                                window.paint_quad(
+                                    fill(zone, colors.primary.opacity(alpha)).corner_radii(px(6.)),
+                                );
+                            }
                             if line.size.height > line.size.width {
                                 window.paint_quad(fill(line, colors.primary).corner_radii(px(2.)));
+                                let dot = Bounds::new(
+                                    point(line.center().x - px(4.), line.top() - px(4.)),
+                                    size(px(8.), px(8.)),
+                                );
+                                window.paint_quad(gpui::quad(
+                                    dot,
+                                    px(4.),
+                                    colors.surface,
+                                    px(1.5),
+                                    colors.primary,
+                                    gpui::BorderStyle::Solid,
+                                ));
                             } else {
                                 window.paint_quad(fill(line, colors.primary).corner_radii(px(1.)));
                                 let dot = Bounds::new(
@@ -2749,7 +2835,34 @@ impl RenderOnce for BlockEditor {
             )
             .with_priority(2)
         });
+        let column_resize_chip = s.read(cx).active_column_resize_label().map(|(anchor, label)| {
+            deferred(
+                anchored()
+                    .position(point(anchor.x - px(52.), anchor.y + px(8.)))
+                    .position_mode(gpui::AnchoredPositionMode::Window)
+                    .snap_to_window_with_margin(px(8.))
+                    .child(
+                        div()
+                            .w(px(104.))
+                            .flex()
+                            .justify_center()
+                            .child(
+                                div()
+                                    .px_2()
+                                    .py_0p5()
+                                    .rounded_full()
+                                    .bg(gpui::rgba(0x18181bb8))
+                                    .text_color(gpui::rgb(0xffffff))
+                                    .text_xs()
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .child(label),
+                            ),
+                    ),
+            )
+            .with_priority(3)
+        });
         let marquee_active = self.state.read(cx).is_marquee_active();
+        let column_resizing = self.state.read(cx).is_column_resizing();
         div()
             .id("block-editor")
             // D8: one multi-line text input over the document; the value is
@@ -2760,7 +2873,9 @@ impl RenderOnce for BlockEditor {
             })
             .key_context(self.state.read(cx).key_context())
             .track_focus(&focus)
-            .cursor(if !dragged_blocks.is_empty() {
+            .cursor(if column_resizing {
+                CursorStyle::ResizeLeftRight
+            } else if !dragged_blocks.is_empty() {
                 CursorStyle::ClosedHand
             } else if marquee_active {
                 CursorStyle::Arrow
@@ -2843,6 +2958,7 @@ impl RenderOnce for BlockEditor {
             .children(table_drop_indicator_overlay)
             .children(image_caption_chip)
             .children(image_resize_chip)
+            .children(column_resize_chip)
             .child(EditorRoot {
                 state: self.state.clone(),
                 child: Some(

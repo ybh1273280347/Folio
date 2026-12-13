@@ -484,6 +484,15 @@ pub(crate) struct ColumnResize {
     pub(crate) preview_right: u16,
 }
 
+#[derive(Clone, Debug)]
+pub(crate) struct ColumnWidthAnim {
+    pub(crate) columns_id: BlockId,
+    pub(crate) from: Vec<(BlockId, u16)>,
+    pub(crate) to: Vec<(BlockId, u16)>,
+    pub(crate) started_at: std::time::Instant,
+}
+
+pub(crate) const COLUMN_WIDTH_ANIM_MS: f32 = 160.0;
 pub(crate) const COLUMN_GUTTER_PX: f32 = 24.0;
 pub(crate) const MIN_COLUMN_PX: f32 = 150.0;
 pub(crate) const NARROW_STACK_WIDTH_PX: f32 = 500.0;
@@ -665,6 +674,7 @@ pub struct BlockEditorState {
     pub(crate) marquee: Option<MarqueeSelection>,
     image_resize: Option<ImageResize>,
     pub(crate) column_resize: Option<ColumnResize>,
+    pub(crate) column_width_anim: Option<ColumnWidthAnim>,
     image_caption_edit: Option<ImageCaptionEdit>,
     hovered_image: Option<BlockPosition>,
     hovered_image_grip: Option<f32>,
@@ -839,6 +849,7 @@ impl BlockEditorState {
             marquee: None,
             image_resize: None,
             column_resize: None,
+            column_width_anim: None,
             image_caption_edit: None,
             hovered_image: None,
             hovered_image_grip: None,
@@ -2615,6 +2626,8 @@ impl BlockEditorState {
             |m| m.unwrap_columns(columns_id).map(|_| ()),
             cx,
         );
+        self.reveal.set(false);
+        self.scroll_glide.borrow_mut().cancel();
     }
 
     pub fn move_block_out_of_column(&mut self, block: BlockId, cx: &mut Context<Self>) {
@@ -2626,17 +2639,54 @@ impl BlockEditorState {
             |m| m.move_block_out_of_column(block).map(|_| ()),
             cx,
         );
+        self.reveal.set(false);
+        self.scroll_glide.borrow_mut().cancel();
     }
 
     pub fn equalize_columns(&mut self, columns_id: BlockId, cx: &mut Context<Self>) {
         if self.readonly {
             return;
         }
+        let cols: Vec<BlockId> = self.model.doc.children(columns_id).to_vec();
+        if cols.len() < 2 {
+            return;
+        }
+        let from: Vec<(BlockId, u16)> = cols
+            .iter()
+            .map(|&c| (c, self.effective_column_width(c)))
+            .collect();
+        let equal = super::kind::equal_column_widths(cols.len());
+        let to: Vec<(BlockId, u16)> = cols.into_iter().zip(equal).collect();
+        if from == to {
+            return;
+        }
+        self.column_width_anim = Some(ColumnWidthAnim {
+            columns_id,
+            from,
+            to,
+            started_at: std::time::Instant::now(),
+        });
         self.edit(
             EditOrigin::Command("equalize_columns"),
             |m| m.equalize_columns(columns_id).map(|_| ()),
             cx,
         );
+        self.reveal.set(false);
+        self.scroll_glide.borrow_mut().cancel();
+    }
+
+    pub(crate) fn column_width_anim_progress(&self, reduce_motion: bool) -> Option<(BlockId, f32)> {
+        let anim = self.column_width_anim.as_ref()?;
+        if reduce_motion {
+            return None;
+        }
+        let elapsed = anim.started_at.elapsed().as_secs_f32() * 1000.0;
+        if elapsed >= COLUMN_WIDTH_ANIM_MS {
+            return None;
+        }
+        let t = (elapsed / COLUMN_WIDTH_ANIM_MS).clamp(0.0, 1.0);
+        let eased = 1.0 - (1.0 - t).powi(3);
+        Some((anim.columns_id, eased))
     }
 
     pub(crate) fn effective_column_width(&self, col_id: BlockId) -> u16 {
@@ -2648,10 +2698,43 @@ impl BlockEditorState {
                 return drag.preview_right;
             }
         }
+        if let Some(anim) = &self.column_width_anim {
+            let elapsed = anim.started_at.elapsed().as_secs_f32() * 1000.0;
+            if elapsed < COLUMN_WIDTH_ANIM_MS {
+                let t = (elapsed / COLUMN_WIDTH_ANIM_MS).clamp(0.0, 1.0);
+                let eased = 1.0 - (1.0 - t).powi(3);
+                if let (Some((_, a)), Some((_, b))) = (
+                    anim.from.iter().find(|(id, _)| *id == col_id),
+                    anim.to.iter().find(|(id, _)| *id == col_id),
+                ) {
+                    return ((*a as f32) + ((*b as f32) - (*a as f32)) * eased).round() as u16;
+                }
+            }
+        }
         match self.model.doc.kind(col_id) {
             Some(BlockKindData::Column { width }) => *width,
             _ => 500,
         }
+    }
+
+    pub(crate) fn active_column_resize_label(&self) -> Option<(Point<Pixels>, SharedString)> {
+        let drag = self.column_resize.as_ref()?;
+        let frame = self.frame.borrow();
+        let left_b = frame.column_boxes.get(&drag.left_col)?;
+        let right_b = frame.column_boxes.get(&drag.right_col)?;
+        let mid_x = (left_b.right() + right_b.left()) / 2.;
+        let top_y = left_b.top().min(right_b.top());
+        let fmt = |w: u16| -> String {
+            if w % 10 == 0 {
+                format!("{}%", w / 10)
+            } else {
+                format!("{}.{}%", w / 10, w % 10)
+            }
+        };
+        Some((
+            point(mid_x, top_y),
+            format!("{} · {}", fmt(drag.preview_left), fmt(drag.preview_right)).into(),
+        ))
     }
 
     pub fn is_column_resizing(&self) -> bool {
@@ -2670,6 +2753,7 @@ impl BlockEditorState {
         if self.readonly || usable_width <= px(0.) {
             return;
         }
+        self.column_width_anim = None;
         let initial_left = self.effective_column_width(left_col);
         let initial_right = self.effective_column_width(right_col);
         self.end_composition();
@@ -2741,6 +2825,9 @@ impl BlockEditorState {
             },
             cx,
         );
+        // Keep the viewport anchored where the user adjusted the columns.
+        self.reveal.set(false);
+        self.scroll_glide.borrow_mut().cancel();
     }
 
     pub(crate) fn cancel_column_resize(&mut self, cx: &mut Context<Self>) -> bool {
@@ -3296,7 +3383,7 @@ impl BlockEditorState {
         changed
     }
 
-    fn invalidate_fold_height(&self, path: &[BlockId]) {
+    pub(crate) fn invalidate_fold_height(&self, path: &[BlockId]) {
         let mut cull = self.cull.borrow_mut();
         // A top-level block or long-list chunk owns all nested fold heights.
         if let Some(&index) = path.iter().find_map(|id| cull.index.unit_of.get(id)) {
@@ -6042,6 +6129,7 @@ impl BlockEditorState {
                 self.model.break_coalescing();
                 // Keep the viewport anchored where the user dropped the block(s).
                 self.reveal.set(false);
+                self.scroll_glide.borrow_mut().cancel();
                 moved = self.model.structure_revision() != before_rev;
             }
             self.block_drop_settle = Some(BlockDropSettle {
@@ -6180,6 +6268,63 @@ impl BlockEditorState {
                     size(px(3.5), cols_b.size.height.max(px(28.))),
                 ))
             }
+        }
+    }
+
+    /// Subtle preview highlight zone during active block drag into/beside columns.
+    pub(crate) fn drop_preview_zone(&self) -> Option<(Bounds<Pixels>, f32)> {
+        use gpui::{point, px, size};
+        let drag = self.block_drag.as_ref().filter(|d| d.active)?;
+        let target = self.drop_target_at(drag.current, &drag.blocks)?;
+        let content = self.frame.borrow().content?;
+        let doc = &self.model.doc;
+        match target {
+            BlockDropTarget::BesideBlock { block, after } => {
+                let (_, _, b) = self
+                    .top_level_bounds()
+                    .into_iter()
+                    .find(|(_, id, _)| *id == block)?;
+                let band_w = (content.size.width * 0.34).clamp(px(96.), px(220.));
+                let x = if after {
+                    content.right() - band_w
+                } else {
+                    content.left()
+                };
+                Some((
+                    Bounds::new(point(x, b.top() - px(2.)), size(band_w, (b.size.height + px(4.)).max(px(28.)))),
+                    0.075,
+                ))
+            }
+            BlockDropTarget::ColumnSplit { columns, index } => {
+                let frame = self.frame.borrow();
+                let cols_b = *frame.columns_boxes.get(&columns)?;
+                let cols = doc.children(columns);
+                let band_w = px(44.);
+                let x = if index == 0 {
+                    content.left() - px(4.)
+                } else if index >= cols.len() {
+                    content.right() - band_w + px(4.)
+                } else {
+                    let left_b = frame.column_boxes.get(&cols[index - 1])?;
+                    let right_b = frame.column_boxes.get(&cols[index])?;
+                    (left_b.right() + right_b.left()) / 2. - band_w / 2.
+                };
+                Some((
+                    Bounds::new(point(x, cols_b.top() - px(2.)), size(band_w, (cols_b.size.height + px(4.)).max(px(32.)))),
+                    0.075,
+                ))
+            }
+            BlockDropTarget::ColumnGap { column, .. } => {
+                let col_b = *self.frame.borrow().column_boxes.get(&column)?;
+                Some((
+                    Bounds::from_corners(
+                        point(col_b.left() - px(5.), col_b.top() - px(4.)),
+                        point(col_b.right() + px(5.), col_b.bottom() + px(4.)),
+                    ),
+                    0.04,
+                ))
+            }
+            _ => None,
         }
     }
 
