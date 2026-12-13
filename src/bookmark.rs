@@ -1246,7 +1246,10 @@ impl BookmarkRenderer {
         let url_for_refresh = display.url.clone();
         let url_display = display.url.clone();
         let host_display = display.host();
-        let _ = editor;
+        let narrow_container = editor
+            .read(cx)
+            .block_container_width(block)
+            .is_some_and(|w| w < px(420.));
 
         let title_text = if loading {
             format!("正在获取网页书签…  {host_display}")
@@ -1283,7 +1286,8 @@ impl BookmarkRenderer {
                 .into_any_element()
         };
 
-        let card_height = if degraded && image_path.is_none() {
+        let effective_image = (!narrow_container).then_some(image_path).flatten();
+        let card_height = if effective_image.is_none() && (degraded || description_text.is_none()) {
             px(76.)
         } else {
             px(108.)
@@ -1346,7 +1350,7 @@ impl BookmarkRenderer {
                     ),
             );
 
-        let cover_el = image_path.map(|path| {
+        let cover_el = effective_image.map(|path| {
             let cover_w = image::image_dimensions(&path)
                 .ok()
                 .filter(|&(w, h)| w > 0 && h > 0)

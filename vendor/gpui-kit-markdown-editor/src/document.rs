@@ -483,6 +483,36 @@ impl EditorDocument {
                     {
                         return Err("list item does not start with a leaf".into());
                     }
+                    if matches!(entry.kind, BlockKindData::Columns) {
+                        if parent != Some(self.root) {
+                            return Err("nested columns container".into());
+                        }
+                        if !(2..=super::kind::MAX_COLUMNS).contains(&children.len()) {
+                            return Err(format!("columns count {} out of bounds", children.len()));
+                        }
+                        let mut width_sum: u32 = 0;
+                        let min_w = super::kind::MIN_COLUMN_WIDTH_UNITS
+                            .min(super::kind::COLUMN_WIDTH_TOTAL / children.len() as u16);
+                        for &c in children {
+                            match self.kind(c) {
+                                Some(BlockKindData::Column { width }) => {
+                                    if *width < min_w {
+                                        return Err(format!("column width {} below minimum {}", width, min_w));
+                                    }
+                                    width_sum += *width as u32;
+                                }
+                                _ => return Err("columns holds a non-column".into()),
+                            }
+                        }
+                        if width_sum != super::kind::COLUMN_WIDTH_TOTAL as u32 {
+                            return Err(format!("column widths sum to {width_sum}, expected {}", super::kind::COLUMN_WIDTH_TOTAL));
+                        }
+                    }
+                    if matches!(entry.kind, BlockKindData::Column { .. })
+                        && !parent.is_some_and(|p| matches!(self.kind(p), Some(BlockKindData::Columns)))
+                    {
+                        return Err("column outside columns container".into());
+                    }
                     stack.extend(children.iter().map(|c| (*c, Some(id))));
                 }
                 BlockContent::Inline(inline) if !inline.is_normalized() => {

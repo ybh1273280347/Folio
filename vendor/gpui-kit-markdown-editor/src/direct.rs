@@ -335,6 +335,16 @@ impl NodeCache {
             },
             BlockKindData::TableRow | BlockKindData::TableCell
             | BlockKindData::HtmlTableRow(_) | BlockKindData::HtmlTableCell(_) => return None,
+            BlockKindData::Columns => BlockNode::Surface {
+                name: format!("editor-columns-{}", id.as_u64()).into(),
+                children: children(self),
+                span: None,
+            },
+            BlockKindData::Column { .. } => BlockNode::Surface {
+                name: format!("editor-column-{}", id.as_u64()).into(),
+                children: children(self),
+                span: None,
+            },
             BlockKindData::HorizontalRule => BlockNode::HorizontalRule { span: None },
             BlockKindData::Break { html } => BlockNode::Break {
                 html: *html,

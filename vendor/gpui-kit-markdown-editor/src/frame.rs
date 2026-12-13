@@ -205,6 +205,14 @@ pub(crate) struct FrameLayout {
     pub(crate) table_viewports: HashMap<BlockId, Bounds<Pixels>>,
     /// Owning table block for each cell leaf id.
     pub(crate) cell_table: HashMap<BlockId, BlockId>,
+    /// Multi-column row bounds by `Columns` block id.
+    pub(crate) columns_boxes: HashMap<BlockId, Bounds<Pixels>>,
+    /// Individual column bounds by `Column` block id.
+    pub(crate) column_boxes: HashMap<BlockId, Bounds<Pixels>>,
+    /// Owning `Column` block id for each leaf inside a column.
+    pub(crate) leaf_column: HashMap<BlockId, BlockId>,
+    /// Owning `Columns` block id for each `Column` block id.
+    pub(crate) column_parent: HashMap<BlockId, BlockId>,
     /// The editor's content area: tables span its width, while their cells'
     /// text bounds only cover the text.
     pub(crate) content: Option<Bounds<Pixels>>,
@@ -235,6 +243,52 @@ impl FrameLayout {
                 }
             }
         }
+    }
+
+    pub(crate) fn layout_columns(
+        &mut self,
+        doc: &super::document::EditorDocument,
+        columns_bounds: &HashMap<BlockId, Bounds<Pixels>>,
+        col_bounds: &HashMap<BlockId, Bounds<Pixels>>,
+    ) {
+        self.columns_boxes.clear();
+        self.column_boxes.clear();
+        self.leaf_column.clear();
+        self.column_parent.clear();
+        if col_bounds.is_empty() && columns_bounds.is_empty() {
+            return;
+        }
+        for (&id, &b) in columns_bounds {
+            if b.size.width > px(0.) && b.size.height > px(0.) {
+                self.columns_boxes.insert(id, b);
+            }
+        }
+        for (&col_id, &b) in col_bounds {
+            if b.size.width > px(0.) && b.size.height > px(0.) {
+                self.column_boxes.insert(col_id, b);
+                if let Some(parent) = doc.parent(col_id) {
+                    self.column_parent.insert(col_id, parent);
+                }
+            }
+        }
+        for leaf in &self.leaves {
+            let mut cur = leaf.info.block;
+            while let Some(parent) = doc.parent(cur) {
+                if self.column_boxes.contains_key(&parent) {
+                    self.leaf_column.insert(leaf.info.block, parent);
+                    break;
+                }
+                cur = parent;
+            }
+        }
+    }
+
+    pub(crate) fn column_bounds_for_block(&self, block: BlockId) -> Option<Bounds<Pixels>> {
+        if let Some(&b) = self.column_boxes.get(&block) {
+            return Some(b);
+        }
+        let col = self.leaf_column.get(&block)?;
+        self.column_boxes.get(col).copied()
     }
 
     pub(crate) fn leaf(&self, block: BlockId) -> Option<&LeafGeom> {
@@ -275,6 +329,92 @@ impl FrameLayout {
         {
             return Some(BlockPosition::new(*cell, leaf.offset_at(at)));
         }
+        if self.leaves.is_empty() {
+            return None;
+        }
+        if !self.column_boxes.is_empty() {
+            let horiz_dist = |b: Bounds<Pixels>, x: Pixels| {
+                if x < b.left() {
+                    b.left() - x
+                } else if x > b.right() {
+                    x - b.right()
+                } else {
+                    px(0.)
+                }
+            };
+            let vert_dist = |b: Bounds<Pixels>, y: Pixels| {
+                if y < b.top() {
+                    b.top() - y
+                } else if y > b.bottom() {
+                    y - b.bottom()
+                } else {
+                    px(0.)
+                }
+            };
+            // If pointer is inside a Columns container vertically, pick the column
+            // under/nearest to `at.x` and hit-test strictly within that column's leaves.
+            if let Some((&cols_id, _)) = self
+                .columns_boxes
+                .iter()
+                .find(|(_, b)| at.y >= b.top() && at.y <= b.bottom())
+            {
+                let target_col = self
+                    .column_boxes
+                    .iter()
+                    .filter(|(col_id, _)| self.column_parent.get(col_id) == Some(&cols_id))
+                    .min_by(|(_, a), (_, b)| {
+                        let da = (vert_dist(**a, at.y), horiz_dist(**a, at.x));
+                        let db = (vert_dist(**b, at.y), horiz_dist(**b, at.x));
+                        // Prefer horizontal containment first when side-by-side, else vertical (stacked).
+                        let stacked = (a.left() - b.left()).abs() < px(4.);
+                        if stacked {
+                            da.0.partial_cmp(&db.0)
+                                .unwrap_or(std::cmp::Ordering::Equal)
+                                .then_with(|| da.1.partial_cmp(&db.1).unwrap_or(std::cmp::Ordering::Equal))
+                        } else {
+                            da.1.partial_cmp(&db.1)
+                                .unwrap_or(std::cmp::Ordering::Equal)
+                                .then_with(|| da.0.partial_cmp(&db.0).unwrap_or(std::cmp::Ordering::Equal))
+                        }
+                    })
+                    .map(|(col_id, _)| *col_id);
+                if let Some(col_id) = target_col {
+                    if let Some(leaf) = self
+                        .leaves
+                        .iter()
+                        .filter(|l| self.leaf_column.get(&l.info.block) == Some(&col_id))
+                        .min_by(|a, b| {
+                            let ba = a.bounds();
+                            let bb = b.bounds();
+                            vert_dist(ba, at.y)
+                                .partial_cmp(&vert_dist(bb, at.y))
+                                .unwrap_or(std::cmp::Ordering::Equal)
+                                .then_with(|| {
+                                    horiz_dist(ba, at.x)
+                                        .partial_cmp(&horiz_dist(bb, at.x))
+                                        .unwrap_or(std::cmp::Ordering::Equal)
+                                })
+                        })
+                    {
+                        return Some(BlockPosition::new(leaf.info.block, leaf.offset_at(at)));
+                    }
+                }
+            }
+            // Outside any Columns box (or empty): scan leaves in 2D (vertical distance first, then horizontal).
+            let leaf = self.leaves.iter().min_by(|a, b| {
+                let ba = a.bounds();
+                let bb = b.bounds();
+                vert_dist(ba, at.y)
+                    .partial_cmp(&vert_dist(bb, at.y))
+                    .unwrap_or(std::cmp::Ordering::Equal)
+                    .then_with(|| {
+                        horiz_dist(ba, at.x)
+                            .partial_cmp(&horiz_dist(bb, at.x))
+                            .unwrap_or(std::cmp::Ordering::Equal)
+                    })
+            })?;
+            return Some(BlockPosition::new(leaf.info.block, leaf.offset_at(at)));
+        }
         let last = self.leaves.len().checked_sub(1)?;
         let ix = self
             .leaves
@@ -289,7 +429,11 @@ impl FrameLayout {
     /// vertical band): the one horizontally nearest to `x`.
     fn nearest_in_band(&self, ix: usize, x: Pixels) -> usize {
         let band = self.leaves[ix].bounds();
+        let col = self.leaf_column.get(&self.leaves[ix].info.block).copied();
         let overlaps = |i: usize| {
+            if self.leaf_column.get(&self.leaves[i].info.block).copied() != col {
+                return false;
+            }
             let b = self.leaves[i].bounds();
             b.top() < band.bottom() && b.bottom() > band.top()
         };
@@ -350,24 +494,69 @@ impl FrameLayout {
                 return Some(BlockPosition::new(leaf.info.block, offset));
             }
         }
-        // The next leaf above/below that is not side by side with this one
-        // (skips the rest of a table row), then the nearest in its band.
         let side_by_side = |i: usize| {
             let b = self.leaves[i].bounds();
             b.top() < bounds.bottom() && b.bottom() > bounds.top()
         };
-        let mut j = ix;
-        loop {
-            j = if down {
-                Some(j + 1).filter(|j| *j < self.leaves.len())?
-            } else {
-                j.checked_sub(1)?
-            };
-            if !side_by_side(j) {
-                break;
+        let cur_col = self.leaf_column.get(&pos.block).copied();
+        let target_ix = if let Some(col_id) = cur_col {
+            // Stay inside the current column first.
+            let mut j = ix;
+            let mut in_col = None;
+            loop {
+                j = if down {
+                    if j + 1 < self.leaves.len() { j + 1 } else { break; }
+                } else if let Some(prev) = j.checked_sub(1) {
+                    prev
+                } else {
+                    break;
+                };
+                if self.leaf_column.get(&self.leaves[j].info.block) != Some(&col_id) {
+                    continue;
+                }
+                if !side_by_side(j) {
+                    in_col = Some(self.nearest_in_band(j, x));
+                    break;
+                }
             }
-        }
-        let next = &self.leaves[self.nearest_in_band(j, x)];
+            if let Some(found) = in_col {
+                found
+            } else {
+                // Exit this Columns container to the first leaf outside it.
+                let cur_cols = self.column_parent.get(&col_id).copied();
+                let mut k = ix;
+                loop {
+                    k = if down {
+                        Some(k + 1).filter(|k| *k < self.leaves.len())?
+                    } else {
+                        k.checked_sub(1)?
+                    };
+                    let other_cols = self
+                        .leaf_column
+                        .get(&self.leaves[k].info.block)
+                        .and_then(|c| self.column_parent.get(c))
+                        .copied();
+                    if other_cols != cur_cols {
+                        break;
+                    }
+                }
+                self.enter_vertical_target(k, x, down)
+            }
+        } else {
+            let mut j = ix;
+            loop {
+                j = if down {
+                    Some(j + 1).filter(|j| *j < self.leaves.len())?
+                } else {
+                    j.checked_sub(1)?
+                };
+                if !side_by_side(j) {
+                    break;
+                }
+            }
+            self.enter_vertical_target(j, x, down)
+        };
+        let next = &self.leaves[target_ix];
         let b = next.bounds();
         let y = if down {
             b.top() + next.line_height() / 2.
@@ -378,6 +567,43 @@ impl FrameLayout {
             next.info.block,
             next.offset_at(point(x, y)),
         ))
+    }
+
+    fn enter_vertical_target(&self, j: usize, x: Pixels, down: bool) -> usize {
+        if let Some(entered_col) = self.leaf_column.get(&self.leaves[j].info.block)
+            && let Some(&entered_cols) = self.column_parent.get(entered_col)
+        {
+            let horiz_dist = |b: Bounds<Pixels>| {
+                if x < b.left() {
+                    b.left() - x
+                } else if x > b.right() {
+                    x - b.right()
+                } else {
+                    px(0.)
+                }
+            };
+            if let Some((&best_col, _)) = self
+                .column_boxes
+                .iter()
+                .filter(|(c, _)| self.column_parent.get(c) == Some(&entered_cols))
+                .min_by(|(_, a), (_, b)| {
+                    horiz_dist(**a)
+                        .partial_cmp(&horiz_dist(**b))
+                        .unwrap_or(std::cmp::Ordering::Equal)
+                })
+            {
+                let mut indices = self
+                    .leaves
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, l)| self.leaf_column.get(&l.info.block) == Some(&best_col))
+                    .map(|(idx, _)| idx);
+                if let Some(idx) = if down { indices.next() } else { indices.next_back() } {
+                    return self.nearest_in_band(idx, x);
+                }
+            }
+        }
+        self.nearest_in_band(j, x)
     }
 
     /// Start or end of the visual (soft-wrapped) line holding `pos`.

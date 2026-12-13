@@ -20,6 +20,8 @@ pub enum BlockKind {
     Table,
     TableRow,
     TableCell,
+    Columns,
+    Column,
     // text-bearing leaves
     Paragraph,
     Heading {
@@ -67,6 +69,11 @@ pub(crate) enum BlockKindData {
     HtmlTableCell(super::html_table_model::Cell),
     TableRow,
     TableCell,
+    Columns,
+    Column {
+        /// Width share in tenths of a percent (siblings sum to `COLUMN_WIDTH_TOTAL` = 1000).
+        width: u16,
+    },
     Paragraph,
     Heading {
         level: u8,
@@ -108,6 +115,8 @@ impl BlockKindData {
             Self::Table { .. } | Self::HtmlTable(_) => BlockKind::Table,
             Self::TableRow | Self::HtmlTableRow(_) => BlockKind::TableRow,
             Self::TableCell | Self::HtmlTableCell(_) => BlockKind::TableCell,
+            Self::Columns => BlockKind::Columns,
+            Self::Column { .. } => BlockKind::Column,
             Self::Paragraph => BlockKind::Paragraph,
             Self::Heading { level } => BlockKind::Heading { level: *level },
             Self::CodeBlock { .. } => BlockKind::CodeBlock,
@@ -136,6 +145,8 @@ impl BlockKindData {
                 | Self::TableRow
                 | Self::HtmlTable(_)
                 | Self::HtmlTableRow(_)
+                | Self::Columns
+                | Self::Column { .. }
                 | Self::FootnoteSection
                 | Self::Footnote { .. }
         )
@@ -156,4 +167,75 @@ impl BlockKindData {
     pub(crate) fn is_table(&self) -> bool {
         matches!(self, Self::Table { .. } | Self::HtmlTable(_))
     }
+}
+
+/// Total width units across sibling columns (1000 = 100.0%, 0.1% precision).
+pub(crate) const COLUMN_WIDTH_TOTAL: u16 = 1000;
+/// Maximum columns allowed in a single `Columns` row.
+pub(crate) const MAX_COLUMNS: usize = 4;
+/// Minimum width ratio per column in tenths of a percent (12.0%).
+pub(crate) const MIN_COLUMN_WIDTH_UNITS: u16 = 120;
+
+/// Equal width distribution summing to `COLUMN_WIDTH_TOTAL`.
+pub(crate) fn equal_column_widths(count: usize) -> Vec<u16> {
+    if count == 0 {
+        return Vec::new();
+    }
+    let base = COLUMN_WIDTH_TOTAL / count as u16;
+    let rem = (COLUMN_WIDTH_TOTAL % count as u16) as usize;
+    (0..count)
+        .map(|ix| base + u16::from(ix < rem))
+        .collect()
+}
+
+/// Normalize arbitrary column width weights so every column meets the minimum
+/// width floor and the total equals `COLUMN_WIDTH_TOTAL`. Idempotent.
+pub(crate) fn normalize_column_widths(raw: &[u16]) -> Vec<u16> {
+    let n = raw.len();
+    if n == 0 {
+        return Vec::new();
+    }
+    if n == 1 {
+        return vec![COLUMN_WIDTH_TOTAL];
+    }
+    let min_w = MIN_COLUMN_WIDTH_UNITS.min(COLUMN_WIDTH_TOTAL / n as u16);
+    let sum: u32 = raw.iter().map(|&w| w as u32).sum();
+    if sum == 0 {
+        return equal_column_widths(n);
+    }
+    if sum == COLUMN_WIDTH_TOTAL as u32 && raw.iter().all(|&w| w >= min_w) {
+        return raw.to_vec();
+    }
+    let mut out: Vec<u16> = raw
+        .iter()
+        .map(|&w| {
+            let scaled = ((w as f64 / sum as f64) * COLUMN_WIDTH_TOTAL as f64).round() as u16;
+            scaled.max(min_w)
+        })
+        .collect();
+    let mut total: i32 = out.iter().map(|&w| w as i32).sum();
+    let target = COLUMN_WIDTH_TOTAL as i32;
+    while total > target {
+        let Some((ix, _)) = out
+            .iter()
+            .enumerate()
+            .filter(|(_, w)| **w > min_w)
+            .max_by_key(|(_, w)| **w)
+        else {
+            break;
+        };
+        out[ix] -= 1;
+        total -= 1;
+    }
+    while total < target {
+        let ix = out
+            .iter()
+            .enumerate()
+            .max_by_key(|(ix, w)| (**w, std::cmp::Reverse(*ix)))
+            .map(|(ix, _)| ix)
+            .unwrap_or(0);
+        out[ix] += 1;
+        total += 1;
+    }
+    out
 }

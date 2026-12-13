@@ -794,6 +794,7 @@ fn is_container_kind(kind: Option<&BlockKindData>) -> bool {
                 | BlockKindData::CodeBlock { .. }
                 | BlockKindData::FrontMatter { .. }
                 | BlockKindData::Blockquote
+                | BlockKindData::Columns
         )
     )
 }
@@ -865,7 +866,10 @@ impl BlockEditor {
         let placeholder_mode = editor_state.image_policy() == super::ImagePolicy::Placeholder;
         export_cache.placeholders = placeholder_mode;
         let rem_size = window.rem_size();
-        let nodes: Vec<(BlockNode, Option<(SharedString, Pixels)>)> = snapshot
+        struct ExportColumnsMeta {
+            columns: Vec<(Pixels, Vec<Option<(SharedString, Pixels)>>)>,
+        }
+        let nodes: Vec<(BlockId, BlockNode, Option<(SharedString, Pixels)>, Option<ExportColumnsMeta>)> = snapshot
             .top_ids
             .iter()
             .copied()
@@ -895,15 +899,59 @@ impl BlockEditor {
                             .unwrap_or(content_width);
                         Some((title, image_width))
                     });
+                let columns_meta = matches!(
+                    editor_state.model.doc.kind(id),
+                    Some(super::kind::BlockKindData::Columns)
+                )
+                .then(|| {
+                    let col_ids = editor_state.model.doc.children(id);
+                    let gutter = px(super::state::COLUMN_GUTTER_PX);
+                    let usable_w = (content_width - gutter * (col_ids.len().saturating_sub(1) as f32))
+                        .max(px(0.));
+                    let columns = col_ids
+                        .iter()
+                        .map(|&col_id| {
+                            let width_units = match editor_state.model.doc.kind(col_id) {
+                                Some(super::kind::BlockKindData::Column { width }) => *width,
+                                _ => 500,
+                            };
+                            let col_w = usable_w
+                                * (width_units as f32 / super::kind::COLUMN_WIDTH_TOTAL as f32);
+                            let caps = editor_state
+                                .model
+                                .doc
+                                .children(col_id)
+                                .iter()
+                                .map(|&child_id| {
+                                    (!placeholder_mode)
+                                        .then(|| editor_state.standalone_image_node(child_id))
+                                        .flatten()
+                                        .and_then(|image| {
+                                            let title = image.title.filter(|t| !t.trim().is_empty())?;
+                                            let img_w = image
+                                                .width
+                                                .map(|w| w.to_pixels(col_w.into(), rem_size).min(col_w))
+                                                .unwrap_or(col_w);
+                                            Some((title, img_w))
+                                        })
+                                })
+                                .collect();
+                            (col_w, caps)
+                        })
+                        .collect();
+                    ExportColumnsMeta { columns }
+                });
                 Some((
+                    id,
                     with_live_surfaces(&node, id, editor_state, state, None),
                     caption_meta,
+                    columns_meta,
                 ))
             })
             .collect();
-        let node_refs: Vec<&BlockNode> = nodes.iter().map(|(node, _)| node).collect();
+        let node_refs: Vec<&BlockNode> = nodes.iter().map(|(_, node, _, _)| node).collect();
         let mut children = Vec::with_capacity(node_refs.len());
-        for (ix, (node, caption_meta)) in nodes.iter().enumerate() {
+        for (ix, (block_id, node, caption_meta, columns_meta)) in nodes.iter().enumerate() {
             let extra_gap = if is_invisible_node(node) {
                 px(0.)
             } else if let Some(next) = node_refs[ix + 1..].iter().find(|n| !is_invisible_node(n)) {
@@ -920,9 +968,76 @@ impl BlockEditor {
             // its own scope so deferred layouts cannot share span-keyed state.
             let id = ("document-block", ix);
             let flow = FlowPosition::at(&node_refs, ix, false).last(ix + 1 == node_refs.len());
-            let rendered = window.with_id(id, |window| {
-                node.render(ix, flow, &context, window, cx)
-            });
+            let rendered = if let (
+                Some(cols_meta),
+                BlockNode::Surface { children: col_nodes, .. },
+            ) = (columns_meta.as_ref(), node)
+            {
+                let gutter = px(super::state::COLUMN_GUTTER_PX);
+                let mut col_els = Vec::with_capacity(cols_meta.columns.len());
+                for (col_ix, (col_node, (col_w, child_caps))) in
+                    col_nodes.iter().zip(cols_meta.columns.iter()).enumerate()
+                {
+                    let BlockNode::Surface { children: inner_nodes, .. } = col_node else {
+                        continue;
+                    };
+                    let inner_refs: Vec<&BlockNode> = inner_nodes.iter().collect();
+                    let mut col_children = Vec::with_capacity(inner_nodes.len());
+                    for (c_ix, (inner_node, cap_meta)) in
+                        inner_nodes.iter().zip(child_caps.iter()).enumerate()
+                    {
+                        let c_flow = FlowPosition::at(&inner_refs, c_ix, false)
+                            .last(c_ix + 1 == inner_refs.len());
+                        let el = window.with_id(
+                            ("document-col-block", block_id.as_u64() as usize ^ (col_ix << 16) ^ c_ix),
+                            |window| inner_node.render(c_ix, c_flow, &context, window, cx),
+                        );
+                        let cap = cap_meta.as_ref().and_then(|(title, img_w)| {
+                            render_standalone_image_caption(
+                                Some(title.clone()),
+                                None,
+                                *img_w,
+                                *col_w,
+                                body_font_size,
+                                theme.tokens.colors.muted_foreground,
+                                theme.tokens.colors.primary,
+                                None,
+                            )
+                        });
+                        col_children.push(
+                            div()
+                                .w_full()
+                                .min_w_0()
+                                .child(el)
+                                .children(cap)
+                                .into_any_element(),
+                        );
+                    }
+                    col_els.push(
+                        div()
+                            .w(*col_w)
+                            .min_w_0()
+                            .flex_shrink_0()
+                            .flex()
+                            .flex_col()
+                            .children(col_children)
+                            .into_any_element(),
+                    );
+                }
+                div()
+                    .w_full()
+                    .min_w_0()
+                    .flex()
+                    .flex_row()
+                    .items_start()
+                    .gap(gutter)
+                    .children(col_els)
+                    .into_any_element()
+            } else {
+                window.with_id(id, |window| {
+                    node.render(ix, flow, &context, window, cx)
+                })
+            };
             let caption = caption_meta.as_ref().and_then(|(title, image_width)| {
                 render_standalone_image_caption(
                     Some(title.clone()),
@@ -1443,6 +1558,8 @@ impl RenderOnce for BlockEditor {
         let fold_bounds: AtomBounds = Arc::default();
         let fold_body_bounds: AtomBounds = Arc::default();
         let table_viewports: AtomBounds = Arc::default();
+        let columns_bounds: AtomBounds = Arc::default();
+        let column_bounds: AtomBounds = Arc::default();
         let html_tables: super::html_table::Layouts = Arc::default();
         let code_preview_bounds: BoundsMap = Arc::default();
         let mut extensions = (*extensions).clone();
@@ -1550,6 +1667,13 @@ impl RenderOnce for BlockEditor {
                     .doc
                     .kind(block_id)
                     == Some(&BlockKindData::FootnoteSection);
+                let is_columns = self
+                    .state
+                    .read(cx)
+                    .model
+                    .doc
+                    .kind(block_id)
+                    == Some(&BlockKindData::Columns);
                 let footnote_colors = theme.tokens.colors.clone();
                 let live_node = if unit.items.is_none() {
                     with_live_surfaces(
@@ -1563,6 +1687,311 @@ impl RenderOnce for BlockEditor {
                     node.clone()
                 };
                 let element = match (&unit.items, &live_node) {
+                    (None, BlockNode::Surface { children: col_nodes, .. }) if is_columns => {
+                        let (col_ids, widths, content_w, readonly, resizing_pair, body_font) = {
+                            let st = self.state.read(cx);
+                            let ids = st.model.doc.children(block_id).to_vec();
+                            let ws: Vec<u16> = ids
+                                .iter()
+                                .map(|&cid| st.effective_column_width(cid))
+                                .collect();
+                            let cw = st
+                                .frame
+                                .borrow()
+                                .content
+                                .map(|b| b.size.width)
+                                .filter(|&w| w > px(0.))
+                                .unwrap_or_else(|| window.viewport_size().width.min(px(720.)));
+                            let pair = st
+                                .column_resize
+                                .as_ref()
+                                .filter(|r| r.columns_id == block_id)
+                                .map(|r| (r.left_col, r.right_col));
+                            (
+                                ids,
+                                ws,
+                                cw,
+                                st.is_readonly(),
+                                pair,
+                                typography.font_size.to_pixels(window.rem_size()),
+                            )
+                        };
+                        let gutter = px(super::state::COLUMN_GUTTER_PX);
+                        let usable_w =
+                            (content_w - gutter * (col_ids.len().saturating_sub(1) as f32))
+                                .max(px(0.));
+                        let col_px: Vec<Pixels> = widths
+                            .iter()
+                            .map(|&w| usable_w * (w as f32 / super::kind::COLUMN_WIDTH_TOTAL as f32))
+                            .collect();
+                        let stacked = f32::from(content_w) < super::state::NARROW_STACK_WIDTH_PX
+                            || col_px
+                                .iter()
+                                .any(|&w| f32::from(w) < super::state::MIN_COLUMN_PX);
+                        let mut row_items: Vec<AnyElement> = Vec::with_capacity(col_ids.len() * 2);
+                        for (col_ix, (col_node, &col_id)) in
+                            col_nodes.iter().zip(col_ids.iter()).enumerate()
+                        {
+                            let BlockNode::Surface { children: inner_nodes, .. } = col_node else {
+                                continue;
+                            };
+                            let child_ids = self.state.read(cx).model.doc.children(col_id).to_vec();
+                            let col_w = if stacked { content_w } else { col_px[col_ix] };
+                            let inner_refs: Vec<&BlockNode> = inner_nodes.iter().collect();
+                            let mut col_children = Vec::with_capacity(inner_nodes.len());
+                            for (c_ix, (inner_node, &child_id)) in
+                                inner_nodes.iter().zip(child_ids.iter()).enumerate()
+                            {
+                                let c_flow = FlowPosition::at(&inner_refs, c_ix, false)
+                                    .last(c_ix + 1 == inner_refs.len());
+                                let rendered_child = window.with_id(
+                                    ("editor-col-child", child_id.as_u64() as usize),
+                                    |window| match inner_node {
+                                        BlockNode::CodeBlock(_) => {
+                                            let code = inner_node.render(c_ix, c_flow, &node_cx, window, cx);
+                                            super::code_ui::container(&render_cx)
+                                                .child(super::code_ui::header(
+                                                    &self.state,
+                                                    child_id,
+                                                    window,
+                                                    cx,
+                                                ))
+                                                .child(code)
+                                                .into_any_element()
+                                        }
+                                        BlockNode::Table(_) => {
+                                            let table = inner_node.render(c_ix, c_flow, &node_cx, window, cx);
+                                            let viewports = table_viewports.clone();
+                                            div()
+                                                .relative()
+                                                .w_full()
+                                                .child(table)
+                                                .child(
+                                                    canvas(
+                                                        move |bounds, _, _| {
+                                                            viewports
+                                                                .lock()
+                                                                .expect("table viewports")
+                                                                .insert(child_id, bounds);
+                                                        },
+                                                        |_, _, _, _| {},
+                                                    )
+                                                    .absolute()
+                                                    .inset_0(),
+                                                )
+                                                .children(super::table_ui::controls(
+                                                    &self.state,
+                                                    child_id,
+                                                    window,
+                                                    cx,
+                                                ))
+                                                .into_any_element()
+                                        }
+                                        _ => {
+                                            let rendered =
+                                                inner_node.render(c_ix, c_flow, &node_cx, window, cx);
+                                            let caption = {
+                                                let st = self.state.read(cx);
+                                                if st.image_policy() != super::ImagePolicy::Placeholder
+                                                    && let Some(image) = st.standalone_image_node(child_id)
+                                                {
+                                                    let title = image
+                                                        .title
+                                                        .filter(|t| !t.trim().is_empty());
+                                                    let edit_input =
+                                                        st.active_image_caption_edit(child_id);
+                                                    if title.is_some() || edit_input.is_some() {
+                                                        let frame = st.frame.borrow();
+                                                        let atom_width = frame
+                                                            .leaf(child_id)
+                                                            .and_then(|leaf| leaf.atom_bounds(0))
+                                                            .map(|atom| atom.size.width.min(col_w))
+                                                            .filter(|&w| w > px(0.));
+                                                        let override_width = st
+                                                            .active_image_override()
+                                                            .filter(|ov| {
+                                                                ov.block == child_id && ov.offset == 0
+                                                            })
+                                                            .map(|ov| ov.width.min(col_w));
+                                                        let image_width = override_width
+                                                            .or(atom_width)
+                                                            .or_else(|| {
+                                                                image.width.map(|w| {
+                                                                    w.to_pixels(
+                                                                        col_w.into(),
+                                                                        window.rem_size(),
+                                                                    )
+                                                                    .min(col_w)
+                                                                })
+                                                            })
+                                                            .unwrap_or(col_w);
+                                                        let interactive = (!st.is_readonly())
+                                                            .then(|| (self.state.clone(), child_id));
+                                                        render_standalone_image_caption(
+                                                            title,
+                                                            edit_input,
+                                                            image_width,
+                                                            col_w,
+                                                            body_font,
+                                                            theme.tokens.colors.muted_foreground,
+                                                            theme.tokens.colors.primary,
+                                                            interactive,
+                                                        )
+                                                    } else {
+                                                        None
+                                                    }
+                                                } else {
+                                                    None
+                                                }
+                                            };
+                                            if let Some(caption) = caption {
+                                                div()
+                                                    .w_full()
+                                                    .child(rendered)
+                                                    .child(caption)
+                                                    .into_any_element()
+                                            } else {
+                                                rendered
+                                            }
+                                        }
+                                    },
+                                );
+                                let child_dragged = dragged_blocks.contains(&child_id);
+                                let c_extra_gap = if is_invisible_node(inner_node) {
+                                    px(0.)
+                                } else if let Some(next_node) = inner_nodes[c_ix + 1..]
+                                    .iter()
+                                    .find(|n| !is_invisible_node(n))
+                                {
+                                    container_extra_gap(
+                                        is_container_node(inner_node),
+                                        matches!(inner_node, BlockNode::Heading { .. }),
+                                        is_container_node(next_node),
+                                        matches!(next_node, BlockNode::Heading { .. }),
+                                    )
+                                } else {
+                                    px(0.)
+                                };
+                                col_children.push(
+                                    div()
+                                        .w_full()
+                                        .min_w_0()
+                                        .when(child_dragged, |d| d.opacity(drag_source_opacity))
+                                        .when(c_extra_gap > px(0.), |d| d.pb(c_extra_gap))
+                                        .child(rendered_child)
+                                        .into_any_element(),
+                                );
+                            }
+                            let col_bounds_map = column_bounds.clone();
+                            let col_el = div()
+                                .id(("editor-col", col_id.as_u64() as usize))
+                                .relative()
+                                .min_w_0()
+                                .when(stacked, |d| d.w_full())
+                                .when(!stacked, |d| d.w(col_w).flex_shrink_0())
+                                .flex()
+                                .flex_col()
+                                .children(col_children)
+                                .child(
+                                    canvas(
+                                        move |area, _, _| {
+                                            col_bounds_map
+                                                .lock()
+                                                .expect("column bounds")
+                                                .insert(col_id, area);
+                                        },
+                                        |_, _, _, _| {},
+                                    )
+                                    .absolute()
+                                    .inset_0(),
+                                )
+                                .into_any_element();
+                            row_items.push(col_el);
+                            if !stacked && col_ix + 1 < col_ids.len() {
+                                let left_col = col_id;
+                                let right_col = col_ids[col_ix + 1];
+                                let active_divider = resizing_pair == Some((left_col, right_col));
+                                let resize_state = self.state.clone();
+                                let divider_color = if active_divider {
+                                    theme.tokens.colors.primary
+                                } else {
+                                    theme.tokens.colors.border.opacity(0.0)
+                                };
+                                let hover_color = theme.tokens.colors.primary.opacity(0.55);
+                                let divider = div()
+                                    .id(("editor-col-divider", left_col.as_u64() as usize))
+                                    .w(gutter)
+                                    .self_stretch()
+                                    .flex_shrink_0()
+                                    .flex()
+                                    .justify_center()
+                                    .py(px(2.))
+                                    .when(!readonly, |d| {
+                                        d.cursor(CursorStyle::ResizeLeftRight)
+                                            .group("col-divider")
+                                            .on_mouse_down(
+                                                MouseButton::Left,
+                                                move |event, _, cx| {
+                                                    cx.stop_propagation();
+                                                    resize_state.update(cx, |state, cx| {
+                                                        if event.click_count >= 2 {
+                                                            state.equalize_columns(block_id, cx);
+                                                        } else {
+                                                            state.start_column_resize(
+                                                                block_id,
+                                                                left_col,
+                                                                right_col,
+                                                                event.position.x,
+                                                                usable_w,
+                                                                cx,
+                                                            );
+                                                        }
+                                                    });
+                                                },
+                                            )
+                                    })
+                                    .child(
+                                        div()
+                                            .w(px(2.5))
+                                            .h_full()
+                                            .min_h(px(24.))
+                                            .rounded(px(2.))
+                                            .bg(divider_color)
+                                            .when(!readonly && !active_divider, |bar| {
+                                                bar.group_hover("col-divider", |s| {
+                                                    s.bg(hover_color)
+                                                })
+                                            }),
+                                    )
+                                    .into_any_element();
+                                row_items.push(divider);
+                            }
+                        }
+                        let cols_bounds_map = columns_bounds.clone();
+                        div()
+                            .id(("editor-columns", block_id.as_u64() as usize))
+                            .relative()
+                            .w_full()
+                            .min_w_0()
+                            .flex()
+                            .when(stacked, |d| d.flex_col().gap(px(12.)))
+                            .when(!stacked, |d| d.flex_row().items_stretch())
+                            .children(row_items)
+                            .child(
+                                canvas(
+                                    move |area, _, _| {
+                                        cols_bounds_map
+                                            .lock()
+                                            .expect("columns bounds")
+                                            .insert(block_id, area);
+                                    },
+                                    |_, _, _, _| {},
+                                )
+                                .absolute()
+                                .inset_0(),
+                            )
+                            .into_any_element()
+                    }
                     (
                         items_slice,
                         BlockNode::List {
@@ -2187,19 +2616,23 @@ impl RenderOnce for BlockEditor {
                             .map(|handle| handle.bounds())
                             .filter(|bounds| !bounds.is_empty());
                         window.with_content_mask(viewport.map(|bounds| ContentMask { bounds }), |window| {
-                            window.paint_quad(fill(line, colors.primary).corner_radii(px(1.)));
-                            let dot = Bounds::new(
-                                point(line.left() - px(4.), line.center().y - px(4.)),
-                                size(px(8.), px(8.)),
-                            );
-                            window.paint_quad(gpui::quad(
-                                dot,
-                                px(4.),
-                                colors.surface,
-                                px(1.5),
-                                colors.primary,
-                                gpui::BorderStyle::Solid,
-                            ));
+                            if line.size.height > line.size.width {
+                                window.paint_quad(fill(line, colors.primary).corner_radii(px(2.)));
+                            } else {
+                                window.paint_quad(fill(line, colors.primary).corner_radii(px(1.)));
+                                let dot = Bounds::new(
+                                    point(line.left() - px(4.), line.center().y - px(4.)),
+                                    size(px(8.), px(8.)),
+                                );
+                                window.paint_quad(gpui::quad(
+                                    dot,
+                                    px(4.),
+                                    colors.surface,
+                                    px(1.5),
+                                    colors.primary,
+                                    gpui::BorderStyle::Solid,
+                                ));
+                            }
                         });
                     },
                 )
@@ -2435,6 +2868,8 @@ impl RenderOnce for BlockEditor {
                 fold_bounds,
                 fold_body_bounds,
                 table_viewports,
+                columns_bounds,
+                column_bounds,
                 html_tables,
                 code_preview_bounds,
                 padding: root_style.padding,
@@ -2458,6 +2893,8 @@ struct EditorRoot {
     fold_bounds: AtomBounds,
     fold_body_bounds: AtomBounds,
     table_viewports: AtomBounds,
+    columns_bounds: AtomBounds,
+    column_bounds: AtomBounds,
     html_tables: super::html_table::Layouts,
     code_preview_bounds: BoundsMap,
     snapshot: Rc<Snapshot>,
@@ -2689,6 +3126,12 @@ impl Element for EditorRoot {
                 let html_tables = self.html_tables.lock().expect("HTML table geometry");
                 if !html_tables.is_empty() {
                     frame.layout_html_tables(&html_tables);
+                }
+                let cols_bounds = self.columns_bounds.lock().expect("columns bounds");
+                let col_bounds = self.column_bounds.lock().expect("column bounds");
+                if !cols_bounds.is_empty() || !col_bounds.is_empty() {
+                    let state = self.state.read(cx);
+                    frame.layout_columns(&state.model.doc, &cols_bounds, &col_bounds);
                 }
             }
             let state = self.state.read(cx);
@@ -2969,6 +3412,12 @@ impl Element for EditorRoot {
             // A host gutter or outer blank-space marquee sits outside the editor.
             // Continue tracking in capture phase so pointer movement anywhere works.
             if phase == DispatchPhase::Capture && event.pressed_button == Some(MouseButton::Left) {
+                if entity.read(cx).is_column_resizing() {
+                    if entity.update(cx, |state, cx| state.move_column_resize(event.position, cx)) {
+                        window.refresh();
+                    }
+                    return;
+                }
                 if entity.read(cx).is_image_resizing() {
                     if entity.update(cx, |state, cx| state.move_image_resize(event.position, cx)) {
                         window.refresh();
@@ -3024,7 +3473,8 @@ impl Element for EditorRoot {
                 return;
             }
             entity.update(cx, |state, cx| {
-                if state.move_image_resize(event.position, cx)
+                if state.move_column_resize(event.position, cx)
+                    || state.move_image_resize(event.position, cx)
                     || state.is_block_dragging()
                     || state.has_marquee()
                 {
@@ -3477,6 +3927,11 @@ impl Element for EditorRoot {
                     window.refresh();
                 });
             }
+            if phase == DispatchPhase::Capture && entity.read(cx).is_column_resizing() {
+                entity.update(cx, |state, cx| {
+                    state.finish_column_resize(cx);
+                });
+            }
             if phase == DispatchPhase::Capture && entity.read(cx).is_image_resizing() {
                 entity.update(cx, |state, cx| {
                     state.finish_image_resize(event.position, cx);
@@ -3489,6 +3944,7 @@ impl Element for EditorRoot {
             }
             if phase == DispatchPhase::Bubble {
                 entity.update(cx, |state, cx| {
+                    state.finish_column_resize(cx);
                     state.finish_image_resize(event.position, cx);
                     state.finish_table_line_drag(cx);
                     let was_dragging = std::mem::take(&mut state.dragging);
