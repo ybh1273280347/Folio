@@ -272,11 +272,19 @@ impl ChatPane {
                                                         div()
                                                             .flex_shrink_0()
                                                             .w(typo.sm * 6.8)
+                                                            .whitespace_nowrap()
                                                             .text_color(gpui_kit::rgb(palette.muted))
                                                             .child(timestamp),
                                                     )
-                                                    .child(div().min_w_0().flex_1().text_ellipsis()
-                                                        .child(turn.preview.clone()))
+                                                    .child(
+                                                        div()
+                                                            .min_w_0()
+                                                            .flex_1()
+                                                            .whitespace_nowrap()
+                                                            .overflow_hidden()
+                                                            .text_ellipsis()
+                                                            .child(turn.preview.clone()),
+                                                    )
                                                     .on_click(cx.listener(move |pane, _, _, cx| {
                                                         pane.turn_navigation_open = false;
                                                         pane.smooth_scroll_to_item(item, cx);
