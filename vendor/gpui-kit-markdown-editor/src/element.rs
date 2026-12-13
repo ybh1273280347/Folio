@@ -4004,12 +4004,15 @@ impl Element for EditorRoot {
                 window.paint_quad(fill(target_bounds, colors.surface.opacity(0.62 * remaining)));
             }
             let line_dragging = state_ref.table_line_drag.as_ref().is_some_and(|d| d.active);
+            let grip_hover = state_ref.grip_hover;
             let _ = state_ref;
             for handle in &prepaint.table_add_handles {
                 window.set_cursor_style(CursorStyle::PointingHand, handle);
             }
             if line_dragging {
-                window.set_cursor_style(CursorStyle::ClosedHand, &prepaint.hitbox);
+                window.set_cursor_style(CursorStyle::ClosedHand, &prepaint.grip_hitbox);
+            } else if grip_hover {
+                window.set_cursor_style(CursorStyle::OpenHand, &prepaint.grip_hitbox);
             }
         }
         if !dragging_block && let Some(area) = selected_area {

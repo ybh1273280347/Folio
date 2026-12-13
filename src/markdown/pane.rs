@@ -5716,11 +5716,17 @@ impl MarkdownPane {
         let inner_col_handle = target
             .column_bounds
             .filter(|col_b| target.in_column && (col_b.left() - content.left()).abs() >= px(8.));
-        let rel_x = match inner_col_handle {
-            Some(col_b) => (col_b.left() - pane_origin.x - px(22.)).max(px(4.)),
-            None => (content.left() - pane_origin.x - px(46.)).max(px(4.)),
+        let anchor_left = match inner_col_handle {
+            Some(col_b) => col_b.left() - pane_origin.x,
+            None => content.left() - pane_origin.x,
         };
-        let rel_y = target.first_line_bounds.top() - pane_origin.y + px(1.);
+        let block_top = target.first_line_bounds.top() - pane_origin.y;
+        let (rel_x, rel_y, show_badge) = left_block_handle_layout(
+            anchor_left,
+            block_top,
+            target.kind == BlockKind::Table,
+            inner_col_handle.is_some(),
+        );
         if rel_y < px(-12.) || rel_y > pane_size.height - px(12.) {
             return Vec::new();
         }
@@ -5746,7 +5752,7 @@ impl MarkdownPane {
             .when(open_menu.is_some(), |s| s.bg(rgb(0xeef4fb)))
             .hover(|s| s.bg(rgb(0xeef4fb)))
             .active(|s| s.bg(rgb(0xdde9f6)))
-            .when(inner_col_handle.is_none(), |handle| {
+            .when(show_badge, |handle| {
                 handle.child(div().w(px(16.)).flex().justify_center().child(badge_el))
             })
             .when(!is_footnote, |handle| {
@@ -7107,6 +7113,54 @@ mod tests {
             .unwrap();
         assert_eq!(editable.source(), "hello world");
         assert!(!editable.active_marks().has(MarkKind::Color));
+    }
+
+    #[test]
+    fn table_block_handle_clears_first_row_and_row_grip() {
+        use gpui_kit::px;
+        // Wide gutter: full handle sits strictly left of the row-grip hitbox [anchor - 12, anchor - 2].
+        let (x, y, badge) = super::left_block_handle_layout(px(80.), px(100.), true, false);
+        assert!(badge);
+        assert_eq!(y, px(101.));
+        assert!(x + px(42.) <= px(80.) - px(14.));
+
+        // Medium gutter: compact grip-only handle still clears row-grip hitbox.
+        let (x, y, badge) = super::left_block_handle_layout(px(44.), px(100.), true, false);
+        assert!(!badge);
+        assert_eq!(y, px(101.));
+        assert!(x + px(24.) <= px(44.) - px(14.));
+
+        // Narrow gutter (standard 24px padding): handle moves above the table top-left corner
+        // so it never overlaps the row grip or the first row cells.
+        let (x, y, badge) = super::left_block_handle_layout(px(24.), px(100.), true, false);
+        assert!(badge);
+        assert_eq!(x, px(22.));
+        assert!(y + px(24.) <= px(100.));
+    }
+}
+
+/// Place the left block gutter handle without overlapping table row-grip hitboxes or the first row.
+fn left_block_handle_layout(
+    anchor_left: Pixels,
+    block_top: Pixels,
+    is_table: bool,
+    is_inner_col: bool,
+) -> (Pixels, Pixels, bool) {
+    let right_clearance = if is_table { px(14.) } else { px(4.) };
+    let safe_right = anchor_left - right_clearance;
+    let inline_top = block_top + px(1.);
+    if !is_inner_col && safe_right >= px(46.) {
+        (safe_right - px(42.), inline_top, true)
+    } else if safe_right >= px(28.) {
+        (safe_right - px(24.), inline_top, false)
+    } else if is_table {
+        (
+            (anchor_left - px(2.)).max(px(4.)),
+            (block_top - px(24.)).max(px(2.)),
+            !is_inner_col,
+        )
+    } else {
+        (px(4.), inline_top, false)
     }
 }
 
