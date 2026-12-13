@@ -82,6 +82,7 @@ pub(crate) const CANVAS_RADIUS: f32 = 10.0;
 const SIDEBAR_MIN_WIDTH: f32 = 170.0;
 const SIDEBAR_MAX_WIDTH: f32 = 520.0;
 const SIDEBAR_COLLAPSE_THRESHOLD: f32 = 110.0;
+const RIGHT_PANEL_COLLAPSE_OFFSET: f32 = SIDEBAR_MIN_WIDTH - SIDEBAR_COLLAPSE_THRESHOLD;
 const SIDEBAR_PEEK_OPEN_DELAY_MS: u64 = 70;
 const SIDEBAR_PEEK_CLOSE_DELAY_MS: u64 = 130;
 const NETWORK_REAP_INTERVAL: Duration = Duration::from_secs(15);
@@ -292,6 +293,8 @@ pub struct Workspace {
     right_panel: RightPanel,
     sidebar_drag: Option<SidebarDragState>,
     sidebar_collapse_from_w: Option<f32>,
+    right_panel_drag: Option<SidebarDragState>,
+    right_panel_collapse_from_w: Option<f32>,
     sidebar_peek_open: bool,
     sidebar_peek_trigger_hovered: bool,
     sidebar_peek_bridge_hovered: bool,
@@ -299,7 +302,6 @@ pub struct Workspace {
     sidebar_peek_close_scheduled: bool,
     sidebar_peek_locked_cached: bool,
     sidebar_peek_timer: Task<()>,
-    right_panel_drag: Option<(f32, f32)>,
     log_drag: Option<(f32, f32)>,
     resize_save_task: Task<()>,
     last_network_reap: Instant,
@@ -445,6 +447,8 @@ impl Workspace {
             right_panel,
             sidebar_drag: None,
             sidebar_collapse_from_w: None,
+            right_panel_drag: None,
+            right_panel_collapse_from_w: None,
             sidebar_peek_open: false,
             sidebar_peek_trigger_hovered: false,
             sidebar_peek_bridge_hovered: false,
@@ -452,7 +456,6 @@ impl Workspace {
             sidebar_peek_close_scheduled: false,
             sidebar_peek_locked_cached: false,
             sidebar_peek_timer: Task::ready(()),
-            right_panel_drag: None,
             log_drag: None,
             resize_save_task: Task::ready(()),
             last_network_reap: Instant::now(),
@@ -631,6 +634,18 @@ impl Workspace {
             self.dismiss_sidebar_peek(cx);
             self.persist_settings(cx);
             cx.notify();
+        }
+    }
+
+    fn finish_right_panel_drag(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(drag) = self.right_panel_drag.take() else {
+            return;
+        };
+        if drag.will_collapse {
+            self.right_panel_collapse_from_w = Some(*TERMINAL_PANEL_WIDTH.start());
+            self.settings.terminal.panel_width = drag.start_w;
+            self.close_right_panel(window, cx);
+            self.persist_settings(cx);
         }
     }
 
@@ -975,6 +990,9 @@ impl Render for Workspace {
         if self.sidebar_drag.is_some() && !cx.has_active_drag() {
             self.finish_sidebar_drag(cx);
         }
+        if self.right_panel_drag.is_some() && !cx.has_active_drag() {
+            self.finish_right_panel_drag(window, cx);
+        }
         let peek_locked = self.sidebar_peek_locked(window, cx);
         self.sidebar_peek_locked_cached = peek_locked;
         if self.sidebar_peek_open {
@@ -990,6 +1008,7 @@ impl Render for Workspace {
         let resize_app = cx.entity();
         let sidebar_visible = self.is_sidebar_open();
         let sidebar_will_collapse = self.sidebar_drag.is_some_and(|drag| drag.will_collapse);
+        let right_will_collapse = self.right_panel_drag.is_some_and(|drag| drag.will_collapse);
         let sidebar_target_w = self
             .settings
             .sidebar_width
@@ -1002,13 +1021,14 @@ impl Render for Workspace {
         } else {
             Transition::new(Duration::from_millis(240)).easing(Easing::Ease)
         };
-        let right_duration_ms = if !right_panel_visible && self.right_panel.snaps_closed() {
-            0
+        let right_policy = if !right_panel_visible && self.right_panel.snaps_closed() {
+            Transition::new(Duration::from_millis(0)).easing(Easing::Ease)
+        } else if !right_panel_visible && self.right_panel_collapse_from_w.is_some() {
+            Transition::new(Duration::from_millis(180)).easing(Easing::EaseOut)
         } else {
-            (200.0 + right_target_w * 0.16).clamp(240.0, 320.0) as u64
+            let right_duration_ms = (200.0 + right_target_w * 0.16).clamp(240.0, 320.0) as u64;
+            Transition::new(Duration::from_millis(right_duration_ms)).easing(Easing::Ease)
         };
-        let right_policy =
-            Transition::new(Duration::from_millis(right_duration_ms)).easing(Easing::Ease);
 
         let sidebar_progress = transition_with_status(
             "workspace-left-sidebar-motion",
@@ -1063,11 +1083,26 @@ impl Render for Workspace {
         )
         .value
         .clamp(0.0, 1.0);
+        if right_panel_visible || right_progress <= 0.001 {
+            self.right_panel_collapse_from_w = None;
+        }
         let right_rendered = right_panel_visible || right_progress > 0.001;
+        let right_anim_w = if !right_panel_visible {
+            self.right_panel_collapse_from_w.unwrap_or(right_target_w)
+        } else {
+            right_target_w
+        };
         let right_now_w = if right_panel_visible && self.right_panel.is_maximized() {
             0.0
         } else {
-            right_target_w * right_progress
+            right_anim_w * right_progress
+        };
+        let right_drag_opacity = if right_will_collapse {
+            0.45
+        } else if !right_panel_visible && self.right_panel_collapse_from_w.is_some() {
+            0.45 * right_progress
+        } else {
+            1.0
         };
         let log_open = self.build.panel_visibility().logs;
         let log_target_w = self.settings.log_width.clamp(220., 700.);
@@ -1253,20 +1288,40 @@ impl Render for Workspace {
                 .min_h_0()
                 .on_drag_move(cx.listener(
                     |app, event: &DragMoveEvent<RightPanelResizeDrag>, _, cx| {
-                        let Some((start_x, start_w)) = app.right_panel_drag else {
+                        let Some(drag) = app.right_panel_drag.as_mut() else {
                             return;
                         };
-                        let delta = f32::from(event.event.position.x) - start_x;
-                        let next_w = (start_w - delta)
-                            .clamp(*TERMINAL_PANEL_WIDTH.start(), *TERMINAL_PANEL_WIDTH.end())
-                            .round();
-                        if (app.settings.terminal.panel_width - next_w).abs() >= 1.0 {
-                            app.settings.terminal.panel_width = next_w;
-                            app.schedule_resize_save(cx);
-                            cx.notify();
+                        let delta = f32::from(event.event.position.x) - drag.start_x;
+                        let raw_w = drag.start_w - delta;
+                        let min_w = *TERMINAL_PANEL_WIDTH.start();
+                        let max_w = *TERMINAL_PANEL_WIDTH.end();
+                        let collapse_threshold = min_w - RIGHT_PANEL_COLLAPSE_OFFSET;
+                        if raw_w < collapse_threshold {
+                            let changed = !drag.will_collapse;
+                            drag.will_collapse = true;
+                            if (app.settings.terminal.panel_width - min_w).abs() >= 1.0 {
+                                app.settings.terminal.panel_width = min_w;
+                                cx.notify();
+                            } else if changed {
+                                cx.notify();
+                            }
+                        } else {
+                            let was_collapsing = drag.will_collapse;
+                            drag.will_collapse = false;
+                            let next_w = raw_w.clamp(min_w, max_w).round();
+                            if (app.settings.terminal.panel_width - next_w).abs() >= 1.0 {
+                                app.settings.terminal.panel_width = next_w;
+                                app.schedule_resize_save(cx);
+                                cx.notify();
+                            } else if was_collapsing {
+                                cx.notify();
+                            }
                         }
                     },
                 ))
+                .on_drop(cx.listener(|app, _: &RightPanelResizeDrag, window, cx| {
+                    app.finish_right_panel_drag(window, cx);
+                }))
                 .child(
                     div()
                         .flex()
@@ -1284,13 +1339,18 @@ impl Render for Workspace {
                             .h_full()
                             .flex_shrink_0()
                             .when(right_progress < 0.999, |p| p.overflow_hidden())
+                            .when(right_drag_opacity < 0.999, |p| p.opacity(right_drag_opacity))
                             .child(
                                 div()
                                     .relative()
-                                    .w(px(right_target_w))
+                                    .w(px(right_anim_w))
                                     .h_full()
                                     .when(!zen_mode, |wrap| wrap.pl(px(CANVAS_GUTTER)))
-                                    .opacity(0.6 + 0.4 * right_progress)
+                                    .when(
+                                        !right_will_collapse
+                                            && self.right_panel_collapse_from_w.is_none(),
+                                        |p| p.opacity(0.6 + 0.4 * right_progress),
+                                    )
                                     .children(right_panel_content),
                             )
                             .when(right_panel_visible && right_progress >= 0.999, |panel| {
@@ -1301,10 +1361,18 @@ impl Render for Workspace {
                                         .on_drag(RightPanelResizeDrag, move |_, _, window, cx| {
                                             let start_x = f32::from(window.mouse_position().x);
                                             drag_app.update(cx, |app, _| {
-                                                app.right_panel_drag = Some((
+                                                app.right_panel_drag = Some(SidebarDragState {
                                                     start_x,
-                                                    app.settings.terminal.panel_width,
-                                                ));
+                                                    start_w: app
+                                                        .settings
+                                                        .terminal
+                                                        .panel_width
+                                                        .clamp(
+                                                            *TERMINAL_PANEL_WIDTH.start(),
+                                                            *TERMINAL_PANEL_WIDTH.end(),
+                                                        ),
+                                                    will_collapse: false,
+                                                });
                                             });
                                             cx.new(|_| RightPanelResizeDrag)
                                         }),
