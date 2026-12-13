@@ -39,29 +39,31 @@ struct TreeDropHover {
     started: Instant,
 }
 
-/// Shared-layout pill for one highlighted tree row: the target bounds move as a
-/// whole, so the pill slides between rows instead of jumping.
-struct TreeRowSelection {
+/// Shared-layout pill for one highlighted control: the target bounds move as a
+/// whole, so the pill slides between controls instead of jumping.
+struct SlidingSelection {
     selected: String,
     target: Bounds<Pixels>,
     motion: Option<(Instant, Bounds<Pixels>)>,
 }
 
-impl TreeRowSelection {
+impl SlidingSelection {
     fn bounds_at(&self, now: Instant) -> Bounds<Pixels> {
         crate::ui::selection_bounds_at(self.target, self.motion, now)
     }
 }
 
-/// Paint one animated selection pill behind the tree rows.
+/// Paint one animated selection pill behind its sibling controls.
 ///
-/// `target` is written during layout by the highlighted row; this canvas paints
-/// after layout, so it always reads the current frame's row bounds.
-fn tree_selection_layer(
+/// `target` is written during layout by the highlighted control; this canvas
+/// paints after layout, so it always reads the current frame's bounds.
+fn sliding_selection_layer(
     target: Rc<Cell<Option<Bounds<Pixels>>>>,
-    state: Rc<RefCell<Option<TreeRowSelection>>>,
+    state: Rc<RefCell<Option<SlidingSelection>>>,
     selected: String,
     color: Rgba,
+    radius: f32,
+    lift: bool,
     enabled: bool,
 ) -> AnyElement {
     canvas(
@@ -88,16 +90,24 @@ fn tree_selection_layer(
                     None
                 }
             });
-            let next = TreeRowSelection { selected, target, motion };
+            let next = SlidingSelection { selected, target, motion };
             let mut bounds = next.bounds_at(now);
             bounds.origin += row.origin;
             if next.motion.is_some() {
                 window.request_animation_frame();
             }
             *slot = Some(next);
+            let radii = Corners::all(px(radius));
+            if lift {
+                window.paint_drop_shadows(
+                    bounds,
+                    radii,
+                    &[BoxShadow::new(px(0.), px(1.), hsla(0., 0., 0., 0.06)).blur_radius(px(2.))],
+                );
+            }
             window.paint_quad(quad(
                 bounds,
-                Corners::all(px(6.)),
+                radii,
                 color,
                 px(0.),
                 transparent_black(),
@@ -144,8 +154,9 @@ pub(super) struct FileTree {
     focused_folder: Option<String>,
     focused_file: Option<String>,
     selected_files: BTreeSet<String>,
-    folder_selection: Rc<RefCell<Option<TreeRowSelection>>>,
-    file_selection: Rc<RefCell<Option<TreeRowSelection>>>,
+    folder_selection: Rc<RefCell<Option<SlidingSelection>>>,
+    file_selection: Rc<RefCell<Option<SlidingSelection>>>,
+    rail_selection: Rc<RefCell<Option<SlidingSelection>>>,
     tree_row_bounds: Arc<Mutex<BTreeMap<String, (bool, Bounds<Pixels>)>>>,
     tree_drag: Option<TreeSelectionDrag>,
     trash_bounds: Arc<Mutex<Option<Bounds<Pixels>>>>,
@@ -192,6 +203,7 @@ impl FileTree {
             selected_files: BTreeSet::new(),
             folder_selection: Rc::default(),
             file_selection: Rc::default(),
+            rail_selection: Rc::default(),
             tree_row_bounds: Arc::new(Mutex::new(BTreeMap::new())),
             tree_drag: None,
             trash_bounds: Arc::new(Mutex::new(None)),
@@ -1446,7 +1458,23 @@ impl Workspace {
         let light_island_lift = !palette.is_dark();
         let accent = gpui_kit::rgb(palette.accent);
 
-        let rail_btn = |id: &'static str, icon: IconName, active: bool, indicator: bool| {
+        // The rail's view icons are one selection set: the pill follows whichever
+        // view owns the document area and slides between them.
+        let rail_view = if self.graph.is_open() {
+            Some("rail-graph-view")
+        } else if self.database.is_open() {
+            Some("rail-database-view")
+        } else if is_loose {
+            Some("rail-loose-files")
+        } else if is_default {
+            Some("rail-default-space")
+        } else {
+            None
+        };
+        let view_bounds: Rc<Cell<Option<Bounds<Pixels>>>> = Rc::default();
+
+        let rail_btn = |id: &'static str, icon: IconName, active: bool, indicator: bool, own_bg: bool| {
+            let is_view = rail_view == Some(id);
             div()
                 .id(id)
                 .relative()
@@ -1457,7 +1485,7 @@ impl Workspace {
                 .justify_center()
                 .cursor_pointer()
                 .text_color(if active { text } else { muted })
-                .when(active, |btn| {
+                .when(active && own_bg, |btn| {
                     btn.bg(active_bg).when(light_island_lift, |btn| {
                         btn.shadow(vec![
                             BoxShadow::new(px(0.), px(1.), hsla(0., 0., 0., 0.06))
@@ -1477,6 +1505,14 @@ impl Workspace {
                             .w(px(2.5))
                             .rounded_full()
                             .bg(accent),
+                    )
+                })
+                .when(is_view, |btn| {
+                    let bounds = view_bounds.clone();
+                    btn.child(
+                        canvas(move |area, _, _| bounds.set(Some(area)), |_, _, _, _| {})
+                            .absolute()
+                            .inset_0(),
                     )
                 })
                 .child(crate::ui::icon(icon).size(px(17.)))
@@ -1515,6 +1551,7 @@ impl Workspace {
             },
             sidebar_visible && !trash_open,
             false,
+            true,
         )
         .tooltip(move |window, cx| {
             gpui_kit::component::tooltip::Tooltip::new(sidebar_tip.clone()).build(window, cx)
@@ -1536,7 +1573,7 @@ impl Workspace {
             }
         }));
 
-        let default_space_btn = rail_btn("rail-default-space", IconName::NotebookPen, is_default, true)
+        let default_space_btn = rail_btn("rail-default-space", IconName::NotebookPen, rail_view == Some("rail-default-space"), true, false)
             .tooltip(|window, cx| {
                 gpui_kit::component::tooltip::Tooltip::new(
                     crate::i18n::workspace::DEFAULT_SPACE.get(),
@@ -1576,7 +1613,7 @@ impl Workspace {
         } else {
             loose_count.to_string()
         };
-        let loose_files_btn = rail_btn("rail-loose-files", IconName::Files, is_loose, true)
+        let loose_files_btn = rail_btn("rail-loose-files", IconName::Files, rail_view == Some("rail-loose-files"), true, false)
             .when(loose_count > 0, |btn| {
                 btn.child(
                     div()
@@ -1632,7 +1669,7 @@ impl Workspace {
                 }
             }));
 
-        let open_file_btn = rail_btn("rail-open-file", IconName::FolderOpen, false, false)
+        let open_file_btn = rail_btn("rail-open-file", IconName::FolderOpen, false, false, true)
             .tooltip(move |window, cx| {
                 gpui_kit::component::tooltip::Tooltip::new(open_file_tip.clone()).build(window, cx)
             })
@@ -1640,7 +1677,7 @@ impl Workspace {
                 app.open_file_dialog(window, cx);
             }));
 
-        let zen_btn = rail_btn("rail-zen-mode", IconName::Maximize2, false, false)
+        let zen_btn = rail_btn("rail-zen-mode", IconName::Maximize2, false, false, true)
             .tooltip(move |window, cx| {
                 gpui_kit::component::tooltip::Tooltip::new(zen_tip.clone()).build(window, cx)
             })
@@ -1648,7 +1685,7 @@ impl Workspace {
                 app.toggle_zen_mode(window, cx);
             }));
 
-        let graph_btn = rail_btn("rail-graph-view", IconName::ChartNetwork, self.graph.is_open(), false)
+        let graph_btn = rail_btn("rail-graph-view", IconName::ChartNetwork, rail_view == Some("rail-graph-view"), false, false)
             .tooltip(|window, cx| {
                 gpui_kit::component::tooltip::Tooltip::new(
                     crate::i18n::graph::TOOLTIP_OPEN_GRAPH.get(),
@@ -1659,7 +1696,7 @@ impl Workspace {
                 app.toggle_graph(window, cx);
             }));
 
-        let database_btn = rail_btn("rail-database-view", IconName::Table2, self.database.is_open(), false)
+        let database_btn = rail_btn("rail-database-view", IconName::Table2, rail_view == Some("rail-database-view"), false, false)
             .tooltip(|window, cx| {
                 gpui_kit::component::tooltip::Tooltip::new(
                     crate::i18n::database::TOOLTIP_OPEN_PROJECT_DB.get(),
@@ -1755,7 +1792,7 @@ impl Workspace {
                 app.delete_folder(&dragged.0, window, cx);
             }));
 
-        let prefs_btn = rail_btn("preferences", IconName::Settings, self.show_preferences, false)
+        let prefs_btn = rail_btn("preferences", IconName::Settings, self.show_preferences, false, true)
             .tooltip(|window, cx| {
                 gpui_kit::component::tooltip::Tooltip::new(
                     crate::i18n::workspace::SETTINGS_LABEL.get(),
@@ -1766,6 +1803,17 @@ impl Workspace {
                 app.open_preferences(false, window, cx);
             }));
 
+        let rail_pill = rail_view.map(|selected| {
+            sliding_selection_layer(
+                view_bounds.clone(),
+                self.tree.rail_selection.clone(),
+                selected.to_owned(),
+                active_bg,
+                7.,
+                light_island_lift,
+                true,
+            )
+        });
         div()
             .id("activity-rail")
             .w(px(super::RAIL_WIDTH))
@@ -1779,10 +1827,12 @@ impl Workspace {
             .bg(palette.island_canvas())
             .child(
                 div()
+                    .relative()
                     .flex()
                     .flex_col()
                     .items_center()
                     .gap_1()
+                    .children(rail_pill)
                     .child(toggle_sidebar_btn)
                     .child(default_space_btn)
                     .child(loose_files_btn)
@@ -2683,22 +2733,26 @@ impl Workspace {
         let pill_color = gpui_kit::rgb(drag_palette.selection);
         let folder_pill = self.tree.focused_folder.clone().map(|selected| {
             let enabled = !inside_moving_fold(&selected);
-            tree_selection_layer(
+            sliding_selection_layer(
                 folder_bounds.clone(),
                 self.tree.folder_selection.clone(),
                 selected,
                 pill_color,
+                6.,
+                false,
                 enabled,
             )
         });
         let active_path = self.documents.active().to_owned();
         let file_pill = (!active_path.is_empty()).then(|| {
             let enabled = !inside_moving_fold(&active_path);
-            tree_selection_layer(
+            sliding_selection_layer(
                 file_bounds.clone(),
                 self.tree.file_selection.clone(),
                 active_path,
                 pill_color,
+                6.,
+                false,
                 enabled,
             )
         });
