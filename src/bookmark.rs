@@ -985,7 +985,7 @@ impl LoopbackWs {
 #[derive(Clone, Debug)]
 pub enum BookmarkEvent {
     Updated,
-    WriteBack { block: BlockId, body: String },
+    WriteBack { block: BlockId, url: String, body: String },
 }
 
 #[derive(Clone, Debug)]
@@ -1187,6 +1187,7 @@ impl BookmarkRenderer {
                 {
                     cx.emit(BookmarkEvent::WriteBack {
                         block,
+                        url: normalized_url.clone(),
                         body: fetched.data.serialize(),
                     });
                 }

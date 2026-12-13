@@ -1461,8 +1461,9 @@ impl MarkdownPane {
                     pane.visual_editor.update(cx, |_, cx| cx.notify());
                     cx.notify();
                 }
-                BookmarkEvent::WriteBack { block, body } => {
+                BookmarkEvent::WriteBack { block, url, body } => {
                     let block = *block;
+                    let url = url.clone();
                     let body = body.clone();
                     pane.visual_editor.update(cx, |editor, cx| {
                         let is_bookmark = editor
@@ -1472,6 +1473,10 @@ impl MarkdownPane {
                             .is_some_and(|b| {
                                 b.code_language()
                                     .is_some_and(|l| l.eq_ignore_ascii_case("bookmark"))
+                                    && b.text().is_some_and(|code| {
+                                        crate::bookmark::normalize_bookmark_url(code)
+                                            .is_some_and(|current| current == url)
+                                    })
                             });
                         if is_bookmark {
                             editor.replace_plain_block_text(block, body, cx);
@@ -1487,8 +1492,9 @@ impl MarkdownPane {
                     pane.visual_editor.update(cx, |_, cx| cx.notify());
                     cx.notify();
                 }
-                TweetEvent::WriteBack { block, body } => {
+                TweetEvent::WriteBack { block, url, body } => {
                     let block = *block;
+                    let url = url.clone();
                     let body = body.clone();
                     pane.visual_editor.update(cx, |editor, cx| {
                         let is_tweet = editor
@@ -1498,6 +1504,10 @@ impl MarkdownPane {
                             .is_some_and(|b| {
                                 b.code_language()
                                     .is_some_and(|l| l.eq_ignore_ascii_case("tweet"))
+                                    && b.text().is_some_and(|code| {
+                                        crate::tweet::parse_tweet_url(code)
+                                            .is_some_and(|(current, _, _)| current == url)
+                                    })
                             });
                         if is_tweet {
                             editor.replace_plain_block_text(block, body, cx);
@@ -3947,13 +3957,13 @@ impl MarkdownPane {
         }
 
         let mut images = Vec::new();
-        let mut copied = false;
+        let mut copied_targets = Vec::new();
         let import = sources.try_for_each(|source| -> Result<(), String> {
             let target = if source.parent() == Some(directory.as_path()) {
                 source.clone()
             } else {
                 let target = copy_image_to_dir(source, &directory)?;
-                copied = true;
+                copied_targets.push(target.clone());
                 target
             };
             let mut image = ImageNode::default();
@@ -3963,18 +3973,22 @@ impl MarkdownPane {
             Ok(())
         });
 
-        // If a later file fails, references for the earlier published copies still enter the document.
-        if !images.is_empty() {
+        if import.is_ok() && !images.is_empty() {
             match self.visual_editor.update(cx, |editor, cx| editor.drop_image_blocks(gap, at, images, cx)) {
                 Ok(()) => self.focus(window, cx),
                 Err(error) => self.image_error = Some(format!("{error:?}")),
             }
         }
-        if copied {
+        if import.is_ok() && !copied_targets.is_empty() {
             cx.emit(MarkdownEvent::FilesChanged);
         }
         if let Err(error) = import {
-            self.image_error = Some(error);
+            let cleanup_error = copied_targets.into_iter().find_map(|target| {
+                std::fs::remove_file(&target)
+                    .err()
+                    .map(|cleanup| format!("Failed to clean up {}: {cleanup}", target.display()))
+            });
+            self.image_error = Some(cleanup_error.unwrap_or(error));
         }
         cx.notify();
     }
