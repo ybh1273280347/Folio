@@ -668,7 +668,7 @@ fn fetch_tweet_blocking(url: &str) -> FetchedTweet {
 #[derive(Clone, Debug)]
 pub enum TweetEvent {
     Updated,
-    WriteBack { block: BlockId, body: String },
+    WriteBack { block: BlockId, url: String, body: String },
 }
 
 #[derive(Clone, Debug)]
@@ -863,6 +863,7 @@ impl TweetRenderer {
                 {
                     cx.emit(TweetEvent::WriteBack {
                         block,
+                        url: canonical_url.clone(),
                         body: fetched.data.serialize(),
                     });
                 }
