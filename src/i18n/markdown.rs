@@ -16,7 +16,13 @@ pub const SLASH_TABLE: BiText = BiText::new("表格 (3×3)", "Table (3×3)");
 pub const SLASH_MATH: BiText = BiText::new("数学公式块", "Math Block");
 pub const SLASH_DIVIDER: BiText = BiText::new("分割线", "Divider");
 pub const SLASH_IMAGE: BiText = BiText::new("插入本地图片", "Insert Local Image");
+pub const SLASH_BOOKMARK: BiText = BiText::new("网页书签", "Web Bookmark");
 pub const SLASH_EMOJI: BiText = BiText::new("表情符号", "Emoji");
+
+pub const BOOKMARK_INPUT_PLACEHOLDER: BiText = BiText::new("以 https://... 格式粘贴", "Paste https://... URL");
+pub const BOOKMARK_CREATE_BUTTON: BiText = BiText::new("创建书签", "Create bookmark");
+pub const BOOKMARK_HELPER_TEXT: BiText = BiText::new("从链接创建可视化书签。", "Create a visual bookmark from a link.");
+pub const BOOKMARK_INVALID_URL: BiText = BiText::new("请输入有效的 http:// 或 https:// 链接", "Enter a valid http:// or https:// URL");
 
 pub const DETAILS_TEMPLATE: BiText = BiText::new(
     "<details open>\n<summary>标题</summary>\n\n正文\n\n</details>",

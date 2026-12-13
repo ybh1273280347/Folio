@@ -8,6 +8,7 @@ use crate::theme::color as rgb;
 use crate::math::{MathDisplaySize, MathPreview, MathReady, MathRenderer, formula_id};
 use std::{sync::Arc, time::Duration};
 use crate::mermaid::{MermaidEvent, MermaidRenderer};
+use crate::bookmark::{BookmarkEvent, BookmarkRenderer};
 use crate::annotations::{self, AnnotationItem, HIGHLIGHT_COLORS};
 use crate::files::{ProjectFile, line_byte_range, nonspace_char_count};
 use crate::model::AppSettings;
@@ -227,6 +228,13 @@ const SLASH_COMMANDS: &[SlashCommand] = &[
         icon: IconName::Image,
     },
     SlashCommand {
+        id: "bookmark",
+        title: "网页书签",
+        hint: "URL",
+        keywords: &["bookmark", "web", "link", "card", "sq", "shuqian", "网页", "书签"],
+        icon: IconName::Bookmark,
+    },
+    SlashCommand {
         id: "emoji",
         title: "表情符号",
         hint: ":",
@@ -273,6 +281,7 @@ fn slash_command_title(cmd: &SlashCommand) -> String {
         "math" => crate::i18n::markdown::SLASH_MATH.get().to_owned(),
         "divider" => crate::i18n::markdown::SLASH_DIVIDER.get().to_owned(),
         "image" => crate::i18n::markdown::SLASH_IMAGE.get().to_owned(),
+        "bookmark" => crate::i18n::markdown::SLASH_BOOKMARK.get().to_owned(),
         "emoji" => crate::i18n::markdown::SLASH_EMOJI.get().to_owned(),
         _ => cmd.title.to_owned(),
     }
@@ -481,6 +490,14 @@ pub struct MarkdownPane {
     settings: AppSettings,
     math: Entity<MathRenderer>,
     mermaid: Entity<MermaidRenderer>,
+    bookmark: Entity<BookmarkRenderer>,
+    bookmark_create: Option<BookmarkCreateSession>,
+    bookmark_input: Entity<InputState>,
+    bookmark_edit: Option<BookmarkEditSession>,
+    bookmark_edit_url_input: Entity<InputState>,
+    bookmark_edit_title_input: Entity<InputState>,
+    bookmark_edit_desc_input: Entity<TextareaState>,
+    slash_menu_hovered: bool,
     formula_editor: Option<FormulaEditorSession>,
     pending_image: Option<(PathBuf, PathBuf)>,
     image_error: Option<String>,
@@ -552,7 +569,21 @@ pub struct MarkdownPane {
     _visual_subscription: Subscription,
     _math_subscription: Subscription,
     _mermaid_subscription: Subscription,
+    _bookmark_subscription: Subscription,
     _keystroke_subscription: Subscription,
+}
+
+#[derive(Clone, Debug)]
+struct BookmarkCreateSession {
+    anchor_bounds: Bounds<Pixels>,
+    error: Option<SharedString>,
+}
+
+#[derive(Clone, Debug)]
+struct BookmarkEditSession {
+    block: BlockId,
+    original: crate::bookmark::BookmarkData,
+    error: Option<SharedString>,
 }
 
 impl EventEmitter<MarkdownEvent> for MarkdownPane {}
@@ -608,6 +639,7 @@ impl MarkdownPane {
         let layout_math = math.clone();
         let width = self.export_width;
         let mermaid = self.mermaid.clone();
+        let bookmark = self.bookmark.clone();
         Some(
             div()
                 .id("markdown-pdf-export")
@@ -658,6 +690,7 @@ impl MarkdownPane {
                             if !cancelled
                                 && (!math.read(cx).is_idle_at(math_revision)
                                     || !mermaid.read(cx).is_idle()
+                                    || !bookmark.read(cx).is_idle()
                                     || ops.iter().any(|op| matches!(op, VectorPaint::PendingImage)))
                             {
                                 return;
@@ -744,6 +777,33 @@ impl MarkdownPane {
         }).detach();
         let scroll = ScrollHandle::new();
         let mermaid = cx.new(|cx| MermaidRenderer::new(reading, cx));
+        let bookmark = cx.new(|_| BookmarkRenderer::new());
+        let bookmark_input = cx.new(|cx| {
+            InputState::new(window, cx)
+                .placeholder(crate::i18n::markdown::BOOKMARK_INPUT_PLACEHOLDER.get())
+        });
+        cx.subscribe_in(&bookmark_input, window, |pane: &mut Self, _, event: &InputEvent, window, cx| {
+            if matches!(event, InputEvent::PressEnter { .. }) {
+                pane.apply_bookmark_create(window, cx);
+            }
+        }).detach();
+        let bookmark_edit_url_input = cx.new(|cx| {
+            InputState::new(window, cx)
+                .placeholder(crate::i18n::markdown::BOOKMARK_INPUT_PLACEHOLDER.get())
+        });
+        let bookmark_edit_title_input = cx.new(|cx| {
+            InputState::new(window, cx).placeholder("输入书签标题…")
+        });
+        let bookmark_edit_desc_input = cx.new(|cx| {
+            TextareaState::new(window, cx).placeholder("输入书签摘要（可选）…")
+        });
+        for edit_inp in [&bookmark_edit_url_input, &bookmark_edit_title_input] {
+            cx.subscribe_in(edit_inp, window, |pane: &mut Self, _, event: &InputEvent, window, cx| {
+                if matches!(event, InputEvent::PressEnter { .. }) {
+                    pane.apply_bookmark_edit(window, cx);
+                }
+            }).detach();
+        }
         let extensions = markdown_extensions(&math, MathDisplaySize::Markdown, cx);
         let preview_extensions = markdown_extensions(&math, MathDisplaySize::MarkdownPreview, cx);
         let callout_styles: Vec<_> = CALLOUTS
@@ -802,6 +862,26 @@ impl MarkdownPane {
                 renderer.update(cx, |renderer, cx| renderer.element(id, revision, code, interactive, window, cx))
                     .expect("Mermaid renderer lives with its Markdown pane")
             }, cx);
+            let bookmark_renderer = bookmark.clone();
+            let editor_for_bookmark = cx.weak_entity();
+            editor.add_chromeless_code_preview(
+                "bookmark",
+                "Bookmark",
+                move |id, _revision, code, interactive, _window, cx| {
+                    let editor_entity = editor_for_bookmark
+                        .upgrade()
+                        .expect("editor lives with pane");
+                    BookmarkRenderer::render_block(
+                        &bookmark_renderer,
+                        &editor_entity,
+                        id,
+                        code,
+                        interactive,
+                        cx,
+                    )
+                },
+                cx,
+            );
             let editor_weak = cx.weak_entity();
             let editor_font = settings.editor_font.clone();
             let tag_colors = tag_color_lookup.clone();
@@ -1268,6 +1348,35 @@ impl MarkdownPane {
                 }
             }
         });
+        let bookmark_subscription = cx.subscribe_in(&bookmark, window, |pane, _, event: &BookmarkEvent, window, cx| {
+            match event {
+                BookmarkEvent::Updated => {
+                    pane.visual_editor.update(cx, |_, cx| cx.notify());
+                    cx.notify();
+                }
+                BookmarkEvent::WriteBack { block, body } => {
+                    let block = *block;
+                    let body = body.clone();
+                    pane.visual_editor.update(cx, |editor, cx| {
+                        let is_bookmark = editor
+                            .model()
+                            .document()
+                            .block(block)
+                            .is_some_and(|b| {
+                                b.code_language()
+                                    .is_some_and(|l| l.eq_ignore_ascii_case("bookmark"))
+                            });
+                        if is_bookmark {
+                            editor.replace_plain_block_text(block, body, cx);
+                        }
+                    });
+                    cx.notify();
+                }
+                BookmarkEvent::EditRequested { block, data } => {
+                    pane.open_bookmark_edit_modal(*block, data.clone(), window, cx);
+                }
+            }
+        });
         let weak_pane = cx.entity().downgrade();
         let pane_window = window.window_handle();
         let keystroke_subscription = cx.intercept_keystrokes(move |event, window, cx| {
@@ -1337,6 +1446,14 @@ impl MarkdownPane {
             pending_image: None,
             image_error: None,
             mermaid,
+            bookmark,
+            bookmark_create: None,
+            bookmark_input,
+            bookmark_edit: None,
+            bookmark_edit_url_input,
+            bookmark_edit_title_input,
+            bookmark_edit_desc_input,
+            slash_menu_hovered: false,
             slash_index: 0,
             slash_scroll: ScrollHandle::new(),
             dismissed_slash_prefix: None,
@@ -1400,6 +1517,7 @@ impl MarkdownPane {
             _visual_subscription: visual_subscription,
             _math_subscription: math_subscription,
             _mermaid_subscription: mermaid_subscription,
+            _bookmark_subscription: bookmark_subscription,
             _keystroke_subscription: keystroke_subscription,
         };
         pane.load_visual(false, cx);
@@ -1409,6 +1527,9 @@ impl MarkdownPane {
     fn load_visual(&mut self, preserve_viewport: bool, cx: &mut Context<Self>) {
         self.loading = None;
         self.visual_needs_sync = false;
+        if !preserve_viewport {
+            self.bookmark.update(cx, |r, _| r.reset_document_hydration());
+        }
         let long = self.text.len() > PREVIEW_BYTES;
         self.visual_editor.update(cx, |editor, cx| editor.set_readonly(long, cx));
         // A short preview is useful on first open. Reinstalling it during
@@ -2623,6 +2744,10 @@ impl MarkdownPane {
                 });
             }
             "image" => self.insert_image(window, cx),
+            "bookmark" => {
+                self.open_bookmark_popover(window, cx);
+                return;
+            }
             _ => {}
         }
         let visual_editor = self.visual_editor.clone();
@@ -2630,6 +2755,303 @@ impl MarkdownPane {
             visual_editor.update(cx, |editor, cx| editor.focus(window, cx));
         });
         cx.notify();
+    }
+
+    fn open_bookmark_popover(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let anchor_bounds = self
+            .visual_editor
+            .read(cx)
+            .caret_window_bounds()
+            .or_else(|| self.visual_editor.read(cx).selection_window_bounds())
+            .unwrap_or_else(|| Bounds::new(point(px(240.), px(160.)), size(px(1.), px(22.))));
+        self.link_edit = None;
+        self.footnote_edit = None;
+        self.dismiss_link_hover(cx);
+        self.bookmark_create = Some(BookmarkCreateSession {
+            anchor_bounds,
+            error: None,
+        });
+        let input = self.bookmark_input.clone();
+        window.defer(cx, move |window, cx| {
+            input.update(cx, |state, cx| {
+                state.set_value(String::new(), window, cx);
+                state.focus(window, cx);
+            });
+        });
+        cx.notify();
+    }
+
+    fn apply_bookmark_create(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.bookmark_create.is_none() {
+            return;
+        }
+        let raw = self.bookmark_input.read(cx).value().trim().to_owned();
+        let Some(normalized) = crate::bookmark::normalize_bookmark_url(&raw) else {
+            if let Some(session) = self.bookmark_create.as_mut() {
+                session.error = Some(crate::i18n::markdown::BOOKMARK_INVALID_URL.get().into());
+            }
+            cx.notify();
+            return;
+        };
+        self.bookmark_create = None;
+        let fence = crate::bookmark::bookmark_fence(&normalized);
+        let mut inserted_block: Option<BlockId> = None;
+        self.visual_editor.update(cx, |editor, cx| {
+            let before_ids: std::collections::HashSet<BlockId> = editor
+                .model()
+                .document()
+                .leaves()
+                .filter(|b| b.code_language().is_some_and(|l| l.eq_ignore_ascii_case("bookmark")))
+                .map(|b| b.id())
+                .collect();
+            editor.replace_selected_markdown(&fence, cx);
+            inserted_block = editor
+                .model()
+                .document()
+                .leaves()
+                .find(|b| {
+                    b.code_language().is_some_and(|l| l.eq_ignore_ascii_case("bookmark"))
+                        && !before_ids.contains(&b.id())
+                })
+                .map(|b| b.id());
+            editor.focus(window, cx);
+        });
+        if let Some(block) = inserted_block {
+            self.bookmark.update(cx, |renderer, cx| {
+                renderer.fetch_and_writeback(block, normalized, cx);
+            });
+        }
+        let visual_editor = self.visual_editor.clone();
+        window.defer(cx, move |window, cx| {
+            visual_editor.update(cx, |editor, cx| editor.focus(window, cx));
+        });
+        cx.notify();
+    }
+
+    fn open_bookmark_edit_modal(
+        &mut self,
+        block: BlockId,
+        data: crate::bookmark::BookmarkData,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.bookmark_create = None;
+        self.link_edit = None;
+        self.footnote_edit = None;
+        self.dismiss_link_hover(cx);
+        let url = data.url.clone();
+        let title = data.title.clone().unwrap_or_default();
+        let desc = data.description.clone().unwrap_or_default();
+        self.bookmark_edit = Some(BookmarkEditSession {
+            block,
+            original: data,
+            error: None,
+        });
+        let url_in = self.bookmark_edit_url_input.clone();
+        let title_in = self.bookmark_edit_title_input.clone();
+        let desc_in = self.bookmark_edit_desc_input.clone();
+        window.defer(cx, move |window, cx| {
+            url_in.update(cx, |s, cx| s.set_value(url, window, cx));
+            title_in.update(cx, |s, cx| {
+                s.set_value(title, window, cx);
+                s.focus(window, cx);
+            });
+            desc_in.update(cx, |s, cx| s.set_value(desc, window, cx));
+        });
+        cx.notify();
+    }
+
+    fn apply_bookmark_edit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(session) = self.bookmark_edit.clone() else {
+            return;
+        };
+        let raw_url = self.bookmark_edit_url_input.read(cx).value().trim().to_owned();
+        let Some(normalized_url) = crate::bookmark::normalize_bookmark_url(&raw_url) else {
+            if let Some(s) = self.bookmark_edit.as_mut() {
+                s.error = Some(crate::i18n::markdown::BOOKMARK_INVALID_URL.get().into());
+            }
+            cx.notify();
+            return;
+        };
+        let title_val = self.bookmark_edit_title_input.read(cx).value().trim().to_owned();
+        let desc_val = self.bookmark_edit_desc_input.read(cx).value().trim().to_owned();
+        let url_changed = normalized_url != session.original.url;
+        let updated = crate::bookmark::BookmarkData {
+            url: normalized_url.clone(),
+            title: (!title_val.is_empty()).then_some(title_val),
+            description: (!desc_val.is_empty()).then_some(desc_val),
+            favicon: if url_changed { None } else { session.original.favicon },
+            image: if url_changed { None } else { session.original.image },
+        };
+        self.bookmark_edit = None;
+        let body = updated.serialize();
+        self.visual_editor.update(cx, |editor, cx| {
+            editor.replace_plain_block_text(session.block, body, cx);
+            editor.focus(window, cx);
+        });
+        if url_changed {
+            self.bookmark.update(cx, |r, cx| {
+                r.fetch_and_writeback(session.block, normalized_url, cx);
+            });
+        }
+        self.defer_focus_visual(window, cx);
+        cx.notify();
+    }
+
+    pub(super) fn render_bookmark_edit_modal(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let session = self.bookmark_edit.as_ref()?;
+        let palette = crate::theme::palette();
+        let body = div()
+            .flex()
+            .flex_col()
+            .gap(px(10.))
+            .on_key_down(cx.listener(|pane, ev: &KeyDownEvent, window, cx| {
+                if ev.keystroke.key == "escape" {
+                    pane.bookmark_edit = None;
+                    pane.defer_focus_visual(window, cx);
+                    cx.stop_propagation();
+                    cx.notify();
+                }
+            }))
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(4.))
+                    .child(div().text_xs().text_color(rgb(palette.muted)).child("链接 URL"))
+                    .child(crate::ui::TextField::new(&self.bookmark_edit_url_input).compact()),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(4.))
+                    .child(div().text_xs().text_color(rgb(palette.muted)).child("标题"))
+                    .child(crate::ui::TextField::new(&self.bookmark_edit_title_input).compact()),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(4.))
+                    .child(div().text_xs().text_color(rgb(palette.muted)).child("摘要"))
+                    .child(
+                        crate::ui::TextAreaField::new(&self.bookmark_edit_desc_input)
+                            .h(px(110.)),
+                    ),
+            )
+            .when_some(session.error.clone(), |el, err| {
+                el.child(div().text_size(px(11.5)).text_color(rgb(0xd93025)).child(err))
+            })
+            .child(
+                div()
+                    .pt_1()
+                    .flex()
+                    .justify_end()
+                    .gap_2()
+                    .child(
+                        crate::ui::button_secondary("cancel-bookmark-edit", crate::i18n::common::CANCEL.get())
+                            .on_click(cx.listener(|pane, _, window, cx| {
+                                pane.bookmark_edit = None;
+                                pane.defer_focus_visual(window, cx);
+                                cx.notify();
+                            })),
+                    )
+                    .child(
+                        crate::ui::button_primary("save-bookmark-edit", crate::i18n::common::SAVE.get())
+                            .on_click(cx.listener(|pane, _, window, cx| {
+                                pane.apply_bookmark_edit(window, cx);
+                            })),
+                    ),
+            );
+        Some(crate::ui::modal_overlay("编辑网页书签", None, body).into_any_element())
+    }
+
+    pub(super) fn render_bookmark_create_popover(
+        &self,
+        pane_origin: Point<Pixels>,
+        pane_size: Size<Pixels>,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        let session = self.bookmark_create.as_ref()?;
+        let palette = crate::theme::palette();
+        let width = px(320.);
+        let height = if session.error.is_some() { px(142.) } else { px(124.) };
+        let rel_left = (session.anchor_bounds.left() - pane_origin.x)
+            .clamp(px(12.), (pane_size.width - width - px(12.)).max(px(12.)));
+        let below_top = session.anchor_bounds.bottom() - pane_origin.y + px(8.);
+        let above_top = (session.anchor_bounds.top() - pane_origin.y - height - px(8.)).max(px(12.));
+        let rel_top = if below_top + height + px(12.) <= pane_size.height {
+            below_top
+        } else {
+            above_top
+        };
+
+        Some(
+            div()
+                .id("md-bookmark-create-popover")
+                .absolute()
+                .left(rel_left)
+                .top(rel_top)
+                .w(width)
+                .p(px(12.))
+                .rounded(px(10.))
+                .bg(rgb(palette.surface))
+                .border_1()
+                .border_color(palette.card_border())
+                .shadow_lg()
+                .flex()
+                .flex_col()
+                .gap(px(8.))
+                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                .on_key_down(cx.listener(|pane, ev: &KeyDownEvent, window, cx| {
+                    if ev.keystroke.key == "escape" {
+                        pane.bookmark_create = None;
+                        pane.defer_focus_visual(window, cx);
+                        cx.stop_propagation();
+                        cx.notify();
+                    }
+                }))
+                .child(crate::ui::TextField::new(&self.bookmark_input).compact())
+                .when_some(session.error.clone(), |el, err| {
+                    el.child(
+                        div()
+                            .text_size(px(11.5))
+                            .text_color(rgb(0xd93025))
+                            .child(err),
+                    )
+                })
+                .child(
+                    div()
+                        .id("md-bookmark-create-submit")
+                        .w_full()
+                        .h(px(30.))
+                        .rounded(px(6.))
+                        .bg(rgb(palette.accent))
+                        .hover(|s| s.bg(palette.accent_hover()))
+                        .active(|s| s.bg(palette.accent_active()))
+                        .text_color(rgb(0xffffff))
+                        .text_size(px(12.5))
+                        .font_weight(gpui::FontWeight::MEDIUM)
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .cursor_pointer()
+                        .on_click(cx.listener(|pane, _, window, cx| {
+                            pane.apply_bookmark_create(window, cx);
+                        }))
+                        .child(crate::i18n::markdown::BOOKMARK_CREATE_BUTTON.get()),
+                )
+                .child(
+                    div()
+                        .w_full()
+                        .text_center()
+                        .text_size(px(11.5))
+                        .text_color(rgb(palette.muted))
+                        .child(crate::i18n::markdown::BOOKMARK_HELPER_TEXT.get()),
+                )
+                .into_any_element(),
+        )
     }
 
     pub fn apply_settings(
@@ -4699,6 +5121,17 @@ impl MarkdownPane {
                                                     .text_size(px(16.))
                                                     .child(cmd.hint)
                                                     .into_any_element()
+                                            } else if cmd.id == "emoji" {
+                                                svg()
+                                                    .path("icons/folio-smile.svg")
+                                                    .w(px(15.))
+                                                    .h(px(15.))
+                                                    .text_color(if selected {
+                                                        rgb(0x37352f)
+                                                    } else {
+                                                        rgb(0x5c5b57)
+                                                    })
+                                                    .into_any_element()
                                             } else {
                                                 crate::ui::icon(cmd.icon)
                                                     .w(px(15.))
@@ -4871,7 +5304,11 @@ impl MarkdownPane {
             .flex()
             .flex_col()
             .gap_1()
+            .on_hover(cx.listener(|pane, hovered: &bool, _, _| {
+                pane.slash_menu_hovered = *hovered;
+            }))
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .on_scroll(|_, _, cx| cx.stop_propagation())
             .when_some(header_label, |el, label| {
                 el.child(
                     div()
@@ -4887,17 +5324,29 @@ impl MarkdownPane {
             })
             .child(
                 div()
-                    .id("slash-menu-items")
-                    .max_h(px(320.))
-                    .overflow_y_scroll()
-                    .track_scroll(&self.slash_scroll)
-                    .on_scroll(cx.listener(|_, _: &ScrollEvent, _, cx| {
-                        cx.stop_propagation();
-                    }))
-                    .flex()
-                    .flex_col()
-                    .gap_0p5()
-                    .children(rows),
+                    .relative()
+                    .w_full()
+                    .child(
+                        div()
+                            .id("slash-menu-items")
+                            .max_h(px(320.))
+                            .pr(px(6.))
+                            .overflow_y_scroll()
+                            .track_scroll(&self.slash_scroll)
+                            .on_scroll(cx.listener(|_, _: &ScrollEvent, _, cx| {
+                                cx.stop_propagation();
+                            }))
+                            .flex()
+                            .flex_col()
+                            .gap_0p5()
+                            .children(rows),
+                    )
+                    .child(
+                        div().absolute().inset_0().child(
+                            Scrollbar::vertical(&self.slash_scroll)
+                                .mode(ScrollbarMode::Always),
+                        ),
+                    ),
             );
 
         Some(
