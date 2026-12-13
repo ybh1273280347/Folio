@@ -2845,12 +2845,11 @@ impl Workspace {
                         .gap_1p5()
                         .min_w_0()
                         .child(
-                            div().flex().items_center().gap_1().min_w_0().child(
+                            div().flex().items_center().gap_1().flex_shrink_0().child(
                                 div()
                                     .text_xs()
                                     .text_color(rgb(0x787774))
-                                    .text_ellipsis()
-                                    .child(crate::i18n::workspace::selected_count(sel_count)),
+                                    .child(sel_count.to_string()),
                             ),
                         )
                         .child(
