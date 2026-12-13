@@ -427,10 +427,6 @@ pub(crate) struct BlockDrag {
 }
 
 const DEFAULT_BLOCK_GRAB_OFFSET: Point<Pixels> = point(px(12.), px(12.));
-pub(crate) const DRAG_CARD_PAD_X: Pixels = px(10.);
-pub(crate) const DRAG_CARD_PAD_Y: Pixels = px(8.);
-const DRAG_CARD_MIN_CONTENT_W: Pixels = px(150.);
-const DRAG_CARD_MAX_CONTENT_W: Pixels = px(240.);
 const DRAG_CARD_EDGE_OUTER_SLACK: Pixels = px(40.);
 const DRAG_VIEWPORT_H_SLACK: Pixels = px(24.);
 
@@ -4572,6 +4568,53 @@ impl BlockEditorState {
         }
     }
 
+    pub(crate) fn clear_inline_hover(&mut self, cx: &mut Context<Self>) {
+        let mut changed = false;
+        if self.hovered_image.take().is_some() || self.hovered_image_grip.take().is_some() {
+            changed = true;
+        }
+        if self.pointer_hand {
+            self.pointer_hand = false;
+            changed = true;
+        }
+        if self.hovered_link.take().is_some() || self.hovered_link_span.take().is_some() {
+            cx.emit(BlockEditorEvent::LinkHovered { url: None });
+            changed = true;
+        }
+        if changed {
+            cx.notify();
+        }
+    }
+
+    pub(crate) fn clear_hover(&mut self, cx: &mut Context<Self>) {
+        let mut changed = false;
+        if !self.table_hover.is_empty()
+            || self.grip_hover
+            || !self.table_add_visible.is_empty()
+            || self.table_add_hover.is_some()
+        {
+            self.table_hover.clear();
+            self.grip_hover = false;
+            self.table_add_visible.clear();
+            self.table_add_hover = None;
+            changed = true;
+        }
+        if self.hovered_image.take().is_some() || self.hovered_image_grip.take().is_some() {
+            changed = true;
+        }
+        if self.pointer_hand {
+            self.pointer_hand = false;
+            changed = true;
+        }
+        if self.hovered_link.take().is_some() || self.hovered_link_span.take().is_some() {
+            cx.emit(BlockEditorEvent::LinkHovered { url: None });
+            changed = true;
+        }
+        if changed {
+            cx.notify();
+        }
+    }
+
     /// Cmd/Ctrl+click: emit [`BlockEditorEvent::LinkClicked`] for the link
     /// under `at`. Returns whether there was one.
     pub(crate) fn follow_link_at(&mut self, at: Point<Pixels>, cx: &mut Context<Self>) -> bool {
@@ -5742,9 +5785,10 @@ impl BlockEditorState {
         let (grab_offset, width) = match group {
             Some(b) => {
                 let raw = at - b.origin;
-                // Keep vertical anchor compact so the pointer stays on the card.
-                let clamped_y = raw.y.clamp(px(-10.), px(48.));
-                let clamped_x = raw.x.clamp(px(-12.), DRAG_CARD_MAX_CONTENT_W);
+                // Keep card anchored near its real position while preventing extreme vertical drift
+                // when grabbing a very tall block near the bottom.
+                let clamped_y = raw.y.clamp(px(-16.), px(280.));
+                let clamped_x = raw.x.clamp(px(-48.), b.size.width.max(px(48.)));
                 let w = if b.size.width > px(40.) { b.size.width } else { fallback_width };
                 (gpui::point(clamped_x, clamped_y), w)
             }
@@ -5759,43 +5803,6 @@ impl BlockEditorState {
             started_at: None,
             active: false,
         }
-    }
-
-    /// Compact floating preview content origin and content width for an active drag.
-    ///
-    /// As the pointer moves rightward across the editor column, the horizontal anchor
-    /// smoothly shifts from the card's left side to its right edge so the card never
-    /// hits the window's right margin early or blocks the right-edge column drop zone.
-    pub(crate) fn block_drag_card_layout(
-        &self,
-        pointer: Point<Pixels>,
-        drag: &BlockDrag,
-        lift: f32,
-    ) -> (Point<Pixels>, Pixels) {
-        let content = self.frame.borrow().content;
-        let max_for_pane = content
-            .map(|c| (c.size.width * 0.55).max(DRAG_CARD_MIN_CONTENT_W))
-            .unwrap_or(DRAG_CARD_MAX_CONTENT_W);
-        let card_content_w = drag
-            .width
-            .min(DRAG_CARD_MAX_CONTENT_W)
-            .min(max_for_pane)
-            .max(DRAG_CARD_MIN_CONTENT_W);
-        let card_outer_w = card_content_w + DRAG_CARD_PAD_X * 2.;
-        let min_offset_x = px(12.);
-        let max_offset_x = card_outer_w.max(min_offset_x);
-        let outer_offset_x = match content {
-            Some(c) => {
-                let t = ((pointer.x - c.left()) / c.size.width.max(px(1.))).clamp(0., 1.);
-                min_offset_x + (max_offset_x - min_offset_x) * t
-            }
-            None => drag.grab_offset.x.clamp(min_offset_x, max_offset_x),
-        };
-        let content_origin = point(
-            pointer.x - outer_offset_x + DRAG_CARD_PAD_X,
-            pointer.y - drag.grab_offset.y - px(3. * lift),
-        );
-        (content_origin, card_content_w)
     }
 
     fn is_single_reorderable_item_drag(&self, blocks: &[BlockId]) -> Option<BlockId> {
@@ -6193,7 +6200,7 @@ impl BlockEditorState {
                     1. - (1. - t).powi(3)
                 })
                 .unwrap_or(1.);
-            let (card_origin, _) = self.block_drag_card_layout(drag.current, &drag, lift);
+            let card_origin = block_drag_card_origin(drag.current, drag.grab_offset, lift);
             self.block_drop_settle = Some(BlockDropSettle {
                 blocks: drag.blocks,
                 card_origin,
@@ -6249,7 +6256,7 @@ impl BlockEditorState {
                     1. - (1. - t).powi(3)
                 })
                 .unwrap_or(1.);
-            let (card_origin, _) = self.block_drag_card_layout(at, &drag, lift);
+            let card_origin = block_drag_card_origin(at, drag.grab_offset, lift);
             let mut moved = false;
             // Resolve against the current layout and release position, including any scroll.
             if let Some(target) = self.drop_target_at(at, &drag.blocks) {

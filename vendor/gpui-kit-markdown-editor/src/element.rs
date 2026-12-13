@@ -45,8 +45,84 @@ use gpui_kit::{
 type AtomBounds = Arc<Mutex<HashMap<BlockId, Bounds<Pixels>>>>;
 type FoldProgress = HashMap<BlockId, Option<f32>>;
 const DRAG_SOURCE_OPACITY: f32 = 0.35;
-const DRAG_CARD_MAX_HEIGHT: f32 = 136.;
-const DRAG_CARD_MAX_BLOCKS: usize = 4;
+const DRAG_CARD_MAX_HEIGHT: f32 = 360.;
+const DRAG_CARD_MAX_BLOCKS: usize = 8;
+
+/// Positions a floating element at exact window coordinates and clips it only
+/// against the window viewport rather than clamping it back inside screen edges.
+struct WindowPositioned {
+    origin: gpui::Point<Pixels>,
+    child: AnyElement,
+}
+
+impl Element for WindowPositioned {
+    type RequestLayoutState = ();
+    type PrepaintState = ();
+
+    fn id(&self) -> Option<ElementId> {
+        None
+    }
+
+    fn source_location(&self) -> Option<&'static core::panic::Location<'static>> {
+        None
+    }
+
+    fn request_layout(
+        &mut self,
+        _: Option<&GlobalElementId>,
+        _: Option<&InspectorElementId>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> (LayoutId, ()) {
+        let style = Style {
+            position: gpui::Position::Absolute,
+            ..Style::default()
+        };
+        (window.request_layout(style, None, cx), ())
+    }
+
+    fn prepaint(
+        &mut self,
+        _: Option<&GlobalElementId>,
+        _: Option<&InspectorElementId>,
+        _: Bounds<Pixels>,
+        _: &mut (),
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        let window_bounds = Bounds {
+            origin: gpui::Point::default(),
+            size: window.viewport_size(),
+        };
+        window.with_content_mask(Some(ContentMask { bounds: window_bounds }), |window| {
+            self.child.prepaint_as_root(
+                self.origin,
+                gpui::AvailableSpace::min_size(),
+                window,
+                cx,
+            );
+        });
+    }
+
+    fn paint(
+        &mut self,
+        _: Option<&GlobalElementId>,
+        _: Option<&InspectorElementId>,
+        _: Bounds<Pixels>,
+        _: &mut (),
+        _: &mut (),
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        let window_bounds = Bounds {
+            origin: gpui::Point::default(),
+            size: window.viewport_size(),
+        };
+        window.with_content_mask(Some(ContentMask { bounds: window_bounds }), |window| {
+            self.child.paint(window, cx);
+        });
+    }
+}
 const DRAG_SETTLE_GLIDE_MS: f32 = 190.;
 const DRAG_SETTLE_GLOW_MS: f32 = 250.;
 
@@ -2434,15 +2510,12 @@ impl RenderOnce for BlockEditor {
                     out
                 }
             });
-            let (card_origin, card_content_w) = s.read(cx).block_drag_card_layout(
-                drag.current,
-                drag,
-                drag_lift,
-            );
-            let pad_x = super::state::DRAG_CARD_PAD_X;
-            let pad_y = super::state::DRAG_CARD_PAD_Y;
-            let card_pos = card_origin - point(pad_x, pad_y);
-            let block_count = drag.blocks.len();
+            let hidden_count = drag.blocks.len().saturating_sub(DRAG_CARD_MAX_BLOCKS);
+            let card_content_w = drag.width.clamp(px(180.), px(820.));
+            let pad_x = px(10.);
+            let pad_y = px(8.);
+            let card_pos = block_drag_card_origin(drag.current, drag.grab_offset, drag_lift)
+                - point(pad_x, pad_y);
             let mut body = div().flex().flex_col().w(card_content_w);
             let preview_len = preview_nodes.len();
             for (ix, pnode) in preview_nodes.iter().enumerate() {
@@ -2476,47 +2549,43 @@ impl RenderOnce for BlockEditor {
                     inset: false,
                 },
             ];
-            deferred(
-                anchored()
-                    .position(card_pos)
-                    .position_mode(gpui::AnchoredPositionMode::Window)
-                    .snap_to_window_with_margin(px(8.))
-                    .child(
-                        div()
-                            .relative()
-                            .w(card_content_w + pad_x * 2.)
-                            .max_h(px(DRAG_CARD_MAX_HEIGHT))
-                            .overflow_hidden()
-                            .px(pad_x)
-                            .py(pad_y)
-                            .rounded(px(8.))
-                            .bg(colors.surface.opacity(0.78))
-                            .border_1()
-                            .border_color(colors.border.opacity(0.6 * drag_lift))
-                            .shadow(shadows)
-                            .text_color(colors.surface_foreground)
-                            .text_size(typography.font_size.to_pixels(window.rem_size()))
-                            .child(body)
-                            .when(block_count > 1, |this| {
-                                this.child(
-                                    div()
-                                        .absolute()
-                                        .right_2()
-                                        .bottom_2()
-                                        .px_2()
-                                        .py_0p5()
-                                        .rounded(px(4.))
-                                        .bg(colors.surface.opacity(0.95))
-                                        .border_1()
-                                        .border_color(colors.border.opacity(0.75))
-                                        .text_color(colors.muted_foreground)
-                                        .text_xs()
-                                        .font_weight(FontWeight::MEDIUM)
-                                        .child(format!("{block_count} 块")),
-                                )
-                            }),
-                    ),
-            )
+            deferred(WindowPositioned {
+                origin: card_pos,
+                child: div()
+                    .relative()
+                    .w(card_content_w + pad_x * 2.)
+                    .max_h(px(DRAG_CARD_MAX_HEIGHT))
+                    .overflow_hidden()
+                    .px(pad_x)
+                    .py(pad_y)
+                    .rounded(px(8.))
+                    .bg(colors.surface.opacity(0.62))
+                    .border_1()
+                    .border_color(colors.border.opacity(0.45 * drag_lift))
+                    .shadow(shadows)
+                    .text_color(colors.surface_foreground)
+                    .text_size(typography.font_size.to_pixels(window.rem_size()))
+                    .child(body)
+                    .when(hidden_count > 0, |this| {
+                        this.child(
+                            div()
+                                .absolute()
+                                .right_2()
+                                .bottom_2()
+                                .px_2()
+                                .py_0p5()
+                                .rounded(px(4.))
+                                .bg(colors.surface.opacity(0.95))
+                                .border_1()
+                                .border_color(colors.border.opacity(0.75))
+                                .text_color(colors.muted_foreground)
+                                .text_xs()
+                                .font_weight(FontWeight::MEDIUM)
+                                .child(format!("+{hidden_count} 块")),
+                        )
+                    })
+                    .into_any_element(),
+            })
             .with_priority(2)
         });
         let table_drag_preview = {
@@ -3555,6 +3624,8 @@ impl Element for EditorRoot {
         });
         let entity = self.state.clone();
         let moving_bodies = self.fold_body_bounds.clone();
+        let hitbox = prepaint.hitbox.clone();
+        let grip_hitbox = prepaint.grip_hitbox.clone();
         window.on_mouse_event(move |event: &MouseMoveEvent, phase, window, cx| {
             // A host gutter or outer blank-space marquee sits outside the editor.
             // Continue tracking in capture phase so pointer movement anywhere works.
@@ -3607,13 +3678,24 @@ impl Element for EditorRoot {
                 return;
             }
             if event.pressed_button.is_none() {
-                entity.update(cx, |state, cx| {
-                    state.hover_at(
-                        event.position,
-                        secondary_modifier().is_subset_of(&event.modifiers),
-                        cx,
-                    )
-                });
+                let in_editor = hitbox.is_hovered(window);
+                let in_grip = grip_hitbox.is_hovered(window);
+                if in_editor {
+                    entity.update(cx, |state, cx| {
+                        state.hover_at(
+                            event.position,
+                            secondary_modifier().is_subset_of(&event.modifiers),
+                            cx,
+                        )
+                    });
+                } else if in_grip {
+                    entity.update(cx, |state, cx| {
+                        state.clear_inline_hover(cx);
+                        state.hover_table(event.position, cx);
+                    });
+                } else {
+                    entity.update(cx, |state, cx| state.clear_hover(cx));
+                }
                 return;
             }
             if event.pressed_button != Some(MouseButton::Left) {

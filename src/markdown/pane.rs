@@ -686,6 +686,7 @@ impl MarkdownPane {
     /// Release transient projection and autocomplete caches when a tab is hidden.
     pub fn set_visible(&mut self, visible: bool, cx: &mut Context<Self>) {
         if !visible && self.export.borrow().is_none() {
+            self.dismiss_link_hover(cx);
             self.visual_editor.update(cx, |editor, _| editor.clear_projection_cache());
             self.wiki_menu_cache.get_mut().take();
             self.wiki_heading_cache.get_mut().take();

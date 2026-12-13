@@ -95,7 +95,9 @@
   - 在 `kind.rs`/`document.rs`/`transaction.rs`/`import.rs`/`serialize.rs` 新增顶层 `Columns` / `Column { width: u16 }`（千分比精度，总和 1000）容器模型、标准 Pandoc/Quarto 围栏语法（`:::: {.columns}` / `::: {.column width="50%"}`）解析与序列化，以及事务级不变量规范化（最多 4 栏、禁止嵌套多栏、空栏自动回收、单栏自动拆包 unwrap、栏宽归一化）。
   - 在 `element.rs` 渲染横向多栏布局、栏间拖拽调宽分隔条（含实时比例胶囊、双击 160ms 平滑恢复均分、`Esc` 取消及视口防回弹锁定）、窄窗口（`< 500px` 或单栏 `< 150px`）自动竖向堆叠响应，栏内独立图片缩放与标题自适应栏宽，以及完整文档 PDF 导出整组排布；通过 `BlockEditorState::block_container_width` 向书签等自适应卡片提供容器宽度。
   - 在 `frame.rs`/`state.rs`/`command.rs` 实现 2D 分栏命中测试与 `↑/↓` 栏内保持移动、四向拖拽落点（`ColumnGap` / `BesideBlock` 左右纵向蓝线与空心圆点+预落点底色 / `ColumnSplit` 栏缝与边缘加栏）、栏内子块 `DragSettleShift` 190ms 归位滑入与 250ms 柔和落地微光、栏内块手柄定位、空栏 `Backspace` 回收拆包及块菜单「移出分栏 / 取消分栏」。
-- **顶层块拖拽紧凑浮卡与右边缘分栏抛光**：将 `element.rs` / `state.rs` 的块拖拽浮卡收窄为紧凑尺寸（`150~240px` 宽、`136px` 最高高度），并新增 `BlockEditorState::block_drag_card_layout` 按指针在正文列中的横向比例平滑移动卡片水平锚点，避免向右拖拽进入 `BesideBlock` / `ColumnSplit` 热区时提前顶住窗口右边沿；同步在 `column_drop_target_at` 增加左右边缘与视口容错、为 `drop_preview_zone` 的新建分栏区域绘制虚线边框提示，并水平外扩 `drop_indicator_overlay` 裁剪窗口以保留右侧竖线与圆点显示。
+- **顶层块拖拽浮卡、悬停遮挡隔离与右边缘分栏抛光**：
+  - 将 `element.rs` 拖拽浮卡从 `anchored().snap_to_window_with_margin` 改为直接按窗口坐标定位并仅按窗口视口裁剪（`WindowPositioned`），保留原块完整宽度，拖拽至屏幕右边缘外时不顶死、超出部分自然裁切；同时保持 `column_drop_target_at` 左右边缘容错、`drop_preview_zone` 虚线分栏提示与 `drop_indicator_overlay` 水平外扩裁剪。
+  - 在 `EditorRoot::paint` 的 `MouseMoveEvent` 分发前检查 `hitbox.is_hovered(window)` 与 `grip_hitbox.is_hovered(window)`，遮挡或移出时调用 `clear_hover` / `clear_inline_hover` 清除悬停状态并收回 `LinkHovered`（同步在 `MarkdownPane::set_visible(false)` 收起链接预览），防止设置弹窗等 `.occlude()` 遮罩上方误触底层 Markdown 链接预览。
 
 ## `gpui-pre 0.3.15`
 

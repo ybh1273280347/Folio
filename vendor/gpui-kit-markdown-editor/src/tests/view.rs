@@ -4885,7 +4885,7 @@ fn external_text_drop_in_blank_document_parses_markdown_blocks(cx: &mut TestAppC
 }
 
 #[gpui::test]
-fn right_beside_block_drag_card_stays_compact_and_splits_columns(cx: &mut TestAppContext) {
+fn right_beside_block_drag_card_follows_pointer_past_edge_and_splits_columns(cx: &mut TestAppContext) {
     let src = "left target\n\ndragged block";
     let (editor, cx) = open(cx, src);
     let b = top_bounds(&editor, cx);
@@ -4906,6 +4906,7 @@ fn right_beside_block_drag_card_stays_compact_and_splits_columns(cx: &mut TestAp
     draw(cx);
 
     // Drag smoothly from left -> center -> right edge -> outer right slack.
+    // The full-width preview origin tracks the pointer 1:1 even past the viewport edge.
     let checkpoints = [
         gpui::point(content.left() + px(24.), b[0].center().y),
         gpui::point(content.center().x, b[0].center().y),
@@ -4916,34 +4917,27 @@ fn right_beside_block_drag_card_stays_compact_and_splits_columns(cx: &mut TestAp
     for pt in checkpoints {
         cx.simulate_mouse_move(pt, Some(MouseButton::Left), Modifiers::none());
         draw(cx);
-        let (card_origin, card_content_w) = editor.read_with(cx, |e, _| {
+        let (card_origin, card_w) = editor.read_with(cx, |e, _| {
             let drag = e.block_drag.as_ref().expect("active drag");
-            e.block_drag_card_layout(drag.current, drag, 1.)
+            (
+                crate::state::block_drag_card_origin(drag.current, drag.grab_offset, 1.),
+                drag.width.clamp(px(180.), px(820.)),
+            )
         });
-        let card_left = card_origin.x - crate::state::DRAG_CARD_PAD_X;
-        let card_outer_right = card_left + card_content_w + crate::state::DRAG_CARD_PAD_X * 2.;
         assert!(
-            card_content_w <= px(240.),
-            "compact card content width {:?} should stay <= 240px",
-            card_content_w
+            card_w >= px(500.),
+            "full-width drag preview {:?} should retain block width",
+            card_w
         );
         if let Some(prev) = prev_card_left {
             assert!(
-                card_left > prev,
-                "card left {:?} should advance monotonically past {:?}",
-                card_left,
+                card_origin.x > prev,
+                "card origin {:?} should advance monotonically past {:?}",
+                card_origin.x,
                 prev
             );
         }
-        prev_card_left = Some(card_left);
-        if pt.x >= content.right() - px(12.) {
-            assert!(
-                card_outer_right <= pt.x + px(1.),
-                "near right edge, card right {:?} should not protrude past pointer {:?}",
-                card_outer_right,
-                pt.x
-            );
-        }
+        prev_card_left = Some(card_origin.x);
     }
 
     // Even in outer right slack (`content.right() + 30px`), drop indicator and
@@ -4972,4 +4966,55 @@ fn right_beside_block_drag_card_stays_compact_and_splits_columns(cx: &mut TestAp
 
     keys(cx, "M-z");
     assert_eq!(source(&editor, cx), src);
+}
+
+#[gpui::test]
+fn link_hover_is_suppressed_when_occluded_by_modal_overlay(cx: &mut TestAppContext) {
+    struct OccludedRoot {
+        editor: Entity<BlockEditorState>,
+        occluded: bool,
+    }
+    impl Render for OccludedRoot {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            div()
+                .relative()
+                .w(px(600.))
+                .h(px(400.))
+                .child(BlockEditor::new(&self.editor))
+                .when(self.occluded, |this| {
+                    this.child(div().id("modal-occluder").absolute().inset_0().occlude())
+                })
+        }
+    }
+
+    cx.update(crate::init_for_tests);
+    let (root, cx) = cx.add_window_view(|window, cx| OccludedRoot {
+        editor: cx.new(|cx| BlockEditorState::new(window, cx).with_source("[docs](https://x.dev) tail")),
+        occluded: false,
+    });
+    let editor = root.read_with(cx, |r, _| r.editor.clone());
+    draw(cx);
+
+    let on = first_line_point(&editor, cx, 0, px(4.));
+    cx.simulate_mouse_move(on, None, Modifiers::none());
+    assert_eq!(
+        editor.read_with(cx, |e, _| e.hovered_link().cloned()),
+        Some("https://x.dev".into())
+    );
+
+    root.update(cx, |r, cx| {
+        r.occluded = true;
+        cx.notify();
+    });
+    draw(cx);
+    cx.simulate_mouse_move(
+        gpui::point(on.x + px(2.), on.y),
+        None,
+        Modifiers::none(),
+    );
+    assert_eq!(
+        editor.read_with(cx, |e, _| e.hovered_link().cloned()),
+        None,
+        "hovering through an occluding modal must clear hovered_link"
+    );
 }
