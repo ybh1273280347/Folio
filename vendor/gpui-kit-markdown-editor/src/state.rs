@@ -444,6 +444,12 @@ pub(crate) struct BlockDropSettle {
     pub(crate) started_at: std::time::Instant,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ExternalTextDropTarget {
+    Inline(BlockPosition),
+    BlockGap(usize),
+}
+
 /// Blank-space marquee drag that transitions into block / list-item selection.
 #[derive(Clone, Debug)]
 pub(crate) struct MarqueeSelection {
@@ -631,6 +637,7 @@ pub struct BlockEditorState {
     /// A press on a block handle, and the drag to reorder it (D22).
     pub(crate) block_drag: Option<BlockDrag>,
     pub(crate) external_block_drag_over: bool,
+    pub(crate) external_text_drop_target: Option<ExternalTextDropTarget>,
     /// Smooth settle glide-in / landing flash after a block drag ends.
     pub(crate) block_drop_settle: Option<BlockDropSettle>,
     /// A press in blank space that becomes a block marquee once dragged past threshold.
@@ -805,6 +812,7 @@ impl BlockEditorState {
             dragging: false,
             block_drag: None,
             external_block_drag_over: false,
+            external_text_drop_target: None,
             block_drop_settle: None,
             marquee: None,
             image_resize: None,
@@ -4965,6 +4973,169 @@ impl BlockEditorState {
         if self.external_block_drag_over != over {
             self.external_block_drag_over = over;
             cx.notify();
+        }
+    }
+
+    /// Update the two-way external text drop target (inline caret vs inter-block gap).
+    pub fn set_external_text_drag_over(&mut self, at: Option<Point<Pixels>>, cx: &mut Context<Self>) {
+        let next = at.and_then(|pt| self.text_drop_target_at(pt));
+        if self.external_text_drop_target != next {
+            self.external_text_drop_target = next;
+            cx.notify();
+        }
+    }
+
+    pub(crate) fn text_drop_target_at(&self, at: Point<Pixels>) -> Option<ExternalTextDropTarget> {
+        if self.readonly {
+            return None;
+        }
+        if let Some(handle) = &self.scroll_handle {
+            let viewport = handle.bounds();
+            if !viewport.is_empty() && !viewport.contains(&at) {
+                return None;
+            }
+        }
+        let frame = self.frame.borrow();
+        if let Some(content) = frame.content
+            && at.y < content.top() - px(12.)
+        {
+            return None;
+        }
+        if let Some((cell, _)) = frame.cell_boxes.iter().find(|(_, b)| b.contains(&at))
+            && let Some(leaf) = frame.leaf(*cell)
+            && (self.model.doc.inline(*cell).is_some() || self.model.doc.plain(*cell).is_some())
+        {
+            return Some(ExternalTextDropTarget::Inline(BlockPosition::new(
+                *cell,
+                leaf.offset_at(at),
+            )));
+        }
+
+        for leaf in &frame.leaves {
+            if self
+                .model
+                .doc
+                .kind(leaf.info.block)
+                .is_some_and(BlockKindData::is_table_cell)
+            {
+                continue;
+            }
+            let in_frontmatter = self
+                .model
+                .doc
+                .path(leaf.info.block)
+                .get(1)
+                .and_then(|top| self.model.doc.kind(*top))
+                .is_some_and(|k| matches!(k, BlockKindData::FrontMatter { .. }));
+            if in_frontmatter {
+                continue;
+            }
+            let b = leaf.bounds();
+            if at.y < b.top() || at.y > b.bottom() {
+                continue;
+            }
+            if leaf.info.atomic {
+                if b.contains(&at) {
+                    break;
+                }
+                continue;
+            }
+            if at.x < b.left() - px(4.) || at.x > b.right() + px(24.) {
+                continue;
+            }
+            let is_code = matches!(
+                self.model.doc.kind(leaf.info.block),
+                Some(BlockKindData::CodeBlock { .. })
+            );
+            if !is_code {
+                let is_top_empty_para =
+                    self.model.doc.kind(leaf.info.block) == Some(&BlockKindData::Paragraph)
+                        && leaf.info.len == 0
+                        && !self
+                            .model
+                            .doc
+                            .path(leaf.info.block)
+                            .iter()
+                            .any(|id| self.model.doc.kind(*id).is_some_and(BlockKindData::is_table_cell));
+                if is_top_empty_para {
+                    break;
+                }
+                if b.size.height >= px(16.)
+                    && (at.y < b.top() + px(2.) || at.y > b.bottom() - px(2.))
+                {
+                    break;
+                }
+            }
+            return Some(ExternalTextDropTarget::Inline(BlockPosition::new(
+                leaf.info.block,
+                leaf.offset_at(at),
+            )));
+        }
+        drop(frame);
+        self.block_insertion_gap_at(at)
+            .map(ExternalTextDropTarget::BlockGap)
+    }
+
+    /// Drop external plain text using the two-way rule:
+    /// - Inside/tail of an existing editable block: insert as literal plain text.
+    /// - Between blocks (or in blank/empty space): parse as Markdown blocks with settle glide.
+    pub fn drop_external_text(
+        &mut self,
+        at: Point<Pixels>,
+        text: &str,
+        cx: &mut Context<Self>,
+    ) -> Result<bool, CommandError> {
+        let target = self
+            .external_text_drop_target
+            .take()
+            .or_else(|| self.text_drop_target_at(at));
+        if self.readonly || text.is_empty() {
+            cx.notify();
+            return Ok(false);
+        }
+        let Some(target) = target else {
+            cx.notify();
+            return Ok(false);
+        };
+
+        match target {
+            ExternalTextDropTarget::Inline(pos) => {
+                let is_cell = self
+                    .model
+                    .doc
+                    .kind(pos.block)
+                    .is_some_and(BlockKindData::is_table_cell);
+                let plain = if is_cell && text.contains(['\r', '\n']) {
+                    std::borrow::Cow::Owned(text.replace("\r\n", " ").replace(['\r', '\n'], " "))
+                } else {
+                    std::borrow::Cow::Borrowed(text)
+                };
+                self.end_composition();
+                self.model.set_selection(BlockSelection::caret(pos))?;
+                self.model.insert_text(&plain, EditOrigin::Paste)?;
+                self.after_edit(EditOrigin::Paste, cx);
+                self.reveal.set(true);
+                Ok(true)
+            }
+            ExternalTextDropTarget::BlockGap(gap) => {
+                let origin = EditOrigin::Paste;
+                self.end_composition();
+                let ids = self.model.insert_markdown_blocks_at_gap(
+                    gap,
+                    text,
+                    self.rule_on(RuleKind::Footnote),
+                    origin,
+                )?;
+                self.after_edit(origin, cx);
+                self.reveal.set(false);
+                self.block_drop_settle = Some(BlockDropSettle {
+                    blocks: ids,
+                    card_origin: block_drag_card_origin(at, DEFAULT_BLOCK_GRAB_OFFSET, 1.),
+                    moved: true,
+                    started_at: Instant::now(),
+                });
+                Ok(true)
+            }
         }
     }
 

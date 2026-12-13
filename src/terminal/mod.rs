@@ -222,13 +222,29 @@ impl TerminalPane {
         self.sessions.len()
     }
 
-    fn drop_paths(&mut self, paths: &[PathBuf], window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(view) = self.sessions.iter().find(|tab| Some(tab.id) == self.active).and_then(|tab| tab.view.as_ref()) {
+    fn paste_external_text(&mut self, text: &str, window: &mut Window, cx: &mut Context<Self>) {
+        if text.is_empty() {
+            return;
+        }
+        if let Some(view) = self
+            .sessions
+            .iter()
+            .find(|tab| Some(tab.id) == self.active)
+            .and_then(|tab| tab.view.as_ref())
+        {
             // Use the terminal's paste path so bracketed-paste applications receive the right protocol.
-            let text = paths.iter().map(|path| format!("\"{}\"", path.to_string_lossy())).collect::<Vec<_>>().join(" ");
-            view.read(cx).paste_text(&text);
+            view.read(cx).paste_text(text);
             self.focus(window, cx);
         }
+    }
+
+    fn drop_paths(&mut self, paths: &[PathBuf], window: &mut Window, cx: &mut Context<Self>) {
+        let text = paths
+            .iter()
+            .map(|path| format!("\"{}\"", path.to_string_lossy()))
+            .collect::<Vec<_>>()
+            .join(" ");
+        self.paste_external_text(&text, window, cx);
     }
     pub fn new(settings: TerminalSettings, palette: Palette, cx: &mut Context<Self>) -> Self {
         cx.on_app_quit(|pane, _| {
@@ -554,6 +570,7 @@ impl Render for TerminalPane {
                 pane.drop_paths(std::slice::from_ref(&folder.2), window, cx);
             }))
             .on_drop(cx.listener(|pane, paths: &ExternalPaths, window, cx| pane.drop_paths(paths.paths(), window, cx)))
+            .on_drop(cx.listener(|pane, text: &gpui::ExternalText, window, cx| pane.paste_external_text(text.text(), window, cx)))
             .size_full()
             .flex()
             .flex_col()

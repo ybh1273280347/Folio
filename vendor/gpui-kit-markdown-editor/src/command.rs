@@ -514,6 +514,97 @@ impl BlockEditorModel {
         Ok(())
     }
 
+    /// Parse `text` as Markdown blocks and insert them at top-level `gap`,
+    /// replacing a sole empty body paragraph in a blank document. Returns the
+    /// inserted top-level block IDs for post-drop settle animation.
+    pub fn insert_markdown_blocks_at_gap(
+        &mut self,
+        gap: usize,
+        text: &str,
+        convert_footnotes: bool,
+        origin: EditOrigin,
+    ) -> Result<Vec<BlockId>, CommandError> {
+        let normalized = super::math::normalize_math(text);
+        let mut blocks =
+            super::import::import_markdown_blocks(&normalized, self.doc.extensions.clone())
+                .unwrap_or_default();
+        blocks.retain(|b| !matches!(b.kind, BlockKindData::FrontMatter { .. }));
+        if blocks.is_empty() {
+            blocks.push(DetachedBlock::paragraph(InlineText::plain(
+                text,
+                TextMark::default(),
+            )));
+        }
+        let ids: Vec<_> = blocks.iter().map(|b| b.id).collect();
+        let last = *ids.last().expect("drop contains blocks");
+        let ends_with_custom_block = matches!(
+            blocks.last().map(|b| &b.content),
+            Some(DetachedContent::Leaf(BlockContent::Atom(
+                super::document::AtomData::Custom(_)
+            )))
+        );
+        let convert_footnotes = convert_footnotes && text.contains("[^") && text.contains(']');
+        let before_leaves: Option<HashSet<BlockId>> =
+            convert_footnotes.then(|| self.doc.walk_leaves().into_iter().collect());
+
+        self.history.begin_transaction();
+        let result = (|| -> Result<(), CommandError> {
+            self.transact(origin, |tx| {
+                let root = tx.doc.root;
+                let children = tx.doc.children(root);
+                let gap = match children {
+                    [only]
+                        if matches!(tx.doc.kind(*only), Some(BlockKindData::Paragraph))
+                            && tx.doc.leaf_len(*only) == Some(0) =>
+                    {
+                        tx.remove(root, 0..1)?;
+                        0
+                    }
+                    [first, second]
+                        if matches!(
+                            tx.doc.kind(*first),
+                            Some(BlockKindData::FrontMatter { .. })
+                        ) && matches!(tx.doc.kind(*second), Some(BlockKindData::Paragraph))
+                            && tx.doc.leaf_len(*second) == Some(0) =>
+                    {
+                        tx.remove(root, 1..2)?;
+                        1
+                    }
+                    _ => gap.min(children.len()),
+                };
+                tx.insert(root, gap, blocks)?;
+                if ends_with_custom_block {
+                    let (_, index) = tx
+                        .doc
+                        .index_in_parent(last)
+                        .expect("inserted block has parent");
+                    let next = tx.doc.children(root).get(index + 1).copied();
+                    if let Some(next) = next.filter(|id| tx.doc.inline(*id).is_some()) {
+                        return Ok(caret(BlockPosition::new(next, 0)));
+                    }
+                    let paragraph = DetachedBlock::paragraph(InlineText::new());
+                    let id = paragraph.id;
+                    tx.insert(root, index + 1, vec![paragraph])?;
+                    return Ok(caret(BlockPosition::new(id, 0)));
+                }
+                Ok(caret(tx.doc.last_leaf_in(last)))
+            })?;
+            if let Some(before) = &before_leaves {
+                let touched: Vec<BlockId> = self
+                    .doc
+                    .walk_leaves()
+                    .into_iter()
+                    .filter(|id| !before.contains(id))
+                    .collect();
+                self.apply_footnote_rules_in_blocks(&touched, origin)?;
+            }
+            Ok(())
+        })();
+        self.history.commit_transaction();
+        result?;
+        Ok(ids)
+    }
+
     /// Paste the editor's own inline Markdown copy (D17): each line is
     /// parsed as inline Markdown (marks survive), lines become blocks as
     /// typed. Edge whitespace stays literal. One undo step. In a code block

@@ -529,6 +529,8 @@ pub struct InputBaseState<M: InputModeKind> {
     /// The current edit batch, copied into an event when a change is emitted.
     pub(super) last_input_edits: Vec<(InputEdit, Rope)>,
     pub(super) selecting: bool,
+    /// Caret preview target `(byte_offset, line_end_affinity)` while dragging external text over this input.
+    pub(super) external_drop_cursor: Option<(usize, bool)>,
     /// Anchor point of an in-progress columnar (block) selection.
     pub(super) column_select_start: Option<ColumnarPoint>,
     /// The selection a long press made, with its handles and edit menu.
@@ -1266,6 +1268,7 @@ impl<M: InputModeKind> InputBaseState<M> {
             ime_original_text: None,
             input_bounds: Bounds::default(),
             selecting: false,
+            external_drop_cursor: None,
             touch_selection: Default::default(),
             disabled: false,
             readonly: false,
@@ -3740,6 +3743,63 @@ impl<M: InputModeKind> InputBaseState<M> {
             self.replace_text_in_range_silent(None, &new_text, window, cx);
         }
         self.scroll_to(self.cursor(), None, cx);
+    }
+
+    pub(super) fn set_external_drop_cursor(
+        &mut self,
+        cursor: Option<(usize, bool)>,
+        cx: &mut Context<Self>,
+    ) {
+        if self.external_drop_cursor != cursor {
+            self.external_drop_cursor = cursor;
+            cx.notify();
+        }
+    }
+
+    pub(super) fn update_external_drop_cursor(
+        &mut self,
+        position: Option<Point<Pixels>>,
+        cx: &mut Context<Self>,
+    ) {
+        let next = position
+            .filter(|_| self.is_editable() && !self.loading && !self.is_loading_wrapped_value())
+            .map(|pos| {
+                let (offset, affinity) = self.index_for_mouse_position(pos);
+                (self.cursor_boundary(offset, Bias::Left), affinity)
+            });
+        self.set_external_drop_cursor(next, cx);
+    }
+
+    pub(super) fn drop_external_text_at(
+        &mut self,
+        position: Point<Pixels>,
+        text: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        self.external_drop_cursor = None;
+        if !self.is_editable() || self.loading || self.is_loading_wrapped_value() || text.is_empty()
+        {
+            cx.notify();
+            return false;
+        }
+        let (offset, affinity) = self.index_for_mouse_position(position);
+        let offset = self.cursor_boundary(offset, Bias::Left);
+        self.focus(window, cx);
+        self.move_to_with_affinity(offset, None, affinity, cx);
+        self.undo_manager.set_pending_intent(EditIntent::Atomic);
+        if !self.is_multi_line() {
+            let single_line = text.replace('\n', "");
+            if single_line.is_empty() {
+                cx.notify();
+                return false;
+            }
+            self.replace_text_in_range_silent(None, &single_line, window, cx);
+        } else {
+            self.replace_text_in_range_silent(None, text, window, cx);
+            self.scroll_to(self.cursor(), None, cx);
+        }
+        true
     }
 
     /// The intent of a batch the caller did not label: inserting text at
@@ -14073,6 +14133,52 @@ mod tests {
                 assert_eq!(sub_line, 0);
                 assert!(pos.is_some());
                 assert!(pos.unwrap().x > line_number_width);
+            });
+        });
+    }
+
+    #[gpui::test]
+    fn test_external_text_drop_places_cursor_and_inserts_at_point(cx: &mut TestAppContext) {
+        let multi = InputView::build_textarea(cx, |state| state.default_value("abcdef"));
+        let mut visual = VisualTestContext::from_window(multi.window_handle.into(), cx);
+        visual.update(|window, cx| window.draw(cx).clear(cx));
+
+        let mid = visual.update(|window, cx| {
+            multi.input.update(cx, |state, cx| {
+                let bounds = state.text_bounds().unwrap();
+                state
+                    .bounds_for_range(3..4, bounds, window, cx)
+                    .unwrap()
+                    .left_edge()
+                    .center()
+            })
+        });
+        visual.update(|window, cx| {
+            multi.input.update(cx, |state, cx| {
+                state.update_external_drop_cursor(Some(mid), cx);
+                assert_eq!(state.external_drop_cursor, Some((3, false)));
+                assert!(state.drop_external_text_at(mid, "XY\nZ", window, cx));
+                assert!(state.external_drop_cursor.is_none());
+                assert_eq!(state.value(), "abcXY\nZdef");
+            });
+        });
+
+        let single = InputView::build(cx, |state| state.default_value("1234"));
+        let mut visual_single = VisualTestContext::from_window(single.window_handle.into(), cx);
+        visual_single.update(|window, cx| window.draw(cx).clear(cx));
+        let start = visual_single.update(|_, cx| {
+            single
+                .input
+                .read(cx)
+                .text_bounds()
+                .unwrap()
+                .left_edge()
+                .center()
+        });
+        visual_single.update(|window, cx| {
+            single.input.update(cx, |state, cx| {
+                assert!(state.drop_external_text_at(start, "ab\ncd", window, cx));
+                assert_eq!(state.value(), "abcd1234");
             });
         });
     }

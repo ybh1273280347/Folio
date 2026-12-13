@@ -22,7 +22,7 @@ use crate::{
     SMOOTH_SVG_SCALE_FACTOR, SUBPIXEL_VARIANTS_X, SUBPIXEL_VARIANTS_Y, ScaledPixels, Scene, Shadow,
     SharedString, Size, SpriteAnimation, SpriteAnimationId, StrikethroughStyle, Style,
     SubpixelSprite, Subscription, SystemWindowTab, SystemWindowTabController, TabStopMap, Task,
-    TextInputConfiguration, TextInputStateChange, TextRenderingMode, TextStyle,
+    TextDropEvent, TextInputConfiguration, TextInputStateChange, TextRenderingMode, TextStyle,
     TextStyleRefinement, ThermalState, TransformationMatrix, Underline, UnderlineStyle,
     WindowAppearance, WindowBackgroundAppearance, WindowBounds, WindowControls, WindowDecorations,
     WindowInsets, WindowOptions, WindowParams, WindowTextSystem, WindowVisibility, point,
@@ -6494,6 +6494,52 @@ impl Window {
                     PlatformInput::FileDrop(FileDropEvent::Ended)
                 }
             },
+            PlatformInput::TextDrop(text_drop) => match text_drop {
+                TextDropEvent::Entered { position, text } => {
+                    self.mouse_position = position;
+                    if cx.active_drag.is_none() {
+                        cx.active_drag = Some(AnyDrag {
+                            value: Arc::new(text.clone()),
+                            view: cx.new(|_| text).into(),
+                            cursor_offset: position,
+                            cursor_style: None,
+                            external_payload_source: None,
+                        });
+                    }
+                    PlatformInput::MouseMove(MouseMoveEvent {
+                        position,
+                        pressed_button: Some(MouseButton::Left),
+                        modifiers: Modifiers::default(),
+                    })
+                }
+                TextDropEvent::Pending { position } => {
+                    self.mouse_position = position;
+                    PlatformInput::MouseMove(MouseMoveEvent {
+                        position,
+                        pressed_button: Some(MouseButton::Left),
+                        modifiers: Modifiers::default(),
+                    })
+                }
+                TextDropEvent::Submit { position } => {
+                    cx.activate(true);
+                    self.mouse_position = position;
+                    PlatformInput::MouseUp(MouseUpEvent {
+                        button: MouseButton::Left,
+                        position,
+                        modifiers: Modifiers::default(),
+                        click_count: 1,
+                    })
+                }
+                TextDropEvent::Exited => {
+                    cx.active_drag.take();
+                    self.refresh();
+                    PlatformInput::TextDrop(TextDropEvent::Exited)
+                }
+                TextDropEvent::Ended => {
+                    self.refresh();
+                    PlatformInput::TextDrop(TextDropEvent::Ended)
+                }
+            },
             PlatformInput::Touch(touch) => PlatformInput::Touch(touch),
             PlatformInput::LongPress(long_press) => {
                 self.mouse_position = if long_press.phase == crate::TouchPhase::Started {
@@ -10288,6 +10334,72 @@ mod tests {
             cx.test_window(failed.window).external_drag_files(),
             [(failed_path, true)]
         );
+    }
+
+    #[crate::test]
+    fn test_external_text_drop_dispatch_and_exit(cx: &mut TestAppContext) {
+        use crate::{ExternalText, TextDropEvent};
+
+        struct DropTarget {
+            drops: Rc<RefCell<Vec<String>>>,
+            exits: Rc<Cell<usize>>,
+        }
+
+        impl Render for DropTarget {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                let drops = self.drops.clone();
+                let exits = self.exits.clone();
+                div()
+                    .size_full()
+                    .on_drop(move |text: &ExternalText, _, _| {
+                        drops.borrow_mut().push(text.text().to_string());
+                    })
+                    .on_text_drop_exit(move |_, _, _| {
+                        exits.set(exits.get() + 1);
+                    })
+            }
+        }
+
+        let drops = Rc::new(RefCell::new(Vec::new()));
+        let exits = Rc::new(Cell::new(0));
+        let window = cx.add_window({
+            let drops = drops.clone();
+            let exits = exits.clone();
+            move |_, _| DropTarget { drops, exits }
+        });
+
+        let pos = point(px(20.), px(20.));
+        cx.update_window(window, |_, window, cx| {
+            window.draw(cx).clear(cx);
+            window.dispatch_event(
+                TextDropEvent::Entered {
+                    position: pos,
+                    text: ExternalText("hello".into()),
+                }
+                .to_platform_input(),
+                cx,
+            );
+            assert_eq!(
+                cx.active_drag_value::<ExternalText>().map(|t| t.text().as_ref()),
+                Some("hello")
+            );
+            window.dispatch_event(TextDropEvent::Exited.to_platform_input(), cx);
+            assert!(cx.active_drag.is_none());
+            assert_eq!(exits.get(), 1);
+
+            window.dispatch_event(
+                TextDropEvent::Entered {
+                    position: pos,
+                    text: ExternalText("world".into()),
+                }
+                .to_platform_input(),
+                cx,
+            );
+            window.dispatch_event(TextDropEvent::Submit { position: pos }.to_platform_input(), cx);
+            assert!(cx.active_drag.is_none());
+            assert_eq!(drops.borrow().as_slice(), &["world"]);
+        })
+        .unwrap();
     }
 
     struct FocusForwarder {

@@ -2152,15 +2152,25 @@ impl RenderOnce for BlockEditor {
                 .with_priority(2)
             })
         };
+        let external_text_gap = if cx.has_active_drag() {
+            match s.read(cx).external_text_drop_target {
+                Some(super::state::ExternalTextDropTarget::BlockGap(gap)) => Some(gap),
+                _ => None,
+            }
+        } else {
+            None
+        };
         let external_drag = cx.has_active_drag() && s.read(cx).external_block_drag_over;
-        let drop_indicator_overlay = (active_drag.is_some() || external_drag).then(|| {
+        let drop_indicator_overlay = (active_drag.is_some() || external_drag || external_text_gap.is_some()).then(|| {
             let state = self.state.clone();
             deferred(
                 canvas(
                     |_, _, _| {},
                     move |_, _, window, cx| {
                         let state = state.read(cx);
-                        let line = if external_drag {
+                        let line = if let Some(gap) = external_text_gap {
+                            state.block_insertion_line(gap)
+                        } else if external_drag {
                             state.block_insertion_gap_at(window.mouse_position())
                                 .and_then(|gap| state.block_insertion_line(gap))
                         } else {
@@ -3416,6 +3426,28 @@ impl Element for EditorRoot {
                     window.paint_quad(fill(b, style.caret().alpha(caret_alpha)));
                 });
             }
+        }
+        if !cx.has_active_drag() && self.state.read(cx).external_text_drop_target.is_some() {
+            self.state
+                .update(cx, |state, _| state.external_text_drop_target = None);
+        }
+        let external_text_caret = cx.has_active_drag().then(|| {
+            match self.state.read(cx).external_text_drop_target {
+                Some(super::state::ExternalTextDropTarget::Inline(pos)) => Some(pos),
+                _ => None,
+            }
+        }).flatten();
+        if let Some(pos) = external_text_caret
+            && let Some(b) = frame.caret_bounds(pos, px(2.))
+        {
+            let theme = gpui_kit::base::Theme::global(cx);
+            let mask = frame
+                .table_viewport_for_block(pos.block)
+                .map(|bounds| ContentMask { bounds });
+            let b = crate::support::snap_caret_to_device_pixels(b, window.scale_factor());
+            window.with_content_mask(mask, |window| {
+                window.paint_quad(fill(b, theme.tokens.colors.primary));
+            });
         }
         drop(frame);
 

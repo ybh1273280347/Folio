@@ -3814,6 +3814,29 @@ impl MarkdownPane {
         cx.notify();
     }
 
+    fn drop_external_text(
+        &mut self,
+        text: &gpui::ExternalText,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let at = window.mouse_position();
+        match self
+            .visual_editor
+            .update(cx, |editor, cx| editor.drop_external_text(at, text.text(), cx))
+        {
+            Ok(true) => {
+                self.focus(window, cx);
+                cx.notify();
+            }
+            Ok(false) => {}
+            Err(error) => {
+                self.image_error = Some(format!("{error:?}"));
+                cx.notify();
+            }
+        }
+    }
+
     fn insert_visual_markdown(&mut self, markdown: &str, cx: &mut Context<Self>) {
         self.visual_editor.update(cx, |editor, cx| {
             let Ok(mut range) = editor.capture_selection() else {
