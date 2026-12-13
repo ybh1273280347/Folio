@@ -743,9 +743,6 @@ impl Element for ScrollBounce {
                         if (next_y - current_y).abs() > 0.05 {
                             handle.set_offset(point(before.x, px(next_y)));
                         }
-                        if moving {
-                            window.request_animation_frame();
-                        }
                         displaced || moving
                     } else {
                         state.wheel_glide.cancel();
@@ -1081,6 +1078,42 @@ mod tests {
         draw(cx);
         assert_eq!(handle.offset().y, -handle.max_offset().y);
         assert_eq!(handle.bounds().origin, origin);
+    }
+
+    #[gpui::test]
+    fn smooth_wheel_notifies_without_panicking_in_event_dispatch(cx: &mut TestAppContext) {
+        struct SmoothWheelViewport(ScrollHandle);
+        impl Render for SmoothWheelViewport {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                ScrollBounce::new(
+                    "smooth-wheel-bounce",
+                    &self.0,
+                    div()
+                        .id("smooth-wheel-viewport")
+                        .w(px(200.))
+                        .h(px(200.))
+                        .overflow_y_scroll()
+                        .track_scroll(&self.0)
+                        .child(div().h(px(1200.)).w_full()),
+                )
+                .scroll_wheel(true)
+                .smooth_wheel(true)
+            }
+        }
+
+        let handle = ScrollHandle::new();
+        let (_, cx) = cx.add_window_view({
+            let handle = handle.clone();
+            move |_, _| SmoothWheelViewport(handle)
+        });
+        draw(cx);
+        cx.simulate_event(ScrollEvent {
+            position: point(px(100.), px(100.)),
+            delta: ScrollDelta::Lines(point(0., -3.)),
+            ..Default::default()
+        });
+        draw(cx);
+        assert!(handle.offset().y < px(0.));
     }
 
     #[gpui::test]

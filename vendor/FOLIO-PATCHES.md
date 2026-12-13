@@ -22,7 +22,7 @@
 - **上标、下标与内联 HTML 标记**：同步 GPUI Kit 上游对 `<sup>`、`<sub>`、`<code>`、`<kbd>`、`<samp>`、`<tt>`、`<a href>`、`<ins>` 与 `<var>` 的解析。上标和下标使用独立的 `TextMark` 脚本标记、缩小字号和基线偏移，编辑器导出保持为 HTML 标记。
 - **外部纯文本拖入预览与落点插入**：在 `InputBaseState` 与 `TextElement` 增加 `external_drop_cursor`，在外部 `ExternalText` 拖拽悬停时按指针命中位置实时绘制主题色光标预览（支持未聚焦输入框），释放后聚焦并原子插入文本（单行剥离换行，可一步撤销）。
 - **长 Markdown 线性分块解析**：在 `text/format/markdown.rs` 中对超过 16 KiB 的 Markdown 文档在安全顶层边界（空行后列首非列表项，避开代码围栏、数学围栏与跨空行 HTML 块）分块调用 `markdown::to_mdast` 并回移 `Position` 坐标，遇到链接或脚注定义时自动回退全文解析，并通过 `editor_host::parse_mdast` 复用于 `<details>`、反链索引与 AI 引文解析，消除 `markdown-rs 1.0.0` 的超线性解析瓶颈；`starts_persistent_html` 按字节切片匹配 HTML 标签前缀，避免多字节 UTF-8 字符落在 `<` 后索引边界时 panic。
-- **滚动容器平滑鼠标滚轮（`ScrollBounce::smooth_wheel`）**：为 `ScrollBounce` 增加基于单调三次 Hermite 曲线的离散滚轮平滑插值（含首帧即时推进以消除 1 帧延迟、连续同向速度继承、反向即时响应，并在触控板像素滚动、滚动条拖拽或 `reduce_motion` 下即时让渡），由 `gpui-component::Scrollable` 在桌面端垂直/双向滚动区默认启用。
+- **滚动容器平滑鼠标滚轮（`ScrollBounce::smooth_wheel`）**：为 `ScrollBounce` 增加基于单调三次 Hermite 曲线的离散滚轮平滑插值（含首帧即时推进以消除 1 帧延迟、连续同向速度继承、反向即时响应，并在触控板像素滚动、滚动条拖拽或 `reduce_motion` 下即时让渡），由 `gpui-component::Scrollable` 在桌面端垂直/双向滚动区默认启用；滚轮事件内改由已捕获的 `cx.notify(view)` 触发首帧重绘，避免事件分发阶段调用 `window.request_animation_frame()` 触发 `current_view()` 空栈 panic。
 
 ## `gpui-kit-markdown-editor`
 
