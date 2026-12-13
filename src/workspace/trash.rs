@@ -904,12 +904,11 @@ impl Workspace {
                 )
         };
 
-        let search_box = div()
-            .w(px(240.))
-            .rounded(px(9.))
-            .when(search_focused, |el| el.p(px(2.)).bg(outer_halo))
-            .child(
-                div()
+        let search_box = crate::ui::focus_halo_shell(
+            search_focused,
+            outer_halo,
+            px(10.),
+            div()
                     .w_full()
                     .h(px(30.))
                     .px(px(10.))
@@ -965,7 +964,8 @@ impl Workspace {
                                 ),
                         )
                     }),
-            );
+        )
+        .w(px(240.));
 
         div()
             .max_w(px(860.))
@@ -1391,7 +1391,8 @@ impl Workspace {
                                 .child(text::TRASH_CLEAR_GROUP.get()),
                         )
                     }),
-            );
+        )
+        .w(px(240.));
 
         let rows = if show_drawer {
             group

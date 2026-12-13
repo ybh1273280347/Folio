@@ -244,12 +244,11 @@ pub(crate) fn render_hub(
         .blur_radius(px(4.)),
     ];
 
-    let search_bar = div()
-        .w_full()
-        .rounded_full()
-        .when(search_focused, |el| el.p(px(2.)).bg(outer_halo))
-        .child(
-            div()
+    let search_bar = crate::ui::focus_halo_shell(
+        search_focused,
+        outer_halo,
+        px(9999.),
+        div()
                 .w_full()
                 .h(px(40.))
                 .px(px(16.))
@@ -296,7 +295,8 @@ pub(crate) fn render_hub(
                             .child(crate::ui::icon(IconName::Close).w(px(12.)).h(px(12.))),
                     )
                 }),
-        );
+    )
+    .w_full();
 
     let main_section = if !has_query {
         let card_gap = if compact { 8.0 } else { 10.0 };

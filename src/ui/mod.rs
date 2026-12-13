@@ -1553,3 +1553,24 @@ pub fn approval_command_body(
         )
         .into_any_element()
 }
+
+/// Wrap an input shell so focus adds an outer halo without shifting layout size.
+pub fn focus_halo_shell(
+    focused: bool,
+    halo_color: Rgba,
+    radius: Pixels,
+    inner: impl IntoElement,
+) -> Div {
+    div()
+        .relative()
+        .when(focused, |el| {
+            el.child(
+                div()
+                    .absolute()
+                    .inset(px(-2.))
+                    .rounded(radius)
+                    .bg(halo_color),
+            )
+        })
+        .child(inner)
+}

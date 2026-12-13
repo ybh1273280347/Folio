@@ -1103,20 +1103,11 @@ impl Workspace {
                 .into_any_element()
         };
 
-        let search_bar = div()
-            .relative()
-            .w_full()
-            .when(search_focused, |el| {
-                el.child(
-                    div()
-                        .absolute()
-                        .inset(px(-2.))
-                        .rounded(px(10.))
-                        .bg(outer_halo),
-                )
-            })
-            .child(
-                div()
+        let search_bar = crate::ui::focus_halo_shell(
+            search_focused,
+            outer_halo,
+            px(10.),
+            div()
                     .w_full()
                     .h(px(32.))
                     .px(px(10.))
@@ -1157,7 +1148,8 @@ impl Workspace {
                                 .child(crate::ui::icon(IconName::Close).w(px(12.)).h(px(12.))),
                         )
                     }),
-            );
+        )
+        .w_full();
 
         let active_hits = kb.active_results();
         let groups = group_hits_by_file(active_hits, kb.filter);
