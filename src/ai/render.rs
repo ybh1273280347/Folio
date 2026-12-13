@@ -1842,8 +1842,11 @@ impl ChatPane {
                                             let provider = m.provider.clone();
                                             let model_id = m.id.clone();
                                             let fav_key = format!("{}/{}", m.provider, m.id);
+                                            let full_name = m.name.clone();
                                             div()
                                                 .id(("ai-model-row", idx))
+                                                .w_full()
+                                                .min_w_0()
                                                 .px_2()
                                                 .py_1p5()
                                                 .rounded(px(7.))
@@ -1857,6 +1860,10 @@ impl ChatPane {
                                                     r.hover(move |s| {
                                                         s.bg(gpui_kit::rgb(palette.hover))
                                                     })
+                                                })
+                                                .tooltip(move |window, cx| {
+                                                    Tooltip::new(full_name.clone())
+                                                        .build(window, cx)
                                                 })
                                                 .on_click(cx.listener(move |pane, _, _, cx| {
                                                     if let Some(client) =
@@ -1874,17 +1881,28 @@ impl ChatPane {
                                                         .gap_1p5()
                                                         .min_w_0()
                                                         .flex_1()
-                                                        .child(render_model_icon(
-                                                            Some(&m),
-                                                            px(13.),
-                                                            if selected {
-                                                                palette.accent
-                                                            } else {
-                                                                palette.muted
-                                                            },
-                                                        ))
+                                                        .overflow_hidden()
                                                         .child(
                                                             div()
+                                                                .flex_shrink_0()
+                                                                .flex()
+                                                                .items_center()
+                                                                .child(render_model_icon(
+                                                                    Some(&m),
+                                                                    px(13.),
+                                                                    if selected {
+                                                                        palette.accent
+                                                                    } else {
+                                                                        palette.muted
+                                                                    },
+                                                                )),
+                                                        )
+                                                        .child(
+                                                            div()
+                                                                .min_w_0()
+                                                                .flex_1()
+                                                                .overflow_hidden()
+                                                                .whitespace_nowrap()
                                                                 .text_size(typo.sm)
                                                                 .font_medium()
                                                                 .text_color(gpui_kit::rgb(
@@ -2365,6 +2383,8 @@ impl ChatPane {
                     .when(has_chips, |card| {
                         card.child(
                             div()
+                                .w_full()
+                                .min_w_0()
                                 .flex()
                                 .flex_wrap()
                                 .items_center()
@@ -2373,6 +2393,9 @@ impl ChatPane {
                                     let open_path = file.path.clone();
                                     row.child(
                                         div()
+                                            .max_w_full()
+                                            .min_w_0()
+                                            .overflow_hidden()
                                             .flex()
                                             .items_center()
                                             .gap_1()
@@ -2386,6 +2409,9 @@ impl ChatPane {
                                             .child(
                                                 div()
                                                     .id("ai-attached-file")
+                                                    .flex_shrink(1.)
+                                                    .min_w_0()
+                                                    .overflow_hidden()
                                                     .flex()
                                                     .items_center()
                                                     .gap_1()
@@ -2399,15 +2425,25 @@ impl ChatPane {
                                                         crate::ui::icon(IconName::FileText)
                                                             .w(px(11.))
                                                             .h(px(11.))
+                                                            .flex_shrink_0()
                                                             .text_color(gpui_kit::rgb(
                                                                 palette.accent,
                                                             )),
                                                     )
-                                                    .child(format!("@{}", file.display)),
+                                                    .child(
+                                                        div()
+                                                            .min_w_0()
+                                                            .flex_shrink(1.)
+                                                            .overflow_hidden()
+                                                            .whitespace_nowrap()
+                                                            .text_ellipsis()
+                                                            .child(format!("@{}", file.display)),
+                                                    ),
                                             )
                                             .child(
                                                 div()
                                                     .id("ai-detach-file")
+                                                    .flex_shrink_0()
                                                     .cursor_pointer()
                                                     .text_color(gpui_kit::rgb(palette.muted))
                                                     .on_click(cx.listener(|pane, _, _, cx| {
@@ -2594,27 +2630,10 @@ impl ChatPane {
                                             }
                                             None => crate::i18n::ai::NO_OPEN_FILE.get().to_owned(),
                                         };
-                                        let ctx_bg = if active_ctx {
-                                            mix_color(
-                                                palette.surface,
-                                                palette.accent,
-                                                if palette.is_dark() { 0.22 } else { 0.12 },
-                                            )
-                                        } else {
-                                            gpui_kit::rgb(palette.surface).into()
-                                        };
                                         div()
                                             .id("ai-toggle-active-context")
                                             .size(px(26.))
                                             .rounded(px(7.))
-                                            .bg(ctx_bg)
-                                            .when(active_ctx, |el| {
-                                                el.border_1().border_color(mix_color(
-                                                    palette.border,
-                                                    palette.accent,
-                                                    0.45,
-                                                ))
-                                            })
                                             .flex()
                                             .items_center()
                                             .justify_center()
@@ -2649,27 +2668,10 @@ impl ChatPane {
                                         let auto_approve = self.session.borrow().auto_approve_shell;
                                         let perm_tip =
                                             crate::i18n::ai::perm_mode_tooltip(auto_approve);
-                                        let perm_bg = if auto_approve {
-                                            mix_color(
-                                                palette.surface,
-                                                palette.danger,
-                                                if palette.is_dark() { 0.22 } else { 0.10 },
-                                            )
-                                        } else {
-                                            gpui_kit::rgb(palette.surface).into()
-                                        };
                                         div()
                                             .id("ai-perm-toggle")
                                             .size(px(26.))
                                             .rounded(px(7.))
-                                            .bg(perm_bg)
-                                            .when(auto_approve, |el| {
-                                                el.border_1().border_color(mix_color(
-                                                    palette.border,
-                                                    palette.danger,
-                                                    0.45,
-                                                ))
-                                            })
                                             .cursor_pointer()
                                             .flex()
                                             .items_center()
@@ -2717,6 +2719,8 @@ impl ChatPane {
                                     .child({
                                         let open = self.model_popover_open;
                                         let hover_bg = fg_alpha(palette.text, 0.06);
+                                        let full_model_name =
+                                            selected_model.map(|m| m.name.clone());
                                         div()
                                             .id("ai-model-effort-pill")
                                             .group("ai-model-effort-pill")
@@ -2734,6 +2738,14 @@ impl ChatPane {
                                             .text_size(typo.sm)
                                             .text_color(gpui_kit::rgb(palette.text))
                                             .hover(move |s| s.bg(hover_bg))
+                                            .when(!open, |el| {
+                                                el.when_some(full_model_name, |el, name| {
+                                                    el.tooltip(move |window, cx| {
+                                                        Tooltip::new(name.clone())
+                                                            .build(window, cx)
+                                                    })
+                                                })
+                                            })
                                             .on_mouse_down(MouseButton::Left, |_, _, cx| {
                                                 cx.stop_propagation();
                                             })

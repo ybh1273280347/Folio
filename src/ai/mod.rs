@@ -1704,6 +1704,8 @@ impl Render for ChatPane {
                                 .child(
                                     div()
                                         .max_w(relative(0.9))
+                                        .min_w_0()
+                                        .overflow_hidden()
                                         .px_3p5()
                                         .py_2()
                                         .rounded(px(14.))
@@ -1743,6 +1745,8 @@ impl Render for ChatPane {
                                             |b| {
                                                 b.child(
                                                     div()
+                                                        .min_w_0()
+                                                        .max_w_full()
                                                         .flex()
                                                         .flex_wrap()
                                                         .items_center()
@@ -1750,6 +1754,9 @@ impl Render for ChatPane {
                                                         .when_some(attached_file.as_ref(), |r, f| {
                                                             r.child(
                                                                 div()
+                                                                    .max_w_full()
+                                                                    .min_w_0()
+                                                                    .overflow_hidden()
                                                                     .px_1p5()
                                                                     .py(px(1.))
                                                                     .rounded(px(5.))
@@ -1772,9 +1779,18 @@ impl Render for ChatPane {
                                                                             IconName::FileText,
                                                                         )
                                                                         .w(px(11.))
-                                                                        .h(px(11.)),
+                                                                        .h(px(11.))
+                                                                        .flex_shrink_0(),
                                                                     )
-                                                                    .child(format!("@{f}")),
+                                                                    .child(
+                                                                        div()
+                                                                            .min_w_0()
+                                                                            .flex_shrink(1.)
+                                                                            .overflow_hidden()
+                                                                            .whitespace_nowrap()
+                                                                            .text_ellipsis()
+                                                                            .child(format!("@{f}")),
+                                                                    ),
                                                             )
                                                         })
                                                         .children(mounted_skills.iter().map(
