@@ -427,6 +427,12 @@ pub(crate) struct BlockDrag {
 }
 
 const DEFAULT_BLOCK_GRAB_OFFSET: Point<Pixels> = point(px(12.), px(12.));
+pub(crate) const DRAG_CARD_PAD_X: Pixels = px(10.);
+pub(crate) const DRAG_CARD_PAD_Y: Pixels = px(8.);
+const DRAG_CARD_MIN_CONTENT_W: Pixels = px(150.);
+const DRAG_CARD_MAX_CONTENT_W: Pixels = px(240.);
+const DRAG_CARD_EDGE_OUTER_SLACK: Pixels = px(40.);
+const DRAG_VIEWPORT_H_SLACK: Pixels = px(24.);
 
 /// The content origin used by both the floating preview and its drop animation.
 pub(crate) fn block_drag_card_origin(
@@ -5736,10 +5742,9 @@ impl BlockEditorState {
         let (grab_offset, width) = match group {
             Some(b) => {
                 let raw = at - b.origin;
-                // Keep card anchored near its real position while preventing extreme vertical drift
-                // when grabbing a very tall block near the bottom.
-                let clamped_y = raw.y.clamp(px(-16.), px(280.));
-                let clamped_x = raw.x.clamp(px(-48.), b.size.width.max(px(48.)));
+                // Keep vertical anchor compact so the pointer stays on the card.
+                let clamped_y = raw.y.clamp(px(-10.), px(48.));
+                let clamped_x = raw.x.clamp(px(-12.), DRAG_CARD_MAX_CONTENT_W);
                 let w = if b.size.width > px(40.) { b.size.width } else { fallback_width };
                 (gpui::point(clamped_x, clamped_y), w)
             }
@@ -5754,6 +5759,43 @@ impl BlockEditorState {
             started_at: None,
             active: false,
         }
+    }
+
+    /// Compact floating preview content origin and content width for an active drag.
+    ///
+    /// As the pointer moves rightward across the editor column, the horizontal anchor
+    /// smoothly shifts from the card's left side to its right edge so the card never
+    /// hits the window's right margin early or blocks the right-edge column drop zone.
+    pub(crate) fn block_drag_card_layout(
+        &self,
+        pointer: Point<Pixels>,
+        drag: &BlockDrag,
+        lift: f32,
+    ) -> (Point<Pixels>, Pixels) {
+        let content = self.frame.borrow().content;
+        let max_for_pane = content
+            .map(|c| (c.size.width * 0.55).max(DRAG_CARD_MIN_CONTENT_W))
+            .unwrap_or(DRAG_CARD_MAX_CONTENT_W);
+        let card_content_w = drag
+            .width
+            .min(DRAG_CARD_MAX_CONTENT_W)
+            .min(max_for_pane)
+            .max(DRAG_CARD_MIN_CONTENT_W);
+        let card_outer_w = card_content_w + DRAG_CARD_PAD_X * 2.;
+        let min_offset_x = px(12.);
+        let max_offset_x = card_outer_w.max(min_offset_x);
+        let outer_offset_x = match content {
+            Some(c) => {
+                let t = ((pointer.x - c.left()) / c.size.width.max(px(1.))).clamp(0., 1.);
+                min_offset_x + (max_offset_x - min_offset_x) * t
+            }
+            None => drag.grab_offset.x.clamp(min_offset_x, max_offset_x),
+        };
+        let content_origin = point(
+            pointer.x - outer_offset_x + DRAG_CARD_PAD_X,
+            pointer.y - drag.grab_offset.y - px(3. * lift),
+        );
+        (content_origin, card_content_w)
     }
 
     fn is_single_reorderable_item_drag(&self, blocks: &[BlockId]) -> Option<BlockId> {
@@ -5784,7 +5826,12 @@ impl BlockEditorState {
         }
         if let Some(handle) = &self.scroll_handle {
             let viewport = handle.bounds();
-            if !viewport.is_empty() && !viewport.contains(&at) {
+            if !viewport.is_empty()
+                && (at.y < viewport.top()
+                    || at.y > viewport.bottom()
+                    || at.x < viewport.left() - DRAG_VIEWPORT_H_SLACK
+                    || at.x > viewport.right() + DRAG_VIEWPORT_H_SLACK)
+            {
                 return None;
             }
         }
@@ -5825,13 +5872,17 @@ impl BlockEditorState {
                 if side_by_side && (can_add_col || same_cols_reordering) {
                     let first_col = col_rects.first().unwrap().2;
                     let last_col = col_rects.last().unwrap().2;
-                    if at.x >= content.left() - px(28.) && at.x <= first_col.left() + px(26.) {
+                    if at.x >= content.left() - DRAG_CARD_EDGE_OUTER_SLACK
+                        && at.x <= first_col.left() + px(26.)
+                    {
                         return Some(BlockDropTarget::ColumnSplit {
                             columns: top_id,
                             index: 0,
                         });
                     }
-                    if at.x >= last_col.right() - px(26.) && at.x <= content.right() + px(28.) {
+                    if at.x >= last_col.right() - px(26.)
+                        && at.x <= content.right() + DRAG_CARD_EDGE_OUTER_SLACK
+                    {
                         return Some(BlockDropTarget::ColumnSplit {
                             columns: top_id,
                             index: cols.len(),
@@ -5901,13 +5952,17 @@ impl BlockEditorState {
                 continue;
             }
             let edge_w = (content.size.width * 0.16).clamp(px(36.), px(64.));
-            if at.x >= content.left() - px(28.) && at.x <= content.left() + edge_w {
+            if at.x >= content.left() - DRAG_CARD_EDGE_OUTER_SLACK
+                && at.x <= content.left() + edge_w
+            {
                 return Some(BlockDropTarget::BesideBlock {
                     block: top_id,
                     after: false,
                 });
             }
-            if at.x >= content.right() - edge_w && at.x <= content.right() + px(28.) {
+            if at.x >= content.right() - edge_w
+                && at.x <= content.right() + DRAG_CARD_EDGE_OUTER_SLACK
+            {
                 return Some(BlockDropTarget::BesideBlock {
                     block: top_id,
                     after: true,
@@ -6138,7 +6193,7 @@ impl BlockEditorState {
                     1. - (1. - t).powi(3)
                 })
                 .unwrap_or(1.);
-            let card_origin = block_drag_card_origin(drag.current, drag.grab_offset, lift);
+            let (card_origin, _) = self.block_drag_card_layout(drag.current, &drag, lift);
             self.block_drop_settle = Some(BlockDropSettle {
                 blocks: drag.blocks,
                 card_origin,
@@ -6194,7 +6249,7 @@ impl BlockEditorState {
                     1. - (1. - t).powi(3)
                 })
                 .unwrap_or(1.);
-            let card_origin = block_drag_card_origin(at, drag.grab_offset, lift);
+            let (card_origin, _) = self.block_drag_card_layout(at, &drag, lift);
             let mut moved = false;
             // Resolve against the current layout and release position, including any scroll.
             if let Some(target) = self.drop_target_at(at, &drag.blocks) {
@@ -6359,7 +6414,8 @@ impl BlockEditorState {
     }
 
     /// Subtle preview highlight zone during active block drag into/beside columns.
-    pub(crate) fn drop_preview_zone(&self) -> Option<(Bounds<Pixels>, f32)> {
+    /// Returns `(bounds, fill_alpha, is_new_column)`.
+    pub(crate) fn drop_preview_zone(&self) -> Option<(Bounds<Pixels>, f32, bool)> {
         use gpui::{point, px, size};
         let drag = self.block_drag.as_ref().filter(|d| d.active)?;
         let target = self.drop_target_at(drag.current, &drag.blocks)?;
@@ -6379,7 +6435,8 @@ impl BlockEditorState {
                 };
                 Some((
                     Bounds::new(point(x, b.top() - px(2.)), size(band_w, (b.size.height + px(4.)).max(px(28.)))),
-                    0.075,
+                    0.095,
+                    true,
                 ))
             }
             BlockDropTarget::ColumnSplit { columns, index } => {
@@ -6398,7 +6455,8 @@ impl BlockEditorState {
                 };
                 Some((
                     Bounds::new(point(x, cols_b.top() - px(2.)), size(band_w, (cols_b.size.height + px(4.)).max(px(32.)))),
-                    0.075,
+                    0.095,
+                    true,
                 ))
             }
             BlockDropTarget::ColumnGap { column, .. } => {
@@ -6409,6 +6467,7 @@ impl BlockEditorState {
                         point(col_b.right() + px(5.), col_b.bottom() + px(4.)),
                     ),
                     0.04,
+                    false,
                 ))
             }
             _ => None,

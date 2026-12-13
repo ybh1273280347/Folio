@@ -4883,3 +4883,93 @@ fn external_text_drop_in_blank_document_parses_markdown_blocks(cx: &mut TestAppC
     assert!(ok);
     assert_eq!(source(&editor, cx), "## Title\n\nBody");
 }
+
+#[gpui::test]
+fn right_beside_block_drag_card_stays_compact_and_splits_columns(cx: &mut TestAppContext) {
+    let src = "left target\n\ndragged block";
+    let (editor, cx) = open(cx, src);
+    let b = top_bounds(&editor, cx);
+    assert_eq!(b.len(), 2);
+    let content = editor
+        .read_with(cx, |e, _| e.content_window_bounds())
+        .expect("content bounds");
+    let dragged_id = editor.read_with(cx, |e, _| e.model.doc.children(e.model.doc.root)[1]);
+
+    // Arm drag at the left handle side of the second block and activate drag.
+    let start = gpui::point(content.left() - px(16.), b[1].center().y);
+    editor.update(cx, |e, _| e.arm_top_block_drag(dragged_id, start));
+    cx.simulate_mouse_move(
+        gpui::point(content.left() + px(24.), b[0].center().y),
+        Some(MouseButton::Left),
+        Modifiers::none(),
+    );
+    draw(cx);
+
+    // Drag smoothly from left -> center -> right edge -> outer right slack.
+    let checkpoints = [
+        gpui::point(content.left() + px(24.), b[0].center().y),
+        gpui::point(content.center().x, b[0].center().y),
+        gpui::point(content.right() - px(12.), b[0].center().y),
+        gpui::point(content.right() + px(30.), b[0].center().y),
+    ];
+    let mut prev_card_left: Option<Pixels> = None;
+    for pt in checkpoints {
+        cx.simulate_mouse_move(pt, Some(MouseButton::Left), Modifiers::none());
+        draw(cx);
+        let (card_origin, card_content_w) = editor.read_with(cx, |e, _| {
+            let drag = e.block_drag.as_ref().expect("active drag");
+            e.block_drag_card_layout(drag.current, drag, 1.)
+        });
+        let card_left = card_origin.x - crate::state::DRAG_CARD_PAD_X;
+        let card_outer_right = card_left + card_content_w + crate::state::DRAG_CARD_PAD_X * 2.;
+        assert!(
+            card_content_w <= px(240.),
+            "compact card content width {:?} should stay <= 240px",
+            card_content_w
+        );
+        if let Some(prev) = prev_card_left {
+            assert!(
+                card_left > prev,
+                "card left {:?} should advance monotonically past {:?}",
+                card_left,
+                prev
+            );
+        }
+        prev_card_left = Some(card_left);
+        if pt.x >= content.right() - px(12.) {
+            assert!(
+                card_outer_right <= pt.x + px(1.),
+                "near right edge, card right {:?} should not protrude past pointer {:?}",
+                card_outer_right,
+                pt.x
+            );
+        }
+    }
+
+    // Even in outer right slack (`content.right() + 30px`), drop indicator and
+    // new-column dashed preview zone remain active.
+    let (has_line, preview_is_new_col) = editor.read_with(cx, |e, _| {
+        (
+            e.drop_indicator().is_some(),
+            e.drop_preview_zone().is_some_and(|(_, _, is_new)| is_new),
+        )
+    });
+    assert!(has_line, "drop indicator should stay active at right slack");
+    assert!(preview_is_new_col, "new-column preview zone should stay active");
+
+    // Releasing splits into 2 columns with dragged block on the right.
+    let release = *checkpoints.last().unwrap();
+    cx.simulate_mouse_up(release, MouseButton::Left, Modifiers::none());
+    draw(cx);
+    let out = source(&editor, cx);
+    assert!(
+        out.contains(":::: {.columns}"),
+        "expected 2-column split, got:\n{out}"
+    );
+    let left_pos = out.find("left target").unwrap();
+    let right_pos = out.find("dragged block").unwrap();
+    assert!(left_pos < right_pos, "dragged block should land on the right:\n{out}");
+
+    keys(cx, "M-z");
+    assert_eq!(source(&editor, cx), src);
+}

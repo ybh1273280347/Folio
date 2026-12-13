@@ -45,8 +45,8 @@ use gpui_kit::{
 type AtomBounds = Arc<Mutex<HashMap<BlockId, Bounds<Pixels>>>>;
 type FoldProgress = HashMap<BlockId, Option<f32>>;
 const DRAG_SOURCE_OPACITY: f32 = 0.35;
-const DRAG_CARD_MAX_HEIGHT: f32 = 360.;
-const DRAG_CARD_MAX_BLOCKS: usize = 8;
+const DRAG_CARD_MAX_HEIGHT: f32 = 136.;
+const DRAG_CARD_MAX_BLOCKS: usize = 4;
 const DRAG_SETTLE_GLIDE_MS: f32 = 190.;
 const DRAG_SETTLE_GLOW_MS: f32 = 250.;
 
@@ -2434,12 +2434,15 @@ impl RenderOnce for BlockEditor {
                     out
                 }
             });
-            let hidden_count = drag.blocks.len().saturating_sub(DRAG_CARD_MAX_BLOCKS);
-            let card_content_w = drag.width.clamp(px(180.), px(820.));
-            let pad_x = px(10.);
-            let pad_y = px(8.);
-            let card_pos = block_drag_card_origin(drag.current, drag.grab_offset, drag_lift)
-                - point(pad_x, pad_y);
+            let (card_origin, card_content_w) = s.read(cx).block_drag_card_layout(
+                drag.current,
+                drag,
+                drag_lift,
+            );
+            let pad_x = super::state::DRAG_CARD_PAD_X;
+            let pad_y = super::state::DRAG_CARD_PAD_Y;
+            let card_pos = card_origin - point(pad_x, pad_y);
+            let block_count = drag.blocks.len();
             let mut body = div().flex().flex_col().w(card_content_w);
             let preview_len = preview_nodes.len();
             for (ix, pnode) in preview_nodes.iter().enumerate() {
@@ -2487,14 +2490,14 @@ impl RenderOnce for BlockEditor {
                             .px(pad_x)
                             .py(pad_y)
                             .rounded(px(8.))
-                            .bg(colors.surface.opacity(0.72))
+                            .bg(colors.surface.opacity(0.78))
                             .border_1()
-                            .border_color(colors.border.opacity(0.55 * drag_lift))
+                            .border_color(colors.border.opacity(0.6 * drag_lift))
                             .shadow(shadows)
                             .text_color(colors.surface_foreground)
                             .text_size(typography.font_size.to_pixels(window.rem_size()))
                             .child(body)
-                            .when(hidden_count > 0, |this| {
+                            .when(block_count > 1, |this| {
                                 this.child(
                                     div()
                                         .absolute()
@@ -2509,7 +2512,7 @@ impl RenderOnce for BlockEditor {
                                         .text_color(colors.muted_foreground)
                                         .text_xs()
                                         .font_weight(FontWeight::MEDIUM)
-                                        .child(format!("+{hidden_count} 块")),
+                                        .child(format!("{block_count} 块")),
                                 )
                             }),
                     ),
@@ -2683,12 +2686,27 @@ impl RenderOnce for BlockEditor {
                         let colors = &theme.tokens.colors;
                         let viewport = state.scroll_handle.as_ref()
                             .map(|handle| handle.bounds())
-                            .filter(|bounds| !bounds.is_empty());
+                            .filter(|bounds| !bounds.is_empty())
+                            .map(|bounds| Bounds::from_corners(
+                                point(bounds.left() - px(12.), bounds.top()),
+                                point(bounds.right() + px(12.), bounds.bottom()),
+                            ));
                         window.with_content_mask(viewport.map(|bounds| ContentMask { bounds }), |window| {
-                            if let Some((zone, alpha)) = preview_zone {
-                                window.paint_quad(
-                                    fill(zone, colors.primary.opacity(alpha)).corner_radii(px(6.)),
-                                );
+                            if let Some((zone, alpha, is_new_column)) = preview_zone {
+                                if is_new_column {
+                                    window.paint_quad(gpui::quad(
+                                        zone,
+                                        px(6.),
+                                        colors.primary.opacity(alpha),
+                                        px(1.),
+                                        colors.primary.opacity(0.38),
+                                        gpui::BorderStyle::Dashed,
+                                    ));
+                                } else {
+                                    window.paint_quad(
+                                        fill(zone, colors.primary.opacity(alpha)).corner_radii(px(6.)),
+                                    );
+                                }
                             }
                             if line.size.height > line.size.width {
                                 window.paint_quad(fill(line, colors.primary).corner_radii(px(2.)));

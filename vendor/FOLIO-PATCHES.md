@@ -21,7 +21,7 @@
 - **按需投影的块间距**：`FlowPosition::from_prev` 接收前一个可见块的类型，供块编辑器在不投影离屏块的情况下计算间距。
 - **上标、下标与内联 HTML 标记**：同步 GPUI Kit 上游对 `<sup>`、`<sub>`、`<code>`、`<kbd>`、`<samp>`、`<tt>`、`<a href>`、`<ins>` 与 `<var>` 的解析。上标和下标使用独立的 `TextMark` 脚本标记、缩小字号和基线偏移，编辑器导出保持为 HTML 标记。
 - **外部纯文本拖入预览与落点插入**：在 `InputBaseState` 与 `TextElement` 增加 `external_drop_cursor`，在外部 `ExternalText` 拖拽悬停时按指针命中位置实时绘制主题色光标预览（支持未聚焦输入框），释放后聚焦并原子插入文本（单行剥离换行，可一步撤销）。
-- **长 Markdown 线性分块解析**：在 `text/format/markdown.rs` 中对超过 16 KiB 的 Markdown 文档在安全顶层边界（空行后列首非列表项，避开代码围栏、数学围栏与跨空行 HTML 块）分块调用 `markdown::to_mdast` 并回移 `Position` 坐标，遇到链接或脚注定义时自动回退全文解析，并通过 `editor_host::parse_mdast` 复用于 `<details>`、反链索引与 AI 引文解析，消除 `markdown-rs 1.0.0` 的超线性解析瓶颈。
+- **长 Markdown 线性分块解析**：在 `text/format/markdown.rs` 中对超过 16 KiB 的 Markdown 文档在安全顶层边界（空行后列首非列表项，避开代码围栏、数学围栏与跨空行 HTML 块）分块调用 `markdown::to_mdast` 并回移 `Position` 坐标，遇到链接或脚注定义时自动回退全文解析，并通过 `editor_host::parse_mdast` 复用于 `<details>`、反链索引与 AI 引文解析，消除 `markdown-rs 1.0.0` 的超线性解析瓶颈；`starts_persistent_html` 按字节切片匹配 HTML 标签前缀，避免多字节 UTF-8 字符落在 `<` 后索引边界时 panic。
 - **滚动容器平滑鼠标滚轮（`ScrollBounce::smooth_wheel`）**：为 `ScrollBounce` 增加基于单调三次 Hermite 曲线的离散滚轮平滑插值（含首帧即时推进以消除 1 帧延迟、连续同向速度继承、反向即时响应，并在触控板像素滚动、滚动条拖拽或 `reduce_motion` 下即时让渡），由 `gpui-component::Scrollable` 在桌面端垂直/双向滚动区默认启用。
 
 ## `gpui-kit-markdown-editor`
@@ -95,6 +95,7 @@
   - 在 `kind.rs`/`document.rs`/`transaction.rs`/`import.rs`/`serialize.rs` 新增顶层 `Columns` / `Column { width: u16 }`（千分比精度，总和 1000）容器模型、标准 Pandoc/Quarto 围栏语法（`:::: {.columns}` / `::: {.column width="50%"}`）解析与序列化，以及事务级不变量规范化（最多 4 栏、禁止嵌套多栏、空栏自动回收、单栏自动拆包 unwrap、栏宽归一化）。
   - 在 `element.rs` 渲染横向多栏布局、栏间拖拽调宽分隔条（含实时比例胶囊、双击 160ms 平滑恢复均分、`Esc` 取消及视口防回弹锁定）、窄窗口（`< 500px` 或单栏 `< 150px`）自动竖向堆叠响应，栏内独立图片缩放与标题自适应栏宽，以及完整文档 PDF 导出整组排布；通过 `BlockEditorState::block_container_width` 向书签等自适应卡片提供容器宽度。
   - 在 `frame.rs`/`state.rs`/`command.rs` 实现 2D 分栏命中测试与 `↑/↓` 栏内保持移动、四向拖拽落点（`ColumnGap` / `BesideBlock` 左右纵向蓝线与空心圆点+预落点底色 / `ColumnSplit` 栏缝与边缘加栏）、栏内子块 `DragSettleShift` 190ms 归位滑入与 250ms 柔和落地微光、栏内块手柄定位、空栏 `Backspace` 回收拆包及块菜单「移出分栏 / 取消分栏」。
+- **顶层块拖拽紧凑浮卡与右边缘分栏抛光**：将 `element.rs` / `state.rs` 的块拖拽浮卡收窄为紧凑尺寸（`150~240px` 宽、`136px` 最高高度），并新增 `BlockEditorState::block_drag_card_layout` 按指针在正文列中的横向比例平滑移动卡片水平锚点，避免向右拖拽进入 `BesideBlock` / `ColumnSplit` 热区时提前顶住窗口右边沿；同步在 `column_drop_target_at` 增加左右边缘与视口容错、为 `drop_preview_zone` 的新建分栏区域绘制虚线边框提示，并水平外扩 `drop_indicator_overlay` 裁剪窗口以保留右侧竖线与圆点显示。
 
 ## `gpui-pre 0.3.15`
 
