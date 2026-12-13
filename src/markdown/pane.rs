@@ -5208,6 +5208,49 @@ impl MarkdownPane {
                 );
             }
 
+            if editor.is_standalone_image_block(target_id) {
+                primary_card = primary_card.child(
+                    div()
+                        .id("block-menu-image-caption")
+                        .aria_label(crate::i18n::markdown::BLOCK_ACTION_IMAGE_CAPTION.get())
+                        .tooltip(|window, cx| {
+                            crate::ui::tooltip(
+                                crate::i18n::markdown::BLOCK_ACTION_IMAGE_CAPTION.get(),
+                                window,
+                                cx,
+                            )
+                        })
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .size(button_size)
+                        .rounded(px(6.))
+                        .cursor_pointer()
+                        .hover(|s| s.bg(rgb(0xf7f7f5)))
+                        .active(|s| s.bg(rgb(0xeae9e6)))
+                        .child(
+                            crate::ui::icon(IconName::TextQuote)
+                                .w(px(15.))
+                                .h(px(15.))
+                                .text_color(rgb(0x5c5b57)),
+                        )
+                        .on_hover(cx.listener(|pane, hovered: &bool, _, cx| {
+                            if *hovered && pane.block_menu_turn_open {
+                                pane.block_menu_turn_open = false;
+                                cx.notify();
+                            }
+                        }))
+                        .on_click(cx.listener(move |pane, _, window, cx| {
+                            pane.block_menu_for = None;
+                            pane.block_menu_turn_open = false;
+                            pane.visual_editor.update(cx, |editor, cx| {
+                                editor.edit_image_caption_for_block(target_id, window, cx);
+                            });
+                            cx.notify();
+                        })),
+                );
+            }
+
             primary_card = primary_card.child(
                 div()
                     .id("block-menu-delete")
