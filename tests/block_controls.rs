@@ -385,3 +385,16 @@ fn table_direct_align_and_delete_preserve_unrelated_selection() {
         "intro\n\n| A | B |\n| --- | :---: |\n| 3 | 4 |"
     );
 }
+
+#[test]
+fn long_markdown_with_multibyte_lt_prefix_parses_without_panic() {
+    // >16 KiB triggers `split_markdown_chunks` -> `starts_persistent_html`; a line
+    // starting with `<` followed by multi-byte UTF-8 around byte index 9 must not panic.
+    let mut src = String::from("<ab完成，数学归纳法>\n\n");
+    for i in 0..400 {
+        src.push_str(&format!("Paragraph {i}: padding text for chunked markdown parsing.\n\n"));
+    }
+    assert!(src.len() > 16 * 1024);
+    let m = model(&src);
+    assert!(m.document().leaves().count() > 10);
+}

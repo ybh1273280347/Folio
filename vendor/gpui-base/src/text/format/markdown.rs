@@ -144,7 +144,7 @@ fn starts_persistent_html(trimmed: &str) -> Option<PersistentHtmlEnd> {
     }
     for tag in ["pre", "script", "style", "textarea"] {
         let prefix_len = 1 + tag.len();
-        if trimmed.len() >= prefix_len && trimmed[1..prefix_len].eq_ignore_ascii_case(tag) {
+        if bytes.len() >= prefix_len && bytes[1..prefix_len].eq_ignore_ascii_case(tag.as_bytes()) {
             let next = bytes.get(prefix_len).copied();
             if matches!(next, None | Some(b' ' | b'\t' | b'>' | b'\r')) {
                 return Some(PersistentHtmlEnd::Type1);
@@ -4020,5 +4020,15 @@ mod tests {
             .unwrap()
             .unwrap();
         assert_eq!(chunked, whole);
+    }
+
+    #[test]
+    fn starts_persistent_html_handles_multibyte_utf8_after_lt() {
+        assert!(starts_persistent_html("<完成，数学归纳法>").is_none());
+        assert!(starts_persistent_html("<ab完成，数学>").is_none());
+        assert!(matches!(
+            starts_persistent_html("<TEXTAREA rows=3>"),
+            Some(PersistentHtmlEnd::Type1)
+        ));
     }
 }
