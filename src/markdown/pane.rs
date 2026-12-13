@@ -1821,10 +1821,11 @@ impl MarkdownPane {
     fn reconcile_outline_state(&mut self, cx: &App) {
         let len = self.headings.len();
         self.outline_collapsed.retain(|&ix| ix < len);
+        let trigger = self.outline_trigger_offset();
         self.active_heading = self
             .visual_editor
             .read(cx)
-            .active_heading_index(px(96.))
+            .active_heading_index(trigger)
             .or((len > 0).then_some(0));
         let width = self.pane_outer_width.get();
         if !self.source
@@ -2061,17 +2062,31 @@ impl MarkdownPane {
         }
     }
 
+    pub(super) fn outline_trigger_offset_for(viewport_height: Pixels) -> Pixels {
+        if viewport_height > px(0.) {
+            viewport_height * 0.25 + px(12.)
+        } else {
+            px(96.)
+        }
+    }
+
+    fn outline_trigger_offset(&self) -> Pixels {
+        Self::outline_trigger_offset_for(self.scroll.bounds().size.height)
+    }
+
     fn sync_active_heading(&mut self, cx: &mut Context<Self>) {
         if self.source || self.headings.is_empty() {
             return;
         }
-        if self
-            .heading_click_lock_until
-            .is_some_and(|until| std::time::Instant::now() < until)
+        let editor = self.visual_editor.read(cx);
+        if editor.is_navigating()
+            || self
+                .heading_click_lock_until
+                .is_some_and(|until| std::time::Instant::now() < until)
         {
             return;
         }
-        let next = self.visual_editor.read(cx).active_heading_index(px(96.));
+        let next = editor.active_heading_index(self.outline_trigger_offset());
         if next != self.active_heading {
             self.active_heading = next;
             cx.notify();
@@ -2086,7 +2101,7 @@ impl MarkdownPane {
     ) {
         self.active_heading = Some(index);
         self.heading_click_lock_until =
-            Some(std::time::Instant::now() + std::time::Duration::from_millis(260));
+            Some(std::time::Instant::now() + std::time::Duration::from_millis(480));
         self.navigate_heading(index, window, cx);
         if self.is_outline_overlay() {
             self.close_outline(cx);

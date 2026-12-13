@@ -994,7 +994,8 @@ impl Render for MarkdownPane {
                             let scroll_y = scroll.offset().y;
                             if (f32::from(scroll_y) - f32::from(last_scroll_y.get())).abs() > 0.5 {
                                 last_scroll_y.set(scroll_y);
-                                let next = visual_editor.read(cx).active_heading_index(px(96.));
+                                let trigger = Self::outline_trigger_offset_for(scroll.bounds().size.height);
+                                let next = visual_editor.read(cx).active_heading_index(trigger);
                                 if next != current_active {
                                     let weak = weak_pane.clone();
                                     window.defer(cx, move |_, cx| {

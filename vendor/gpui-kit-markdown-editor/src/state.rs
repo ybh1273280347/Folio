@@ -1606,6 +1606,11 @@ impl BlockEditorState {
         Ok(())
     }
 
+    /// Whether an explicit jump glide is currently in flight.
+    pub fn is_navigating(&self) -> bool {
+        self.navigation_jump.get().is_some() || self.scroll_glide.borrow().is_moving()
+    }
+
     /// Structural revision of the underlying document (unchanged by plain text edits).
     pub fn structure_revision(&self) -> u64 {
         self.model.structure_revision()

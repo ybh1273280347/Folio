@@ -552,9 +552,9 @@ fn render_panel_body(
 
     let header = div()
         .flex_shrink_0()
-        .pt(if overlay { px(16.) } else { px(24.) })
-        .pb(px(10.))
-        .pl(px(16.))
+        .pt(px(10.))
+        .pb(px(8.))
+        .pl(px(12.))
         .pr(px(12.))
         .flex()
         .items_center()
