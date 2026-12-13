@@ -986,7 +986,6 @@ impl LoopbackWs {
 pub enum BookmarkEvent {
     Updated,
     WriteBack { block: BlockId, body: String },
-    EditRequested { block: BlockId, data: BookmarkData },
 }
 
 #[derive(Clone, Debug)]
@@ -1025,15 +1024,6 @@ impl BookmarkRenderer {
     pub fn reset_document_hydration(&mut self) {
         self.silent_hydrated_blocks.clear();
         self.silent_hydration_count = 0;
-    }
-
-    pub fn request_edit(
-        &mut self,
-        block: BlockId,
-        data: BookmarkData,
-        cx: &mut Context<Self>,
-    ) {
-        cx.emit(BookmarkEvent::EditRequested { block, data });
     }
 
     /// Explicitly fetch (or refresh) metadata for a bookmark block and write it back to Markdown.
@@ -1256,7 +1246,7 @@ impl BookmarkRenderer {
         let url_for_refresh = display.url.clone();
         let url_display = display.url.clone();
         let host_display = display.host();
-        let readonly = editor.read(cx).is_readonly();
+        let _ = editor;
 
         let title_text = if loading {
             format!("正在获取网页书签…  {host_display}")
@@ -1387,8 +1377,6 @@ impl BookmarkRenderer {
         });
 
         let refresh_renderer = renderer.clone();
-        let edit_renderer = renderer.clone();
-        let edit_data = display.clone();
         let open_url_btn = url_for_open.clone();
 
         let actions = interactive.then(|| {
@@ -1448,22 +1436,6 @@ impl BookmarkRenderer {
                             .tooltip("复制链接")
                             .on_click(move |_, _, cx| {
                                 cx.write_to_clipboard(ClipboardItem::new_string(url_for_copy.clone()));
-                            }),
-                    )
-                })
-                .when(!readonly, |el| {
-                    el.child(
-                        Button::new(("bookmark-edit", block.as_u64() as usize))
-                            .ghost()
-                            .compact()
-                            .w(px(24.))
-                            .h(px(24.))
-                            .icon(Icon::new(IconName::PencilLine).w(px(13.)).h(px(13.)))
-                            .tooltip("编辑网页书签")
-                            .on_click(move |_, _, cx| {
-                                edit_renderer.update(cx, |r, cx| {
-                                    r.request_edit(block, edit_data.clone(), cx);
-                                });
                             }),
                     )
                 })

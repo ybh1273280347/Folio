@@ -4,6 +4,7 @@
 mod ai;
 mod annotations;
 mod bookmark;
+mod tweet;
 mod build;
 mod canvas;
 mod database;
