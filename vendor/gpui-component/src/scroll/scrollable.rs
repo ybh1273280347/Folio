@@ -211,6 +211,10 @@ where
                     &scroll_handle,
                     scroll_area,
                 )
+                .smooth_wheel(
+                    self.axis != ScrollbarAxis::Horizontal
+                        && cfg!(not(any(target_os = "ios", target_os = "android"))),
+                )
                 .when_some(self.scroll_bounce, |bounce, on| bounce.enabled(on)),
             )
             // A plain mouse wheel has only a vertical axis, which the locked

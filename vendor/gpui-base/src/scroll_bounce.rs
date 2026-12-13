@@ -146,6 +146,7 @@ pub struct ScrollBounce {
     child: AnyElement,
     enabled: bool,
     scroll_wheel: bool,
+    smooth_wheel: bool,
     motion: ScrollBounceMotion,
     on_scroll: Option<Rc<dyn Fn(&mut Window, &mut App)>>,
 }
@@ -162,6 +163,7 @@ impl ScrollBounce {
             child: child.into_any_element(),
             enabled: Self::enabled_by_default(),
             scroll_wheel: true,
+            smooth_wheel: false,
             motion: ScrollBounceMotion::default(),
             on_scroll: None,
         }
@@ -195,6 +197,14 @@ impl ScrollBounce {
         self
     }
 
+    /// Smooth discrete mouse-wheel notches (`ScrollDelta::Lines`) with a
+    /// monotonic Cubic Hermite ease-out curve while yielding immediately to
+    /// precision touchpads, scrollbar drags, and reduced-motion settings.
+    pub fn smooth_wheel(mut self, enabled: bool) -> Self {
+        self.smooth_wheel = enabled;
+        self
+    }
+
     /// Set how far a drag stretches past an edge and how the edge returns.
     pub fn motion(mut self, motion: ScrollBounceMotion) -> Self {
         self.motion = motion;
@@ -210,10 +220,124 @@ impl ScrollBounce {
     }
 }
 
+/// Smooth monotonic Cubic Hermite glide for discrete mouse-wheel notches.
+#[derive(Default)]
+struct WheelGlide {
+    moving: bool,
+    to: f32,
+    lead: f32,
+    velocity: f32,
+    deadline: Duration,
+    started: Option<Instant>,
+    last_applied: Option<f32>,
+}
+
+impl WheelGlide {
+    const SETTLE_EPS: f32 = 0.35;
+    const INITIAL_LEAD: Duration = Duration::from_millis(12);
+
+    fn cancel(&mut self) {
+        self.moving = false;
+        self.last_applied = None;
+    }
+
+    fn sync_external(&mut self, actual_y: f32) -> bool {
+        if let Some(last) = self.last_applied
+            && (actual_y - last).abs() > 1.5
+        {
+            self.cancel();
+            return true;
+        }
+        false
+    }
+
+    fn wheel(&mut self, current: f32, delta: f32, min_y: f32, max_y: f32, now: Instant) {
+        self.sync_external(current);
+        let continuing = self.moving && (self.to - current) * delta > 0.0;
+        let (start, base, inherited_velocity) = if continuing {
+            let (position, velocity, _) = self.sample(now);
+            (position.clamp(min_y, max_y), self.to, velocity)
+        } else {
+            (current, current, 0.0)
+        };
+        let target = (base + delta).clamp(min_y, max_y);
+        if continuing && target == self.to {
+            return;
+        }
+        if (target - current).abs() <= 0.25 {
+            self.cancel();
+            return;
+        }
+        let pending = ((target - current).abs() / delta.abs()).clamp(1.0, 3.0);
+        self.deadline = Duration::from_secs_f32(0.110 - 0.0175 * (pending - 1.0));
+        self.moving = true;
+        self.to = target;
+        self.lead = start - target;
+        let distance = (target - start).abs();
+        let max_velocity = 3.0 * distance / self.deadline.as_secs_f32();
+        self.velocity = if continuing {
+            (inherited_velocity * delta.signum()).clamp(0.0, max_velocity) * delta.signum()
+        } else {
+            max_velocity * delta.signum()
+        };
+        self.started = if continuing {
+            Some(now)
+        } else {
+            Some(now.checked_sub(Self::INITIAL_LEAD).unwrap_or(now))
+        };
+        self.last_applied = Some(current);
+    }
+
+    fn step(&mut self, current: f32, min_y: f32, max_y: f32, now: Instant) -> (f32, bool) {
+        if !self.moving {
+            return (current, false);
+        }
+        if self.sync_external(current) {
+            return (current, false);
+        }
+        let clamped_to = self.to.clamp(min_y, max_y);
+        if (clamped_to - self.to).abs() > 0.25 {
+            self.to = clamped_to;
+        }
+        let (pos, _, moving) = self.sample(now);
+        let pos = pos.clamp(min_y, max_y);
+        self.moving = moving && (pos - self.to).abs() > Self::SETTLE_EPS;
+        if !self.moving {
+            self.last_applied = None;
+            return (self.to, false);
+        }
+        self.last_applied = Some(pos);
+        (pos, true)
+    }
+
+    fn sample(&self, now: Instant) -> (f32, f32, bool) {
+        let elapsed = self
+            .started
+            .map(|s| now.saturating_duration_since(s))
+            .unwrap_or_default();
+        if elapsed >= self.deadline {
+            return (self.to, 0.0, false);
+        }
+        let duration = self.deadline.as_secs_f32();
+        let progress = elapsed.as_secs_f32() / duration;
+        let p2 = progress * progress;
+        let p3 = p2 * progress;
+        let start = self.to + self.lead;
+        let offset = start * (2.0 * p3 - 3.0 * p2 + 1.0)
+            + self.velocity * duration * (p3 - 2.0 * p2 + progress)
+            + self.to * (-2.0 * p3 + 3.0 * p2);
+        let velocity = start * (6.0 * p2 - 6.0 * progress) / duration
+            + self.velocity * (3.0 * p2 - 4.0 * progress + 1.0)
+            + self.to * (-6.0 * p2 + 6.0 * progress) / duration;
+        (offset, velocity, true)
+    }
+}
+
 #[derive(Default)]
 struct State {
     physics: Physics,
     overscroll: Overscroll,
+    wheel_glide: WheelGlide,
     sampled_at: Option<Instant>,
     ongoing_scroll: OngoingScroll,
     short_drag_distance: Option<f32>,
@@ -321,8 +445,36 @@ impl Element for ScrollBounce {
         );
         let offset = {
             let mut state = state.borrow_mut();
-            if !self.enabled || cx.reduce_motion() {
-                *state = State::default();
+            let reduce = cx.reduce_motion();
+            if !self.enabled || reduce {
+                state.physics = Physics::default();
+                state.overscroll.reset();
+                state.sampled_at = None;
+                state.short_drag_distance = None;
+                state.suppressed_direction = None;
+            }
+            if !self.smooth_wheel || reduce {
+                state.wheel_glide.cancel();
+            } else if state.wheel_glide.moving {
+                let max = max_scroll_extent(self.handle.as_ref());
+                if max <= px(0.) {
+                    state.wheel_glide.cancel();
+                } else {
+                    let current = self.handle.offset();
+                    let current_y = current.y.as_f32();
+                    let (next_y, moving) = state.wheel_glide.step(
+                        current_y,
+                        -max.as_f32(),
+                        0.0,
+                        Instant::now(),
+                    );
+                    if (next_y - current_y).abs() > 0.05 {
+                        self.handle.set_offset(point(current.x, px(next_y)));
+                    }
+                    if moving {
+                        window.request_animation_frame();
+                    }
+                }
             }
             if self.scroll_wheel {
                 state.overscroll.set_motion(self.motion);
@@ -542,6 +694,7 @@ impl Element for ScrollBounce {
         // After the children, so that the areas inside act first.
         if self.scroll_wheel {
             let bounces = self.enabled && !cx.reduce_motion();
+            let smooth_wheel = self.smooth_wheel && !cx.reduce_motion();
             let state = prepaint.state.clone();
             let hitbox = prepaint.hitbox.id;
             let handle = self.handle.clone();
@@ -562,6 +715,7 @@ impl Element for ScrollBounce {
                 let max = max_scroll_extent(handle.as_ref());
                 if max <= px(0.) {
                     state.overscroll.reset();
+                    state.wheel_glide.cancel();
                     return;
                 }
                 if delta.x.abs() > delta.y.abs() {
@@ -571,7 +725,37 @@ impl Element for ScrollBounce {
                     return;
                 }
                 let before = handle.offset();
-                let changed = if !bounces || matches!(event.delta, ScrollDelta::Lines(_)) {
+                let changed = if matches!(event.delta, ScrollDelta::Lines(_)) {
+                    let displaced = state.overscroll.offset() != 0.;
+                    state.overscroll.reset();
+                    if smooth_wheel {
+                        let now = Instant::now();
+                        let current_y = before.y.as_f32();
+                        state.wheel_glide.wheel(
+                            current_y,
+                            delta.y.as_f32(),
+                            -max.as_f32(),
+                            0.0,
+                            now,
+                        );
+                        let (next_y, moving) =
+                            state.wheel_glide.step(current_y, -max.as_f32(), 0.0, now);
+                        if (next_y - current_y).abs() > 0.05 {
+                            handle.set_offset(point(before.x, px(next_y)));
+                        }
+                        if moving {
+                            window.request_animation_frame();
+                        }
+                        displaced || moving
+                    } else {
+                        state.wheel_glide.cancel();
+                        let mut offset = before;
+                        offset.y = (before.y + delta.y).clamp(-max, px(0.));
+                        handle.set_offset(offset);
+                        displaced
+                    }
+                } else if !bounces {
+                    state.wheel_glide.cancel();
                     let displaced = state.overscroll.offset() != 0.;
                     state.overscroll.reset();
                     let mut offset = before;
@@ -579,6 +763,7 @@ impl Element for ScrollBounce {
                     handle.set_offset(offset);
                     displaced
                 } else {
+                    state.wheel_glide.cancel();
                     state.overscroll.packet(
                         delta.y.as_f32(),
                         event.touch_phase,
