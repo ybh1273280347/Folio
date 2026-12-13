@@ -115,10 +115,10 @@ impl KbType {
     fn from_ui_font(base: u8) -> Self {
         let s = f32::from(base);
         Self {
-            title: (s - 1.0).max(11.0),
-            body: (s - 2.0).max(10.0),
-            meta: (s - 3.0).max(9.5),
-            micro: (s - 3.5).max(9.0),
+            title: s,
+            body: s,
+            meta: (s - 1.5).max(11.0),
+            micro: (s - 2.5).max(10.0),
         }
     }
 }
@@ -992,6 +992,8 @@ impl Workspace {
             .min_h_0()
             .flex()
             .flex_col()
+            .font_family(crate::ui::sans_font(&self.settings.interface_font))
+            .text_size(px(f32::from(self.settings.interface_font_size)))
             .bg(gpui_kit::rgb(palette.surface))
             .child(header)
             .child(body)
@@ -1580,7 +1582,7 @@ impl Workspace {
                                                     .border_x_1()
                                                     .border_b_1()
                                                     .border_color(ribbon_border)
-                                                    .text_size(px((t.micro - 0.5).max(8.5)))
+                                                    .text_size(px(t.micro))
                                                     .font_medium()
                                                     .text_color(ribbon_fg)
                                                     .tooltip(move |window, cx| {
@@ -2795,7 +2797,7 @@ impl Workspace {
                                     .when(!subtitle_text.is_empty(), |col| {
                                         col.child(
                                             div()
-                                                .text_size(px((t.micro - 0.5).max(9.0)))
+                                                .text_size(px(t.micro))
                                                 .line_height(relative(1.12))
                                                 .text_color(if has_error {
                                                     gpui_kit::rgb(palette.danger)
@@ -3072,6 +3074,8 @@ impl Workspace {
             .min_h_0()
             .flex()
             .flex_col()
+            .font_family(crate::ui::sans_font(&self.settings.interface_font))
+            .text_size(px(f32::from(self.settings.interface_font_size)))
             .bg(gpui_kit::rgb(palette.surface))
             .child(header)
             .child(controls)
