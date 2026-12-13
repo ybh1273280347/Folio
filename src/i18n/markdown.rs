@@ -15,6 +15,8 @@ pub const SLASH_CODE: BiText = BiText::new("代码块", "Code Block");
 pub const SLASH_TABLE: BiText = BiText::new("表格 (3×3)", "Table (3×3)");
 pub const SLASH_MATH: BiText = BiText::new("数学公式块", "Math Block");
 pub const SLASH_DIVIDER: BiText = BiText::new("分割线", "Divider");
+pub const SLASH_COLUMNS_2: BiText = BiText::new("两栏布局", "2 Columns");
+pub const SLASH_COLUMNS_3: BiText = BiText::new("三栏布局", "3 Columns");
 pub const SLASH_IMAGE: BiText = BiText::new("插入本地图片", "Insert Local Image");
 pub const SLASH_BOOKMARK: BiText = BiText::new("网页书签", "Web Bookmark");
 pub const SLASH_TWEET: BiText = BiText::new("X 推文", "X Post");
@@ -101,6 +103,8 @@ pub const BLOCK_ACTION_TURN_INTO: BiText = BiText::new("转换成", "Turn into")
 pub const BLOCK_ACTION_INDENT: BiText = BiText::new("增加缩进", "Increase indent");
 pub const BLOCK_ACTION_OUTDENT: BiText = BiText::new("减少缩进", "Decrease indent");
 pub const BLOCK_ACTION_IMAGE_CAPTION: BiText = BiText::new("图片标题 (Ctrl+Alt+M)", "Image caption (Ctrl+Alt+M)");
+pub const BLOCK_ACTION_MOVE_OUT_OF_COLUMN: BiText = BiText::new("移出分栏", "Move out of column");
+pub const BLOCK_ACTION_UNWRAP_COLUMNS: BiText = BiText::new("取消分栏", "Remove columns layout");
 pub const BLOCK_ACTION_DELETE: BiText = BiText::new("删除", "Delete");
 
 pub const SAVE_ANNOTATION: BiText = BiText::new("保存批注", "Save annotation");

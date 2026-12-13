@@ -171,6 +171,7 @@ pub(crate) fn parse_document(
         extensions.clone(),
         &defs,
         Some(&footnotes),
+        true,
     )?;
     let exterior_start = parsed
         .last()
@@ -189,6 +190,7 @@ pub(crate) fn parse_document(
             extensions.clone(),
             &defs,
             Some(&footnotes),
+            false,
         )?;
         footnote_blocks.push(DetachedBlock::container(
             BlockKindData::Footnote {
@@ -328,43 +330,6 @@ fn details_tags(source: &str) -> Result<Vec<(usize, usize, DetailsTag)>, SharedS
 
     // An HTML flow node can swallow a fence opener and stop at a blank line.
     // Track fences across node boundaries before looking at HTML node ranges.
-    fn fenced_ranges(source: &str) -> Vec<std::ops::Range<usize>> {
-        let mut ranges = Vec::new();
-        let mut fence: Option<(u8, usize, usize)> = None;
-        let mut offset = 0;
-        for line in source.split_inclusive('\n') {
-            let mut content = line.trim_start();
-            while let Some(rest) = content.strip_prefix('>') {
-                content = rest.trim_start();
-            }
-            if let Some(rest) = content.strip_prefix("- ").or_else(|| content.strip_prefix("* ")).or_else(|| content.strip_prefix("+ ")) {
-                content = rest.trim_start();
-            }
-            let digits = content.bytes().take_while(u8::is_ascii_digit).count();
-            if digits > 0 && content.as_bytes().get(digits).is_some_and(|byte| matches!(*byte, b'.' | b')'))
-                && content.as_bytes().get(digits + 1).is_some_and(u8::is_ascii_whitespace)
-            {
-                content = content[digits + 1..].trim_start();
-            }
-            if let Some(ch @ (b'`' | b'~')) = content.bytes().next() {
-                let count = content.bytes().take_while(|byte| *byte == ch).count();
-                if count >= 3 {
-                    if let Some((open, length, start)) = fence {
-                        if open == ch && count >= length && content[count..].trim().is_empty() {
-                            ranges.push(start..offset + line.len());
-                            fence = None;
-                        }
-                    } else {
-                        fence = Some((ch, count, offset));
-                    }
-                }
-            }
-            offset += line.len();
-        }
-        if let Some((_, _, start)) = fence { ranges.push(start..source.len()); }
-        ranges
-    }
-
     let mut options = ::markdown::ParseOptions::gfm();
     options.constructs.math_text = true;
     options.constructs.math_flow = true;
@@ -508,9 +473,234 @@ fn without_container_prefix(source: &str, prefix: &str) -> String {
     }).collect::<Vec<_>>().join("\n")
 }
 
-/// Import normalized source, including details whose HTML spans multiple AST nodes.
+fn fenced_ranges(source: &str) -> Vec<std::ops::Range<usize>> {
+    let mut ranges = Vec::new();
+    let mut fence: Option<(u8, usize, usize)> = None;
+    let mut offset = 0;
+    for line in source.split_inclusive('\n') {
+        let mut content = line.trim_start();
+        while let Some(rest) = content.strip_prefix('>') {
+            content = rest.trim_start();
+        }
+        if let Some(rest) = content
+            .strip_prefix("- ")
+            .or_else(|| content.strip_prefix("* "))
+            .or_else(|| content.strip_prefix("+ "))
+        {
+            content = rest.trim_start();
+        }
+        let digits = content.bytes().take_while(u8::is_ascii_digit).count();
+        if digits > 0
+            && content
+                .as_bytes()
+                .get(digits)
+                .is_some_and(|byte| matches!(*byte, b'.' | b')'))
+            && content
+                .as_bytes()
+                .get(digits + 1)
+                .is_some_and(u8::is_ascii_whitespace)
+        {
+            content = content[digits + 1..].trim_start();
+        }
+        if let Some(ch @ (b'`' | b'~')) = content.bytes().next() {
+            let count = content.bytes().take_while(|byte| *byte == ch).count();
+            if count >= 3 {
+                if let Some((open, length, start)) = fence {
+                    if open == ch && count >= length && content[count..].trim().is_empty() {
+                        ranges.push(start..offset + line.len());
+                        fence = None;
+                    }
+                } else {
+                    fence = Some((ch, count, offset));
+                }
+            }
+        }
+        offset += line.len();
+    }
+    if let Some((_, _, start)) = fence {
+        ranges.push(start..source.len());
+    }
+    ranges
+}
+
+struct ColumnSlice {
+    width: Option<u16>,
+    body_start: usize,
+    body_end: usize,
+}
+
+struct ColumnsRange {
+    start: usize,
+    end: usize,
+    columns: Vec<ColumnSlice>,
+}
+
+fn parse_colon_fence(line: &str) -> Option<(usize, &str)> {
+    let stripped = line.trim_end_matches(['\r', '\n']);
+    let after_spaces = stripped.trim_start_matches(' ');
+    if stripped.len() - after_spaces.len() > 3 {
+        return None;
+    }
+    let colons = after_spaces.bytes().take_while(|&b| b == b':').count();
+    if colons < 3 {
+        return None;
+    }
+    Some((colons, after_spaces[colons..].trim()))
+}
+
+fn is_columns_open(rest: &str) -> bool {
+    if rest.eq_ignore_ascii_case("columns") {
+        return true;
+    }
+    if let Some(inner) = rest.strip_prefix('{').and_then(|s| s.strip_suffix('}')) {
+        return inner
+            .split_ascii_whitespace()
+            .any(|tok| tok.eq_ignore_ascii_case(".columns"));
+    }
+    false
+}
+
+fn parse_column_width_value(raw: &str) -> Option<u16> {
+    let cleaned = raw
+        .trim()
+        .trim_matches(|ch| ch == '"' || ch == '\'')
+        .trim();
+    if let Some(pct) = cleaned.strip_suffix('%') {
+        let val: f64 = pct.trim().parse().ok()?;
+        if val > 0.0 && val <= 100.0 {
+            return Some((val * 10.0).round() as u16);
+        }
+        return None;
+    }
+    let val: f64 = cleaned.parse().ok()?;
+    if val > 0.0 && val <= 1.0 {
+        Some((val * 1000.0).round() as u16)
+    } else if val > 1.0 && val <= 100.0 {
+        Some((val * 10.0).round() as u16)
+    } else {
+        None
+    }
+}
+
+fn parse_column_open(rest: &str) -> Option<Option<u16>> {
+    if rest.eq_ignore_ascii_case("column") {
+        return Some(None);
+    }
+    if let Some(after) = rest.strip_prefix("column").filter(|s| {
+        s.chars()
+            .next()
+            .is_some_and(|ch| ch.is_ascii_whitespace())
+    }) {
+        let trimmed = after.trim();
+        if let Some(w) = parse_column_width_value(trimmed) {
+            return Some(Some(w));
+        }
+    }
+    let inner = rest.strip_prefix('{').and_then(|s| s.strip_suffix('}'))?;
+    let mut has_column_class = false;
+    let mut width = None;
+    for tok in inner.split_ascii_whitespace() {
+        if tok.eq_ignore_ascii_case(".column") {
+            has_column_class = true;
+        } else if let Some((k, v)) = tok.split_once('=')
+            && k.eq_ignore_ascii_case("width")
+        {
+            width = parse_column_width_value(v);
+        }
+    }
+    has_column_class.then_some(width)
+}
+
+fn extract_columns_ranges(source: &str) -> Vec<ColumnsRange> {
+    if !source.contains(":::") {
+        return Vec::new();
+    }
+    let fenced = fenced_ranges(source);
+    let mut out = Vec::new();
+    struct OpenColumns {
+        start: usize,
+        outer_colons: usize,
+        columns: Vec<ColumnSlice>,
+        active: Option<(Option<u16>, usize)>,
+        inner_div_depth: usize,
+    }
+    let mut open: Option<OpenColumns> = None;
+    let mut offset = 0;
+    for line in source.split_inclusive('\n') {
+        let line_start = offset;
+        let line_end_with_nl = offset + line.len();
+        let line_end = line_start + line.trim_end_matches(['\r', '\n']).len();
+        offset = line_end_with_nl;
+        if fenced.iter().any(|r| r.contains(&line_start)) {
+            continue;
+        }
+        let Some((colons, rest)) = parse_colon_fence(line) else {
+            continue;
+        };
+        if let Some(state) = open.as_mut() {
+            if let Some((width, body_start)) = state.active {
+                if rest.is_empty() {
+                    if state.inner_div_depth > 0 {
+                        state.inner_div_depth -= 1;
+                    } else {
+                        state.columns.push(ColumnSlice {
+                            width,
+                            body_start,
+                            body_end: line_start,
+                        });
+                        state.active = None;
+                    }
+                } else {
+                    state.inner_div_depth += 1;
+                }
+            } else if rest.is_empty() && colons >= state.outer_colons {
+                let finished = open.take().unwrap();
+                if !finished.columns.is_empty() {
+                    out.push(ColumnsRange {
+                        start: finished.start,
+                        end: line_end,
+                        columns: finished.columns,
+                    });
+                }
+            } else if let Some(width) = parse_column_open(rest) {
+                state.active = Some((width, line_end_with_nl));
+            }
+        } else if is_columns_open(rest) {
+            open = Some(OpenColumns {
+                start: line_start,
+                outer_colons: colons,
+                columns: Vec::new(),
+                active: None,
+                inner_div_depth: 0,
+            });
+        }
+    }
+    out
+}
+
+fn resolve_parsed_column_widths(raw: &[Option<u16>]) -> Vec<u16> {
+    let n = raw.len();
+    if n == 0 {
+        return Vec::new();
+    }
+    if raw.iter().all(Option::is_none) {
+        return super::kind::equal_column_widths(n);
+    }
+    let specified_sum: u16 = raw.iter().filter_map(|w| *w).sum();
+    let unspecified = raw.iter().filter(|w| w.is_none()).count();
+    let fill = if unspecified > 0 {
+        let rem = super::kind::COLUMN_WIDTH_TOTAL.saturating_sub(specified_sum);
+        (rem / unspecified as u16).max(super::kind::MIN_COLUMN_WIDTH_UNITS)
+    } else {
+        0
+    };
+    let filled: Vec<u16> = raw.iter().map(|w| w.unwrap_or(fill)).collect();
+    super::kind::normalize_column_widths(&filled)
+}
+
+/// Import normalized source, including details and columns containers.
 pub(crate) fn import_markdown_blocks(source: &str, extensions: Arc<MarkdownExtensions>) -> Result<Vec<DetachedBlock>, SharedString> {
-    import_markdown_with_defs(source, extensions, &Defs::new(), None)
+    import_markdown_with_defs(source, extensions, &Defs::new(), None, true)
 }
 
 fn import_markdown_with_defs(
@@ -518,9 +708,17 @@ fn import_markdown_with_defs(
     extensions: Arc<MarkdownExtensions>,
     inherited: &Defs,
     footnotes: Option<&FootnoteContext>,
+    allow_columns: bool,
 ) -> Result<Vec<DetachedBlock>, SharedString> {
     let original = parse_markdown(source, extensions.clone())?;
-    import_markdown_with_defs_parsed(source, &original, extensions, inherited, footnotes)
+    import_markdown_with_defs_parsed(
+        source,
+        &original,
+        extensions,
+        inherited,
+        footnotes,
+        allow_columns,
+    )
 }
 
 fn import_markdown_with_defs_parsed(
@@ -529,9 +727,68 @@ fn import_markdown_with_defs_parsed(
     extensions: Arc<MarkdownExtensions>,
     inherited: &Defs,
     footnotes: Option<&FootnoteContext>,
+    allow_columns: bool,
 ) -> Result<Vec<DetachedBlock>, SharedString> {
     let mut defs = inherited.clone();
     collect_definitions(original, &mut defs);
+    let mut placeholders: HashMap<String, DetachedBlock> = HashMap::new();
+    let work_source: std::borrow::Cow<'_, str> = if allow_columns {
+        let col_ranges = extract_columns_ranges(source);
+        if col_ranges.is_empty() {
+            std::borrow::Cow::Borrowed(source)
+        } else {
+            let mut out = String::with_capacity(source.len());
+            let mut cursor = 0;
+            for col_range in col_ranges {
+                let raw_widths: Vec<Option<u16>> =
+                    col_range.columns.iter().map(|c| c.width).collect();
+                let widths = resolve_parsed_column_widths(&raw_widths);
+                let mut col_blocks = Vec::with_capacity(col_range.columns.len());
+                for (slice, width) in col_range.columns.into_iter().zip(widths) {
+                    let body = source
+                        .get(slice.body_start..slice.body_end)
+                        .unwrap_or_default()
+                        .trim_matches(['\r', '\n']);
+                    let mut children = if body.is_empty() {
+                        Vec::new()
+                    } else {
+                        import_markdown_with_defs(
+                            body,
+                            extensions.clone(),
+                            &defs,
+                            footnotes,
+                            false,
+                        )?
+                    };
+                    if children.is_empty() {
+                        children.push(DetachedBlock::paragraph(InlineText::new()));
+                    }
+                    col_blocks.push(DetachedBlock::container(
+                        BlockKindData::Column { width },
+                        children,
+                    ));
+                }
+                let block = DetachedBlock::container(BlockKindData::Columns, col_blocks);
+                let mut id = placeholders.len();
+                let marker = loop {
+                    let marker = format!("<!--gpui-editor-columns-{id}-->");
+                    if !source.contains(&marker) && !placeholders.contains_key(&marker) {
+                        break marker;
+                    }
+                    id += 1;
+                };
+                out.push_str(&source[cursor..col_range.start]);
+                out.push_str(&marker);
+                placeholders.insert(marker, block);
+                cursor = col_range.end;
+            }
+            out.push_str(&source[cursor..]);
+            std::borrow::Cow::Owned(out)
+        }
+    } else {
+        std::borrow::Cow::Borrowed(source)
+    };
+    let source = work_source.as_ref();
     let mut stack: Vec<DetailsRange> = Vec::new();
     let mut ranges = Vec::new();
     for (start, end, tag) in details_tags(source)? {
@@ -562,7 +819,7 @@ fn import_markdown_with_defs_parsed(
             }
         }
     }
-    if ranges.is_empty() {
+    if ranges.is_empty() && placeholders.is_empty() {
         let mut blocks = Vec::new();
         for node in original {
             import_block_with_folds(
@@ -578,62 +835,67 @@ fn import_markdown_with_defs_parsed(
         return Ok(blocks);
     }
 
-    let mut transformed = String::new();
-    let mut folds = HashMap::new();
-    let mut cursor = 0;
-    for detail in ranges {
-        let line_start = source[..detail.start].rfind('\n').map_or(0, |index| index + 1);
-        let prefix = &source[line_start..detail.start];
-        let (title, body) = if let (Some(start), Some(end), Some(tag_start), Some(tag_end)) = (
-            detail.summary_start, detail.summary_end, detail.summary_tag_start, detail.summary_tag_end,
-        ) {
-            let title = without_container_prefix(&source[start..end], prefix);
-            let mut body = String::from(&source[detail.content..tag_start]);
-            body.push_str(&source[tag_end..detail.end_content]);
-            (title, body)
-        } else {
-            (String::new(), source[detail.content..detail.end_content].to_owned())
-        };
-        let title = title.trim();
-        let parsed_title = parse_markdown(title, extensions.clone())?;
-        let mut title_defs = defs.clone();
-        collect_definitions(&parsed_title, &mut title_defs);
-        let title = parsed_title.iter().find_map(|node| match node {
-            BlockNode::Paragraph(paragraph) => Some(import_inline_with_footnotes(paragraph, &title_defs, footnotes)),
-            _ => None,
-        }).unwrap_or_else(|| InlineText::plain(title, TextMark::default()));
-        let body = without_container_prefix(&body, prefix);
-        let mut children = vec![DetachedBlock::paragraph(title)];
-        if !body.trim().is_empty() {
-            children.extend(import_markdown_with_defs(
-                body.trim_matches(['\r', '\n']),
-                extensions.clone(),
-                &defs,
-                footnotes,
-            )?);
-        }
-        let block = DetachedBlock::container(BlockKindData::Fold {
-            syntax: FoldSyntax::Details {
-                opening: source[detail.start..detail.content].into(),
-                summary_opening: match (detail.summary_tag_start, detail.summary_start) {
-                    (Some(start), Some(end)) => source[start..end].into(),
-                    _ => "<summary>".into(),
+    let transformed = if ranges.is_empty() {
+        source.to_owned()
+    } else {
+        let mut transformed = String::new();
+        let mut cursor = 0;
+        for detail in ranges {
+            let line_start = source[..detail.start].rfind('\n').map_or(0, |index| index + 1);
+            let prefix = &source[line_start..detail.start];
+            let (title, body) = if let (Some(start), Some(end), Some(tag_start), Some(tag_end)) = (
+                detail.summary_start, detail.summary_end, detail.summary_tag_start, detail.summary_tag_end,
+            ) {
+                let title = without_container_prefix(&source[start..end], prefix);
+                let mut body = String::from(&source[detail.content..tag_start]);
+                body.push_str(&source[tag_end..detail.end_content]);
+                (title, body)
+            } else {
+                (String::new(), source[detail.content..detail.end_content].to_owned())
+            };
+            let title = title.trim();
+            let parsed_title = parse_markdown(title, extensions.clone())?;
+            let mut title_defs = defs.clone();
+            collect_definitions(&parsed_title, &mut title_defs);
+            let title = parsed_title.iter().find_map(|node| match node {
+                BlockNode::Paragraph(paragraph) => Some(import_inline_with_footnotes(paragraph, &title_defs, footnotes)),
+                _ => None,
+            }).unwrap_or_else(|| InlineText::plain(title, TextMark::default()));
+            let body = without_container_prefix(&body, prefix);
+            let mut children = vec![DetachedBlock::paragraph(title)];
+            if !body.trim().is_empty() {
+                children.extend(import_markdown_with_defs(
+                    body.trim_matches(['\r', '\n']),
+                    extensions.clone(),
+                    &defs,
+                    footnotes,
+                    false,
+                )?);
+            }
+            let block = DetachedBlock::container(BlockKindData::Fold {
+                syntax: FoldSyntax::Details {
+                    opening: source[detail.start..detail.content].into(),
+                    summary_opening: match (detail.summary_tag_start, detail.summary_start) {
+                        (Some(start), Some(end)) => source[start..end].into(),
+                        _ => "<summary>".into(),
+                    },
                 },
-            },
-            initially_open: detail.open,
-        }, children);
-        let mut id = folds.len();
-        let marker = loop {
-            let marker = format!("<!--gpui-editor-fold-{id}-->");
-            if !source.contains(&marker) && !folds.contains_key(&marker) { break marker; }
-            id += 1;
-        };
-        transformed.push_str(&source[cursor..detail.start]);
-        transformed.push_str(&marker);
-        folds.insert(marker, block);
-        cursor = detail.end;
-    }
-    transformed.push_str(&source[cursor..]);
+                initially_open: detail.open,
+            }, children);
+            let mut id = placeholders.len();
+            let marker = loop {
+                let marker = format!("<!--gpui-editor-fold-{id}-->");
+                if !source.contains(&marker) && !placeholders.contains_key(&marker) { break marker; }
+                id += 1;
+            };
+            transformed.push_str(&source[cursor..detail.start]);
+            transformed.push_str(&marker);
+            placeholders.insert(marker, block);
+            cursor = detail.end;
+        }
+        transformed.push_str(&source[cursor..]);
+        transformed
+    };
     let parsed = parse_markdown(&transformed, extensions.clone())?;
     let mut defs = defs;
     collect_definitions(&parsed, &mut defs);
@@ -644,7 +906,7 @@ fn import_markdown_with_defs_parsed(
             &defs,
             &mut blocks,
             Some(&transformed),
-            Some(&folds),
+            Some(&placeholders),
             Some(&extensions),
             footnotes,
         );

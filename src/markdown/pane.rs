@@ -222,6 +222,20 @@ const SLASH_COMMANDS: &[SlashCommand] = &[
         icon: IconName::Minus,
     },
     SlashCommand {
+        id: "columns2",
+        title: "两栏布局",
+        hint: "2栏",
+        keywords: &["col", "cols", "column", "columns", "2col", "two", "fl", "fenlan", "两栏", "分栏", "多栏", "混排"],
+        icon: IconName::Columns2,
+    },
+    SlashCommand {
+        id: "columns3",
+        title: "三栏布局",
+        hint: "3栏",
+        keywords: &["col", "cols", "column", "columns", "3col", "three", "sanlan", "三栏", "分栏", "多栏", "混排"],
+        icon: IconName::Columns2,
+    },
+    SlashCommand {
         id: "image",
         title: "插入本地图片",
         hint: "IMG",
@@ -288,6 +302,8 @@ fn slash_command_title(cmd: &SlashCommand) -> String {
         "table" => crate::i18n::markdown::SLASH_TABLE.get().to_owned(),
         "math" => crate::i18n::markdown::SLASH_MATH.get().to_owned(),
         "divider" => crate::i18n::markdown::SLASH_DIVIDER.get().to_owned(),
+        "columns2" => crate::i18n::markdown::SLASH_COLUMNS_2.get().to_owned(),
+        "columns3" => crate::i18n::markdown::SLASH_COLUMNS_3.get().to_owned(),
         "image" => crate::i18n::markdown::SLASH_IMAGE.get().to_owned(),
         "bookmark" => crate::i18n::markdown::SLASH_BOOKMARK.get().to_owned(),
         "tweet" => crate::i18n::markdown::SLASH_TWEET.get().to_owned(),
@@ -2849,6 +2865,18 @@ impl MarkdownPane {
                 EditorCommand::InsertBlock(BlockKind::HorizontalRule),
                 cx,
             ),
+            "columns2" => {
+                self.visual_editor.update(cx, |editor, cx| {
+                    editor.insert_columns(2, cx);
+                    editor.focus(window, cx);
+                });
+            }
+            "columns3" => {
+                self.visual_editor.update(cx, |editor, cx| {
+                    editor.insert_columns(3, cx);
+                    editor.focus(window, cx);
+                });
+            }
             "details" => {
                 self.visual_editor.update(cx, |editor, cx| {
                     editor.replace_selected_markdown(crate::i18n::markdown::DETAILS_TEMPLATE.get(), cx);
@@ -5578,7 +5606,7 @@ impl MarkdownPane {
         cx: &mut Context<Self>,
     ) -> Vec<AnyElement> {
         let editor = self.visual_editor.read(cx);
-        if self.source || editor.is_block_dragging() {
+        if self.source || editor.is_block_dragging() || editor.is_column_resizing() {
             return Vec::new();
         }
         let locked_block = self.block_menu_for.map(|menu| menu.block);
@@ -5666,8 +5694,15 @@ impl MarkdownPane {
             }
         };
 
-        // The editor column owns the gutter; only the row's height follows the block.
-        let rel_x = (content.left() - pane_origin.x - px(46.)).max(px(4.));
+        // Column 0 / top-level blocks anchor in the left page gutter; inner columns (col > 0)
+        // place a compact six-dot handle directly inside the inter-column gutter.
+        let inner_col_handle = target
+            .column_bounds
+            .filter(|col_b| target.in_column && (col_b.left() - content.left()).abs() >= px(8.));
+        let rel_x = match inner_col_handle {
+            Some(col_b) => (col_b.left() - pane_origin.x - px(22.)).max(px(4.)),
+            None => (content.left() - pane_origin.x - px(46.)).max(px(4.)),
+        };
         let rel_y = target.first_line_bounds.top() - pane_origin.y + px(1.);
         if rel_y < px(-12.) || rel_y > pane_size.height - px(12.) {
             return Vec::new();
@@ -5694,7 +5729,9 @@ impl MarkdownPane {
             .when(open_menu.is_some(), |s| s.bg(rgb(0xeef4fb)))
             .hover(|s| s.bg(rgb(0xeef4fb)))
             .active(|s| s.bg(rgb(0xdde9f6)))
-            .child(div().w(px(16.)).flex().justify_center().child(badge_el))
+            .when(inner_col_handle.is_none(), |handle| {
+                handle.child(div().w(px(16.)).flex().justify_center().child(badge_el))
+            })
             .when(!is_footnote, |handle| {
                 handle.child(crate::ui::icon(IconName::GripVertical))
             })
@@ -5725,6 +5762,7 @@ impl MarkdownPane {
             let can_turn = current_turn.is_some();
             let is_list_item = matches!(target.kind, BlockKind::ListItem { .. });
             let can_indent = is_list_item && editor.can_indent_list_item(target_id);
+            let owning_columns = editor.columns_of_block(target_id).map(|(cols, _)| cols);
             let turn_open = can_turn && self.block_menu_turn_open;
             let button_size = px(30.);
             let card_padding = px(4.);
@@ -5732,7 +5770,9 @@ impl MarkdownPane {
             let primary_w = button_size + card_padding * 2. + px(2.);
             let submenu_w = px(228.);
             let gap_w = px(6.);
-            let extra_buttons = u8::from(can_turn) + 2 * u8::from(is_list_item);
+            let extra_buttons = u8::from(can_turn)
+                + 2 * u8::from(is_list_item)
+                + 2 * u8::from(owning_columns.is_some());
             let primary_h = primary_w + (button_size + row_gap) * f32::from(extra_buttons);
             let below_y = rel_y + px(26.);
             let primary_y = menu.indent_y.map_or_else(
@@ -5904,6 +5944,92 @@ impl MarkdownPane {
                             cx.notify();
                         })),
                 );
+            }
+
+            if let Some(cols_id) = owning_columns {
+                primary_card = primary_card
+                    .child(
+                        div()
+                            .id("block-menu-move-out-column")
+                            .aria_label(crate::i18n::markdown::BLOCK_ACTION_MOVE_OUT_OF_COLUMN.get())
+                            .tooltip(|window, cx| {
+                                crate::ui::tooltip(
+                                    crate::i18n::markdown::BLOCK_ACTION_MOVE_OUT_OF_COLUMN.get(),
+                                    window,
+                                    cx,
+                                )
+                            })
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .size(button_size)
+                            .rounded(px(6.))
+                            .cursor_pointer()
+                            .hover(|s| s.bg(rgb(0xf7f7f5)))
+                            .active(|s| s.bg(rgb(0xeae9e6)))
+                            .child(
+                                crate::ui::icon(IconName::ListIndentDecrease)
+                                    .w(px(15.))
+                                    .h(px(15.))
+                                    .text_color(rgb(0x5c5b57)),
+                            )
+                            .on_hover(cx.listener(|pane, hovered: &bool, _, cx| {
+                                if *hovered && pane.block_menu_turn_open {
+                                    pane.block_menu_turn_open = false;
+                                    cx.notify();
+                                }
+                            }))
+                            .on_click(cx.listener(move |pane, _, window, cx| {
+                                pane.block_menu_for = None;
+                                pane.block_menu_turn_open = false;
+                                pane.visual_editor.update(cx, |editor, cx| {
+                                    editor.move_block_out_of_column(target_id, cx);
+                                });
+                                pane.defer_focus_visual(window, cx);
+                                cx.notify();
+                            })),
+                    )
+                    .child(
+                        div()
+                            .id("block-menu-unwrap-columns")
+                            .aria_label(crate::i18n::markdown::BLOCK_ACTION_UNWRAP_COLUMNS.get())
+                            .tooltip(|window, cx| {
+                                crate::ui::tooltip(
+                                    crate::i18n::markdown::BLOCK_ACTION_UNWRAP_COLUMNS.get(),
+                                    window,
+                                    cx,
+                                )
+                            })
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .size(button_size)
+                            .rounded(px(6.))
+                            .cursor_pointer()
+                            .hover(|s| s.bg(rgb(0xf7f7f5)))
+                            .active(|s| s.bg(rgb(0xeae9e6)))
+                            .child(
+                                crate::ui::icon(IconName::Columns2)
+                                    .w(px(15.))
+                                    .h(px(15.))
+                                    .text_color(rgb(0x5c5b57)),
+                            )
+                            .on_hover(cx.listener(|pane, hovered: &bool, _, cx| {
+                                if *hovered && pane.block_menu_turn_open {
+                                    pane.block_menu_turn_open = false;
+                                    cx.notify();
+                                }
+                            }))
+                            .on_click(cx.listener(move |pane, _, window, cx| {
+                                pane.block_menu_for = None;
+                                pane.block_menu_turn_open = false;
+                                pane.visual_editor.update(cx, |editor, cx| {
+                                    editor.unwrap_columns(cols_id, cx);
+                                });
+                                pane.defer_focus_visual(window, cx);
+                                cx.notify();
+                            })),
+                    );
             }
 
             primary_card = primary_card.child(

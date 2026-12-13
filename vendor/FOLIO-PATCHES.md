@@ -88,6 +88,10 @@
 - **默认排版覆盖**：在 `BlockEditorState` 增加 `set_typography_styles` 并在 `render_context` 中透传给 `TextViewStyle::with_paragraph_gap` 与 `TextViewStyle::with_heading`，使编辑视图与完整文档 PDF 导出共享一致的段距与标题层级排版。
 - **折叠块与 Callout 左侧强调条圆角内缩**：在 `element.rs` 的 `<details>` 容器与 `style.rs::callout_container` 中，将左侧 `3px` 强调条改为 `left(5px)`、`top/bottom(8px)` 与 `rounded_full()` 的内缩胶囊竖条，避免在 GPUI 矩形 `overflow_hidden` 裁剪下刺穿容器 `8px` 圆角及外框 `1px` 边框。
 - **外部文本双路拖入**：在 `BlockEditorState` / `EditorRoot` 增加 `ExternalTextDropTarget`、`set_external_text_drag_over` 与 `drop_external_text`。落点位于已有可编辑块内部或尾部时显示主题色光标预览并执行纯文字插入；落点位于块间空白或空文档时复用主题色横线与圆点指示器，释放后自动解析为 Markdown 块并触发 `BlockDropSettle` 落位动效。
+- **Notion 风格通用多栏混排（Multi-Column）**：
+  - 在 `kind.rs`/`document.rs`/`transaction.rs`/`import.rs`/`serialize.rs` 新增顶层 `Columns` / `Column { width: u16 }`（千分比精度，总和 1000）容器模型、标准 Pandoc/Quarto 围栏语法（`:::: {.columns}` / `::: {.column width="50%"}`）解析与序列化，以及事务级不变量规范化（最多 4 栏、禁止嵌套多栏、空栏自动回收、单栏自动拆包 unwrap、栏宽归一化）。
+  - 在 `element.rs` 渲染横向多栏布局、栏间拖拽调宽分隔条（含双击恢复均分与 `Esc` 取消）、窄窗口（`< 500px` 或单栏 `< 150px`）自动竖向堆叠响应，栏内独立图片缩放与标题自适应栏宽，以及完整文档 PDF 导出整组排布；通过 `BlockEditorState::block_container_width` 向书签等自适应卡片提供容器宽度。
+  - 在 `frame.rs`/`state.rs`/`command.rs` 实现 2D 分栏命中测试与 `↑/↓` 栏内保持移动、四向拖拽落点（`ColumnGap` / `BesideBlock` 左右纵向蓝线建栏 / `ColumnSplit` 栏缝与边缘加栏）、栏内块手柄定位、空栏 `Backspace` 回收拆包及块菜单「移出分栏 / 取消分栏」。
 
 ## `gpui-pre 0.3.15`
 

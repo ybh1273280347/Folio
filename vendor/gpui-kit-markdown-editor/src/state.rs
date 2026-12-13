@@ -310,6 +310,10 @@ pub struct BlockHandleTarget {
     pub turn_kind: Option<BlockTurnTarget>,
     pub kind: BlockKind,
     pub is_footnote: bool,
+    /// True when this block sits inside a multi-column `Column` container.
+    pub in_column: bool,
+    /// Measured bounds of the owning `Column` when `in_column` is true.
+    pub column_bounds: Option<Bounds<Pixels>>,
     /// Full laid-out bounds of this target's own leaves (for hover & marquee hit-testing).
     pub bounds: Bounds<Pixels>,
     /// Bounds of the first visible leaf of this target (for anchoring the left gutter handle).
@@ -466,6 +470,23 @@ struct ImageCaptionEdit {
     input: Entity<gpui_kit::component::input::InputState>,
     _subscription: gpui::Subscription,
 }
+
+#[derive(Clone, Debug)]
+pub(crate) struct ColumnResize {
+    pub(crate) columns_id: BlockId,
+    pub(crate) left_col: BlockId,
+    pub(crate) right_col: BlockId,
+    pub(crate) start_x: Pixels,
+    pub(crate) usable_width: Pixels,
+    pub(crate) initial_left: u16,
+    pub(crate) initial_right: u16,
+    pub(crate) preview_left: u16,
+    pub(crate) preview_right: u16,
+}
+
+pub(crate) const COLUMN_GUTTER_PX: f32 = 24.0;
+pub(crate) const MIN_COLUMN_PX: f32 = 150.0;
+pub(crate) const NARROW_STACK_WIDTH_PX: f32 = 500.0;
 
 pub(crate) fn normalize_image_caption(caption: Option<&str>) -> Option<SharedString> {
     let raw = caption?;
@@ -643,6 +664,7 @@ pub struct BlockEditorState {
     /// A press in blank space that becomes a block marquee once dragged past threshold.
     pub(crate) marquee: Option<MarqueeSelection>,
     image_resize: Option<ImageResize>,
+    pub(crate) column_resize: Option<ColumnResize>,
     image_caption_edit: Option<ImageCaptionEdit>,
     hovered_image: Option<BlockPosition>,
     hovered_image_grip: Option<f32>,
@@ -816,6 +838,7 @@ impl BlockEditorState {
             block_drop_settle: None,
             marquee: None,
             image_resize: None,
+            column_resize: None,
             image_caption_edit: None,
             hovered_image: None,
             hovered_image_grip: None,
@@ -863,6 +886,7 @@ impl BlockEditorState {
     pub(crate) fn key_context(&self) -> &'static str {
         let cancelable = self.table_menu.is_some()
             || self.is_image_resizing()
+            || self.is_column_resizing()
             || self.is_table_interacting();
         match (self.submit_policy == SubmitPolicy::Enter, cancelable) {
             (true, false) => "BlockEditor submit=enter",
@@ -2430,24 +2454,34 @@ impl BlockEditorState {
         }
         let content = frame.content;
         let hovered = mouse.and_then(|at| {
-            let x_ok = |b: Bounds<Pixels>| {
-                let (min_x, max_x) = match content {
-                    Some(c) => (
-                        c.left().min(b.left()) - px(96.),
-                        c.right().max(b.right()) + px(24.),
-                    ),
-                    None => (b.left() - px(96.), b.right() + px(24.)),
-                };
-                at.x >= min_x && at.x <= max_x
+            let x_ok_target = |t: &BlockHandleTarget| {
+                if let Some(col_b) = t.column_bounds {
+                    let left_reach = if content.is_some_and(|c| (col_b.left() - c.left()).abs() < px(8.)) {
+                        px(96.)
+                    } else {
+                        px(COLUMN_GUTTER_PX)
+                    };
+                    at.x >= col_b.left() - left_reach && at.x <= col_b.right() + px(6.)
+                } else {
+                    let (min_x, max_x) = match content {
+                        Some(c) => (
+                            c.left().min(t.bounds.left()) - px(96.),
+                            c.right().max(t.bounds.right()) + px(24.),
+                        ),
+                        None => (t.bounds.left() - px(96.), t.bounds.right() + px(24.)),
+                    };
+                    at.x >= min_x && at.x <= max_x
+                }
             };
-            // First check exact vertical leaf containment so nested list items and
-            // adjacent single-line blocks never bleed into one another.
+            // First check exact vertical leaf containment (and column X bounds) so
+            // side-by-side columns and nested list items never bleed into one another.
             for leaf in &frame.leaves {
                 let b = leaf.bounds();
-                if at.y >= b.top() && at.y <= b.bottom() && x_ok(b)
+                if at.y >= b.top() && at.y <= b.bottom()
                     && let Some(block) =
                         super::command::actionable_block_for_leaf_in_doc(&self.model.doc, leaf.info.block)
                     && let Some(found) = targets.iter().find(|t| t.block == block)
+                    && x_ok_target(found)
                 {
                     return Some(*found);
                 }
@@ -2455,7 +2489,7 @@ impl BlockEditorState {
             // In an inter-block vertical gap, pick the nearest target within 6px.
             targets
                 .iter()
-                .filter(|t| x_ok(t.bounds))
+                .filter(|t| x_ok_target(t))
                 .filter_map(|t| {
                     let dy = if at.y < t.bounds.top() {
                         t.bounds.top() - at.y
@@ -2517,18 +2551,206 @@ impl BlockEditorState {
                     .unwrap_or(BlockKind::Paragraph);
                 let turn_kind = block_turn_target_in_doc(doc, block);
                 let is_footnote = matches!(doc.kind(block), Some(BlockKindData::Footnote { .. }));
+                let col_id = self.model.columns_of_block(block).map(|(_, col)| col);
+                let column_bounds = col_id.and_then(|c| frame.column_boxes.get(&c).copied());
                 index_by_block.insert(block, out.len());
                 out.push(BlockHandleTarget {
                     block,
                     turn_kind,
                     kind,
                     is_footnote,
+                    in_column: col_id.is_some(),
+                    column_bounds,
                     bounds: b,
                     first_line_bounds: b,
                 });
             }
         }
         *frame.handle_targets_cache.borrow_mut() = Some(out);
+    }
+
+    /// Returns the layout width of `block`'s immediate container (its `Column`
+    /// width if inside multi-column, else the editor's content width). Used by
+    /// adaptive cards such as web bookmarks to collapse side covers in narrow columns.
+    pub fn block_container_width(&self, block: BlockId) -> Option<Pixels> {
+        let frame = self.frame.borrow();
+        if let Some((cols_id, col_id)) = self.model.columns_of_block(block) {
+            if let Some(col_b) = frame.column_boxes.get(&col_id) {
+                return Some(col_b.size.width);
+            }
+            if let Some(content) = frame.content {
+                let cols = self.model.doc.children(cols_id);
+                let n = cols.len().max(1);
+                let gutters = px(COLUMN_GUTTER_PX) * (n.saturating_sub(1) as f32);
+                let usable = (content.size.width - gutters).max(px(0.));
+                let ratio = self.effective_column_width(col_id) as f32
+                    / super::kind::COLUMN_WIDTH_TOTAL as f32;
+                return Some(usable * ratio);
+            }
+        }
+        frame.content.map(|c| c.size.width)
+    }
+
+    pub fn columns_of_block(&self, block: BlockId) -> Option<(BlockId, BlockId)> {
+        self.model.columns_of_block(block)
+    }
+
+    pub fn insert_columns(&mut self, count: usize, cx: &mut Context<Self>) {
+        if self.readonly {
+            return;
+        }
+        self.edit(
+            EditOrigin::Command("insert_columns"),
+            |m| m.insert_columns(count).map(|_| ()),
+            cx,
+        );
+    }
+
+    pub fn unwrap_columns(&mut self, columns_id: BlockId, cx: &mut Context<Self>) {
+        if self.readonly {
+            return;
+        }
+        self.edit(
+            EditOrigin::Command("unwrap_columns"),
+            |m| m.unwrap_columns(columns_id).map(|_| ()),
+            cx,
+        );
+    }
+
+    pub fn move_block_out_of_column(&mut self, block: BlockId, cx: &mut Context<Self>) {
+        if self.readonly {
+            return;
+        }
+        self.edit(
+            EditOrigin::Command("move_block_out_of_column"),
+            |m| m.move_block_out_of_column(block).map(|_| ()),
+            cx,
+        );
+    }
+
+    pub fn equalize_columns(&mut self, columns_id: BlockId, cx: &mut Context<Self>) {
+        if self.readonly {
+            return;
+        }
+        self.edit(
+            EditOrigin::Command("equalize_columns"),
+            |m| m.equalize_columns(columns_id).map(|_| ()),
+            cx,
+        );
+    }
+
+    pub(crate) fn effective_column_width(&self, col_id: BlockId) -> u16 {
+        if let Some(drag) = &self.column_resize {
+            if drag.left_col == col_id {
+                return drag.preview_left;
+            }
+            if drag.right_col == col_id {
+                return drag.preview_right;
+            }
+        }
+        match self.model.doc.kind(col_id) {
+            Some(BlockKindData::Column { width }) => *width,
+            _ => 500,
+        }
+    }
+
+    pub fn is_column_resizing(&self) -> bool {
+        self.column_resize.is_some()
+    }
+
+    pub(crate) fn start_column_resize(
+        &mut self,
+        columns_id: BlockId,
+        left_col: BlockId,
+        right_col: BlockId,
+        start_x: Pixels,
+        usable_width: Pixels,
+        cx: &mut Context<Self>,
+    ) {
+        if self.readonly || usable_width <= px(0.) {
+            return;
+        }
+        let initial_left = self.effective_column_width(left_col);
+        let initial_right = self.effective_column_width(right_col);
+        self.end_composition();
+        self.dragging = false;
+        self.marquee = None;
+        self.block_drag = None;
+        self.column_resize = Some(ColumnResize {
+            columns_id,
+            left_col,
+            right_col,
+            start_x,
+            usable_width,
+            initial_left,
+            initial_right,
+            preview_left: initial_left,
+            preview_right: initial_right,
+        });
+        cx.notify();
+    }
+
+    pub(crate) fn move_column_resize(&mut self, at: Point<Pixels>, cx: &mut Context<Self>) -> bool {
+        let Some(drag) = self.column_resize.as_mut() else {
+            return false;
+        };
+        let total = drag.initial_left + drag.initial_right;
+        let usable_f = f32::from(drag.usable_width).max(1.0);
+        let px_min_units = ((MIN_COLUMN_PX / usable_f) * super::kind::COLUMN_WIDTH_TOTAL as f32)
+            .ceil() as u16;
+        let min_units = super::kind::MIN_COLUMN_WIDTH_UNITS
+            .max(px_min_units)
+            .min(total / 2);
+        let dx = f32::from(at.x - drag.start_x);
+        let delta_units = ((dx / usable_f) * super::kind::COLUMN_WIDTH_TOTAL as f32).round() as i32;
+        let next_left = (drag.initial_left as i32 + delta_units)
+            .clamp(min_units as i32, (total - min_units) as i32) as u16;
+        let next_right = total - next_left;
+        if next_left == drag.preview_left && next_right == drag.preview_right {
+            return true;
+        }
+        drag.preview_left = next_left;
+        drag.preview_right = next_right;
+        let path = self.model.doc.path(drag.columns_id);
+        self.invalidate_fold_height(&path);
+        cx.notify();
+        true
+    }
+
+    pub(crate) fn finish_column_resize(&mut self, cx: &mut Context<Self>) {
+        let Some(drag) = self.column_resize.take() else {
+            return;
+        };
+        let path = self.model.doc.path(drag.columns_id);
+        self.invalidate_fold_height(&path);
+        if drag.preview_left == drag.initial_left && drag.preview_right == drag.initial_right {
+            cx.notify();
+            return;
+        }
+        self.edit(
+            EditOrigin::Command("resize_columns"),
+            |m| {
+                m.set_column_widths(
+                    drag.columns_id,
+                    &[
+                        (drag.left_col, drag.preview_left),
+                        (drag.right_col, drag.preview_right),
+                    ],
+                )
+                .map(|_| ())
+            },
+            cx,
+        );
+    }
+
+    pub(crate) fn cancel_column_resize(&mut self, cx: &mut Context<Self>) -> bool {
+        let Some(drag) = self.column_resize.take() else {
+            return false;
+        };
+        let path = self.model.doc.path(drag.columns_id);
+        self.invalidate_fold_height(&path);
+        cx.notify();
+        true
     }
 
     /// Viewport-local actionable block targets in document order: each visible
@@ -4515,9 +4737,13 @@ impl BlockEditorState {
         if self.selected_image().is_some() {
             let _ = self.model.set_selection(BlockSelection::caret(pos));
         }
-        let max_width = self.frame.borrow().content.map_or(bounds.size.width, |content| {
-            content.size.width.max(bounds.size.width)
-        });
+        let max_width = {
+            let frame = self.frame.borrow();
+            frame
+                .column_bounds_for_block(pos.block)
+                .or(frame.content)
+                .map_or(bounds.size.width, |c| c.size.width.max(bounds.size.width))
+        };
         self.image_resize = Some(ImageResize {
             pos,
             side,
@@ -4922,6 +5148,43 @@ impl BlockEditorState {
                 _ => out.push((child_ix, top, b)),
             }
         }
+        for (_, id, bounds) in &mut out {
+            if let Some(&cols_b) = frame.columns_boxes.get(id) {
+                *bounds = bounds.union(&cols_b);
+            }
+        }
+        out
+    }
+
+    fn column_child_bounds(&self, column: BlockId) -> Vec<(usize, BlockId, Bounds<Pixels>)> {
+        let doc = &self.model.doc;
+        let frame = self.frame.borrow();
+        let children = doc.children(column);
+        let mut out: Vec<(usize, BlockId, Bounds<Pixels>)> = Vec::new();
+        let mut child_ix = 0;
+        for leaf in &frame.leaves {
+            if frame.leaf_column.get(&leaf.info.block) != Some(&column) {
+                continue;
+            }
+            let mut cur = leaf.info.block;
+            while let Some(parent) = doc.parent(cur) {
+                if parent == column {
+                    break;
+                }
+                cur = parent;
+            }
+            while child_ix < children.len() && children[child_ix] != cur {
+                child_ix += 1;
+            }
+            let Some(&child_id) = children.get(child_ix) else {
+                continue;
+            };
+            let b = leaf.bounds();
+            match out.last_mut() {
+                Some((last_ix, _, bounds)) if *last_ix == child_ix => *bounds = bounds.union(&b),
+                _ => out.push((child_ix, child_id, b)),
+            }
+        }
         out
     }
 
@@ -5220,6 +5483,26 @@ impl BlockEditorState {
             self.arm_top_block_drag(block, at);
             return;
         }
+        if let Some(parent) = doc.parent(block)
+            && matches!(doc.kind(parent), Some(BlockKindData::Column { .. }))
+        {
+            if let Some((sel_parent, range)) = self.model.selected_blocks()
+                && sel_parent == parent
+                && range.len() > 1
+            {
+                let slice: Vec<BlockId> = doc
+                    .children(parent)
+                    .get(range)
+                    .unwrap_or_default()
+                    .to_vec();
+                if slice.contains(&block) {
+                    self.block_drag = Some(self.new_block_drag(slice, at));
+                    return;
+                }
+            }
+            self.block_drag = Some(self.new_block_drag(vec![block], at));
+            return;
+        }
         if matches!(
             doc.kind(block),
             Some(BlockKindData::ListItem { .. } | BlockKindData::Footnote { .. })
@@ -5254,12 +5537,18 @@ impl BlockEditorState {
             }
         }
         let top = self.top_level_bounds();
+        let targets = self.handle_targets();
         let mut union: Option<Bounds<Pixels>> = None;
         for id in blocks {
-            if let Some((_, _, b)) = top.iter().find(|(_, bid, _)| bid == id) {
+            let found = top
+                .iter()
+                .find(|(_, bid, _)| bid == id)
+                .map(|(_, _, b)| *b)
+                .or_else(|| targets.iter().find(|t| t.block == *id).map(|t| t.bounds));
+            if let Some(b) = found {
                 union = Some(match union {
-                    Some(acc) => acc.union(b),
-                    None => *b,
+                    Some(acc) => acc.union(&b),
+                    None => b,
                 });
             }
         }
@@ -5304,7 +5593,160 @@ impl BlockEditorState {
         .then_some(item)
     }
 
+    fn column_drop_target_at(&self, at: Point<Pixels>, blocks: &[BlockId]) -> Option<BlockDropTarget> {
+        let doc = &self.model.doc;
+        if blocks.iter().any(|id| {
+            matches!(
+                doc.kind(*id),
+                Some(
+                    BlockKindData::Columns
+                        | BlockKindData::FrontMatter { .. }
+                        | BlockKindData::FootnoteSection
+                        | BlockKindData::Footnote { .. }
+                )
+            )
+        }) {
+            return None;
+        }
+        if let Some(handle) = &self.scroll_handle {
+            let viewport = handle.bounds();
+            if !viewport.is_empty() && !viewport.contains(&at) {
+                return None;
+            }
+        }
+        let content = self.frame.borrow().content?;
+        let top_bounds = self.top_level_bounds();
+        let dragged_item = self.is_single_reorderable_item_drag(blocks);
+        let dragged_sole_list = dragged_item.and_then(|item| {
+            let (list, _) = doc.index_in_parent(item)?;
+            (doc.children(list).len() == 1).then_some(list)
+        });
+        let first_drag = *blocks.first()?;
+        let src_parent = doc.parent(first_drag);
+        let src_empties = src_parent.is_some_and(|p| doc.children(p).len() == blocks.len());
+
+        for &(_, top_id, top_b) in &top_bounds {
+            if at.y < top_b.top() || at.y > top_b.bottom() {
+                continue;
+            }
+            if matches!(doc.kind(top_id), Some(BlockKindData::Columns)) {
+                let cols = doc.children(top_id);
+                let frame = self.frame.borrow();
+                let col_rects: Vec<(usize, BlockId, Bounds<Pixels>)> = cols
+                    .iter()
+                    .enumerate()
+                    .filter_map(|(ix, &cid)| frame.column_boxes.get(&cid).map(|&b| (ix, cid, b)))
+                    .collect();
+                drop(frame);
+                if col_rects.is_empty() {
+                    continue;
+                }
+                let side_by_side = col_rects.len() >= 2
+                    && (col_rects[1].2.left() - col_rects[0].2.left()).abs() >= px(4.);
+                let same_cols_reordering = src_empties
+                    && src_parent.is_some_and(|p| doc.parent(p) == Some(top_id));
+                let can_add_col = cols.len() < super::kind::MAX_COLUMNS
+                    && f32::from(content.size.width) >= (cols.len() + 1) as f32 * MIN_COLUMN_PX
+                        + cols.len() as f32 * COLUMN_GUTTER_PX;
+                if side_by_side && (can_add_col || same_cols_reordering) {
+                    let first_col = col_rects.first().unwrap().2;
+                    let last_col = col_rects.last().unwrap().2;
+                    if at.x >= content.left() - px(28.) && at.x <= first_col.left() + px(26.) {
+                        return Some(BlockDropTarget::ColumnSplit {
+                            columns: top_id,
+                            index: 0,
+                        });
+                    }
+                    if at.x >= last_col.right() - px(26.) && at.x <= content.right() + px(28.) {
+                        return Some(BlockDropTarget::ColumnSplit {
+                            columns: top_id,
+                            index: cols.len(),
+                        });
+                    }
+                    for pair in col_rects.windows(2) {
+                        let (_, _, left_b) = pair[0];
+                        let (right_ix, _, right_b) = pair[1];
+                        if at.x >= left_b.right() - px(12.) && at.x <= right_b.left() + px(12.) {
+                            return Some(BlockDropTarget::ColumnSplit {
+                                columns: top_id,
+                                index: right_ix,
+                            });
+                        }
+                    }
+                }
+                // Let the very top/bottom 6px border of the whole Columns row fall through to TopGap.
+                if at.y < top_b.top() + px(6.) || at.y > top_b.bottom() - px(6.) {
+                    return None;
+                }
+                // Pick the column under or nearest to `at`.
+                let (_, col_id, _) = col_rects
+                    .iter()
+                    .min_by(|(_, _, a), (_, _, b)| {
+                        let dx = |r: Bounds<Pixels>| {
+                            if at.x < r.left() { r.left() - at.x }
+                            else if at.x > r.right() { at.x - r.right() }
+                            else { px(0.) }
+                        };
+                        let dy = |r: Bounds<Pixels>| {
+                            if at.y < r.top() { r.top() - at.y }
+                            else if at.y > r.bottom() { at.y - r.bottom() }
+                            else { px(0.) }
+                        };
+                        if side_by_side {
+                            dx(*a).partial_cmp(&dx(*b)).unwrap_or(std::cmp::Ordering::Equal)
+                        } else {
+                            dy(*a).partial_cmp(&dy(*b)).unwrap_or(std::cmp::Ordering::Equal)
+                        }
+                    })
+                    .copied()?;
+                let child_bounds = self.column_child_bounds(col_id);
+                let col_children_len = doc.children(col_id).len();
+                let slot = child_bounds
+                    .iter()
+                    .find(|(_, _, b)| at.y < b.center().y)
+                    .map(|(ix, _, _)| *ix)
+                    .unwrap_or(col_children_len);
+                return Some(BlockDropTarget::ColumnGap {
+                    column: col_id,
+                    index: slot,
+                });
+            }
+
+            // Regular top-level block: check left/right edge vertical blue bar to create 2 columns.
+            if matches!(
+                doc.kind(top_id),
+                Some(BlockKindData::FrontMatter { .. } | BlockKindData::FootnoteSection)
+            ) || blocks.contains(&top_id)
+                || dragged_sole_list == Some(top_id)
+                || f32::from(content.size.width) < NARROW_STACK_WIDTH_PX
+            {
+                continue;
+            }
+            let inset_y = if top_b.size.height >= px(32.) { px(4.) } else { px(0.) };
+            if at.y < top_b.top() + inset_y || at.y > top_b.bottom() - inset_y {
+                continue;
+            }
+            let edge_w = (content.size.width * 0.16).clamp(px(36.), px(64.));
+            if at.x >= content.left() - px(28.) && at.x <= content.left() + edge_w {
+                return Some(BlockDropTarget::BesideBlock {
+                    block: top_id,
+                    after: false,
+                });
+            }
+            if at.x >= content.right() - edge_w && at.x <= content.right() + px(28.) {
+                return Some(BlockDropTarget::BesideBlock {
+                    block: top_id,
+                    after: true,
+                });
+            }
+        }
+        None
+    }
+
     fn drop_target_at(&self, at: Point<Pixels>, blocks: &[BlockId]) -> Option<BlockDropTarget> {
+        if let Some(col_target) = self.column_drop_target_at(at, blocks) {
+            return Some(col_target);
+        }
         let Some(dragged_item) = self.is_single_reorderable_item_drag(blocks) else {
             if self
                 .top_level_bounds()
@@ -5590,10 +6032,10 @@ impl BlockEditorState {
                         |m| m.move_list_item_to(item, target).map(|_| ()),
                         cx,
                     );
-                } else if let BlockDropTarget::TopGap(to) = target {
+                } else {
                     self.edit(
                         EditOrigin::Command("move_block_to"),
-                        |m| m.move_blocks_to(&drag.blocks, to).map(|_| ()),
+                        |m| m.move_blocks_to_target(&drag.blocks, target).map(|_| ()),
                         cx,
                     );
                 }
@@ -5636,9 +6078,9 @@ impl BlockEditorState {
                     }
                 } else {
                     let first = *drag.blocks.first()?;
-                    let (_, start) = doc.index_in_parent(first)?;
+                    let (parent, start) = doc.index_in_parent(first)?;
                     let end = start + drag.blocks.len();
-                    if (start..=end).contains(&to) {
+                    if parent == doc.root && (start..=end).contains(&to) {
                         return None;
                     }
                 }
@@ -5669,11 +6111,73 @@ impl BlockEditorState {
                     (Some(a), None) => (a.bottom() + px(3.), a.left()),
                     (None, None) => return None,
                 };
+                let right_bound = self
+                    .frame
+                    .borrow()
+                    .column_bounds_for_block(list)
+                    .map(|c| c.right())
+                    .unwrap_or_else(|| content.right());
                 let line_left = left.max(content.left());
-                let line_width = (content.right() - line_left).max(px(24.));
+                let line_width = (right_bound - line_left).max(px(24.));
                 Some(gpui::Bounds::new(
                     point(line_left, y - px(1.)),
                     size(line_width, px(2.)),
+                ))
+            }
+            BlockDropTarget::ColumnGap { column, index } => {
+                let first = *drag.blocks.first()?;
+                if let Some((parent, start)) = doc.index_in_parent(first)
+                    && parent == column
+                    && (start..=start + drag.blocks.len()).contains(&index)
+                {
+                    return None;
+                }
+                let col_b = *self.frame.borrow().column_boxes.get(&column)?;
+                let child_bounds = self.column_child_bounds(column);
+                let prev = child_bounds.iter().rev().find(|(ix, _, _)| *ix < index);
+                let next = child_bounds.iter().find(|(ix, _, _)| *ix >= index);
+                let y = match (prev, next) {
+                    (Some((_, _, a)), Some((_, _, b))) => (a.bottom() + b.top()) / 2.,
+                    (None, Some((_, _, b))) => b.top() - px(3.),
+                    (Some((_, _, a)), None) => a.bottom() + px(3.),
+                    (None, None) => col_b.top() + px(2.),
+                };
+                Some(Bounds::new(
+                    point(col_b.left(), y - px(1.)),
+                    size(col_b.size.width.max(px(24.)), px(2.5)),
+                ))
+            }
+            BlockDropTarget::BesideBlock { block, after } => {
+                let (_, _, b) = self
+                    .top_level_bounds()
+                    .into_iter()
+                    .find(|(_, id, _)| *id == block)?;
+                let x = if after {
+                    content.right() + px(3.)
+                } else {
+                    content.left() - px(6.5)
+                };
+                Some(Bounds::new(
+                    point(x, b.top()),
+                    size(px(3.5), b.size.height.max(px(24.))),
+                ))
+            }
+            BlockDropTarget::ColumnSplit { columns, index } => {
+                let frame = self.frame.borrow();
+                let cols_b = *frame.columns_boxes.get(&columns)?;
+                let cols = doc.children(columns);
+                let x = if index == 0 {
+                    content.left() - px(6.5)
+                } else if index >= cols.len() {
+                    content.right() + px(3.)
+                } else {
+                    let left_b = frame.column_boxes.get(&cols[index - 1])?;
+                    let right_b = frame.column_boxes.get(&cols[index])?;
+                    (left_b.right() + right_b.left()) / 2. - px(1.75)
+                };
+                Some(Bounds::new(
+                    point(x, cols_b.top()),
+                    size(px(3.5), cols_b.size.height.max(px(28.))),
                 ))
             }
         }
@@ -6675,6 +7179,9 @@ impl BlockEditorState {
             return;
         }
         if self.cancel_image_resize(cx) {
+            return;
+        }
+        if self.cancel_column_resize(cx) {
             return;
         }
         if self.cancel_table_interactions(cx) {

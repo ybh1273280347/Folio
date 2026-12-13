@@ -134,6 +134,28 @@ pub(crate) fn block(doc: &EditorDocument, id: BlockId) -> String {
                 }
             }
         }
+        (BlockKindData::Columns, _) => {
+            let rendered_cols: Vec<String> = children.iter().map(|c| block(doc, *c)).collect();
+            let inner = rendered_cols.join("\n\n");
+            let outer_colons = (max_leading_colon_run(&inner) + 1).max(4);
+            let fence = ":".repeat(outer_colons);
+            if inner.is_empty() {
+                format!("{fence} {{.columns}}\n{fence}")
+            } else {
+                format!("{fence} {{.columns}}\n\n{inner}\n\n{fence}")
+            }
+        }
+        (BlockKindData::Column { width }, _) => {
+            let body = join_blocks(doc, children);
+            let colons = (max_leading_colon_run(&body) + 1).max(3);
+            let fence = ":".repeat(colons);
+            let width_attr = format_column_width(*width);
+            if body.is_empty() {
+                format!("{fence} {{.column width=\"{width_attr}\"}}\n{fence}")
+            } else {
+                format!("{fence} {{.column width=\"{width_attr}\"}}\n\n{body}\n\n{fence}")
+            }
+        }
         (BlockKindData::FootnoteSection, _) => join_blocks(doc, children),
         (BlockKindData::Footnote { identifier }, _) => {
             let body = join_blocks(doc, children);
@@ -264,6 +286,28 @@ pub(crate) fn block(doc: &EditorDocument, id: BlockId) -> String {
         // Documented lossiness: `Unknown` has no source to write back.
         _ => String::new(),
     }
+}
+
+fn format_column_width(width: u16) -> String {
+    if width % 10 == 0 {
+        format!("{}%", width / 10)
+    } else {
+        format!("{}.{}%", width / 10, width % 10)
+    }
+}
+
+fn max_leading_colon_run(text: &str) -> usize {
+    text.lines()
+        .map(|line| {
+            let trimmed = line.trim_start_matches(' ');
+            if line.len() - trimmed.len() <= 3 && trimmed.starts_with(":::") {
+                trimmed.bytes().take_while(|&b| b == b':').count()
+            } else {
+                0
+            }
+        })
+        .max()
+        .unwrap_or(0)
 }
 
 fn root_source(doc: &EditorDocument, children: &[BlockId]) -> String {

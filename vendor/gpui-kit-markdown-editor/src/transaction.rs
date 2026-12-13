@@ -252,6 +252,70 @@ impl<'a> TransactionBuilder<'a> {
                     self.insert(first, len, items)?;
                     self.remove_block(second)?;
                 }
+                Fix::UnwrapContainer(id) => {
+                    let (parent, index) = self
+                        .doc
+                        .index_in_parent(id)
+                        .ok_or(StepError::UnknownBlock(id))?;
+                    let count = self.doc.children(id).len();
+                    let moved = self.remove(id, 0..count)?;
+                    self.remove_block(id)?;
+                    if !moved.is_empty() {
+                        self.insert(parent, index, moved)?;
+                    }
+                }
+                Fix::UnwrapSingleColumn(columns_id) => {
+                    let (parent, index) = self
+                        .doc
+                        .index_in_parent(columns_id)
+                        .ok_or(StepError::UnknownBlock(columns_id))?;
+                    let col_id = self.doc.children(columns_id)[0];
+                    let count = self.doc.children(col_id).len();
+                    let moved = self.remove(col_id, 0..count)?;
+                    self.remove_block(columns_id)?;
+                    if !moved.is_empty() {
+                        self.insert(parent, index, moved)?;
+                    }
+                }
+                Fix::EjectNonColumn(stray) => {
+                    let (columns_id, _) = self
+                        .doc
+                        .index_in_parent(stray)
+                        .ok_or(StepError::UnknownBlock(stray))?;
+                    let (parent, index) = self
+                        .doc
+                        .index_in_parent(columns_id)
+                        .ok_or(StepError::UnknownBlock(columns_id))?;
+                    let block = self.remove_block(stray)?;
+                    self.insert(parent, index + 1, vec![block])?;
+                }
+                Fix::MergeOverflowColumn(columns_id) => {
+                    let children = self.doc.children(columns_id);
+                    let len = children.len();
+                    let target = children[len - 2];
+                    let extra = children[len - 1];
+                    let count = self.doc.children(extra).len();
+                    let moved = self.remove(extra, 0..count)?;
+                    let dst_len = self.doc.children(target).len();
+                    if !moved.is_empty() {
+                        self.insert(target, dst_len, moved)?;
+                    }
+                    self.remove_block(extra)?;
+                }
+                Fix::NormalizeColumnWidths(columns_id) => {
+                    let cols: Vec<BlockId> = self.doc.children(columns_id).to_vec();
+                    let raw: Vec<u16> = cols
+                        .iter()
+                        .map(|c| match self.doc.kind(*c) {
+                            Some(BlockKindData::Column { width }) => *width,
+                            _ => 0,
+                        })
+                        .collect();
+                    let normalized = super::kind::normalize_column_widths(&raw);
+                    for (col_id, width) in cols.into_iter().zip(normalized) {
+                        self.set_kind(col_id, BlockKindData::Column { width })?;
+                    }
+                }
                 Fix::NoLeaf => {
                     let root = self.doc.root;
                     let len = self.doc.children(root).len();
@@ -290,6 +354,41 @@ impl<'a> TransactionBuilder<'a> {
                     && !children.first().is_some_and(|c| doc.is_caret_leaf(*c))
                 {
                     return Some(Fix::LeadingParagraph(id));
+                }
+                if matches!(entry.kind, BlockKindData::Columns) {
+                    if doc.parent(id) != Some(doc.root) {
+                        return Some(Fix::UnwrapContainer(id));
+                    }
+                    if let Some(&stray) = children
+                        .iter()
+                        .find(|c| !matches!(doc.kind(**c), Some(BlockKindData::Column { .. })))
+                    {
+                        return Some(Fix::EjectNonColumn(stray));
+                    }
+                    if children.len() == 1 {
+                        return Some(Fix::UnwrapSingleColumn(id));
+                    }
+                    if children.len() > super::kind::MAX_COLUMNS {
+                        return Some(Fix::MergeOverflowColumn(id));
+                    }
+                    let raw: Vec<u16> = children
+                        .iter()
+                        .map(|c| match doc.kind(*c) {
+                            Some(BlockKindData::Column { width }) => *width,
+                            _ => 0,
+                        })
+                        .collect();
+                    let normalized = super::kind::normalize_column_widths(&raw);
+                    if raw != normalized {
+                        return Some(Fix::NormalizeColumnWidths(id));
+                    }
+                }
+                if matches!(entry.kind, BlockKindData::Column { .. })
+                    && !doc
+                        .parent(id)
+                        .is_some_and(|p| matches!(doc.kind(p), Some(BlockKindData::Columns)))
+                {
+                    return Some(Fix::UnwrapContainer(id));
                 }
                 for pair in children.windows(2) {
                     if let (
@@ -352,5 +451,10 @@ enum Fix {
     WrapInItem(BlockId),
     LeadingParagraph(BlockId),
     MergeLists(BlockId, BlockId),
+    UnwrapContainer(BlockId),
+    UnwrapSingleColumn(BlockId),
+    EjectNonColumn(BlockId),
+    MergeOverflowColumn(BlockId),
+    NormalizeColumnWidths(BlockId),
     NoLeaf,
 }
