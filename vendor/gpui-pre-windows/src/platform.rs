@@ -493,6 +493,7 @@ impl WindowsPlatform {
                 const IDLE_POLL_INTERVAL: Duration = Duration::from_millis(500);
                 const IDLE_TRIM_DELAY: Duration = Duration::from_secs(2);
                 let mut last_activity = Instant::now();
+                let mut last_frame_sent: Option<Instant> = None;
                 let mut idle_trimmed = false;
                 loop {
                     let Some(all_windows_arc) = all_windows.upgrade() else {
@@ -537,9 +538,23 @@ impl WindowsPlatform {
                         }
                     }
                     if any_frame_needed() {
-                        last_activity = Instant::now();
+                        let now = Instant::now();
+                        last_activity = now;
                         idle_trimmed = false;
-                        let signal_source = vsync_provider.wait_for_vsync();
+                        // When waking from idle, invalidate immediately so the response to
+                        // discrete user input renders into the very next VBlank instead of
+                        // blocking on DwmFlush() first and skipping a refresh interval.
+                        // Continuous frames still pace through DwmFlush().
+                        let signal_source = if should_wait_for_vsync(
+                            last_frame_sent,
+                            now,
+                            vsync_provider.interval(),
+                        ) {
+                            vsync_provider.wait_for_vsync()
+                        } else {
+                            FrameRequestSource::LocalSchedule
+                        };
+                        last_frame_sent = Some(Instant::now());
                         let signal_at = PlatformFrameSignal::capture(scheduler::Instant::now);
                         if stop.load(Ordering::Acquire) {
                             break;
@@ -1832,6 +1847,18 @@ fn should_auto_hide_scrollbars() -> Result<bool> {
     Ok(ui_settings.AutoHideScrollBars()?)
 }
 
+#[inline]
+fn should_wait_for_vsync(
+    last_frame_sent: Option<Instant>,
+    now: Instant,
+    interval: Duration,
+) -> bool {
+    last_frame_sent.is_some_and(|prev| {
+        now.saturating_duration_since(prev)
+            < interval.saturating_sub(Duration::from_millis(1))
+    })
+}
+
 fn check_device_lost(device: &ID3D11Device) -> bool {
     let device_state = unsafe { device.GetDeviceRemovedReason() };
     match device_state {
@@ -2172,5 +2199,28 @@ mod tests {
                 vec![6],
             )),
         );
+    }
+
+    #[test]
+    fn test_should_wait_for_vsync() {
+        use std::time::{Duration, Instant};
+        let interval = Duration::from_micros(16_666);
+        let t0 = Instant::now();
+        assert!(!super::should_wait_for_vsync(None, t0, interval));
+        assert!(super::should_wait_for_vsync(
+            Some(t0),
+            t0 + Duration::from_millis(4),
+            interval
+        ));
+        assert!(!super::should_wait_for_vsync(
+            Some(t0),
+            t0 + Duration::from_millis(16),
+            interval
+        ));
+        assert!(!super::should_wait_for_vsync(
+            Some(t0),
+            t0 + Duration::from_millis(50),
+            interval
+        ));
     }
 }
