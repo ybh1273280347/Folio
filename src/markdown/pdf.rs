@@ -25,6 +25,10 @@ use std::{
 
 const PAGE_WIDTH: f32 = 595.276;
 const PAGE_HEIGHT: f32 = 841.89;
+/// Blocks taller than this fraction of a page (e.g. long lists, code blocks,
+/// tables, callouts) split across pages at glyph/row boundaries instead of
+/// leaving large empty gaps at the bottom of the previous page.
+const MAX_INDIVISIBLE_BLOCK_RATIO: f32 = 0.35;
 
 pub(crate) struct ExportRequest {
     pub root: PathBuf,
@@ -141,46 +145,19 @@ fn write(
     );
     let scale = PAGE_WIDTH / f32::from(size.width);
     let page_height = PAGE_HEIGHT / scale;
+    let doc_height = f32::from(size.height);
+    let content_height = visible_content_bottom(ops, size, &glyph_bounds);
+    let height = if content_height > 0.0 {
+        content_height.min(doc_height)
+    } else {
+        doc_height.min(page_height).max(1.0)
+    };
     let mut top = 0.;
-    let height = f32::from(size.height);
     while top < height {
         if request.cancelled.load(Ordering::Relaxed) {
             return Ok(cancelled());
         }
-        let mut bottom = (top + page_height).min(height);
-        // Move a normal block to the next page instead of cutting a formula or short paragraph.
-        for op in ops {
-            if let VectorPaint::Block(bounds) = op {
-                let start = f32::from(bounds.top());
-                let end = f32::from(bounds.bottom());
-                if start > top
-                    && start < bottom
-                    && end > bottom
-                    && f32::from(bounds.size.height) < page_height
-                {
-                    bottom = start;
-                }
-            }
-        }
-        // Very long paragraphs may span pages; cut between their actual glyph bounds.
-        for op in ops {
-            if let VectorPaint::Glyph {
-                origin,
-                font_id,
-                glyph_id,
-                font_size,
-                ..
-            } = op
-            {
-                if let Some((_, y, _, h)) = glyph_bounds.get(&(*font_id, *glyph_id)) {
-                    let start = f32::from(origin.y) + y * f32::from(*font_size);
-                    let end = start + h * f32::from(*font_size);
-                    if start > top && start < bottom && end > bottom {
-                        bottom = start;
-                    }
-                }
-            }
-        }
+        let bottom = next_page_bottom(ops, &glyph_bounds, top, height, page_height);
         let mut page = document.start_page_with(PageSettings::from_wh(PAGE_WIDTH, PAGE_HEIGHT).unwrap());
         let mut surface = page.surface();
         // Page fill uses PDF coordinates before document transforms and clipping.
@@ -557,4 +534,165 @@ fn set_fill(surface: &mut krilla::surface::Surface<'_>, color: Hsla) {
         opacity: NormalizedF32::new(color.a).unwrap(),
         rule: Default::default(),
     }));
+}
+
+type GlyphBoundsMap = HashMap<(FontId, GlyphId), (f32, f32, f32, f32)>;
+
+fn visible_content_bottom(
+    ops: &[VectorPaint],
+    doc_size: Size<Pixels>,
+    glyph_bounds: &GlyphBoundsMap,
+) -> f32 {
+    let doc_w = f32::from(doc_size.width);
+    let doc_h = f32::from(doc_size.height);
+    let mut max_bottom = 0.0_f32;
+    for op in ops {
+        let bottom = match op {
+            VectorPaint::Glyph {
+                origin,
+                font_id,
+                glyph_id,
+                font_size,
+                ..
+            } => {
+                let (_, y, _, h) = glyph_bounds
+                    .get(&(*font_id, *glyph_id))
+                    .copied()
+                    .unwrap_or((0., 0., 0., 0.001));
+                f32::from(origin.y) + (y + h) * f32::from(*font_size)
+            }
+            VectorPaint::Quad { quad, .. } => {
+                let b = quad.bounds;
+                let is_root_bg = f32::from(b.left()) <= 0.5
+                    && f32::from(b.top()) <= 0.5
+                    && f32::from(b.size.width) >= doc_w - 1.0
+                    && f32::from(b.size.height) >= doc_h - 1.0;
+                if is_root_bg {
+                    continue;
+                }
+                f32::from(b.bottom())
+            }
+            VectorPaint::Path { path, .. } => f32::from(path.bounds().bottom()),
+            VectorPaint::Image { bounds, .. }
+            | VectorPaint::Mask { bounds, .. }
+            | VectorPaint::Svg { bounds, .. } => f32::from(bounds.bottom()),
+            VectorPaint::Block(_) | VectorPaint::PendingImage => continue,
+        };
+        if bottom > max_bottom {
+            max_bottom = bottom;
+        }
+    }
+    max_bottom
+}
+
+fn next_page_bottom(
+    ops: &[VectorPaint],
+    glyph_bounds: &GlyphBoundsMap,
+    top: f32,
+    height: f32,
+    page_height: f32,
+) -> f32 {
+    let mut bottom = (top + page_height).min(height);
+    if bottom >= height {
+        return height;
+    }
+    let max_indivisible_block = page_height * MAX_INDIVISIBLE_BLOCK_RATIO;
+    loop {
+        let prev = bottom;
+        for op in ops {
+            match op {
+                VectorPaint::Block(bounds) => {
+                    let start = f32::from(bounds.top());
+                    let end = f32::from(bounds.bottom());
+                    let h = f32::from(bounds.size.height);
+                    if start > top && start < bottom && end > bottom && h <= max_indivisible_block {
+                        bottom = start;
+                    }
+                }
+                VectorPaint::Image { bounds, .. } | VectorPaint::Svg { bounds, .. } => {
+                    let start = f32::from(bounds.top());
+                    let end = f32::from(bounds.bottom());
+                    let h = f32::from(bounds.size.height);
+                    if start > top && start < bottom && end > bottom && h < page_height {
+                        bottom = start;
+                    }
+                }
+                VectorPaint::Glyph {
+                    origin,
+                    font_id,
+                    glyph_id,
+                    font_size,
+                    ..
+                } => {
+                    if let Some((_, y, _, h)) = glyph_bounds.get(&(*font_id, *glyph_id)) {
+                        let start = f32::from(origin.y) + y * f32::from(*font_size);
+                        let end = start + h * f32::from(*font_size);
+                        if start > top && start < bottom && end > bottom {
+                            bottom = start;
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+        if (prev - bottom).abs() < 1e-4 {
+            break;
+        }
+    }
+    bottom
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{next_page_bottom, visible_content_bottom};
+    use gpui_kit::{Bounds, Hsla, Pixels, Point, Size, VectorPaint, fill, px};
+    use std::collections::HashMap;
+
+    fn rect(top: f32, bottom: f32) -> Bounds<Pixels> {
+        Bounds::new(
+            Point::new(px(0.), px(top)),
+            Size::new(px(800.), px(bottom - top)),
+        )
+    }
+
+    #[test]
+    fn trailing_padding_does_not_emit_blank_page() {
+        let doc_size = Size::new(px(800.), px(1240.));
+        let ops = vec![
+            VectorPaint::Quad {
+                quad: fill(Bounds::new(Point::default(), doc_size), Hsla::white()),
+                clip: Bounds::new(Point::default(), doc_size),
+            },
+            VectorPaint::Quad {
+                quad: fill(rect(24., 1190.), Hsla::black()),
+                clip: Bounds::new(Point::default(), doc_size),
+            },
+        ];
+        let content_h = visible_content_bottom(&ops, doc_size, &HashMap::new());
+        assert!((content_h - 1190.).abs() < 0.01);
+        let bottom = next_page_bottom(&ops, &HashMap::new(), 0., content_h, 1200.);
+        assert!((bottom - 1190.).abs() < 0.01);
+    }
+
+    #[test]
+    fn short_block_moves_whole_while_tall_block_splits() {
+        let short = VectorPaint::Block(rect(1100., 1300.)); // height 200 <= 0.35 * 1200 (420)
+        let tall = VectorPaint::Block(rect(500., 1300.)); // height 800 > 420
+        let bottom_short = next_page_bottom(&[short], &HashMap::new(), 0., 2000., 1200.);
+        assert!((bottom_short - 1100.).abs() < 0.01);
+
+        let bottom_tall = next_page_bottom(&[tall], &HashMap::new(), 0., 2000., 1200.);
+        assert!((bottom_tall - 1200.).abs() < 0.01);
+    }
+
+    #[test]
+    fn tall_svg_remains_indivisible_when_smaller_than_page() {
+        let svg = VectorPaint::Svg {
+            bounds: rect(700., 1350.), // height 650 < 1200
+            clip: rect(0., 2000.),
+            svg: "<svg/>".into(),
+        };
+        let bottom = next_page_bottom(&[svg], &HashMap::new(), 0., 2000., 1200.);
+        assert!((bottom - 700.).abs() < 0.01);
+    }
 }

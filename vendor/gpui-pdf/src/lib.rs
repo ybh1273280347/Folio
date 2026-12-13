@@ -1018,7 +1018,7 @@ impl PdfView {
             scroll: ScrollHandle::new(),
             scrollbar_drag: None,
             pan_drag: None,
-            fit: None,
+            fit: Some(FitMode::Page),
             fit_viewport: (0.0, 0.0),
             zoom: 1.0,
             last_quality,
@@ -1146,6 +1146,10 @@ impl PdfView {
         self.bytes = None;
         self.locked = false;
         self.unlock_failed = false;
+        if self.fit.is_some() {
+            self.fit_viewport = (0.0, 0.0);
+            self.apply_fit(cx);
+        }
         cx.emit(PdfEvent::LockChanged);
         cx.notify();
         // A note→PDF jump that arrived before the document loaded: apply it now.
@@ -2001,6 +2005,9 @@ impl PdfView {
         let Some(FitMode::Page) = self.fit else {
             return;
         };
+        if self.dims.is_empty() {
+            return;
+        }
         let vp = self.scroll.bounds().size;
         let (vw, vh) = (f32::from(vp.width), f32::from(vp.height));
         if vw <= 1.0 || vh <= 1.0 {
@@ -2672,10 +2679,13 @@ impl Render for PdfView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         // A sticky fit mode re-fits when the viewport size changes (window or
         // sidebar resize) — and computes the first real fit once layout exists.
+        let mut waiting_for_initial_fit = false;
         if self.fit.is_some() {
             let vp = self.scroll.bounds().size;
             let (vw, vh) = (f32::from(vp.width), f32::from(vp.height));
-            if (vw - self.fit_viewport.0).abs() > 1.0 || (vh - self.fit_viewport.1).abs() > 1.0 {
+            if !self.dims.is_empty() && (vw <= 1.0 || vh <= 1.0) {
+                waiting_for_initial_fit = true;
+            } else if (vw - self.fit_viewport.0).abs() > 1.0 || (vh - self.fit_viewport.1).abs() > 1.0 {
                 self.apply_fit(cx);
             }
         }
@@ -2701,7 +2711,9 @@ impl Render for PdfView {
             }
         }
         // Keep only the on-screen pages rasterized for the current scroll position.
-        self.ensure_window(window, cx);
+        if !waiting_for_initial_fit {
+            self.ensure_window(window, cx);
+        }
         let style = (self.style)();
 
         if let Some(err) = &self.load_error {

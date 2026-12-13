@@ -1141,7 +1141,13 @@ impl BlockEditor {
                 .relative()
                 .child(rendered)
                 .children(caption)
-                .child(canvas(|_,_,_| (), |bounds,_,window,_| window.vector_block(bounds)).absolute().size_full())
+                .child(
+                    canvas(|_, _, _| (), |bounds, _, window, _| window.vector_block(bounds))
+                        .absolute()
+                        .top_0()
+                        .left_0()
+                        .size_full(),
+                )
                 .into_any_element();
             children.push(if extra_gap > px(0.) {
                 div().w_full().pb(extra_gap).child(block_el).into_any_element()
