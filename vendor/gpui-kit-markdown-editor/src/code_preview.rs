@@ -22,6 +22,9 @@ pub(crate) type Renderer = Arc<dyn Fn(BlockId, u64, &CodeBlock, bool, &mut Windo
 #[derive(Clone)]
 pub(crate) struct Registration {
     pub(crate) language: SharedString,
+    pub(crate) label: SharedString,
+    pub(crate) show_toolbar: bool,
+    pub(crate) hide_source: bool,
     pub(crate) renderer: Renderer,
 }
 
@@ -37,21 +40,29 @@ pub(crate) struct Data {
     pub(crate) block: BlockId,
     pub(crate) revision: u64,
     pub(crate) code: CodeBlock,
+    pub(crate) label: SharedString,
+    pub(crate) show_toolbar: bool,
+    pub(crate) hide_source: bool,
     pub(crate) renderer: Renderer,
     pub(crate) bounds: Option<BoundsMap>,
     pub(crate) display: Display,
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn node(
     state: Entity<BlockEditorState>,
     block: BlockId,
     revision: u64,
     code: CodeBlock,
+    label: SharedString,
+    show_toolbar: bool,
+    hide_source: bool,
     renderer: Renderer,
     bounds: Option<BoundsMap>,
     display: Display,
 ) -> MarkdownNode {
     let text = if display == Display::Inline { SharedString::default() } else { code.code() };
+    let a11y_label = label.clone();
     MarkdownNode::new(
         NAME,
         Data {
@@ -59,13 +70,16 @@ pub(crate) fn node(
             block,
             revision,
             code,
+            label,
+            show_toolbar,
+            hide_source,
             renderer,
             bounds,
             display,
         },
     )
     .text(text)
-    .accessibility_label("Mermaid")
+    .accessibility_label(a11y_label)
 }
 
 pub(crate) fn render_frontmatter_surface(
@@ -140,7 +154,7 @@ fn render(data: &Data, window: &mut Window, cx: &mut App) -> AnyElement {
             .child(chart)
             .into_any_element();
     }
-    let show_toolbar = data.display == Display::Block;
+    let show_toolbar = data.display == Display::Block && data.show_toolbar;
     let block = data.block;
     let chart = div().relative().w_full().child(chart);
     let bounds = data.bounds.clone();
@@ -193,7 +207,7 @@ fn render(data: &Data, window: &mut Window, cx: &mut App) -> AnyElement {
             .h(px(32.))
             .bg(cx.theme().popover.opacity(0.35))
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-            .child(div().text_size(px(12.)).child("Mermaid"))
+            .child(div().text_size(px(12.)).child(data.label.clone()))
             .child(actions)
             .into_any_element()
     } else {
@@ -201,7 +215,7 @@ fn render(data: &Data, window: &mut Window, cx: &mut App) -> AnyElement {
     };
 
     let state = data.state.clone();
-    let double_click_edits = !show_toolbar;
+    let double_click_edits = !show_toolbar && !data.hide_source;
     div()
         .id(("editor-code-preview", block.as_u64() as usize))
         .relative()

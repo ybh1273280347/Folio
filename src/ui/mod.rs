@@ -464,9 +464,12 @@ icon_assets!(
         GitBranch,
         Paperclip,
         ArrowUp,
-        CircleDot
+        CircleDot,
+        Bookmark
     ]
 );
+
+const FOLIO_SMILE_SVG: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><path d="M8 14s1.5 2 4 2 4-2 4-2"/><line x1="9" x2="9.01" y1="9" y2="9"/><line x1="15" x2="15.01" y1="9" y2="9"/></svg>"##;
 
 const BRAND_AI_MASCOT_PNG: &[u8] = include_bytes!("../../resources/icons/ai-mascot.png");
 
@@ -536,6 +539,7 @@ pub struct Assets;
 impl AssetSource for Assets {
     fn load(&self, path: &str) -> Result<Option<Cow<'static, [u8]>>> {
         match path {
+            "icons/folio-smile.svg" => return Ok(Some(Cow::Borrowed(FOLIO_SMILE_SVG))),
             "brand/ai-mascot.png" => return Ok(Some(Cow::Borrowed(BRAND_AI_MASCOT_PNG))),
             "brand/claude.svg" => return Ok(Some(Cow::Borrowed(BRAND_CLAUDE_SVG))),
             "brand/codex.svg" => return Ok(Some(Cow::Borrowed(BRAND_CODEX_SVG))),

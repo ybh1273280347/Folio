@@ -255,18 +255,16 @@ fn with_live_surfaces(
                 span: None,
             };
         }
-        let preview = state
-            .code_preview_registration()
-            .filter(|registration| {
-                code.lang()
-                    .is_some_and(|language| language.eq_ignore_ascii_case(&registration.language))
-            });
+        let preview = code
+            .lang()
+            .as_deref()
+            .and_then(|language| state.code_preview_registration(language));
         let open = force_preview || state.is_fold_open(id);
         let mut inline_chart = None;
         if open && let Some(registration) = preview {
             let display = if force_preview {
                 code_preview::Display::Document
-            } else if state.code_preview_source() == Some(id) {
+            } else if !registration.hide_source && state.code_preview_source() == Some(id) {
                 code_preview::Display::Inline
             } else {
                 code_preview::Display::Block
@@ -277,6 +275,9 @@ fn with_live_surfaces(
                     id,
                     doc.block_revision(id),
                     code.clone(),
+                    registration.label,
+                    registration.show_toolbar,
+                    registration.hide_source,
                     registration.renderer,
                     live.filter(|_| display == code_preview::Display::Block)
                         .map(|live| live.code_previews.clone()),
@@ -1929,7 +1930,9 @@ impl RenderOnce for BlockEditor {
                     let mut out = Vec::new();
                     for &bid in drag.blocks.iter().take(DRAG_CARD_MAX_BLOCKS) {
                         if let Some(block) = state.project_block(bid) {
-                            out.extend(block.nodes.iter().cloned());
+                            for node in &block.nodes {
+                                out.push(with_live_surfaces(node, bid, state, s, None));
+                            }
                         }
                     }
                     out

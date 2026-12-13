@@ -588,7 +588,7 @@ pub struct BlockEditorState {
     pub(crate) callout_styles: std::collections::HashMap<SharedString, super::style::CalloutStyle>,
     pub(crate) projection: ProjectionCache,
     heading_blocks: RefCell<Option<(u64, Vec<HeadingBlock>)>>,
-    pub(crate) code_preview: Option<Registration>,
+    pub(crate) code_previews: Vec<Registration>,
     pub(crate) frontmatter_preview: Option<super::code_preview::Renderer>,
     pub(crate) code_preview_source: Option<BlockId>,
     /// Last complete frame, written by the element after prepaint.
@@ -775,7 +775,7 @@ impl BlockEditorState {
             paragraph_gap: None,
             heading_style: None,
             callout_styles: Default::default(),
-            code_preview: None,
+            code_previews: Vec::new(),
             frontmatter_preview: None,
             code_preview_source: None,
             projection: ProjectionCache::default(),
@@ -971,12 +971,75 @@ impl BlockEditorState {
             + 'static,
         cx: &mut Context<Self>,
     ) {
-        self.code_preview = Some(Registration {
-            language: language.to_ascii_lowercase().into(),
+        let lang: SharedString = language.to_ascii_lowercase().into();
+        let label: SharedString = if lang.eq_ignore_ascii_case("mermaid") {
+            "Mermaid".into()
+        } else {
+            language.into()
+        };
+        let reg = Registration {
+            language: lang.clone(),
+            label,
+            show_toolbar: true,
+            hide_source: false,
             renderer: Arc::new(renderer),
-        });
+        };
+        if let Some(existing) = self
+            .code_previews
+            .iter_mut()
+            .find(|r| r.language.eq_ignore_ascii_case(&lang))
+        {
+            *existing = reg;
+        } else {
+            self.code_previews.push(reg);
+        }
         self.reset_code_preview_selection();
         cx.notify();
+    }
+
+    pub fn add_chromeless_code_preview(
+        &mut self,
+        language: impl Into<String>,
+        label: impl Into<SharedString>,
+        renderer: impl Fn(
+            BlockId,
+            u64,
+            &gpui_kit::base::text::editor_host::CodeBlock,
+            bool,
+            &mut Window,
+            &mut App,
+        ) -> gpui::AnyElement
+        + Send
+        + Sync
+        + 'static,
+        cx: &mut Context<Self>,
+    ) {
+        let language = language.into();
+        let lang: SharedString = language.to_ascii_lowercase().into();
+        let reg = Registration {
+            language: lang.clone(),
+            label: label.into(),
+            show_toolbar: false,
+            hide_source: true,
+            renderer: Arc::new(renderer),
+        };
+        if let Some(existing) = self
+            .code_previews
+            .iter_mut()
+            .find(|r| r.language.eq_ignore_ascii_case(&lang))
+        {
+            *existing = reg;
+        } else {
+            self.code_previews.push(reg);
+        }
+        self.reset_code_preview_selection();
+        cx.notify();
+    }
+
+    pub fn open_code_preview_source(&mut self, block: BlockId, cx: &mut Context<Self>) {
+        if !self.readonly {
+            self.enter_code_preview_source(block, cx);
+        }
     }
 
     pub fn set_frontmatter_preview(
@@ -1032,8 +1095,11 @@ impl BlockEditorState {
         );
     }
 
-    pub(crate) fn code_preview_registration(&self) -> Option<Registration> {
-        self.code_preview.clone()
+    pub(crate) fn code_preview_registration(&self, language: &str) -> Option<Registration> {
+        self.code_previews
+            .iter()
+            .find(|r| language.eq_ignore_ascii_case(&r.language))
+            .cloned()
     }
 
     pub(crate) fn code_preview_source(&self) -> Option<BlockId> {
@@ -1047,22 +1113,31 @@ impl BlockEditorState {
         ) {
             return self.frontmatter_preview.is_some();
         }
-        let Some(Registration { language, .. }) = &self.code_preview else {
-            return false;
-        };
         let Some(super::kind::BlockKindData::CodeBlock { lang, .. }) = self.model.doc.kind(block)
         else {
             return false;
         };
         lang.as_deref()
-            .is_some_and(|lang| lang.eq_ignore_ascii_case(language))
+            .is_some_and(|lang| self.code_preview_registration(lang).is_some())
+    }
+
+    fn code_preview_hides_source(&self, block: BlockId) -> bool {
+        let Some(super::kind::BlockKindData::CodeBlock { lang, .. }) = self.model.doc.kind(block)
+        else {
+            return false;
+        };
+        lang.as_deref()
+            .and_then(|lang| self.code_preview_registration(lang))
+            .is_some_and(|reg| reg.hide_source)
     }
 
     fn sanitize_code_preview_source(&mut self) {
         if self.readonly
-            || self
-                .code_preview_source
-                .is_some_and(|block| self.model.doc.get(block).is_none() || !self.code_preview_matches(block))
+            || self.code_preview_source.is_some_and(|block| {
+                self.model.doc.get(block).is_none()
+                    || !self.code_preview_matches(block)
+                    || self.code_preview_hides_source(block)
+            })
         {
             self.code_preview_source = None;
         }
@@ -1124,7 +1199,8 @@ impl BlockEditorState {
     }
 
     pub(crate) fn enter_code_preview_source(&mut self, block: BlockId, cx: &mut Context<Self>) {
-        if self.readonly || !self.code_preview_matches(block) {
+        if self.readonly || !self.code_preview_matches(block) || self.code_preview_hides_source(block)
+        {
             return;
         }
         let Some(len) = self.model.doc.leaf_len(block) else {
@@ -3282,7 +3358,7 @@ impl BlockEditorState {
         self.navigation_jump.set(None);
         self.sanitize_code_preview_source();
         if let Some(block) = self.selection_preview_block() {
-            if self.readonly {
+            if self.readonly || self.code_preview_hides_source(block) {
                 let _ = self.model.set_selection(BlockSelection::Blocks {
                     anchor: block,
                     head: block,
@@ -3365,7 +3441,27 @@ impl BlockEditorState {
             return false;
         }
         if let Ok(range) = self.model.doc.resolve_selection(self.model.selection()) {
-            let target = if forward { range.end } else { range.start };
+            let mut target = if forward { range.end } else { range.start };
+            if self.code_preview_hides_source(target.block) {
+                let leaves = self.snapshot().leaves.clone();
+                if let Some(ix) = leaves.iter().position(|l| l.block == target.block) {
+                    let adjacent = if forward {
+                        leaves.get(ix + 1)
+                    } else {
+                        ix.checked_sub(1).and_then(|prev| leaves.get(prev))
+                    };
+                    if let Some(adj) = adjacent {
+                        let offset = if forward {
+                            0
+                        } else {
+                            self.model.doc.leaf_len(adj.block).unwrap_or(0)
+                        };
+                        target = BlockPosition::new(adj.block, offset);
+                    } else {
+                        return true;
+                    }
+                }
+            }
             self.move_to(target, false, cx);
         }
         true
@@ -5976,7 +6072,31 @@ impl BlockEditorState {
             (ids.len() == 1).then_some(ids[0])
         }) && self.code_preview_matches(block)
         {
-            self.enter_code_preview_source(block, cx);
+            if self.code_preview_hides_source(block) {
+                let origin = EditOrigin::Command("insert_paragraph_after");
+                self.edit(
+                    origin,
+                    |m| {
+                        m.transact(origin, |tx| {
+                            let parent = tx.doc.parent(block).unwrap_or(tx.doc.root);
+                            let idx = tx
+                                .doc
+                                .children(parent)
+                                .iter()
+                                .position(|&id| id == block)
+                                .map_or_else(|| tx.doc.children(parent).len(), |i| i + 1);
+                            let para = crate::step::DetachedBlock::paragraph(InlineText::default());
+                            let para_id = para.id;
+                            tx.insert(parent, idx, vec![para])?;
+                            Ok(Some(BlockSelection::caret(BlockPosition::new(para_id, 0))))
+                        })?;
+                        Ok(())
+                    },
+                    cx,
+                );
+            } else {
+                self.enter_code_preview_source(block, cx);
+            }
             return;
         }
         if let Some(h) = self.slash_key_handler.clone()

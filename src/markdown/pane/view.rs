@@ -178,6 +178,9 @@ impl Render for MarkdownPane {
                 self.render_link_hover_popover(pane_origin, pane_size, cx);
             let link_edit_popover =
                 self.render_link_edit_popover(pane_origin, pane_size, cx);
+            let bookmark_create_popover =
+                self.render_bookmark_create_popover(pane_origin, pane_size, cx);
+            let bookmark_edit_modal = self.render_bookmark_edit_modal(cx);
             let footnote_edit_popover =
                 self.render_footnote_edit_popover(pane_origin, pane_size, cx);
             let translate_popover =
@@ -470,7 +473,12 @@ impl Render for MarkdownPane {
                                 }
                                 if pane
                                     .upgrade()
-                                    .is_some_and(|pane| pane.read(cx).is_link_popover_hovered())
+                                    .is_some_and(|pane| {
+                                        let p = pane.read(cx);
+                                        p.is_link_popover_hovered()
+                                            || (p.slash_menu_hovered
+                                                && p.active_quick_insert_menu(cx).is_some())
+                                    })
                                 {
                                     return;
                                 }
@@ -651,6 +659,8 @@ impl Render for MarkdownPane {
                     .children(annotation_popover)
                     .children(link_hover_popover)
                     .children(link_edit_popover)
+                    .children(bookmark_create_popover)
+                    .children(bookmark_edit_modal)
                     .children(footnote_edit_popover)
                     .children(translate_popover)
                     .when(self.search_open && !self.source, |area| {
@@ -1571,6 +1581,8 @@ impl Render for MarkdownPane {
                     }
                     if pane.show_color_picker
                         || pane.link_edit.is_some()
+                        || pane.bookmark_create.is_some()
+                        || pane.bookmark_edit.is_some()
                         || pane.link_hover.is_some()
                         || pane.block_menu_for.is_some()
                         || pane.active_annotation_id.is_some()
@@ -1579,9 +1591,13 @@ impl Render for MarkdownPane {
                         || pane.translate.is_open()
                     {
                         let was_search = pane.search_open;
-                        let was_link_edit = pane.link_edit.is_some();
+                        let was_link_edit = pane.link_edit.is_some()
+                            || pane.bookmark_create.is_some()
+                            || pane.bookmark_edit.is_some();
                         pane.close_color_picker();
                         pane.link_edit = None;
+                        pane.bookmark_create = None;
+                        pane.bookmark_edit = None;
                         pane.dismiss_link_hover(cx);
                         pane.block_menu_for = None;
                         pane.block_menu_turn_open = false;
@@ -1607,6 +1623,8 @@ impl Render for MarkdownPane {
                     pane.close_color_picker();
                     pane.clear_toolbar_nav();
                     pane.link_edit = None;
+                    pane.bookmark_create = None;
+                    pane.bookmark_edit = None;
                     pane.dismiss_link_hover(cx);
                     pane.block_menu_for = None;
                     pane.block_menu_turn_open = false;
