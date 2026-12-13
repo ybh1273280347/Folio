@@ -4805,3 +4805,81 @@ fn table_bottom_add_row_pill_does_not_overlap_following_paragraph(cx: &mut TestA
     let rows_after = editor.read_with(cx, |e, _| e.model.doc.children(grid.table).len());
     assert_eq!(rows_after, rows_before + 1);
 }
+
+#[gpui::test]
+fn external_text_drop_inside_block_inserts_plain_text(cx: &mut TestAppContext) {
+    let src = "hello world\n\nsecond";
+    let (editor, cx) = open(cx, src);
+    let b = top_bounds(&editor, cx);
+    assert_eq!(b.len(), 2);
+
+    // Dragging over the tail of the first paragraph picks Inline (not BlockGap).
+    let tail = gpui::point(b[0].right() - px(4.), b[0].center().y);
+    editor.update(cx, |e, cx| e.set_external_text_drag_over(Some(tail), cx));
+    assert!(matches!(
+        editor.read_with(cx, |e, _| e.external_text_drop_target),
+        Some(crate::state::ExternalTextDropTarget::Inline(_))
+    ));
+
+    // Dropping "# literal" inside/at-tail inserts literal plain text without heading conversion.
+    let ok = editor
+        .update(cx, |e, cx| e.drop_external_text(tail, " # literal", cx))
+        .expect("inline drop succeeds");
+    assert!(ok);
+    assert!(editor.read_with(cx, |e, _| e.external_text_drop_target.is_none()));
+    assert!(editor.read_with(cx, |e, _| e.block_drop_settle.is_none()));
+    assert_eq!(source(&editor, cx), "hello world # literal\n\nsecond");
+
+    keys(cx, "M-z");
+    assert_eq!(source(&editor, cx), src);
+}
+
+#[gpui::test]
+fn external_text_drop_between_blocks_parses_markdown_and_settles(cx: &mut TestAppContext) {
+    let src = "first\n\nsecond";
+    let (editor, cx) = open(cx, src);
+    let b = top_bounds(&editor, cx);
+    assert_eq!(b.len(), 2);
+
+    let gap_pt = gpui::point(b[0].center().x, (b[0].bottom() + b[1].top()) / 2.);
+    editor.update(cx, |e, cx| e.set_external_text_drag_over(Some(gap_pt), cx));
+    assert_eq!(
+        editor.read_with(cx, |e, _| e.external_text_drop_target),
+        Some(crate::state::ExternalTextDropTarget::BlockGap(1))
+    );
+
+    let ok = editor
+        .update(cx, |e, cx| {
+            e.drop_external_text(gap_pt, "# Inserted Heading\n\n- bullet", cx)
+        })
+        .expect("block gap drop succeeds");
+    assert!(ok);
+    assert!(editor.read_with(cx, |e, _| e.block_drop_settle.is_some()));
+    assert_eq!(
+        source(&editor, cx),
+        "first\n\n# Inserted Heading\n\n- bullet\n\nsecond"
+    );
+
+    keys(cx, "M-z");
+    assert_eq!(source(&editor, cx), src);
+}
+
+#[gpui::test]
+fn external_text_drop_in_blank_document_parses_markdown_blocks(cx: &mut TestAppContext) {
+    let (editor, cx) = open(cx, "");
+    let b = top_bounds(&editor, cx);
+    assert_eq!(b.len(), 1);
+
+    let pt = b[0].center();
+    editor.update(cx, |e, cx| e.set_external_text_drag_over(Some(pt), cx));
+    assert_eq!(
+        editor.read_with(cx, |e, _| e.external_text_drop_target),
+        Some(crate::state::ExternalTextDropTarget::BlockGap(0))
+    );
+
+    let ok = editor
+        .update(cx, |e, cx| e.drop_external_text(pt, "## Title\n\nBody", cx))
+        .expect("blank doc block drop succeeds");
+    assert!(ok);
+    assert_eq!(source(&editor, cx), "## Title\n\nBody");
+}

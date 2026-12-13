@@ -540,6 +540,23 @@ impl Render for MarkdownPane {
                         .on_drop(cx.listener(|pane, paths: &ExternalPaths, window, cx| {
                             pane.drop_image_files(paths, window, cx);
                         }))
+                        .on_drag_move(cx.listener(|pane, event: &DragMoveEvent<gpui::ExternalText>, _, cx| {
+                            let pos = event
+                                .bounds
+                                .contains(&event.event.position)
+                                .then_some(event.event.position);
+                            pane.visual_editor.update(cx, |editor, cx| {
+                                editor.set_external_text_drag_over(pos, cx);
+                            });
+                        }))
+                        .on_text_drop_exit(cx.listener(|pane, _, _, cx| {
+                            pane.visual_editor.update(cx, |editor, cx| {
+                                editor.set_external_text_drag_over(None, cx);
+                            });
+                        }))
+                        .on_drop(cx.listener(|pane, text: &gpui::ExternalText, window, cx| {
+                            pane.drop_external_text(text, window, cx);
+                        }))
                     })
                     .on_scroll(cx.listener(|pane, _: &ScrollEvent, _, cx| {
                         if pane.block_menu_for.is_some_and(|menu| menu.indent_y.is_some()) {

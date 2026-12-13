@@ -20,6 +20,7 @@
 - **与 `gpui-kit-markdown-editor` 协同项**（详见下节协同说明）：列表分组与容器留白、行内代码与标记底色淡化、行内图片选区与等比缩放、全局平滑光标 `SmoothCaretSettings` / `SmoothCaretMotion`。
 - **按需投影的块间距**：`FlowPosition::from_prev` 接收前一个可见块的类型，供块编辑器在不投影离屏块的情况下计算间距。
 - **上标、下标与内联 HTML 标记**：同步 GPUI Kit 上游对 `<sup>`、`<sub>`、`<code>`、`<kbd>`、`<samp>`、`<tt>`、`<a href>`、`<ins>` 与 `<var>` 的解析。上标和下标使用独立的 `TextMark` 脚本标记、缩小字号和基线偏移，编辑器导出保持为 HTML 标记。
+- **外部纯文本拖入预览与落点插入**：在 `InputBaseState` 与 `TextElement` 增加 `external_drop_cursor`，在外部 `ExternalText` 拖拽悬停时按指针命中位置实时绘制主题色光标预览（支持未聚焦输入框），释放后聚焦并原子插入文本（单行剥离换行，可一步撤销）。
 
 ## `gpui-kit-markdown-editor`
 
@@ -86,6 +87,7 @@
 - **行内链接锚点与原地编辑**：在 `BlockEditorState` 增加 `HoveredLinkInfo`、`hovered_link_info`、`link_span_at_caret`、`selection_text_span`、`link_span_window_bounds` 与 `edit_link_span`（并在 `BlockEditorModel` 实现单步可撤销的 `edit_link_span` 事务），供宿主定位链接悬停浮窗、内部页面预览与双输入框编辑弹层。
 - **默认排版覆盖**：在 `BlockEditorState` 增加 `set_typography_styles` 并在 `render_context` 中透传给 `TextViewStyle::with_paragraph_gap` 与 `TextViewStyle::with_heading`，使编辑视图与完整文档 PDF 导出共享一致的段距与标题层级排版。
 - **折叠块与 Callout 左侧强调条圆角内缩**：在 `element.rs` 的 `<details>` 容器与 `style.rs::callout_container` 中，将左侧 `3px` 强调条改为 `left(5px)`、`top/bottom(8px)` 与 `rounded_full()` 的内缩胶囊竖条，避免在 GPUI 矩形 `overflow_hidden` 裁剪下刺穿容器 `8px` 圆角及外框 `1px` 边框。
+- **外部文本双路拖入**：在 `BlockEditorState` / `EditorRoot` 增加 `ExternalTextDropTarget`、`set_external_text_drag_over` 与 `drop_external_text`。落点位于已有可编辑块内部或尾部时显示主题色光标预览并执行纯文字插入；落点位于块间空白或空文档时复用主题色横线与圆点指示器，释放后自动解析为 Markdown 块并触发 `BlockDropSettle` 落位动效。
 
 ## `gpui-pre 0.3.15`
 
@@ -97,6 +99,7 @@
 - **IME / 键盘活动透传**：为 `InputHandler`、`EntityInputHandler` 与 `PlatformInputHandler` 增加默认空实现的 `on_keyboard_activity` 钩子，供平台侧通知输入法按键活动以暂停光标闪烁。
 - **Arena 初始块瘦身与峰值回收**：将 `element_arena` 初始 chunk 调整为 256 KB、`event_arena` 调整为 64 KB，并在 `Arena::force_clear()` 结束帧清理时将多余峰值块截断至最多保留 2 个 chunk，消除长文档或导出后的永久峰值滞留。
 - **可重建 `RenderImage`**：普通图片和可重建图片共用图集 ID 分配器。PDF 页与看图器 SVG 从已解析的源重建，工作区栅格壁纸、静态看图和 ≥64 KiB 的本地单帧图片在编码源比像素小时保留原始字节。首次上传释放 BGRA。设备恢复或 PDF 导出使用同一份源数据，重建失败记录一次并停止尝试。
+- **外部纯文本拖拽载荷**：新增 `ExternalText`、`TextDropEvent`、`PlatformInput::TextDrop`、`App::active_drag_value` 与 `Interactivity::on_text_drop_exit`，在窗口分发层将外部文本拖拽转为 GPUI 活跃拖拽与指针事件，与 `FileDropEvent` 生命周期隔离。
 
 ## `gpui-pre-windows 0.3.15`
 
@@ -109,6 +112,7 @@
 - **GPU 选卡与缓冲**：默认遵循 Windows GPU 路由，跳过软件适配器，支持 `GPUI_GPU_PREFERENCE=minimum_power|high_performance`。交换链使用双缓冲，HWND 路径用 `FLIP_DISCARD`，DirectComposition 用 `FLIP_SEQUENTIAL`。深度缓冲初始为 D16，单帧 quad ≥ 32,767 时升为 D32 并用到渲染器重建。图集初始为 512 × 512。
 - **按需 VSync 与回收**：`WindowsWindow` 经 `frame_waker` / `schedule_frame` 请求帧，`VSyncProvider` 用条件变量等待，空闲时以 500 ms 检查设备和窗口可见性。绘制前消费本次 `WM_PAINT`，绘制期间到达的失效请求保留到下一帧。DirectManipulation 在触控板接触和惯性阶段持续申请帧。最小化与空闲回收避开 `draw_window` 的绘制与提交阶段，空闲约 2 秒后由平台窗口调用 `IDXGIDevice3::Trim()` 和 `HeapCompact`。
 - **设备恢复**：向 UI 线程发送设备丢失通知前释放窗口表读锁。窗口收到通知后请求绘制，在下一次绘制时重建渲染器。
+- **OLE 纯文本拖入识别**：在 `WindowsDragDropHandler`（`IDropTarget`）中当 `CF_HDROP` 未命中时检测 `CF_UNICODETEXT`（`TYMED_HGLOBAL`），按 UTF-16LE 读取并归一化 `\r\n -> \n`，派发 `TextDropEvent` 并按拖拽类型管理 `DROPEFFECT_COPY`/`DROPEFFECT_NONE`。
 
 ## `gpui-pdf`
 

@@ -1226,14 +1226,41 @@ impl<M: InputModeKind, R: EditorLineNumberRenderer> TextElement<M, R> {
 
         window.on_mouse_event({
             let state = self.state.clone();
+            let hitbox = hitbox.clone();
 
             move |event: &MouseMoveEvent, phase, window, cx| {
+                if phase.capture() {
+                    let is_external_text = cx.active_drag_value::<gpui::ExternalText>().is_some();
+                    let hovered_for_drop = is_external_text && hitbox.is_hovered(window);
+                    if hovered_for_drop || state.read(cx).external_drop_cursor.is_some() {
+                        state.update(cx, |state, cx| {
+                            state.update_external_drop_cursor(
+                                hovered_for_drop.then_some(event.position),
+                                cx,
+                            );
+                        });
+                    }
+                }
                 if event.pressed_button == Some(MouseButton::Left) {
                     state.update(cx, |state, cx| {
                         state.on_drag_move(event, window, cx);
                     });
                 } else if phase.capture() {
                     state.update(cx, |state, cx| state.cancel_mouse_gesture(cx));
+                }
+            }
+        });
+        window.on_mouse_event({
+            let state = self.state.clone();
+            move |event: &gpui::TextDropEvent, phase, _, cx| {
+                if phase.capture()
+                    && matches!(
+                        event,
+                        gpui::TextDropEvent::Exited | gpui::TextDropEvent::Ended
+                    )
+                    && state.read(cx).external_drop_cursor.is_some()
+                {
+                    state.update(cx, |state, cx| state.set_external_drop_cursor(None, cx));
                 }
             }
         });
@@ -1248,16 +1275,39 @@ impl<M: InputModeKind, R: EditorLineNumberRenderer> TextElement<M, R> {
 
         window.on_mouse_event({
             let state = self.state.clone();
-            move |_: &MouseUpEvent, phase, _, cx| {
+            let hitbox = hitbox.clone();
+            move |event: &MouseUpEvent, phase, window, cx| {
                 if !phase.bubble() {
                     return;
                 }
 
+                if let Some(ext) = cx.active_drag_value::<gpui::ExternalText>()
+                    && hitbox.is_hovered(window)
+                {
+                    let text = ext.text().clone();
+                    let can_drop = {
+                        let s = state.read(cx);
+                        s.is_editable() && !s.loading && !s.is_loading_wrapped_value()
+                    };
+                    if can_drop {
+                        cx.stop_active_drag(window);
+                        let accepted = state.update(cx, |state, cx| {
+                            state.drop_external_text_at(event.position, &text, window, cx)
+                        });
+                        if accepted {
+                            cx.stop_propagation();
+                            window.refresh();
+                            return;
+                        }
+                    }
+                }
+
                 // Stop auto-scroll when mouse up, and also stop selecting.
-                state.update(cx, |state, _| {
+                state.update(cx, |state, cx| {
                     state.auto_scroll.stop();
                     state.selecting = false;
                     state.column_select_start = None;
+                    state.set_external_drop_cursor(None, cx);
                 });
             }
         });
@@ -1571,6 +1621,92 @@ impl<M: InputModeKind, R: EditorLineNumberRenderer> TextElement<M, R> {
             current_row,
             resize_reveal_owned,
         )
+    }
+
+    fn layout_external_drop_cursor(
+        &self,
+        last_layout: &LastLayout,
+        bounds: &Bounds<Pixels>,
+        scroll_offset_x: Pixels,
+        cx: &App,
+    ) -> Option<Bounds<Pixels>> {
+        let state = self.state.read(cx);
+        let (drop_offset, drop_affinity) = state
+            .external_drop_cursor
+            .filter(|_| state.is_editable() && !state.loading && !state.is_loading_wrapped_value())?;
+        let line_height = last_layout.line_height;
+        let cursor_height = 0.85 * line_height;
+        let mut drop_offset = drop_offset.min(state.text.len());
+        let drop_row = state.text.offset_to_point(drop_offset).row;
+        let drop_pos = if state.text.len() == 0 {
+            let x = match state.text_align {
+                TextAlign::Left => px(0.),
+                TextAlign::Center => last_layout.content_width.half().max(px(0.)),
+                TextAlign::Right => last_layout.content_width.max(px(0.)),
+            };
+            point(
+                x,
+                last_layout.display_row_y(state.display_map.buffer_line_to_display_row(drop_row)),
+            )
+        } else {
+            if state.masked {
+                drop_offset = masked_display_offset(&state.text, drop_offset);
+            }
+            let line_first_display_row = state.display_map.buffer_line_to_display_row(drop_row);
+            if let Some(vi) = last_layout
+                .visible_buffer_lines
+                .iter()
+                .position(|&bl| bl == drop_row)
+            {
+                let line = &last_layout.lines[vi];
+                let line_start = last_layout.visible_line_byte_offsets[vi];
+                let local = drop_offset.saturating_sub(line_start);
+                if let Some(pos) = line.position_for_index(local, last_layout, drop_affinity) {
+                    let sub_row = if f32::from(line_height) > 0.0 {
+                        (f32::from(pos.y) / f32::from(line_height)).round() as usize
+                    } else {
+                        0
+                    };
+                    point(
+                        pos.x,
+                        last_layout.display_row_y(line_first_display_row + sub_row),
+                    )
+                } else {
+                    point(
+                        px(0.),
+                        last_layout.display_row_y(
+                            state
+                                .display_map
+                                .offset_to_display_row(drop_offset, drop_affinity),
+                        ),
+                    )
+                }
+            } else if state.masked {
+                point(px(0.), last_layout.display_row_y(line_first_display_row))
+            } else {
+                point(
+                    px(0.),
+                    last_layout.display_row_y(
+                        state
+                            .display_map
+                            .offset_to_display_row(drop_offset, drop_affinity),
+                    ),
+                )
+            }
+        };
+        let drop_width = px(2.);
+        let mut drop_x = bounds.left() + drop_pos.x + last_layout.text_origin_x;
+        if last_layout.text_align == TextAlign::Right {
+            let unscrolled_right = bounds.right() - scroll_offset_x;
+            drop_x = drop_x.min(unscrolled_right - drop_width);
+        }
+        Some(Bounds::new(
+            point(
+                drop_x,
+                bounds.top() + drop_pos.y + ((line_height - cursor_height) / 2.),
+            ),
+            size(drop_width, cursor_height),
+        ))
     }
 
     /// Layout the match range to a Path.
@@ -3530,6 +3666,8 @@ pub(super) struct PrepaintState {
     scroll_size: Size<Pixels>,
     /// Caret bounds for every selection, active flagged.
     cursor_infos: Vec<CursorRenderInfo>,
+    /// Caret preview bounds while dragging external text over this input.
+    external_drop_cursor_bounds: Option<Bounds<Pixels>>,
     #[allow(dead_code)]
     cursor_scroll_offset: Point<Pixels>,
     /// row index (zero based), no wrap, same line as the cursor.
@@ -4239,6 +4377,12 @@ impl<M: InputModeKind, R: EditorLineNumberRenderer> Element for TextElement<M, R
                 resize_reveal_owned,
                 cx,
             );
+        let external_drop_cursor_bounds = self.layout_external_drop_cursor(
+            &last_layout,
+            &bounds,
+            cursor_scroll_offset.x,
+            cx,
+        );
         cursor_scroll_offset.y = px(final_scroll_y_f64 as f32);
         last_layout.ghost_lines = current_row
             .filter(|_| ghost_line_count > 0)
@@ -4484,6 +4628,7 @@ impl<M: InputModeKind, R: EditorLineNumberRenderer> Element for TextElement<M, R
             line_numbers,
             line_number_baseline_offset,
             cursor_infos,
+            external_drop_cursor_bounds,
             cursor_scroll_offset,
             current_row,
             active_row,
@@ -4819,6 +4964,15 @@ impl<M: InputModeKind, R: EditorLineNumberRenderer> Element for TextElement<M, R
                 if needs_frame {
                     window.request_animation_frame();
                 }
+            }
+            if let Some(drop_bounds) = prepaint.external_drop_cursor_bounds {
+                let drop_color = smooth_cfg
+                    .accent
+                    .unwrap_or_else(|| crate::Theme::global(cx).tokens.colors.primary);
+                window.paint_quad(fill(
+                    snap_caret_to_device_pixels(drop_bounds, window.scale_factor()),
+                    drop_color,
+                ));
             }
 
             cursor_row_y
