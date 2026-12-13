@@ -853,12 +853,15 @@ impl BlockEditor {
             context.style().paragraph_gap(),
             editor_state.model.doc.blocks.keys().copied(),
         );
+        let body_font_size = window.text_style().font_size.to_pixels(window.rem_size());
         let context = context
             .with_markdown_extensions(Arc::new(extensions))
-            .with_body_font_size(window.text_style().font_size.to_pixels(window.rem_size()));
+            .with_body_font_size(body_font_size);
         let mut export_cache = super::direct::NodeCache::default();
-        export_cache.placeholders = editor_state.image_policy() == super::ImagePolicy::Placeholder;
-        let nodes: Vec<BlockNode> = snapshot
+        let placeholder_mode = editor_state.image_policy() == super::ImagePolicy::Placeholder;
+        export_cache.placeholders = placeholder_mode;
+        let rem_size = window.rem_size();
+        let nodes: Vec<(BlockNode, Option<(SharedString, Pixels)>)> = snapshot
             .top_ids
             .iter()
             .copied()
@@ -870,18 +873,33 @@ impl BlockEditor {
             })
             .filter_map(|id| {
                 let node = export_cache.top_node(&editor_state.model.doc, id)?;
-                Some(with_live_surfaces(
-                    &node,
-                    id,
-                    editor_state,
-                    state,
-                    None,
+                let caption_meta = (!placeholder_mode)
+                    .then(|| editor_state.standalone_image_node(id))
+                    .flatten()
+                    .and_then(|image| {
+                        let title = image.title.filter(|t| !t.trim().is_empty())?;
+                        let live_frame = editor_state.frame.borrow();
+                        let atom_width = live_frame
+                            .leaf(id)
+                            .and_then(|leaf| leaf.atom_bounds(0))
+                            .map(|atom| atom.size.width.min(content_width))
+                            .filter(|&w| w > px(0.));
+                        let image_width = image
+                            .width
+                            .map(|w| w.to_pixels(content_width.into(), rem_size).min(content_width))
+                            .or(atom_width)
+                            .unwrap_or(content_width);
+                        Some((title, image_width))
+                    });
+                Some((
+                    with_live_surfaces(&node, id, editor_state, state, None),
+                    caption_meta,
                 ))
             })
             .collect();
-        let node_refs: Vec<&BlockNode> = nodes.iter().collect();
+        let node_refs: Vec<&BlockNode> = nodes.iter().map(|(node, _)| node).collect();
         let mut children = Vec::with_capacity(node_refs.len());
-        for (ix, node) in node_refs.iter().enumerate() {
+        for (ix, (node, caption_meta)) in nodes.iter().enumerate() {
             let extra_gap = if is_invisible_node(node) {
                 px(0.)
             } else if let Some(next) = node_refs[ix + 1..].iter().find(|n| !is_invisible_node(n)) {
@@ -901,10 +919,23 @@ impl BlockEditor {
             let rendered = window.with_id(id, |window| {
                 node.render(ix, flow, &context, window, cx)
             });
+            let caption = caption_meta.as_ref().and_then(|(title, image_width)| {
+                render_standalone_image_caption(
+                    Some(title.clone()),
+                    None,
+                    *image_width,
+                    content_width,
+                    body_font_size,
+                    theme.tokens.colors.muted_foreground,
+                    theme.tokens.colors.primary,
+                    None,
+                )
+            });
             let block_el = div()
                 .id(id)
                 .relative()
                 .child(rendered)
+                .children(caption)
                 .child(canvas(|_,_,_| (), |bounds,_,window,_| window.vector_block(bounds)).absolute().size_full())
                 .into_any_element();
             children.push(if extra_gap > px(0.) {
@@ -945,6 +976,97 @@ impl Styled for BlockEditor {
     fn style(&mut self) -> &mut StyleRefinement {
         &mut self.style
     }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn render_standalone_image_caption(
+    caption: Option<SharedString>,
+    edit_input: Option<Entity<gpui_kit::component::input::InputState>>,
+    image_width: Pixels,
+    content_width: Pixels,
+    body_font_size: Pixels,
+    muted_color: gpui::Hsla,
+    accent_color: gpui::Hsla,
+    interactive: Option<(Entity<BlockEditorState>, BlockId)>,
+) -> Option<AnyElement> {
+    let font_size = super::state::image_caption_font_size(image_width, content_width, body_font_size);
+    let box_width = image_width.max(px(140.)).min(content_width);
+
+    if let Some(input) = edit_input {
+        let cancel_state = interactive.as_ref().map(|(editor, _)| editor.clone());
+        return Some(
+            div()
+                .w_full()
+                .flex()
+                .justify_center()
+                .mt(px(4.))
+                .child(
+                    div()
+                        .w(box_width)
+                        .px(px(6.))
+                        .py(px(2.))
+                        .rounded(px(4.))
+                        .border_b_1()
+                        .border_color(accent_color.opacity(0.65))
+                        .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                            cx.stop_propagation();
+                        })
+                        .when_some(cancel_state, |el, editor| {
+                            el.on_key_down(move |ev: &gpui::KeyDownEvent, window, cx| {
+                                if ev.keystroke.key == "escape" {
+                                    editor.update(cx, |state, cx| {
+                                        state.cancel_image_caption_edit(true, window, cx);
+                                    });
+                                    cx.stop_propagation();
+                                }
+                            })
+                        })
+                        .child(
+                            gpui_kit::component::input::Input::new(&input)
+                                .appearance(false)
+                                .bordered(false)
+                                .px_0()
+                                .py_0()
+                                .w_full()
+                                .text_size(font_size)
+                                .text_color(muted_color)
+                                .text_center(),
+                        ),
+                )
+                .into_any_element(),
+        );
+    }
+
+    let text = caption?;
+    Some(
+        div()
+            .w_full()
+            .flex()
+            .justify_center()
+            .mt(px(4.))
+            .child(
+                div()
+                    .w(box_width)
+                    .text_size(font_size)
+                    .line_height(gpui::relative(1.4))
+                    .text_color(muted_color)
+                    .text_center()
+                    .when_some(interactive, |el, (editor, block)| {
+                        el.cursor_text().on_mouse_down(MouseButton::Left, move |_, window, cx| {
+                            editor.update(cx, |state, cx| {
+                                state.start_image_caption_edit(
+                                    crate::BlockPosition::new(block, 0),
+                                    window,
+                                    cx,
+                                );
+                            });
+                            cx.stop_propagation();
+                        })
+                    })
+                    .child(text),
+            )
+            .into_any_element(),
+    )
 }
 
 /// The accessible role (and heading level) of a top-level block (Phase 5,
@@ -1624,7 +1746,70 @@ impl RenderOnce for BlockEditor {
                             ))
                             .into_any_element()
                     }
-                    _ => live_node.render(node_ix, flow.last(is_last_node), &node_cx, window, cx),
+                    _ => {
+                        let rendered = live_node.render(node_ix, flow.last(is_last_node), &node_cx, window, cx);
+                        let caption = {
+                            let state = self.state.read(cx);
+                            if state.image_policy() != super::ImagePolicy::Placeholder
+                                && let Some(image) = state.standalone_image_node(unit.id)
+                            {
+                                let title = image.title.filter(|t| !t.trim().is_empty());
+                                let edit_input = state.active_image_caption_edit(unit.id);
+                                if title.is_some() || edit_input.is_some() {
+                                    let body_font = typography.font_size.to_pixels(window.rem_size());
+                                    let frame = state.frame.borrow();
+                                    let content_width = frame
+                                        .content
+                                        .map(|b| b.size.width)
+                                        .filter(|&w| w > px(0.))
+                                        .unwrap_or(px(680.));
+                                    let atom_width = frame
+                                        .leaf(unit.id)
+                                        .and_then(|leaf| leaf.atom_bounds(0))
+                                        .map(|atom| atom.size.width.min(content_width))
+                                        .filter(|&w| w > px(0.));
+                                    let override_width = state
+                                        .active_image_override()
+                                        .filter(|ov| ov.block == unit.id && ov.offset == 0)
+                                        .map(|ov| ov.width.min(content_width));
+                                    let image_width = override_width
+                                        .or(atom_width)
+                                        .or_else(|| {
+                                            image.width.map(|w| {
+                                                w.to_pixels(content_width.into(), window.rem_size())
+                                                    .min(content_width)
+                                            })
+                                        })
+                                        .unwrap_or(content_width);
+                                    let interactive = (!state.is_readonly())
+                                        .then(|| (self.state.clone(), unit.id));
+                                    render_standalone_image_caption(
+                                        title,
+                                        edit_input,
+                                        image_width,
+                                        content_width,
+                                        body_font,
+                                        theme.tokens.colors.muted_foreground,
+                                        theme.tokens.colors.primary,
+                                        interactive,
+                                    )
+                                } else {
+                                    None
+                                }
+                            } else {
+                                None
+                            }
+                        };
+                        if let Some(caption) = caption {
+                            div()
+                                .w_full()
+                                .child(rendered)
+                                .child(caption)
+                                .into_any_element()
+                        } else {
+                            rendered
+                        }
+                    }
                 };
                 let is_first_footnote_chunk = unit
                     .items
@@ -2051,6 +2236,44 @@ impl RenderOnce for BlockEditor {
                 )
                 .with_priority(3)
             });
+        let image_caption_chip = s.read(cx).active_image_for_caption_button().map(|(pos, bounds, has_caption)| {
+            let editor = self.state.clone();
+            let label = if has_caption { "编辑标题" } else { "标题" };
+            deferred(
+                anchored()
+                    .position(point(bounds.left(), bounds.top() + px(8.)))
+                    .position_mode(gpui::AnchoredPositionMode::Window)
+                    .snap_to_window_with_margin(px(8.))
+                    .child(
+                        div()
+                            .w(bounds.size.width.max(px(64.)))
+                            .pr(px(8.))
+                            .flex()
+                            .justify_end()
+                            .child(
+                                div()
+                                    .id(("image-caption-btn", pos.block.as_u64() as usize))
+                                    .px_2()
+                                    .py_0p5()
+                                    .rounded(px(6.))
+                                    .bg(gpui::rgba(0x18181bc8))
+                                    .hover(|s| s.bg(gpui::rgba(0x18181be8)))
+                                    .text_color(gpui::rgb(0xffffff))
+                                    .text_xs()
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .cursor_pointer()
+                                    .on_mouse_down(MouseButton::Left, move |_, window, cx| {
+                                        editor.update(cx, |state, cx| {
+                                            state.start_image_caption_edit(pos, window, cx);
+                                        });
+                                        cx.stop_propagation();
+                                    })
+                                    .child(label),
+                            ),
+                    ),
+            )
+            .with_priority(2)
+        });
         let image_resize_chip = s.read(cx).active_image_resize_label().map(|(bounds, label)| {
             deferred(
                 anchored()
@@ -2154,6 +2377,7 @@ impl RenderOnce for BlockEditor {
             .on_action(window.listener_for(s, BlockEditorState::on_toggle_strikethrough))
             .on_action(window.listener_for(s, BlockEditorState::on_toggle_highlight))
             .on_action(window.listener_for(s, BlockEditorState::on_edit_link))
+            .on_action(window.listener_for(s, BlockEditorState::on_edit_image_caption))
             .on_action(window.listener_for(s, BlockEditorState::on_toggle_code))
             .on_action(window.listener_for(s, BlockEditorState::on_indent))
             .on_action(window.listener_for(s, BlockEditorState::on_outdent))
@@ -2168,6 +2392,7 @@ impl RenderOnce for BlockEditor {
             .children(drop_indicator_overlay)
             .children(table_drag_preview)
             .children(table_drop_indicator_overlay)
+            .children(image_caption_chip)
             .children(image_resize_chip)
             .child(EditorRoot {
                 state: self.state.clone(),

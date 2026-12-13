@@ -505,4 +505,37 @@ impl BlockEditorModel {
         let offset = self.doc.leaf_len(block).unwrap_or(0);
         self.set_selection(BlockSelection::caret(BlockPosition::new(block, offset)))
     }
+
+    /// Update or clear (`None`/blank) an image atom's `title` caption in one undoable transaction.
+    pub fn set_image_caption(&mut self, pos: BlockPosition, caption: Option<&str>) -> bool {
+        let Some((mut image, marks)) = self.doc.inline(pos.block).and_then(|inline| {
+            inline.pieces().find_map(|(range, marks, atom)| match atom {
+                Some(super::inline::InlineAtom::Image(image)) if range.start == pos.offset => {
+                    Some((image.clone(), marks.clone()))
+                }
+                _ => None,
+            })
+        }) else {
+            return false;
+        };
+        let next_title = super::state::normalize_image_caption(caption);
+        if image.title == next_title {
+            return false;
+        }
+        image.title = next_title;
+        let replacement = super::inline::InlineText::atom(
+            super::inline::InlineAtom::Image(image),
+            marks,
+        );
+        let origin = EditOrigin::Command("set_image_caption");
+        self.transact(origin, |tx| {
+            tx.replace_text(
+                pos.block,
+                pos.offset..pos.offset + super::inline::ATOM_LEN,
+                replacement,
+            )?;
+            Ok(None)
+        })
+        .is_ok()
+    }
 }

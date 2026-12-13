@@ -84,6 +84,7 @@ pub const WIKILINK_CURRENT_DOC_BADGE: BiText = BiText::new("本文标题", "This
 pub const BLOCK_ACTION_TURN_INTO: BiText = BiText::new("转换成", "Turn into");
 pub const BLOCK_ACTION_INDENT: BiText = BiText::new("增加缩进", "Increase indent");
 pub const BLOCK_ACTION_OUTDENT: BiText = BiText::new("减少缩进", "Decrease indent");
+pub const BLOCK_ACTION_IMAGE_CAPTION: BiText = BiText::new("图片标题 (Ctrl+Alt+M)", "Image caption (Ctrl+Alt+M)");
 pub const BLOCK_ACTION_DELETE: BiText = BiText::new("删除", "Delete");
 
 pub const SAVE_ANNOTATION: BiText = BiText::new("保存批注", "Save annotation");

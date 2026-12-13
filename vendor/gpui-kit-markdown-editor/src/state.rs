@@ -80,6 +80,7 @@ actions!(
         ToggleStrikethrough,
         ToggleHighlight,
         EditLink,
+        EditImageCaption,
         SoftBreak,
         ExitBlock,
         ToggleCode,
@@ -226,6 +227,7 @@ pub(crate) fn init(cx: &mut App) {
         KeyBinding::new(platform_key!("cmd", "i"), ToggleItalic, ctx),
         KeyBinding::new(platform_key!("cmd", "e"), ToggleCode, ctx),
         KeyBinding::new(platform_key!("cmd", "k"), EditLink, ctx),
+        KeyBinding::new(platform_key!("cmd", "alt-m"), EditImageCaption, ctx),
         // "Normal text": the block (or each selected block) becomes a paragraph.
         KeyBinding::new(platform_key!("cmd", "alt-0"), NormalText, ctx),
         // Tables (D20): only act with the caret or a cell selection in a
@@ -453,6 +455,38 @@ pub(crate) struct MarqueeSelection {
     pub(crate) from_outer_blank: bool,
 }
 
+struct ImageCaptionEdit {
+    pos: BlockPosition,
+    input: Entity<gpui_kit::component::input::InputState>,
+    _subscription: gpui::Subscription,
+}
+
+pub(crate) fn normalize_image_caption(caption: Option<&str>) -> Option<SharedString> {
+    let raw = caption?;
+    let single_line: String = raw
+        .chars()
+        .map(|ch| if matches!(ch, '\r' | '\n') { ' ' } else { ch })
+        .collect();
+    let trimmed = single_line.trim();
+    (!trimmed.is_empty()).then(|| SharedString::from(trimmed.to_owned()))
+}
+
+/// Compute image caption font size scaled proportionally with image width,
+/// clamped between a readable floor and a ceiling below body text size.
+pub fn image_caption_font_size(
+    image_width: Pixels,
+    content_width: Pixels,
+    body_font_size: Pixels,
+) -> Pixels {
+    let body = f32::from(body_font_size).max(10.0);
+    let ref_w = f32::from(content_width).max(1.0);
+    let ratio = (f32::from(image_width) / ref_w).clamp(0.0, 1.0);
+    let scaled = body * (0.62 + 0.26 * ratio);
+    let min_px = 10.0_f32.min(body * 0.85);
+    let max_px = (body * 0.92).max(min_px);
+    px(scaled.clamp(min_px, max_px))
+}
+
 /// Live image resize drag: previews in projection without mutating the document
 /// until mouse-up commits one undoable edit (or Escape cancels).
 #[derive(Clone, Copy)]
@@ -602,6 +636,7 @@ pub struct BlockEditorState {
     /// A press in blank space that becomes a block marquee once dragged past threshold.
     pub(crate) marquee: Option<MarqueeSelection>,
     image_resize: Option<ImageResize>,
+    image_caption_edit: Option<ImageCaptionEdit>,
     hovered_image: Option<BlockPosition>,
     hovered_image_grip: Option<f32>,
     pub(crate) readonly: bool,
@@ -773,6 +808,7 @@ impl BlockEditorState {
             block_drop_settle: None,
             marquee: None,
             image_resize: None,
+            image_caption_edit: None,
             hovered_image: None,
             hovered_image_grip: None,
             readonly: false,
@@ -1166,6 +1202,7 @@ impl BlockEditorState {
         let callout_names = std::mem::take(&mut self.model.callout_names);
         self.model = BlockEditorModel::from_markdown(&self.model.source(), extensions)?;
         self.image_resize = None;
+        self.image_caption_edit = None;
         self.model.callout_names = callout_names;
         self.reset_code_preview_selection();
         self.fold_open.clear();
@@ -1186,6 +1223,7 @@ impl BlockEditorState {
         self.reveal.set(false);
         self.navigation_jump.set(None);
         self.image_resize = None;
+        self.image_caption_edit = None;
         self.reset_code_preview_selection();
         self.fold_open.clear();
         self.fold_motion.clear();
@@ -1240,6 +1278,7 @@ impl BlockEditorState {
         self.reveal.set(false);
         self.navigation_jump.set(None);
         self.image_resize = None;
+        self.image_caption_edit = None;
         self.reset_code_preview_selection();
         self.fold_open.clear();
         self.fold_motion.clear();
@@ -1343,6 +1382,7 @@ impl BlockEditorState {
     pub fn set_image_policy(&mut self, policy: super::ImagePolicy, cx: &mut Context<Self>) {
         self.image_policy = policy;
         self.image_resize = None;
+        self.image_caption_edit = None;
         self.projection.invalidate();
         cx.notify();
     }
@@ -2754,6 +2794,7 @@ impl BlockEditorState {
     pub fn set_readonly(&mut self, readonly: bool, cx: &mut Context<Self>) {
         self.readonly = readonly;
         self.image_resize = None;
+        self.image_caption_edit = None;
         self.reset_code_preview_selection();
         cx.notify();
     }
@@ -4365,6 +4406,7 @@ impl BlockEditorState {
             return false;
         };
         self.end_composition();
+        self.image_caption_edit = None;
         // Avoid painting a text-selection wash over the image while resizing.
         if self.selected_image().is_some() {
             let _ = self.model.set_selection(BlockSelection::caret(pos));
@@ -4454,6 +4496,234 @@ impl BlockEditorState {
             },
             cx,
         );
+    }
+
+    pub fn is_standalone_image_block(&self, block: BlockId) -> bool {
+        self.standalone_image_node(block).is_some()
+    }
+
+    pub(crate) fn standalone_image_node(
+        &self,
+        block: BlockId,
+    ) -> Option<gpui_kit::base::text::editor_host::ImageNode> {
+        let inline = self.model.doc.inline(block)?;
+        if inline.len() != ATOM_LEN {
+            return None;
+        }
+        inline.pieces().find_map(|(range, _, atom)| match atom {
+            Some(InlineAtom::Image(image)) if range.start == 0 => Some(image.clone()),
+            _ => None,
+        })
+    }
+
+    pub fn image_caption(&self, pos: BlockPosition) -> Option<SharedString> {
+        let inline = self.model.doc.inline(pos.block)?;
+        inline.pieces().find_map(|(range, _, atom)| match atom {
+            Some(InlineAtom::Image(image)) if range.start == pos.offset => image.title.clone(),
+            _ => None,
+        })
+    }
+
+    pub fn set_image_caption(
+        &mut self,
+        pos: BlockPosition,
+        caption: Option<&str>,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if self.readonly {
+            return false;
+        }
+        let Some((mut image, marks)) = self.model.doc.inline(pos.block).and_then(|inline| {
+            inline.pieces().find_map(|(range, marks, atom)| match atom {
+                Some(InlineAtom::Image(image)) if range.start == pos.offset => {
+                    Some((image.clone(), marks.clone()))
+                }
+                _ => None,
+            })
+        }) else {
+            return false;
+        };
+        let next_title = normalize_image_caption(caption);
+        if image.title == next_title {
+            return false;
+        }
+        image.title = next_title;
+        let replacement = InlineText::atom(InlineAtom::Image(image), marks);
+        let path = self.model.doc.path(pos.block);
+        self.invalidate_fold_height(&path);
+        let origin = EditOrigin::Command("set_image_caption");
+        self.edit(
+            origin,
+            |model| {
+                model.transact(origin, |tx| {
+                    tx.replace_text(pos.block, pos.offset..pos.offset + ATOM_LEN, replacement)?;
+                    Ok(None)
+                })?;
+                Ok(())
+            },
+            cx,
+        );
+        true
+    }
+
+    pub fn start_image_caption_edit(
+        &mut self,
+        pos: BlockPosition,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if self.readonly || self.image_policy == super::ImagePolicy::Placeholder {
+            return false;
+        }
+        if !self.is_standalone_image(pos) {
+            return false;
+        }
+        let Some(current) = self.model.doc.inline(pos.block).and_then(|inline| {
+            inline.pieces().find_map(|(range, _, atom)| match atom {
+                Some(InlineAtom::Image(image)) if range.start == pos.offset => {
+                    Some(image.title.clone().unwrap_or_default())
+                }
+                _ => None,
+            })
+        }) else {
+            return false;
+        };
+        self.end_composition();
+        self.image_resize = None;
+        let input = cx.new(|cx| {
+            gpui_kit::component::input::InputState::new(window, cx)
+                .placeholder("添加图片标题…")
+                .default_value(current)
+        });
+        let sub = cx.subscribe_in(
+            &input,
+            window,
+            |this, _, event: &gpui_kit::component::input::InputEvent, window, cx| match event {
+                gpui_kit::component::input::InputEvent::PressEnter { .. } => {
+                    this.commit_image_caption_edit(true, window, cx);
+                }
+                gpui_kit::component::input::InputEvent::Blur => {
+                    this.commit_image_caption_edit(false, window, cx);
+                }
+                _ => {}
+            },
+        );
+        input.update(cx, |state, cx| {
+            state.focus(window, cx);
+        });
+        self.image_caption_edit = Some(ImageCaptionEdit {
+            pos,
+            input,
+            _subscription: sub,
+        });
+        cx.notify();
+        true
+    }
+
+    pub fn edit_image_caption_for_block(
+        &mut self,
+        block: BlockId,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if !self.is_standalone_image_block(block) {
+            return false;
+        }
+        self.start_image_caption_edit(BlockPosition::new(block, 0), window, cx)
+    }
+
+    pub(crate) fn commit_image_caption_edit(
+        &mut self,
+        restore_focus: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(edit) = self.image_caption_edit.take() else {
+            return;
+        };
+        let value = edit.input.read(cx).value().to_string();
+        self.set_image_caption(edit.pos, Some(&value), cx);
+        if restore_focus {
+            window.focus(&self.focus_handle, cx);
+        }
+        cx.notify();
+    }
+
+    pub(crate) fn cancel_image_caption_edit(
+        &mut self,
+        restore_focus: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.image_caption_edit.take().is_none() {
+            return;
+        }
+        if restore_focus {
+            window.focus(&self.focus_handle, cx);
+        }
+        cx.notify();
+    }
+
+    pub(crate) fn on_edit_image_caption(
+        &mut self,
+        _: &EditImageCaption,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.readonly {
+            return;
+        }
+        let target = self
+            .selected_image()
+            .map(|(pos, _, _)| pos)
+            .filter(|&pos| self.is_standalone_image(pos))
+            .or_else(|| {
+                let block = match self.model.selection() {
+                    BlockSelection::Text { head, .. } => head.block,
+                    BlockSelection::Blocks { head, .. } | BlockSelection::Cells { head, .. } => {
+                        *head
+                    }
+                };
+                self.is_standalone_image_block(block)
+                    .then_some(BlockPosition::new(block, 0))
+            })
+            .or_else(|| {
+                self.hovered_image
+                    .filter(|&pos| self.is_standalone_image(pos))
+            });
+        if let Some(pos) = target {
+            self.start_image_caption_edit(pos, window, cx);
+        }
+    }
+
+    pub(crate) fn active_image_caption_edit(
+        &self,
+        block: BlockId,
+    ) -> Option<Entity<gpui_kit::component::input::InputState>> {
+        self.image_caption_edit
+            .as_ref()
+            .filter(|edit| edit.pos == BlockPosition::new(block, 0))
+            .map(|edit| edit.input.clone())
+    }
+
+    pub(crate) fn active_image_for_caption_button(
+        &self,
+    ) -> Option<(BlockPosition, Bounds<Pixels>, bool)> {
+        if self.readonly
+            || self.image_policy == super::ImagePolicy::Placeholder
+            || self.image_resize.is_some()
+            || self.image_caption_edit.is_some()
+        {
+            return None;
+        }
+        let (pos, bounds, both, _) = self.active_image_for_grips()?;
+        if !both || bounds.size.width < px(72.) {
+            return None;
+        }
+        let has_caption = self
+            .image_caption(pos)
+            .is_some_and(|title| !title.trim().is_empty());
+        Some((pos, bounds, has_caption))
     }
 
     /// Mouse: place or extend the caret at a window point.
