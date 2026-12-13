@@ -180,7 +180,8 @@ impl Render for MarkdownPane {
                 self.render_link_edit_popover(pane_origin, pane_size, cx);
             let bookmark_create_popover =
                 self.render_bookmark_create_popover(pane_origin, pane_size, cx);
-            let bookmark_edit_modal = self.render_bookmark_edit_modal(cx);
+            let tweet_create_popover =
+                self.render_tweet_create_popover(pane_origin, pane_size, cx);
             let footnote_edit_popover =
                 self.render_footnote_edit_popover(pane_origin, pane_size, cx);
             let translate_popover =
@@ -677,7 +678,7 @@ impl Render for MarkdownPane {
                     .children(link_hover_popover)
                     .children(link_edit_popover)
                     .children(bookmark_create_popover)
-                    .children(bookmark_edit_modal)
+                    .children(tweet_create_popover)
                     .children(footnote_edit_popover)
                     .children(translate_popover)
                     .when(self.search_open && !self.source, |area| {
@@ -1599,7 +1600,7 @@ impl Render for MarkdownPane {
                     if pane.show_color_picker
                         || pane.link_edit.is_some()
                         || pane.bookmark_create.is_some()
-                        || pane.bookmark_edit.is_some()
+                        || pane.tweet_create.is_some()
                         || pane.link_hover.is_some()
                         || pane.block_menu_for.is_some()
                         || pane.active_annotation_id.is_some()
@@ -1610,11 +1611,11 @@ impl Render for MarkdownPane {
                         let was_search = pane.search_open;
                         let was_link_edit = pane.link_edit.is_some()
                             || pane.bookmark_create.is_some()
-                            || pane.bookmark_edit.is_some();
+                            || pane.tweet_create.is_some();
                         pane.close_color_picker();
                         pane.link_edit = None;
                         pane.bookmark_create = None;
-                        pane.bookmark_edit = None;
+                        pane.tweet_create = None;
                         pane.dismiss_link_hover(cx);
                         pane.block_menu_for = None;
                         pane.block_menu_turn_open = false;
@@ -1641,7 +1642,7 @@ impl Render for MarkdownPane {
                     pane.clear_toolbar_nav();
                     pane.link_edit = None;
                     pane.bookmark_create = None;
-                    pane.bookmark_edit = None;
+                    pane.tweet_create = None;
                     pane.dismiss_link_hover(cx);
                     pane.block_menu_for = None;
                     pane.block_menu_turn_open = false;

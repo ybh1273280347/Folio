@@ -17,12 +17,22 @@ pub const SLASH_MATH: BiText = BiText::new("数学公式块", "Math Block");
 pub const SLASH_DIVIDER: BiText = BiText::new("分割线", "Divider");
 pub const SLASH_IMAGE: BiText = BiText::new("插入本地图片", "Insert Local Image");
 pub const SLASH_BOOKMARK: BiText = BiText::new("网页书签", "Web Bookmark");
+pub const SLASH_TWEET: BiText = BiText::new("X 推文", "X Post");
 pub const SLASH_EMOJI: BiText = BiText::new("表情符号", "Emoji");
+
+pub const SLASH_SECTION_RECENT: BiText = BiText::new("最近使用", "Recent");
+pub const SLASH_SECTION_BASIC: BiText = BiText::new("基本区块", "Basic blocks");
+pub const SLASH_SECTION_MEDIA: BiText = BiText::new("媒体与嵌入", "Media & embeds");
 
 pub const BOOKMARK_INPUT_PLACEHOLDER: BiText = BiText::new("以 https://... 格式粘贴", "Paste https://... URL");
 pub const BOOKMARK_CREATE_BUTTON: BiText = BiText::new("创建书签", "Create bookmark");
 pub const BOOKMARK_HELPER_TEXT: BiText = BiText::new("从链接创建可视化书签。", "Create a visual bookmark from a link.");
 pub const BOOKMARK_INVALID_URL: BiText = BiText::new("请输入有效的 http:// 或 https:// 链接", "Enter a valid http:// or https:// URL");
+
+pub const TWEET_INPUT_PLACEHOLDER: BiText = BiText::new("粘贴 X / Twitter 推文链接…", "Paste X / Twitter post URL…");
+pub const TWEET_CREATE_BUTTON: BiText = BiText::new("嵌入推文", "Embed post");
+pub const TWEET_HELPER_TEXT: BiText = BiText::new("通过官方 oEmbed 创建 X 推文卡片。", "Create an X post card via official oEmbed.");
+pub const TWEET_INVALID_URL: BiText = BiText::new("请输入有效的 x.com 或 twitter.com 推文链接", "Enter a valid x.com or twitter.com status URL");
 
 pub const DETAILS_TEMPLATE: BiText = BiText::new(
     "<details open>\n<summary>标题</summary>\n\n正文\n\n</details>",

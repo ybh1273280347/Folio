@@ -115,6 +115,7 @@ impl Element for DragSettleShift {
 
 fn find_list_item_preview_node(
     state: &mut BlockEditorState,
+    editor: &Entity<BlockEditorState>,
     item: BlockId,
 ) -> Option<BlockNode> {
     let path = state.model.doc.path(item);
@@ -149,8 +150,9 @@ fn find_list_item_preview_node(
         }
     }
     if matches!(node, BlockNode::ListItem { .. }) {
+        let live_item = with_live_surfaces(node, item, state, editor, None);
         Some(BlockNode::List {
-            children: vec![node.clone()],
+            children: vec![live_item],
             ordered: final_ordered,
             start: final_start,
             span: None,
@@ -1924,7 +1926,7 @@ impl RenderOnce for BlockEditor {
                         Some(BlockKindData::ListItem { .. })
                     )
                 {
-                    find_list_item_preview_node(state, drag.blocks[0])
+                    find_list_item_preview_node(state, s, drag.blocks[0])
                         .into_iter()
                         .collect()
                 } else {

@@ -9,6 +9,7 @@ use crate::math::{MathDisplaySize, MathPreview, MathReady, MathRenderer, formula
 use std::{sync::Arc, time::Duration};
 use crate::mermaid::{MermaidEvent, MermaidRenderer};
 use crate::bookmark::{BookmarkEvent, BookmarkRenderer};
+use crate::tweet::{TweetEvent, TweetRenderer};
 use crate::annotations::{self, AnnotationItem, HIGHLIGHT_COLORS};
 use crate::files::{ProjectFile, line_byte_range, nonspace_char_count};
 use crate::model::AppSettings;
@@ -235,6 +236,13 @@ const SLASH_COMMANDS: &[SlashCommand] = &[
         icon: IconName::Bookmark,
     },
     SlashCommand {
+        id: "tweet",
+        title: "X 推文",
+        hint: "X",
+        keywords: &["x", "tweet", "twitter", "post", "embed", "推文", "推特"],
+        icon: IconName::Globe,
+    },
+    SlashCommand {
         id: "emoji",
         title: "表情符号",
         hint: ":",
@@ -282,38 +290,105 @@ fn slash_command_title(cmd: &SlashCommand) -> String {
         "divider" => crate::i18n::markdown::SLASH_DIVIDER.get().to_owned(),
         "image" => crate::i18n::markdown::SLASH_IMAGE.get().to_owned(),
         "bookmark" => crate::i18n::markdown::SLASH_BOOKMARK.get().to_owned(),
+        "tweet" => crate::i18n::markdown::SLASH_TWEET.get().to_owned(),
         "emoji" => crate::i18n::markdown::SLASH_EMOJI.get().to_owned(),
         _ => cmd.title.to_owned(),
     }
 }
 
-fn filter_slash_commands(query: &str) -> Vec<&'static SlashCommand> {
+const MAX_SLASH_RECENT: usize = 4;
+static SLASH_RECENT: std::sync::OnceLock<std::sync::Mutex<Vec<String>>> = std::sync::OnceLock::new();
+
+fn is_media_slash_command(id: &str) -> bool {
+    matches!(id, "image" | "bookmark" | "tweet")
+}
+
+fn slash_recent_path() -> Option<PathBuf> {
+    Some(crate::storage::data_directory().ok()?.join("slash-recent.json"))
+}
+
+fn slash_recent_ids() -> Vec<String> {
+    let lock = SLASH_RECENT.get_or_init(|| {
+        let loaded = slash_recent_path()
+            .and_then(|p| std::fs::read(p).ok())
+            .and_then(|bytes| serde_json::from_slice::<Vec<String>>(&bytes).ok())
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|id| SLASH_COMMANDS.iter().any(|c| c.id == id))
+            .take(MAX_SLASH_RECENT)
+            .collect();
+        std::sync::Mutex::new(loaded)
+    });
+    lock.lock().expect("slash recent lock").clone()
+}
+
+fn record_slash_recent(cmd_id: &str) {
+    if cmd_id.starts_with("emoji:") || !SLASH_COMMANDS.iter().any(|c| c.id == cmd_id) {
+        return;
+    }
+    let _ = slash_recent_ids();
+    if let Some(lock) = SLASH_RECENT.get() {
+        let mut guard = lock.lock().expect("slash recent lock");
+        guard.retain(|id| id != cmd_id);
+        guard.insert(0, cmd_id.to_owned());
+        guard.truncate(MAX_SLASH_RECENT);
+        if let Some(path) = slash_recent_path()
+            && let Ok(bytes) = serde_json::to_vec(&*guard)
+        {
+            if let Some(parent) = path.parent() {
+                let _ = std::fs::create_dir_all(parent);
+            }
+            let _ = std::fs::write(path, bytes);
+        }
+    }
+}
+
+fn filter_slash_commands(query: &str) -> (Vec<&'static SlashCommand>, usize, usize) {
     let q = query.trim().to_lowercase();
-    SLASH_COMMANDS
+    if q.is_empty() {
+        let recent_ids = slash_recent_ids();
+        let mut out: Vec<&'static SlashCommand> = Vec::new();
+        for id in &recent_ids {
+            if let Some(cmd) = SLASH_COMMANDS.iter().find(|c| c.id == id) {
+                out.push(cmd);
+            }
+        }
+        let recent_count = out.len();
+        let mut basic_count = 0;
+        for cmd in SLASH_COMMANDS.iter().filter(|c| !is_media_slash_command(c.id)) {
+            out.push(cmd);
+            basic_count += 1;
+        }
+        for cmd in SLASH_COMMANDS.iter().filter(|c| is_media_slash_command(c.id)) {
+            out.push(cmd);
+        }
+        return (out, recent_count, basic_count);
+    }
+    let filtered = SLASH_COMMANDS
         .iter()
         .filter(|cmd| {
-            q.is_empty()
-                || cmd.title.to_lowercase().contains(&q)
+            cmd.title.to_lowercase().contains(&q)
                 || slash_command_title(cmd).to_lowercase().contains(&q)
                 || cmd.id.contains(&q)
                 || cmd.keywords.iter().any(|k| k.contains(&q))
         })
-        .collect()
+        .collect();
+    (filtered, 0, 0)
 }
 
 /// Both menus share token replacement, keyboard navigation and caret anchoring.
 /// The leading colon is kept in the display query to distinguish emoji search.
-fn quick_insert_items(prefix: &str) -> Option<(usize, String, Vec<&'static SlashCommand>)> {
+fn quick_insert_items(prefix: &str) -> Option<(usize, String, Vec<&'static SlashCommand>, usize, usize)> {
     if let Some((len, query)) = emoji::query(prefix) {
         let items = emoji::ITEMS.iter().filter(|item| {
             query.is_empty() || item.title.contains(&query)
                 || item.keywords.iter().any(|word| word.contains(&query))
         }).collect();
-        return Some((len, format!(":{query}"), items));
+        return Some((len, format!(":{query}"), items, 0, 0));
     }
     let (len, query) = extract_slash_query(prefix)?;
-    let items = filter_slash_commands(&query);
-    Some((len, query, items))
+    let (items, recent_count, basic_count) = filter_slash_commands(&query);
+    Some((len, query, items, recent_count, basic_count))
 }
 
 #[derive(Clone, Debug)]
@@ -332,6 +407,8 @@ enum QuickInsertMenu {
         token_len: usize,
         query: String,
         items: Vec<&'static SlashCommand>,
+        recent_count: usize,
+        basic_count: usize,
     },
     WikiLink {
         token_len: usize,
@@ -493,10 +570,9 @@ pub struct MarkdownPane {
     bookmark: Entity<BookmarkRenderer>,
     bookmark_create: Option<BookmarkCreateSession>,
     bookmark_input: Entity<InputState>,
-    bookmark_edit: Option<BookmarkEditSession>,
-    bookmark_edit_url_input: Entity<InputState>,
-    bookmark_edit_title_input: Entity<InputState>,
-    bookmark_edit_desc_input: Entity<TextareaState>,
+    tweet: Entity<TweetRenderer>,
+    tweet_create: Option<TweetCreateSession>,
+    tweet_input: Entity<InputState>,
     slash_menu_hovered: bool,
     formula_editor: Option<FormulaEditorSession>,
     pending_image: Option<(PathBuf, PathBuf)>,
@@ -570,6 +646,7 @@ pub struct MarkdownPane {
     _math_subscription: Subscription,
     _mermaid_subscription: Subscription,
     _bookmark_subscription: Subscription,
+    _tweet_subscription: Subscription,
     _keystroke_subscription: Subscription,
 }
 
@@ -580,9 +657,8 @@ struct BookmarkCreateSession {
 }
 
 #[derive(Clone, Debug)]
-struct BookmarkEditSession {
-    block: BlockId,
-    original: crate::bookmark::BookmarkData,
+struct TweetCreateSession {
+    anchor_bounds: Bounds<Pixels>,
     error: Option<SharedString>,
 }
 
@@ -640,6 +716,7 @@ impl MarkdownPane {
         let width = self.export_width;
         let mermaid = self.mermaid.clone();
         let bookmark = self.bookmark.clone();
+        let tweet = self.tweet.clone();
         Some(
             div()
                 .id("markdown-pdf-export")
@@ -691,6 +768,7 @@ impl MarkdownPane {
                                 && (!math.read(cx).is_idle_at(math_revision)
                                     || !mermaid.read(cx).is_idle()
                                     || !bookmark.read(cx).is_idle()
+                                    || !tweet.read(cx).is_idle()
                                     || ops.iter().any(|op| matches!(op, VectorPaint::PendingImage)))
                             {
                                 return;
@@ -787,23 +865,16 @@ impl MarkdownPane {
                 pane.apply_bookmark_create(window, cx);
             }
         }).detach();
-        let bookmark_edit_url_input = cx.new(|cx| {
+        let tweet = cx.new(|_| TweetRenderer::new());
+        let tweet_input = cx.new(|cx| {
             InputState::new(window, cx)
-                .placeholder(crate::i18n::markdown::BOOKMARK_INPUT_PLACEHOLDER.get())
+                .placeholder(crate::i18n::markdown::TWEET_INPUT_PLACEHOLDER.get())
         });
-        let bookmark_edit_title_input = cx.new(|cx| {
-            InputState::new(window, cx).placeholder("输入书签标题…")
-        });
-        let bookmark_edit_desc_input = cx.new(|cx| {
-            TextareaState::new(window, cx).placeholder("输入书签摘要（可选）…")
-        });
-        for edit_inp in [&bookmark_edit_url_input, &bookmark_edit_title_input] {
-            cx.subscribe_in(edit_inp, window, |pane: &mut Self, _, event: &InputEvent, window, cx| {
-                if matches!(event, InputEvent::PressEnter { .. }) {
-                    pane.apply_bookmark_edit(window, cx);
-                }
-            }).detach();
-        }
+        cx.subscribe_in(&tweet_input, window, |pane: &mut Self, _, event: &InputEvent, window, cx| {
+            if matches!(event, InputEvent::PressEnter { .. }) {
+                pane.apply_tweet_create(window, cx);
+            }
+        }).detach();
         let extensions = markdown_extensions(&math, MathDisplaySize::Markdown, cx);
         let preview_extensions = markdown_extensions(&math, MathDisplaySize::MarkdownPreview, cx);
         let callout_styles: Vec<_> = CALLOUTS
@@ -873,6 +944,26 @@ impl MarkdownPane {
                         .expect("editor lives with pane");
                     BookmarkRenderer::render_block(
                         &bookmark_renderer,
+                        &editor_entity,
+                        id,
+                        code,
+                        interactive,
+                        cx,
+                    )
+                },
+                cx,
+            );
+            let tweet_renderer = tweet.clone();
+            let editor_for_tweet = cx.weak_entity();
+            editor.add_chromeless_code_preview(
+                "tweet",
+                "X Post",
+                move |id, _revision, code, interactive, _window, cx| {
+                    let editor_entity = editor_for_tweet
+                        .upgrade()
+                        .expect("editor lives with pane");
+                    TweetRenderer::render_block(
+                        &tweet_renderer,
                         &editor_entity,
                         id,
                         code,
@@ -1348,7 +1439,7 @@ impl MarkdownPane {
                 }
             }
         });
-        let bookmark_subscription = cx.subscribe_in(&bookmark, window, |pane, _, event: &BookmarkEvent, window, cx| {
+        let bookmark_subscription = cx.subscribe(&bookmark, |pane, _, event: &BookmarkEvent, cx| {
             match event {
                 BookmarkEvent::Updated => {
                     pane.visual_editor.update(cx, |_, cx| cx.notify());
@@ -1372,8 +1463,31 @@ impl MarkdownPane {
                     });
                     cx.notify();
                 }
-                BookmarkEvent::EditRequested { block, data } => {
-                    pane.open_bookmark_edit_modal(*block, data.clone(), window, cx);
+            }
+        });
+        let tweet_subscription = cx.subscribe(&tweet, |pane, _, event: &TweetEvent, cx| {
+            match event {
+                TweetEvent::Updated => {
+                    pane.visual_editor.update(cx, |_, cx| cx.notify());
+                    cx.notify();
+                }
+                TweetEvent::WriteBack { block, body } => {
+                    let block = *block;
+                    let body = body.clone();
+                    pane.visual_editor.update(cx, |editor, cx| {
+                        let is_tweet = editor
+                            .model()
+                            .document()
+                            .block(block)
+                            .is_some_and(|b| {
+                                b.code_language()
+                                    .is_some_and(|l| l.eq_ignore_ascii_case("tweet"))
+                            });
+                        if is_tweet {
+                            editor.replace_plain_block_text(block, body, cx);
+                        }
+                    });
+                    cx.notify();
                 }
             }
         });
@@ -1449,10 +1563,9 @@ impl MarkdownPane {
             bookmark,
             bookmark_create: None,
             bookmark_input,
-            bookmark_edit: None,
-            bookmark_edit_url_input,
-            bookmark_edit_title_input,
-            bookmark_edit_desc_input,
+            tweet,
+            tweet_create: None,
+            tweet_input,
             slash_menu_hovered: false,
             slash_index: 0,
             slash_scroll: ScrollHandle::new(),
@@ -1518,6 +1631,7 @@ impl MarkdownPane {
             _math_subscription: math_subscription,
             _mermaid_subscription: mermaid_subscription,
             _bookmark_subscription: bookmark_subscription,
+            _tweet_subscription: tweet_subscription,
             _keystroke_subscription: keystroke_subscription,
         };
         pane.load_visual(false, cx);
@@ -1529,6 +1643,7 @@ impl MarkdownPane {
         self.visual_needs_sync = false;
         if !preserve_viewport {
             self.bookmark.update(cx, |r, _| r.reset_document_hydration());
+            self.tweet.update(cx, |r, _| r.reset_document_hydration());
         }
         let long = self.text.len() > PREVIEW_BYTES;
         self.visual_editor.update(cx, |editor, cx| editor.set_readonly(long, cx));
@@ -2587,7 +2702,7 @@ impl MarkdownPane {
             }
             return None;
         }
-        let (token_len, query, items) = quick_insert_items(prefix)?;
+        let (token_len, query, items, recent_count, basic_count) = quick_insert_items(prefix)?;
         if items.is_empty() {
             return None;
         }
@@ -2595,6 +2710,8 @@ impl MarkdownPane {
             token_len,
             query,
             items,
+            recent_count,
+            basic_count,
         })
     }
 
@@ -2703,6 +2820,7 @@ impl MarkdownPane {
                 let _ = editor.replace_captured(&mut range, "", cx);
             }
         });
+        record_slash_recent(cmd_id);
         match cmd_id {
             "text" => self.run_command(EditorCommand::TurnInto(BlockTurnTarget::Paragraph), cx),
             "h1" => self.run_command(
@@ -2746,6 +2864,10 @@ impl MarkdownPane {
             "image" => self.insert_image(window, cx),
             "bookmark" => {
                 self.open_bookmark_popover(window, cx);
+                return;
+            }
+            "tweet" => {
+                self.open_tweet_popover(window, cx);
                 return;
             }
             _ => {}
@@ -2828,143 +2950,158 @@ impl MarkdownPane {
         cx.notify();
     }
 
-    fn open_bookmark_edit_modal(
-        &mut self,
-        block: BlockId,
-        data: crate::bookmark::BookmarkData,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        self.bookmark_create = None;
+    fn open_tweet_popover(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let anchor_bounds = self
+            .visual_editor
+            .read(cx)
+            .caret_window_bounds()
+            .or_else(|| self.visual_editor.read(cx).selection_window_bounds())
+            .unwrap_or_else(|| Bounds::new(point(px(240.), px(160.)), size(px(1.), px(22.))));
         self.link_edit = None;
         self.footnote_edit = None;
+        self.bookmark_create = None;
         self.dismiss_link_hover(cx);
-        let url = data.url.clone();
-        let title = data.title.clone().unwrap_or_default();
-        let desc = data.description.clone().unwrap_or_default();
-        self.bookmark_edit = Some(BookmarkEditSession {
-            block,
-            original: data,
+        self.tweet_create = Some(TweetCreateSession {
+            anchor_bounds,
             error: None,
         });
-        let url_in = self.bookmark_edit_url_input.clone();
-        let title_in = self.bookmark_edit_title_input.clone();
-        let desc_in = self.bookmark_edit_desc_input.clone();
+        let input = self.tweet_input.clone();
         window.defer(cx, move |window, cx| {
-            url_in.update(cx, |s, cx| s.set_value(url, window, cx));
-            title_in.update(cx, |s, cx| {
-                s.set_value(title, window, cx);
-                s.focus(window, cx);
+            input.update(cx, |state, cx| {
+                state.set_value(String::new(), window, cx);
+                state.focus(window, cx);
             });
-            desc_in.update(cx, |s, cx| s.set_value(desc, window, cx));
         });
         cx.notify();
     }
 
-    fn apply_bookmark_edit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(session) = self.bookmark_edit.clone() else {
+    fn apply_tweet_create(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.tweet_create.is_none() {
             return;
-        };
-        let raw_url = self.bookmark_edit_url_input.read(cx).value().trim().to_owned();
-        let Some(normalized_url) = crate::bookmark::normalize_bookmark_url(&raw_url) else {
-            if let Some(s) = self.bookmark_edit.as_mut() {
-                s.error = Some(crate::i18n::markdown::BOOKMARK_INVALID_URL.get().into());
+        }
+        let raw = self.tweet_input.read(cx).value().trim().to_owned();
+        let Some((canonical, _, _)) = crate::tweet::parse_tweet_url(&raw) else {
+            if let Some(session) = self.tweet_create.as_mut() {
+                session.error = Some(crate::i18n::markdown::TWEET_INVALID_URL.get().into());
             }
             cx.notify();
             return;
         };
-        let title_val = self.bookmark_edit_title_input.read(cx).value().trim().to_owned();
-        let desc_val = self.bookmark_edit_desc_input.read(cx).value().trim().to_owned();
-        let url_changed = normalized_url != session.original.url;
-        let updated = crate::bookmark::BookmarkData {
-            url: normalized_url.clone(),
-            title: (!title_val.is_empty()).then_some(title_val),
-            description: (!desc_val.is_empty()).then_some(desc_val),
-            favicon: if url_changed { None } else { session.original.favicon },
-            image: if url_changed { None } else { session.original.image },
-        };
-        self.bookmark_edit = None;
-        let body = updated.serialize();
+        self.tweet_create = None;
+        let fence = crate::tweet::tweet_fence(&canonical);
+        let mut inserted_block: Option<BlockId> = None;
         self.visual_editor.update(cx, |editor, cx| {
-            editor.replace_plain_block_text(session.block, body, cx);
+            let before_ids: std::collections::HashSet<BlockId> = editor
+                .model()
+                .document()
+                .leaves()
+                .filter(|b| b.code_language().is_some_and(|l| l.eq_ignore_ascii_case("tweet")))
+                .map(|b| b.id())
+                .collect();
+            editor.replace_selected_markdown(&fence, cx);
+            inserted_block = editor
+                .model()
+                .document()
+                .leaves()
+                .find(|b| {
+                    b.code_language().is_some_and(|l| l.eq_ignore_ascii_case("tweet"))
+                        && !before_ids.contains(&b.id())
+                })
+                .map(|b| b.id());
             editor.focus(window, cx);
         });
-        if url_changed {
-            self.bookmark.update(cx, |r, cx| {
-                r.fetch_and_writeback(session.block, normalized_url, cx);
+        if let Some(block) = inserted_block {
+            self.tweet.update(cx, |renderer, cx| {
+                renderer.fetch_and_writeback(block, canonical, cx);
             });
         }
-        self.defer_focus_visual(window, cx);
+        let visual_editor = self.visual_editor.clone();
+        window.defer(cx, move |window, cx| {
+            visual_editor.update(cx, |editor, cx| editor.focus(window, cx));
+        });
         cx.notify();
     }
 
-    pub(super) fn render_bookmark_edit_modal(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let session = self.bookmark_edit.as_ref()?;
+    pub(super) fn render_tweet_create_popover(
+        &self,
+        pane_origin: Point<Pixels>,
+        pane_size: Size<Pixels>,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        let session = self.tweet_create.as_ref()?;
         let palette = crate::theme::palette();
-        let body = div()
-            .flex()
-            .flex_col()
-            .gap(px(10.))
-            .on_key_down(cx.listener(|pane, ev: &KeyDownEvent, window, cx| {
-                if ev.keystroke.key == "escape" {
-                    pane.bookmark_edit = None;
-                    pane.defer_focus_visual(window, cx);
-                    cx.stop_propagation();
-                    cx.notify();
-                }
-            }))
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap(px(4.))
-                    .child(div().text_xs().text_color(rgb(palette.muted)).child("链接 URL"))
-                    .child(crate::ui::TextField::new(&self.bookmark_edit_url_input).compact()),
-            )
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap(px(4.))
-                    .child(div().text_xs().text_color(rgb(palette.muted)).child("标题"))
-                    .child(crate::ui::TextField::new(&self.bookmark_edit_title_input).compact()),
-            )
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap(px(4.))
-                    .child(div().text_xs().text_color(rgb(palette.muted)).child("摘要"))
-                    .child(
-                        crate::ui::TextAreaField::new(&self.bookmark_edit_desc_input)
-                            .h(px(110.)),
-                    ),
-            )
-            .when_some(session.error.clone(), |el, err| {
-                el.child(div().text_size(px(11.5)).text_color(rgb(0xd93025)).child(err))
-            })
-            .child(
-                div()
-                    .pt_1()
-                    .flex()
-                    .justify_end()
-                    .gap_2()
-                    .child(
-                        crate::ui::button_secondary("cancel-bookmark-edit", crate::i18n::common::CANCEL.get())
-                            .on_click(cx.listener(|pane, _, window, cx| {
-                                pane.bookmark_edit = None;
-                                pane.defer_focus_visual(window, cx);
-                                cx.notify();
-                            })),
-                    )
-                    .child(
-                        crate::ui::button_primary("save-bookmark-edit", crate::i18n::common::SAVE.get())
-                            .on_click(cx.listener(|pane, _, window, cx| {
-                                pane.apply_bookmark_edit(window, cx);
-                            })),
-                    ),
-            );
-        Some(crate::ui::modal_overlay("编辑网页书签", None, body).into_any_element())
+        let width = px(320.);
+        let height = if session.error.is_some() { px(142.) } else { px(124.) };
+        let rel_left = (session.anchor_bounds.left() - pane_origin.x)
+            .clamp(px(12.), (pane_size.width - width - px(12.)).max(px(12.)));
+        let below_top = session.anchor_bounds.bottom() - pane_origin.y + px(8.);
+        let above_top = (session.anchor_bounds.top() - pane_origin.y - height - px(8.)).max(px(12.));
+        let rel_top = if below_top + height + px(12.) <= pane_size.height {
+            below_top
+        } else {
+            above_top
+        };
+
+        Some(
+            div()
+                .id("md-tweet-create-popover")
+                .absolute()
+                .left(rel_left)
+                .top(rel_top)
+                .w(width)
+                .p(px(12.))
+                .rounded(px(10.))
+                .bg(rgb(palette.surface))
+                .border_1()
+                .border_color(palette.card_border())
+                .shadow_lg()
+                .flex()
+                .flex_col()
+                .gap(px(8.))
+                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                .on_key_down(cx.listener(|pane, ev: &KeyDownEvent, window, cx| {
+                    if ev.keystroke.key == "escape" {
+                        pane.tweet_create = None;
+                        pane.defer_focus_visual(window, cx);
+                        cx.stop_propagation();
+                        cx.notify();
+                    }
+                }))
+                .child(crate::ui::TextField::new(&self.tweet_input).compact())
+                .when_some(session.error.clone(), |el, err| {
+                    el.child(div().text_size(px(11.5)).text_color(rgb(0xd93025)).child(err))
+                })
+                .child(
+                    div()
+                        .id("md-tweet-create-submit")
+                        .w_full()
+                        .h(px(30.))
+                        .rounded(px(6.))
+                        .bg(rgb(palette.accent))
+                        .hover(|s| s.bg(palette.accent_hover()))
+                        .active(|s| s.bg(palette.accent_active()))
+                        .text_color(rgb(0xffffff))
+                        .text_size(px(12.5))
+                        .font_weight(gpui::FontWeight::MEDIUM)
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .cursor_pointer()
+                        .on_click(cx.listener(|pane, _, window, cx| {
+                            pane.apply_tweet_create(window, cx);
+                        }))
+                        .child(crate::i18n::markdown::TWEET_CREATE_BUTTON.get()),
+                )
+                .child(
+                    div()
+                        .w_full()
+                        .text_center()
+                        .text_size(px(11.5))
+                        .text_color(rgb(palette.muted))
+                        .child(crate::i18n::markdown::TWEET_HELPER_TEXT.get()),
+                )
+                .into_any_element(),
+        )
     }
 
     pub(super) fn render_bookmark_create_popover(
@@ -5091,7 +5228,10 @@ impl MarkdownPane {
                 token_len,
                 query,
                 items,
+                recent_count,
+                basic_count,
             } => {
+                let is_grouped = query.is_empty();
                 let header = if let Some(q) = query.strip_prefix(':') {
                     (!q.is_empty()).then(|| crate::i18n::markdown::emoji_header_query(q))
                 } else if query.is_empty() {
@@ -5099,14 +5239,46 @@ impl MarkdownPane {
                 } else {
                     Some(crate::i18n::markdown::slash_header_query(&query))
                 };
-                let rows = items
-                    .into_iter()
-                    .enumerate()
-                    .map(|(ix, cmd)| {
-                        let cmd_id = cmd.id;
-                        let selected = ix == active_ix;
+                let mut rows: Vec<AnyElement> = Vec::with_capacity(items.len() + 6);
+                let section_label = |label: &'static str| -> AnyElement {
+                    div()
+                        .px_2p5()
+                        .pt_1()
+                        .pb_0p5()
+                        .text_size(px(11.))
+                        .text_color(rgb(0x9b9a97))
+                        .child(label)
+                        .into_any_element()
+                };
+                let section_divider = || -> AnyElement {
+                    div()
+                        .my_1()
+                        .mx_1p5()
+                        .h(px(1.))
+                        .bg(rgb(0xeeede9))
+                        .into_any_element()
+                };
+                for (ix, cmd) in items.into_iter().enumerate() {
+                    if is_grouped {
+                        if recent_count > 0 && ix == 0 {
+                            rows.push(section_label(crate::i18n::markdown::SLASH_SECTION_RECENT.get()));
+                        }
+                        if ix == recent_count {
+                            if recent_count > 0 {
+                                rows.push(section_divider());
+                            }
+                            rows.push(section_label(crate::i18n::markdown::SLASH_SECTION_BASIC.get()));
+                        }
+                        if ix == recent_count + basic_count {
+                            rows.push(section_divider());
+                            rows.push(section_label(crate::i18n::markdown::SLASH_SECTION_MEDIA.get()));
+                        }
+                    }
+                    let cmd_id = cmd.id;
+                    let selected = ix == active_ix;
+                    rows.push(
                         div()
-                            .id(SharedString::from(format!("slash-item-{cmd_id}")))
+                            .id(SharedString::from(format!("slash-item-{ix}-{cmd_id}")))
                             .flex()
                             .items_center()
                             .justify_between()
@@ -5155,6 +5327,17 @@ impl MarkdownPane {
                                                         rgb(0x5c5b57)
                                                     })
                                                     .into_any_element()
+                                            } else if cmd.id == "tweet" {
+                                                svg()
+                                                    .path("icons/folio-x.svg")
+                                                    .w(px(14.))
+                                                    .h(px(14.))
+                                                    .text_color(if selected {
+                                                        rgb(0x37352f)
+                                                    } else {
+                                                        rgb(0x5c5b57)
+                                                    })
+                                                    .into_any_element()
                                             } else {
                                                 crate::ui::icon(cmd.icon)
                                                     .w(px(15.))
@@ -5196,9 +5379,9 @@ impl MarkdownPane {
                             .on_click(cx.listener(move |pane, _, window, cx| {
                                 pane.execute_slash_command(cmd_id, token_len, window, cx);
                             }))
-                            .into_any_element()
-                    })
-                    .collect();
+                            .into_any_element(),
+                    );
+                }
                 (header, rows)
             }
             QuickInsertMenu::WikiLink {
