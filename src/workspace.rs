@@ -119,6 +119,24 @@ struct SidebarDragState {
     will_collapse: bool,
 }
 
+fn card_resize_handle<T: 'static, E: 'static + Render>(
+    id: impl Into<ElementId>,
+    axis: Axis,
+    zen_mode: bool,
+) -> gpui_kit::base::ResizeHandle<T, E> {
+    if zen_mode {
+        return resize_handle(id, axis);
+    }
+    let default_appearance = gpui_kit::component::resizable::resize_handle_appearance();
+    gpui_kit::base::resize_handle(id, axis).with_appearance(Rc::new(move |handle, window, cx| {
+        if matches!(handle.state(), gpui_kit::base::ResizeHandleState::Idle) {
+            None
+        } else {
+            default_appearance(handle, window, cx)
+        }
+    }))
+}
+
 #[derive(Clone)]
 struct SidebarResizeDrag;
 
@@ -1241,8 +1259,6 @@ impl Render for Workspace {
                 .bg(gpui_kit::rgb(palette.surface))
                 .when(!zen_mode, |card| {
                     card.rounded(px(CANVAS_RADIUS))
-                        .border_1()
-                        .border_color(gpui_kit::rgb(palette.border))
                         .overflow_hidden()
                         .shadow(vec![
                             BoxShadow::new(
@@ -1254,6 +1270,16 @@ impl Render for Workspace {
                         ])
                 })
                 .child(content)
+                .when(!zen_mode, |card| {
+                    card.child(
+                        div()
+                            .absolute()
+                            .inset_0()
+                            .rounded(px(CANVAS_RADIUS))
+                            .border_1()
+                            .border_color(gpui_kit::rgb(palette.border)),
+                    )
+                })
                 .into_any_element()
         };
         let main_canvas = canvas_card(
@@ -1356,7 +1382,7 @@ impl Render for Workspace {
                             .when(right_panel_visible && right_progress >= 0.999, |panel| {
                                 let drag_app = cx.entity();
                                 panel.child(
-                                    resize_handle("right-panel-resize", Axis::Horizontal)
+                                    card_resize_handle("right-panel-resize", Axis::Horizontal, zen_mode)
                                         .inside(HandleEdge::Leading)
                                         .on_drag(RightPanelResizeDrag, move |_, _, window, cx| {
                                             let start_x = f32::from(window.mouse_position().x);
@@ -2038,8 +2064,12 @@ impl Render for Workspace {
                                         |panel| {
                                             let drag_app = cx.entity();
                                             panel.child(
-                                                resize_handle("sidebar-resize", Axis::Horizontal)
-                                                    .inside(HandleEdge::Trailing)
+                                                card_resize_handle(
+                                                    "sidebar-resize",
+                                                    Axis::Horizontal,
+                                                    zen_mode,
+                                                )
+                                                .inside(HandleEdge::Trailing)
                                                     .on_drag(
                                                         SidebarResizeDrag,
                                                         move |_, _, window, cx| {

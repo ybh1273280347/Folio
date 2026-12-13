@@ -554,6 +554,7 @@ pub(crate) fn render_hub(
         .size_full()
         .min_w_0()
         .min_h_0()
+        .rounded(px(crate::workspace::CANVAS_RADIUS))
         .bg(gpui_kit::rgb(palette.surface))
         .overflow_y_scroll()
         .child(

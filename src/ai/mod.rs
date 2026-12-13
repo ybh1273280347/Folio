@@ -1502,6 +1502,7 @@ impl Render for ChatPane {
             .flex_col()
             .min_w_0()
             .min_h_0()
+            .rounded(px(crate::workspace::CANVAS_RADIUS))
             .bg(gpui_kit::rgb(palette.surface))
             .capture_any_mouse_down(cx.listener(move |pane, event: &MouseDownEvent, _, cx| {
                 pane.quote_drag = None;
