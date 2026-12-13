@@ -33,16 +33,64 @@ enum KbFilter {
     Pdf,
 }
 
-struct KbFilterSelection {
-    selected: KbFilter,
+struct FilterSelection<T> {
+    selected: T,
     target: Bounds<Pixels>,
     motion: Option<(Instant, Bounds<Pixels>)>,
 }
 
-impl KbFilterSelection {
+impl<T> FilterSelection<T> {
     fn bounds_at(&self, now: Instant) -> Bounds<Pixels> {
         crate::ui::selection_bounds_at(self.target, self.motion, now)
     }
+}
+
+fn filter_selection_layer<T: PartialEq + Copy + 'static>(
+    selection: Rc<RefCell<Option<FilterSelection<T>>>>,
+    selected: T,
+    selected_bounds: Rc<Cell<Bounds<Pixels>>>,
+    active_bg: Rgba,
+) -> AnyElement {
+    canvas(
+        |_, _, _| (),
+        move |row, _, window, cx| {
+            let mut target = selected_bounds.get();
+            target.origin -= row.origin;
+            let now = Instant::now();
+            let mut state = selection.borrow_mut();
+            let motion = state.as_ref().and_then(|previous| {
+                if cx.reduce_motion() {
+                    None
+                } else if previous.selected != selected {
+                    Some((now, previous.bounds_at(now)))
+                } else if previous.target == target {
+                    previous.motion.filter(|(started, _)| {
+                        now.duration_since(*started) < crate::ui::SELECTION_ANIMATION_DURATION
+                    })
+                } else {
+                    None
+                }
+            });
+            let next = FilterSelection { selected, target, motion };
+            let mut bounds = next.bounds_at(now);
+            bounds.origin += row.origin;
+            if next.motion.is_some() {
+                window.request_animation_frame();
+            }
+            *state = Some(next);
+            window.paint_quad(quad(
+                bounds,
+                Corners::all(px(5.)),
+                active_bg,
+                px(0.),
+                transparent_black(),
+                BorderStyle::Solid,
+            ));
+        },
+    )
+    .absolute()
+    .inset_0()
+    .into_any_element()
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -90,16 +138,15 @@ pub(super) struct KbPanelState {
     searching: bool,
     snapshot: KbSearchSnapshots,
     filter: KbFilter,
-    filter_selection: Rc<RefCell<Option<KbFilterSelection>>>,
+    filter_selection: Rc<RefCell<Option<FilterSelection<KbFilter>>>>,
     expanded_files: HashSet<String>,
-    collapsing_files: HashMap<String, u64>,
-    card_anim_gen: HashMap<String, u64>,
     search_error: Option<String>,
     sync_error: Option<String>,
     stats: Option<StoreStats>,
     accurate_configured: bool,
     pdf_manager_open: bool,
     pdf_filter: PdfManagerFilter,
+    pdf_filter_selection: Rc<RefCell<Option<FilterSelection<PdfManagerFilter>>>>,
     pdf_items: Vec<PdfLibraryItem>,
     ignored_pdf_hashes: HashSet<String>,
     selected_pdfs: BTreeSet<String>,
@@ -149,14 +196,13 @@ impl KbPanelState {
             filter: KbFilter::All,
             filter_selection: Rc::new(RefCell::new(None)),
             expanded_files: HashSet::new(),
-            collapsing_files: HashMap::new(),
-            card_anim_gen: HashMap::new(),
             search_error: None,
             sync_error: None,
             stats: None,
             accurate_configured: false,
             pdf_manager_open: false,
             pdf_filter: PdfManagerFilter::All,
+            pdf_filter_selection: Rc::new(RefCell::new(None)),
             pdf_items: Vec::new(),
             ignored_pdf_hashes: HashSet::new(),
             selected_pdfs: BTreeSet::new(),
@@ -198,8 +244,6 @@ impl KbPanelState {
         self.searching = false;
         self.snapshot = KbSearchSnapshots::default();
         self.expanded_files.clear();
-        self.collapsing_files.clear();
-        self.card_anim_gen.clear();
         self.search_error = None;
     }
 
@@ -306,16 +350,6 @@ impl KbPanelState {
             .expanded_files
             .iter()
             .map(|p| remap(p).unwrap_or_else(|| p.clone()))
-            .collect();
-        self.collapsing_files = self
-            .collapsing_files
-            .iter()
-            .map(|(p, v)| (remap(p).unwrap_or_else(|| p.clone()), *v))
-            .collect();
-        self.card_anim_gen = self
-            .card_anim_gen
-            .iter()
-            .map(|(p, v)| (remap(p).unwrap_or_else(|| p.clone()), *v))
             .collect();
         self.ocr_progress = self
             .ocr_progress
@@ -580,11 +614,6 @@ fn mix_color(base: u32, tint: u32, weight: f32) -> Rgba {
     }
 }
 
-fn ease_out_cubic(t: f32) -> f32 {
-    let inv = 1.0 - t.clamp(0.0, 1.0);
-    1.0 - inv * inv * inv
-}
-
 fn kb_desk_bg(palette: crate::theme::Palette) -> Rgba {
     if palette.is_dark() {
         gpui_kit::rgb(palette.background)
@@ -733,7 +762,7 @@ impl Workspace {
 
     pub(super) fn render_knowledge_base_panel(
         &self,
-        window: &Window,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         if self.right_panel.kb.pdf_manager_open && self.projects.directory().is_some() && self.kb_enabled() {
@@ -1032,7 +1061,7 @@ impl Workspace {
             .into_any_element()
     }
 
-    fn render_kb_active_body(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
+    fn render_kb_active_body(&self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let palette = self.settings.theme.palette;
         let t = KbType::from_ui_font(self.settings.interface_font_size);
         let kb = &self.right_panel.kb;
@@ -1073,9 +1102,17 @@ impl Workspace {
         };
 
         let search_bar = div()
+            .relative()
             .w_full()
-            .rounded(px(9.))
-            .when(search_focused, |el| el.p(px(2.)).bg(outer_halo))
+            .when(search_focused, |el| {
+                el.child(
+                    div()
+                        .absolute()
+                        .inset(px(-2.))
+                        .rounded(px(10.))
+                        .bg(outer_halo),
+                )
+            })
             .child(
                 div()
                     .w_full()
@@ -1127,52 +1164,12 @@ impl Workspace {
         let total_doc_count = kb.stats.as_ref().map_or(0, |s| s.indexed_files);
 
         let selected_bounds = Rc::new(Cell::new(Bounds::default()));
-        let selection_layer = {
-            let selected_bounds = selected_bounds.clone();
-            let selection = kb.filter_selection.clone();
-            let selected = kb.filter;
-            let active_bg = fg_alpha(palette.accent, 0.13);
-            canvas(
-                |_, _, _| (),
-                move |row, _, window, cx| {
-                    let mut target = selected_bounds.get();
-                    target.origin -= row.origin;
-                    let now = Instant::now();
-                    let mut state = selection.borrow_mut();
-                    let motion = state.as_ref().and_then(|previous| {
-                        if cx.reduce_motion() {
-                            None
-                        } else if previous.selected != selected {
-                            Some((now, previous.bounds_at(now)))
-                        } else if previous.target == target {
-                            previous.motion.filter(|(started, _)| {
-                                now.duration_since(*started)
-                                    < crate::ui::SELECTION_ANIMATION_DURATION
-                            })
-                        } else {
-                            None
-                        }
-                    });
-                    let next = KbFilterSelection { selected, target, motion };
-                    let mut bounds = next.bounds_at(now);
-                    bounds.origin += row.origin;
-                    if next.motion.is_some() {
-                        window.request_animation_frame();
-                    }
-                    *state = Some(next);
-                    window.paint_quad(quad(
-                        bounds,
-                        Corners::all(px(5.)),
-                        active_bg,
-                        px(0.),
-                        transparent_black(),
-                        BorderStyle::Solid,
-                    ));
-                },
-            )
-            .absolute()
-            .inset_0()
-        };
+        let selection_layer = filter_selection_layer(
+            kb.filter_selection.clone(),
+            kb.filter,
+            selected_bounds.clone(),
+            fg_alpha(palette.accent, 0.13),
+        );
 
         let chip = |id: &'static str, filter_val: KbFilter, icon: Option<IconName>, label: &'static str| {
             let active = kb.filter == filter_val;
@@ -1374,7 +1371,7 @@ impl Workspace {
     fn render_kb_search_results(
         &self,
         groups: Vec<FileHitGroup<'_>>,
-        window: &Window,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let kb = &self.right_panel.kb;
@@ -1437,13 +1434,17 @@ impl Workspace {
             .map(|(group_idx, group)| {
                 let clean_path_owned = group.clean_path.to_owned();
                 let expanded = kb.expanded_files.contains(group.clean_path);
-                let collapsing = kb.collapsing_files.contains_key(group.clean_path);
-                let anim_gen = kb.card_anim_gen.get(group.clean_path).copied().unwrap_or(0);
                 let total_hits = group.hits.len();
                 let base_count = total_hits.min(2);
                 let extra_count = total_hits.saturating_sub(base_count);
-                let show_extra = (expanded || collapsing) && extra_count > 0;
-                let has_stack = !expanded && !collapsing && extra_count > 0;
+                let fold_id = SharedString::from(format!("kb-book-fold-{}", group.clean_path));
+                let fold_progress = if extra_count > 0 {
+                    crate::ui::sample_disclosure(fold_id.clone(), expanded, window, cx)
+                } else {
+                    0.0
+                };
+                let show_extra = extra_count > 0 && (expanded || fold_progress > 0.001);
+                let has_stack = extra_count > 0 && !expanded && fold_progress <= 0.001;
                 let first_hit = group.hits[0];
                 let is_tex = group.clean_path.to_ascii_lowercase().ends_with(".tex");
                 let file_icon = if group.is_pdf {
@@ -1713,31 +1714,18 @@ impl Workspace {
                                 .enumerate()
                                 .map(|(offset, hit)| render_hit_row(base_count + offset, hit))
                                 .collect();
-                            let est_extra_h = (extra_rows.len() as f32) * 116.0;
                             let extra_box = div()
-                                .overflow_hidden()
                                 .flex()
                                 .flex_col()
                                 .children(extra_rows);
-                            let animated_extra = if anim_gen > 0 {
-                                extra_box
-                                    .with_animation(
-                                        SharedString::from(format!(
-                                            "kb-book-extra-{group_idx}-{anim_gen}"
-                                        )),
-                                        Animation::new(Duration::from_millis(180))
-                                            .with_easing(ease_out_cubic),
-                                        move |el, p| {
-                                            let progress = if collapsing { 1.0 - p } else { p };
-                                            el.max_h(px(est_extra_h * progress))
-                                                .opacity(0.2 + 0.8 * progress)
-                                        },
-                                    )
-                                    .into_any_element()
-                            } else {
-                                extra_box.into_any_element()
-                            };
-                            col = col.child(animated_extra);
+                            col = col.child(crate::ui::disclosure_body(
+                                fold_id,
+                                expanded,
+                                fold_progress,
+                                extra_box,
+                                window,
+                                cx,
+                            ));
                         }
                         col
                     });
@@ -1749,38 +1737,11 @@ impl Workspace {
                     } else {
                         rp::kb_more_hits(extra_count)
                     };
-                    let chevron = if anim_gen > 0 {
-                        crate::ui::icon(IconName::ChevronDown)
-                            .w(px(11.))
-                            .h(px(11.))
-                            .with_animation(
-                                SharedString::from(format!(
-                                    "kb-book-chev-{group_idx}-{anim_gen}"
-                                )),
-                                Animation::new(Duration::from_millis(180))
-                                    .with_easing(ease_out_cubic),
-                                move |el, p| {
-                                    let progress = if collapsing {
-                                        1.0 - p
-                                    } else if expanded {
-                                        p
-                                    } else {
-                                        0.0
-                                    };
-                                    el.rotate(gpui::radians(progress * std::f32::consts::PI))
-                                },
-                            )
-                            .into_any_element()
-                    } else {
-                        crate::ui::icon(if expanded {
-                            IconName::ChevronUp
-                        } else {
-                            IconName::ChevronDown
-                        })
+                    let chevron = crate::ui::icon(IconName::ChevronDown)
                         .w(px(11.))
                         .h(px(11.))
-                        .into_any_element()
-                    };
+                        .rotate(gpui::radians(fold_progress * std::f32::consts::PI))
+                        .into_any_element();
                     body_col = body_col.child(
                         div()
                             .id(SharedString::from(format!("kb-book-more-{group_idx}")))
@@ -1800,53 +1761,8 @@ impl Workspace {
                             .cursor_pointer()
                             .hover(move |s| s.bg(card_hover))
                             .on_click(cx.listener(move |app, _, _, cx| {
-                                let next_gen = app
-                                    .right_panel
-                                    .kb
-                                    .card_anim_gen
-                                    .get(&toggle_path)
-                                    .copied()
-                                    .unwrap_or(0)
-                                    .wrapping_add(1)
-                                    .max(1);
-                                app.right_panel
-                                    .kb
-                                    .card_anim_gen
-                                    .insert(toggle_path.clone(), next_gen);
-                                if app.right_panel.kb.expanded_files.remove(&toggle_path) {
-                                    app.right_panel
-                                        .kb
-                                        .collapsing_files
-                                        .insert(toggle_path.clone(), next_gen);
-                                    let clear_path = toggle_path.clone();
-                                    cx.spawn(async move |this, cx| {
-                                        cx.background_executor()
-                                            .timer(Duration::from_millis(185))
-                                            .await;
-                                        let _ = this.update(cx, |app, cx| {
-                                            if app
-                                                .right_panel
-                                                .kb
-                                                .collapsing_files
-                                                .get(&clear_path)
-                                                .copied()
-                                                == Some(next_gen)
-                                            {
-                                                app.right_panel
-                                                    .kb
-                                                    .collapsing_files
-                                                    .remove(&clear_path);
-                                                cx.notify();
-                                            }
-                                        });
-                                    })
-                                    .detach();
-                                } else {
-                                    app.right_panel.kb.collapsing_files.remove(&toggle_path);
-                                    app.right_panel
-                                        .kb
-                                        .expanded_files
-                                        .insert(toggle_path.clone());
+                                if !app.right_panel.kb.expanded_files.remove(&toggle_path) {
+                                    app.right_panel.kb.expanded_files.insert(toggle_path.clone());
                                 }
                                 cx.notify();
                             }))
@@ -1859,7 +1775,7 @@ impl Workspace {
                 let main_card = div()
                     .id(SharedString::from(format!("kb-book-{group_idx}")))
                     .w_full()
-                    .when(cols > 1 && !expanded && !collapsing, |el| el.h(px(288.)))
+                    .when(cols > 1 && !expanded && fold_progress <= 0.001, |el| el.h(px(288.)))
                     .rounded_l(px(2.))
                     .rounded_r(px(6.))
                     .border_1()
@@ -2086,14 +2002,36 @@ impl Workspace {
                     ),
             );
 
+        let pdf_selected_bounds = Rc::new(Cell::new(Bounds::default()));
+        let pdf_selection_layer = filter_selection_layer(
+            kb.pdf_filter_selection.clone(),
+            kb.pdf_filter,
+            pdf_selected_bounds.clone(),
+            fg_alpha(palette.accent, 0.13),
+        );
+
         let pdf_filter_chip = |id: &'static str,
                            val: PdfManagerFilter,
                            prefix: Option<AnyElement>,
                            label: &'static str,
                            count: usize| {
             let active = kb.pdf_filter == val;
-            filter_chip(id, active, true, palette, hover_bg, t.meta)
+            let pdf_selected_bounds = pdf_selected_bounds.clone();
+            filter_chip(id, active, false, palette, hover_bg, t.meta)
+                .when(active, |el| {
+                    el.child(
+                        canvas(
+                            move |bounds, _, _| pdf_selected_bounds.set(bounds),
+                            |_, _, _, _| {},
+                        )
+                        .absolute()
+                        .inset_0(),
+                    )
+                })
                 .on_click(cx.listener(move |app, _, _, cx| {
+                    if app.right_panel.kb.pdf_filter == val {
+                        return;
+                    }
                     app.right_panel.kb.pdf_filter = val;
                     cx.notify();
                 }))
@@ -2124,6 +2062,7 @@ impl Workspace {
             .gap_2()
             .child(
                 div()
+                    .relative()
                     .p(px(2.))
                     .rounded(px(7.))
                     .bg(seg_bg)
@@ -2131,6 +2070,7 @@ impl Workspace {
                     .items_center()
                     .flex_wrap()
                     .gap_0p5()
+                    .child(pdf_selection_layer)
                     .child(pdf_filter_chip(
                         "pdf-f-all",
                         PdfManagerFilter::All,
