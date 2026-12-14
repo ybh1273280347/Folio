@@ -42,9 +42,9 @@ Folio 的一等文档视图（Markdown、PDF、知识画布、图片、Draw.io �
 
 侧栏动效和大纲缓存优化后，长文档被挤压时仍有明显卡顿。继续追到 Markdown 块编辑器，发现已有视口裁剪，但宽度变化会使裁剪所依赖的高度索引和视口失效，同时每帧收集编辑几何时仍会遍历全文。
 
-- **按数据依赖确定失效范围。** 宽度变化影响换行和块高度，块顺序依然有效。保留高度索引、视口及屏外高度估计，让实际参与布局的块逐步更新测量值。避免在连续调整宽度时反复重建全文块索引。[裁剪与高度索引](vendor/gpui-kit-markdown-editor/src/cull.rs)
-- **让逐帧工作量随可视内容增长。** 文档快照生成时建立叶节点到文档顺序的索引。收集编辑几何时，直接处理当前帧测得的文本、原子块与代码预览，再按原文顺序排列，供光标和命中检测使用。此前每帧还会遍历全文两次来建立排序映射。[文档快照](vendor/gpui-kit-markdown-editor/src/projection.rs) · [编辑几何](vendor/gpui-kit-markdown-editor/src/frame.rs)
-- **检查布局后的状态更新。** 宽度变化的当帧已经获得新的可见块测量结果，应先消费这些结果，再决定是否需要继续请求一帧。避免由短路条件跳过测量更新，让后续帧仍使用旧的裁剪状态。[EditorRoot::prepaint](vendor/gpui-kit-markdown-editor/src/element.rs)
+- **按数据依赖确定失效范围。** 宽度变化影响换行和块高度，块顺序依然有效。保留高度索引、视口及屏外高度估计，让实际参与布局的块逐步更新测量值。避免在连续调整宽度时反复重建全文块索引。[Folio editor Fork](https://github.com/ybh1273280347/gpui-kit-markdown-editor/blob/folio/1.0/src/cull.rs)
+- **让逐帧工作量随可视内容增长。** 文档快照生成时建立叶节点到文档顺序的索引。收集编辑几何时，直接处理当前帧测得的文本、原子块与代码预览，再按原文顺序排列，供光标和命中检测使用。此前每帧还会遍历全文两次来建立排序映射。[文档快照](https://github.com/ybh1273280347/gpui-kit-markdown-editor/blob/folio/1.0/src/projection.rs) · [编辑几何](https://github.com/ybh1273280347/gpui-kit-markdown-editor/blob/folio/1.0/src/frame.rs)
+- **检查布局后的状态更新。** 宽度变化的当帧已经获得新的可见块测量结果，应先消费这些结果，再决定是否需要继续请求一帧。避免由短路条件跳过测量更新，让后续帧仍使用旧的裁剪状态。[EditorRoot::prepaint](https://github.com/ybh1273280347/gpui-kit-markdown-editor/blob/folio/1.0/src/element.rs)
 
 排查长文档交互时，优先检查视口裁剪之后是否仍有随全文长度增长的逐帧工作，以及布局尺寸变化是否误使文档结构缓存失效。主编辑区、大纲和阅读分屏并存时，这些开销会叠加。
 

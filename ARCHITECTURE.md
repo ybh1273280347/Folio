@@ -26,7 +26,7 @@ flowchart LR
 | 文件分类与读写 | [files.rs](src/files.rs) | 文件发现、可打开性、UTF-8 文档读写、磁盘版本校验和项目路径搬移匹配都由此提供。工作区和图谱共用可打开性判断。 |
 | 文件树、选区、筛选和回收站 | [workspace/file_tree.rs](src/workspace/file_tree.rs) | 管理目录索引、选区、折叠、搜索、拖放和回收站视图。文件操作成功后通知文档、项目和标签模块更新各自的记录。 |
 | 窗口布局、右侧面板和弹窗 | [workspace.rs](src/workspace.rs)、[workspace/panels.rs](src/workspace/panels.rs)、[workspace/dialogs.rs](src/workspace/dialogs.rs) | Workspace 组合各视图并协调专注模式。右侧面板管理功能中心、AI 和终端的切换及搜索焦点。确认弹窗保存待恢复的动作，选择后由原动作消费结果。 |
-| Markdown 编辑、内容扩展与导出 | [markdown/](src/markdown/) | `pane` 管编辑、选区、大纲、`[[` 快捷插链与面板交互，`links` 负责 Markdown 链接提取、相对路径自动重构与 SQLite 反链索引，`extensions` 提供编辑器、AI 和批注共用的公式与 Callout 扩展，`pdf` 消费 GPUI 文档绘制操作。通用块模型与输入行为在 [vendored 编辑器](vendor/gpui-kit-markdown-editor/)。 |
+| Markdown 编辑、内容扩展与导出 | [markdown/](src/markdown/) | `pane` 管编辑、选区、大纲、`[[` 快捷插链与面板交互，`links` 负责 Markdown 链接提取、相对路径自动重构与 SQLite 反链索引，`extensions` 提供编辑器、AI 和批注共用的公式与 Callout 扩展，`pdf` 消费 GPUI 文档绘制操作。通用块模型与输入行为在 [Folio editor Fork](https://github.com/ybh1273280347/gpui-kit-markdown-editor/tree/folio/1.0)。 |
 | 公式、Mermaid、SVG 和字体 | [math.rs](src/math.rs)、[math_layout.rs](src/math_layout.rs)、[mermaid.rs](src/mermaid.rs)、[svg/](src/svg/) | 公式排版和图表各自维护渲染生命周期。通用 SVG 字节清理、兼容预处理与 `usvg` 字体配置由 `svg` 提供，图片、Draw.io、Mermaid 与 PDF 出口按需要直接调用。 |
 | 原生知识画布 | [canvas/](src/canvas/)、[workspace/documents/canvas_links.rs](src/workspace/documents/canvas_links.rs) | `canvas` 管理 `.canvas` 模型、交互、树布局、撤销和导出。Workspace 管理共享草稿、文件移动、文档跳转和反链刷新。 |
 | 文档管理型数据库 | [database/](src/database/) | 管理 `.base`、查询、表格、属性存储和文案。[workspace.rs](src/database/workspace.rs) 与 [tool.rs](src/database/tool.rs) 在此目录维护，分别接入 Workspace 的文档生命周期与 AI 工具分派。 |

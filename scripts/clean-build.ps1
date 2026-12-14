@@ -13,7 +13,6 @@ $rules = [ordered]@{
     'dist' = { $_.PSIsContainer -and ($_.Name -in 'qa', 'test-releases', 'test-gpui-kit-0.12', 'e2e-markdown-backlinks-sample', 'e2e-user-data' -or $_.Name -match '^graph-phase[123]-(sample|userdata)$') }
     'target' = { $_.Name -notin 'release', 'CACHEDIR.TAG', '.rustc_info.json' }
     'target/release' = { -not $_.PSIsContainer -and $_.Name -match '^folio-gpui-prototype-image-drop-original-[0-9]+\.exe$' }
-    'vendor/gpui-kit-markdown-editor' = { $_.PSIsContainer -and $_.Name -eq 'target' }
     'runtime' = { $_.PSIsContainer -and $_.Name -match '-qa$' }
 }
 

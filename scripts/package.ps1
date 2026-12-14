@@ -38,8 +38,8 @@ Copy-Item -LiteralPath $webview2Loader.FullName -Destination (Join-Path $destina
 Copy-Item -LiteralPath (Join-Path $projectDirectory 'resources\icon.ico') -Destination $destination
 Copy-Item -LiteralPath (Join-Path $projectDirectory 'vendor\latex-rust\LICENSE-MIT') -Destination (Join-Path $destination 'LaTeX-Rust-LICENSE-MIT.txt')
 Copy-Item -LiteralPath (Join-Path $projectDirectory 'vendor\latex-rust\NOTICE') -Destination (Join-Path $destination 'LaTeX-Rust-NOTICE.txt')
-Copy-Item -LiteralPath (Join-Path $projectDirectory 'vendor\gpui-kit-markdown-editor\LICENSE-APACHE') -Destination (Join-Path $destination 'Markdown-Editor-LICENSE-APACHE.txt')
-Copy-Item -LiteralPath (Join-Path $projectDirectory 'vendor\gpui-xterm\LICENSE') -Destination (Join-Path $destination 'GPUI-Xterm-LICENSE-MIT.txt')
+Copy-Item -LiteralPath (Join-Path $projectDirectory 'resources\licenses\GPUI-KIT-MARKDOWN-EDITOR-LICENSE-APACHE.txt') -Destination (Join-Path $destination 'Markdown-Editor-LICENSE-APACHE.txt')
+Copy-Item -LiteralPath (Join-Path $projectDirectory 'resources\licenses\GPUI-XTERM-LICENSE-MIT.txt') -Destination (Join-Path $destination 'GPUI-Xterm-LICENSE-MIT.txt')
 Copy-Item -LiteralPath (Join-Path $projectDirectory 'vendor\gpui-pdf\LICENSE') -Destination (Join-Path $destination 'GPUI-PDF-LICENSE.txt')
 Copy-Item -LiteralPath (Join-Path $projectDirectory 'resources\rag\Qwen3-Embedding-LICENSE') -Destination (Join-Path $destination 'Qwen3-Embedding-LICENSE.txt')
 Copy-Item -LiteralPath (Join-Path $projectDirectory 'README.md') -Destination $destination

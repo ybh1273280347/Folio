@@ -1,0 +1,87 @@
+name: GPUI Fork Policy
+
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/gpui-fork-policy.yml'
+      - 'GPUI-FORK-PATCHING.md'
+      - 'Cargo.toml'
+      - 'Cargo.lock'
+      - 'scripts/verify-gpui-fork-policy.ps1'
+      - 'scripts/package.ps1'
+      - 'scripts/clean-build.ps1'
+      - 'vendor/**'
+      - 'src/**'
+  push:
+    branches:
+      - main
+      - 'refactor/**'
+    paths:
+      - '.github/workflows/gpui-fork-policy.yml'
+      - 'GPUI-FORK-PATCHING.md'
+      - 'Cargo.toml'
+      - 'Cargo.lock'
+      - 'scripts/verify-gpui-fork-policy.ps1'
+      - 'scripts/package.ps1'
+      - 'scripts/clean-build.ps1'
+      - 'vendor/**'
+      - 'src/**'
+
+jobs:
+  policy:
+    name: Check Fork boundaries
+    runs-on: windows-latest
+    timeout-minutes: 10
+    steps:
+      - name: Check out the repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Resolve comparison base
+        id: base
+        shell: pwsh
+        run: |
+          if ($env:GITHUB_EVENT_NAME -eq 'pull_request') {
+            "base=origin/$env:GITHUB_BASE_REF" >> $env:GITHUB_OUTPUT
+          } elseif ($env:GITHUB_EVENT_BEFORE -and $env:GITHUB_EVENT_BEFORE -ne '0000000000000000000000000000000000000000') {
+            "base=$env:GITHUB_EVENT_BEFORE" >> $env:GITHUB_OUTPUT
+          }
+
+      - name: Verify Fork policy
+        shell: pwsh
+        run: |
+          $base = '${{ steps.base.outputs.base }}'
+          if ($base) {
+            pwsh -NoProfile -File .\scripts\verify-gpui-fork-policy.ps1 -BaseRef $base
+          } else {
+            pwsh -NoProfile -File .\scripts\verify-gpui-fork-policy.ps1
+          }
+
+  compile:
+    name: Locked Folio compile
+    runs-on: windows-latest
+    timeout-minutes: 30
+    needs: policy
+    steps:
+      - name: Check out the repository
+        uses: actions/checkout@v4
+
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Cargo
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: ${{ runner.os }}-cargo-${{ hashFiles('Cargo.lock') }}
+          restore-keys: |
+            ${{ runner.os }}-cargo-
+
+      - name: Check the Folio binary
+        shell: pwsh
+        run: cargo check --locked --bin folio-gpui-prototype -j 2
+
