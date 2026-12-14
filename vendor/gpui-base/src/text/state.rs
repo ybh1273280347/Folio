@@ -1195,15 +1195,13 @@ impl Render for TextViewState {
         }
         self.layout_text_style = Some(typography);
         let state = cx.entity();
-        let stream_fade = self.stream_fade.frame(Instant::now(), cx.reduce_motion());
-        if stream_fade.is_some() && self.fade_tick.is_none() {
-            self.fade_tick = Some(cx.spawn(async move |this, cx| {
-                cx.background_executor().timer(STREAM_FADE_TICK).await;
-                _ = this.update(cx, |state, cx| {
-                    state.fade_tick = None;
-                    cx.notify();
-                });
-            }));
+        let stream_fade = self.stream_fade.frame_with_theme(
+            Instant::now(),
+            cx.reduce_motion(),
+            self.text_view_style.is_dark(),
+        );
+        if stream_fade.is_some() {
+            window.request_animation_frame();
         }
         let (reveal, reveal_block) = self.reveal_frame(cx.background_executor().now(), window);
         // Built every frame, so everything in it is shared, not copied.

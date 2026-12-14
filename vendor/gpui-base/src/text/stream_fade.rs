@@ -14,7 +14,7 @@ use std::{ops::Range, sync::Arc, time::Duration};
 #[cfg(target_family = "wasm")]
 use web_time::Instant;
 
-use gpui::{ElementId, SharedString};
+use gpui::{ElementId, Hsla, Rgba, SharedString};
 
 use super::{
     document::ParsedDocument,
@@ -29,6 +29,9 @@ pub struct TextViewMotion {
     stream_fade: Duration,
     stream_fade_stagger: Duration,
     stream_fade_easing: Easing,
+    blur_in: bool,
+    code_decode: bool,
+    reduced_motion_fade: Duration,
 }
 
 impl Default for TextViewMotion {
@@ -37,6 +40,9 @@ impl Default for TextViewMotion {
             stream_fade: Duration::ZERO,
             stream_fade_stagger: Duration::ZERO,
             stream_fade_easing: Easing::default(),
+            blur_in: false,
+            code_decode: false,
+            reduced_motion_fade: Duration::ZERO,
         }
     }
 }
@@ -59,6 +65,24 @@ impl TextViewMotion {
     /// The curve the appended text fades in along.
     pub fn with_stream_fade_easing(mut self, easing: Easing) -> Self {
         self.stream_fade_easing = easing;
+        self
+    }
+
+    /// Enables soft multi-sample blur clearing over the first 60% of prose fade-in.
+    pub fn with_blur_in(mut self, enabled: bool) -> Self {
+        self.blur_in = enabled;
+        self
+    }
+
+    /// Enables deterministic width-matched Decode overlays on the trailing 7 characters of code blocks.
+    pub fn with_code_decode(mut self, enabled: bool) -> Self {
+        self.code_decode = enabled;
+        self
+    }
+
+    /// Duration of the simple opacity fade used when Reduced Motion is active.
+    pub fn with_reduced_motion_fade(mut self, duration: Duration) -> Self {
+        self.reduced_motion_fade = duration;
         self
     }
 
@@ -155,11 +179,34 @@ impl TextLeafKey {
 /// each one paints with this frame: `1.0` transparent, `0.0` opaque.
 pub(crate) type FadeRanges = Vec<(Range<usize>, f32)>;
 
-/// One frame's fade factors, resolved once per render so node rendering only
-/// looks up its leaf.
+/// Soft blur overlay for newly revealed prose during the first 60% of `Blur in`.
+#[derive(Clone, Debug)]
+pub(crate) struct BlurOverlay {
+    pub(crate) range: Range<usize>,
+    pub(crate) blur_fraction: f32,
+    pub(crate) opacity: f32,
+}
+
+/// Deterministic substitute glyph overlay for the trailing 7 characters of a code block.
+#[derive(Clone, Debug)]
+pub(crate) struct DecodeOverlay {
+    pub(crate) range: Range<usize>,
+    pub(crate) glyph: char,
+    pub(crate) color: Hsla,
+}
+
+#[derive(Debug, Default)]
+struct LeafFrame {
+    fades: FadeRanges,
+    blurs: Vec<BlurOverlay>,
+    decodes: Vec<DecodeOverlay>,
+}
+
+/// One frame's fade/blur/decode effects, resolved once per render so node
+/// rendering only looks up its leaf.
 #[derive(Debug, Default)]
 pub(crate) struct StreamFadeFrame {
-    leaves: Vec<(TextLeafKey, FadeRanges)>,
+    leaves: Vec<(TextLeafKey, LeafFrame)>,
 }
 
 impl StreamFadeFrame {
@@ -167,13 +214,32 @@ impl StreamFadeFrame {
         self.leaves
             .iter()
             .find(|(leaf, _)| *leaf == key)
-            .map(|(_, fades)| fades.as_slice())
+            .map(|(_, frame)| frame.fades.as_slice())
+    }
+
+    pub(crate) fn blurs(&self, key: TextLeafKey) -> &[BlurOverlay] {
+        self.leaves
+            .iter()
+            .find(|(leaf, _)| *leaf == key)
+            .map(|(_, frame)| frame.blurs.as_slice())
+            .unwrap_or(&[])
+    }
+
+    pub(crate) fn decodes(&self, key: TextLeafKey) -> &[DecodeOverlay] {
+        self.leaves
+            .iter()
+            .find(|(leaf, _)| *leaf == key)
+            .map(|(_, frame)| frame.decodes.as_slice())
+            .unwrap_or(&[])
     }
 }
 
 struct FadeSegment {
     range: Range<usize>,
     started_at: Instant,
+    is_code: bool,
+    original_char: Option<char>,
+    char_offset: usize,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -297,10 +363,37 @@ impl StreamFadeTracker {
             if prefix >= len {
                 continue;
             }
+            let is_code = matches!(leaf, TextLeaf::Code(_));
+            if is_code && self.motion.code_decode {
+                if let TextLeaf::Code(ref code) = leaf {
+                    let mut char_offset = code[..prefix].chars().count();
+                    for (rel_ix, ch) in code[prefix..len].char_indices() {
+                        let start = prefix + rel_ix;
+                        let end = start + ch.len_utf8();
+                        segments.push(FadeSegment {
+                            range: start..end,
+                            started_at: now,
+                            is_code: true,
+                            original_char: Some(ch),
+                            char_offset,
+                        });
+                        char_offset += 1;
+                    }
+                    // Keep only the latest active decode tail characters.
+                    if segments.len() > 24 {
+                        let drain_to = segments.len() - 24;
+                        segments.drain(..drain_to);
+                    }
+                }
+                continue;
+            }
             if self.motion.stream_fade_stagger.is_zero() {
                 segments.push(FadeSegment {
                     range: prefix..len,
                     started_at: now,
+                    is_code,
+                    original_char: None,
+                    char_offset: 0,
                 });
                 continue;
             }
@@ -310,6 +403,9 @@ impl StreamFadeTracker {
                 segments.push(FadeSegment {
                     range,
                     started_at: now + step * ix as u32,
+                    is_code,
+                    original_char: None,
+                    char_offset: 0,
                 });
             }
         }
@@ -323,34 +419,171 @@ impl StreamFadeTracker {
         now: Instant,
         reduce_motion: bool,
     ) -> Option<Arc<StreamFadeFrame>> {
+        self.frame_with_theme(now, reduce_motion, false)
+    }
+
+    pub(super) fn frame_with_theme(
+        &mut self,
+        now: Instant,
+        reduce_motion: bool,
+        is_dark: bool,
+    ) -> Option<Arc<StreamFadeFrame>> {
         if self.segments.is_empty() {
             return None;
         }
-        if reduce_motion || !self.is_enabled() {
+        if !self.is_enabled() {
             self.segments.clear();
             return None;
         }
+        if reduce_motion && self.motion.reduced_motion_fade.is_zero() {
+            self.segments.clear();
+            return None;
+        }
+        let effective_duration = if reduce_motion {
+            self.motion.reduced_motion_fade
+        } else {
+            self.motion.stream_fade
+        };
         let timing =
-            Timing::new(self.motion.stream_fade).ease(self.motion.stream_fade_easing.clone());
+            Timing::new(effective_duration).ease(self.motion.stream_fade_easing.clone());
+        let decode_duration = Duration::from_millis(385);
+        let tick = now.elapsed().as_millis() as u64 / 55;
         let mut leaves = Vec::with_capacity(self.segments.len());
         self.segments.retain_mut(|(key, segments)| {
             let mut fades = Vec::with_capacity(segments.len());
-            segments.retain(|segment| {
-                let sample = timing.sample(now.saturating_duration_since(segment.started_at));
-                if sample.finished {
-                    return false;
-                }
-                let fade_out = (1.0 - sample.directed_progress).clamp(0.0, 1.0);
-                fades.push((segment.range.clone(), fade_out));
-                true
-            });
-            if fades.is_empty() {
+            let mut blurs = Vec::new();
+            let mut decodes = Vec::new();
+
+            if !reduce_motion && self.motion.code_decode && segments.last().is_some_and(|s| s.is_code)
+            {
+                let max_char = segments
+                    .iter()
+                    .map(|s| s.char_offset)
+                    .max()
+                    .unwrap_or(0);
+                segments.retain(|segment| {
+                    let age = now.saturating_duration_since(segment.started_at);
+                    if age >= decode_duration {
+                        return false;
+                    }
+                    let distance = max_char.saturating_sub(segment.char_offset) as f32
+                        + (age.as_secs_f32() / decode_duration.as_secs_f32()) * 7.0;
+                    if distance >= 7.0 {
+                        return false;
+                    }
+                    let Some(orig) = segment.original_char else {
+                        return false;
+                    };
+                    if orig.is_whitespace() {
+                        return false;
+                    }
+                    let t = (distance / 7.0).clamp(0.0, 1.0);
+                    let glyph = decode_substitute(orig, segment.char_offset, tick ^ (age.as_millis() as u64 / 55));
+                    let color = decode_oklch(t, is_dark);
+                    // Hide real glyph while preserving its exact shaped advance.
+                    fades.push((segment.range.clone(), 1.0));
+                    decodes.push(DecodeOverlay {
+                        range: segment.range.clone(),
+                        glyph,
+                        color: color.into(),
+                    });
+                    true
+                });
+            } else {
+                segments.retain(|segment| {
+                    let age = now.saturating_duration_since(segment.started_at);
+                    let sample = timing.sample(age);
+                    if sample.finished {
+                        return false;
+                    }
+                    let progress = sample.directed_progress.clamp(0.0, 1.0);
+                    let fade_out = (1.0 - progress).clamp(0.0, 1.0);
+                    fades.push((segment.range.clone(), fade_out));
+                    if !reduce_motion && self.motion.blur_in && !segment.is_code {
+                        let raw_t = (age.as_secs_f32() / effective_duration.as_secs_f32().max(0.001))
+                            .clamp(0.0, 1.0);
+                        if raw_t < 0.6 {
+                            let blur_fraction = 1.0 - (raw_t / 0.6);
+                            blurs.push(BlurOverlay {
+                                range: segment.range.clone(),
+                                blur_fraction,
+                                opacity: progress,
+                            });
+                        }
+                    }
+                    true
+                });
+            }
+
+            if fades.is_empty() && blurs.is_empty() && decodes.is_empty() {
                 return false;
             }
-            leaves.push((*key, fades));
+            leaves.push((
+                *key,
+                LeafFrame {
+                    fades,
+                    blurs,
+                    decodes,
+                },
+            ));
             true
         });
         (!leaves.is_empty()).then(|| Arc::new(StreamFadeFrame { leaves }))
+    }
+}
+
+const DECODE_REGULAR: &[char] = &[
+    'a', 'c', 'e', 'n', 'o', 'r', 's', 'u', 'v', 'x', 'z', '0', '2', '3', '5', '6', '8', '9', '=',
+    '+', '*',
+];
+const DECODE_NARROW: &[char] = &['i', 'l', '1', '!', ':', ';', '|', '.'];
+const DECODE_CJK: &[char] = &[
+    '一', '二', '三', '中', '文', '字', '数', '据', '流', '光', '影', '序', '构', '脉', '纹', '度',
+];
+
+fn decode_substitute(original: char, char_offset: usize, tick: u64) -> char {
+    let mut hash = (char_offset as u64)
+        .wrapping_mul(0x9E37_79B9_7F4A_7C15)
+        ^ tick.wrapping_mul(0xBF58_476D_1CE4_E5B9);
+    hash ^= hash >> 30;
+    hash = hash.wrapping_mul(0xBF58_476D_1CE4_E5B9);
+    hash ^= hash >> 27;
+    let table = if is_cjk(original) {
+        DECODE_CJK
+    } else if matches!(
+        original,
+        'i' | 'j' | 'l' | 'f' | 't' | 'r' | 'I' | '1' | '!' | '.' | ',' | ';' | ':' | '\'' | '"'
+            | '|' | '(' | ')' | '[' | ']' | '-'
+    ) {
+        DECODE_NARROW
+    } else {
+        DECODE_REGULAR
+    };
+    table[(hash as usize) % table.len()]
+}
+
+fn decode_oklch(t: f32, is_dark: bool) -> Rgba {
+    let hue = (300.0 + 120.0 * (0.5 - t)).to_radians();
+    let (l, c) = if is_dark { (0.80, 0.15) } else { (0.62, 0.21) };
+    let a = c * hue.cos();
+    let b = c * hue.sin();
+    let l_ = l + 0.3963377774 * a + 0.2158037573 * b;
+    let m_ = l - 0.1055613458 * a - 0.0638541728 * b;
+    let s_ = l - 0.0894841775 * a - 1.2914855480 * b;
+    let (l3, m3, s3) = (l_ * l_ * l_, m_ * m_ * m_, s_ * s_ * s_);
+    let lin = |v: f32| {
+        let v = v.clamp(0.0, 1.0);
+        if v <= 0.0031308 {
+            12.92 * v
+        } else {
+            1.055 * v.powf(1.0 / 2.4) - 0.055
+        }
+    };
+    Rgba {
+        r: lin(4.0767416621 * l3 - 3.3077115913 * m3 + 0.2309699292 * s3),
+        g: lin(-1.2684380046 * l3 + 2.6097574011 * m3 - 0.3413193965 * s3),
+        b: lin(-0.0041960863 * l3 - 0.7034186147 * m3 + 1.7076147010 * s3),
+        a: (0.55 * (0.55 + 0.45 * t)).clamp(0.0, 1.0),
     }
 }
 

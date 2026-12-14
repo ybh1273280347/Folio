@@ -6,7 +6,9 @@ mod manager;
 mod quote;
 mod session;
 mod render;
+mod stream;
 mod thinking;
+mod waiting;
 use session::{Session, SessionChanges};
 pub use manager::AiPane;
 pub(crate) use rpc::canonical_project_key;
@@ -32,7 +34,8 @@ use gpui_kit::{
     assets::IconName,
     base::{
         Scrollbar, ScrollbarMode, StyledExt, TextSelection,
-        text::{MarkdownExtensions, TextView, TextViewStyle},
+        motion::Easing,
+        text::{MarkdownExtensions, TextView, TextViewMotion, TextViewStyle},
     },
     component::{
         button::{Button, ButtonCustomVariant, ButtonVariants},
@@ -236,6 +239,14 @@ const AI_COPY_BUTTON_SIZE: Pixels = px(20.);
 const AI_COPY_ICON_SIZE: Pixels = px(12.);
 const AI_COPY_BUTTON_RADIUS: Pixels = px(5.);
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+enum StreamPartKey {
+    Text(usize, usize),
+    Thinking(usize, usize),
+    ToolArgs(usize, usize),
+    ToolOutput(usize, usize),
+}
+
 struct ChatPane {
     session: Rc<RefCell<Session>>,
     project_name: Option<String>,
@@ -287,6 +298,12 @@ struct ChatPane {
     stick_to_bottom: bool,
     scroll_glide: ScrollGlide,
     scroll_glide_target: Option<ScrollGlideTarget>,
+    stream_pacers: HashMap<StreamPartKey, stream::StreamPacer>,
+    waiting_state: waiting::WaitingState,
+    waiting_visual: Option<waiting::WaitingVisual>,
+    last_stream_frame: Option<std::time::Instant>,
+    stream_epoch: std::time::Instant,
+    action_bar_reveal: HashMap<usize, std::time::Instant>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -598,6 +615,12 @@ impl ChatPane {
             stick_to_bottom: true,
             scroll_glide: ScrollGlide::default(),
             scroll_glide_target: None,
+            stream_pacers: HashMap::new(),
+            waiting_state: waiting::WaitingState::default(),
+            waiting_visual: None,
+            last_stream_frame: None,
+            stream_epoch: std::time::Instant::now(),
+            action_bar_reveal: HashMap::new(),
             _subscriptions: vec![
                 sub_input,
                 sub_edit,
@@ -627,6 +650,11 @@ impl ChatPane {
             self.viewed_diff_files.clear();
             self.quote_popover = None;
             self.quote_drag = None;
+            self.stream_pacers.clear();
+            self.waiting_state.reset();
+            self.waiting_visual = None;
+            self.last_stream_frame = None;
+            self.action_bar_reveal.clear();
         }
         if changes.follow_output {
             self.scroll_to_bottom();
@@ -683,6 +711,250 @@ impl ChatPane {
             self.show_toast(crate::i18n::ai::command_failed(crate::i18n::ai::EDIT_MESSAGE.get(), &error), true, cx);
         }
         cx.notify();
+    }
+
+    fn retry_turn(&mut self, run_start: usize, cx: &mut Context<Self>) {
+        let result = {
+            let mut session = self.session.borrow_mut();
+            if session.is_streaming {
+                return;
+            }
+            let target = session.messages[..run_start].iter().rev().find_map(|msg| {
+                if let ChatMessage::User {
+                    entry_id: Some(id),
+                    body,
+                    prompt_prefix,
+                    ..
+                } = msg
+                {
+                    let (encoded, _) = encode_prompt_body(&body.input);
+                    let title = decode_prompt_body(&encoded).text().replace('\u{2063}', "");
+                    Some((id.clone(), format!("{prompt_prefix}{encoded}"), title))
+                } else {
+                    None
+                }
+            });
+            let Some((entry_id, payload, title)) = target else {
+                return;
+            };
+            session.edit_message(&entry_id, &payload, &title)
+        };
+        if let Err(error) = result {
+            self.show_toast(
+                crate::i18n::ai::command_failed(crate::i18n::ai::RETRY_ANSWER.get(), &error),
+                true,
+                cx,
+            );
+        } else {
+            self.stick_to_bottom = true;
+            self.stream_pacers.clear();
+            self.waiting_state.reset();
+            self.waiting_visual = None;
+            self.action_bar_reveal.remove(&run_start);
+        }
+        cx.notify();
+    }
+
+    fn step_stream_presentation(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let now = std::time::Instant::now();
+        let dt = self
+            .last_stream_frame
+            .map(|prev| now.saturating_duration_since(prev).as_secs_f32())
+            .unwrap_or(1.0 / 60.0)
+            .min(stream::MAX_FRAME_DT);
+        let reduced_motion = cx.reduce_motion();
+        let detailed_tools = self.settings.tool_execution_view == ToolExecutionView::Detailed;
+
+        let (is_waiting_first_chunk, has_any_streaming) = {
+            let session = self.session.borrow();
+            let msgs = &session.messages;
+            let last_assistant_start = msgs
+                .iter()
+                .rposition(|m| !matches!(m, ChatMessage::Assistant { .. }))
+                .map(|i| i + 1)
+                .unwrap_or(0);
+
+            let mut waiting_first = false;
+            let mut any_streaming = session.is_streaming;
+
+            if last_assistant_start < msgs.len() {
+                let mut total_parts = 0usize;
+                for (m_idx, msg) in msgs.iter().enumerate().skip(last_assistant_start) {
+                    let ChatMessage::Assistant {
+                        parts, streaming, ..
+                    } = msg
+                    else {
+                        continue;
+                    };
+                    if *streaming {
+                        any_streaming = true;
+                    }
+                    let msg_streaming = *streaming || session.is_streaming;
+                    for (p_idx, part) in parts.iter().enumerate() {
+                        total_parts += 1;
+                        match part {
+                            AssistantPart::Text(text) => {
+                                let key = StreamPartKey::Text(m_idx, p_idx);
+                                if msg_streaming || self.stream_pacers.contains_key(&key) {
+                                    let pacer = self.stream_pacers.entry(key).or_insert_with(|| {
+                                        if msg_streaming {
+                                            stream::StreamPacer::new(stream::ReleaseUnit::Word, 0.0)
+                                        } else {
+                                            stream::StreamPacer::settled(
+                                                text.as_str(),
+                                                stream::ReleaseUnit::Word,
+                                                0.0,
+                                            )
+                                        }
+                                    });
+                                    pacer.sync_source(text.as_str(), msg_streaming);
+                                }
+                            }
+                            AssistantPart::Thinking {
+                                text,
+                                streaming: p_stream,
+                                ..
+                            } => {
+                                let key = StreamPartKey::Thinking(m_idx, p_idx);
+                                let overshoot = 2.4 * stream::SOFT_EDGE_CHARS;
+                                if *p_stream || self.stream_pacers.contains_key(&key) {
+                                    let pacer = self.stream_pacers.entry(key).or_insert_with(|| {
+                                        if *p_stream {
+                                            stream::StreamPacer::new(
+                                                stream::ReleaseUnit::Word,
+                                                overshoot,
+                                            )
+                                        } else {
+                                            stream::StreamPacer::settled(
+                                                text,
+                                                stream::ReleaseUnit::Word,
+                                                overshoot,
+                                            )
+                                        }
+                                    });
+                                    pacer.sync_source(text, *p_stream);
+                                }
+                            }
+                            AssistantPart::Tool(block) if detailed_tools => {
+                                let running = !block.done;
+                                let overshoot = stream::DECODE_TAIL_CHARS as f32;
+                                if !block.args.is_null() {
+                                    let key = StreamPartKey::ToolArgs(m_idx, p_idx);
+                                    if running || self.stream_pacers.contains_key(&key) {
+                                        let json = serde_json::to_string_pretty(&block.args)
+                                            .expect("tool arguments are JSON");
+                                        let pacer =
+                                            self.stream_pacers.entry(key).or_insert_with(|| {
+                                                if running {
+                                                    stream::StreamPacer::new(
+                                                        stream::ReleaseUnit::Letter,
+                                                        overshoot,
+                                                    )
+                                                } else {
+                                                    stream::StreamPacer::settled(
+                                                        &json,
+                                                        stream::ReleaseUnit::Letter,
+                                                        overshoot,
+                                                    )
+                                                }
+                                            });
+                                        pacer.sync_source(&json, running);
+                                    }
+                                }
+                                if !block.output.is_empty() {
+                                    let key = StreamPartKey::ToolOutput(m_idx, p_idx);
+                                    if running || self.stream_pacers.contains_key(&key) {
+                                        let pacer =
+                                            self.stream_pacers.entry(key).or_insert_with(|| {
+                                                if running {
+                                                    stream::StreamPacer::new(
+                                                        stream::ReleaseUnit::Letter,
+                                                        overshoot,
+                                                    )
+                                                } else {
+                                                    stream::StreamPacer::settled(
+                                                        &block.output,
+                                                        stream::ReleaseUnit::Letter,
+                                                        overshoot,
+                                                    )
+                                                }
+                                            });
+                                        pacer.sync_source(&block.output, running);
+                                    }
+                                }
+                            }
+                            AssistantPart::Tool(_) => {}
+                        }
+                    }
+                }
+                if any_streaming && total_parts == 0 {
+                    waiting_first = true;
+                }
+            }
+            (waiting_first, any_streaming)
+        };
+
+        let mut any_pacer_active = false;
+        let mut any_text_advanced = false;
+        for pacer in self.stream_pacers.values_mut() {
+            let prev_len = pacer.visible_text().len();
+            if pacer.advance(dt, reduced_motion) {
+                any_pacer_active = true;
+            }
+            if pacer.visible_text().len() > prev_len {
+                any_text_advanced = true;
+            }
+        }
+
+        // Prune settled pacers once the stream is completely over so history stays zero-cost.
+        if !has_any_streaming && !any_pacer_active {
+            self.stream_pacers.retain(|_, p| !p.is_settled());
+        }
+
+        self.waiting_visual =
+            self.waiting_state
+                .sample(is_waiting_first_chunk, now, reduced_motion);
+        let waiting_active = self
+            .waiting_state
+            .needs_animation_frame(is_waiting_first_chunk, reduced_motion);
+
+        // Action bar fade-in (200ms) after a run finishes.
+        let mut action_fade_active = false;
+        self.action_bar_reveal.retain(|_, started| {
+            let elapsed = now.saturating_duration_since(*started).as_secs_f32();
+            if !reduced_motion && elapsed < 0.20 {
+                action_fade_active = true;
+                true
+            } else {
+                false
+            }
+        });
+
+        if any_text_advanced && self.stick_to_bottom && !self.scroll_glide.is_moving() {
+            self.scroll.scroll_to_bottom();
+        }
+
+        if any_pacer_active || waiting_active || action_fade_active || (has_any_streaming && !reduced_motion) {
+            self.last_stream_frame = Some(now);
+            window.request_animation_frame();
+        } else {
+            self.last_stream_frame = None;
+        }
+    }
+
+    pub(super) fn run_has_active_pacers(&self, run_start: usize, run_end: usize) -> bool {
+        self.stream_pacers.iter().any(|(key, pacer)| {
+            if pacer.is_settled() {
+                return false;
+            }
+            let msg_idx = match *key {
+                StreamPartKey::Text(m, _)
+                | StreamPartKey::Thinking(m, _)
+                | StreamPartKey::ToolArgs(m, _)
+                | StreamPartKey::ToolOutput(m, _) => m,
+            };
+            msg_idx >= run_start && msg_idx < run_end && pacer.is_draining()
+        })
     }
 
     fn close_overlay(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -1592,7 +1864,8 @@ impl Render for ChatPane {
             })
             .when(!is_welcome, |root| {
                 self.step_scroll_glide(window, cx);
-                if self.session.borrow().is_streaming
+                self.step_stream_presentation(window, cx);
+                if (self.session.borrow().is_streaming || self.last_stream_frame.is_some())
                     && self.stick_to_bottom
                     && !self.scroll_glide.is_moving()
                 {
@@ -2392,6 +2665,7 @@ fn render_process_header(
     is_running: bool,
     is_error: bool,
     expanded: bool,
+    rose_elapsed: Option<f32>,
     ps: ProcessStyle,
 ) -> Stateful<Div> {
     let fg = if is_error { ps.error_fg } else { ps.fg_secondary };
@@ -2453,17 +2727,14 @@ fn render_process_header(
         .hover(move |s| s.bg(ps.hover_bg))
         .when_some(icon, |row, ic| {
             let icon_el = if is_running {
-                crate::ui::icon(IconName::RefreshCw)
-                    .w(ps.icon_size)
-                    .h(ps.icon_size)
-                    .flex_shrink_0()
-                    .text_color(fg)
-                    .with_animation(
-                        (id.clone(), 77usize),
-                        Animation::new(Duration::from_millis(900)).repeat(),
-                        |svg, t| svg.rotate(gpui::radians(t * std::f32::consts::TAU)),
-                    )
-                    .into_any_element()
+                waiting::render_rose_canvas(
+                    px(f32::from(ps.header_size) * 1.5),
+                    1.0,
+                    1.0,
+                    rose_elapsed.unwrap_or(0.0),
+                    fg,
+                    rose_elapsed.is_none(),
+                )
             } else {
                 crate::ui::icon(if is_error { IconName::ShieldAlert } else { ic })
                     .w(ps.icon_size)

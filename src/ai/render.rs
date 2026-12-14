@@ -424,8 +424,38 @@ impl ChatPane {
         typo: AiTypography,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let normalized = text.normalized();
+        let active_pacer = self
+            .stream_pacers
+            .get(&StreamPartKey::Text(msg_idx, part_idx))
+            .filter(|p| !p.is_settled());
+        let normalized: SharedString = if let Some(pacer) = active_pacer {
+            let visible = pacer.visible_text();
+            let closed = stream::close_streaming_markdown(visible);
+            if closed.is_empty() {
+                SharedString::default()
+            } else {
+                let mut math = markdown_editor::StreamingMath::default();
+                math.push_str(&closed);
+                math.normalized()
+            }
+        } else {
+            text.normalized()
+        };
+        let stream_motion = active_pacer.map(|_| {
+            TextViewMotion::default()
+                .with_stream_fade(Duration::from_millis(stream::BLUR_IN_DURATION_MS))
+                .with_stream_fade_easing(Easing::EaseOut)
+                .with_blur_in(true)
+                .with_code_decode(true)
+                .with_reduced_motion_fade(Duration::from_millis(stream::REDUCED_MOTION_FADE_MS))
+        });
         let chat = cx.entity().downgrade();
+        let mut tv = TextView::markdown(id, normalized)
+            .selectable(true)
+            .markdown_extensions(self.md_extensions.clone());
+        if let Some(motion) = stream_motion {
+            tv = tv.motion(motion);
+        }
         div()
             .id(SharedString::from(format!(
                 "ai-quote-source-{msg_idx}-{part_idx}"
@@ -442,9 +472,7 @@ impl ChatPane {
             .line_height(relative(1.6))
             .text_color(gpui_kit::rgb(palette.text))
             .child(
-                TextView::markdown(id, normalized)
-                    .selectable(true)
-                    .markdown_extensions(self.md_extensions.clone())
+                tv
                     .on_link_click(move |url, event, _, cx| {
                         // Match TextView's activation gestures when overriding its link handler.
                         let activate = match event {
@@ -588,7 +616,12 @@ impl ChatPane {
         let is_task_running = run_streaming
             || any_tool_running
             || any_thinking_running
-            || (is_last_run && self.session.borrow().is_streaming);
+            || (is_last_run && self.session.borrow().is_streaming)
+            || self.run_has_active_pacers(run_start, run_end);
+        let can_retry = is_last_run && session.can_rewind();
+        let waiting_visual = is_last_run.then_some(self.waiting_visual).flatten();
+        let reduced_motion = cx.reduce_motion();
+        let rose_elapsed = (!reduced_motion).then(|| self.stream_epoch.elapsed().as_secs_f32());
 
         let run_has_error = !errors.is_empty()
             || all_parts
@@ -752,9 +785,15 @@ impl ChatPane {
                 }
                 TimelineNode::Group(steps) => {
                     flush_applied(self, &mut applied_run, &mut rendered_process, cx);
-                    rendered_process.push(
-                        self.render_process_group(&steps, ui_font, &code_font, palette, ps, cx),
-                    );
+                    rendered_process.push(self.render_process_group(
+                        &steps,
+                        ui_font,
+                        &code_font,
+                        palette,
+                        ps,
+                        rose_elapsed,
+                        cx,
+                    ));
                 }
                 TimelineNode::Prose {
                     msg_idx,
@@ -837,6 +876,7 @@ impl ChatPane {
                                     false,
                                     false,
                                     task_expanded,
+                                    None,
                                     ps,
                                 )
                                 .on_click(cx.listener(
@@ -852,6 +892,15 @@ impl ChatPane {
                         .children(rendered_process),
                 )
             })
+            .when_some(waiting_visual, |root, visual| {
+                root.child(waiting::render_waiting_indicator(
+                    visual,
+                    ps.header_size,
+                    ui_font.clone(),
+                    palette.text,
+                    reduced_motion,
+                ))
+            })
             .when_some(final_answer_el, |root, answer| {
                 root.child(
                     div()
@@ -860,21 +909,22 @@ impl ChatPane {
                 )
             })
             .when(!is_task_running && !full_answer.is_empty(), |root| {
-                root.child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .justify_start()
-                        .pt_1()
-                        .child(ai_copy_button(
-                            SharedString::from(format!("ai-copy-msg-{run_start}")),
-                            crate::i18n::ai::COPY_ANSWER.get(),
-                            crate::i18n::common::COPIED.get(),
-                            full_answer.clone(),
-                        ))
-                        .child(
+                let actions = div()
+                    .flex()
+                    .items_center()
+                    .justify_start()
+                    .gap_0p5()
+                    .pt_1()
+                    .child(ai_copy_button(
+                        SharedString::from(format!("ai-copy-msg-{run_start}")),
+                        crate::i18n::ai::COPY_ANSWER.get(),
+                        crate::i18n::common::COPIED.get(),
+                        full_answer.clone(),
+                    ))
+                    .when(can_retry, |row| {
+                        row.child(
                             div()
-                                .id(SharedString::from(format!("ai-export-note-{run_start}")))
+                                .id(SharedString::from(format!("ai-retry-msg-{run_start}")))
                                 .size(AI_COPY_BUTTON_SIZE)
                                 .rounded(AI_COPY_BUTTON_RADIUS)
                                 .flex()
@@ -888,56 +938,57 @@ impl ChatPane {
                                         .text_color(fg_alpha(palette.text, 0.85))
                                 })
                                 .child(
-                                    crate::ui::icon(IconName::NotebookPen)
+                                    crate::ui::icon(IconName::RotateCcw)
                                         .w(AI_COPY_ICON_SIZE)
                                         .h(AI_COPY_ICON_SIZE),
                                 )
                                 .tooltip(|window, cx| {
-                                    Tooltip::new(crate::i18n::ai::EXPORT_AS_NOTE.get())
+                                    Tooltip::new(crate::i18n::ai::RETRY_ANSWER.get())
                                         .build(window, cx)
                                 })
                                 .on_click(cx.listener(move |pane, _, _, cx| {
-                                    pane.export_answer(&full_answer, cx)
+                                    pane.retry_turn(run_start, cx)
                                 })),
-                        ),
-                )
-            })
-            .when(is_task_running && all_parts.is_empty(), |root| {
-                root.child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap_1p5()
-                        .py_1()
-                        .min_h(px(24.))
-                        .child(
-                            crate::ui::icon(IconName::RefreshCw)
-                                .w(ps.icon_size)
-                                .h(ps.icon_size)
-                                .text_color(ps.fg_secondary)
-                                .with_animation(
-                                    ("ai-stream-spin", run_start),
-                                    Animation::new(Duration::from_millis(900)).repeat(),
-                                    |icon, t| icon.rotate(gpui::radians(t * std::f32::consts::TAU)),
-                                ),
                         )
-                        .child(
-                            div()
-                                .text_size(ps.header_size)
-                                .text_color(ps.fg_secondary)
-                                .with_animation(
-                                    ("ai-stream-breathe", run_start),
-                                    Animation::new(Duration::from_millis(1200)).repeat(),
-                                    |el, t| {
-                                        let a = 0.55
-                                            + 0.45
-                                                * (0.5 - 0.5 * (t * std::f32::consts::TAU).cos());
-                                        el.opacity(a)
-                                    },
-                                )
-                                .child(crate::i18n::ai::THINKING_ELLIPSIS.get()),
-                        ),
-                )
+                    })
+                    .child(
+                        div()
+                            .id(SharedString::from(format!("ai-export-note-{run_start}")))
+                            .size(AI_COPY_BUTTON_SIZE)
+                            .rounded(AI_COPY_BUTTON_RADIUS)
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .cursor_pointer()
+                            .text_color(fg_alpha(palette.text, 0.55))
+                            .hover(move |style| {
+                                style
+                                    .bg(fg_alpha(palette.text, 0.06))
+                                    .text_color(fg_alpha(palette.text, 0.85))
+                            })
+                            .child(
+                                crate::ui::icon(IconName::NotebookPen)
+                                    .w(AI_COPY_ICON_SIZE)
+                                    .h(AI_COPY_ICON_SIZE),
+                            )
+                            .tooltip(|window, cx| {
+                                Tooltip::new(crate::i18n::ai::EXPORT_AS_NOTE.get())
+                                    .build(window, cx)
+                            })
+                            .on_click(cx.listener(move |pane, _, _, cx| {
+                                pane.export_answer(&full_answer, cx)
+                            })),
+                    );
+                if reduced_motion {
+                    root.child(actions)
+                } else {
+                    root.child(actions.with_animation(
+                        ("ai-actions-fade", run_start),
+                        Animation::new(Duration::from_millis(200))
+                            .with_easing(stream::ease_out_cubic_bezier),
+                        |el, t| el.opacity(t),
+                    ))
+                }
             })
             .children(errors.into_iter().map(|err| {
                 div()
@@ -961,6 +1012,7 @@ impl ChatPane {
         code_font: &SharedString,
         palette: Palette,
         ps: ProcessStyle,
+        rose_elapsed: Option<f32>,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let Some(first) = steps.first() else {
@@ -1002,6 +1054,7 @@ impl ChatPane {
                         *streaming,
                         false,
                         expanded,
+                        rose_elapsed,
                         ps,
                     )
                     .on_click(cx.listener(move |pane, _, _, cx| {
@@ -1012,6 +1065,12 @@ impl ChatPane {
                     })),
                 )
                 .when(expanded && !text.trim().is_empty(), |col| {
+                    let (visible_text, front_chars) = self
+                        .stream_pacers
+                        .get(&StreamPartKey::Thinking(msg_idx, part_idx))
+                        .filter(|p| !p.is_settled())
+                        .map(|p| (p.visible_text().to_owned(), Some(p.front_chars())))
+                        .unwrap_or_else(|| ((*text).to_owned(), None));
                     col.child(
                         div()
                             .ml(px(12.))
@@ -1020,8 +1079,11 @@ impl ChatPane {
                             .border_color(ps.guide_line)
                             .child(render_thinking_detail(
                                 SharedString::from(format!("ai-think-body-{msg_idx}-{part_idx}")),
-                                (*text).to_owned(),
+                                visible_text,
                                 *streaming,
+                                front_chars,
+                                palette.is_dark(),
+                                cx.reduce_motion(),
                                 ui_font,
                                 ps,
                             )),
@@ -1054,6 +1116,7 @@ impl ChatPane {
                     any_running,
                     any_error,
                     group_expanded,
+                    rose_elapsed,
                     ps,
                 )
                 .on_click(cx.listener(move |pane, _, _, cx| {
@@ -1107,6 +1170,7 @@ impl ChatPane {
                                             *streaming,
                                             false,
                                             expanded,
+                                            rose_elapsed,
                                             ps,
                                         )
                                         .on_click(
@@ -1124,12 +1188,23 @@ impl ChatPane {
                                         ),
                                     )
                                     .when(expanded && !text.trim().is_empty(), |box_| {
+                                        let (visible_text, front_chars) = self
+                                            .stream_pacers
+                                            .get(&StreamPartKey::Thinking(msg_idx, part_idx))
+                                            .filter(|p| !p.is_settled())
+                                            .map(|p| {
+                                                (p.visible_text().to_owned(), Some(p.front_chars()))
+                                            })
+                                            .unwrap_or_else(|| ((*text).to_owned(), None));
                                         box_.child(render_thinking_detail(
                                             SharedString::from(format!(
                                                 "ai-think-subbody-{msg_idx}-{part_idx}"
                                             )),
-                                            (*text).to_owned(),
+                                            visible_text,
                                             *streaming,
+                                            front_chars,
+                                            palette.is_dark(),
+                                            cx.reduce_motion(),
                                             ui_font,
                                             ps,
                                         ))
@@ -1219,6 +1294,32 @@ impl ChatPane {
                 .into_iter()
                 .filter_map(|(kind, title, text, color)| {
                     let text = text?;
+                    let key = if kind == "input" {
+                        StreamPartKey::ToolArgs(msg_idx, part_idx)
+                    } else {
+                        StreamPartKey::ToolOutput(msg_idx, part_idx)
+                    };
+                    let decode_content = self
+                        .stream_pacers
+                        .get(&key)
+                        .filter(|p| !p.is_settled() && !cx.reduce_motion())
+                        .map(|p| {
+                            let tick = self.stream_epoch.elapsed().as_millis() as u64
+                                / stream::DECODE_FLICKER_MS;
+                            let base_style = TextStyle {
+                                font_family: code_font.clone(),
+                                font_size: ps.detail_size.into(),
+                                color: color.into(),
+                                ..Default::default()
+                            };
+                            stream::build_decode_styled_text(
+                                p.visible_text(),
+                                p.front_chars(),
+                                &base_style,
+                                tick,
+                                palette.is_dark(),
+                            )
+                        });
                     Some(
                         div()
                             .flex()
@@ -1244,7 +1345,10 @@ impl ChatPane {
                                         .font_family(code_font.clone())
                                         .text_size(ps.detail_size)
                                         .text_color(color)
-                                        .child(text),
+                                        .map(|box_| match decode_content {
+                                            Some(styled) => box_.child(styled),
+                                            None => box_.child(text),
+                                        }),
                                 ),
                             ),
                     )

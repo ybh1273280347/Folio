@@ -1,6 +1,9 @@
 //! The thinking scroll box keeps native text shaping off the UI thread for long streams.
 
-use super::ProcessStyle;
+use super::{
+    ProcessStyle,
+    stream::{SOFT_EDGE_CHARS, soft_edge_color},
+};
 use gpui_kit::{base::ElementExt, *};
 use std::sync::Arc;
 
@@ -10,6 +13,9 @@ pub(super) fn render_thinking_detail(
     id: SharedString,
     text: String,
     streaming: bool,
+    front_chars: Option<f32>,
+    is_dark: bool,
+    reduced_motion: bool,
     ui_font: &SharedString,
     ps: ProcessStyle,
 ) -> AnyElement {
@@ -17,6 +23,9 @@ pub(super) fn render_thinking_detail(
         id,
         source: text.into(),
         streaming,
+        front_chars,
+        is_dark,
+        reduced_motion,
         ui_font: ui_font.clone(),
         ps,
     }
@@ -28,6 +37,9 @@ struct ThinkingScrollBox {
     id: SharedString,
     source: SharedString,
     streaming: bool,
+    front_chars: Option<f32>,
+    is_dark: bool,
+    reduced_motion: bool,
     ui_font: SharedString,
     ps: ProcessStyle,
 }
@@ -37,6 +49,9 @@ impl RenderOnce for ThinkingScrollBox {
         let content = window.use_keyed_state((self.id.clone(), 44usize), cx, |_, _| ThinkingText {
             source: self.source.clone(),
             streaming: self.streaming,
+            front_chars: self.front_chars,
+            is_dark: self.is_dark,
+            reduced_motion: self.reduced_motion,
             scroll: ScrollHandle::default(),
             geometry: None,
             prepared: None,
@@ -44,7 +59,12 @@ impl RenderOnce for ThinkingScrollBox {
         });
         let current = content.read(cx);
         let scroll = current.scroll.clone();
-        if current.source != self.source || current.streaming != self.streaming {
+        if current.source != self.source
+            || current.streaming != self.streaming
+            || current.front_chars != self.front_chars
+            || current.is_dark != self.is_dark
+            || current.reduced_motion != self.reduced_motion
+        {
             content.update(cx, |content, cx| {
                 if content
                     .prepared
@@ -55,6 +75,9 @@ impl RenderOnce for ThinkingScrollBox {
                 }
                 content.source = self.source;
                 content.streaming = self.streaming;
+                content.front_chars = self.front_chars;
+                content.is_dark = self.is_dark;
+                content.reduced_motion = self.reduced_motion;
                 cx.notify();
             });
         }
@@ -78,6 +101,47 @@ impl RenderOnce for ThinkingScrollBox {
     }
 }
 
+fn build_soft_edge_runs(
+    source: &str,
+    base_style: &TextStyle,
+    front_chars: f32,
+    is_dark: bool,
+) -> Vec<TextRun> {
+    let total_chars = source.chars().count();
+    let max_effect_dist = 2.4 * SOFT_EDGE_CHARS;
+    let first_effect_char = (front_chars - max_effect_dist).floor().max(0.0) as usize;
+    if first_effect_char >= total_chars {
+        return vec![base_style.to_run(source.len())];
+    }
+
+    let base_rgba: Rgba = base_style.color.into();
+    let mut runs = Vec::with_capacity((total_chars - first_effect_char).min(64) + 1);
+    let mut stable_bytes = 0usize;
+    let mut active_start_byte = source.len();
+
+    for (char_ix, (byte_ix, ch)) in source.char_indices().enumerate() {
+        if char_ix < first_effect_char {
+            stable_bytes = byte_ix + ch.len_utf8();
+            continue;
+        }
+        if active_start_byte == source.len() {
+            active_start_byte = byte_ix;
+            if stable_bytes > 0 {
+                runs.push(base_style.to_run(stable_bytes));
+            }
+        }
+        let distance = (front_chars - char_ix as f32).max(0.0);
+        let mut style = base_style.clone();
+        style.color = soft_edge_color(base_rgba, distance, is_dark).into();
+        runs.push(style.to_run(ch.len_utf8()));
+    }
+
+    if runs.is_empty() && !source.is_empty() {
+        runs.push(base_style.to_run(source.len()));
+    }
+    runs
+}
+
 #[derive(Clone, PartialEq)]
 struct TextGeometry {
     width: Pixels,
@@ -96,6 +160,9 @@ struct PreparedThinkingText {
 struct ThinkingText {
     source: SharedString,
     streaming: bool,
+    front_chars: Option<f32>,
+    is_dark: bool,
+    reduced_motion: bool,
     scroll: ScrollHandle,
     geometry: Option<TextGeometry>,
     prepared: Option<Arc<PreparedThinkingText>>,
@@ -167,6 +234,11 @@ impl Render for ThinkingText {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let body = div().relative().w_full();
         if self.source.len() <= INLINE_LAYOUT_BYTES {
+            if let Some(front) = self.front_chars.filter(|_| !self.reduced_motion) {
+                let style = window.text_style();
+                let runs = build_soft_edge_runs(&self.source, &style, front, self.is_dark);
+                return body.child(StyledText::new(self.source.clone()).with_runs(runs));
+            }
             return body.child(self.source.clone());
         }
 
