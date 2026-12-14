@@ -653,7 +653,7 @@ fn render_grid_rows(cards: Vec<AnyElement>, cols: usize, gap_px: f32) -> AnyElem
     let mut row_els = Vec::new();
     let mut iter = cards.into_iter().peekable();
     while iter.peek().is_some() {
-        let mut row = div().flex().items_stretch().gap(px(gap_px));
+        let mut row = div().flex().items_start().gap(px(gap_px));
         for _ in 0..cols {
             let cell = iter
                 .next()
@@ -1475,6 +1475,7 @@ impl Workspace {
                     .child(
                         div()
                             .id(SharedString::from(format!("kb-book-head-{group_idx}")))
+                            .flex_shrink_0()
                             .cursor_pointer()
                             .bg(head_bg)
                             .border_b_1()
@@ -1517,6 +1518,9 @@ impl Workspace {
                                             .flex_1()
                                             .child(
                                                 div()
+                                                    .min_w_0()
+                                                    .whitespace_nowrap()
+                                                    .overflow_hidden()
                                                     .text_size(px(t.body))
                                                     .font_medium()
                                                     .text_color(gpui_kit::rgb(palette.text))
@@ -1526,6 +1530,9 @@ impl Workspace {
                                             .when_some(group.dir_hint.clone(), |head, dir| {
                                                 head.child(
                                                     div()
+                                                        .min_w_0()
+                                                        .whitespace_nowrap()
+                                                        .overflow_hidden()
                                                         .text_size(px(t.micro))
                                                         .text_color(gpui_kit::rgb(palette.muted))
                                                         .text_ellipsis()
@@ -1619,6 +1626,7 @@ impl Workspace {
                                 .id(SharedString::from(format!(
                                     "kb-hit-{group_idx}-{hit_idx}"
                                 )))
+                                .flex_shrink_0()
                                 .px_3()
                                 .pt_2()
                                 .pb_1p5()
@@ -1652,6 +1660,8 @@ impl Workspace {
                                                     div()
                                                         .flex_1()
                                                         .min_w_0()
+                                                        .whitespace_nowrap()
+                                                        .overflow_hidden()
                                                         .text_size(px(t.meta))
                                                         .font_medium()
                                                         .text_color(fg_alpha(
@@ -1703,7 +1713,13 @@ impl Workspace {
                             .map(|(hit_idx, hit)| render_hit_row(hit_idx, hit))
                             .collect();
 
-                        let mut col = div().flex_1().flex().flex_col().children(base_rows);
+                        let mut col = div()
+                            .flex_1()
+                            .min_h_0()
+                            .overflow_hidden()
+                            .flex()
+                            .flex_col()
+                            .children(base_rows);
                         if show_extra {
                             let extra_rows: Vec<_> = group.hits[base_count..]
                                 .iter()
@@ -1741,6 +1757,7 @@ impl Workspace {
                     body_col = body_col.child(
                         div()
                             .id(SharedString::from(format!("kb-book-more-{group_idx}")))
+                            .flex_shrink_0()
                             .mt_auto()
                             .px_3()
                             .py_1p5()
@@ -1783,13 +1800,16 @@ impl Workspace {
                     .child(div().w(px(3.0)).flex_shrink_0().bg(gpui_kit::rgb(spine_hex)))
                     .child(body_col);
 
-                // At most 1 subtle stacked sheet when collapsed with hidden hits
+                // At most 1 subtle stacked sheet when collapsed with hidden hits.
+                // Reserve stack insets consistently for foldable cards so expanding
+                // never narrows/widens main_card and reflows text.
                 div()
                     .flex_1()
                     .min_w_0()
                     .relative()
+                    .when(extra_count > 0, |wrap| wrap.pb(px(3.0)).pr(px(2.5)))
                     .when(has_stack, |wrap| {
-                        wrap.pb(px(3.0)).pr(px(2.5)).child(
+                        wrap.child(
                             div()
                                 .absolute()
                                 .top(px(3.0))
