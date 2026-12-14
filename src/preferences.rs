@@ -962,6 +962,7 @@ impl Preferences {
     }
 
     fn render_theme(&self, cx: &mut Context<Self>) -> AnyElement {
+        let palette = self.settings.theme.palette;
         let choices = ["浅色".to_owned(), "深色".to_owned()].into_iter()
             .chain(self.settings.theme.saved.keys()
                 .filter(|name| !matches!(name.as_str(), "浅色" | "深色")).cloned())
@@ -969,7 +970,7 @@ impl Preferences {
                 let selected = self.settings.theme.active == name;
                 let select_name = name.clone();
                 crate::ui::button_secondary(SharedString::from(format!("theme-{name}")), name)
-                    .when(selected, |button| button.bg(rgb(0xe8e7e4)).border_color(rgb(0x52769a)))
+                    .when(selected, |button| button.bg(rgb(palette.hover)).border_color(rgb(palette.accent)))
                     .on_click(cx.listener(move |panel, _, window, cx| panel.select_theme(&select_name, window, cx)))
             });
         let colors = self.theme_colors.iter().zip(ColorRole::ALL).map(|((_, picker), (_, label))| {
@@ -1437,10 +1438,14 @@ impl Preferences {
     }
 
     fn render_api(&self, cx: &mut Context<Self>) -> AnyElement {
+        let palette = self.settings.theme.palette;
         let baidu_ready = !self.settings.translate.baidu_app_id.trim().is_empty()
             && !self.settings.translate.baidu_api_key.trim().is_empty();
         let ai_ready = !self.settings.ai.base_url.trim().is_empty();
         let ocr_ready = !crate::rag::ocr::resolve_ocr_token(&self.settings.rag).is_empty();
+        let card_bg = palette.paper_surface();
+        let card_border = rgb(palette.border);
+        let label_fg = rgb(palette.muted);
 
         let copy_btn = |id: &'static str, value: String, copied: bool| {
             div()
@@ -1449,17 +1454,17 @@ impl Preferences {
                 .px_2()
                 .rounded(px(5.))
                 .border_1()
-                .border_color(rgb(0xe2e1dd))
-                .bg(rgb(0xffffff))
+                .border_color(card_border)
+                .bg(rgb(palette.surface))
                 .flex()
                 .items_center()
                 .gap_1()
                 .flex_shrink_0()
                 .cursor_pointer()
                 .text_xs()
-                .text_color(if copied { rgb(0x237844) } else { rgb(0x5b5b58) })
-                .hover(|s| s.bg(rgb(0xf2f3f5)))
-                .active(|s| s.bg(rgb(crate::ui::PRESSED_BG)))
+                .text_color(if copied { rgb(palette.accent) } else { label_fg })
+                .hover(|s| s.bg(rgb(palette.hover)))
+                .active(|s| s.bg(rgb(palette.pressed)))
                 .child(
                     crate::ui::icon(if copied { IconName::Check } else { IconName::Copy })
                         .w(px(12.))
@@ -1483,9 +1488,9 @@ impl Preferences {
                     .gap_4()
                     .p_4()
                     .rounded(px(8.))
-                    .bg(rgb(0xfafaf8))
+                    .bg(card_bg)
                     .border_1()
-                    .border_color(rgb(0xe8e7e3))
+                    .border_color(card_border)
                     .child(
                         div()
                             .flex()
@@ -1515,7 +1520,7 @@ impl Preferences {
                                     .child(if ai_ready { p::CONFIGURED.get() } else { p::ENTER_ADDRESS.get() }),
                             ),
                     )
-                    .child(div().h(px(1.)).bg(rgb(0xebebe6)))
+                    .child(div().h(px(1.)).bg(card_border))
                     .child(
                         div()
                             .flex()
@@ -1523,10 +1528,10 @@ impl Preferences {
                             .gap_2()
                             .child(
                                 div()
-                                    .w(px(96.))
+                                    .w(px(108.))
                                     .flex_shrink_0()
                                     .text_xs()
-                                    .text_color(rgb(0x5b5b58))
+                                    .text_color(label_fg)
                                     .child("Base URL"),
                             )
                             .child(div().flex_1().min_w_0().child(crate::ui::TextField::new(&self.ai_base_url).surface_bg()))
@@ -1538,6 +1543,7 @@ impl Preferences {
                             .child(
                                 crate::ui::button_secondary("reset-ai-base-url", p::DEFAULT_BTN.get())
                                     .px_2()
+                                    .flex_shrink_0()
                                     .on_click(cx.listener(|panel, _, window, cx| {
                                         let default_url = crate::model::AiSettings::default().base_url;
                                         panel.settings.ai.base_url = default_url.clone();
@@ -1549,13 +1555,13 @@ impl Preferences {
                             ),
                     )
                     .child(div().flex().items_center().gap_2()
-                        .child(div().w(px(96.)).text_xs().child(p::TITLE_MODEL_ID.get()))
+                        .child(div().w(px(108.)).flex_shrink_0().text_xs().text_color(label_fg).child(p::TITLE_MODEL_ID.get()))
                         .child(div().flex_1().min_w_0().child(crate::ui::TextField::new(&self.ai_title_model).surface_bg())))
                     .child(div().flex().items_center().gap_2()
-                        .child(div().w(px(96.)).text_xs().child("Exa API Key"))
+                        .child(div().w(px(108.)).flex_shrink_0().text_xs().text_color(label_fg).child("Exa API Key"))
                         .child(div().flex_1().min_w_0().child(crate::ui::TextField::new(&self.ai_exa_key).surface_bg().mask_toggle())))
                     .child(div().flex().items_center().gap_2()
-                        .child(div().w(px(96.)).text_xs().child(p::QIANFAN_API_KEY.get()))
+                        .child(div().w(px(108.)).flex_shrink_0().text_xs().text_color(label_fg).child(p::QIANFAN_API_KEY.get()))
                         .child(div().flex_1().min_w_0().child(crate::ui::TextField::new(&self.ai_qianfan_key).surface_bg().mask_toggle()))),
             )
             .child(
@@ -1565,9 +1571,9 @@ impl Preferences {
                     .gap_4()
                     .p_4()
                     .rounded(px(8.))
-                    .bg(rgb(0xfafaf8))
+                    .bg(card_bg)
                     .border_1()
-                    .border_color(rgb(0xe8e7e3))
+                    .border_color(card_border)
                     .child(
                         div()
                             .flex()
@@ -1597,19 +1603,20 @@ impl Preferences {
                                     .child(if ocr_ready { p::CONFIGURED.get() } else { p::KEY_REQUIRED.get() }),
                             ),
                     )
-                    .child(div().h(px(1.)).bg(rgb(0xebebe6)))
+                    .child(div().h(px(1.)).bg(card_border))
                     .child(div().flex().items_center().gap_2()
-                        .child(div().w(px(108.)).flex_shrink_0().text_xs().text_color(rgb(0x5b5b58)).child("PaddleOCR Token"))
+                        .child(div().w(px(108.)).flex_shrink_0().text_xs().text_color(label_fg).child("PaddleOCR Token"))
                         .child(div().flex_1().min_w_0().child(crate::ui::TextField::new(&self.rag_ocr_token).surface_bg().mask_toggle())))
                     .child(div().flex().items_center().gap_2()
-                        .child(div().w(px(108.)).flex_shrink_0().text_xs().text_color(rgb(0x5b5b58)).child("llama-server"))
+                        .child(div().w(px(108.)).flex_shrink_0().text_xs().text_color(label_fg).child("llama-server"))
                         .child(div().flex_1().min_w_0().child(crate::ui::TextField::new(&self.rag_server_bin).surface_bg())))
                     .child(div().flex().items_center().gap_2()
-                        .child(div().w(px(108.)).flex_shrink_0().text_xs().text_color(rgb(0x5b5b58)).child("Embedding URL"))
+                        .child(div().w(px(108.)).flex_shrink_0().text_xs().text_color(label_fg).child("Embedding URL"))
                         .child(div().flex_1().min_w_0().child(crate::ui::TextField::new(&self.rag_embed_url).surface_bg()))
                         .child(
                             crate::ui::button_secondary("reset-rag-embed-url", p::DEFAULT_BTN.get())
                                 .px_2()
+                                .flex_shrink_0()
                                 .on_click(cx.listener(|panel, _, window, cx| {
                                     let default_url = crate::model::RagConfig::default().embed_url;
                                     panel.settings.rag.embed_url = default_url.clone();
@@ -1618,14 +1625,15 @@ impl Preferences {
                                 })),
                         ))
                     .child(div().flex().items_center().gap_2()
-                        .child(div().w(px(108.)).flex_shrink_0().text_xs().text_color(rgb(0x5b5b58)).child("Embedding GGUF"))
+                        .child(div().w(px(108.)).flex_shrink_0().text_xs().text_color(label_fg).child("Embedding GGUF"))
                         .child(div().flex_1().min_w_0().child(crate::ui::TextField::new(&self.rag_embed_model_path).surface_bg())))
                     .child(div().flex().items_center().gap_2()
-                        .child(div().w(px(108.)).flex_shrink_0().text_xs().text_color(rgb(0x5b5b58)).child("Rerank URL"))
+                        .child(div().w(px(108.)).flex_shrink_0().text_xs().text_color(label_fg).child("Rerank URL"))
                         .child(div().flex_1().min_w_0().child(crate::ui::TextField::new(&self.rag_rerank_url).surface_bg()))
                         .child(
                             crate::ui::button_secondary("reset-rag-rerank-url", p::DEFAULT_BTN.get())
                                 .px_2()
+                                .flex_shrink_0()
                                 .on_click(cx.listener(|panel, _, window, cx| {
                                     let default_url = crate::model::RagConfig::default().rerank_url;
                                     panel.settings.rag.rerank_url = default_url.clone();
@@ -1634,7 +1642,7 @@ impl Preferences {
                                 })),
                         ))
                     .child(div().flex().items_center().gap_2()
-                        .child(div().w(px(108.)).flex_shrink_0().text_xs().text_color(rgb(0x5b5b58)).child("Rerank GGUF"))
+                        .child(div().w(px(108.)).flex_shrink_0().text_xs().text_color(label_fg).child("Rerank GGUF"))
                         .child(div().flex_1().min_w_0().child(crate::ui::TextField::new(&self.rag_rerank_model_path).surface_bg())))
                     .child(
                         div()
@@ -1642,7 +1650,7 @@ impl Preferences {
                             .items_center()
                             .justify_between()
                             .gap_2()
-                            .child(div().text_xs().text_color(rgb(0x5b5b58)).child(p::RAG_AUTO_MANAGE.get()))
+                            .child(div().min_w_0().text_xs().text_color(label_fg).child(p::RAG_AUTO_MANAGE.get()))
                             .child(
                                 crate::ui::button_secondary(
                                     "toggle-rag-auto-manage",
@@ -1780,6 +1788,7 @@ impl Preferences {
     }
 
     fn render_shortcuts(&self, cx: &mut Context<Self>) -> AnyElement {
+        let palette = self.settings.theme.palette;
         let mut categories: Vec<crate::i18n::BiText> = Vec::new();
         for def in SHORTCUT_DEFS {
             if !categories.contains(&def.category) {
@@ -1810,19 +1819,31 @@ impl Preferences {
                         .flex()
                         .items_center()
                         .justify_between()
+                        .gap_3()
                         .py_2()
                         .px_3()
                         .rounded(px(6.))
-                        .hover(|s| s.bg(rgb(0xf7f6f5)))
+                        .hover(|s| s.bg(rgb(palette.hover)))
                         .child(
                             div()
+                                .flex_1()
+                                .min_w_0()
+                                .overflow_hidden()
                                 .flex()
                                 .items_center()
                                 .gap_2()
-                                .child(div().text_sm().child(def.label.get()))
+                                .child(
+                                    div()
+                                        .min_w_0()
+                                        .overflow_hidden()
+                                        .text_ellipsis()
+                                        .text_sm()
+                                        .child(def.label.get()),
+                                )
                                 .when_some(conflict, |row, other| {
                                     row.child(
                                         div()
+                                            .flex_shrink_0()
                                             .text_xs()
                                             .px_1p5()
                                             .py_0p5()
@@ -1835,6 +1856,7 @@ impl Preferences {
                         )
                         .child(
                             div()
+                                .flex_shrink_0()
                                 .flex()
                                 .items_center()
                                 .gap_2()
@@ -1867,18 +1889,18 @@ impl Preferences {
                                         .font_family("Consolas")
                                         .when(is_recording, |badge| {
                                             badge
-                                                .bg(rgb(0xeef4fb))
-                                                .border_color(rgb(0x4b7bb5))
-                                                .text_color(rgb(0x2b5b94))
+                                                .bg(rgb(palette.selection))
+                                                .border_color(rgb(palette.accent))
+                                                .text_color(rgb(palette.accent))
                                                 .child(p::PRESS_SHORTCUT_PROMPT.get())
                                         })
                                         .when(!is_recording, |badge| {
                                             badge
-                                                .bg(rgb(0xfafaf9))
-                                                .border_color(rgb(0xe2e1dd))
-                                                .text_color(rgb(0x37352f))
-                                                .hover(|s| s.bg(rgb(0xefefed)))
-                                                .active(|s| s.bg(rgb(crate::ui::PRESSED_BG)))
+                                                .bg(palette.paper_surface())
+                                                .border_color(rgb(palette.border))
+                                                .text_color(rgb(palette.text))
+                                                .hover(|s| s.bg(rgb(palette.hover)))
+                                                .active(|s| s.bg(rgb(palette.pressed)))
                                                 .child(AppSettings::format_key_badge(&current))
                                         })
                                         .on_click(cx.listener(move |panel, _, window, cx| {
@@ -1901,7 +1923,7 @@ impl Preferences {
                     div()
                         .text_xs()
                         .font_semibold()
-                        .text_color(rgb(0x787774))
+                        .text_color(rgb(palette.muted))
                         .px_3()
                         .pb_1()
                         .child(cat.get()),
@@ -1910,9 +1932,10 @@ impl Preferences {
                     div()
                         .flex()
                         .flex_col()
+                        .bg(palette.paper_surface())
                         .border_1()
-                        .border_color(rgb(0xe8e7e3))
-                        .rounded(px(6.))
+                        .border_color(rgb(palette.border))
+                        .rounded(px(8.))
                         .p_1()
                         .children(rows),
                 )
@@ -1954,6 +1977,7 @@ fn choice_button(id: impl Into<ElementId>, label: &'static str, selected: bool) 
 }
 impl Render for Preferences {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let palette = self.settings.theme.palette;
         let ui_font_size = px(self.settings.interface_font_size as f32);
         let selected_bounds = Rc::new(Cell::new(Bounds::default()));
         let nav_item = |id: &'static str,
@@ -1964,6 +1988,7 @@ impl Render for Preferences {
                         cx: &mut Context<Self>| {
             div()
                 .id(id)
+                .min_w_0()
                 .flex()
                 .items_center()
                 .gap_2()
@@ -1975,7 +2000,7 @@ impl Render for Preferences {
                 .when(active, |s| {
                     let selected_bounds = selected_bounds.clone();
                     s.font_semibold()
-                        .text_color(rgb(0x1f2328))
+                        .text_color(rgb(palette.text))
                         .child(
                             canvas(
                                 move |bounds, _, _| selected_bounds.set(bounds),
@@ -1986,12 +2011,19 @@ impl Render for Preferences {
                         )
                 })
                 .when(!active, |s| {
-                    s.text_color(rgb(0x57606a))
-                        .hover(|h| h.bg(rgb(0xefefed)))
-                        .active(|a| a.bg(rgb(crate::ui::PRESSED_BG)))
+                    s.text_color(rgb(palette.muted))
+                        .hover(|h| h.bg(rgb(palette.hover)).text_color(rgb(palette.text)))
+                        .active(|a| a.bg(rgb(palette.pressed)))
                 })
-                .child(crate::ui::icon(icon_name))
-                .child(title)
+                .child(crate::ui::icon(icon_name).flex_shrink_0())
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .overflow_hidden()
+                        .text_ellipsis()
+                        .child(title),
+                )
                 .on_click(cx.listener(move |panel, _, _, cx| {
                     panel.tab = tab;
                     panel.recording = None;
@@ -2002,6 +2034,7 @@ impl Render for Preferences {
             let selected_bounds = selected_bounds.clone();
             let selection = self.tab_selection.clone();
             let selected = self.tab;
+            let pill_bg = rgb(palette.hover);
             canvas(
                 |_, _, _| (),
                 move |row, _, window, cx| {
@@ -2033,7 +2066,7 @@ impl Render for Preferences {
                     window.paint_quad(quad(
                         bounds,
                         Corners::all(px(6.)),
-                        rgb(0xe8e7e4),
+                        pill_bg,
                         px(0.),
                         transparent_black(),
                         BorderStyle::Solid,
@@ -2054,11 +2087,23 @@ impl Render for Preferences {
             PreferencesTab::Terminal => self.render_terminal(),
             PreferencesTab::Api => self.render_api(cx),
         };
+        let animated_body = if cx.reduce_motion() {
+            div().child(body).into_any_element()
+        } else {
+            div()
+                .child(body)
+                .with_animation(
+                    ("pref-tab-body", self.tab as usize),
+                    Animation::new(std::time::Duration::from_millis(140)).with_easing(ease_out_quint()),
+                    |el, t| el.opacity(t),
+                )
+                .into_any_element()
+        };
         let appearance_chevron = crate::ui::fold_chevron(
             "pref-appearance-chevron",
             self.appearance_expanded,
             px(14.),
-            rgb(0x57606a),
+            rgb(palette.muted),
             window,
             cx,
         );
@@ -2073,7 +2118,7 @@ impl Render for Preferences {
                 .ml_2()
                 .pl_2()
                 .border_l_1()
-                .border_color(rgb(0xe8e7e3))
+                .border_color(rgb(palette.border))
                 .flex()
                 .flex_col()
                 .gap_1()
@@ -2156,17 +2201,17 @@ impl Render for Preferences {
             .gap_6()
             .font_family(crate::ui::sans_font(&self.settings.interface_font))
             .text_size(ui_font_size)
-            .text_color(rgb(0x37352f))
+            .text_color(rgb(palette.text))
             .child(
                 div()
-                    .w(px(152.))
+                    .w(px(184.))
                     .flex_shrink_0()
                     .flex()
                     .flex_col()
                     .gap_1()
                     .pr_4()
                     .border_r_1()
-                    .border_color(rgb(0xe8e7e3))
+                    .border_color(rgb(palette.border))
                     .relative()
                     .child(selection_layer)
                     .child(
@@ -2181,9 +2226,16 @@ impl Render for Preferences {
                         div().id("pref-appearance-group")
                             .flex().items_center().gap_2().px_2().py_2()
                             .rounded(px(6.)).cursor_pointer().text_size(ui_font_size)
-                            .hover(|s| s.bg(rgb(0xefefed)))
+                            .hover(|s| s.bg(rgb(palette.hover)))
                             .child(appearance_chevron)
-                            .child(p::NAV_APPEARANCE.get())
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .overflow_hidden()
+                                    .text_ellipsis()
+                                    .child(p::NAV_APPEARANCE.get()),
+                            )
                             .on_click(cx.listener(|panel, _, _, cx| {
                                 panel.appearance_expanded = !panel.appearance_expanded;
                                 cx.notify();
@@ -2225,11 +2277,11 @@ impl Render for Preferences {
                     .child(
                         div()
                             .pr_7()
-                            .child(body)
+                            .child(animated_body)
                             .children(
                                 self.error
                                     .iter()
-                                    .map(|error| div().text_color(rgb(0xa16b60)).child(error.clone())),
+                                    .map(|error| div().text_color(rgb(palette.danger)).child(error.clone())),
                             ),
                     ),
             )
