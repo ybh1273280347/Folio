@@ -218,6 +218,7 @@ impl Workspace {
         {
             let outline_open = md_pane.read(cx).is_outline_open();
             let outline_pane = md_pane.clone();
+            let hover_pane = md_pane.clone();
             bar = bar.child(
                 Button::new("md-tab-outline")
                     .ghost()
@@ -233,8 +234,14 @@ impl Workspace {
                     } else {
                         crate::i18n::workspace::TOOLTIP_EXPAND_OUTLINE.get()
                     })
+                    .on_hover(move |hovered, _, cx| {
+                        hover_pane.update(cx, |pane, cx| {
+                            pane.on_outline_peek_trigger_hover(*hovered, cx);
+                        });
+                    })
                     .on_click(move |_, window, cx| {
                         outline_pane.update(cx, |pane, cx| {
+                            pane.dismiss_outline_peek(cx);
                             pane.toggle_outline(cx);
                             if pane.is_outline_open() && !pane.is_focused(window, cx) {
                                 pane.focus(window, cx);
@@ -942,6 +949,7 @@ impl Workspace {
             let outline_open = md_read.is_outline_open();
             let docked_w = md_read.outline_docked_width();
             let outline_pane = md_pane.clone();
+            let hover_pane = md_pane.clone();
             let palette = crate::theme::palette();
             area = area.child(
                 div()
@@ -969,8 +977,14 @@ impl Workspace {
                             } else {
                                 crate::i18n::workspace::TOOLTIP_EXPAND_OUTLINE.get()
                             })
+                            .on_hover(move |hovered, _, cx| {
+                                hover_pane.update(cx, |pane, cx| {
+                                    pane.on_outline_peek_trigger_hover(*hovered, cx);
+                                });
+                            })
                             .on_click(move |_, window, cx| {
                                 outline_pane.update(cx, |pane, cx| {
+                                    pane.dismiss_outline_peek(cx);
                                     pane.toggle_outline(cx);
                                     if pane.is_outline_open() && !pane.is_focused(window, cx) {
                                         pane.focus(window, cx);

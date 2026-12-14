@@ -24,39 +24,12 @@ impl Render for MarkdownPane {
         if self.is_outline_rendered() && !outline_overlay {
             content = content.child(outline::render_docked(self, window, cx));
         }
-        if self.source && self.is_outline_open() {
-            content = content.child(
-                div()
-                    .id("markdown-outline-resize")
-                    .w(px(5.))
-                    .flex_shrink_0()
-                    .h_full()
-                    .border_l_1()
-                    .border_color(crate::theme::color(0xe8e7e3))
-                    .cursor_col_resize()
-                    .hover(|s| s.bg(crate::theme::color(0xe8e7e3)))
-                    .on_mouse_down(
-                        MouseButton::Left,
-                        cx.listener(|pane, ev: &MouseDownEvent, _, cx| {
-                            pane.outline_drag =
-                                Some((f32::from(ev.position.x), pane.outline_width));
-                            cx.stop_propagation();
-                        }),
-                    )
-                    .on_drag(OutlineResizeDrag, |_, _, _, cx| {
-                        cx.stop_propagation();
-                        cx.new(|_| OutlineResizeDrag)
-                    })
-                    .on_drag_move(cx.listener(
-                        |pane, e: &DragMoveEvent<OutlineResizeDrag>, _, cx| {
-                            if let Some((start_x, start_w)) = pane.outline_drag {
-                                let delta = f32::from(e.event.position.x) - start_x;
-                                pane.outline_width = (start_w + delta).clamp(140., 480.);
-                                cx.notify();
-                            }
-                        },
-                    )),
-            );
+        if self.is_outline_open() && !outline_overlay {
+            content = content.child(outline::render_resize_handle(
+                "markdown-outline-resize",
+                self.source,
+                cx,
+            ));
         }
 
         if self.source {
@@ -1586,6 +1559,38 @@ impl Render for MarkdownPane {
                 },
             )))
             .child(content)
+            .children(outline::render_peek(self, window, cx))
+            .on_drag_move(cx.listener(
+                |pane, e: &DragMoveEvent<OutlineResizeDrag>, _, cx| {
+                    if let Some((start_x, start_w)) = pane.outline_drag {
+                        let delta = f32::from(e.event.position.x) - start_x;
+                        let next = (start_w + delta).clamp(outline::MIN_WIDTH, outline::MAX_WIDTH);
+                        if (pane.outline_width - next).abs() >= 0.5 {
+                            pane.outline_width = next;
+                            cx.notify();
+                        }
+                    }
+                },
+            ))
+            .on_drop(cx.listener(|pane, _: &OutlineResizeDrag, _, cx| {
+                if pane.outline_drag.take().is_some()
+                    && pane.outline_peek_open
+                    && !pane.is_outline_peek_hovered()
+                {
+                    pane.schedule_outline_peek_close(cx);
+                }
+            }))
+            .on_mouse_up(
+                MouseButton::Left,
+                cx.listener(|pane, _, _, cx| {
+                    if pane.outline_drag.take().is_some()
+                        && pane.outline_peek_open
+                        && !pane.is_outline_peek_hovered()
+                    {
+                        pane.schedule_outline_peek_close(cx);
+                    }
+                }),
+            )
             .when_some(self.zoom_hud.render("md-zoom-hud"), |pane, hud| {
                 pane.child(hud)
             })
@@ -1597,6 +1602,11 @@ impl Render for MarkdownPane {
                             pane.visual_editor.read(cx).caret_prefix().map(str::to_owned);
                         cx.stop_propagation();
                         cx.notify();
+                        return;
+                    }
+                    if pane.outline_peek_open {
+                        pane.dismiss_outline_peek(cx);
+                        cx.stop_propagation();
                         return;
                     }
                     if !pane.source && pane.is_outline_open() && pane.is_outline_overlay() {

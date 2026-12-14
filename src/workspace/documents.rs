@@ -2557,6 +2557,7 @@ impl Workspace {
         if let Some(md_pane) = markdown {
             let outline_open = md_pane.read(cx).is_outline_open();
             let outline_pane = md_pane.clone();
+            let hover_pane = md_pane.clone();
             titlebar = titlebar.child(
                 Button::new(SharedString::from(format!("reading-md-outline-{path}")))
                     .ghost()
@@ -2572,8 +2573,14 @@ impl Workspace {
                     } else {
                         crate::i18n::workspace::TOOLTIP_EXPAND_OUTLINE.get()
                     })
+                    .on_hover(move |hovered, _, cx| {
+                        hover_pane.update(cx, |pane, cx| {
+                            pane.on_outline_peek_trigger_hover(*hovered, cx);
+                        });
+                    })
                     .on_click(move |_, window, cx| {
                         outline_pane.update(cx, |pane, cx| {
+                            pane.dismiss_outline_peek(cx);
                             pane.toggle_outline(cx);
                             if pane.is_outline_open() && !pane.is_focused(window, cx) {
                                 pane.focus(window, cx);

@@ -11,10 +11,15 @@ use gpui_kit::{
 use std::collections::BTreeSet;
 use std::time::Duration;
 
-pub(super) const PANEL_WIDTH: f32 = 225.0;
+pub(super) const PANEL_WIDTH: f32 = 280.0;
+pub(super) const MIN_WIDTH: f32 = 180.0;
+pub(super) const MAX_WIDTH: f32 = 480.0;
 pub(super) const AUTO_OPEN_WIDTH: f32 = 1080.0;
 pub(super) const OVERLAY_WIDTH: f32 = 940.0;
 pub(super) const ANIMATION_MS: u64 = 200;
+pub(super) const PEEK_OPEN_DELAY_MS: u64 = 70;
+pub(super) const PEEK_CLOSE_DELAY_MS: u64 = 130;
+const PEEK_ANIMATION_MS: u64 = 140;
 const ROW_PX: f32 = 6.0;
 const CHEVRON_SLOT_W: f32 = 14.0;
 const ROW_GAP: f32 = 4.0;
@@ -677,7 +682,7 @@ fn render_panel_body(
 
     div()
         .id("markdown-outline-panel")
-        .w(px(PANEL_WIDTH))
+        .w_full()
         .h_full()
         .flex_shrink_0()
         .when(overlay, |panel| {
@@ -816,7 +821,8 @@ fn render_nodes(
                 div()
                     .flex_1()
                     .min_w_0()
-                    .line_clamp(2)
+                    .whitespace_nowrap()
+                    .overflow_hidden()
                     .text_ellipsis()
                     .child(node.title.clone()),
             )
@@ -955,18 +961,26 @@ pub(super) fn render_overlay(
             },
         );
 
+    let width = pane.floating_outline_panel_width();
     let drawer = div()
         .absolute()
         .top_0()
         .bottom_0()
-        .w(px(PANEL_WIDTH))
+        .w(px(width))
         .child(panel)
+        .child(
+            render_resize_handle("md-outline-overlay-resize", false, cx)
+                .absolute()
+                .top_0()
+                .bottom_0()
+                .right_0(),
+        )
         .with_animation(
             ("md-outline-overlay-slide", anim_gen),
             Animation::new(duration).with_easing(ease_out_cubic),
             move |el, t| {
                 let progress = if closing { 1.0 - t } else { t };
-                el.left(px(-PANEL_WIDTH * (1.0 - progress)))
+                el.left(px(-width * (1.0 - progress)))
             },
         );
 
@@ -978,6 +992,156 @@ pub(super) fn render_overlay(
         .child(backdrop)
         .child(drawer)
         .into_any_element()
+}
+
+/// Render the floating hover-peek outline card when the docked outline is closed.
+pub(super) fn render_peek(
+    pane: &MarkdownPane,
+    window: &mut Window,
+    cx: &mut Context<MarkdownPane>,
+) -> Option<AnyElement> {
+    let peek_active = pane.outline_peek_open && pane.can_peek_outline();
+    let peek_policy = gpui_kit::base::Transition::new(Duration::from_millis(PEEK_ANIMATION_MS))
+        .easing(gpui_kit::base::Easing::EaseOut);
+    let peek_progress = gpui_kit::base::transition_with_status(
+        format!("md-outline-peek-motion-{}", cx.entity_id().as_u64()),
+        if peek_active { 1.0_f32 } else { 0.0_f32 },
+        peek_policy,
+        window,
+        cx,
+    )
+    .value
+    .clamp(0.0, 1.0);
+    if !peek_active && peek_progress <= 0.001 {
+        return None;
+    }
+
+    let palette = crate::theme::palette();
+    let mut peek_bg: Hsla = palette.elevated_surface().into();
+    if palette.is_dark() {
+        peek_bg.l = (peek_bg.l + 0.04).min(1.0);
+        peek_bg.a = 0.91;
+    } else {
+        peek_bg.l = (peek_bg.l + 0.03).min(1.0);
+        peek_bg.a = 0.93;
+    }
+    let peek_border = if palette.is_dark() {
+        hsla(0., 0., 1., 0.12)
+    } else {
+        hsla(0., 0., 0., 0.09)
+    };
+    let slide = -10.0 * (1.0 - peek_progress);
+    let width = pane.floating_outline_panel_width();
+    let panel = render_panel_body(pane, false, window, cx);
+
+    Some(
+        div()
+            .id("md-outline-peek-overlay")
+            .absolute()
+            .top_0()
+            .bottom(px(12.))
+            .left(px(8. + slide))
+            .w(px(width))
+            .pt(px(6.))
+            .opacity(peek_progress)
+            .on_hover(cx.listener(|pane, hovered, _, cx| {
+                pane.on_outline_peek_bridge_hover(*hovered, cx);
+            }))
+            .child(
+                div()
+                    .id("md-outline-peek-card")
+                    .relative()
+                    .size_full()
+                    .min_w_0()
+                    .min_h_0()
+                    .bg(peek_bg)
+                    .rounded(px(crate::workspace::CANVAS_RADIUS))
+                    .border_1()
+                    .border_color(peek_border)
+                    .overflow_hidden()
+                    .occlude()
+                    .on_hover(cx.listener(|pane, hovered, _, cx| {
+                        pane.on_outline_peek_panel_hover(*hovered, cx);
+                    }))
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                        cx.stop_propagation();
+                    })
+                    .on_mouse_down(MouseButton::Right, |_, _, cx| {
+                        cx.stop_propagation();
+                    })
+                    .on_scroll(|_, _, cx| {
+                        cx.stop_propagation();
+                    })
+                    .shadow(vec![
+                        BoxShadow::new(
+                            px(0.),
+                            px(8.),
+                            hsla(
+                                0.,
+                                0.,
+                                0.,
+                                if palette.is_dark() { 0.30 } else { 0.09 },
+                            ),
+                        )
+                        .blur_radius(px(20.)),
+                        BoxShadow::new(
+                            px(0.),
+                            px(2.),
+                            hsla(
+                                0.,
+                                0.,
+                                0.,
+                                if palette.is_dark() { 0.16 } else { 0.04 },
+                            ),
+                        )
+                        .blur_radius(px(6.)),
+                    ])
+                    .child(panel)
+                    .child(
+                        render_resize_handle("md-outline-peek-resize", false, cx)
+                            .absolute()
+                            .top_0()
+                            .bottom_0()
+                            .right_0(),
+                    ),
+            )
+            .into_any_element(),
+    )
+}
+
+/// Shared right-edge drag handle for resizing docked, overlay, and floating-peek outline panels.
+pub(super) fn render_resize_handle(
+    id: &'static str,
+    source_border: bool,
+    cx: &mut Context<MarkdownPane>,
+) -> Stateful<Div> {
+    let hover_bg = if source_border {
+        crate::theme::color(0xe8e7e3)
+    } else {
+        gpui_kit::rgb(crate::theme::palette().hover)
+    };
+    div()
+        .id(id)
+        .w(px(5.))
+        .flex_shrink_0()
+        .h_full()
+        .when(source_border, |el| {
+            el.border_l_1().border_color(crate::theme::color(0xe8e7e3))
+        })
+        .cursor_col_resize()
+        .hover(move |s| s.bg(hover_bg))
+        .on_mouse_down(
+            MouseButton::Left,
+            cx.listener(|pane, ev: &MouseDownEvent, _, cx| {
+                pane.outline_drag =
+                    Some((f32::from(ev.position.x), pane.outline_panel_width()));
+                cx.stop_propagation();
+            }),
+        )
+        .on_drag(super::OutlineResizeDrag, |_, _, _, cx| {
+            cx.stop_propagation();
+            cx.new(|_| super::OutlineResizeDrag)
+        })
 }
 
 #[cfg(test)]

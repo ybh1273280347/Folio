@@ -571,6 +571,11 @@ pub struct MarkdownPane {
     outline_closing_task: Task<()>,
     outline_scroll: ScrollHandle,
     outline_collapsed: BTreeSet<usize>,
+    outline_peek_open: bool,
+    outline_peek_trigger_hovered: bool,
+    outline_peek_bridge_hovered: bool,
+    outline_peek_panel_hovered: bool,
+    outline_peek_timer: Task<()>,
     active_heading: Option<usize>,
     heading_click_lock_until: Option<std::time::Instant>,
     pane_outer_width: Rc<std::cell::Cell<f32>>,
@@ -1572,6 +1577,11 @@ impl MarkdownPane {
             outline_closing_task: Task::ready(()),
             outline_scroll: ScrollHandle::new(),
             outline_collapsed: std::collections::BTreeSet::new(),
+            outline_peek_open: false,
+            outline_peek_trigger_hovered: false,
+            outline_peek_bridge_hovered: false,
+            outline_peek_panel_hovered: false,
+            outline_peek_timer: Task::ready(()),
             active_heading: None,
             heading_click_lock_until: None,
             pane_outer_width: Rc::new(std::cell::Cell::new(0.0)),
@@ -1894,6 +1904,7 @@ impl MarkdownPane {
 
     pub fn release(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.loading = None;
+        self.outline_peek_timer = Task::ready(());
         if let Some(source) = self.source_state.take() {
             source.editor.update(cx, |editor, _| editor.cancel_background_wrap());
         }
@@ -1963,12 +1974,23 @@ impl MarkdownPane {
         }
     }
 
-    fn docked_outline_panel_width(&self) -> f32 {
-        if self.source {
-            self.outline_width
+    pub(super) fn outline_panel_width(&self) -> f32 {
+        self.outline_width
+            .clamp(outline::MIN_WIDTH, outline::MAX_WIDTH)
+    }
+
+    pub(super) fn floating_outline_panel_width(&self) -> f32 {
+        let width = self.outline_panel_width();
+        let pane_w = self.pane_outer_width.get();
+        if pane_w > 0.0 {
+            width.min((pane_w - 24.0).max(outline::MIN_WIDTH))
         } else {
-            outline::PANEL_WIDTH
+            width
         }
+    }
+
+    fn docked_outline_panel_width(&self) -> f32 {
+        self.outline_panel_width()
     }
 
     fn is_outline_rendered(&self) -> bool {
@@ -1980,9 +2002,96 @@ impl MarkdownPane {
         !self.source && w > 0.0 && w < outline::OVERLAY_WIDTH
     }
 
+    pub(super) fn can_peek_outline(&self) -> bool {
+        !self.is_outline_rendered()
+    }
+
+    pub(super) fn is_outline_peek_hovered(&self) -> bool {
+        self.outline_peek_trigger_hovered
+            || self.outline_peek_bridge_hovered
+            || self.outline_peek_panel_hovered
+    }
+
+    pub fn dismiss_outline_peek(&mut self, cx: &mut Context<Self>) {
+        let was_open = self.outline_peek_open;
+        self.outline_peek_open = false;
+        self.outline_peek_trigger_hovered = false;
+        self.outline_peek_bridge_hovered = false;
+        self.outline_peek_panel_hovered = false;
+        self.outline_peek_timer = Task::ready(());
+        if was_open {
+            cx.notify();
+        }
+    }
+
+    pub fn on_outline_peek_trigger_hover(&mut self, hovered: bool, cx: &mut Context<Self>) {
+        self.outline_peek_trigger_hovered = hovered;
+        if hovered {
+            if !self.can_peek_outline() {
+                return;
+            }
+            if self.outline_peek_open {
+                self.outline_peek_timer = Task::ready(());
+                return;
+            }
+            self.outline_peek_timer = cx.spawn(async move |this, cx| {
+                cx.background_executor()
+                    .timer(std::time::Duration::from_millis(outline::PEEK_OPEN_DELAY_MS))
+                    .await;
+                let _ = this.update(cx, |pane, cx| {
+                    if pane.outline_peek_trigger_hovered && pane.can_peek_outline() {
+                        pane.outline_peek_open = true;
+                        pane.sync_active_heading(cx);
+                        cx.notify();
+                    }
+                });
+            });
+        } else if self.outline_peek_open {
+            if !self.is_outline_peek_hovered() {
+                self.schedule_outline_peek_close(cx);
+            }
+        } else {
+            self.outline_peek_timer = Task::ready(());
+        }
+    }
+
+    pub(super) fn on_outline_peek_bridge_hover(&mut self, hovered: bool, cx: &mut Context<Self>) {
+        self.outline_peek_bridge_hovered = hovered;
+        if hovered {
+            self.outline_peek_timer = Task::ready(());
+        } else if self.outline_peek_open && !self.is_outline_peek_hovered() {
+            self.schedule_outline_peek_close(cx);
+        }
+    }
+
+    pub(super) fn on_outline_peek_panel_hover(&mut self, hovered: bool, cx: &mut Context<Self>) {
+        self.outline_peek_panel_hovered = hovered;
+        if hovered {
+            self.outline_peek_timer = Task::ready(());
+        } else if self.outline_peek_open && !self.is_outline_peek_hovered() {
+            self.schedule_outline_peek_close(cx);
+        }
+    }
+
+    pub(super) fn schedule_outline_peek_close(&mut self, cx: &mut Context<Self>) {
+        self.outline_peek_timer = cx.spawn(async move |this, cx| {
+            cx.background_executor()
+                .timer(std::time::Duration::from_millis(outline::PEEK_CLOSE_DELAY_MS))
+                .await;
+            let _ = this.update(cx, |pane, cx| {
+                if !pane.outline_peek_open || pane.is_outline_peek_hovered() || pane.outline_drag.is_some() {
+                    return;
+                }
+                pane.outline_peek_open = false;
+                cx.notify();
+            });
+        });
+    }
+
     pub fn toggle_outline(&mut self, cx: &mut Context<Self>) {
         self.outline_user_toggled = true;
         self.outline_initialized = true;
+        self.dismiss_outline_peek(cx);
         if self.is_outline_open() {
             self.close_outline(cx);
         } else {
