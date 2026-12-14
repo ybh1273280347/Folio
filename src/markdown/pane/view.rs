@@ -76,7 +76,7 @@ impl Render for MarkdownPane {
                     // Mount the empty editor during preparation so it can measure the
                     // actual text area without shaping the entire source in prepaint.
                     .child(div().size_full().min_w_0()
-                        .when(self.settings.line_width_limited, |editor| editor.max_w(px(850.)))
+                        .when(self.settings.line_width_limited, |editor| editor.max_w(px(840.)))
                         .when(loading, |editor| editor.invisible())
                         .child(editor))
                     .when(loading, |source| {
@@ -592,7 +592,7 @@ impl Render for MarkdownPane {
                                 el.line_height(relative(ratio))
                             })
                             .when(self.settings.line_width_limited, |content| {
-                                content.max_w(px(850.))
+                                content.max_w(px(840.))
                             })
                             .px(px(36.))
                             .pt_6()

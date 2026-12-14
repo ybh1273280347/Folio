@@ -2559,34 +2559,38 @@ impl Workspace {
             let outline_pane = md_pane.clone();
             let hover_pane = md_pane.clone();
             titlebar = titlebar.child(
-                Button::new(SharedString::from(format!("reading-md-outline-{path}")))
-                    .ghost()
-                    .compact()
-                    .with_size(px(16.))
-                    .w(px(26.))
-                    .h(px(26.))
-                    .rounded(px(6.))
-                    .when(outline_open, |b| b.bg(gpui_kit::rgb(palette.selection)))
-                    .icon(crate::ui::icon(IconName::ListTree).size(px(15.)))
-                    .tooltip(if outline_open {
-                        crate::i18n::workspace::TOOLTIP_COLLAPSE_OUTLINE.get()
-                    } else {
-                        crate::i18n::workspace::TOOLTIP_EXPAND_OUTLINE.get()
-                    })
+                div()
+                    .id(SharedString::from(format!("reading-md-outline-hover-{path}")))
                     .on_hover(move |hovered, _, cx| {
                         hover_pane.update(cx, |pane, cx| {
                             pane.on_outline_peek_trigger_hover(*hovered, cx);
                         });
                     })
-                    .on_click(move |_, window, cx| {
-                        outline_pane.update(cx, |pane, cx| {
-                            pane.dismiss_outline_peek(cx);
-                            pane.toggle_outline(cx);
-                            if pane.is_outline_open() && !pane.is_focused(window, cx) {
-                                pane.focus(window, cx);
-                            }
-                        });
-                    }),
+                    .child(
+                        Button::new(SharedString::from(format!("reading-md-outline-{path}")))
+                            .ghost()
+                            .compact()
+                            .with_size(px(16.))
+                            .w(px(26.))
+                            .h(px(26.))
+                            .rounded(px(6.))
+                            .when(outline_open, |b| b.bg(gpui_kit::rgb(palette.selection)))
+                            .icon(crate::ui::icon(IconName::ListTree).size(px(15.)))
+                            .tooltip(if outline_open {
+                                crate::i18n::workspace::TOOLTIP_COLLAPSE_OUTLINE.get()
+                            } else {
+                                crate::i18n::workspace::TOOLTIP_EXPAND_OUTLINE.get()
+                            })
+                            .on_click(move |_, window, cx| {
+                                outline_pane.update(cx, |pane, cx| {
+                                    pane.dismiss_outline_peek(cx);
+                                    pane.toggle_outline(cx);
+                                    if pane.is_outline_open() && !pane.is_focused(window, cx) {
+                                        pane.focus(window, cx);
+                                    }
+                                });
+                            }),
+                    ),
             );
         } else if let Some(pdf_pane) = pdf {
             let outline_open = pdf_pane.read(cx).is_outline_open(cx);

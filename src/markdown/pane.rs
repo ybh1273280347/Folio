@@ -824,7 +824,7 @@ impl MarkdownPane {
         }
         *self.export.borrow_mut() = Some((request, self.math.read(cx).begin_export()));
         self.export_width = if self.settings.line_width_limited {
-            self.scroll.bounds().size.width.min(px(850.))
+            self.scroll.bounds().size.width.min(px(840.))
         } else {
             self.scroll.bounds().size.width
         };
