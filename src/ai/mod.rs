@@ -173,10 +173,10 @@ enum ChatMessage {
 }
 
 /// Each turn starts at the user message's immediate transcript scroll-child index.
-struct TurnAnchor {
-    item: usize,
-    timestamp_ms: Option<i64>,
-    preview: String,
+pub(super) struct TurnAnchor {
+    pub(super) item: usize,
+    pub(super) preview: String,
+    pub(super) assistant_preview: Option<String>,
 }
 
 #[derive(Clone, Debug)]
@@ -271,8 +271,10 @@ struct ChatPane {
     toast: Option<(String, bool)>,
     toast_task: Task<()>,
     toast_anim_gen: u64,
-    turn_navigation_open: bool,
-    turn_navigation_scroll: ScrollHandle,
+    minimap_hover_index: Option<usize>,
+    minimap_rail_hovered: bool,
+    minimap_dragging: bool,
+    minimap_rail_bounds: Rc<Cell<Bounds<Pixels>>>,
     model_popover_open: bool,
     model_popover_anim_gen: u64,
     model_search_input: Entity<InputState>,
@@ -313,24 +315,21 @@ enum ScrollGlideTarget {
     Bottom,
 }
 
-/// Critically damped viewport glide matching Markdown outline jumps.
+/// Smooth viewport glide for AI transcript jumps.
 #[derive(Clone, Debug, Default)]
 struct ScrollGlide {
     moving: bool,
     to: f32,
     lead: f32,
-    carry: f32,
-    rate: f32,
+    start_vel: f32,
     deadline: Duration,
     started: Option<std::time::Instant>,
     last_applied: Option<f32>,
 }
 
 impl ScrollGlide {
-    const FOCUS_SHARPNESS: f32 = 7.0;
     const SETTLE_EPS: f32 = 0.35;
-    const STILL_EPS: f32 = 8.0;
-    const JUMP_DURATION: Duration = Duration::from_millis(420);
+    const JUMP_DURATION: Duration = Duration::from_millis(480);
 
     fn is_moving(&self) -> bool {
         self.moving
@@ -352,25 +351,32 @@ impl ScrollGlide {
     }
 
     fn to(&mut self, current: f32, target: f32, now: std::time::Instant, duration: Duration) {
-        let rate = Self::FOCUS_SHARPNESS * std::f32::consts::LN_2 / duration.as_secs_f32().max(0.05);
         if self.moving && (self.to - target).abs() <= 0.25 {
             return;
         }
+        let deadline = duration.max(Duration::from_millis(50));
         let mut lead = current - target;
-        let mut carry = 0.0_f32;
+        let mut start_vel = 0.0_f32;
         if self.moving {
-            let (pos, vel, moving) = self.sample(now);
+            let (pos, cur_vel, moving) = self.sample(now);
             lead = pos - target;
             if moving {
-                carry = vel + rate * lead;
+                // Clamp inherited velocity to the monotonic Hermite bound so
+                // retargeting never overshoots or bounces like a spring.
+                let delta = target - pos;
+                let max_vel = 3.0 * delta.abs() / deadline.as_secs_f32();
+                start_vel = if delta.abs() > 0.25 && cur_vel * delta > 0.0 {
+                    cur_vel.abs().min(max_vel) * delta.signum()
+                } else {
+                    0.0
+                };
             }
         }
         self.moving = true;
         self.to = target;
         self.lead = lead;
-        self.carry = carry;
-        self.rate = rate;
-        self.deadline = duration.mul_f32(1.5);
+        self.start_vel = start_vel;
+        self.deadline = deadline;
         self.started = Some(now);
         self.last_applied = Some(current);
     }
@@ -416,14 +422,16 @@ impl ScrollGlide {
         if elapsed >= self.deadline {
             return (self.to, 0.0, false);
         }
-        let t = elapsed.as_secs_f32();
-        let decay = (-self.rate * t).exp();
-        let offset = (self.lead + self.carry * t) * decay;
-        let velocity = (self.carry - self.rate * (self.lead + self.carry * t)) * decay;
-        if offset.abs() < Self::SETTLE_EPS && velocity.abs() < Self::STILL_EPS && !elapsed.is_zero()
-        {
-            return (self.to, 0.0, false);
-        }
+        let duration = self.deadline.as_secs_f32();
+        let u = (elapsed.as_secs_f32() / duration).clamp(0.0, 1.0);
+        let u2 = u * u;
+        let u3 = u2 * u;
+        let h00 = 2.0 * u3 - 3.0 * u2 + 1.0;
+        let h10 = u3 - 2.0 * u2 + u;
+        let dh00 = (6.0 * u2 - 6.0 * u) / duration;
+        let dh10 = 3.0 * u2 - 4.0 * u + 1.0;
+        let offset = self.lead * h00 + self.start_vel * duration * h10;
+        let velocity = self.lead * dh00 + self.start_vel * dh10;
         (self.to + offset, velocity, true)
     }
 }
@@ -488,8 +496,10 @@ impl ChatPane {
                             cx.notify();
                         }
                         cx.stop_propagation();
-                    } else if pane.turn_navigation_open {
-                        pane.turn_navigation_open = false;
+                    } else if pane.minimap_hover_index.is_some() || pane.minimap_rail_hovered {
+                        pane.minimap_hover_index = None;
+                        pane.minimap_rail_hovered = false;
+                        pane.minimap_dragging = false;
                         cx.notify();
                         cx.stop_propagation();
                     } else if pane.quote_popover.is_some() {
@@ -588,8 +598,10 @@ impl ChatPane {
             toast: None,
             toast_task: Task::ready(()),
             toast_anim_gen: 0,
-            turn_navigation_open: false,
-            turn_navigation_scroll: ScrollHandle::new(),
+            minimap_hover_index: None,
+            minimap_rail_hovered: false,
+            minimap_dragging: false,
+            minimap_rail_bounds: Rc::new(Cell::new(Bounds::default())),
             model_popover_open: false,
             model_popover_anim_gen: 0,
             model_search_input,
@@ -1947,7 +1959,7 @@ impl Render for ChatPane {
                                     entry_id,
                                     prompt_prefix: _,
                                     body,
-                                    timestamp_ms,
+                                    timestamp_ms: _,
                                     attached_file,
                                     mounted_skills,
                                     quotes,
@@ -1966,8 +1978,8 @@ impl Render for ChatPane {
                                         .find(|line| !line.is_empty()).unwrap_or_default();
                                     navigation.push(TurnAnchor {
                                         item,
-                                        timestamp_ms: *timestamp_ms,
                                         preview: preview.chars().take(160).collect(),
+                                        assistant_preview: None,
                                     });
                                     rendered_messages.push(
                                         div()
@@ -2218,6 +2230,33 @@ impl Render for ChatPane {
                                     ) {
                                         run_end += 1;
                                     }
+                                    if let Some(last_turn) = navigation.last_mut() {
+                                        let session = self.session.borrow();
+                                        let summary = session.messages[run_start..run_end]
+                                            .iter()
+                                            .rev()
+                                            .find_map(|msg| match msg {
+                                                ChatMessage::Assistant { parts, .. } => parts.iter().rev().find_map(|p| match p {
+                                                    AssistantPart::Text(t) => {
+                                                        let normalized: String = t
+                                                            .as_str()
+                                                            .split_whitespace()
+                                                            .collect::<Vec<_>>()
+                                                            .join(" ");
+                                                        if normalized.is_empty() {
+                                                            None
+                                                        } else {
+                                                            Some(normalized.chars().take(240).collect())
+                                                        }
+                                                    }
+                                                    _ => None,
+                                                }),
+                                                _ => None,
+                                            });
+                                        if summary.is_some() {
+                                            last_turn.assistant_preview = summary;
+                                        }
+                                    }
                                     rendered_messages.push(self.render_assistant_run(
                                         run_start,
                                         run_end,
@@ -2296,8 +2335,8 @@ impl Render for ChatPane {
                                     }),
                             ),
                     )
-                    .when(!navigation.is_empty(), |container| {
-                        container.child(self.render_turn_navigation(&navigation, palette, typo, &ui_font, cx))
+                    .when(navigation.len() >= 2, |container| {
+                        container.child(self.render_turn_navigation(&navigation, palette, typo, &ui_font, window, cx))
                     })
                     .when(
                         {
@@ -3634,5 +3673,24 @@ mod scroll_glide_tests {
         assert!(!still_moving);
         assert_eq!(after, user_pos);
         assert!(!glide.is_moving());
+    }
+
+    #[::core::prelude::v1::test]
+    fn scroll_glide_jump_starts_smoothly_and_settles() {
+        let t0 = std::time::Instant::now();
+        let mut glide = ScrollGlide::default();
+        glide.to(0.0, -2000.0, t0, ScrollGlide::JUMP_DURATION);
+        let (y1, moving1) = glide.step(0.0, -3000.0, 0.0, t0 + Duration::from_millis(16), true);
+        assert!(moving1);
+        assert!(y1 < -1.0 && y1 > -50.0, "expected gentle start, got {y1}");
+        let (y_end, moving_end) = glide.step(
+            y1,
+            -3000.0,
+            0.0,
+            t0 + ScrollGlide::JUMP_DURATION,
+            true,
+        );
+        assert!(!moving_end);
+        assert_eq!(y_end, -2000.0);
     }
 }

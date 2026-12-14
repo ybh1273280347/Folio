@@ -8,7 +8,6 @@ pub const MODEL_SEARCH_PLACEHOLDER: BiText = BiText::new("搜索模型…", "Sea
 pub const QUOTE_SELECTION: BiText = BiText::new("引用", "Quote");
 pub const DEFAULT_NOTE_TITLE: BiText = BiText::new("AI回答", "AI Response");
 pub const AI_ANSWER_SOURCE: BiText = BiText::new("AI 回答", "AI Response");
-pub const TURN_NAVIGATION: BiText = BiText::new("对话轮次", "Conversation turns");
 pub const CONTEXT_COMPACTED: BiText = BiText::new("上下文已压缩", "Context compacted");
 pub const TOOL_INCOMPLETE: BiText = BiText::new("工具调用未完成", "Tool call incomplete");
 pub const REQUEST_FAILED: BiText = BiText::new("请求失败", "Request failed");

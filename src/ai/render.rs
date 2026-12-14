@@ -115,6 +115,23 @@ fn quoted_markdown(body: &InputContent) -> (SharedString, Arc<[String]>) {
     (markdown.into(), tips.into())
 }
 
+fn minimap_mark_index(item_index: usize, item_count: usize, mark_count: usize) -> usize {
+    if item_count <= 1 || mark_count <= 1 {
+        return 0;
+    }
+    ((item_index * (mark_count - 1) + (item_count - 1) / 2) / (item_count - 1))
+        .min(mark_count - 1)
+}
+
+fn minimap_index_from_y(y: Pixels, bounds: Bounds<Pixels>, item_count: usize) -> usize {
+    let height = f32::from(bounds.size.height);
+    if item_count <= 1 || height <= 0.0 {
+        return 0;
+    }
+    let ratio = ((f32::from(y) - f32::from(bounds.top())) / height).clamp(0.0, 1.0);
+    (ratio * (item_count - 1) as f32).round() as usize
+}
+
 impl ChatPane {
     pub(super) fn render_turn_navigation(
         &self,
@@ -122,202 +139,350 @@ impl ChatPane {
         palette: Palette,
         typo: AiTypography,
         ui_font: &SharedString,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let offset = f32::from(self.scroll.offset().y);
-        let active = turns.partition_point(|turn| {
-            self.turn_scroll_offset(turn.item).is_some_and(|target| offset <= target + 0.5)
-        }).saturating_sub(1);
-        let row_height = (typo.sm * 1.7).max(px(26.));
-        let trigger_size = px(26.);
-        let gap = px(6.);
-        let row = div()
-            .id("ai-turn-navigation")
+        const ITEM_SPACING: f32 = 8.0;
+        const MIN_MARK_SPACING: f32 = 5.0;
+        const STRIP_W: f32 = 24.0;
+        const STRIP_H: f32 = 2.0;
+        const TARGET_OFFSET: f32 = 24.0;
+
+        let count = turns.len();
+        let view_bounds = self.scroll.bounds();
+        let view_top = f32::from(view_bounds.top());
+        let view_bottom = f32::from(view_bounds.bottom());
+        let scroll_y = f32::from(self.scroll.offset().y);
+
+        let mut in_view_flags = vec![false; count];
+        let mut first_in_view = None;
+        if view_bottom > view_top {
+            for (i, turn) in turns.iter().enumerate() {
+                let Some(top) = self
+                    .scroll
+                    .bounds_for_item(turn.item)
+                    .map(|b| f32::from(b.top()) + scroll_y)
+                else {
+                    continue;
+                };
+                let next_top = turns
+                    .get(i + 1)
+                    .and_then(|next| self.scroll.bounds_for_item(next.item))
+                    .map(|b| f32::from(b.top()) + scroll_y)
+                    .unwrap_or(f32::INFINITY);
+                if next_top > view_top + TARGET_OFFSET && top < view_bottom {
+                    in_view_flags[i] = true;
+                    if first_in_view.is_none() {
+                        first_in_view = Some(i);
+                    }
+                }
+            }
+        }
+        let current_index = first_in_view.unwrap_or_else(|| {
+            turns
+                .partition_point(|turn| {
+                    self.turn_scroll_offset(turn.item)
+                        .is_some_and(|target| scroll_y <= target + 0.5)
+                })
+                .saturating_sub(1)
+        });
+        let previous_item = current_index.checked_sub(1).map(|i| turns[i].item);
+        let next_item = (current_index + 1 < count).then(|| turns[current_index + 1].item);
+
+        let natural_height = ((count.saturating_sub(1)) as f32 * ITEM_SPACING).max(1.0);
+        let max_rail_height = (f32::from(view_bounds.size.height) - 160.0).max(64.0);
+        let rail_height = natural_height.min(max_rail_height);
+        let capacity = (rail_height / MIN_MARK_SPACING).floor() as usize + 1;
+        let mark_count = count.min(capacity.max(2));
+
+        let mut marks: Vec<Vec<usize>> = vec![Vec::new(); mark_count];
+        for i in 0..count {
+            let m = minimap_mark_index(i, count, mark_count);
+            marks[m].push(i);
+        }
+
+        let hover_index = self.minimap_hover_index.filter(|&i| i < count);
+        let hover_mark = hover_index.map(|i| minimap_mark_index(i, count, mark_count));
+
+        let motion_policy = gpui_kit::base::Transition::new(Duration::from_millis(150))
+            .easing(gpui_kit::base::Easing::EaseOut);
+        let card_policy = gpui_kit::base::Transition::new(Duration::from_millis(120))
+            .easing(gpui_kit::base::Easing::EaseOut);
+        let entity_id = cx.entity_id().as_u64();
+
+        let nav_alpha = gpui_kit::base::transition_with_status(
+            format!("ai-mm-nav-{entity_id}"),
+            if self.minimap_rail_hovered || self.minimap_dragging {
+                1.0_f32
+            } else {
+                0.0_f32
+            },
+            motion_policy.clone(),
+            window,
+            cx,
+        )
+        .value
+        .clamp(0.0, 1.0);
+
+        let rail_bounds_cell = Rc::clone(&self.minimap_rail_bounds);
+        let rail_bounds_move = Rc::clone(&self.minimap_rail_bounds);
+        let rail_bounds_down = Rc::clone(&self.minimap_rail_bounds);
+        let turn_items: Vec<usize> = turns.iter().map(|t| t.item).collect();
+        let turn_items_move = turn_items.clone();
+
+        let strips: Vec<_> = (0..mark_count)
+            .map(|m| {
+                let active_distance = hover_mark.map(|h| m.abs_diff(h));
+                let target_scale = match active_distance {
+                    Some(0) => 1.0_f32,
+                    Some(1) => 0.667_f32,
+                    Some(2) => 0.417_f32,
+                    _ => 0.333_f32,
+                };
+                let scale = gpui_kit::base::transition_with_status(
+                    format!("ai-mm-s-{entity_id}-{m}"),
+                    target_scale,
+                    motion_policy.clone(),
+                    window,
+                    cx,
+                )
+                .value
+                .clamp(0.2, 1.0);
+
+                let mark_in_view = marks[m].iter().any(|&ti| in_view_flags[ti]);
+                let in_view_alpha = gpui_kit::base::transition_with_status(
+                    format!("ai-mm-v-{entity_id}-{m}"),
+                    if mark_in_view { 1.0_f32 } else { 0.0_f32 },
+                    motion_policy.clone(),
+                    window,
+                    cx,
+                )
+                .value
+                .clamp(0.0, 1.0);
+
+                let base_a = if active_distance == Some(0) { 0.50 } else { 0.22 };
+                let alpha = (base_a + (0.68 - base_a) * in_view_alpha).clamp(0.0, 1.0);
+                let top_px = if mark_count <= 1 {
+                    0.0
+                } else {
+                    (m as f32 / (mark_count - 1) as f32) * rail_height
+                } - STRIP_H * 0.5;
+
+                div()
+                    .absolute()
+                    .left_0()
+                    .top(px(top_px))
+                    .w(px(STRIP_W * scale))
+                    .h(px(STRIP_H))
+                    .rounded_full()
+                    .bg(fg_alpha(palette.text, alpha))
+            })
+            .collect();
+
+        let preview_alpha = gpui_kit::base::transition_with_status(
+            format!("ai-mm-card-{entity_id}"),
+            if hover_index.is_some() { 1.0_f32 } else { 0.0_f32 },
+            card_policy,
+            window,
+            cx,
+        )
+        .value
+        .clamp(0.0, 1.0);
+
+        let preview_card = hover_index.map(|idx| {
+            let turn = &turns[idx];
+            let top_px = if count <= 1 {
+                0.0
+            } else {
+                (idx as f32 / (count - 1) as f32) * rail_height
+            };
+            let card_bg: Hsla = gpui_kit::rgb(palette.surface).into();
+            let slide_x = 6.0 * (1.0 - preview_alpha);
+            div()
+                .absolute()
+                .left(px(30. + slide_x))
+                .top(px(22.0 + (top_px - 22.0).clamp(-16.0, (rail_height - 44.0).max(0.0))))
+                .w(px(300.))
+                .p_3()
+                .rounded(px(12.))
+                .border_1()
+                .border_color(subtle_border(palette.border))
+                .bg(card_bg.opacity(0.96))
+                .shadow(popover_shadow(palette.is_dark()))
+                .font_family(ui_font.clone())
+                .opacity(preview_alpha)
+                .child(
+                    div()
+                        .w_full()
+                        .whitespace_nowrap()
+                        .overflow_hidden()
+                        .text_ellipsis()
+                        .text_size(typo.sm)
+                        .font_weight(FontWeight::MEDIUM)
+                        .line_height(relative(1.4))
+                        .text_color(gpui_kit::rgb(palette.text))
+                        .child(turn.preview.clone()),
+                )
+                .when_some(turn.assistant_preview.as_ref(), |card, reply| {
+                    card.child(
+                        div()
+                            .mt_1()
+                            .w_full()
+                            .max_h(typo.sm * 1.45 * 3.0)
+                            .overflow_hidden()
+                            .text_size(typo.sm)
+                            .line_height(relative(1.45))
+                            .text_color(gpui_kit::rgb(palette.muted))
+                            .child(reply.clone()),
+                    )
+                })
+        });
+
+        let nav_button = |id: &'static str, icon: IconName, target: Option<usize>| {
+            div()
+                .id(id)
+                .size(px(20.))
+                .flex()
+                .items_center()
+                .justify_center()
+                .rounded(px(6.))
+                .opacity(nav_alpha)
+                .when(target.is_some(), |el| {
+                    el.cursor_pointer()
+                        .text_color(gpui_kit::rgb(palette.text))
+                        .hover(|s| s.bg(gpui_kit::rgb(palette.hover)))
+                })
+                .when(target.is_none(), |el| {
+                    el.text_color(fg_alpha(palette.muted, 0.45))
+                })
+                .child(crate::ui::icon(icon).size(px(13.)))
+                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                .on_click(cx.listener(move |pane, _, _, cx| {
+                    if let Some(item) = target {
+                        pane.smooth_scroll_to_item(item, cx);
+                    }
+                    cx.stop_propagation();
+                }))
+        };
+
+        let rail = div()
+            .id("ai-timeline-minimap")
             .relative()
+            .w(px(32.))
+            .h(px(rail_height))
+            .flex_shrink_0()
+            .cursor_pointer()
+            .on_hover(cx.listener(|pane, hovered: &bool, _, cx| {
+                if !*hovered && !pane.minimap_dragging {
+                    pane.minimap_hover_index = None;
+                    cx.notify();
+                }
+            }))
+            .on_mouse_move(cx.listener(move |pane, ev: &MouseMoveEvent, _, cx| {
+                if !pane.minimap_dragging && ev.pressed_button.is_some() {
+                    return;
+                }
+                let idx = minimap_index_from_y(ev.position.y, rail_bounds_move.get(), count);
+                let changed = pane.minimap_hover_index != Some(idx);
+                pane.minimap_hover_index = Some(idx);
+                if pane.minimap_dragging {
+                    pane.smooth_scroll_to_item(turn_items_move[idx], cx);
+                } else if changed {
+                    cx.notify();
+                }
+            }))
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |pane, ev: &MouseDownEvent, _, cx| {
+                    pane.minimap_dragging = true;
+                    let idx = minimap_index_from_y(ev.position.y, rail_bounds_down.get(), count);
+                    pane.minimap_hover_index = Some(idx);
+                    pane.smooth_scroll_to_item(turn_items[idx], cx);
+                    cx.stop_propagation();
+                }),
+            )
+            .on_mouse_up(
+                MouseButton::Left,
+                cx.listener(|pane, _, _, cx| {
+                    if pane.minimap_dragging {
+                        pane.minimap_dragging = false;
+                        cx.notify();
+                    }
+                }),
+            )
+            .on_mouse_up_out(
+                MouseButton::Left,
+                cx.listener(|pane, _, _, cx| {
+                    if pane.minimap_dragging {
+                        pane.minimap_dragging = false;
+                        pane.minimap_hover_index = None;
+                        pane.minimap_rail_hovered = false;
+                        cx.notify();
+                    }
+                }),
+            )
+            .child(
+                canvas(
+                    move |bounds, _, _| {
+                        rail_bounds_cell.set(bounds);
+                    },
+                    |_, (), _, _| {},
+                )
+                .absolute()
+                .inset_0(),
+            )
+            .children(strips);
+
+        let zone = div()
+            .id("ai-timeline-minimap-zone")
+            .w(px(32.))
             .flex()
-            .items_center()
-            .gap(gap)
+            .flex_col()
+            .items_start()
+            .on_hover(cx.listener(|pane, hovered: &bool, _, cx| {
+                pane.minimap_rail_hovered = *hovered;
+                if !*hovered && !pane.minimap_dragging {
+                    pane.minimap_hover_index = None;
+                }
+                cx.notify();
+            }))
             .child(
                 div()
-                    .id("ai-turn-navigation-toggle")
-                    .size(trigger_size)
-                    .flex_shrink_0()
+                    .w(px(20.))
+                    .h(px(20.))
+                    .ml(px(-6.))
+                    .mb(px(2.))
                     .flex()
                     .items_center()
                     .justify_center()
-                    .rounded(px(6.))
-                    .text_color(gpui_kit::rgb(palette.muted))
-                    .hover(|style| style.bg(gpui_kit::rgb(palette.hover)))
-                    .when(self.turn_navigation_open, |el| {
-                        el.bg(gpui_kit::rgb(palette.hover))
-                            .text_color(gpui_kit::rgb(palette.accent))
-                    })
-                    .child(crate::ui::icon(IconName::List).size(px(14.)))
-                    .on_hover(cx.listener(move |pane, hovered, _, cx| {
-                        if *hovered && !pane.turn_navigation_open {
-                            pane.turn_navigation_open = true;
-                            pane.turn_navigation_scroll.scroll_to_item(active);
-                            cx.notify();
-                        }
-                    })),
+                    .child(nav_button("ai-mm-prev", IconName::ChevronUp, previous_item)),
             )
-            .when(self.turn_navigation_open, |row| {
-                let pane = cx.entity().downgrade();
-                row.w_full()
-                    .h_full()
-                    .max_w(px(374.))
-                    .max_h(row_height * turns.len().min(9) as f32 + typo.sm * 1.5 + px(16.))
-                    .child(canvas(|_, _, _| (), move |bounds, (), window, cx| {
-                        // Use geometry because the popup's hitbox blocks mouse hits on its parent.
-                        // Include the narrow bridge from the trigger to the list.
-                        let close = move |cx: &mut App| {
-                            let _ = pane.update(cx, |pane, cx| {
-                                pane.turn_navigation_open = false;
-                                cx.notify();
-                            });
-                        };
-                        let contains = move |point: Point<Pixels>| {
-                            bounds.contains(&point)
-                                && (point.x >= bounds.left() + trigger_size + gap
-                                    || (point.y - bounds.center().y).abs() <= trigger_size / 2.)
-                        };
-                        // A quick pass over the trigger can finish before the expanded row paints.
-                        if !contains(window.mouse_position()) {
-                            let close = close.clone();
-                            window.defer(cx, move |_, cx| close(cx));
-                        }
-                        let on_move = close.clone();
-                        window.on_mouse_event(move |event: &MouseMoveEvent, phase, _, cx| {
-                            if phase.capture() && !contains(event.position) {
-                                on_move(cx);
-                            }
-                        });
-                        window.on_mouse_event(move |_: &MouseExitEvent, phase, _, cx| {
-                            if phase.capture() {
-                                close(cx);
-                            }
-                        });
-                    }).absolute().inset_0())
-                    .child(
-                        div()
-                            .relative()
-                            .h_full()
-                            .flex_1()
-                            .min_w_0()
-                            .flex()
-                            .flex_col()
-                            .p_1()
-                            .rounded(px(10.))
-                            .border_1()
-                            .border_color(subtle_border(palette.border))
-                            .bg(gpui_kit::rgb(palette.surface))
-                            .shadow(popover_shadow(palette.is_dark()))
-                            .font_family(ui_font.clone())
-                            .text_size(typo.sm)
-                            .occlude()
-                            .on_scroll(|_, _, cx| cx.stop_propagation())
-                            .child(
-                                div()
-                                    .flex_shrink_0()
-                                    .px_2()
-                                    .py_0p5()
-                                    .line_height(relative(1.5))
-                                    .text_color(gpui_kit::rgb(palette.muted))
-                                    .child(format!(
-                                        "{} ({})",
-                                        crate::i18n::ai::TURN_NAVIGATION.get(),
-                                        turns.len(),
-                                    )),
-                            )
-                            .child(
-                                div()
-                                    .relative()
-                                    .flex_1()
-                                    .min_h_0()
-                                    .child(
-                                        div()
-                                            .id("ai-turn-navigation-list")
-                                            .size_full()
-                                            .flex()
-                                            .flex_col()
-                                            .overflow_y_scroll()
-                                            .track_scroll(&self.turn_navigation_scroll)
-                                            .pr_2()
-                                            .children(turns.iter().enumerate().map(|(index, turn)| {
-                                                let item = turn.item;
-                                                let timestamp = turn.timestamp_ms
-                                                    .and_then(chrono::DateTime::from_timestamp_millis)
-                                                    .map(|time| {
-                                                        time.with_timezone(&chrono::Local)
-                                                            .format("%m-%d %H:%M")
-                                                            .to_string()
-                                                    })
-                                                    .unwrap_or_else(|| "—".into());
-                                                div()
-                                                    .id(("ai-turn-anchor", item))
-                                                    .h(row_height)
-                                                    .flex_shrink_0()
-                                                    .flex()
-                                                    .items_center()
-                                                    .gap_2()
-                                                    .px_2()
-                                                    .rounded(px(5.))
-                                                    .cursor_pointer()
-                                                    .text_color(gpui_kit::rgb(palette.text))
-                                                    .when(index == active, |el| {
-                                                        el.bg(fg_alpha(palette.accent, 0.12))
-                                                    })
-                                                    .hover(|style| style.bg(gpui_kit::rgb(palette.hover)))
-                                                    .child(
-                                                        div()
-                                                            .flex_shrink_0()
-                                                            .w(typo.sm * 6.8)
-                                                            .whitespace_nowrap()
-                                                            .text_color(gpui_kit::rgb(palette.muted))
-                                                            .child(timestamp),
-                                                    )
-                                                    .child(
-                                                        div()
-                                                            .min_w_0()
-                                                            .flex_1()
-                                                            .whitespace_nowrap()
-                                                            .overflow_hidden()
-                                                            .text_ellipsis()
-                                                            .child(turn.preview.clone()),
-                                                    )
-                                                    .on_click(cx.listener(move |pane, _, _, cx| {
-                                                        pane.turn_navigation_open = false;
-                                                        pane.smooth_scroll_to_item(item, cx);
-                                                    }))
-                                            })),
-                                    )
-                                    .child(
-                                        div().absolute().inset_0().child(
-                                            Scrollbar::vertical(&self.turn_navigation_scroll)
-                                                .mode(ScrollbarMode::Hover)
-                                                .styles(move |styles| {
-                                                    styles.thumb(move |style| {
-                                                        style
-                                                            .width(px(4.))
-                                                            .radius(px(2.))
-                                                            .bg(fg_alpha(palette.text, 0.20))
-                                                    })
-                                                }),
-                                        ),
-                                    ),
-                            ),
-                    )
-            });
+            .child(rail)
+            .child(
+                div()
+                    .w(px(20.))
+                    .h(px(20.))
+                    .ml(px(-6.))
+                    .mt(px(2.))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .child(nav_button("ai-mm-next", IconName::ChevronDown, next_item)),
+            );
 
         div()
             .absolute()
-            .left_1()
-            .right_3()
+            .left(px(14.))
             .top_2()
             .bottom_2()
             .flex()
             .items_center()
-            .child(row)
+            .child(
+                div()
+                    .relative()
+                    .child(zone)
+                    .children(preview_card),
+            )
             .into_any_element()
     }
 
@@ -2979,5 +3144,29 @@ impl ChatPane {
                     ),
             )
             .into_any_element()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{minimap_index_from_y, minimap_mark_index};
+    use crate::gpui::{Bounds, point, px, size};
+
+    #[test]
+    fn minimap_mark_index_maps_endpoints_and_merges_dense_items() {
+        assert_eq!(minimap_mark_index(0, 10, 4), 0);
+        assert_eq!(minimap_mark_index(9, 10, 4), 3);
+        assert_eq!(minimap_mark_index(0, 1, 1), 0);
+        assert!(minimap_mark_index(4, 10, 4) <= 3);
+    }
+
+    #[test]
+    fn minimap_index_from_y_clamps_within_bounds() {
+        let bounds = Bounds::new(point(px(10.), px(100.)), size(px(32.), px(80.)));
+        assert_eq!(minimap_index_from_y(px(80.), bounds, 5), 0);
+        assert_eq!(minimap_index_from_y(px(100.), bounds, 5), 0);
+        assert_eq!(minimap_index_from_y(px(140.), bounds, 5), 2);
+        assert_eq!(minimap_index_from_y(px(180.), bounds, 5), 4);
+        assert_eq!(minimap_index_from_y(px(220.), bounds, 5), 4);
     }
 }

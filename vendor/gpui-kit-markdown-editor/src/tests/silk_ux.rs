@@ -79,6 +79,26 @@ fn viewport_glide_reverses_from_applied_offset_before_old_target_is_reached() {
 }
 
 #[test]
+fn viewport_glide_jump_starts_from_zero_velocity_and_settles() {
+    let t0 = Instant::now();
+    let mut glide = ViewportGlide::default();
+    glide.to(0.0, -2000.0, t0, ViewportGlide::JUMP_DURATION);
+    let (y1, moving1) = glide.step(0.0, -3000.0, 0.0, t0 + Duration::from_millis(16), true);
+    assert!(moving1);
+    // Zero initial velocity keeps the first 16ms frame gentle (< 5% of distance).
+    assert!(y1 < -1.0 && y1 > -50.0, "expected gentle first-frame start, got {y1}");
+    let (y_end, moving_end) = glide.step(
+        y1,
+        -3000.0,
+        0.0,
+        t0 + ViewportGlide::JUMP_DURATION,
+        true,
+    );
+    assert!(!moving_end);
+    assert_eq!(y_end, -2000.0);
+}
+
+#[test]
 fn undo_and_redo_report_affected_spans() {
     let mut m = model("alpha beta");
     caret_in(&mut m, 0, 5);
