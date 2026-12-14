@@ -8,7 +8,7 @@
 //! then paints the caret and the composition underline from that geometry.
 //! Paint never updates the editor entity.
 
-use std::{cell::Cell, collections::HashMap, ops::Range, rc::Rc};
+use std::{borrow::Cow, cell::Cell, collections::HashMap, ops::Range, rc::Rc};
 use std::sync::{Arc, Mutex};
 
 use gpui::prelude::FluentBuilder as _;
@@ -23,7 +23,7 @@ use gpui::{
 
 use super::{
     code_preview::{self, BoundsMap},
-    cull::Measured,
+    cull::{ContentTracked, Measured, estimate_unit_height},
     id::BlockId,
     kind::BlockKindData,
     projection::Snapshot,
@@ -236,7 +236,7 @@ fn find_list_item_preview_node(
         }
     }
     if matches!(node, BlockNode::ListItem { .. }) {
-        let live_item = with_live_surfaces(node, item, state, editor, None);
+        let live_item = with_live_surfaces(node, item, state, editor, None).into_owned();
         Some(BlockNode::List {
             children: vec![live_item],
             ordered: final_ordered,
@@ -297,27 +297,62 @@ fn capitalize_alert_name(name: &str) -> SharedString {
 }
 
 /// Add measuring / fold / code-preview surfaces to the view without mutating
+/// Fast allocation-free predicate checking whether `id` or any descendant
+/// needs `with_live_surfaces` rewriting. Plain paragraphs, headings, rules, and
+/// simple containers return `false` so scrolling borrows their cached
+/// `BlockNode`s without cloning.
+fn block_needs_live_surface(
+    doc: &super::document::EditorDocument,
+    id: BlockId,
+    state: &BlockEditorState,
+    force_preview: bool,
+) -> bool {
+    let Some(entry) = doc.get(id) else {
+        return false;
+    };
+    if !force_preview && matches!(entry.content, super::document::BlockContent::Atom(_)) {
+        return true;
+    }
+    match &entry.kind {
+        BlockKindData::CodeBlock { .. }
+        | BlockKindData::FrontMatter { .. }
+        | BlockKindData::Fold { .. } => true,
+        BlockKindData::Table { .. } if !force_preview && state.content_folding => {
+            doc.children(id).len() > 1
+        }
+        _ => match &entry.content {
+            super::document::BlockContent::Children(children) => children
+                .iter()
+                .any(|&child| block_needs_live_surface(doc, child, state, force_preview)),
+            _ => false,
+        },
+    }
+}
+
 /// the document model.
-fn with_live_surfaces(
-    node: &BlockNode,
+fn with_live_surfaces<'a>(
+    node: &'a BlockNode,
     id: BlockId,
     state: &BlockEditorState,
     editor: &Entity<BlockEditorState>,
     live: Option<&LiveSurfaces<'_>>,
-) -> BlockNode {
+) -> Cow<'a, BlockNode> {
     let doc = &state.model.doc;
     let force_preview = live.is_none();
+    if !block_needs_live_surface(doc, id, state, force_preview) {
+        return Cow::Borrowed(node);
+    }
     if live.is_some()
         && matches!(
             doc.get(id).map(|entry| &entry.content),
             Some(super::document::BlockContent::Atom(_))
         )
     {
-        return BlockNode::Surface {
+        return Cow::Owned(BlockNode::Surface {
             name: format!("editor-atom-{}", id.as_u64()).into(),
             children: vec![node.clone()],
             span: None,
-        };
+        });
     }
     if let BlockNode::CodeBlock(code) = node {
         let is_frontmatter = matches!(
@@ -326,22 +361,22 @@ fn with_live_surfaces(
         );
         if is_frontmatter {
             if force_preview {
-                return noop_surface();
+                return Cow::Owned(noop_surface());
             }
             if state.code_preview_source() != Some(id)
                 && state.frontmatter_preview_registration().is_some()
             {
-                return BlockNode::Surface {
+                return Cow::Owned(BlockNode::Surface {
                     name: format!("editor-frontmatter-preview-{}", id.as_u64()).into(),
                     children: vec![noop_surface()],
                     span: None,
-                };
+                });
             }
-            return BlockNode::Surface {
+            return Cow::Owned(BlockNode::Surface {
                 name: format!("editor-frontmatter-source-{}", id.as_u64()).into(),
                 children: vec![node.clone()],
                 span: None,
-            };
+            });
         }
         let preview = code
             .lang()
@@ -372,20 +407,20 @@ fn with_live_surfaces(
                     display,
                 ),
                 state: BlockState::default(),
-                };
+            };
             if display != code_preview::Display::Inline {
-                return chart;
+                return Cow::Owned(chart);
             }
             inline_chart = Some(chart);
         }
         if !force_preview {
             let source = if open { node.clone() } else { noop_surface() };
-            return BlockNode::Surface {
+            return Cow::Owned(BlockNode::Surface {
                 name: format!("editor-code-source-{}", id.as_u64()).into(),
                 // An empty surface would skip its header in the shared renderer.
                 children: std::iter::once(source).chain(inline_chart).collect(),
                 span: None,
-            };
+            });
         }
     }
     if !force_preview && state.content_folding && let BlockNode::Table(table) = node
@@ -400,11 +435,11 @@ fn with_live_surfaces(
                 table.column_aligns().to_vec(),
             ))
         };
-        return BlockNode::Surface {
+        return Cow::Owned(BlockNode::Surface {
             name: format!("editor-table-{}", id.as_u64()).into(),
             children: vec![visible],
             span: None,
-        };
+        });
     }
     if matches!(doc.kind(id), Some(super::kind::BlockKindData::Fold { .. })) {
         if let BlockNode::Root { children, .. } = node {
@@ -415,13 +450,9 @@ fn with_live_surfaces(
                 if title_is_empty {
                     title_children.push(noop_surface());
                 }
-                title_children.push(with_live_surfaces(
-                    title_node,
-                    title_id,
-                    state,
-                    editor,
-                    live,
-                ));
+                title_children.push(
+                    with_live_surfaces(title_node, title_id, state, editor, live).into_owned(),
+                );
                 let title_surface = BlockNode::Surface {
                     name: format!("editor-fold-title-{}", id.as_u64()).into(),
                     children: title_children,
@@ -438,13 +469,7 @@ fn with_live_surfaces(
                         .iter()
                         .zip(&doc_children[1..])
                         .map(|(child, child_id)| {
-                            with_live_surfaces(
-                                child,
-                                *child_id,
-                                state,
-                                editor,
-                                live,
-                            )
+                            with_live_surfaces(child, *child_id, state, editor, live).into_owned()
                         })
                         .collect();
                     if !force_preview && !body_children.is_empty() {
@@ -461,11 +486,11 @@ fn with_live_surfaces(
                         fold_children.extend(body_children);
                     }
                 }
-                return BlockNode::Surface {
+                return Cow::Owned(BlockNode::Surface {
                     name: format!("editor-fold-{}", id.as_u64()).into(),
                     children: fold_children,
                     span: None,
-                };
+                });
             }
         }
     }
@@ -477,18 +502,16 @@ fn with_live_surfaces(
         | BlockNode::List { children, .. }
         | BlockNode::ListItem { children, .. } => {
             for (child, id) in children.iter_mut().zip(doc.children(id)) {
-                *child = with_live_surfaces(
-                    child,
-                    *id,
-                    state,
-                    editor,
-                    live,
-                );
+                if let Cow::Owned(replaced) =
+                    with_live_surfaces(child, *id, state, editor, live)
+                {
+                    *child = replaced;
+                }
             }
         }
         _ => {}
     }
-    node
+    Cow::Owned(node)
 }
 
 fn register_fold_surfaces(
@@ -1029,7 +1052,7 @@ impl BlockEditor {
                 });
                 Some((
                     id,
-                    with_live_surfaces(&node, id, editor_state, state, None),
+                    with_live_surfaces(&node, id, editor_state, state, None).into_owned(),
                     caption_meta,
                     columns_meta,
                 ))
@@ -1516,20 +1539,55 @@ impl RenderOnce for BlockEditor {
         // Phase 1: Update cull units (only on frame_revision change) and
         // determine the exact visible/pinned `wanted` units BEFORE registering
         // per-block surfaces, keeping per-frame work O(visible) instead of O(doc).
+        const MAX_UNMEASURED_OVERSCAN_PER_SIDE: usize = 12;
         let (wanted, visible_blocks) = {
             let mut cull_state = cull.borrow_mut();
             cull_state.measured.clear();
-            let window_span = cull_state.visible.map(|(top, bottom)| {
-                // Overscan two viewports each way, so a fast scroll stays
-                // within laid-out blocks until the next frame catches up.
-                let margin = ((bottom - top) * 2.).max(px(600.));
-                (top - margin, bottom + margin)
+            cull_state.laid_out.clear();
+            cull_state.content_layout_id = None;
+            let scroll_metrics = self
+                .state
+                .read(cx)
+                .scroll_handle
+                .as_ref()
+                .map(|h| (h.offset().y, h.bounds().size.height));
+            let visible_now = cull_state.visible.map(|(prev_top, prev_bottom)| {
+                match (scroll_metrics, cull_state.last_scroll_y) {
+                    (Some((cur_scroll_y, handle_h)), Some(prev_scroll_y)) => {
+                        let delta = cur_scroll_y - prev_scroll_y;
+                        if delta.abs() > px(0.25) {
+                            cull_state.last_scroll_delta_y = delta;
+                        }
+                        let vh = if handle_h > px(0.) {
+                            handle_h
+                        } else {
+                            prev_bottom - prev_top
+                        };
+                        let top = (prev_top - delta).max(px(0.));
+                        (top, top + vh)
+                    }
+                    _ => (prev_top, prev_bottom),
+                }
             });
             let cull_state = &mut *cull_state;
             if let Some(list_items) = list_items {
                 // Build cull units and flow positions directly from `EditorDocument`
                 // block kinds without projecting off-screen blocks into `BlockNode`s.
-                let doc = &self.state.read(cx).model.doc;
+                let st = self.state.read(cx);
+                let doc = &st.model.doc;
+                let rem_size = window.rem_size();
+                let font_size_px = f32::from(typography.font_size.to_pixels(rem_size));
+                let line_height_px = f32::from(typography.line_height_in_pixels(rem_size));
+                let paragraph_gap_px = f32::from(text_style.paragraph_gap().to_pixels(rem_size));
+                let content_width_px = st
+                    .frame
+                    .borrow()
+                    .content
+                    .map(|b| f32::from(b.size.width))
+                    .filter(|&w| w > 120.0)
+                    .unwrap_or_else(|| {
+                        f32::from(window.viewport_size().width).clamp(360.0, 768.0)
+                    });
                 let mut units = Vec::with_capacity(snapshot.top_ids.len());
                 let mut node_ix = 0usize;
                 let mut seen_visible = false;
@@ -1585,6 +1643,7 @@ impl RenderOnce for BlockEditor {
                     }
                     node_ix += 1;
                 }
+                let fold_open = |id| st.is_fold_open(id);
                 cull_state.index.rebuild(
                     frame_revision,
                     units.iter().map(|u| {
@@ -1592,7 +1651,18 @@ impl RenderOnce for BlockEditor {
                             Some((range, ids)) => &ids[range.clone()],
                             None => &[],
                         };
-                        (u.id, covered)
+                        let items_slice = (!covered.is_empty()).then_some(covered);
+                        let est = estimate_unit_height(
+                            doc,
+                            u.block_id,
+                            items_slice,
+                            &fold_open,
+                            font_size_px,
+                            line_height_px,
+                            content_width_px,
+                            paragraph_gap_px,
+                        );
+                        (u.id, covered, est)
                     }),
                     &cull_state.heights,
                 );
@@ -1601,23 +1671,62 @@ impl RenderOnce for BlockEditor {
             }
             let units = &cull_state.units;
             let index = &cull_state.index;
+            let heights = &cull_state.heights;
             let n = units.len();
-            // Units to lay out: the visible range (binary search over the
-            // prefix sums) plus pinned units (selection ends, IME).
-            let (first, last) = match window_span {
-                // Before prepaint provides the real viewport, measure only a
-                // few screens. Measuring the whole document here defeats
-                // virtualization precisely on the first, uncached frame.
+            // Units to lay out: always cover the core visible viewport, then
+            // expand directionally into overscan while capping newly unmeasured
+            // blocks per frame to avoid cold-layout frame spikes.
+            let (first, last) = match visible_now {
+                // Before prepaint provides the real viewport, measure ~1.5 screens
+                // using heuristic heights so the first uncached frame stays fast.
                 None => (
                     0,
-                    (index.find(window.viewport_size().height * 3.) + 1).min(n),
+                    (index.find(window.viewport_size().height * 1.5) + 1).min(n),
                 ),
-                Some((top, bottom)) => {
-                    let first = index.find(top.max(px(0.))).min(n);
-                    (first, (index.find(bottom) + 1).min(n).max(first))
+                Some((vis_top, vis_bottom)) => {
+                    let vh = (vis_bottom - vis_top).max(px(300.));
+                    let (top_margin, bottom_margin) = if cull_state.last_scroll_delta_y < px(-0.5) {
+                        ((vh * 0.5).max(px(280.)), (vh * 1.0).max(px(440.)))
+                    } else if cull_state.last_scroll_delta_y > px(0.5) {
+                        ((vh * 1.0).max(px(440.)), (vh * 0.5).max(px(280.)))
+                    } else {
+                        let m = (vh * 0.75).max(px(360.));
+                        (m, m)
+                    };
+                    let core_first = index.find((vis_top - px(120.)).max(px(0.))).min(n);
+                    let core_last = (index.find(vis_bottom + px(120.)) + 1).min(n).max(core_first);
+                    let ov_first = index.find((vis_top - top_margin).max(px(0.))).min(core_first);
+                    let ov_last = (index.find(vis_bottom + bottom_margin) + 1).min(n).max(core_last);
+
+                    let mut first = core_first;
+                    let mut unmeasured_up = 0usize;
+                    while first > ov_first {
+                        let prev = first - 1;
+                        if !heights.contains_key(&units[prev].id) {
+                            if unmeasured_up >= MAX_UNMEASURED_OVERSCAN_PER_SIDE {
+                                break;
+                            }
+                            unmeasured_up += 1;
+                        }
+                        first = prev;
+                    }
+
+                    let mut last = core_last;
+                    let mut unmeasured_down = 0usize;
+                    while last < ov_last {
+                        if !heights.contains_key(&units[last].id) {
+                            if unmeasured_down >= MAX_UNMEASURED_OVERSCAN_PER_SIDE {
+                                break;
+                            }
+                            unmeasured_down += 1;
+                        }
+                        last += 1;
+                    }
+                    (first, last)
                 }
             };
             cull_state.first_viewport_unit = first;
+            cull_state.last_viewport_unit = last;
             let mut wanted: Vec<usize> = keep
                 .iter()
                 .filter_map(|id| index.unit_of.get(id).copied())
@@ -1674,7 +1783,9 @@ impl RenderOnce for BlockEditor {
             (wanted, visible_blocks)
         };
 
-        // Phase 2: Register interactive surfaces ONLY for visible/pinned blocks.
+        // Phase 2: Register interactive surfaces ONLY for visible/pinned blocks,
+        // and skip cloning `MarkdownExtensions` completely when the current
+        // viewport contains only plain prose/headings/lists.
         let atom_bounds: AtomBounds = Arc::default();
         let fold_bounds: AtomBounds = Arc::default();
         let fold_body_bounds: AtomBounds = Arc::default();
@@ -1683,46 +1794,90 @@ impl RenderOnce for BlockEditor {
         let column_bounds: AtomBounds = Arc::default();
         let html_tables: super::html_table::Layouts = Arc::default();
         let code_preview_bounds: BoundsMap = Arc::default();
-        let mut extensions = (*extensions).clone();
-        let measured_html = html_tables.clone();
-        let state = self.state.read(cx);
-        let reveal = state.reveal.get().then(|| state.model.caret().map(|position| position.block)).flatten();
-        extensions = extensions.block_renderer(super::html_table::NAME, move |node, window, cx| {
-            super::html_table::render_live(node, Some(&measured_html), reveal, window, cx)
-        });
-        code_preview::register_renderer(&mut extensions);
-        register_code_surfaces(
-            &mut extensions,
-            &self.state,
-            &render_cx,
-            Some(code_preview_bounds.clone()),
-            &visible_blocks,
-            cx,
-        );
-        register_table_surfaces(&mut extensions, &self.state, &visible_blocks, cx);
-        {
-            let doc = &self.state.read(cx).model.doc;
+        let (has_html_table, has_code, has_table, has_atom, has_fold) = {
+            let state = self.state.read(cx);
+            let doc = &state.model.doc;
+            let mut html = false;
+            let mut code = false;
+            let mut table = false;
+            let mut atom = false;
+            let mut fold = false;
             for &id in &visible_blocks {
-                if matches!(doc.get(id).map(|e| &e.content), Some(super::document::BlockContent::Atom(_))) {
-                    let bounds = atom_bounds.clone();
-                    extensions = extensions.block_surface(format!("editor-atom-{}", id.as_u64()), move |_, _| {
-                        let bounds = bounds.clone();
-                        div().relative().min_h(px(20.)).child(
-                            canvas(move |area, _, _| { bounds.lock().expect("atom bounds").insert(id, area); }, |_, _, _, _| {})
-                                .absolute().top_0().left_0().size_full(),
-                        )
-                    });
+                let Some(entry) = doc.get(id) else {
+                    continue;
+                };
+                if matches!(entry.content, super::document::BlockContent::Atom(_)) {
+                    atom = true;
+                }
+                match &entry.kind {
+                    BlockKindData::HtmlTable(_) => html = true,
+                    BlockKindData::CodeBlock { .. } | BlockKindData::FrontMatter { .. } => code = true,
+                    BlockKindData::Table { .. } if state.content_folding && doc.children(id).len() > 1 => {
+                        table = true;
+                    }
+                    BlockKindData::Fold { .. } => fold = true,
+                    _ => {}
                 }
             }
-        }
-        register_fold_surfaces(
-            &mut extensions,
-            self.state.read(cx),
-            Some((&fold_bounds, &fold_body_bounds, &folds)),
-            &theme,
-            text_style.paragraph_gap(),
-            visible_blocks.iter().copied(),
-        );
+            (html, code, table, atom, fold)
+        };
+        let effective_extensions = if has_html_table || has_code || has_table || has_atom || has_fold {
+            let mut extensions = (*extensions).clone();
+            if has_html_table {
+                let measured_html = html_tables.clone();
+                let state = self.state.read(cx);
+                let reveal = state
+                    .reveal
+                    .get()
+                    .then(|| state.model.caret().map(|position| position.block))
+                    .flatten();
+                extensions = extensions.block_renderer(super::html_table::NAME, move |node, window, cx| {
+                    super::html_table::render_live(node, Some(&measured_html), reveal, window, cx)
+                });
+            }
+            if has_code {
+                code_preview::register_renderer(&mut extensions);
+                register_code_surfaces(
+                    &mut extensions,
+                    &self.state,
+                    &render_cx,
+                    Some(code_preview_bounds.clone()),
+                    &visible_blocks,
+                    cx,
+                );
+            }
+            if has_table {
+                register_table_surfaces(&mut extensions, &self.state, &visible_blocks, cx);
+            }
+            if has_atom {
+                let doc = &self.state.read(cx).model.doc;
+                for &id in &visible_blocks {
+                    if matches!(doc.get(id).map(|e| &e.content), Some(super::document::BlockContent::Atom(_))) {
+                        let bounds = atom_bounds.clone();
+                        extensions = extensions.block_surface(format!("editor-atom-{}", id.as_u64()), move |_, _| {
+                            let bounds = bounds.clone();
+                            div().relative().min_h(px(20.)).child(
+                                canvas(move |area, _, _| { bounds.lock().expect("atom bounds").insert(id, area); }, |_, _, _, _| {})
+                                    .absolute().top_0().left_0().size_full(),
+                            )
+                        });
+                    }
+                }
+            }
+            if has_fold {
+                register_fold_surfaces(
+                    &mut extensions,
+                    self.state.read(cx),
+                    Some((&fold_bounds, &fold_body_bounds, &folds)),
+                    &theme,
+                    text_style.paragraph_gap(),
+                    visible_blocks.iter().copied(),
+                );
+            }
+            Arc::new(extensions)
+        } else {
+            extensions
+        };
         let live = LiveSurfaces { code_previews: &code_preview_bounds, folds: &folds };
         // The outer surface paints the shared header and code background.
         let code_body_style = text_style.code_block().clone()
@@ -1730,7 +1885,7 @@ impl RenderOnce for BlockEditor {
             .border_0();
         let node_cx = render_cx.clone()
             .with_style(text_style.clone().with_code_block(code_body_style))
-            .with_markdown_extensions(Arc::new(extensions))
+            .with_markdown_extensions(effective_extensions)
             .with_body_font_size(typography.font_size.to_pixels(window.rem_size()));
 
         // Phase 3: Render only the `wanted` units with spacers between gaps.
@@ -1805,9 +1960,9 @@ impl RenderOnce for BlockEditor {
                         Some(&live),
                     )
                 } else {
-                    node.clone()
+                    Cow::Borrowed(node)
                 };
-                let element = match (&unit.items, &live_node) {
+                let element = match (&unit.items, live_node.as_ref()) {
                     (None, BlockNode::Surface { children: col_nodes, .. }) if is_columns => {
                         let (col_ids, widths, content_w, readonly, resizing_pair, body_font) = {
                             let st = self.state.read(cx);
@@ -2174,6 +2329,7 @@ impl RenderOnce for BlockEditor {
                                         &self.state,
                                         Some(&live),
                                     )
+                                    .into_owned()
                                 } else {
                                     node.clone()
                                 };
@@ -2257,13 +2413,16 @@ impl RenderOnce for BlockEditor {
                         let last_chunk = range.end == ids.len();
                         let chunk = BlockNode::List {
                             children: items.iter().zip(&ids[range.clone()])
-                                .map(|(node, id)| with_live_surfaces(
-                                    node,
-                                    *id,
-                                    self.state.read(cx),
-                                    &self.state,
-                                    Some(&live),
-                                ))
+                                .map(|(node, id)| {
+                                    with_live_surfaces(
+                                        node,
+                                        *id,
+                                        self.state.read(cx),
+                                        &self.state,
+                                        Some(&live),
+                                    )
+                                    .into_owned()
+                                })
                                 .collect(),
                             ordered: *ordered,
                             start: if *ordered {
@@ -2446,7 +2605,7 @@ impl RenderOnce for BlockEditor {
                     .items
                     .as_ref()
                     .is_some_and(|(range, ids)| range.end < ids.len());
-                let extra_gap = if is_inner_list_chunk || is_invisible_node(&live_node) {
+                let extra_gap = if is_inner_list_chunk || is_invisible_node(live_node.as_ref()) {
                     px(0.)
                 } else {
                     let doc = &self.state.read(cx).model.doc;
@@ -2456,8 +2615,8 @@ impl RenderOnce for BlockEditor {
                     {
                         let next_kind = doc.kind(next_unit.block_id);
                         container_extra_gap(
-                            is_container_node(&live_node),
-                            matches!(live_node, BlockNode::Heading { .. }),
+                            is_container_node(live_node.as_ref()),
+                            matches!(live_node.as_ref(), BlockNode::Heading { .. }),
                             is_container_kind(next_kind),
                             is_heading_kind(next_kind),
                         )
@@ -2509,7 +2668,7 @@ impl RenderOnce for BlockEditor {
                     for &bid in drag.blocks.iter().take(DRAG_CARD_MAX_BLOCKS) {
                         if let Some(block) = state.project_block(bid) {
                             for node in &block.nodes {
-                                out.push(with_live_surfaces(node, bid, state, s, None));
+                                out.push(with_live_surfaces(node, bid, state, s, None).into_owned());
                             }
                         }
                     }
@@ -3058,18 +3217,11 @@ impl RenderOnce for BlockEditor {
                     div()
                         .w_full()
                         .refine_style(&self.style)
-                        .child(
-                            div().relative().w_full().children(children).child(
-                                canvas(
-                                    move |bounds, _, _| measured_content.set(bounds),
-                                    |_, _, _, _| {},
-                                )
-                                .absolute()
-                                .top_0()
-                                .left_0()
-                                .size_full(),
-                            ),
-                        )
+                        .child(ContentTracked {
+                            state: cull.clone(),
+                            bounds_out: measured_content,
+                            child: Some(div().relative().w_full().children(children).into_any_element()),
+                        })
                         .into_any_element(),
                 ),
                 content_bounds,
@@ -3273,21 +3425,78 @@ impl Element for EditorRoot {
         &mut self,
         _: Option<&GlobalElementId>,
         _: Option<&InspectorElementId>,
-        bounds: Bounds<Pixels>,
+        mut bounds: Bounds<Pixels>,
         child: &mut AnyElement,
         window: &mut Window,
         cx: &mut App,
     ) -> Prepaint {
-        // Insert the editor hitboxes before prepainting children so child controls
-        // that block mouse events sit in front of the editor surface.
-        let grip_bounds = Bounds::from_corners(
-            point(bounds.left() - px(32.), bounds.top() - px(30.)),
-            point(bounds.right() + px(32.), bounds.bottom() + px(32.)),
-        );
-        let hitbox = window.insert_hitbox(bounds, HitboxBehavior::Normal);
-        let grip_hitbox = window.insert_hitbox(grip_bounds, HitboxBehavior::Normal);
         if let Some(backgrounds) = self.backgrounds.take() {
-            let (_, mut geometries) = collect_leaf_geometry(backgrounds, || child.prepaint(window, cx));
+            let (doc_revision, cull) = {
+                let state = self.state.read(cx);
+                (state.model.revision(), state.cull.clone())
+            };
+            let pre_width = cull
+                .borrow()
+                .content_layout_id
+                .map(|id| window.layout_bounds(id).size.width)
+                .filter(|&w| w > px(0.))
+                .unwrap_or(bounds.size.width);
+            let geometry_changed = cull.borrow_mut().set_geometry(
+                pre_width,
+                window.rem_size(),
+                &self.typography,
+            );
+            // Zero-frame-flash scroll anchoring: when an unmeasured block or
+            // async content (math/Mermaid/image) above the current viewport
+            // anchor changes height in Taffy layout, compensate the scroll
+            // offset AND element offset BEFORE prepainting children so the
+            // visible line stays pinned on this exact frame.
+            let anchor_shift = if !geometry_changed {
+                let state = self.state.read(cx);
+                if state.navigation_jump.get().is_none()
+                    && !state.reveal.get()
+                    && let Some(handle) = state.scroll_handle.as_ref()
+                {
+                    let offset = handle.offset();
+                    if offset.y < px(-0.5) {
+                        let delta_above = cull.borrow().compute_anchor_delta(window, doc_revision);
+                        if delta_above.abs() > px(0.5) {
+                            let max_y = handle.max_offset().y.max(px(0.));
+                            let target_y = (offset.y - delta_above).clamp(-max_y, px(0.));
+                            let shift = target_y - offset.y;
+                            if shift.abs() > px(0.5) {
+                                handle.set_offset(point(offset.x, target_y));
+                                state.scroll_glide.borrow_mut().shift(f32::from(shift));
+                                shift
+                            } else {
+                                px(0.)
+                            }
+                        } else {
+                            px(0.)
+                        }
+                    } else {
+                        px(0.)
+                    }
+                } else {
+                    px(0.)
+                }
+            } else {
+                px(0.)
+            };
+            bounds.origin.y += anchor_shift;
+            // Insert the editor hitboxes before prepainting children so child controls
+            // that block mouse events sit in front of the editor surface.
+            let grip_bounds = Bounds::from_corners(
+                point(bounds.left() - px(32.), bounds.top() - px(30.)),
+                point(bounds.right() + px(32.), bounds.bottom() + px(32.)),
+            );
+            let hitbox = window.insert_hitbox(bounds, HitboxBehavior::Normal);
+            let grip_hitbox = window.insert_hitbox(grip_bounds, HitboxBehavior::Normal);
+            let (_, mut geometries) = collect_leaf_geometry(backgrounds, || {
+                window.with_element_offset(point(px(0.), anchor_shift), |window| {
+                    child.prepaint(window, cx)
+                })
+            });
             {
                 let moving_bodies = self.fold_body_bounds.lock().expect("moving fold bounds");
                 if !moving_bodies.is_empty() {
@@ -3367,12 +3576,6 @@ impl Element for EditorRoot {
             let state = self.state.read(cx);
             *state.frame.borrow_mut() = frame;
             let mut mask = window.content_mask().bounds;
-            let cull = self.state.read(cx).cull.clone();
-            let geometry_changed = cull.borrow_mut().set_geometry(
-                content.size.width,
-                window.rem_size(),
-                &self.typography,
-            );
             // Retain a visible caret or an existing reveal request, but do not
             // interrupt manual scrolling. Wait for fresh spacer positions.
             let (scroll_delta, scroll_moving) = if geometry_changed {
@@ -3387,15 +3590,65 @@ impl Element for EditorRoot {
             // Translate the viewport into this frame's coordinates. The
             // measured blocks still use the pre-scroll content origin.
             mask.origin.y -= scroll_delta;
-            let viewport_uncovered = cull.borrow_mut().finish_frame(content, mask, geometry_changed);
+            let current_scroll_y = self
+                .state
+                .read(cx)
+                .scroll_handle
+                .as_ref()
+                .map(|h| h.offset().y);
+            let viewport_uncovered = cull.borrow_mut().finish_frame(
+                content,
+                mask,
+                geometry_changed,
+                current_scroll_y,
+                doc_revision,
+            );
             if geometry_changed || viewport_uncovered || scroll_delta != px(0.) || scroll_moving {
                 // ScrollHandle changes made during prepaint take effect in the next layout.
                 let state = self.state.clone();
                 window.on_next_frame(move |_, cx| state.update(cx, |_, cx| cx.notify()));
             }
-        } else {
-            child.prepaint(window, cx);
+            let mouse = window.mouse_position();
+            let (image_handles, table_add_handles) = {
+                let state = self.state.read(cx);
+                let image_handles: Vec<Hitbox> = state
+                    .active_image_for_grips()
+                    .map(|(_, bounds, both, _)| {
+                        BlockEditorState::image_resize_grips(bounds, both)
+                            .into_iter()
+                            .map(|(_, grip)| {
+                                window.insert_hitbox(grip.dilate(px(6.)), HitboxBehavior::Normal)
+                            })
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                let table_add_handles: Vec<Hitbox> = state
+                    .table_add_areas_at(mouse)
+                    .into_iter()
+                    .map(|area| {
+                        window.insert_hitbox(
+                            area.bounds.dilate(px(super::table_ui::TABLE_ADD_HIT_DILATE)),
+                            HitboxBehavior::Normal,
+                        )
+                    })
+                    .collect();
+                (image_handles, table_add_handles)
+            };
+            return Prepaint {
+                hitbox,
+                grip_hitbox,
+                image_handles,
+                table_add_handles,
+            };
         }
+        // Fallback path when backgrounds were already taken.
+        let grip_bounds = Bounds::from_corners(
+            point(bounds.left() - px(32.), bounds.top() - px(30.)),
+            point(bounds.right() + px(32.), bounds.bottom() + px(32.)),
+        );
+        let hitbox = window.insert_hitbox(bounds, HitboxBehavior::Normal);
+        let grip_hitbox = window.insert_hitbox(grip_bounds, HitboxBehavior::Normal);
+        child.prepaint(window, cx);
         let mouse = window.mouse_position();
         let (image_handles, table_add_handles) = {
             let state = self.state.read(cx);

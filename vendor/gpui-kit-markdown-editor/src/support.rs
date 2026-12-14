@@ -225,6 +225,20 @@ impl ViewportGlide {
         self.lead = start - new_target;
     }
 
+    /// Translate the in-flight glide by `delta` when scroll anchoring shifts
+    /// the scroll offset to absorb a height change above the viewport.
+    pub(crate) fn shift(&mut self, delta: f32) {
+        if delta.abs() <= 0.01 {
+            return;
+        }
+        if self.moving {
+            self.to += delta;
+        }
+        if let Some(last) = &mut self.last_applied {
+            *last += delta;
+        }
+    }
+
     pub(crate) fn cancel(&mut self) {
         self.moving = false;
         self.last_applied = None;

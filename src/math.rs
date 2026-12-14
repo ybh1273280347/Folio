@@ -478,6 +478,22 @@ impl MathPlugin {
                 None,
                 14.,
             ),
+            None if content.display => {
+                let est_h = estimate_display_math_height(&content.latex, scale * 10.);
+                (
+                    div()
+                        .w_full()
+                        .h(px(est_h))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .text_color(rgb(0x787774))
+                        .child(crate::i18n::media::MATH_PENDING.get())
+                        .into_any_element(),
+                    None,
+                    est_h * 0.5,
+                )
+            }
             None => (
                 div()
                     .when_some(max_width, |d, limit| d.max_w(limit).overflow_hidden())
@@ -726,10 +742,35 @@ fn canonical_math_source(node: &markdown::mdast::Node, full_source: &str, raw: &
     }
 }
 
+fn estimate_display_math_height(latex: &str, display_size: f32) -> f32 {
+    let display_size = display_size.clamp(14.0, 28.0);
+    let rows = latex.matches("\\\\").count() + 1;
+    let tall = latex.contains("\\frac")
+        || latex.contains("\\dfrac")
+        || latex.contains("\\sum")
+        || latex.contains("\\int")
+        || latex.contains("\\prod")
+        || latex.contains("\\lim")
+        || latex.contains("\\begin{");
+    let base = (display_size * 2.4).clamp(44.0, 72.0)
+        + if tall { display_size * 0.9 } else { 0.0 };
+    (base + (rows.saturating_sub(1) as f32) * (display_size * 1.65)).clamp(44.0, 280.0)
+}
+
 #[cfg(test)]
 mod tests {
-    use super::canonical_math_source;
+    use super::{canonical_math_source, estimate_display_math_height};
     use markdown::mdast::Node;
+
+    #[test]
+    fn display_math_placeholder_scales_with_rows_and_tall_ops() {
+        let simple = estimate_display_math_height("a + b = c", 18.0);
+        let frac = estimate_display_math_height("\\frac{a}{b} = \\sum_{i=1}^n x_i", 18.0);
+        let multiline = estimate_display_math_height("a &= 1 \\\\ b &= 2 \\\\ c &= 3", 18.0);
+        assert!(simple >= 44.0 && simple < frac);
+        assert!(multiline > frac);
+        assert!(multiline <= 280.0);
+    }
 
     #[test]
     fn math_source_strips_enclosing_blockquote_prefixes() {

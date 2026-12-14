@@ -1040,6 +1040,113 @@ fn scrolled_back_blocks_reuse_nodes_and_layouts(cx: &mut TestAppContext) {
     );
 }
 
+/// Zero-frame-flash scroll anchoring: when an off-screen block above the
+/// viewport grows taller on measurement, the visible anchor block stays
+/// pinned at its exact window y while `ScrollHandle.offset.y` absorbs the delta.
+#[gpui::test]
+fn scroll_anchoring_pins_visible_block_when_above_height_changes(cx: &mut TestAppContext) {
+    cx.update(crate::init_for_tests);
+    let doc: String = (0..240)
+        .map(|i| format!("paragraph {i} with enough body text to span a clear row\n\n"))
+        .collect();
+    let handle = gpui::ScrollHandle::new();
+    let scroll = handle.clone();
+    let (root, cx) = cx.add_window_view(move |window, cx| {
+        let editor = cx.new(|cx| {
+            let mut state = BlockEditorState::new(window, cx).with_source(&doc);
+            state.set_scroll_handle(scroll.clone());
+            state
+        });
+        Scrolled(editor, scroll)
+    });
+    let editor = root.read_with(cx, |root, _| root.0.clone());
+    draw(cx);
+    // Jump into the middle of the document and let the anchor settle.
+    handle.set_offset(gpui::point(px(0.), px(-2800.)));
+    draw(cx);
+    draw(cx);
+
+    let (anchor_id, before_screen_y, before_scroll_y) = editor.read_with(cx, |e, _| {
+        let anchor_id = e.cull.borrow().anchor.expect("anchor recorded").0;
+        let screen_y = e.frame.borrow().leaf(anchor_id).expect("anchor laid out").bounds().top();
+        (anchor_id, screen_y, handle.offset().y)
+    });
+    // Simulate a culled block far above the viewport growing by +180px in HeightIndex.
+    editor.read_with(cx, |e, _| {
+        let mut cull = e.cull.borrow_mut();
+        let top_unit = cull.units[0].id;
+        let old_h = cull.index.height(0);
+        cull.heights.insert(top_unit, old_h + px(180.));
+        cull.index.set(top_unit, old_h + px(180.));
+    });
+    // A single draw must keep the visible anchor at the exact same screen Y!
+    draw(cx);
+    let (after_screen_y, after_scroll_y) = editor.read_with(cx, |e, _| {
+        let screen_y = e.frame.borrow().leaf(anchor_id).expect("anchor laid out").bounds().top();
+        (screen_y, handle.offset().y)
+    });
+    assert!(
+        (after_screen_y - before_screen_y).abs() <= px(1.5),
+        "anchor jumped on screen: before={before_screen_y:?} after={after_screen_y:?}"
+    );
+    assert!(
+        ((after_scroll_y - before_scroll_y) - px(-180.)).abs() <= px(2.),
+        "scroll offset did not absorb +180px above delta: before={before_scroll_y:?} after={after_scroll_y:?}"
+    );
+}
+
+/// Heuristic height estimation sizes cold blocks far more accurately than a
+/// flat 28px constant (e.g., long code blocks and 32-item list chunks).
+#[gpui::test]
+fn heuristic_height_index_estimates_code_and_list_chunks(cx: &mut TestAppContext) {
+    let mut doc = String::new();
+    doc.push_str("# Title\n\n");
+    doc.push_str("```rust\n");
+    for i in 0..30 {
+        doc.push_str(&format!("let x_{i} = {i};\n"));
+    }
+    doc.push_str("```\n\n");
+    for i in 0..64 {
+        doc.push_str(&format!("- list item {i}\n"));
+    }
+    let (editor, cx) = open(cx, &doc);
+    draw(cx);
+    editor.read_with(cx, |e, _| {
+        let cull = e.cull.borrow();
+        // Unit 1 is the 30-line code block; unit 2 & 3 are 32-item list chunks.
+        assert!(cull.index.len() >= 4, "expected >=4 units, got {}", cull.index.len());
+        let list_chunk_2_est = cull.index.height(3);
+        assert!(
+            list_chunk_2_est > px(400.),
+            "unmeasured 32-item list chunk should estimate >400px, got {list_chunk_2_est:?}"
+        );
+    });
+}
+
+/// Direct wheel scrolling applies the exact offset immediately on frame 0 with
+/// zero animation frames pending and cancels any active jump glide.
+#[gpui::test]
+fn instant_wheel_scroll_moves_immediately_without_glide(cx: &mut TestAppContext) {
+    cx.update(crate::init_for_tests);
+    let doc: String = (0..200).map(|i| format!("paragraph {i}\n\n")).collect();
+    let handle = gpui::ScrollHandle::new();
+    let scroll = handle.clone();
+    let (root, cx) = cx.add_window_view(move |window, cx| {
+        let editor = cx.new(|cx| {
+            let mut state = BlockEditorState::new(window, cx).with_source(&doc);
+            state.set_scroll_handle(scroll.clone());
+            state
+        });
+        Scrolled(editor, scroll)
+    });
+    let editor = root.read_with(cx, |root, _| root.0.clone());
+    draw(cx);
+    let moved = editor.update(cx, |e, cx| e.instant_wheel_scroll(px(-96.), cx));
+    assert!(moved);
+    assert!((handle.offset().y - px(-96.)).abs() <= px(0.5));
+    assert!(!editor.read_with(cx, |e, _| e.advance_scroll_glide(true)));
+}
+
 #[gpui::test]
 fn copied_table_pastes_back_as_a_table(cx: &mut TestAppContext) {
     let (editor, cx) = open(cx, TABLE_DOC);

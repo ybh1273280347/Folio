@@ -22,8 +22,8 @@ use super::{
 };
 use gpui_kit::base::text::editor_host::BlockNode;
 
-const MAX_CACHED_TOP_BLOCKS: usize = 192;
-const TRIM_TARGET_TOP_BLOCKS: usize = 128;
+const MAX_CACHED_TOP_BLOCKS: usize = 448;
+const TRIM_TARGET_TOP_BLOCKS: usize = 320;
 
 /// One projected top-level block.
 pub(crate) struct ProjectedBlock {

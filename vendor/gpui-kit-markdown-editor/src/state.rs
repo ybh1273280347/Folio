@@ -1825,6 +1825,9 @@ impl BlockEditorState {
             let Some(inline) = self.model.doc.inline(block) else {
                 continue;
             };
+            if !inline.pieces().any(|(_, marks, _)| marks.highlight.is_some()) {
+                continue;
+            }
             let pieces: Vec<_> = inline
                 .pieces()
                 .map(|(range, marks, _)| (range, marks.highlight.is_some()))
@@ -3633,6 +3636,31 @@ impl BlockEditorState {
         }
         self.glide_stepped_this_frame.set(true);
         moving
+    }
+
+    /// Immediately apply mouse-wheel scrolling with zero animation lag.
+    /// Cancels any active navigation/follow glide so wheel input takes over
+    /// instantaneously on the current frame.
+    pub fn instant_wheel_scroll(&mut self, delta_y: Pixels, cx: &mut Context<Self>) -> bool {
+        let Some(handle) = self.scroll_handle.as_ref() else {
+            return false;
+        };
+        let max_y = f32::from(handle.max_offset().y).max(0.0);
+        if max_y <= 0.5 || delta_y.abs() <= px(0.01) {
+            return false;
+        }
+        let offset = handle.offset();
+        let current_y = f32::from(offset.y);
+        let next_y = (current_y + f32::from(delta_y)).clamp(-max_y, 0.0);
+        self.scroll_glide.borrow_mut().cancel();
+        self.reveal.set(false);
+        self.navigation_jump.set(None);
+        if (next_y - current_y).abs() <= 0.05 {
+            return false;
+        }
+        handle.set_offset(point(offset.x, px(next_y)));
+        cx.notify();
+        true
     }
 
     /// Smoothly glide discrete mouse-wheel notches along the vertical scroll handle.
