@@ -3184,16 +3184,24 @@ impl EditorRoot {
                         state.reveal.set(false);
                         state.navigation_jump.set(None);
                     } else if animate {
+                        let already_gliding = state.scroll_glide.borrow().is_moving();
                         let duration = if is_jump {
                             crate::support::ViewportGlide::JUMP_DURATION
                         } else {
                             crate::support::ViewportGlide::FOLLOW_DURATION
                         };
-                        state
-                            .scroll_glide
-                            .borrow_mut()
-                            .to(current_y, target_y, now, duration);
-                        started_reveal = true;
+                        if !is_jump || !already_gliding {
+                            state
+                                .scroll_glide
+                                .borrow_mut()
+                                .to(current_y, target_y, now, duration);
+                            started_reveal = true;
+                        } else if (state.scroll_glide.borrow().target() - target_y).abs() > 2.0 {
+                            state
+                                .scroll_glide
+                                .borrow_mut()
+                                .retarget_target_only(target_y);
+                        }
                         if !is_jump {
                             state.reveal.set(false);
                         }

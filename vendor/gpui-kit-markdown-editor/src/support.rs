@@ -194,29 +194,35 @@ pub(crate) struct ViewportGlide {
     wheel_motion: bool,
     to: f32,
     lead: f32,
-    carry: f32,
     wheel_velocity: f32,
-    rate: f32,
     deadline: Duration,
     started: Option<std::time::Instant>,
     last_applied: Option<f32>,
 }
 
 impl ViewportGlide {
-    const FOCUS_SHARPNESS: f32 = 7.0;
     const SETTLE_EPS: f32 = 0.35;
-    const STILL_EPS: f32 = 8.0;
     /// Small initial time lead when starting a fresh wheel glide from rest so
     /// Frame 1 moves visibly instead of waiting an extra frame at elapsed=0.
     const WHEEL_INITIAL_LEAD: Duration = Duration::from_millis(12);
     /// Snappy follow for caret reveal while typing or arrowing.
     pub(crate) const FOLLOW_DURATION: Duration = Duration::from_millis(210);
-    /// Lens-focus pull for explicit jumps (outline, search, annotations).
-    pub(crate) const JUMP_DURATION: Duration = Duration::from_millis(420);
+    /// Smooth cubic ease-in-out pull for explicit jumps (outline, search, annotations).
+    pub(crate) const JUMP_DURATION: Duration = Duration::from_millis(480);
 
     #[allow(dead_code)]
     pub(crate) fn is_moving(&self) -> bool {
         self.moving
+    }
+
+    pub(crate) fn target(&self) -> f32 {
+        self.to
+    }
+
+    pub(crate) fn retarget_target_only(&mut self, new_target: f32) {
+        let start = self.to + self.lead;
+        self.to = new_target;
+        self.lead = start - new_target;
     }
 
     pub(crate) fn cancel(&mut self) {
@@ -239,26 +245,33 @@ impl ViewportGlide {
     /// Starts or retargets a glide toward `target` over `duration`, carrying over
     /// current position and velocity if already in flight.
     pub(crate) fn to(&mut self, current: f32, target: f32, now: std::time::Instant, duration: Duration) {
-        let rate = Self::FOCUS_SHARPNESS * std::f32::consts::LN_2 / duration.as_secs_f32().max(0.05);
         if self.moving && (self.to - target).abs() <= 0.25 {
             return;
         }
+        let deadline = duration.max(Duration::from_millis(50));
         let mut lead = current - target;
-        let mut carry = 0.0_f32;
+        let mut vel = 0.0_f32;
         if self.moving {
-            let (pos, vel, moving) = self.sample(now);
+            let (pos, cur_vel, moving) = self.sample(now);
             lead = pos - target;
             if moving {
-                carry = vel + rate * lead;
+                // Clamp inherited velocity to the monotonic Hermite bound so
+                // retargeting during layout re-measurement never overshoots.
+                let delta = target - pos;
+                let max_vel = 3.0 * delta.abs() / deadline.as_secs_f32();
+                vel = if delta.abs() > 0.25 && cur_vel * delta > 0.0 {
+                    cur_vel.abs().min(max_vel) * delta.signum()
+                } else {
+                    0.0
+                };
             }
         }
         self.moving = true;
         self.wheel_motion = false;
         self.to = target;
         self.lead = lead;
-        self.carry = carry;
-        self.rate = rate;
-        self.deadline = duration.mul_f32(1.5);
+        self.wheel_velocity = vel;
+        self.deadline = deadline;
         self.started = Some(now);
         self.last_applied = Some(current);
     }
@@ -359,29 +372,18 @@ impl ViewportGlide {
         if elapsed >= self.deadline {
             return (self.to, 0.0, false);
         }
-        let t = elapsed.as_secs_f32();
-        if self.wheel_motion {
-            let duration = self.deadline.as_secs_f32();
-            let progress = t / duration;
-            let progress2 = progress * progress;
-            let progress3 = progress2 * progress;
-            let start = self.to + self.lead;
-            let offset = start * (2.0 * progress3 - 3.0 * progress2 + 1.0)
-                + self.wheel_velocity * duration * (progress3 - 2.0 * progress2 + progress)
-                + self.to * (-2.0 * progress3 + 3.0 * progress2);
-            let velocity = start * (6.0 * progress2 - 6.0 * progress) / duration
-                + self.wheel_velocity * (3.0 * progress2 - 4.0 * progress + 1.0)
-                + self.to * (-6.0 * progress2 + 6.0 * progress) / duration;
-            return (offset, velocity, true);
-        }
-        let decay = (-self.rate * t).exp();
-        let offset = (self.lead + self.carry * t) * decay;
-        let velocity = (self.carry - self.rate * (self.lead + self.carry * t)) * decay;
-        if offset.abs() < Self::SETTLE_EPS && velocity.abs() < Self::STILL_EPS && !elapsed.is_zero()
-        {
-            return (self.to, 0.0, false);
-        }
-        (self.to + offset, velocity, true)
+        let duration = self.deadline.as_secs_f32();
+        let progress = (elapsed.as_secs_f32() / duration).clamp(0.0, 1.0);
+        let progress2 = progress * progress;
+        let progress3 = progress2 * progress;
+        let start = self.to + self.lead;
+        let offset = start * (2.0 * progress3 - 3.0 * progress2 + 1.0)
+            + self.wheel_velocity * duration * (progress3 - 2.0 * progress2 + progress)
+            + self.to * (-2.0 * progress3 + 3.0 * progress2);
+        let velocity = start * (6.0 * progress2 - 6.0 * progress) / duration
+            + self.wheel_velocity * (3.0 * progress2 - 4.0 * progress + 1.0)
+            + self.to * (-6.0 * progress2 + 6.0 * progress) / duration;
+        (offset, velocity, true)
     }
 }
 
