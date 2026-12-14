@@ -425,11 +425,14 @@ impl Render for MarkdownPane {
                     )
             });
 
-            // Advance any active smooth scroll glide before the scroll container
-            // lays out so wheel and jump frames paint with zero 1-frame lag.
+            // Advance any active smooth jump/follow glide before the scroll container
+            // lays out so navigation jump frames paint with zero 1-frame lag.
             if self.visual_editor.read(cx).advance_scroll_glide(!cx.reduce_motion()) {
                 window.request_animation_frame();
             }
+
+            let wheel_line_height = px(self.settings.markdown_font_size as f32
+                * self.settings.markdown_line_height.ratio().unwrap_or(1.6));
 
             content = content.child(
                 // Floating controls must be outside the scroll owner: their
@@ -464,21 +467,27 @@ impl Render for MarkdownPane {
                                 }
                                 match event.delta {
                                     ScrollDelta::Lines(delta)
-                                        if delta.y != 0.0 && delta.x == 0.0 && !cx.reduce_motion() =>
+                                        if delta.y != 0.0 && delta.x == 0.0 =>
                                     {
-                                        let pixel_y = event.delta.pixel_delta(window.line_height()).y;
+                                        let pixel_y = event.delta.pixel_delta(wheel_line_height).y;
                                         let handled = editor.update(cx, |ed, cx| {
-                                            ed.smooth_wheel_scroll(pixel_y, cx)
+                                            ed.instant_wheel_scroll(pixel_y, cx)
                                         });
                                         if handled {
                                             if let Some(pane) = pane.upgrade() {
-                                                pane.update(cx, |pane, cx| {
-                                                    if pane.block_menu_for.is_some_and(|m| m.indent_y.is_some()) {
-                                                        pane.block_menu_for = None;
-                                                    }
-                                                    pane.dismiss_link_hover(cx);
-                                                    pane.sync_active_heading(cx);
-                                                });
+                                                let needs_dismiss = {
+                                                    let p = pane.read(cx);
+                                                    p.block_menu_for.is_some_and(|m| m.indent_y.is_some())
+                                                        || p.link_hover.is_some()
+                                                };
+                                                if needs_dismiss {
+                                                    pane.update(cx, |pane, cx| {
+                                                        if pane.block_menu_for.is_some_and(|m| m.indent_y.is_some()) {
+                                                            pane.block_menu_for = None;
+                                                        }
+                                                        pane.dismiss_link_hover(cx);
+                                                    });
+                                                }
                                             }
                                             cx.stop_propagation();
                                         }
@@ -542,10 +551,8 @@ impl Render for MarkdownPane {
                         if pane.block_menu_for.is_some_and(|menu| menu.indent_y.is_some()) {
                             pane.block_menu_for = None;
                         }
-                        pane.dismiss_link_hover(cx);
-                        pane.sync_active_heading(cx);
-                        if !pane.source {
-                            cx.notify();
+                        if pane.link_hover.is_some() {
+                            pane.dismiss_link_hover(cx);
                         }
                     }))
                     .on_mouse_down(MouseButton::Left, cx.listener(|pane, ev: &MouseDownEvent, window, cx| {

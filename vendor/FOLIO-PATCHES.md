@@ -103,6 +103,11 @@
   - 在 `EditorRoot::paint` 的 `MouseMoveEvent` 分发前检查 `hitbox.is_hovered(window)` 与 `grip_hitbox.is_hovered(window)`，遮挡或移出时调用 `clear_hover` / `clear_inline_hover` 清除悬停状态并收回 `LinkHovered`（同步在 `MarkdownPane::set_visible(false)` 收起链接预览），防止设置弹窗等 `.occlude()` 遮罩上方误触底层 Markdown 链接预览。
 
 - **PDF 导出块边界定位修复**：在 `BlockEditor::document` 中为分页标记 `canvas` 补齐 `.top_0().left_0()`，避免绝对定位未锚定原点时按文档流静态位置向下偏移自身高度而破坏 `VectorPaint::Block` 分页边界。
+- **长文档零闪跳滚动锚定、启发式估高与极致跟手滚轮**：
+  - 在 `cull.rs` / `element.rs` 新增 `ContentTracked` 与布局前 `compute_anchor_delta`，当视口上方未测块首测或异步内容（公式/Mermaid/图片）撑高时，在 `EditorRoot::prepaint` 预绘制子元素前即同步补偿 `ScrollHandle.offset.y`、`ViewportGlide::shift` 与 `with_element_offset`，实现零 1 帧闪烁的滚动锚定；同时分离记录块间距 `gaps`，修复末尾渲染块高度单调不减缺陷。
+  - 在 `cull.rs` 实现按块类型与内容量的零分配启发式估高 `estimate_unit_height`（涵盖段落折行、标题层级、代码块行数、表格、32 项列表分块、公式与 Mermaid），替代固定 `28px`；`BlockEditor::render` 按当前帧 `scroll_handle.offset()` 实时推算 0 帧滞后视口，收窄方向性 overscan 并限制单帧新进入的未测块上限（每侧 12 块），同时放宽 `ProjectionCache` LRU 至 `448 / 320`。
+  - 在 `element.rs` 将 `with_live_surfaces` 改为 `Cow<'a, BlockNode>` 配合无分配 `block_needs_live_surface` 判定，纯正文/标题/列表滚动零深克隆；可见区不含代码/表格/原子/折叠块时跳过 `MarkdownExtensions` 克隆与表面注册。
+  - 在 `state.rs` 新增 `instant_wheel_scroll` 供宿主离散滚轮零缓动直驱（立即取消在途跳转滑行并在当帧落位），并优化 `visible_highlight_end_bounds` 跳过无高亮段落的临时 `Vec` 分配。
 
 ## `gpui-pre 0.3.15`
 

@@ -164,12 +164,14 @@ impl MermaidRenderer {
             if matches!(state.status, Status::Failed(_)) {
                 return div()
                     .child(chart)
-                    .child(status_element(&state.status, appearance.palette))
+                    .child(status_element(&state.status, appearance.palette, None))
                     .into_any_element();
             }
             return chart;
         }
-        status_element(&state.status, appearance.palette)
+        let pending_height = matches!(state.status, Status::Pending)
+            .then(|| estimate_mermaid_placeholder_height(&code.code(), appearance.font_scale));
+        status_element(&state.status, appearance.palette, pending_height)
     }
 
     pub fn retain_blocks(&mut self, ids: impl IntoIterator<Item = BlockId>) {
@@ -499,12 +501,45 @@ fn appearance(window: &Window) -> Appearance {
     }
 }
 
-fn status_element(status: &Status, palette: Palette) -> AnyElement {
+fn estimate_mermaid_placeholder_height(source: &str, font_scale: f32) -> f32 {
+    let mut lines = 0usize;
+    let mut horizontal = false;
+    for line in source.lines() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() || trimmed.starts_with("%%") {
+            continue;
+        }
+        if lines == 0 {
+            let upper = trimmed.to_ascii_uppercase();
+            horizontal = upper.contains(" LR") || upper.contains(" RL");
+        }
+        lines += 1;
+    }
+    let base = if horizontal {
+        (140.0 + (lines as f32) * 8.0).clamp(140.0, 240.0)
+    } else {
+        (160.0 + (lines as f32) * 14.0).clamp(160.0, 320.0)
+    };
+    (base * font_scale.clamp(0.85, 1.35)).clamp(140.0, MAX_PREVIEW_HEIGHT)
+}
+
+fn status_element(status: &Status, palette: Palette, pending_height: Option<f32>) -> AnyElement {
     match status {
-        Status::Pending => div()
-            .text_color(crate::theme::color(palette.muted))
-            .child(crate::i18n::media::MERMAID_PENDING.get())
-            .into_any_element(),
+        Status::Pending => {
+            let box_el = div()
+                .w_full()
+                .when_some(pending_height, |d, height| {
+                    d.h(px(height))
+                        .rounded(px(4.))
+                        .bg(crate::theme::color(palette.surface))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                })
+                .text_color(crate::theme::color(palette.muted))
+                .child(crate::i18n::media::MERMAID_PENDING.get());
+            box_el.into_any_element()
+        }
         Status::Empty => div()
             .text_color(crate::theme::color(palette.muted))
             .child(crate::i18n::media::MERMAID_EMPTY.get())
