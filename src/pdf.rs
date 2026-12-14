@@ -44,6 +44,7 @@ pub struct PdfPane {
     view: Option<Entity<PdfView>>,
     visible: bool,
     annotations: Vec<AnnotationItem>,
+    bookmarks: std::collections::BTreeSet<usize>,
     canvas_backlinks: Vec<crate::canvas::CanvasBacklink>,
     active_annotation: Option<(u64, Point<Pixels>)>,
     editing_note: bool,
@@ -132,6 +133,7 @@ impl PdfPane {
         cx: &mut Context<Self>,
     ) -> Self {
         let annotations = annotations::load_annotations(&path);
+        let bookmarks = annotations::load_pdf_bookmarks(&path).into_iter().collect();
         let md_extensions = crate::markdown::extensions::markdown_extensions(
             &math,
             MathDisplaySize::Ai,
@@ -183,6 +185,7 @@ impl PdfPane {
             view: None,
             visible: true,
             annotations,
+            bookmarks,
             canvas_backlinks: Vec::new(),
             active_annotation: None,
             editing_note: false,
@@ -337,8 +340,10 @@ impl PdfPane {
         let weak_clear = weak.clone();
         let weak_canvas = weak.clone();
         let weak_canvas_badge = weak.clone();
+        let weak_bookmark = weak.clone();
         let pending_jump = self.pending_jump_page;
         let highlights = self.build_highlights();
+        let bookmarks: Vec<usize> = self.bookmarks.iter().copied().collect();
         view.update(cx, |v, cx| {
             v.set_highlight_palette(palette, cx);
             v.set_on_create_annotation(Rc::new(
@@ -499,6 +504,25 @@ impl PdfPane {
                 });
             }));
             v.set_highlights(highlights, cx);
+            v.set_bookmarks(bookmarks, cx);
+            v.set_on_toggle_bookmark(Rc::new(move |page, bookmarked, window, cx| {
+                let weak = weak_bookmark.clone();
+                window.defer(cx, move |_window, cx| {
+                    if let Some(pane) = weak.upgrade() {
+                        pane.update(cx, |this, _cx| {
+                            if bookmarked {
+                                this.bookmarks.insert(page);
+                            } else {
+                                this.bookmarks.remove(&page);
+                            }
+                            let pages: Vec<usize> = this.bookmarks.iter().copied().collect();
+                            if let Err(err) = annotations::save_pdf_bookmarks(&this.path, &pages) {
+                                eprintln!("PDF bookmarks save failed: {err}");
+                            }
+                        });
+                    }
+                });
+            }));
             if let Some(page) = pending_jump {
                 v.flash_to_page(page, cx);
             }

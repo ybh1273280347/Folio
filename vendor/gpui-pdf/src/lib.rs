@@ -30,15 +30,20 @@
 //! # }
 //! ```
 
+use std::cell::{Cell, RefCell};
+use std::collections::BTreeSet;
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU8, Ordering};
+use std::time::{Duration, Instant};
 
 use gpui::{
-    AnyView, App, AppContext, BoxShadow, Context, Entity, EventEmitter, FocusHandle, FontWeight,
-    Hsla, InteractiveElement, IntoElement, KeyDownEvent, MouseButton, MouseDownEvent,
-    ParentElement, Render, RenderImage, ScrollHandle, SharedString, StatefulInteractiveElement,
-    Styled, Subscription, Window, div, hsla, img, point, prelude::FluentBuilder, px,
+    AnyView, App, AppContext, BorderStyle, Bounds, BoxShadow, Context, Corners, Entity,
+    EventEmitter, FocusHandle, FontWeight, Hsla, InteractiveElement, IntoElement, KeyDownEvent,
+    MouseButton, MouseDownEvent, ParentElement, Pixels, Render, RenderImage, ScrollHandle,
+    SharedString, StatefulInteractiveElement, Styled, Subscription, Window, canvas, div, hsla, img,
+    point, prelude::FluentBuilder, px, quad, size, transparent_black,
 };
 use gpui_kit::{assets::IconName, component::Icon};
 #[cfg(feature = "search")]
@@ -46,9 +51,6 @@ use gpui_kit::component::{
     Sizable,
     input::{Input, InputEvent, InputState},
 };
-// Only the forms layer maps field rects to window space.
-#[cfg(feature = "forms")]
-use gpui::{Bounds, Pixels};
 use hayro::hayro_interpret::InterpreterSettings;
 use hayro::hayro_syntax::{DecryptionError, LoadPdfError, Pdf};
 use image::{Frame, RgbaImage};
@@ -227,8 +229,10 @@ const PAGE_PAD_Y: f32 = 16.0;
 /// Width of the custom vertical scrollbar gutter (px). The thumb floats over the
 /// right edge of the viewport (overlay-style), so it doesn't shift the page column.
 const SCROLLBAR_W: f32 = 12.0;
-const THUMB_WIDTH: f32 = 96.0;
-const THUMB_ROW_HEIGHT: f32 = 126.0;
+const THUMB_WIDTH: f32 = 200.0;
+const THUMB_ROW_HEIGHT: f32 = 204.0;
+const OUTLINE_TAB_ANIMATION_DURATION: Duration = Duration::from_millis(250);
+static LAST_OUTLINE_MODE: AtomicU8 = AtomicU8::new(0);
 /// Minimum thumb height (px) so the scrollbar stays grabbable in very long PDFs.
 const MIN_THUMB_H: f32 = 32.0;
 /// Extra pages to keep rasterized above and below the visible range, so scrolling
@@ -390,11 +394,66 @@ pub enum FitMode {
 /// Active sub-view inside the unified left-hand PDF outline panel.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum OutlineMode {
-    /// Collapsible hierarchical PDF bookmark tree.
-    Directory,
-    /// Scrollable page thumbnail strip.
+    /// Scrollable page thumbnail strip ("全部页面").
     Thumbnails,
+    /// Bookmarked pages strip ("书签").
+    Bookmarks,
+    /// Collapsible hierarchical PDF outline tree ("文档大纲").
+    Directory,
 }
+
+impl OutlineMode {
+    fn from_stored(raw: u8) -> Self {
+        match raw {
+            1 => Self::Bookmarks,
+            2 => Self::Directory,
+            _ => Self::Thumbnails,
+        }
+    }
+
+    fn to_stored(self) -> u8 {
+        match self {
+            Self::Thumbnails => 0,
+            Self::Bookmarks => 1,
+            Self::Directory => 2,
+        }
+    }
+}
+
+/// Quintic smoothstep matching Folio's shared-element sliding selection indicator.
+fn smooth_selection_progress(progress: f32) -> f32 {
+    let t = progress.clamp(0.0, 1.0);
+    t * t * t * (t * (t * 6.0 - 15.0) + 10.0)
+}
+
+#[derive(Clone, Copy)]
+struct OutlineTabSelection {
+    selected: OutlineMode,
+    target: Bounds<Pixels>,
+    motion: Option<(Instant, Bounds<Pixels>)>,
+}
+
+impl OutlineTabSelection {
+    fn bounds_at(&self, now: Instant) -> Bounds<Pixels> {
+        let Some((started, from)) = self.motion else {
+            return self.target;
+        };
+        let progress = (now.duration_since(started).as_secs_f32()
+            / OUTLINE_TAB_ANIMATION_DURATION.as_secs_f32())
+        .min(1.0);
+        let eased = smooth_selection_progress(progress);
+        Bounds::new(
+            from.origin + (self.target.origin - from.origin) * eased,
+            size(
+                from.size.width + (self.target.size.width - from.size.width) * eased,
+                self.target.size.height,
+            ),
+        )
+    }
+}
+
+/// Callback invoked when the user toggles a bookmark on a 0-based page index.
+pub type ToggleBookmarkFn = Rc<dyn Fn(usize, bool, &mut Window, &mut App)>;
 
 #[derive(Clone, Debug)]
 struct PdfOutlineNode {
@@ -788,6 +847,13 @@ pub struct PdfView {
     thumbnail_loading: Vec<bool>,
     thumbnail_scroll: ScrollHandle,
     thumbnail_scrollbar_drag: Option<f32>,
+    /// Bookmarked 0-based page indices, persisted by the host.
+    bookmarks: BTreeSet<usize>,
+    on_toggle_bookmark: Option<ToggleBookmarkFn>,
+    bookmark_scroll: ScrollHandle,
+    bookmark_scrollbar_drag: Option<f32>,
+    /// Shared-element sliding indicator state for the 3-tab sidebar header.
+    outline_tab_selection: Rc<RefCell<Option<OutlineTabSelection>>>,
     document_generation: u64,
     scroll: ScrollHandle,
     /// While the scrollbar thumb is being dragged: the pointer's vertical offset (px)
@@ -1014,6 +1080,11 @@ impl PdfView {
             thumbnail_loading: Vec::new(),
             thumbnail_scroll: ScrollHandle::new(),
             thumbnail_scrollbar_drag: None,
+            bookmarks: BTreeSet::new(),
+            on_toggle_bookmark: None,
+            bookmark_scroll: ScrollHandle::new(),
+            bookmark_scrollbar_drag: None,
+            outline_tab_selection: Rc::default(),
             document_generation: 0,
             scroll: ScrollHandle::new(),
             scrollbar_drag: None,
@@ -1029,11 +1100,11 @@ impl PdfView {
             focus: cx.focus_handle(),
             outline: Vec::new(),
             outline_open: false,
-            outline_mode: OutlineMode::Directory,
+            outline_mode: OutlineMode::from_stored(LAST_OUTLINE_MODE.load(Ordering::Relaxed)),
             collapsed_outline: std::collections::BTreeSet::new(),
             toc_scroll: ScrollHandle::new(),
             toc_scrollbar_drag: None,
-            toc_width: 156.0,
+            toc_width: 196.0,
             toc_drag: None,
             links: Vec::new(),
             #[cfg(feature = "forms")]
@@ -2083,11 +2154,81 @@ impl PdfView {
         self.outline_open
     }
 
-    /// Toggle the unified left-hand outline panel (directory + thumbnails).
+    /// Set the bookmarked 0-based page indices from the host's persistent store.
+    pub fn set_bookmarks(
+        &mut self,
+        pages: impl IntoIterator<Item = usize>,
+        cx: &mut Context<Self>,
+    ) {
+        self.bookmarks = pages.into_iter().collect();
+        if self.thumbnails_visible() {
+            self.ensure_thumbnails(cx);
+        }
+        cx.notify();
+    }
+
+    /// Set the handler invoked when a page bookmark is toggled.
+    pub fn set_on_toggle_bookmark(&mut self, handler: ToggleBookmarkFn) {
+        self.on_toggle_bookmark = Some(handler);
+    }
+
+    /// Whether a 0-based page index is currently bookmarked.
+    pub fn is_page_bookmarked(&self, page: usize) -> bool {
+        self.bookmarks.contains(&page)
+    }
+
+    /// Toggle the bookmark on a 0-based page index and notify the host.
+    pub fn toggle_page_bookmark(
+        &mut self,
+        page: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if page >= self.dims.len() {
+            return;
+        }
+        let bookmarked = if self.bookmarks.remove(&page) {
+            false
+        } else {
+            self.bookmarks.insert(page);
+            true
+        };
+        if let Some(cb) = self.on_toggle_bookmark.clone() {
+            cb(page, bookmarked, window, cx);
+        }
+        if self.thumbnails_visible() {
+            self.ensure_thumbnails(cx);
+        }
+        cx.notify();
+    }
+
+    /// Toggle the bookmark on the currently visible page.
+    pub fn toggle_current_page_bookmark(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let page = self.current_page_index();
+        self.toggle_page_bookmark(page, window, cx);
+    }
+
+    /// Switch the active left sidebar view and remember the choice.
+    pub fn set_outline_mode(&mut self, mode: OutlineMode, cx: &mut Context<Self>) {
+        if self.outline_mode == mode {
+            return;
+        }
+        self.outline_mode = mode;
+        LAST_OUTLINE_MODE.store(mode.to_stored(), Ordering::Relaxed);
+        if self.thumbnails_visible() {
+            self.ensure_thumbnails(cx);
+        }
+        cx.notify();
+    }
+
+    /// Toggle the unified left-hand outline panel (pages, bookmarks, directory).
     pub fn toggle_outline(&mut self, cx: &mut Context<Self>) {
         self.outline_open = !self.outline_open;
-        if self.outline_open && !self.has_outline() {
-            self.outline_mode = OutlineMode::Thumbnails;
+        if self.outline_open {
+            self.outline_tab_selection.replace(None);
+            if self.thumbnails_visible() {
+                self.ensure_thumbnails(cx);
+            }
         }
         cx.notify();
     }
@@ -2104,11 +2245,7 @@ impl PdfView {
     }
 
     fn effective_outline_mode(&self) -> OutlineMode {
-        if self.has_outline() {
-            self.outline_mode
-        } else {
-            OutlineMode::Thumbnails
-        }
+        self.outline_mode
     }
 
     fn render_outline_nodes(
@@ -2245,20 +2382,44 @@ impl PdfView {
     }
 
     fn thumbnails_visible(&self) -> bool {
-        self.outline_open && self.effective_outline_mode() == OutlineMode::Thumbnails
+        self.outline_open
+            && matches!(
+                self.effective_outline_mode(),
+                OutlineMode::Thumbnails | OutlineMode::Bookmarks
+            )
     }
 
     fn ensure_thumbnails(&mut self, cx: &mut Context<Self>) {
         if !self.thumbnails_visible() || self.dims.is_empty() || self.pdf.is_none() {
             return;
         }
-        let offset = f32::from(-self.thumbnail_scroll.offset().y).max(0.0);
-        let viewport_h = f32::from(self.thumbnail_scroll.bounds().size.height).max(500.0);
-        let start = ((offset / THUMB_ROW_HEIGHT) as usize).saturating_sub(2);
-        let end =
-            (((offset + viewport_h) / THUMB_ROW_HEIGHT).ceil() as usize + 2).min(self.dims.len());
+        let wanted: BTreeSet<usize> = match self.effective_outline_mode() {
+            OutlineMode::Thumbnails => {
+                let offset = f32::from(-self.thumbnail_scroll.offset().y).max(0.0);
+                let viewport_h = f32::from(self.thumbnail_scroll.bounds().size.height).max(500.0);
+                let start = ((offset / THUMB_ROW_HEIGHT) as usize).saturating_sub(2);
+                let end = (((offset + viewport_h) / THUMB_ROW_HEIGHT).ceil() as usize + 2)
+                    .min(self.dims.len());
+                (start..end).collect()
+            }
+            OutlineMode::Bookmarks => {
+                let bookmarked: Vec<usize> = self
+                    .bookmarks
+                    .iter()
+                    .copied()
+                    .filter(|&page| page < self.dims.len())
+                    .collect();
+                let offset = f32::from(-self.bookmark_scroll.offset().y).max(0.0);
+                let viewport_h = f32::from(self.bookmark_scroll.bounds().size.height).max(500.0);
+                let start = ((offset / THUMB_ROW_HEIGHT) as usize).saturating_sub(2);
+                let end = (((offset + viewport_h) / THUMB_ROW_HEIGHT).ceil() as usize + 2)
+                    .min(bookmarked.len());
+                bookmarked[start.min(end)..end].iter().copied().collect()
+            }
+            OutlineMode::Directory => return,
+        };
         for (index, image) in self.thumbnails.iter_mut().enumerate() {
-            if !(start..end).contains(&index) {
+            if !wanted.contains(&index) {
                 if let Some(image) = image.take() {
                     self.pending_drops.push(image);
                 }
@@ -2270,7 +2431,7 @@ impl PdfView {
             .expect("loaded PDF has a document")
             .clone();
         let generation = self.document_generation;
-        for index in start..end {
+        for index in wanted {
             if self.thumbnails[index].is_some() || self.thumbnail_loading[index] {
                 continue;
             }
@@ -2297,6 +2458,135 @@ impl PdfView {
             })
             .detach();
         }
+    }
+
+    fn render_thumbnail_card(
+        &self,
+        id_prefix: &'static str,
+        index: usize,
+        current: usize,
+        style: PdfStyle,
+        cx: &mut Context<Self>,
+    ) -> gpui::AnyElement {
+        let (width, height) = self.dims[index];
+        let max_w = (self.toc_width - 32.0).clamp(124.0, 172.0);
+        let max_h = THUMB_ROW_HEIGHT - 16.0;
+        let scale = (max_w / width.max(1.0)).min(max_h / height.max(1.0));
+        let thumb_w = width * scale;
+        let thumb_h = height * scale;
+        let page = self.thumbnails[index].clone();
+        let is_current = index == current;
+        let is_bookmarked = self.bookmarks.contains(&index);
+        let group_name = SharedString::from(format!("{id_prefix}-group-{index}"));
+        let badge_bg = Hsla {
+            a: if style.is_dark { 0.86 } else { 0.90 },
+            ..style.surface
+        };
+        let bookmark_btn = div()
+            .id(SharedString::from(format!("{id_prefix}-bm-{index}")))
+            .absolute()
+            .top(px(5.0))
+            .right(px(5.0))
+            .size(px(24.0))
+            .rounded(px(6.0))
+            .flex()
+            .items_center()
+            .justify_center()
+            .cursor_pointer()
+            .when(is_bookmarked, |btn| {
+                btn.bg(badge_bg)
+                    .border_1()
+                    .border_color(Hsla { a: 0.35, ..style.accent })
+                    .text_color(style.accent)
+                    .hover(move |s| s.bg(style.accent_tint()))
+            })
+            .when(!is_bookmarked, |btn| {
+                btn.opacity(0.0)
+                    .group_hover(group_name.clone(), |s| s.opacity(1.0))
+                    .bg(badge_bg)
+                    .border_1()
+                    .border_color(style.border)
+                    .text_color(style.header_muted)
+                    .hover(move |s| {
+                        s.text_color(style.accent)
+                            .border_color(Hsla { a: 0.4, ..style.accent })
+                    })
+            })
+            .child(Icon::new(IconName::Bookmark).size(px(13.0)))
+            .tooltip(self.tip(if is_bookmarked { "取消书签" } else { "添加书签" }))
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .on_click(cx.listener(move |this, _, window, cx| {
+                cx.stop_propagation();
+                this.toggle_page_bookmark(index, window, cx);
+            }));
+
+        let page_badge = div()
+            .absolute()
+            .left(px(6.0))
+            .bottom(px(5.0))
+            .px(px(6.0))
+            .py(px(1.5))
+            .rounded(px(4.0))
+            .bg(badge_bg)
+            .text_size(px(11.0))
+            .font_weight(if is_current {
+                FontWeight::SEMIBOLD
+            } else {
+                FontWeight::MEDIUM
+            })
+            .text_color(if is_current {
+                style.accent
+            } else {
+                style.header_muted
+            })
+            .child(format!("{}", index + 1));
+
+        let card_content = match page {
+            Some(page) => img(page).w(px(thumb_w)).h(px(thumb_h)).into_any_element(),
+            None => div()
+                .w(px(thumb_w))
+                .h(px(thumb_h))
+                .flex()
+                .items_center()
+                .justify_center()
+                .bg(style.placeholder_bg)
+                .text_color(style.placeholder_fg)
+                .child("…")
+                .into_any_element(),
+        };
+
+        div()
+            .id(SharedString::from(format!("{id_prefix}-{index}")))
+            .group(group_name)
+            .w_full()
+            .h(px(THUMB_ROW_HEIGHT))
+            .flex_shrink_0()
+            .flex()
+            .items_center()
+            .justify_center()
+            .cursor_pointer()
+            .child(
+                div()
+                    .relative()
+                    .w(px(thumb_w))
+                    .h(px(thumb_h))
+                    .rounded(px(6.0))
+                    .when(is_current, |card| {
+                        card.border_2().border_color(style.accent)
+                    })
+                    .when(!is_current, |card| {
+                        card.border_1()
+                            .border_color(style.border)
+                            .hover(move |s| s.border_color(Hsla { a: 0.5, ..style.accent }))
+                    })
+                    .shadow(style.page_shadow())
+                    .overflow_hidden()
+                    .child(card_content)
+                    .child(bookmark_btn)
+                    .child(page_badge),
+            )
+            .on_click(cx.listener(move |this, _, _window, cx| this.go_to_page(index, cx)))
+            .into_any_element()
     }
 
     /// Whether the document has an outline (bookmarks) to show.
@@ -3467,7 +3757,27 @@ impl Render for PdfView {
                             .rounded(px(5.0))
                             .on_click(cx.listener(|this, _, _window, cx| this.next_page(cx)))
                             .tooltip(self.tip("下一页 (PageDown)")),
-                    ),
+                    )
+                    .child({
+                        let bookmarked = !self.dims.is_empty() && self.is_page_bookmarked(current);
+                        self.icon_control("pdf-toggle-bookmark", IconName::Bookmark, bookmarked)
+                            .size(px(22.0))
+                            .rounded(px(5.0))
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.toggle_current_page_bookmark(window, cx)
+                            }))
+                            .tooltip(self.tip(if bookmarked {
+                                if cfg!(target_os = "macos") {
+                                    "取消当前页书签 (⌘D)"
+                                } else {
+                                    "取消当前页书签 (Ctrl+D)"
+                                }
+                            } else if cfg!(target_os = "macos") {
+                                "收藏当前页书签 (⌘D)"
+                            } else {
+                                "收藏当前页书签 (Ctrl+D)"
+                            }))
+                    }),
             )
             .child(capsule_sep())
             .child(
@@ -3631,6 +3941,11 @@ impl Render for PdfView {
                 if secondary && ev.keystroke.modifiers.alt && key == "g" {
                     this.page_input.get_or_insert_with(String::new);
                     cx.notify();
+                    return;
+                }
+                // ⌘D / Ctrl+D: toggle bookmark on current page.
+                if secondary && !ev.keystroke.modifiers.alt && !ev.keystroke.modifiers.shift && key == "d" {
+                    this.toggle_current_page_bookmark(window, cx);
                     return;
                 }
                 #[cfg(feature = "search")]
@@ -3982,118 +4297,73 @@ impl Render for PdfView {
             })
         };
 
-        // Unified left-hand Markdown-style Outline panel with dual view toggle:
-        // Directory (collapsible hierarchical tree) and Thumbnails, animated with the
-        // same 200ms ease-out-cubic slide + width clip as Folio's Markdown outline.
+        // Unified left-hand navigation panel with 3-tab icon bar ("全部页面" / "书签" / "文档大纲")
+        // and a shared-element sliding bottom indicator matching Folio's tab/project bars.
         let outline_mode = self.effective_outline_mode();
         let has_outline = self.has_outline();
         let outline_panel = outline_rendered.then(|| {
             let body: gpui::AnyElement = match outline_mode {
                 OutlineMode::Directory => {
-                    let tree = build_outline_tree(&self.outline);
-                    let active_index = self
-                        .outline
-                        .iter()
-                        .enumerate()
-                        .rfind(|(_, item)| item.page.is_some_and(|p| p <= current))
-                        .map(|(i, _)| i);
-                    let nodes = self.render_outline_nodes(&tree, 0, active_index, style, cx);
-                    let toc_scrollbar = self.render_overlay_scrollbar(
-                        "pdf-toc-scrollbar-thumb",
-                        &style,
-                        TocScrollbarDrag,
-                        self.toc_scroll.clone(),
-                        |this| this.toc_scrollbar_drag,
-                        |this, v| this.toc_scrollbar_drag = v,
-                        None,
-                        cx,
-                    );
-                    div()
-                        .relative()
-                        .flex_1()
-                        .min_h_0()
-                        .child(
-                            div()
-                                .id("pdf-toc")
-                                .size_full()
-                                .overflow_y_scroll()
-                                .track_scroll(&self.toc_scroll)
-                                .on_scroll(cx.listener(|_this, _event, _window, cx| {
-                                    cx.notify();
-                                }))
-                                .px(px(8.0))
-                                .py(px(6.0))
-                                .flex()
-                                .flex_col()
-                                .gap(px(1.0))
-                                .children(nodes),
-                        )
-                        .children(toc_scrollbar)
-                        .into_any_element()
+                    if !has_outline {
+                        div()
+                            .flex_1()
+                            .min_h_0()
+                            .flex()
+                            .flex_col()
+                            .items_center()
+                            .justify_center()
+                            .gap(px(8.0))
+                            .px(px(16.0))
+                            .text_color(style.header_muted)
+                            .child(Icon::new(IconName::ListTree).size(px(22.0)).opacity(0.45))
+                            .child(div().text_size(px(12.0)).child("当前文档无目录"))
+                            .into_any_element()
+                    } else {
+                        let tree = build_outline_tree(&self.outline);
+                        let active_index = self
+                            .outline
+                            .iter()
+                            .enumerate()
+                            .rfind(|(_, item)| item.page.is_some_and(|p| p <= current))
+                            .map(|(i, _)| i);
+                        let nodes = self.render_outline_nodes(&tree, 0, active_index, style, cx);
+                        let toc_scrollbar = self.render_overlay_scrollbar(
+                            "pdf-toc-scrollbar-thumb",
+                            &style,
+                            TocScrollbarDrag,
+                            self.toc_scroll.clone(),
+                            |this| this.toc_scrollbar_drag,
+                            |this, v| this.toc_scrollbar_drag = v,
+                            None,
+                            cx,
+                        );
+                        div()
+                            .relative()
+                            .flex_1()
+                            .min_h_0()
+                            .child(
+                                div()
+                                    .id("pdf-toc")
+                                    .size_full()
+                                    .overflow_y_scroll()
+                                    .track_scroll(&self.toc_scroll)
+                                    .on_scroll(cx.listener(|_this, _event, _window, cx| {
+                                        cx.notify();
+                                    }))
+                                    .px(px(8.0))
+                                    .py(px(6.0))
+                                    .flex()
+                                    .flex_col()
+                                    .gap(px(1.0))
+                                    .children(nodes),
+                            )
+                            .children(toc_scrollbar)
+                            .into_any_element()
+                    }
                 }
                 OutlineMode::Thumbnails => {
                     let rows = (0..total)
-                        .map(|index| {
-                            let (width, height) = self.dims[index];
-                            let scale = (128.0 / width).min(116.0 / height);
-                            let thumb_w = width * scale;
-                            let thumb_h = height * scale;
-                            let page = self.thumbnails[index].clone();
-                            let is_current = index == current;
-                            div()
-                                .id(SharedString::from(format!("pdf-thumb-{index}")))
-                                .w_full()
-                                .h(px(THUMB_ROW_HEIGHT))
-                                .flex_shrink_0()
-                                .flex()
-                                .flex_col()
-                                .items_center()
-                                .justify_center()
-                                .gap(px(4.0))
-                                .rounded(px(6.0))
-                                .cursor_pointer()
-                                .when(is_current, |row| row.bg(style.hover))
-                                .hover(|row| row.bg(style.hover))
-                                .child(match page {
-                                    Some(page) => div()
-                                        .w(px(thumb_w))
-                                        .h(px(thumb_h))
-                                        .rounded(px(2.0))
-                                        .border_1()
-                                        .border_color(if is_current {
-                                            style.accent
-                                        } else {
-                                            style.border
-                                        })
-                                        .overflow_hidden()
-                                        .child(img(page).w(px(thumb_w)).h(px(thumb_h)))
-                                        .into_any_element(),
-                                    None => div()
-                                        .w(px(thumb_w))
-                                        .h(px(thumb_h))
-                                        .rounded(px(2.0))
-                                        .flex()
-                                        .items_center()
-                                        .justify_center()
-                                        .bg(style.placeholder_bg)
-                                        .text_color(style.placeholder_fg)
-                                        .child("…")
-                                        .into_any_element(),
-                                })
-                                .child(
-                                    div()
-                                        .text_size(px(11.0))
-                                        .text_color(if is_current {
-                                            style.header_fg
-                                        } else {
-                                            style.header_muted
-                                        })
-                                        .child(format!("{}", index + 1)),
-                                )
-                                .on_click(cx.listener(move |this, _, _window, cx| {
-                                    this.go_to_page(index, cx)
-                                }))
-                        })
+                        .map(|index| self.render_thumbnail_card("pdf-thumb", index, current, style, cx))
                         .collect::<Vec<_>>();
                     let thumbnail_scrollbar = self.render_overlay_scrollbar(
                         "pdf-thumbnail-scrollbar-thumb",
@@ -4116,7 +4386,7 @@ impl Render for PdfView {
                                 .overflow_y_scroll()
                                 .track_scroll(&self.thumbnail_scroll)
                                 .px(px(8.0))
-                                .py(px(6.0))
+                                .py(px(8.0))
                                 .on_scroll(cx.listener(|this, _event, _window, cx| {
                                     this.ensure_thumbnails(cx);
                                     cx.notify();
@@ -4126,59 +4396,219 @@ impl Render for PdfView {
                         .children(thumbnail_scrollbar)
                         .into_any_element()
                 }
+                OutlineMode::Bookmarks => {
+                    let bookmarked_pages: Vec<usize> = self
+                        .bookmarks
+                        .iter()
+                        .copied()
+                        .filter(|&page| page < total)
+                        .collect();
+                    if bookmarked_pages.is_empty() {
+                        div()
+                            .flex_1()
+                            .min_h_0()
+                            .flex()
+                            .flex_col()
+                            .items_center()
+                            .justify_center()
+                            .gap(px(8.0))
+                            .px(px(16.0))
+                            .text_color(style.header_muted)
+                            .child(Icon::new(IconName::Bookmark).size(px(22.0)).opacity(0.45))
+                            .child(div().text_size(px(12.0)).child("暂无书签"))
+                            .into_any_element()
+                    } else {
+                        let rows = bookmarked_pages
+                            .into_iter()
+                            .map(|index| {
+                                self.render_thumbnail_card("pdf-bm", index, current, style, cx)
+                            })
+                            .collect::<Vec<_>>();
+                        let bookmark_scrollbar = self.render_overlay_scrollbar(
+                            "pdf-bookmark-scrollbar-thumb",
+                            &style,
+                            ThumbnailScrollbarDrag,
+                            self.bookmark_scroll.clone(),
+                            |this| this.bookmark_scrollbar_drag,
+                            |this, v| this.bookmark_scrollbar_drag = v,
+                            Some(|this, cx| this.ensure_thumbnails(cx)),
+                            cx,
+                        );
+                        div()
+                            .relative()
+                            .flex_1()
+                            .min_h_0()
+                            .child(
+                                div()
+                                    .id("pdf-bookmark-scroll")
+                                    .size_full()
+                                    .overflow_y_scroll()
+                                    .track_scroll(&self.bookmark_scroll)
+                                    .px(px(8.0))
+                                    .py(px(8.0))
+                                    .on_scroll(cx.listener(|this, _event, _window, cx| {
+                                        this.ensure_thumbnails(cx);
+                                        cx.notify();
+                                    }))
+                                    .children(rows),
+                            )
+                            .children(bookmark_scrollbar)
+                            .into_any_element()
+                    }
+                }
+            };
+
+            let selected_tab_bounds = Rc::new(Cell::new(Bounds::default()));
+            let indicator_layer = {
+                let selected_tab_bounds = selected_tab_bounds.clone();
+                let selection = self.outline_tab_selection.clone();
+                let accent = style.accent;
+                canvas(
+                    |_, _, _| (),
+                    move |row, _, window, _cx| {
+                        let raw = selected_tab_bounds.get();
+                        if f32::from(raw.size.width) <= 0.0 {
+                            return;
+                        }
+                        let bar_w = (f32::from(raw.size.width) * 0.46).clamp(24.0, 36.0);
+                        let bar_h = 2.5_f32;
+                        let local_x = f32::from(raw.origin.x - row.origin.x)
+                            + (f32::from(raw.size.width) - bar_w) * 0.5;
+                        let local_y = (f32::from(row.size.height) - bar_h).max(0.0);
+                        let target = Bounds::new(point(px(local_x), px(local_y)), size(px(bar_w), px(bar_h)));
+                        let now = Instant::now();
+                        let mut state = selection.borrow_mut();
+                        let motion = state.as_ref().and_then(|previous| {
+                            if previous.selected != outline_mode {
+                                Some((now, previous.bounds_at(now)))
+                            } else if previous.target == target {
+                                previous.motion.filter(|(started, _)| {
+                                    now.duration_since(*started) < OUTLINE_TAB_ANIMATION_DURATION
+                                })
+                            } else {
+                                None
+                            }
+                        });
+                        let next = OutlineTabSelection {
+                            selected: outline_mode,
+                            target,
+                            motion,
+                        };
+                        let mut bounds = next.bounds_at(now);
+                        bounds.origin += row.origin;
+                        if next.motion.is_some() {
+                            window.request_animation_frame();
+                        }
+                        *state = Some(next);
+                        window.paint_quad(quad(
+                            bounds,
+                            Corners::all(px(1.5)),
+                            accent,
+                            px(0.0),
+                            transparent_black(),
+                            BorderStyle::Solid,
+                        ));
+                    },
+                )
+                .absolute()
+                .inset_0()
+            };
+
+            let make_tab = |id: &'static str,
+                            icon: IconName,
+                            mode: OutlineMode,
+                            tip_text: &'static str,
+                            cx: &mut Context<Self>| {
+                let active = outline_mode == mode;
+                let selected_tab_bounds = selected_tab_bounds.clone();
+                div()
+                    .id(id)
+                    .relative()
+                    .flex_1()
+                    .h_full()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .cursor_pointer()
+                    .text_color(if active {
+                        style.accent
+                    } else {
+                        style.header_muted
+                    })
+                    .hover(move |s| {
+                        s.text_color(if active {
+                            style.accent
+                        } else {
+                            style.header_fg
+                        })
+                    })
+                    .when(active, |tab| {
+                        tab.child(
+                            canvas(
+                                move |bounds, _, _| selected_tab_bounds.set(bounds),
+                                |_, _, _, _| {},
+                            )
+                            .absolute()
+                            .inset_0(),
+                        )
+                    })
+                    .child(Icon::new(icon).size(px(16.0)))
+                    .tooltip(self.tip(tip_text))
+                    .on_click(cx.listener(move |this, _, _window, cx| {
+                        this.set_outline_mode(mode, cx);
+                    }))
             };
 
             let header = div()
-                .h(px(38.0))
                 .flex_shrink_0()
                 .flex()
-                .items_center()
-                .justify_between()
-                .px(px(12.0))
+                .flex_col()
                 .child(
                     div()
-                        .text_size(px(12.5))
-                        .font_weight(FontWeight::MEDIUM)
-                        .text_color(style.header_muted)
-                        .child(match outline_mode {
-                            OutlineMode::Directory => "文档大纲",
-                            OutlineMode::Thumbnails => "页面缩略图",
-                        }),
+                        .h(px(36.0))
+                        .px(px(14.0))
+                        .flex()
+                        .items_center()
+                        .child(
+                            div()
+                                .text_size(px(13.5))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(style.header_fg)
+                                .child("全部页面"),
+                        ),
                 )
-                .when(has_outline, |h| {
-                    h.child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap(px(2.0))
-                            .child(
-                                self.icon_control(
-                                    "pdf-outline-view-dir",
-                                    IconName::ListTree,
-                                    outline_mode == OutlineMode::Directory,
-                                )
-                                .size(px(24.0))
-                                .on_click(cx.listener(|this, _, _window, cx| {
-                                    this.outline_mode = OutlineMode::Directory;
-                                    cx.notify();
-                                }))
-                                .tooltip(self.tip("目录大纲")),
-                            )
-                            .child(
-                                self.icon_control(
-                                    "pdf-outline-view-thumbs",
-                                    IconName::Images,
-                                    outline_mode == OutlineMode::Thumbnails,
-                                )
-                                .size(px(24.0))
-                                .on_click(cx.listener(|this, _, _window, cx| {
-                                    this.outline_mode = OutlineMode::Thumbnails;
-                                    cx.notify();
-                                }))
-                                .tooltip(self.tip("页面缩略图")),
-                            ),
-                    )
-                });
+                .child(
+                    div()
+                        .relative()
+                        .h(px(34.0))
+                        .px(px(8.0))
+                        .flex()
+                        .items_center()
+                        .border_b_1()
+                        .border_color(style.border)
+                        .child(make_tab(
+                            "pdf-outline-view-thumbs",
+                            IconName::LayoutGrid,
+                            OutlineMode::Thumbnails,
+                            "全部页面",
+                            cx,
+                        ))
+                        .child(make_tab(
+                            "pdf-outline-view-bookmarks",
+                            IconName::Bookmark,
+                            OutlineMode::Bookmarks,
+                            "书签",
+                            cx,
+                        ))
+                        .child(make_tab(
+                            "pdf-outline-view-dir",
+                            IconName::ListTree,
+                            OutlineMode::Directory,
+                            "文档大纲",
+                            cx,
+                        ))
+                        .child(indicator_layer),
+                );
 
             let panel_w = self.toc_width;
             let inner_panel = div()
@@ -4238,7 +4668,8 @@ impl Render for PdfView {
                     |this, e: &gpui::DragMoveEvent<TocResizeDrag>, _window, cx| {
                         if let Some((start_x, start_w)) = this.toc_drag {
                             let delta = f32::from(e.event.position.x) - start_x;
-                            this.toc_width = (start_w + delta).clamp(140.0, 420.0);
+                            this.toc_width = (start_w + delta).clamp(168.0, 420.0);
+                            this.outline_tab_selection.replace(None);
                             cx.notify();
                         }
                     },

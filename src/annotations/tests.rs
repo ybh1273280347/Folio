@@ -97,6 +97,31 @@ fn annotation_relocation_preserves_other_files_in_the_sidecar() {
 }
 
 #[test]
+fn pdf_bookmarks_roundtrip_and_relocate_across_directories() {
+    let dir = tempfile::tempdir().unwrap();
+    let sub = dir.path().join("archive");
+    std::fs::create_dir_all(&sub).unwrap();
+    let source = dir.path().join("paper.pdf");
+    let renamed = dir.path().join("paper-v2.pdf");
+    let moved = sub.join("paper-v2.pdf");
+    let sibling = dir.path().join("other.pdf");
+
+    annotations::save_pdf_bookmarks(&source, &[10, 2, 10, 0]).unwrap();
+    annotations::save_pdf_bookmarks(&sibling, &[3]).unwrap();
+    assert_eq!(annotations::load_pdf_bookmarks(&source), vec![0, 2, 10]);
+
+    annotations::relocate_annotations(&source, &renamed).unwrap();
+    assert!(annotations::load_pdf_bookmarks(&source).is_empty());
+    assert_eq!(annotations::load_pdf_bookmarks(&renamed), vec![0, 2, 10]);
+    assert_eq!(annotations::load_pdf_bookmarks(&sibling), vec![3]);
+
+    annotations::relocate_annotations(&renamed, &moved).unwrap();
+    assert!(annotations::load_pdf_bookmarks(&renamed).is_empty());
+    assert_eq!(annotations::load_pdf_bookmarks(&moved), vec![0, 2, 10]);
+    assert_eq!(annotations::load_pdf_bookmarks(&sibling), vec![3]);
+}
+
+#[test]
 fn annotation_damaged_store_is_reported_without_overwriting_it() {
     let dir = tempfile::tempdir().unwrap();
     let file = dir.path().join("note.md");

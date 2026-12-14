@@ -5,7 +5,10 @@ mod sidecar;
 mod tests;
 pub mod ui;
 
-pub use sidecar::{annotations_store_path, load_annotations, relocate_annotations, save_annotations, try_load_annotations};
+pub use sidecar::{
+    annotations_store_path, load_annotations, load_pdf_bookmarks, relocate_annotations,
+    save_annotations, save_pdf_bookmarks, try_load_annotations,
+};
 
 use crate::files;
 use gpui_kit::base::text::MarkdownExtensions;

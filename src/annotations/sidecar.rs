@@ -2,12 +2,105 @@
 
 use super::AnnotationItem;
 use crate::storage::{read_json, write_json};
+use serde::{Deserialize, Serialize};
 use std::{io, path::{Path, PathBuf}};
+
+#[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+struct PdfBookmarkRecord {
+    file: String,
+    pages: Vec<usize>,
+}
+
+fn is_pdf_path(path: &Path) -> bool {
+    path.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("pdf"))
+}
+
+pub fn pdf_bookmarks_store_path(target_file: &Path) -> PathBuf {
+    target_file
+        .parent()
+        .unwrap_or_else(|| Path::new("."))
+        .join(".folio")
+        .join("pdf-bookmarks.json")
+}
+
+fn normalize_bookmark_pages(pages: &[usize]) -> Vec<usize> {
+    let mut normalized = pages.to_vec();
+    normalized.sort_unstable();
+    normalized.dedup();
+    normalized
+}
+
+pub fn load_pdf_bookmarks(target_file: &Path) -> Vec<usize> {
+    let store = pdf_bookmarks_store_path(target_file);
+    let fname = target_file
+        .file_name()
+        .map(|s| s.to_string_lossy().to_string())
+        .unwrap_or_default();
+    let all: Vec<PdfBookmarkRecord> = read_json(&store).unwrap_or_default();
+    all.into_iter()
+        .find(|item| item.file == fname)
+        .map(|item| normalize_bookmark_pages(&item.pages))
+        .unwrap_or_default()
+}
+
+pub fn save_pdf_bookmarks(target_file: &Path, pages: &[usize]) -> io::Result<()> {
+    let store = pdf_bookmarks_store_path(target_file);
+    let fname = target_file
+        .file_name()
+        .map(|s| s.to_string_lossy().to_string())
+        .unwrap_or_default();
+    let normalized = normalize_bookmark_pages(pages);
+    if normalized.is_empty() && !store.exists() {
+        return Ok(());
+    }
+    let mut all: Vec<PdfBookmarkRecord> = read_json(&store)?;
+    all.retain(|item| item.file != fname);
+    if !normalized.is_empty() {
+        all.push(PdfBookmarkRecord { file: fname, pages: normalized });
+    }
+    write_json(&store, &all)
+}
+
+fn relocate_pdf_bookmarks(source: &Path, target: &Path) -> io::Result<()> {
+    if !is_pdf_path(source) {
+        return Ok(());
+    }
+    let store = pdf_bookmarks_store_path(source);
+    if !store.exists() {
+        return Ok(());
+    }
+    let old = source.file_name().expect("source file name").to_string_lossy();
+    let new = target.file_name().expect("target file name").to_string_lossy();
+    let mut entries: Vec<PdfBookmarkRecord> = read_json(&store)?;
+    if !entries.iter().any(|item| item.file == old) {
+        return Ok(());
+    }
+    if store == pdf_bookmarks_store_path(target) {
+        entries.retain(|item| item.file != new);
+        for item in entries.iter_mut().filter(|item| item.file == old) {
+            item.file = new.to_string();
+        }
+        write_json(&store, &entries)
+    } else {
+        let mut moved_pages = Vec::new();
+        let mut remaining = Vec::with_capacity(entries.len());
+        for entry in entries {
+            if entry.file == old {
+                moved_pages.extend(entry.pages);
+            } else {
+                remaining.push(entry);
+            }
+        }
+        save_pdf_bookmarks(target, &moved_pages)?;
+        write_json(&store, &remaining)
+    }
+}
 
 pub fn annotations_store_path(target_file: &Path) -> PathBuf {
     // PDF marks have independent color and note lifecycles. Old PDF records
     // stay in the original sidecar, which Markdown continues to use.
-    let filename = if target_file.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("pdf")) {
+    let filename = if is_pdf_path(target_file) {
         "pdf-marks.json"
     } else {
         "annotations.json"
@@ -51,6 +144,7 @@ pub fn save_annotations(target_file: &Path, items: &[AnnotationItem]) -> io::Res
 }
 
 pub fn relocate_annotations(source: &Path, target: &Path) -> io::Result<()> {
+    relocate_pdf_bookmarks(source, target)?;
     let store = annotations_store_path(source);
     let old = source.file_name().expect("source file name").to_string_lossy();
     let new = target.file_name().expect("target file name").to_string_lossy();
