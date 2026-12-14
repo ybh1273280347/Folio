@@ -334,7 +334,7 @@ fn details_tags(source: &str) -> Result<Vec<(usize, usize, DetailsTag)>, SharedS
     let mut options = ::markdown::ParseOptions::gfm();
     options.constructs.math_text = true;
     options.constructs.math_flow = true;
-    let ast = gpui_kit::base::text::editor_host::parse_mdast(source, &options)?;
+    let ast = ::markdown::to_mdast(source, &options).map_err(|error| error.to_string())?;
     let mut ranges = Vec::new();
     visit(&ast, &mut ranges);
     let mut tags = Vec::new();

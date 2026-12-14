@@ -38,18 +38,8 @@ pub(crate) fn paragraph_with_image_override(
     image_override: Option<ImageResizeOverride>,
 ) -> Paragraph {
     let mut paragraph = Paragraph::default();
-    let mut backgrounds: Vec<(std::ops::Range<usize>, gpui::Hsla)> = Vec::new();
     for (range, mark, atom) in inline.pieces() {
-        let mut mark = mark.clone();
-        if let Some(color) = mark.highlight.take() {
-            if let Some((previous, previous_color)) = backgrounds.last_mut()
-                && *previous_color == color && previous.end == range.start
-            {
-                previous.end = range.end;
-            } else {
-                backgrounds.push((range.clone(), color));
-            }
-        }
+        let mark = mark.clone();
         match atom {
             Some(InlineAtom::Image(image)) if placeholders => {
                 paragraph.push(image_placeholder(image).marks(vec![(0..1, mark)]))
@@ -78,7 +68,7 @@ pub(crate) fn paragraph_with_image_override(
             }
         }
     }
-    paragraph.with_leaf_key_and_mark_backgrounds(id.as_u64(), backgrounds)
+    paragraph.with_leaf_key(id.as_u64())
 }
 
 /// An image atom shown as its alt text, never loading the image. It is a
@@ -251,6 +241,8 @@ impl NodeCache {
         Some(match &entry.kind {
             BlockKindData::Root => BlockNode::Root {
                 children: children(self),
+                align: None,
+                indent: false,
                 span: None,
             },
             BlockKindData::Paragraph => BlockNode::Paragraph(inline()),
@@ -275,6 +267,8 @@ impl NodeCache {
             },
             BlockKindData::Fold { .. } => BlockNode::Root {
                 children: children(self),
+                align: None,
+                indent: false,
                 span: None,
             },
             BlockKindData::FootnoteSection => BlockNode::List {

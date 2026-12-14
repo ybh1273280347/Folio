@@ -66,10 +66,9 @@ required-features = ["forms"]
 
 [dependencies.gpui]
 version = "0.3"
-package = "gpui-pre"
 
 [dependencies.gpui-kit]
-version = "0.12.0"
+version = "1.0.0"
 default-features = false
 features = ["gpui-pre", "component", "assets"]
 

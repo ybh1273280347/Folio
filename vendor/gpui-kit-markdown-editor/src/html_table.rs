@@ -7,7 +7,7 @@ use std::{
 };
 
 use gpui::{
-    AnyElement, App, AvailableSpace, Axis, Bounds, Div, Element, ElementId, FontWeight,
+    AnyElement, App, AvailableSpace, Axis, Bounds, ContentMask, Div, Element, ElementId, FontWeight,
     GlobalElementId, InspectorElementId, InteractiveElement as _, IntoElement as _, LayoutId,
     ParentElement as _, Pixels, ScrollHandle, StatefulInteractiveElement as _, Styled as _,
     TextAlign, Window, canvas, div, px, size,
@@ -537,7 +537,7 @@ fn render_grid(
             grid.children(ranges.into_iter().map(|rows| {
                 canvas(
                     |_, _, _| (),
-                    |bounds, (), window, _| window.vector_block(bounds),
+                    |_, (), _, _| {},
                 )
                 .row_start(rows.start)
                 .row_end(rows.end)
@@ -601,7 +601,7 @@ impl Element for DocumentTable {
         window: &mut Window,
         cx: &mut App,
     ) {
-        window.with_document_mask(Bounds::new(bounds.origin, *natural), |window| {
+        window.with_content_mask(Some(ContentMask { bounds: Bounds::new(bounds.origin, *natural) }), |window| {
             self.grid.prepaint_at(bounds.origin, window, cx);
         });
     }
@@ -616,8 +616,10 @@ impl Element for DocumentTable {
         window: &mut Window,
         cx: &mut App,
     ) {
-        window.with_scaled_vector_paint(bounds, *natural, *scale, |window| {
-            self.grid.paint(window, cx);
-        });
+        let _ = scale;
+        window.with_content_mask(
+            Some(ContentMask { bounds: Bounds::new(bounds.origin, *natural) }),
+            |window| self.grid.paint(window, cx),
+        );
     }
 }

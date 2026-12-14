@@ -190,13 +190,7 @@ impl ImagePane {
                 Ok(buffer) => {
                     let (w, h) = buffer.dimensions();
                     self.natural_size = Some((w.max(1) as f32, h.max(1) as f32));
-                    let image = if bytes.len() < buffer.as_raw().len() {
-                        RenderImage::new_rehydratable(w, h, buffer.into_raw(), move || {
-                            decode_static_raster_bgra(&bytes).ok().map(image::RgbaImage::into_raw)
-                        })
-                    } else {
-                        RenderImage::new(vec![image::Frame::new(buffer)])
-                    };
+                    let image = RenderImage::new(vec![image::Frame::new(buffer)]);
                     self.raster_rendered = Some(Arc::new(image));
                 }
                 Err(err) => {
@@ -729,12 +723,9 @@ fn rasterize_svg_bgra(tree: &usvg::Tree, density: f32) -> Result<(u32, u32, Vec<
 
 fn rasterize_svg_tree(tree: &Arc<usvg::Tree>, density: f32) -> Result<Arc<RenderImage>, String> {
     let (w, h, bytes) = rasterize_svg_bgra(tree, density)?;
-    let reload_tree = Arc::clone(tree);
-    Ok(Arc::new(RenderImage::new_rehydratable(w, h, bytes, move || {
-        rasterize_svg_bgra(&reload_tree, density)
-            .ok()
-            .map(|(_, _, b)| b)
-    })))
+    let buffer = image::RgbaImage::from_raw(w, h, bytes)
+        .ok_or_else(|| "Invalid SVG pixel buffer".to_owned())?;
+    Ok(Arc::new(RenderImage::new(vec![image::Frame::new(buffer)])))
 }
 
 fn decode_static_raster_bgra(bytes: &[u8]) -> Result<image::RgbaImage, String> {

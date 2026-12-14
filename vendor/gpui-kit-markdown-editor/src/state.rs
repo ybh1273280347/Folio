@@ -8423,10 +8423,6 @@ impl EntityInputHandler for BlockEditorState {
         self.end_composition();
     }
 
-    fn on_keyboard_activity(&mut self, _: &mut Window, cx: &mut Context<Self>) {
-        self.pause_blink(cx);
-    }
-
     fn paste(&mut self, item: ClipboardItem, _: &mut Window, cx: &mut Context<Self>) {
         BlockEditorState::paste(self, item, false, cx);
     }

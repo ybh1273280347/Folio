@@ -1165,7 +1165,7 @@ impl BlockEditor {
                 .child(rendered)
                 .children(caption)
                 .child(
-                    canvas(|_, _, _| (), |bounds, _, window, _| window.vector_block(bounds))
+                    canvas(|_, _, _| (), |_, _, _, _| {})
                         .absolute()
                         .top_0()
                         .left_0()
@@ -2355,6 +2355,8 @@ impl RenderOnce for BlockEditor {
                                 };
                                 let body = BlockNode::Root {
                                     children,
+                                    align: None,
+                                    indent: false,
                                     span: None,
                                 }
                                 .render(
@@ -4340,7 +4342,7 @@ impl Element for EditorRoot {
                 window.paint_quad(fill(underline, style.composition_underline()));
             });
         }
-        let smooth_cfg = gpui_kit::base::smooth_caret_settings(cx);
+        let smooth_enabled = !cx.reduce_motion();
         let caret_alpha = self.state.read(cx).caret_opacity(window, cx);
         if !focus.is_focused(window) {
             self.state.update(cx, |state, _| state.smooth_caret.reset());
@@ -4352,7 +4354,7 @@ impl Element for EditorRoot {
             let mask = frame
                 .table_viewport_for_block(pos.block)
                 .map(|bounds| ContentMask { bounds });
-            if smooth_cfg.enabled {
+            if smooth_enabled {
                 let animate = !cx.reduce_motion();
                 let (animated, needs_frame) = self.state.update(cx, |state, _| {
                     state.smooth_caret.step(b, bounds.origin, animate)
@@ -4362,7 +4364,7 @@ impl Element for EditorRoot {
                         window,
                         animated,
                         style.caret(),
-                        smooth_cfg.accent,
+                        None,
                         caret_alpha,
                     );
                 });

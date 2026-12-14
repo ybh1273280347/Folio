@@ -200,13 +200,7 @@ fn render_page_rehydratable(
     idx: usize,
     scale: f32,
 ) -> Result<Arc<RenderImage>, String> {
-    let (w, h, bgra) = rasterize_page_bgra(doc, idx, scale)?;
-    let reload_doc = Arc::clone(doc);
-    Ok(Arc::new(RenderImage::new_rehydratable(w, h, bgra, move || {
-        rasterize_page_bgra(&reload_doc, idx, scale)
-            .ok()
-            .map(|(_, _, bytes)| bytes)
-    })))
+    render_page(doc, idx, scale)
 }
 
 /// True if a link/image `src` points at a PDF (by extension, case-insensitive).
