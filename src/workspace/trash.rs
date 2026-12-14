@@ -6,7 +6,13 @@ use gpui_kit::{
     assets::IconName, base::{Scrollbar, ScrollbarMode, StyledExt},
     component::{input::{Input, InputEvent, InputState}}, prelude::FluentBuilder, *,
 };
-use std::{collections::{BTreeMap, BTreeSet}, path::Path, time::{Duration, Instant}};
+use std::{
+    cell::{Cell, RefCell},
+    collections::{BTreeMap, BTreeSet},
+    path::Path,
+    rc::Rc,
+    time::{Duration, Instant},
+};
 use crate::i18n::workspace as text;
 use crate::theme::Palette;
 use std::collections::HashMap;
@@ -37,10 +43,24 @@ pub(super) enum TrashScope {
     AllProjects,
 }
 
+#[derive(Clone)]
+struct ScopeSelection {
+    selected: TrashScope,
+    target: Bounds<Pixels>,
+    motion: Option<(Instant, Bounds<Pixels>)>,
+}
+
+impl ScopeSelection {
+    fn bounds_at(&self, now: Instant) -> Bounds<Pixels> {
+        crate::ui::selection_bounds_at(self.target, self.motion, now)
+    }
+}
+
 pub(super) struct TrashView {
     entries: Vec<crate::trash::TrashEntry>,
     open: bool,
     scope: TrashScope,
+    scope_selection: Rc<RefCell<Option<ScopeSelection>>>,
     search_input: Entity<InputState>,
     selected: BTreeSet<String>,
     collapsed_projects: BTreeSet<String>,
@@ -69,6 +89,7 @@ impl TrashView {
             entries: Vec::new(),
             open: false,
             scope: TrashScope::CurrentProject,
+            scope_selection: Rc::new(RefCell::new(None)),
             search_input,
             selected: BTreeSet::new(),
             collapsed_projects: BTreeSet::new(),
@@ -793,7 +814,7 @@ impl Workspace {
                     ),
             );
 
-        div()
+        let view = div()
             .id("trash-view")
             .relative()
             .size_full()
@@ -810,8 +831,17 @@ impl Workspace {
                     selected_visible_ids,
                     cx,
                 ))
-            })
+            });
+        if cx.reduce_motion() {
+            view.into_any_element()
+        } else {
+            view.with_animation(
+                "trash-view-enter",
+                Animation::new(Duration::from_millis(180)).with_easing(ease_out_quint()),
+                |el, t| el.opacity(t),
+            )
             .into_any_element()
+        }
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -847,13 +877,16 @@ impl Workspace {
         let danger_hover_bg = if dark { 0x3b1d22 } else { 0xfff1f0 };
         let danger_fg = gpui_kit::rgb(palette.danger);
 
+        let selected_scope_bounds = Rc::new(Cell::new(Bounds::default()));
         let scope_chip = |id: &'static str,
                           scope_val: TrashScope,
                           label: &'static str,
                           count: usize| {
             let active = effective_scope == scope_val;
+            let selected_scope_bounds = selected_scope_bounds.clone();
             div()
                 .id(id)
+                .relative()
                 .h(px(26.))
                 .px_2p5()
                 .rounded(px(6.))
@@ -863,11 +896,16 @@ impl Workspace {
                 .text_size(px(t.meta))
                 .cursor_pointer()
                 .when(active, |el| {
-                    el.bg(palette.paper_surface())
-                        .border_1()
-                        .border_color(palette.paper_border())
-                        .font_medium()
+                    el.font_medium()
                         .text_color(gpui_kit::rgb(palette.text))
+                        .child(
+                            canvas(
+                                move |bounds, _, _| selected_scope_bounds.set(bounds),
+                                |_, _, _, _| {},
+                            )
+                            .absolute()
+                            .inset_0(),
+                        )
                 })
                 .when(!active, |el| {
                     el.text_color(gpui_kit::rgb(palette.muted))
@@ -902,6 +940,59 @@ impl Workspace {
                         })
                         .child(count.to_string()),
                 )
+        };
+        let scope_selection_layer = {
+            let selected_bounds = selected_scope_bounds.clone();
+            let selection = self.trash.scope_selection.clone();
+            let pill_bg = palette.paper_surface();
+            let pill_border = palette.paper_border();
+            canvas(
+                |_, _, _| (),
+                move |row, _, window, cx| {
+                    let mut target = selected_bounds.get();
+                    if target.size.width <= px(0.) {
+                        return;
+                    }
+                    target.origin -= row.origin;
+                    let now = Instant::now();
+                    let mut state = selection.borrow_mut();
+                    let motion = state.as_ref().and_then(|previous| {
+                        if cx.reduce_motion() {
+                            None
+                        } else if previous.selected != effective_scope {
+                            Some((now, previous.bounds_at(now)))
+                        } else if previous.target == target {
+                            previous.motion.filter(|(started, _)| {
+                                now.duration_since(*started)
+                                    < crate::ui::SELECTION_ANIMATION_DURATION
+                            })
+                        } else {
+                            None
+                        }
+                    });
+                    let next = ScopeSelection {
+                        selected: effective_scope,
+                        target,
+                        motion,
+                    };
+                    let mut bounds = next.bounds_at(now);
+                    bounds.origin += row.origin;
+                    if next.motion.is_some() {
+                        window.request_animation_frame();
+                    }
+                    *state = Some(next);
+                    window.paint_quad(quad(
+                        bounds,
+                        Corners::all(px(6.)),
+                        pill_bg,
+                        px(1.),
+                        pill_border,
+                        BorderStyle::Solid,
+                    ));
+                },
+            )
+            .absolute()
+            .inset_0()
         };
 
         let search_box = crate::ui::focus_halo_shell(
@@ -1033,12 +1124,14 @@ impl Workspace {
                     .flex_wrap()
                     .child(
                         div()
+                            .relative()
                             .flex()
                             .items_center()
                             .p(px(2.))
                             .rounded(px(8.))
                             .bg(seg_bg)
                             .gap(px(2.))
+                            .child(scope_selection_layer)
                             .when(has_active_project, |seg| {
                                 seg.child(scope_chip(
                                     "trash-scope-current",
@@ -1263,6 +1356,8 @@ impl Workspace {
             )
             .child(
                 div()
+                    .min_w_0()
+                    .overflow_hidden()
                     .text_size(px(t.body))
                     .font_medium()
                     .text_color(gpui_kit::rgb(palette.text))
@@ -1337,6 +1432,7 @@ impl Workspace {
             .child(text::TRASH_RESTORE_ALL.get());
 
         let header = div()
+            .w_full()
             .h(px(38.))
             .px(px(14.))
             .bg(palette.paper_header())
@@ -1391,8 +1487,7 @@ impl Workspace {
                                 .child(text::TRASH_CLEAR_GROUP.get()),
                         )
                     }),
-        )
-        .w(px(240.));
+            );
 
         let rows = if show_drawer {
             group
@@ -1454,10 +1549,12 @@ impl Workspace {
         };
 
         div()
+            .w_full()
             .rounded(px(10.))
             .bg(palette.paper_surface())
             .border_1()
             .border_color(palette.paper_border())
+            .shadow(palette.card_shadow())
             .overflow_hidden()
             .flex()
             .flex_col()
@@ -1641,17 +1738,23 @@ impl Workspace {
                 div()
                     .flex_1()
                     .min_w_0()
+                    .overflow_hidden()
                     .flex()
                     .flex_col()
                     .gap(px(2.))
                     .child(
                         div()
+                            .w_full()
                             .flex()
                             .items_center()
                             .gap(px(6.))
                             .min_w_0()
+                            .overflow_hidden()
                             .child(
                                 div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .overflow_hidden()
                                     .text_size(px(t.body))
                                     .font_medium()
                                     .text_color(gpui_kit::rgb(palette.text))
@@ -1676,6 +1779,9 @@ impl Workspace {
                     .when_some(parent_dir, |col, parent| {
                         col.child(
                             div()
+                                .w_full()
+                                .min_w_0()
+                                .overflow_hidden()
                                 .text_size(px(t.micro))
                                 .text_color(palette.paper_folio())
                                 .text_ellipsis()
@@ -1723,6 +1829,109 @@ impl Workspace {
                 .blur_radius(px(16.)),
         ];
 
+        let bar = div()
+            .id("trash-batch-bar")
+            .rounded(px(10.))
+            .bg(palette.paper_surface())
+            .border_1()
+            .border_color(palette.paper_border())
+            .shadow(shadow)
+            .px_3()
+            .py(px(6.))
+            .flex()
+            .items_center()
+            .gap_2()
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .child(
+                div()
+                    .px_1()
+                    .text_size(px(t.meta))
+                    .font_medium()
+                    .text_color(gpui_kit::rgb(palette.text))
+                    .child(text::selected_count(count)),
+            )
+            .child(div().w(px(1.)).h(px(16.)).bg(palette.paper_border()))
+            .child(
+                div()
+                    .id("trash-batch-restore")
+                    .h(px(26.))
+                    .px_2p5()
+                    .rounded(px(6.))
+                    .flex()
+                    .items_center()
+                    .gap(px(5.))
+                    .text_size(px(t.meta))
+                    .font_medium()
+                    .when(can_restore, |el| {
+                        el.cursor_pointer()
+                            .bg(gpui_kit::rgb(palette.accent))
+                            .text_color(gpui_kit::rgb(palette.on_accent))
+                            .hover(|s| s.opacity(0.90))
+                            .active(|s| s.opacity(0.82))
+                            .on_click(cx.listener(move |app, _, window, cx| {
+                                app.restore_trash(restorable_ids.clone(), window, cx);
+                            }))
+                    })
+                    .when(!can_restore, |el| {
+                        el.bg(fg_alpha(palette.text, 0.06))
+                            .text_color(fg_alpha(palette.muted, 0.55))
+                    })
+                    .child(
+                        crate::ui::icon(IconName::RotateCcw)
+                            .w(px(12.))
+                            .h(px(12.)),
+                    )
+                    .child(text::TRASH_RESTORE_SELECTED.get()),
+            )
+            .child(
+                div()
+                    .id("trash-batch-purge")
+                    .h(px(26.))
+                    .px_2p5()
+                    .rounded(px(6.))
+                    .flex()
+                    .items_center()
+                    .gap(px(5.))
+                    .cursor_pointer()
+                    .text_size(px(t.meta))
+                    .font_medium()
+                    .text_color(gpui_kit::rgb(palette.danger))
+                    .bg(fg_alpha(palette.danger, 0.08))
+                    .hover(move |s| s.bg(gpui_kit::rgb(danger_hover_bg)))
+                    .on_click(cx.listener(move |app, _, _, cx| {
+                        app.purge_trash(purge_ids.clone(), cx);
+                    }))
+                    .child(crate::ui::icon(IconName::Trash).w(px(12.)).h(px(12.)))
+                    .child(text::TRASH_PURGE.get()),
+            )
+            .child(
+                div()
+                    .id("trash-batch-clear-sel")
+                    .size(px(24.))
+                    .rounded(px(6.))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .cursor_pointer()
+                    .text_color(gpui_kit::rgb(palette.muted))
+                    .hover(move |s| s.bg(hover_bg).text_color(gpui_kit::rgb(palette.text)))
+                    .on_click(cx.listener(|app, _, _, cx| {
+                        app.trash.selected.clear();
+                        cx.notify();
+                    }))
+                    .child(crate::ui::icon(IconName::Close).w(px(12.)).h(px(12.))),
+            );
+        let animated_bar = if cx.reduce_motion() {
+            bar.into_any_element()
+        } else {
+            bar.with_animation(
+                "trash-batch-bar-enter",
+                Animation::new(Duration::from_millis(180)).with_easing(ease_out_quint()),
+                |el, t| el.opacity(t).top(px(8. * (1. - t))),
+            )
+            .into_any_element()
+        };
+
         div()
             .absolute()
             .bottom_4()
@@ -1730,102 +1939,7 @@ impl Workspace {
             .right_0()
             .flex()
             .justify_center()
-            .child(
-                div()
-                    .id("trash-batch-bar")
-                    .rounded(px(10.))
-                    .bg(palette.paper_surface())
-                    .border_1()
-                    .border_color(palette.paper_border())
-                    .shadow(shadow)
-                    .px_3()
-                    .py(px(6.))
-                    .flex()
-                    .items_center()
-                    .gap_2()
-                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                    .child(
-                        div()
-                            .px_1()
-                            .text_size(px(t.meta))
-                            .font_medium()
-                            .text_color(gpui_kit::rgb(palette.text))
-                            .child(text::selected_count(count)),
-                    )
-                    .child(div().w(px(1.)).h(px(16.)).bg(palette.paper_border()))
-                    .child(
-                        div()
-                            .id("trash-batch-restore")
-                            .h(px(26.))
-                            .px_2p5()
-                            .rounded(px(6.))
-                            .flex()
-                            .items_center()
-                            .gap(px(5.))
-                            .text_size(px(t.meta))
-                            .font_medium()
-                            .when(can_restore, |el| {
-                                el.cursor_pointer()
-                                    .bg(gpui_kit::rgb(palette.accent))
-                                    .text_color(gpui_kit::rgb(palette.on_accent))
-                                    .hover(|s| s.opacity(0.90))
-                                    .active(|s| s.opacity(0.82))
-                                    .on_click(cx.listener(move |app, _, window, cx| {
-                                        app.restore_trash(restorable_ids.clone(), window, cx);
-                                    }))
-                            })
-                            .when(!can_restore, |el| {
-                                el.bg(fg_alpha(palette.text, 0.06))
-                                    .text_color(fg_alpha(palette.muted, 0.55))
-                            })
-                            .child(
-                                crate::ui::icon(IconName::RotateCcw)
-                                    .w(px(12.))
-                                    .h(px(12.)),
-                            )
-                            .child(text::TRASH_RESTORE_SELECTED.get()),
-                    )
-                    .child(
-                        div()
-                            .id("trash-batch-purge")
-                            .h(px(26.))
-                            .px_2p5()
-                            .rounded(px(6.))
-                            .flex()
-                            .items_center()
-                            .gap(px(5.))
-                            .cursor_pointer()
-                            .text_size(px(t.meta))
-                            .font_medium()
-                            .text_color(gpui_kit::rgb(palette.danger))
-                            .bg(fg_alpha(palette.danger, 0.08))
-                            .hover(move |s| s.bg(gpui_kit::rgb(danger_hover_bg)))
-                            .on_click(cx.listener(move |app, _, _, cx| {
-                                app.purge_trash(purge_ids.clone(), cx);
-                            }))
-                            .child(crate::ui::icon(IconName::Trash).w(px(12.)).h(px(12.)))
-                            .child(text::TRASH_PURGE.get()),
-                    )
-                    .child(
-                        div()
-                            .id("trash-batch-clear-sel")
-                            .size(px(24.))
-                            .rounded(px(6.))
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .cursor_pointer()
-                            .text_color(gpui_kit::rgb(palette.muted))
-                            .hover(move |s| {
-                                s.bg(hover_bg).text_color(gpui_kit::rgb(palette.text))
-                            })
-                            .on_click(cx.listener(|app, _, _, cx| {
-                                app.trash.selected.clear();
-                                cx.notify();
-                            }))
-                            .child(crate::ui::icon(IconName::Close).w(px(12.)).h(px(12.))),
-                    ),
-            )
+            .child(animated_bar)
             .into_any_element()
     }
 }

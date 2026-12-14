@@ -2279,11 +2279,10 @@ impl Render for Workspace {
             && let Some(preferences) = self.preferences.clone()
         {
             let palette = crate::theme::palette();
-            let preferences_content_height =
-                (f32::from(window.viewport_size().height) * 0.92 - 56.).max(460.);
             let card = div()
-                .w(px(680.))
-                .h(px(preferences_content_height + 56.))
+                .w(px(900.))
+                .h(px(640.))
+                .max_w(relative(0.94))
                 .max_h(relative(0.92))
                 .p_7()
                 .pr_0()
@@ -2292,6 +2291,8 @@ impl Render for Workspace {
                 .border_color(palette.card_border())
                 .shadow(palette.modal_shadow())
                 .bg(palette.elevated_surface())
+                .flex()
+                .flex_col()
                 .child(
                     crate::ui::control("close-preferences", IconName::Close)
                         .absolute()
@@ -2305,8 +2306,9 @@ impl Render for Workspace {
                 .child(
                     div()
                         .id("preferences-content")
-                        .h(px(preferences_content_height))
+                        .flex_1()
                         .min_h_0()
+                        .min_w_0()
                         .child(preferences),
                 );
             app = app.child(
