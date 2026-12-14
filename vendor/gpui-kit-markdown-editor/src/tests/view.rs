@@ -5018,3 +5018,32 @@ fn link_hover_is_suppressed_when_occluded_by_modal_overlay(cx: &mut TestAppConte
         "hovering through an occluding modal must clear hovered_link"
     );
 }
+
+#[gpui::test]
+fn table_copy_controls_stay_clickable_when_hovered(cx: &mut TestAppContext) {
+    cx.update(crate::init_for_tests);
+    let (editor, cx) = cx.add_window_view(|window, cx| {
+        BlockEditorState::new(window, cx)
+            .with_content_folding()
+            .with_source(TABLE_DOC)
+    });
+    draw(cx);
+
+    let cell = leaf_point(&editor, cx, 1, 0);
+    cx.simulate_mouse_move(cell, None, Modifiers::none());
+    draw(cx);
+
+    let grid = editor.read_with(cx, |e, _| e.frame.borrow().grids[0].bounds);
+    // Foldable controls sit above the table (`pb(14px)`), with the fold button at
+    // the right edge and the TSV copy button immediately to its left.
+    let tsv_button = gpui::point(grid.right() - px(46.), grid.top() - px(26.));
+    cx.simulate_mouse_move(tsv_button, None, Modifiers::none());
+    draw(cx);
+
+    cx.simulate_mouse_down(tsv_button, MouseButton::Left, Modifiers::none());
+    cx.simulate_mouse_up(tsv_button, MouseButton::Left, Modifiers::none());
+    draw(cx);
+
+    let copied = cx.read_from_clipboard().and_then(|c| c.text());
+    assert_eq!(copied.as_deref(), Some("x\ty\n1\t2"));
+}

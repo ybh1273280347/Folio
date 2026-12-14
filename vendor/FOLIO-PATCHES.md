@@ -98,6 +98,7 @@
   - 在 `frame.rs`/`state.rs`/`command.rs` 实现 2D 分栏命中测试与 `↑/↓` 栏内保持移动、四向拖拽落点（`ColumnGap` / `BesideBlock` 左右纵向蓝线与空心圆点+预落点底色 / `ColumnSplit` 栏缝与边缘加栏）、栏内子块 `DragSettleShift` 190ms 归位滑入与 250ms 柔和落地微光、栏内块手柄定位、空栏 `Backspace` 回收拆包及块菜单「移出分栏 / 取消分栏」。
 - **顶层块拖拽浮卡、悬停遮挡隔离与右边缘分栏抛光**：
   - 将 `element.rs` 拖拽浮卡从 `anchored().snap_to_window_with_margin` 改为直接按窗口坐标定位并仅按窗口视口裁剪（`WindowPositioned`），保留原块完整宽度，拖拽至屏幕右边缘外时不顶死、超出部分自然裁切；同时保持 `column_drop_target_at` 左右边缘容错、`drop_preview_zone` 虚线分栏提示与 `drop_indicator_overlay` 水平外扩裁剪。
+- **表格复制工具条悬停保活**：在 `table_ui::TableCopyTools` 中通过 `.on_hover` 追踪工具条自身的悬停状态并参与 `show_copy` 判定，避免鼠标移入带 `.occlude()` 的浮动复制栏时触发编辑器底层 `clear_hover` 导致 `MD`/`TSV` 按钮立即消失。
   - 在 `EditorRoot::paint` 的 `MouseMoveEvent` 分发前检查 `hitbox.is_hovered(window)` 与 `grip_hitbox.is_hovered(window)`，遮挡或移出时调用 `clear_hover` / `clear_inline_hover` 清除悬停状态并收回 `LinkHovered`（同步在 `MarkdownPane::set_visible(false)` 收起链接预览），防止设置弹窗等 `.occlude()` 遮罩上方误触底层 Markdown 链接预览。
 
 - **PDF 导出块边界定位修复**：在 `BlockEditor::document` 中为分页标记 `canvas` 补齐 `.top_0().left_0()`，避免绝对定位未锚定原点时按文档流静态位置向下偏移自身高度而破坏 `VectorPaint::Block` 分页边界。

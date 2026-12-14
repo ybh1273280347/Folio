@@ -1173,6 +1173,7 @@ enum TableCopyFormat {
 }
 
 struct TableCopyTools {
+    hovered: bool,
     copied: Option<TableCopyFormat>,
     reset_copy: Task<()>,
 }
@@ -1180,8 +1181,16 @@ struct TableCopyTools {
 impl TableCopyTools {
     fn new() -> Self {
         Self {
+            hovered: false,
             copied: None,
             reset_copy: Task::ready(()),
+        }
+    }
+
+    fn set_hovered(&mut self, hovered: bool, cx: &mut Context<Self>) {
+        if self.hovered != hovered {
+            self.hovered = hovered;
+            cx.notify();
         }
     }
 
@@ -1237,10 +1246,13 @@ pub(crate) fn controls(
     let tools = window.use_keyed_state(("table-copy-tools", table.as_u64() as usize), cx, |_, _| {
         TableCopyTools::new()
     });
-    let copied = tools.read(cx).copied;
+    let tools_state = tools.read(cx);
+    let copied = tools_state.copied;
+    let controls_hovered = tools_state.hovered;
     let editor = state.read(cx);
     let foldable = editor.content_folding && editor.model.doc.children(table).len() > 1;
-    let show_copy = editor.is_table_active_for_controls(table) || copied.is_some();
+    let show_copy =
+        editor.is_table_active_for_controls(table) || controls_hovered || copied.is_some();
     if !foldable && !show_copy {
         return None;
     }
@@ -1286,9 +1298,13 @@ pub(crate) fn controls(
             })
     };
 
+    let hover_tools = tools.clone();
     let controls = div()
         .id(("table-copy-controls", table_key))
         .occlude()
+        .on_hover(move |&hovered, _, cx| {
+            hover_tools.update(cx, |tools, cx| tools.set_hovered(hovered, cx));
+        })
         .flex()
         .items_center()
         .gap_0p5()
