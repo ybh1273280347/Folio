@@ -429,15 +429,7 @@ impl ChatPane {
             .get(&StreamPartKey::Text(msg_idx, part_idx))
             .filter(|p| !p.is_settled());
         let normalized: SharedString = if let Some(pacer) = active_pacer {
-            let visible = pacer.visible_text();
-            let closed = stream::close_streaming_markdown(visible);
-            if closed.is_empty() {
-                SharedString::default()
-            } else {
-                let mut math = markdown_editor::StreamingMath::default();
-                math.push_str(&closed);
-                math.normalized()
-            }
+            pacer.normalized_markdown()
         } else {
             text.normalized()
         };

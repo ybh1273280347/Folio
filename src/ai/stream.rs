@@ -4,6 +4,7 @@
 
 use gpui_kit::{Rgba, SharedString, StyledText, TextStyle};
 use std::borrow::Cow;
+use std::cell::RefCell;
 
 pub(super) const DEFAULT_STREAM_SPEED: f32 = 110.0;
 pub(super) const STREAM_LAG_SECONDS: f32 = 0.4;
@@ -41,6 +42,7 @@ pub(super) struct StreamPacer {
     unit: ReleaseUnit,
     tail_overshoot: f32,
     settled: bool,
+    math_cache: RefCell<markdown_editor::StreamingMath>,
 }
 
 impl StreamPacer {
@@ -57,6 +59,7 @@ impl StreamPacer {
             unit,
             tail_overshoot,
             settled: false,
+            math_cache: RefCell::new(markdown_editor::StreamingMath::default()),
         }
     }
 
@@ -74,6 +77,7 @@ impl StreamPacer {
             unit,
             tail_overshoot,
             settled: true,
+            math_cache: RefCell::new(markdown_editor::StreamingMath::default()),
         }
     }
 
@@ -180,6 +184,27 @@ impl StreamPacer {
         &self.source[..self.revealed_bytes]
     }
 
+    /// Returns the streaming-closed and math-normalized Markdown for `visible_text()`,
+    /// reusing the cached `StreamingMath` projection whenever the closed output is
+    /// unchanged or strictly appended.
+    pub(super) fn normalized_markdown(&self) -> SharedString {
+        let visible = self.visible_text();
+        let closed = close_streaming_markdown(visible);
+        if closed.is_empty() {
+            return SharedString::default();
+        }
+        let mut cache = self.math_cache.borrow_mut();
+        if closed.as_ref() == cache.as_str() {
+            return cache.normalized();
+        }
+        if let Some(delta) = closed.as_ref().strip_prefix(cache.as_str()) {
+            cache.push_str(delta);
+        } else {
+            *cache = markdown_editor::StreamingMath::from(closed.into_owned());
+        }
+        cache.normalized()
+    }
+
     pub(super) fn front_chars(&self) -> f32 {
         self.front_chars
     }
@@ -266,9 +291,10 @@ fn common_char_prefix_bytes(a: &str, b: &str) -> usize {
     len
 }
 
-/// Progressively closes unclosed Markdown inline/fence constructs and trims
-/// half-typed trailing markers so streamed text renders cleanly without
-/// flashing raw syntax characters.
+/// Progressively closes unclosed Markdown inline constructs and hides
+/// incomplete trailing blocks (opening/partial-closing fences, unclosed math,
+/// incomplete table headers/separators/rows) so streamed text renders cleanly
+/// without layout jitter while preserving prefix-monotonic incremental parsing.
 pub(super) fn close_streaming_markdown(input: &str) -> Cow<'_, str> {
     if input.is_empty() {
         return Cow::Borrowed(input);
@@ -278,18 +304,28 @@ pub(super) fn close_streaming_markdown(input: &str) -> Cow<'_, str> {
     let mut in_fence: Option<(char, usize)> = None;
     let mut fence_header_start: Option<usize> = None;
     let mut fence_has_body_line = false;
+    let mut closed_fences: Vec<std::ops::Range<usize>> = Vec::new();
     let mut line_start = 0usize;
+    let mut last_line_start = 0usize;
+    let mut last_line_no_nl = "";
+    let mut last_line_has_nl = false;
 
     for raw_line in input.split_inclusive('\n') {
+        last_line_start = line_start;
         let trimmed = raw_line.trim_start_matches(' ');
         let has_newline = raw_line.ends_with('\n');
         let line_no_nl = raw_line.trim_end_matches(['\r', '\n']);
+        last_line_no_nl = line_no_nl;
+        last_line_has_nl = has_newline;
 
         if let Some((fence_ch, fence_len)) = in_fence {
             let close_trimmed = line_no_nl.trim_start_matches(' ');
             let count = close_trimmed.chars().take_while(|&c| c == fence_ch).count();
             if count >= fence_len && close_trimmed[count * fence_ch.len_utf8()..].trim().is_empty()
             {
+                if let Some(start) = fence_header_start {
+                    closed_fences.push(start..line_start + raw_line.len());
+                }
                 in_fence = None;
                 fence_header_start = None;
                 fence_has_body_line = false;
@@ -317,57 +353,58 @@ pub(super) fn close_streaming_markdown(input: &str) -> Cow<'_, str> {
         // If the opening fence has not received a full first code line yet, hide the incomplete header.
         if !fence_has_body_line {
             let cut = fence_header_start.unwrap_or(input.len());
-            return Cow::Owned(input[..cut].trim_end_matches('\n').to_owned());
+            return Cow::Borrowed(input[..cut].trim_end_matches('\n'));
         }
-        let mut out = String::with_capacity(input.len() + fence_len + 2);
-        out.push_str(input);
-        if !out.ends_with('\n') {
-            out.push('\n');
-        }
-        for _ in 0..fence_len {
-            out.push(fence_ch);
-        }
-        return Cow::Owned(out);
-    }
-
-    // 2. Hide a half-typed Markdown table header row before its separator arrives.
-    let mut working = input;
-    if let Some(last_nl) = working.rfind('\n') {
-        let last_line = working[last_nl + 1..].trim_start();
-        let prev_block = &working[..last_nl];
-        let prev_line = prev_block
-            .rsplit('\n')
-            .next()
-            .unwrap_or("")
-            .trim_start();
-        if last_line.starts_with('|') && !prev_line.starts_with('|') && !is_table_separator(last_line)
-        {
-            working = &working[..last_nl];
-        } else if is_partial_table_separator(last_line) && prev_line.starts_with('|') {
-            // Wait until the separator line has at least one complete column delimiter.
-            if let Some(prev_nl) = prev_block.rfind('\n') {
-                working = &working[..prev_nl];
-            } else {
-                working = "";
+        // Hide a half-typed closing fence (e.g. `` `` ``) so it doesn't flash as a code line and vanish.
+        if !last_line_has_nl {
+            let close_trimmed = last_line_no_nl.trim_start_matches(' ');
+            let count = close_trimmed.chars().take_while(|&c| c == fence_ch).count();
+            if count > 0
+                && count < fence_len
+                && close_trimmed[count * fence_ch.len_utf8()..].is_empty()
+            {
+                return Cow::Borrowed(&input[..last_line_start]);
             }
         }
-    } else if working.trim_start().starts_with('|') {
-        working = "";
+        // Leave open fences unclosed: GFM parses them natively and TextViewState::append_open_fence
+        // + StreamingMath can stay on their incremental fast paths.
+        return Cow::Borrowed(input);
     }
 
-    // 3. Inline code / bold / italic closure on the trailing paragraph.
+    // 2. Hide unclosed math blocks / inline math ($$, \[, \(, $) until their closing delimiter arrives.
+    let mut working = truncate_unclosed_math(input, &closed_fences);
+
+    // 3. Hide incomplete Markdown table headers, separators, and unfinished body rows.
+    working = truncate_incomplete_table(working);
+
+    // 4. Inline code / bold / italic closure on the trailing paragraph.
     let para_start = working.rfind("\n\n").map(|i| i + 2).unwrap_or(0);
     let tail = &working[para_start..];
     let mut in_code = false;
     let mut code_open_pos = 0usize;
     let mut bold_open_pos: Option<usize> = None;
     let mut italic_open_pos: Option<usize> = None;
+    let mut at_line_start = true;
 
     let bytes = tail.as_bytes();
     let mut i = 0usize;
     while i < bytes.len() {
         let b = bytes[i];
+        if b == b'\n' {
+            at_line_start = true;
+            i += 1;
+            continue;
+        }
         if b == b'\\' && i + 1 < bytes.len() {
+            // Skip closed \( ... \) or \[ ... \] math so `*` inside math doesn't toggle emphasis.
+            if !in_code
+                && let Some(end) = closed_math_end_at(tail, i)
+            {
+                at_line_start = false;
+                i = end;
+                continue;
+            }
+            at_line_start = false;
             i += 2;
             continue;
         }
@@ -378,13 +415,46 @@ pub(super) fn close_streaming_markdown(input: &str) -> Cow<'_, str> {
                 in_code = true;
                 code_open_pos = i;
             }
+            at_line_start = false;
             i += 1;
             continue;
         }
         if in_code {
+            at_line_start = false;
             i += 1;
             continue;
         }
+        if b == b'$'
+            && let Some(end) = closed_math_end_at(tail, i)
+        {
+            at_line_start = false;
+            i = end;
+            continue;
+        }
+        if at_line_start {
+            if matches!(b, b' ' | b'\t' | b'>') {
+                i += 1;
+                continue;
+            }
+            // Skip unordered list bullet `* ` and thematic break `***` at line start.
+            if b == b'*' {
+                if i + 1 < bytes.len() && matches!(bytes[i + 1], b' ' | b'\t') {
+                    at_line_start = false;
+                    i += 2;
+                    continue;
+                }
+                let line_end = tail[i..]
+                    .find('\n')
+                    .map_or(bytes.len(), |rel| i + rel);
+                let rest = tail[i..line_end].trim_end_matches(['\r', ' ', '\t']);
+                if rest.len() >= 3 && rest.bytes().all(|c| matches!(c, b'*' | b' ' | b'\t')) {
+                    at_line_start = false;
+                    i = line_end;
+                    continue;
+                }
+            }
+        }
+        at_line_start = false;
         if b == b'*' {
             if i + 1 < bytes.len() && bytes[i + 1] == b'*' {
                 if bold_open_pos.is_some() {
@@ -408,10 +478,7 @@ pub(super) fn close_streaming_markdown(input: &str) -> Cow<'_, str> {
     }
 
     if !in_code && bold_open_pos.is_none() && italic_open_pos.is_none() {
-        if working.len() == input.len() {
-            return Cow::Borrowed(input);
-        }
-        return Cow::Owned(working.to_owned());
+        return Cow::Borrowed(working);
     }
 
     let mut out = working.to_owned();
@@ -445,22 +512,366 @@ pub(super) fn close_streaming_markdown(input: &str) -> Cow<'_, str> {
     Cow::Owned(out)
 }
 
-fn is_table_separator(line: &str) -> bool {
+fn is_escaped_at(source: &str, index: usize) -> bool {
+    source[..index]
+        .bytes()
+        .rev()
+        .take_while(|&b| b == b'\\')
+        .count()
+        % 2
+        == 1
+}
+
+/// Returns the byte offset right after a closed math expression starting at `start`, if any.
+fn closed_math_end_at(source: &str, start: usize) -> Option<usize> {
+    if is_escaped_at(source, start) {
+        return None;
+    }
+    let tail = &source[start..];
+    let (open, close, single_dollar) = if tail.starts_with("$$") {
+        ("$$", "$$", false)
+    } else if tail.starts_with("\\\\[") {
+        ("\\\\[", "\\\\]", false)
+    } else if tail.starts_with("\\\\(") {
+        ("\\\\(", "\\\\)", false)
+    } else if tail.starts_with("\\[") {
+        ("\\[", "\\]", false)
+    } else if tail.starts_with("\\(") {
+        ("\\(", "\\)", false)
+    } else if tail.starts_with('$') {
+        ("$", "$", true)
+    } else {
+        return None;
+    };
+    let body_start = start + open.len();
+    if single_dollar
+        && source[body_start..]
+            .as_bytes()
+            .first()
+            .is_none_or(|b| matches!(b, b' ' | b'\t' | b'\n' | b'\r'))
+    {
+        return None;
+    }
+    let search_area = if single_dollar {
+        let line_end = source[body_start..]
+            .find('\n')
+            .map_or(source.len(), |rel| body_start + rel);
+        &source[body_start..line_end]
+    } else {
+        &source[body_start..]
+    };
+    let end = search_area
+        .match_indices(close)
+        .map(|(rel, _)| body_start + rel)
+        .find(|&offset| !is_escaped_at(source, offset))?;
+    if source[body_start..end].trim().is_empty() {
+        return None;
+    }
+    Some(end + close.len())
+}
+
+/// Heuristic: `$100 per month` or `$12.50 is` looks like currency rather than unclosed inline math.
+fn looks_like_currency_tail(after_dollar: &str) -> bool {
+    let bytes = after_dollar.as_bytes();
+    if !bytes.first().is_some_and(u8::is_ascii_digit) {
+        return false;
+    }
+    let mut i = 0;
+    while i < bytes.len() && (bytes[i].is_ascii_digit() || matches!(bytes[i], b',' | b'.')) {
+        i += 1;
+    }
+    if i >= bytes.len() || !matches!(bytes[i], b' ' | b'\t') {
+        return false;
+    }
+    let rest = after_dollar[i..].trim_start_matches([' ', '\t']);
+    let Some(first) = rest.chars().next() else {
+        return false;
+    };
+    // Currency followed by prose word (e.g. `$50 per`, `$50 元`), not a math operator (`+`, `-`, `=`, `\`).
+    first.is_alphabetic() || is_cjk(first)
+}
+
+/// Truncates an unclosed display or inline math expression at the end of `input`,
+/// skipping closed fenced code blocks and inline code spans.
+fn truncate_unclosed_math<'a>(input: &'a str, closed_fences: &[std::ops::Range<usize>]) -> &'a str {
+    struct OpenMath {
+        start: usize,
+        close: &'static str,
+        display: bool,
+        single_dollar: bool,
+    }
+
+    let bytes = input.as_bytes();
+    let mut fence_idx = 0usize;
+    let mut in_inline_code = false;
+    let mut open_math: Option<OpenMath> = None;
+    let mut i = 0usize;
+
+    while i < bytes.len() {
+        if let Some(fence) = closed_fences.get(fence_idx) {
+            if i >= fence.end {
+                fence_idx += 1;
+                continue;
+            }
+            if i >= fence.start && open_math.is_none() && !in_inline_code {
+                i = fence.end;
+                fence_idx += 1;
+                continue;
+            }
+        }
+
+        if let Some(ref open) = open_math {
+            if input[i..].starts_with(open.close) && !is_escaped_at(input, i) {
+                i += open.close.len();
+                open_math = None;
+                continue;
+            }
+            if open.single_dollar && bytes[i] == b'\n' {
+                // Single `$` inline math does not span lines; treat as literal `$`.
+                open_math = None;
+                i += 1;
+                continue;
+            }
+            i += 1;
+            continue;
+        }
+
+        let b = bytes[i];
+        if b == b'`' && !is_escaped_at(input, i) {
+            in_inline_code = !in_inline_code;
+            i += 1;
+            continue;
+        }
+        if in_inline_code {
+            i += 1;
+            continue;
+        }
+
+        if (b == b'$' || b == b'\\') && !is_escaped_at(input, i) {
+            let tail = &input[i..];
+            if tail.starts_with("$$") {
+                open_math = Some(OpenMath {
+                    start: i,
+                    close: "$$",
+                    display: true,
+                    single_dollar: false,
+                });
+                i += 2;
+                continue;
+            } else if tail.starts_with("\\\\[") {
+                open_math = Some(OpenMath {
+                    start: i,
+                    close: "\\\\]",
+                    display: true,
+                    single_dollar: false,
+                });
+                i += 3;
+                continue;
+            } else if tail.starts_with("\\\\(") {
+                open_math = Some(OpenMath {
+                    start: i,
+                    close: "\\\\)",
+                    display: false,
+                    single_dollar: false,
+                });
+                i += 3;
+                continue;
+            } else if tail.starts_with("\\[") {
+                open_math = Some(OpenMath {
+                    start: i,
+                    close: "\\]",
+                    display: true,
+                    single_dollar: false,
+                });
+                i += 2;
+                continue;
+            } else if tail.starts_with("\\(") {
+                open_math = Some(OpenMath {
+                    start: i,
+                    close: "\\)",
+                    display: false,
+                    single_dollar: false,
+                });
+                i += 2;
+                continue;
+            } else if b == b'$' {
+                let after = &input[i + 1..];
+                let starts_ws = after
+                    .as_bytes()
+                    .first()
+                    .is_some_and(|c| matches!(c, b' ' | b'\t' | b'\n' | b'\r'));
+                if !starts_ws && !looks_like_currency_tail(after) {
+                    open_math = Some(OpenMath {
+                        start: i,
+                        close: "$",
+                        display: false,
+                        single_dollar: true,
+                    });
+                }
+                i += 1;
+                continue;
+            }
+        }
+        i += 1;
+    }
+
+    if let Some(open) = open_math {
+        if open.display {
+            // If the opening delimiter sits alone on its line (optionally after spaces / `>`),
+            // trim back to before that line so no dangling prefix remains.
+            let line_start = input[..open.start].rfind('\n').map_or(0, |p| p + 1);
+            let before_on_line = &input[line_start..open.start];
+            if before_on_line
+                .bytes()
+                .all(|b| matches!(b, b' ' | b'\t' | b'>'))
+            {
+                return input[..line_start].trim_end_matches('\n');
+            }
+        }
+        return &input[..open.start];
+    }
+
+    // Avoid flashing a bare trailing `\` right before `[` or `(` arrives.
+    if !in_inline_code
+        && input.ends_with('\\')
+        && !is_escaped_at(input, input.len() - 1)
+    {
+        return &input[..input.len() - 1];
+    }
+
+    input
+}
+
+/// Counts GFM pipe-table cells on a single line (respecting escaped `\|`).
+fn count_table_cells(line: &str) -> usize {
     let trimmed = line.trim();
-    trimmed.contains('-')
+    if trimmed.is_empty() {
+        return 0;
+    }
+    let inner = trimmed.strip_prefix('|').unwrap_or(trimmed);
+    let inner = if inner.ends_with('|') && !is_escaped_at(inner, inner.len() - 1) {
+        &inner[..inner.len() - 1]
+    } else {
+        inner
+    };
+    if inner.trim().is_empty() {
+        return 0;
+    }
+    let bytes = inner.as_bytes();
+    let mut cells = 1usize;
+    let mut i = 0usize;
+    while i < bytes.len() {
+        if bytes[i] == b'\\' && i + 1 < bytes.len() {
+            i += 2;
+            continue;
+        }
+        if bytes[i] == b'|' {
+            cells += 1;
+        }
+        i += 1;
+    }
+    cells
+}
+
+fn is_separator_chars_only(line: &str) -> bool {
+    let trimmed = line.trim();
+    !trimmed.is_empty()
         && trimmed
             .chars()
             .all(|c| matches!(c, '|' | '-' | ':' | ' ' | '\t'))
 }
 
-fn is_partial_table_separator(line: &str) -> bool {
+/// Returns true iff `line` is a valid GFM table separator row with `expected_cols` columns.
+fn is_valid_table_separator(line: &str, expected_cols: usize) -> bool {
+    if expected_cols == 0 || !is_separator_chars_only(line) {
+        return false;
+    }
     let trimmed = line.trim();
-    !trimmed.is_empty()
-        && trimmed.starts_with('|')
-        && !is_table_separator(trimmed)
-        && trimmed
-            .chars()
-            .all(|c| matches!(c, '|' | '-' | ':' | ' ' | '\t'))
+    let inner = trimmed.strip_prefix('|').unwrap_or(trimmed);
+    let inner = inner.strip_suffix('|').unwrap_or(inner);
+    let mut cols = 0usize;
+    for cell in inner.split('|') {
+        let cell = cell.trim();
+        let cell = cell.strip_prefix(':').unwrap_or(cell);
+        let cell = cell.strip_suffix(':').unwrap_or(cell);
+        if cell.is_empty() || !cell.bytes().all(|b| b == b'-') {
+            return false;
+        }
+        cols += 1;
+    }
+    cols == expected_cols
+}
+
+/// Hides incomplete GFM table headers/separators and commits body rows only once complete (`\n`).
+fn truncate_incomplete_table(working: &str) -> &str {
+    if working.is_empty() {
+        return working;
+    }
+    // A blank line at the end terminates any preceding table cleanly.
+    if working.ends_with("\n\n") || working.ends_with("\r\n\r\n") {
+        return working;
+    }
+
+    struct LineInfo<'a> {
+        start: usize,
+        trimmed: &'a str,
+        has_nl: bool,
+    }
+
+    let mut lines: Vec<LineInfo<'_>> = Vec::new();
+    let mut offset = 0usize;
+    for raw in working.split_inclusive('\n') {
+        let has_nl = raw.ends_with('\n');
+        let trimmed = raw.trim_end_matches(['\r', '\n']).trim_start();
+        lines.push(LineInfo {
+            start: offset,
+            trimmed,
+            has_nl,
+        });
+        offset += raw.len();
+    }
+
+    // Collect the contiguous trailing run of pipe-prefixed lines.
+    let mut run_start = lines.len();
+    while run_start > 0 && lines[run_start - 1].trimmed.starts_with('|') {
+        run_start -= 1;
+    }
+    let run = &lines[run_start..];
+    if run.is_empty() {
+        return working;
+    }
+
+    match run.len() {
+        1 => {
+            // Lone header row (either still typing or ended with a single `\n` waiting for separator).
+            working[..run[0].start].trim_end_matches('\n')
+        }
+        2 => {
+            let header_cols = count_table_cells(run[0].trimmed);
+            let sep = &run[1];
+            if sep.has_nl && is_valid_table_separator(sep.trimmed, header_cols) {
+                working
+            } else if !sep.has_nl || is_separator_chars_only(sep.trimmed) {
+                working[..run[0].start].trim_end_matches('\n')
+            } else {
+                // Two completed pipe-prefixed lines where line 2 is not a separator: not a table.
+                working
+            }
+        }
+        _ => {
+            let header_cols = count_table_cells(run[0].trimmed);
+            if !is_valid_table_separator(run[1].trimmed, header_cols) {
+                return working;
+            }
+            // Active table: commit body rows only once their trailing `\n` arrives.
+            let last = run.last().expect("run has at least 3 lines");
+            if !last.has_nl {
+                &working[..last.start]
+            } else {
+                working
+            }
+        }
+    }
 }
 
 /// Evaluates `cubic-bezier(0.0, 0.0, 0.2, 1.0)` for `t in [0, 1]`.
@@ -732,8 +1143,110 @@ mod tests {
         assert_eq!(close_streaming_markdown("hello **"), "hello ");
         assert_eq!(close_streaming_markdown("use `foo"), "use `foo`");
         assert_eq!(close_streaming_markdown("use `"), "use ");
-        assert_eq!(close_streaming_markdown("```rust\nlet x = 1;"), "```rust\nlet x = 1;\n```");
+        // Open code fences stay unclosed so incremental append_open_fence stays active.
+        assert_eq!(
+            close_streaming_markdown("```rust\nlet x = 1;"),
+            "```rust\nlet x = 1;"
+        );
         assert_eq!(close_streaming_markdown("intro\n```rust"), "intro");
+        // Half-typed closing fence is hidden so it doesn't flash as a code line.
+        assert_eq!(
+            close_streaming_markdown("```rust\nlet x = 1;\n``"),
+            "```rust\nlet x = 1;\n"
+        );
+    }
+
+    #[test]
+    fn streaming_markdown_hides_unclosed_math_and_keeps_closed_math() {
+        // Unclosed display math ($$ and \[) is hidden until its closing delimiter arrives.
+        assert_eq!(close_streaming_markdown("Formula:\n$$\na + b"), "Formula:");
+        assert_eq!(close_streaming_markdown("Formula:\n$$\na + b\n$"), "Formula:");
+        assert_eq!(
+            close_streaming_markdown("Formula:\n$$\na + b\n$$"),
+            "Formula:\n$$\na + b\n$$"
+        );
+        assert_eq!(close_streaming_markdown("Formula:\n\\[\nx^2"), "Formula:");
+        assert_eq!(
+            close_streaming_markdown("Formula:\n\\[\nx^2\n\\]"),
+            "Formula:\n\\[\nx^2\n\\]"
+        );
+
+        // Unclosed inline math ($ and \() is hidden; closed math with `*` doesn't trigger italic.
+        assert_eq!(close_streaming_markdown("Let $a * b"), "Let ");
+        assert_eq!(close_streaming_markdown("Let $a * b$ be"), "Let $a * b$ be");
+        assert_eq!(close_streaming_markdown("Let \\(x + y"), "Let ");
+        assert_eq!(close_streaming_markdown("Let \\(x * y\\) ok"), "Let \\(x * y\\) ok");
+        // Dangling trailing `\` before `[` or `(` is hidden.
+        assert_eq!(close_streaming_markdown("Let \\"), "Let ");
+
+        // Currency `$50 per` is not treated as unclosed math.
+        assert_eq!(
+            close_streaming_markdown("Costs $50 per month"),
+            "Costs $50 per month"
+        );
+
+        // `$$` inside a closed code block does not open math.
+        assert_eq!(
+            close_streaming_markdown("```\n$$\n```\nnext"),
+            "```\n$$\n```\nnext"
+        );
+    }
+
+    #[test]
+    fn streaming_markdown_commits_tables_row_by_row_without_header_flash() {
+        assert_eq!(close_streaming_markdown("Intro\n\n| A | B"), "Intro");
+        // Trailing newline right after header must NOT flash the header as raw text.
+        assert_eq!(close_streaming_markdown("Intro\n\n| A | B |\n"), "Intro");
+        // Partial separator with fewer columns than header must stay hidden.
+        assert_eq!(
+            close_streaming_markdown("Intro\n\n| A | B |\n| --- |"),
+            "Intro"
+        );
+        // Separator without trailing newline stays hidden until complete.
+        assert_eq!(
+            close_streaming_markdown("Intro\n\n| A | B |\n| --- | --- |"),
+            "Intro"
+        );
+        // Complete separator with `\n` releases the table header cleanly.
+        let header = "Intro\n\n| A | B |\n| --- | --- |\n";
+        assert_eq!(close_streaming_markdown(header), header);
+        // Partial body row stays hidden (exact same output as `header`).
+        assert_eq!(
+            close_streaming_markdown("Intro\n\n| A | B |\n| --- | --- |\n| 1 | 2"),
+            header
+        );
+        // Completed body row commits all at once.
+        let row1 = "Intro\n\n| A | B |\n| --- | --- |\n| 1 | 2 |\n";
+        assert_eq!(close_streaming_markdown(row1), row1);
+        // Next partial row stays hidden.
+        assert_eq!(
+            close_streaming_markdown("Intro\n\n| A | B |\n| --- | --- |\n| 1 | 2 |\n| 3"),
+            row1
+        );
+    }
+
+    #[test]
+    fn streaming_markdown_ignores_unordered_list_bullets_for_italic() {
+        assert_eq!(close_streaming_markdown("* first item"), "* first item");
+        assert_eq!(
+            close_streaming_markdown("* first\n* second"),
+            "* first\n* second"
+        );
+        assert_eq!(close_streaming_markdown("***\ntext"), "***\ntext");
+    }
+
+    #[test]
+    fn pacer_normalized_markdown_reuses_cached_projection() {
+        let mut pacer = StreamPacer::new(ReleaseUnit::Letter, 0.0);
+        pacer.sync_source("Intro\n\n| A | B |\n| --- | --- |\n| 1 | 2", true);
+        // Reveal through header + separator + partial row; repeated calls share the exact SharedString.
+        for _ in 0..40 {
+            pacer.advance(0.016, false);
+        }
+        let first = pacer.normalized_markdown();
+        let second = pacer.normalized_markdown();
+        assert_eq!(first, second);
+        assert_eq!(first.as_ptr(), second.as_ptr());
     }
 
     #[test]
