@@ -10,12 +10,12 @@ comrak = "0.59.0"
 dirs = "6.0.0"
 chrono = "0.4"
 dunce = "1.0.5"
-gpui-kit = { git = "https://github.com/ybh1273280347/gpui-kit.git", rev = "1297c0c4", version = "1.0.0", default-features = false, features = ["gpui-pre", "component", "syntect", "assets"] }
+gpui-kit = { git = "https://github.com/ybh1273280347/gpui-kit.git", rev = "ba29c60e", version = "1.0.0", default-features = false, features = ["gpui-pre", "component", "syntect", "assets"] }
 gpui-webview = "1.0.0"
 raw-window-handle = "0.6"
 wry = "0.57.3"
-gpui-kit-markdown-editor = { path = "vendor/gpui-kit-markdown-editor", default-features = false }
-gpui_xterm = { path = "vendor/gpui-xterm" }
+gpui-kit-markdown-editor = { git = "https://github.com/ybh1273280347/gpui-kit-markdown-editor.git", rev = "bcee836", default-features = false }
+gpui_xterm = { git = "https://github.com/ybh1273280347/gpui_xterm.git", rev = "c280454" }
 portable-pty = "0.9"
 gpui-pdf = { path = "vendor/gpui-pdf", features = ["search"] }
 pdf-inspector = "1.27.0"
@@ -56,4 +56,22 @@ codegen-units = 16
 debug = 0
 
 [patch.crates-io]
-gpui-kit = { git = "https://github.com/ybh1273280347/gpui-kit.git", rev = "1297c0c4" }
+gpui = { git = "https://github.com/ybh1273280347/gpui.git", rev = "32683d4a" }
+gpui-macros = { git = "https://github.com/ybh1273280347/gpui.git", rev = "32683d4a" }
+gpui_platform = { git = "https://github.com/ybh1273280347/gpui.git", rev = "32683d4a" }
+gpui_platform_apple = { git = "https://github.com/ybh1273280347/gpui.git", rev = "32683d4a" }
+gpui_platform_ios = { git = "https://github.com/ybh1273280347/gpui.git", rev = "32683d4a" }
+gpui_platform_linux = { git = "https://github.com/ybh1273280347/gpui.git", rev = "32683d4a" }
+gpui_platform_macos = { git = "https://github.com/ybh1273280347/gpui.git", rev = "32683d4a" }
+gpui_platform_web = { git = "https://github.com/ybh1273280347/gpui.git", rev = "32683d4a" }
+gpui_platform_windows = { git = "https://github.com/ybh1273280347/gpui.git", rev = "32683d4a" }
+gpui_renderer_d3d11 = { git = "https://github.com/ybh1273280347/gpui.git", rev = "32683d4a" }
+gpui_renderer_wgpu = { git = "https://github.com/ybh1273280347/gpui.git", rev = "32683d4a" }
+gpui_scheduler = { git = "https://github.com/ybh1273280347/gpui.git", rev = "32683d4a" }
+gpui_shared_string = { git = "https://github.com/ybh1273280347/gpui.git", rev = "32683d4a" }
+gpui_util = { git = "https://github.com/ybh1273280347/gpui.git", rev = "32683d4a" }
+gpui_http_client = { git = "https://github.com/ybh1273280347/gpui.git", rev = "32683d4a" }
+gpui_refineable = { git = "https://github.com/ybh1273280347/gpui.git", rev = "32683d4a" }
+gpui_derive_refineable = { git = "https://github.com/ybh1273280347/gpui.git", rev = "32683d4a" }
+gpui_sum_tree = { git = "https://github.com/ybh1273280347/gpui.git", rev = "32683d4a" }
+gpui-kit = { git = "https://github.com/ybh1273280347/gpui-kit.git", rev = "ba29c60e" }

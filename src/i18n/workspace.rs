@@ -2,7 +2,6 @@ use super::{BiText, Locale, locale};
 use std::path::Path;
 
 // Startup & storage errors
-pub const ERR_OPEN_WINDOW: BiText = BiText::new("无法打开 Folio 原生窗口", "Failed to open Folio native window");
 pub const ERR_DATA_DIR_NOT_FOUND: BiText = BiText::new("找不到应用数据目录。", "Application data directory not found.");
 pub const ERR_LOAD_PROJECTS: BiText = BiText::new("无法读取项目列表", "Failed to load project list");
 pub const ERR_LOAD_SESSIONS: BiText = BiText::new("无法读取工作区标签页", "Failed to load workspace sessions");

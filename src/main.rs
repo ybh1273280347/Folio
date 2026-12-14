@@ -72,6 +72,6 @@ fn main() {
             cx,
             move |window, cx| cx.new(|cx| Workspace::new(initial_settings, window, cx)),
         )
-        .expect(i18n::workspace::ERR_OPEN_WINDOW.get());
+        .detach_and_log_err(cx);
     });
 }
