@@ -425,14 +425,15 @@ impl Render for MarkdownPane {
                     )
             });
 
-            // Advance any active smooth jump/follow glide before the scroll container
-            // lays out so navigation jump frames paint with zero 1-frame lag.
+            // Advance any active critically-damped wheel spring or jump glide
+            // before the scroll container lays out so frames paint with 0-frame lag.
             if self.visual_editor.read(cx).advance_scroll_glide(!cx.reduce_motion()) {
                 window.request_animation_frame();
             }
 
-            let wheel_line_height = px(self.settings.markdown_font_size as f32
-                * self.settings.markdown_line_height.ratio().unwrap_or(1.6));
+            // Comfortable ~68-72px per discrete 3-line Windows mouse-wheel notch.
+            let wheel_line_height =
+                px((self.settings.markdown_font_size as f32 * 1.45).clamp(20.0, 26.0));
 
             content = content.child(
                 // Floating controls must be outside the scroll owner: their
@@ -471,7 +472,11 @@ impl Render for MarkdownPane {
                                     {
                                         let pixel_y = event.delta.pixel_delta(wheel_line_height).y;
                                         let handled = editor.update(cx, |ed, cx| {
-                                            ed.instant_wheel_scroll(pixel_y, cx)
+                                            if cx.reduce_motion() {
+                                                ed.instant_wheel_scroll(pixel_y, cx)
+                                            } else {
+                                                ed.smooth_wheel_scroll(pixel_y, cx)
+                                            }
                                         });
                                         if handled {
                                             if let Some(pane) = pane.upgrade() {

@@ -151,9 +151,31 @@ impl Spring {
         }
     }
 
+    pub(crate) fn with_velocity(
+        value: f32,
+        target: f32,
+        velocity: f32,
+        updated: std::time::Instant,
+    ) -> Self {
+        Self {
+            value,
+            velocity,
+            target,
+            updated,
+        }
+    }
+
     pub(crate) fn shift(&mut self, delta: f32) {
         self.value += delta;
         self.target += delta;
+    }
+
+    pub(crate) fn velocity(&self) -> f32 {
+        self.velocity
+    }
+
+    pub(crate) fn set_velocity(&mut self, velocity: f32) {
+        self.velocity = velocity;
     }
 
     pub(crate) fn target(&self) -> f32 {
@@ -187,11 +209,12 @@ impl Spring {
     }
 }
 
-/// Viewport motion for smooth wheel notches and navigation jumps.
+/// Viewport motion for critically-damped spring wheel scrolling and navigation jumps.
 #[derive(Clone, Debug, Default)]
 pub(crate) struct ViewportGlide {
     moving: bool,
     wheel_motion: bool,
+    wheel_spring: Option<Spring>,
     to: f32,
     lead: f32,
     wheel_velocity: f32,
@@ -202,9 +225,15 @@ pub(crate) struct ViewportGlide {
 
 impl ViewportGlide {
     const SETTLE_EPS: f32 = 0.35;
+    /// Critically damped wheel spring angular frequency (rad/s): ~85% settled
+    /// at 100ms, ~95% at 150ms, zero overshoot across all refresh rates.
+    const WHEEL_SPRING_FREQ: f32 = 28.0;
+    /// Initial monotonic velocity kick fraction (`0 < alpha <= 1`) from rest so
+    /// Frame 1 responds immediately while guaranteeing zero overshoot.
+    const WHEEL_INITIAL_KICK: f32 = 0.5;
     /// Small initial time lead when starting a fresh wheel glide from rest so
     /// Frame 1 moves visibly instead of waiting an extra frame at elapsed=0.
-    const WHEEL_INITIAL_LEAD: Duration = Duration::from_millis(12);
+    const WHEEL_INITIAL_LEAD: Duration = Duration::from_millis(8);
     /// Snappy follow for caret reveal while typing or arrowing.
     pub(crate) const FOLLOW_DURATION: Duration = Duration::from_millis(210);
     /// Smooth cubic ease-in-out pull for explicit jumps (outline, search, annotations).
@@ -234,6 +263,9 @@ impl ViewportGlide {
         if self.moving {
             self.to += delta;
         }
+        if let Some(spring) = &mut self.wheel_spring {
+            spring.shift(delta);
+        }
         if let Some(last) = &mut self.last_applied {
             *last += delta;
         }
@@ -241,6 +273,8 @@ impl ViewportGlide {
 
     pub(crate) fn cancel(&mut self) {
         self.moving = false;
+        self.wheel_motion = false;
+        self.wheel_spring = None;
         self.last_applied = None;
     }
 
@@ -259,14 +293,21 @@ impl ViewportGlide {
     /// Starts or retargets a glide toward `target` over `duration`, carrying over
     /// current position and velocity if already in flight.
     pub(crate) fn to(&mut self, current: f32, target: f32, now: std::time::Instant, duration: Duration) {
-        if self.moving && (self.to - target).abs() <= 0.25 {
+        if self.moving && !self.wheel_motion && (self.to - target).abs() <= 0.25 {
             return;
         }
         let deadline = duration.max(Duration::from_millis(50));
         let mut lead = current - target;
         let mut vel = 0.0_f32;
         if self.moving {
-            let (pos, cur_vel, moving) = self.sample(now);
+            let (pos, cur_vel, moving) = if self.wheel_motion
+                && let Some(mut spring) = self.wheel_spring
+            {
+                let p = spring.step(self.to, now, Self::WHEEL_SPRING_FREQ);
+                (p, spring.velocity(), spring.is_moving())
+            } else {
+                self.sample(now)
+            };
             lead = pos - target;
             if moving {
                 // Clamp inherited velocity to the monotonic Hermite bound so
@@ -282,6 +323,7 @@ impl ViewportGlide {
         }
         self.moving = true;
         self.wheel_motion = false;
+        self.wheel_spring = None;
         self.to = target;
         self.lead = lead;
         self.wheel_velocity = vel;
@@ -290,7 +332,9 @@ impl ViewportGlide {
         self.last_applied = Some(current);
     }
 
-    /// Smooths discrete wheel input within `[min_y, max_y]`.
+    /// Smooths discrete wheel input within `[min_y, max_y]` using an analytical
+    /// critically-damped spring (zero overshoot, frame-rate independent,
+    /// seamless velocity continuity across consecutive notches).
     pub(crate) fn wheel(
         &mut self,
         current: f32,
@@ -300,47 +344,54 @@ impl ViewportGlide {
         now: std::time::Instant,
     ) {
         self.sync_external(current);
-        // Keep pending distance only for same-direction wheel input. A reversal
-        // starts from the applied offset so old motion cannot delay the new direction.
-        let continuing = self.moving && self.wheel_motion && (self.to - current) * delta > 0.0;
-        let (start, base, inherited_velocity) = if continuing {
-            let (position, velocity, _) = self.sample(now);
-            (position.clamp(min_y, max_y), self.to, velocity)
-        } else {
-            (current, current, 0.0)
-        };
-        let target = (base + delta).clamp(min_y, max_y);
-        if continuing && target == self.to {
-            return;
-        }
-        if (target - current).abs() <= 0.25 {
-            self.cancel();
+        // Keep pending distance and velocity only for same-direction wheel input.
+        // A reversal resets immediately so old momentum never delays the new direction.
+        let continuing = self.moving
+            && self.wheel_motion
+            && self.wheel_spring.is_some()
+            && (self.to - current) * delta > 0.0;
+        if continuing && let Some(mut spring) = self.wheel_spring {
+            let pos = spring
+                .step(self.to, now, Self::WHEEL_SPRING_FREQ)
+                .clamp(min_y, max_y);
+            let target = (self.to + delta).clamp(min_y, max_y);
+            if (target - self.to).abs() <= 0.25 {
+                return;
+            }
+            let remaining = target - pos;
+            if remaining.abs() <= 0.25 {
+                self.cancel();
+                return;
+            }
+            // Bound velocity to `<= omega * |remaining|` toward target so the
+            // critically-damped spring remains strictly monotonic (zero overshoot).
+            let max_monotonic_vel = Self::WHEEL_SPRING_FREQ * remaining.abs();
+            let dir = remaining.signum();
+            let min_kick = (Self::WHEEL_INITIAL_KICK * 0.5) * Self::WHEEL_SPRING_FREQ * delta.abs();
+            let vel = (spring.velocity() * dir)
+                .max(min_kick)
+                .min(max_monotonic_vel)
+                * dir;
+            spring.set_velocity(vel);
+            spring.target = target;
+            self.to = target;
+            self.wheel_spring = Some(spring);
+            self.last_applied = Some(current);
             return;
         }
 
-        // When ticks arrive faster than the viewport catches up, shorten the
-        // remaining motion in proportion to the backlog (one to three input deltas).
-        let pending = ((target - current).abs() / delta.abs()).clamp(1.0, 3.0);
-        self.deadline = Duration::from_secs_f32(0.110 - 0.0175 * (pending - 1.0));
+        let target = (current + delta).clamp(min_y, max_y);
+        let remaining = target - current;
+        if remaining.abs() <= 0.25 {
+            self.cancel();
+            return;
+        }
+        let initial_vel = Self::WHEEL_INITIAL_KICK * Self::WHEEL_SPRING_FREQ * remaining;
+        let started = now.checked_sub(Self::WHEEL_INITIAL_LEAD).unwrap_or(now);
         self.moving = true;
         self.wheel_motion = true;
         self.to = target;
-        self.lead = start - target;
-        // Cubic Hermite reaches zero speed at the target. Starting at its maximum
-        // monotonic tangent gives a wheel notch an ease-out curve that responds
-        // immediately. Same-direction input carries only velocity toward its target.
-        let distance = (target - start).abs();
-        let max_velocity = 3.0 * distance / self.deadline.as_secs_f32();
-        self.wheel_velocity = if continuing {
-            (inherited_velocity * delta.signum()).clamp(0.0, max_velocity) * delta.signum()
-        } else {
-            max_velocity * delta.signum()
-        };
-        self.started = if continuing {
-            Some(now)
-        } else {
-            Some(now.checked_sub(Self::WHEEL_INITIAL_LEAD).unwrap_or(now))
-        };
+        self.wheel_spring = Some(Spring::with_velocity(current, target, initial_vel, started));
         self.last_applied = Some(current);
     }
 
@@ -362,6 +413,31 @@ impl ViewportGlide {
         let clamped_to = self.to.clamp(min_y, max_y);
         if (clamped_to - self.to).abs() > 0.25 {
             self.to = clamped_to;
+        }
+        if self.wheel_motion {
+            if !animate {
+                let target = self.to;
+                self.cancel();
+                return (target, false);
+            }
+            let Some(spring) = self.wheel_spring.as_mut() else {
+                let target = self.to;
+                self.cancel();
+                return (target, false);
+            };
+            spring.target = self.to;
+            let raw_pos = spring.step(self.to, now, Self::WHEEL_SPRING_FREQ);
+            let pos = raw_pos.clamp(min_y, max_y);
+            let at_boundary = (pos - raw_pos).abs() > 0.01;
+            let settled = (pos - self.to).abs() <= Self::SETTLE_EPS
+                && (at_boundary || spring.velocity().abs() <= SPRING_VEL_EPS);
+            if settled {
+                let target = self.to;
+                self.cancel();
+                return (target, false);
+            }
+            self.last_applied = Some(pos);
+            return (pos, true);
         }
         let (pos, _, moving) = if animate {
             self.sample(now)

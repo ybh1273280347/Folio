@@ -128,7 +128,23 @@ fn long_doc_direct_wheel_anchoring_and_frame_budget() {
                     draw_frame(window, cx);
                 }
 
-                // 1. Direct mouse wheel moves immediately with zero glide lag.
+                // 1a. Critically-damped spring wheel scroll responds immediately on Frame 0
+                // and progresses monotonically without overshooting the target.
+                let spring_started = editor.update(cx, |ed, cx| ed.smooth_wheel_scroll(px(-70.), cx));
+                if !spring_started {
+                    return Err("smooth_wheel_scroll returned false".into());
+                }
+                let y_frame0 = scroll.offset().y;
+                if y_frame0 >= px(-2.0) || y_frame0 < px(-70.5) {
+                    return Err(format!(
+                        "expected immediate partial spring movement in (-70.5, -2.0), got {y_frame0:?}"
+                    ));
+                }
+                editor.update(cx, |ed, _| ed.cancel_smooth_scroll());
+                scroll.set_offset(point(px(0.), px(0.)));
+                draw_frame(window, cx);
+
+                // 1b. Direct mouse wheel (reduce-motion path) moves immediately with zero glide lag.
                 let moved = editor.update(cx, |ed, cx| ed.instant_wheel_scroll(px(-120.), cx));
                 if !moved {
                     return Err("instant_wheel_scroll returned false".into());
