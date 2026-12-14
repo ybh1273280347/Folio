@@ -28,7 +28,7 @@ use crate::{
         },
         inline_flow::{InlineFlow, InlineFlowItem, slice_ranges},
         range_highlight::{RangeHighlightFrame, RevealAt, RevealRequest},
-        stream_fade::{StreamFadeFrame, TextLeafKey},
+        stream_fade::{BlurOverlay, DecodeOverlay, StreamFadeFrame, TextLeafKey},
         text_view::linked_image,
     },
     theme::ActiveTheme as _,
@@ -3019,10 +3019,12 @@ impl CodeBlock {
             .map(|highlighter| self.render_highlights(highlighter, window, cx))
             .unwrap_or_default();
         let fades = node_cx.stream_fades(leaf_key);
+        let decodes = node_cx.stream_decodes(leaf_key);
         #[cfg(feature = "gpui-pre")]
         let chunks = (self.stream_highlights.is_some()
             && code.len() >= BACKGROUND_CODE_HIGHLIGHT_BYTES
-            && fades.is_empty())
+            && fades.is_empty()
+            && decodes.is_empty())
         .then(|| {
             let id = block_element_id("codeblock-chunks", self.span, options.ix);
             let (chunks, pending) = window
@@ -3051,6 +3053,7 @@ impl CodeBlock {
             node_cx.link_click_handler.clone(),
         )
         .range_backgrounds(node_cx.range_backgrounds(leaf_key).to_vec())
+        .decode_overlays(decodes.to_vec())
         .reveal(node_cx.reveal_at(leaf_key, 0, code.len()));
         #[cfg(feature = "gpui-pre")]
         let inline = if let Some(chunks) = chunks {
@@ -3220,6 +3223,20 @@ impl NodeContext {
     fn stream_fades(&self, key: Option<TextLeafKey>) -> &[(Range<usize>, f32)] {
         match (&self.stream_fade, key) {
             (Some(frame), Some(key)) => frame.fades(key).unwrap_or_default(),
+            _ => &[],
+        }
+    }
+
+    fn stream_blurs(&self, key: Option<TextLeafKey>) -> &[BlurOverlay] {
+        match (&self.stream_fade, key) {
+            (Some(frame), Some(key)) => frame.blurs(key),
+            _ => &[],
+        }
+    }
+
+    fn stream_decodes(&self, key: Option<TextLeafKey>) -> &[DecodeOverlay] {
+        match (&self.stream_fade, key) {
+            (Some(frame), Some(key)) => frame.decodes(key),
             _ => &[],
         }
     }
@@ -3460,6 +3477,7 @@ impl Paragraph {
             )
             .range_backgrounds(backgrounds)
             .mark_backgrounds(mark_backgrounds)
+            .blur_overlays(node_cx.stream_blurs(fade_key).to_vec())
             .reveal(reveal)
             .into_any_element();
         }

@@ -416,6 +416,8 @@ pub(super) struct Inline {
     range_backgrounds: Vec<(Range<usize>, Hsla)>,
     mark_backgrounds: Vec<(Range<usize>, Hsla)>,
     pub(super) mark_rects: Vec<(Bounds<Pixels>, Hsla)>,
+    blur_overlays: Vec<super::stream_fade::BlurOverlay>,
+    decode_overlays: Vec<super::stream_fade::DecodeOverlay>,
     /// The start of a pending reveal, when it is in this text.
     reveal: Option<RevealAt>,
     link_click_handler: Option<Arc<LinkClickHandlerFn>>,
@@ -825,6 +827,8 @@ impl Inline {
             range_backgrounds: Vec::new(),
             mark_backgrounds: Vec::new(),
             mark_rects: Vec::new(),
+            blur_overlays: Vec::new(),
+            decode_overlays: Vec::new(),
             reveal: None,
             link_click_handler,
             link_tooltip: false,
@@ -889,6 +893,19 @@ impl Inline {
 
     pub(super) fn mark_backgrounds(mut self, backgrounds: Vec<(Range<usize>, Hsla)>) -> Self {
         self.mark_backgrounds = backgrounds;
+        self
+    }
+
+    pub(super) fn blur_overlays(mut self, blurs: Vec<super::stream_fade::BlurOverlay>) -> Self {
+        self.blur_overlays = blurs;
+        self
+    }
+
+    pub(super) fn decode_overlays(
+        mut self,
+        decodes: Vec<super::stream_fade::DecodeOverlay>,
+    ) -> Self {
+        self.decode_overlays = decodes;
         self
     }
 
@@ -1386,6 +1403,89 @@ impl Element for Inline {
 
         let Ok(mut state) = self.state.lock() else {
             _ = text_layout.paint_foreground(window, cx);
+
+        if !self.blur_overlays.is_empty() || !self.decode_overlays.is_empty() {
+            let style = self
+                .text_style
+                .clone()
+                .unwrap_or_else(|| window.text_style());
+            let font_size = style.font_size.to_pixels(window.rem_size());
+            let line_height = text_layout.line_height();
+            let text_str = self.text.as_ref();
+
+            for blur in &self.blur_overlays {
+                if blur.range.start >= blur.range.end || blur.range.end > text_str.len() {
+                    continue;
+                }
+                if !text_str.is_char_boundary(blur.range.start)
+                    || !text_str.is_char_boundary(blur.range.end)
+                {
+                    continue;
+                }
+                let Some(origin) = text_layout.position_for_index(blur.range.start) else {
+                    continue;
+                };
+                let snippet = &text_str[blur.range.clone()];
+                if snippet.trim().is_empty() || snippet.contains('\n') {
+                    continue;
+                }
+                let radius = f32::from(font_size) * 0.09 * blur.blur_fraction;
+                if radius <= 0.15 {
+                    continue;
+                }
+                let mut halo_style = style.clone();
+                halo_style.color.a *= (0.20 * blur.blur_fraction * blur.opacity).clamp(0.0, 0.25);
+                let run = halo_style.to_run(snippet.len());
+                let shaped = window.text_system().shape_line(
+                    SharedString::from(snippet.to_owned()),
+                    font_size,
+                    &[run],
+                    None,
+                );
+                for (dx, dy) in [
+                    (-radius, 0.0),
+                    (radius, 0.0),
+                    (0.0, -radius * 0.65),
+                    (0.0, radius * 0.65),
+                ] {
+                    let _ = shaped.paint(
+                        point(origin.x + px(dx), origin.y + px(dy)),
+                        line_height,
+                        TextAlign::Left,
+                        None,
+                        window,
+                        cx,
+                    );
+                }
+            }
+
+            for decode in &self.decode_overlays {
+                let Some(start_pos) = text_layout.position_for_index(decode.range.start) else {
+                    continue;
+                };
+                let slot_width = text_layout
+                    .position_for_index(decode.range.end)
+                    .filter(|end_pos| (end_pos.y - start_pos.y).abs() < line_height * 0.5)
+                    .map(|end_pos| (end_pos.x - start_pos.x).max(px(0.0)))
+                    .unwrap_or(font_size * 0.6);
+                let mut sub_style = style.clone();
+                sub_style.color = decode.color;
+                let glyph_str: SharedString = decode.glyph.to_string().into();
+                let run = sub_style.to_run(glyph_str.len());
+                let shaped = window
+                    .text_system()
+                    .shape_line(glyph_str, font_size, &[run], None);
+                let center_offset = ((slot_width - shaped.width) * 0.5).max(px(0.0));
+                let _ = shaped.paint(
+                    point(start_pos.x + center_offset, start_pos.y),
+                    line_height,
+                    TextAlign::Left,
+                    None,
+                    window,
+                    cx,
+                );
+            }
+        }
             return;
         };
 
@@ -1494,6 +1594,89 @@ impl Element for Inline {
         }
 
         _ = text_layout.paint_foreground(window, cx);
+
+        if !self.blur_overlays.is_empty() || !self.decode_overlays.is_empty() {
+            let style = self
+                .text_style
+                .clone()
+                .unwrap_or_else(|| window.text_style());
+            let font_size = style.font_size.to_pixels(window.rem_size());
+            let line_height = text_layout.line_height();
+            let text_str = self.text.as_ref();
+
+            for blur in &self.blur_overlays {
+                if blur.range.start >= blur.range.end || blur.range.end > text_str.len() {
+                    continue;
+                }
+                if !text_str.is_char_boundary(blur.range.start)
+                    || !text_str.is_char_boundary(blur.range.end)
+                {
+                    continue;
+                }
+                let Some(origin) = text_layout.position_for_index(blur.range.start) else {
+                    continue;
+                };
+                let snippet = &text_str[blur.range.clone()];
+                if snippet.trim().is_empty() || snippet.contains('\n') {
+                    continue;
+                }
+                let radius = f32::from(font_size) * 0.09 * blur.blur_fraction;
+                if radius <= 0.15 {
+                    continue;
+                }
+                let mut halo_style = style.clone();
+                halo_style.color.a *= (0.20 * blur.blur_fraction * blur.opacity).clamp(0.0, 0.25);
+                let run = halo_style.to_run(snippet.len());
+                let shaped = window.text_system().shape_line(
+                    SharedString::from(snippet.to_owned()),
+                    font_size,
+                    &[run],
+                    None,
+                );
+                for (dx, dy) in [
+                    (-radius, 0.0),
+                    (radius, 0.0),
+                    (0.0, -radius * 0.65),
+                    (0.0, radius * 0.65),
+                ] {
+                    let _ = shaped.paint(
+                        point(origin.x + px(dx), origin.y + px(dy)),
+                        line_height,
+                        TextAlign::Left,
+                        None,
+                        window,
+                        cx,
+                    );
+                }
+            }
+
+            for decode in &self.decode_overlays {
+                let Some(start_pos) = text_layout.position_for_index(decode.range.start) else {
+                    continue;
+                };
+                let slot_width = text_layout
+                    .position_for_index(decode.range.end)
+                    .filter(|end_pos| (end_pos.y - start_pos.y).abs() < line_height * 0.5)
+                    .map(|end_pos| (end_pos.x - start_pos.x).max(px(0.0)))
+                    .unwrap_or(font_size * 0.6);
+                let mut sub_style = style.clone();
+                sub_style.color = decode.color;
+                let glyph_str: SharedString = decode.glyph.to_string().into();
+                let run = sub_style.to_run(glyph_str.len());
+                let shaped = window
+                    .text_system()
+                    .shape_line(glyph_str, font_size, &[run], None);
+                let center_offset = ((slot_width - shaped.width) * 0.5).max(px(0.0));
+                let _ = shaped.paint(
+                    point(start_pos.x + center_offset, start_pos.y),
+                    line_height,
+                    TextAlign::Left,
+                    None,
+                    window,
+                    cx,
+                );
+            }
+        }
 
         if is_selectable {
             if let Some(text_view_state) = GlobalState::global(cx).text_view_state() {
