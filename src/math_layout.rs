@@ -178,6 +178,7 @@ impl Typesetter {
         let mut layout = MathLayout {
             font: selected,
             fallback_font: fallback,
+            latex: latex.to_owned(),
             operations: Vec::new(),
             width: dim(&boxed.width),
             height: dim(&boxed.height) + dim(&boxed.depth),
@@ -219,6 +220,7 @@ enum Operation {
 pub struct MathLayout {
     font: MathFont,
     fallback_font: FontId,
+    latex: String,
     operations: Vec<Operation>,
     pub width: f32,
     pub height: f32,
@@ -352,15 +354,19 @@ impl MathLayout {
                         window.set_vector_text(ch.to_string());
                     }
                     let face = if other { self.fallback_font } else { main };
-                    window
-                        .paint_glyph(
-                            origin + point(px(x * scale), px(y * scale)),
-                            face,
-                            GlyphId(id.into()),
-                            px(size * scale),
-                            tint(color),
-                        )
-                        .expect("native formula glyph paints");
+                    if let Err(error) = window.paint_glyph(
+                        origin + point(px(x * scale), px(y * scale)),
+                        face,
+                        GlyphId(id.into()),
+                        px(size * scale),
+                        tint(color),
+                    ) {
+                        log::error!(
+                            "Failed to paint native math glyph {ch:?} ({id}) in formula {:?}: {error:#}",
+                            self.latex
+                        );
+                        return;
+                    }
                 }
                 Operation::Rect {
                     x,
