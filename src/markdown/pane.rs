@@ -236,6 +236,13 @@ const SLASH_COMMANDS: &[SlashCommand] = &[
         icon: IconName::Columns2,
     },
     SlashCommand {
+        id: "link",
+        title: "链接",
+        hint: "[]()",
+        keywords: &["link", "url", "href", "lj", "lianjie", "链接", "超链接"],
+        icon: IconName::Link,
+    },
+    SlashCommand {
         id: "image",
         title: "插入本地图片",
         hint: "IMG",
@@ -304,6 +311,7 @@ fn slash_command_title(cmd: &SlashCommand) -> String {
         "divider" => crate::i18n::markdown::SLASH_DIVIDER.get().to_owned(),
         "columns2" => crate::i18n::markdown::SLASH_COLUMNS_2.get().to_owned(),
         "columns3" => crate::i18n::markdown::SLASH_COLUMNS_3.get().to_owned(),
+        "link" => crate::i18n::markdown::SLASH_LINK.get().to_owned(),
         "image" => crate::i18n::markdown::SLASH_IMAGE.get().to_owned(),
         "bookmark" => crate::i18n::markdown::SLASH_BOOKMARK.get().to_owned(),
         "tweet" => crate::i18n::markdown::SLASH_TWEET.get().to_owned(),
@@ -937,6 +945,11 @@ impl MarkdownPane {
                 .set_markdown_extensions(extensions.clone(), cx)
                 .expect("current Markdown parses with the configured GPUI extensions");
             editor.set_callout_styles(callout_styles, cx);
+            editor.set_editor_style(
+                markdown_editor::BlockEditorStyle::default()
+                    .with_caret(gpui_kit::rgb(crate::theme::palette().accent).into()),
+                cx,
+            );
             editor.set_scroll_handle(scroll.clone());
             let body_size = px(settings.markdown_font_size as f32);
             let rem_size = window.rem_size();
@@ -3024,6 +3037,10 @@ impl MarkdownPane {
                     editor.focus(window, cx);
                 });
             }
+            "link" => {
+                self.open_link_edit_from_editor(None, window, cx);
+                return;
+            }
             "image" => self.insert_image(window, cx),
             "bookmark" => {
                 self.open_bookmark_popover(window, cx);
@@ -3384,6 +3401,15 @@ impl MarkdownPane {
                 editor.set_typography_styles(
                     crate::ui::markdown_paragraph_gap(body_size, rem_size),
                     move |level| crate::ui::markdown_heading_style(body_size, level),
+                    cx,
+                );
+            });
+        }
+        let caret_color: Hsla = gpui_kit::rgb(crate::theme::palette().accent).into();
+        if self.visual_editor.read(cx).editor_style().caret() != caret_color {
+            self.visual_editor.update(cx, |editor, cx| {
+                editor.set_editor_style(
+                    editor.editor_style().clone().with_caret(caret_color),
                     cx,
                 );
             });

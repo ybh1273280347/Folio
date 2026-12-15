@@ -17,6 +17,7 @@ pub const SLASH_MATH: BiText = BiText::new("数学公式块", "Math Block");
 pub const SLASH_DIVIDER: BiText = BiText::new("分割线", "Divider");
 pub const SLASH_COLUMNS_2: BiText = BiText::new("两栏布局", "2 Columns");
 pub const SLASH_COLUMNS_3: BiText = BiText::new("三栏布局", "3 Columns");
+pub const SLASH_LINK: BiText = BiText::new("链接", "Link");
 pub const SLASH_IMAGE: BiText = BiText::new("插入本地图片", "Insert Local Image");
 pub const SLASH_BOOKMARK: BiText = BiText::new("网页书签", "Web Bookmark");
 pub const SLASH_TWEET: BiText = BiText::new("X 推文", "X Post");
@@ -128,18 +129,6 @@ pub const DOC_ANNOTATIONS: BiText = BiText::new("文档批注", "Document Annota
 pub const DOC_ANNOTATIONS_EMPTY: BiText = BiText::new("暂无批注", "No annotations");
 pub const PIN_ANNOTATION: BiText = BiText::new("置顶批注", "Pin annotation");
 pub const UNPIN_ANNOTATION: BiText = BiText::new("取消置顶", "Unpin annotation");
-
-// Context menu
-pub const CTX_BOLD: BiText = BiText::new("加粗", "Bold");
-pub const CTX_ITALIC: BiText = BiText::new("斜体", "Italic");
-pub const CTX_UNDERLINE: BiText = BiText::new("下划线", "Underline");
-pub const CTX_STRIKETHROUGH: BiText = BiText::new("删除线", "Strikethrough");
-pub const CTX_HIGHLIGHT: BiText = BiText::new("荧光高亮", "Highlight");
-pub const CTX_HEADING: BiText = BiText::new("标题", "Heading");
-pub const CTX_BULLET_LIST: BiText = BiText::new("无序列表", "Bulleted List");
-pub const CTX_TASK_LIST: BiText = BiText::new("任务列表", "Task List");
-pub const CTX_INSERT_IMAGE: BiText = BiText::new("插入图片…", "Insert Image…");
-pub const CTX_INSERT_TABLE: BiText = BiText::new("插入表格", "Insert Table");
 
 // Modals
 pub const EDIT_FORMULA_TITLE: BiText = BiText::new("编辑公式", "Edit Formula");

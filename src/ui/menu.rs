@@ -114,6 +114,7 @@ impl FolioMenuItem {
         self
     }
 
+    #[allow(dead_code)]
     pub fn action(mut self, action: Box<dyn Action>) -> Self {
         if let Self::Action(entry) = &mut self {
             entry.action = Some(action);
@@ -207,6 +208,7 @@ impl FolioMenu {
         self
     }
 
+    #[allow(dead_code)]
     pub fn action_item(
         self,
         label: impl Into<SharedString>,

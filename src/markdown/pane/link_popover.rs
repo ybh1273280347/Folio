@@ -443,8 +443,13 @@ impl MarkdownPane {
         self.visual_editor.update(cx, |editor, cx| {
             if let Some((block, range)) = session.span {
                 editor.edit_link_span(block, range, text_arg, url_arg, cx);
-            } else {
-                editor.set_link(url_arg, cx);
+            } else if let Some(url) = url_arg {
+                if editor.selected_plain_text().is_some_and(|s| !s.is_empty()) {
+                    editor.set_link(Some(url), cx);
+                } else if let Ok(mut range) = editor.capture_caret() {
+                    let display = text_arg.unwrap_or(url);
+                    let _ = editor.replace_captured_with_link(&mut range, display, url, cx);
+                }
             }
         });
         self.defer_focus_visual(window, cx);

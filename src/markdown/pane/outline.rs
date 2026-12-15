@@ -24,15 +24,11 @@ const ROW_PX: f32 = 6.0;
 const CHEVRON_SLOT_W: f32 = 14.0;
 const ROW_GAP: f32 = 4.0;
 
-/// Horizontal `(ml, pl)` around the `1px` vertical guide line for a child group at `depth`.
-/// Keeps the guide line aligned under the parent's chevron slot and ensures each tree
-/// level indents strictly further right than its parent.
-fn child_guide_insets(depth: usize) -> (f32, f32) {
-    if depth < 3 {
-        (12.0, 1.0)
-    } else {
-        (10.0, 0.0)
-    }
+/// Horizontal `(ml, pl)` around the `1px` vertical guide line for a child group.
+/// Keeps the guide line aligned under the parent's chevron slot with uniform
+/// horizontal spacing across every tree depth.
+fn child_guide_insets(_depth: usize) -> (f32, f32) {
+    (12.0, 1.0)
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -615,7 +611,7 @@ fn render_panel_body(
             .w_full()
             .min_w_0()
             .ml(px(4.))
-            .pl(px(8.))
+            .pl(px(1.))
             .border_l_1()
             .border_color(colors.guide_line)
             .child(render_nodes(

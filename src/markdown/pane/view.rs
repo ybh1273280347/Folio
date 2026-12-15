@@ -1526,6 +1526,7 @@ impl Render for MarkdownPane {
             content = content.child(crate::ui::char_count_badge(self.char_count));
         }
 
+        let visual_editor = self.visual_editor.clone();
         div()
             .relative()
             .size_full()
@@ -1742,51 +1743,66 @@ impl Render for MarkdownPane {
             .on_action(cx.listener(|pane, _: &InsertTable, _, cx| {
                 pane.run_command(EditorCommand::InsertTable { rows: 3, cols: 3 }, cx)
             }))
-            .folio_context_menu(|menu, _, _| {
-                menu.min_w(px(176.))
-                    .action_item(crate::i18n::markdown::CTX_BOLD.get(), Some(IconName::Bold), Box::new(Bold))
-                    .action_item(crate::i18n::markdown::CTX_ITALIC.get(), Some(IconName::Italic), Box::new(Italic))
-                    .action_item(
-                        crate::i18n::markdown::CTX_UNDERLINE.get(),
-                        Some(IconName::Underline),
-                        Box::new(Underline),
+            .folio_context_menu(move |menu, _, cx| {
+                let has_selection = !visual_editor.read(cx).selection().is_collapsed();
+                let cut_editor = visual_editor.clone();
+                let copy_editor = visual_editor.clone();
+                let paste_editor = visual_editor.clone();
+                let select_all_editor = visual_editor.clone();
+                menu.min_w(px(180.))
+                    .item(
+                        crate::ui::FolioMenuItem::new(crate::i18n::workspace::MENU_CUT.get())
+                            .icon(IconName::Scissors)
+                            .shortcut("Ctrl+X")
+                            .disabled(!has_selection)
+                            .on_click(move |_, window, cx| {
+                                cut_editor.update(cx, |editor, cx| {
+                                    if let Some(text) = editor.selected_plain_text() {
+                                        cx.write_to_clipboard(ClipboardItem::new_string(text));
+                                    }
+                                    let _ = editor.run(EditorCommand::DeleteSelection, cx);
+                                    editor.focus(window, cx);
+                                });
+                            }),
                     )
-                    .action_item(
-                        crate::i18n::markdown::CTX_STRIKETHROUGH.get(),
-                        Some(IconName::Strikethrough),
-                        Box::new(Strikethrough),
+                    .item(
+                        crate::ui::FolioMenuItem::new(crate::i18n::common::COPY.get())
+                            .icon(IconName::Copy)
+                            .shortcut("Ctrl+C")
+                            .disabled(!has_selection)
+                            .on_click(move |_, window, cx| {
+                                copy_editor.update(cx, |editor, cx| {
+                                    if let Some(text) = editor.selected_plain_text() {
+                                        cx.write_to_clipboard(ClipboardItem::new_string(text));
+                                    }
+                                    editor.focus(window, cx);
+                                });
+                            }),
                     )
-                    .action_item(
-                        crate::i18n::markdown::CTX_HIGHLIGHT.get(),
-                        Some(IconName::Highlighter),
-                        Box::new(Highlight),
+                    .item(
+                        crate::ui::FolioMenuItem::new(crate::i18n::workspace::MENU_PASTE.get())
+                            .icon(IconName::ClipboardPaste)
+                            .shortcut("Ctrl+V")
+                            .on_click(move |_, window, cx| {
+                                paste_editor.update(cx, |editor, cx| {
+                                    if let Some(item) = cx.read_from_clipboard() {
+                                        editor.paste(item, false, cx);
+                                    }
+                                    editor.focus(window, cx);
+                                });
+                            }),
                     )
                     .separator()
-                    .action_item(
-                        crate::i18n::markdown::CTX_HEADING.get(),
-                        Some(IconName::Heading2),
-                        Box::new(HeadingAction),
-                    )
-                    .action_item(
-                        crate::i18n::markdown::CTX_BULLET_LIST.get(),
-                        Some(IconName::List),
-                        Box::new(BulletList),
-                    )
-                    .action_item(
-                        crate::i18n::markdown::CTX_TASK_LIST.get(),
-                        Some(IconName::ListTodo),
-                        Box::new(TaskList),
-                    )
-                    .separator()
-                    .action_item(
-                        crate::i18n::markdown::CTX_INSERT_IMAGE.get(),
-                        Some(IconName::Image),
-                        Box::new(InsertImage),
-                    )
-                    .action_item(
-                        crate::i18n::markdown::CTX_INSERT_TABLE.get(),
-                        Some(IconName::Table2),
-                        Box::new(InsertTable),
+                    .item(
+                        crate::ui::FolioMenuItem::new(crate::i18n::workspace::MENU_SELECT_ALL.get())
+                            .icon(IconName::SquareDashed)
+                            .shortcut("Ctrl+A")
+                            .on_click(move |_, window, cx| {
+                                select_all_editor.update(cx, |editor, cx| {
+                                    let _ = editor.run(EditorCommand::SelectAll, cx);
+                                    editor.focus(window, cx);
+                                });
+                            }),
                     )
             })
             .when_some(
