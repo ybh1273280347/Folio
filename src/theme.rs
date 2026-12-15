@@ -693,6 +693,8 @@ fn apply(palette: Palette, cx: &mut App) {
         c.ring = rgb(palette.accent).into();
         c.caret = rgb(palette.accent).into();
         c.selection = Hsla::from(rgb(palette.accent)).alpha(selection_alpha);
+        c.slider_bar = rgb(palette.accent).into();
+        c.slider_thumb = rgb(palette.surface).into();
         c.table = rgb(palette.surface).into();
         c.table_head = rgb(palette.code_background).into();
         c.table_head_foreground = rgb(palette.text).into();

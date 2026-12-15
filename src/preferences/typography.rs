@@ -4,7 +4,7 @@ use super::{
     Preferences,
     components::{
         RowSpec, TypeScale, advanced_fold, reset_icon_btn, settings_group, settings_section,
-        stepper,
+        settings_select, stepper,
     },
 };
 use crate::i18n::preferences as p;
@@ -13,10 +13,7 @@ use crate::model::{
     MATH_FONT_SCALE, monospace_family,
 };
 use crate::theme::color as rgb;
-use gpui_kit::{
-    component::select::Select,
-    *,
-};
+use gpui_kit::*;
 
 impl Preferences {
     pub(super) fn render_fonts(
@@ -54,7 +51,7 @@ impl Preferences {
                     .flex()
                     .items_center()
                     .gap_2p5()
-                    .child(div().w(px(196.)).child(Select::new(&self.interface_font).w_full()))
+                    .child(div().w(px(196.)).child(settings_select(&self.interface_font, palette, scale)))
                     .child(stepper(
                         "step-interface-size",
                         format!("{} px", settings.interface_font_size),
@@ -107,7 +104,7 @@ impl Preferences {
                     .flex()
                     .items_center()
                     .gap_2p5()
-                    .child(div().w(px(196.)).child(Select::new(&self.markdown_font).w_full()))
+                    .child(div().w(px(196.)).child(settings_select(&self.markdown_font, palette, scale)))
                     .child(stepper(
                         "step-markdown-size",
                         format!("{} px", settings.markdown_font_size),
@@ -160,7 +157,7 @@ impl Preferences {
                     .flex()
                     .items_center()
                     .gap_2p5()
-                    .child(div().w(px(196.)).child(Select::new(&self.ai_font).w_full()))
+                    .child(div().w(px(196.)).child(settings_select(&self.ai_font, palette, scale)))
                     .child(stepper(
                         "step-ai-size",
                         format!("{} px", settings.ai_font_size),
@@ -213,7 +210,7 @@ impl Preferences {
                     .flex()
                     .items_center()
                     .gap_2p5()
-                    .child(div().w(px(196.)).child(Select::new(&self.editor_font).w_full()))
+                    .child(div().w(px(196.)).child(settings_select(&self.editor_font, palette, scale)))
                     .child(stepper(
                         "step-editor-size",
                         format!("{} px", settings.editor_font_size),
@@ -280,7 +277,7 @@ impl Preferences {
                     .flex()
                     .items_center()
                     .gap_2p5()
-                    .child(div().w(px(196.)).child(Select::new(&self.inline_code_font).w_full()))
+                    .child(div().w(px(196.)).child(settings_select(&self.inline_code_font, palette, scale)))
                     .child(stepper(
                         "step-inline-code-scale",
                         format!("{:.1}%", settings.inline_code_scale * 100.),
@@ -335,7 +332,7 @@ impl Preferences {
                     .flex()
                     .items_center()
                     .gap_2p5()
-                    .child(div().w(px(196.)).child(Select::new(&self.block_code_font).w_full()))
+                    .child(div().w(px(196.)).child(settings_select(&self.block_code_font, palette, scale)))
                     .child(stepper(
                         "step-block-code-scale",
                         format!("{:.1}%", settings.block_code_scale * 100.),
@@ -395,7 +392,7 @@ impl Preferences {
                     }))
                     .into_any_element()
             }))
-            .control(div().w(px(210.)).child(Select::new(&self.math_font).w_full()))
+            .control(div().w(px(210.)).child(settings_select(&self.math_font, palette, scale)))
             .body(
                 div()
                     .flex()
@@ -408,7 +405,7 @@ impl Preferences {
                             .gap_2p5()
                             .child(
                                 div()
-                                    .text_size(scale.sub)
+                                    .text_size(scale.base)
                                     .text_color(rgb(palette.muted))
                                     .child(p::INLINE_MATH_SCALE.get()),
                             )
@@ -441,7 +438,7 @@ impl Preferences {
                             .gap_2p5()
                             .child(
                                 div()
-                                    .text_size(scale.sub)
+                                    .text_size(scale.base)
                                     .text_color(rgb(palette.muted))
                                     .child(p::BLOCK_MATH_SCALE.get()),
                             )
@@ -492,7 +489,7 @@ impl Preferences {
                     .flex()
                     .items_center()
                     .gap_2p5()
-                    .child(div().w(px(196.)).child(Select::new(&self.cjk_fallback_font).w_full()))
+                    .child(div().w(px(196.)).child(settings_select(&self.cjk_fallback_font, palette, scale)))
                     .child(stepper(
                         "step-cjk-scale",
                         format!("{:.0}%", settings.cjk_font_scale * 100.),

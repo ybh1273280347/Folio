@@ -99,7 +99,7 @@ impl Preferences {
                         .items_center()
                         .gap_1p5()
                         .font_family("Consolas")
-                        .text_size(scale.sub)
+                        .text_size(scale.base)
                         .text_color(rgb(palette.text))
                         .child(format!(".{ext}"))
                         .child(
@@ -154,7 +154,11 @@ impl Preferences {
                     .flex()
                     .flex_col()
                     .gap_2p5()
-                    .child(crate::ui::TextField::new(&self.extra_text_extensions).surface_bg())
+                    .child(
+                        crate::ui::TextField::new(&self.extra_text_extensions)
+                            .surface_bg()
+                            .text_size(scale.base),
+                    )
                     .when_some(chips, |col, chips_row| col.child(chips_row)),
             )
             .render(palette, scale);

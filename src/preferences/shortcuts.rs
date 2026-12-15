@@ -37,7 +37,7 @@ impl Preferences {
                 div().flex_1().min_w_0().child(
                     gpui_kit::component::input::Input::new(&self.shortcut_filter)
                         .appearance(false)
-                        .text_size(scale.sub),
+                        .text_size(scale.base),
                 ),
             )
             .when(!query.is_empty(), |bar| {
@@ -189,7 +189,7 @@ impl Preferences {
                                             0.10
                                         }))
                                         .border_color(rgb(palette.accent))
-                                        .text_size(scale.sub)
+                                        .text_size(scale.base)
                                         .font_medium()
                                         .text_color(rgb(palette.accent))
                                         .child(p::PRESS_SHORTCUT_PROMPT.get())
