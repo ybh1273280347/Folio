@@ -5426,6 +5426,13 @@ impl MarkdownPane {
         let caret = self.visual_editor.read(cx).caret_window_bounds()?;
         let item_count = menu.len();
         let active_ix = self.slash_index.min(item_count.saturating_sub(1));
+        let palette = crate::theme::palette();
+        let text_fg = gpui_kit::rgb(palette.text);
+        let muted_fg = gpui_kit::rgb(palette.muted);
+        let hover_bg = gpui_kit::rgb(palette.hover);
+        let pressed_bg = gpui_kit::rgb(palette.pressed);
+        let selection_bg = gpui_kit::rgb(palette.selection);
+        let divider_bg = palette.divider();
 
         let is_wikilink = matches!(menu, QuickInsertMenu::WikiLink { .. });
         let menu_w = if is_wikilink { px(336.) } else { px(288.) };
@@ -5451,22 +5458,22 @@ impl MarkdownPane {
                     Some(crate::i18n::markdown::slash_header_query(&query))
                 };
                 let mut rows: Vec<AnyElement> = Vec::with_capacity(items.len() + 6);
-                let section_label = |label: &'static str| -> AnyElement {
+                let section_label = move |label: &'static str| -> AnyElement {
                     div()
                         .px_2p5()
                         .pt_1()
                         .pb_0p5()
                         .text_size(px(11.))
-                        .text_color(rgb(0x9b9a97))
+                        .text_color(muted_fg)
                         .child(label)
                         .into_any_element()
                 };
-                let section_divider = || -> AnyElement {
+                let section_divider = move || -> AnyElement {
                     div()
                         .my_1()
                         .mx_1p5()
                         .h(px(1.))
-                        .bg(rgb(0xeeede9))
+                        .bg(divider_bg)
                         .into_any_element()
                 };
                 for (ix, cmd) in items.into_iter().enumerate() {
@@ -5498,11 +5505,11 @@ impl MarkdownPane {
                             .rounded(px(8.))
                             .cursor_pointer()
                             .when(selected, |s| {
-                                s.bg(rgb(0xf2f2f0)).active(|a| a.bg(rgb(0xeae9e6)))
+                                s.bg(selection_bg).active(move |a| a.bg(pressed_bg))
                             })
                             .when(!selected, |s| {
-                                s.hover(|h| h.bg(rgb(0xf7f7f5)))
-                                    .active(|a| a.bg(rgb(0xeae9e6)))
+                                s.hover(move |h| h.bg(hover_bg))
+                                    .active(move |a| a.bg(pressed_bg))
                             })
                             .child(
                                 div()
@@ -5516,11 +5523,7 @@ impl MarkdownPane {
                                             .flex()
                                             .items_center()
                                             .justify_center()
-                                            .text_color(if selected {
-                                                rgb(0x37352f)
-                                            } else {
-                                                rgb(0x5c5b57)
-                                            })
+                                            .text_color(if selected { text_fg } else { muted_fg })
                                             .child(if cmd.id.starts_with("emoji:") {
                                                 div()
                                                     .font_family("Segoe UI Emoji")
@@ -5532,22 +5535,14 @@ impl MarkdownPane {
                                                     .path("icons/folio-smile.svg")
                                                     .w(px(15.))
                                                     .h(px(15.))
-                                                    .text_color(if selected {
-                                                        rgb(0x37352f)
-                                                    } else {
-                                                        rgb(0x5c5b57)
-                                                    })
+                                                    .text_color(if selected { text_fg } else { muted_fg })
                                                     .into_any_element()
                                             } else if cmd.id == "tweet" {
                                                 svg()
                                                     .path("icons/folio-x.svg")
                                                     .w(px(14.))
                                                     .h(px(14.))
-                                                    .text_color(if selected {
-                                                        rgb(0x37352f)
-                                                    } else {
-                                                        rgb(0x5c5b57)
-                                                    })
+                                                    .text_color(if selected { text_fg } else { muted_fg })
                                                     .into_any_element()
                                             } else {
                                                 crate::ui::icon(cmd.icon)
@@ -5559,7 +5554,7 @@ impl MarkdownPane {
                                     .child(
                                         div()
                                             .text_size(px(13.5))
-                                            .text_color(rgb(0x37352f))
+                                            .text_color(text_fg)
                                             .child(slash_command_title(cmd)),
                                     ),
                             )
@@ -5575,16 +5570,8 @@ impl MarkdownPane {
                                         .flex()
                                         .items_center()
                                         .justify_center()
-                                        .bg(if selected {
-                                            rgb(0xe6e6e3)
-                                        } else {
-                                            rgb(0xf5f5f4)
-                                        })
-                                        .text_color(if selected {
-                                            rgb(0x8c8b87)
-                                        } else {
-                                            rgb(0xa8a7a3)
-                                        })
+                                        .bg(if selected { pressed_bg } else { hover_bg })
+                                        .text_color(if selected { text_fg } else { muted_fg })
                                         .child(shortcode),
                                 )
                             })
@@ -5623,11 +5610,11 @@ impl MarkdownPane {
                             .rounded(px(8.))
                             .cursor_pointer()
                             .when(selected, |s| {
-                                s.bg(rgb(0xf2f2f0)).active(|a| a.bg(rgb(0xeae9e6)))
+                                s.bg(selection_bg).active(move |a| a.bg(pressed_bg))
                             })
                             .when(!selected, |s| {
-                                s.hover(|h| h.bg(rgb(0xf7f7f5)))
-                                    .active(|a| a.bg(rgb(0xeae9e6)))
+                                s.hover(move |h| h.bg(hover_bg))
+                                    .active(move |a| a.bg(pressed_bg))
                             })
                             .child(
                                 div()
@@ -5644,11 +5631,7 @@ impl MarkdownPane {
                                             .flex()
                                             .items_center()
                                             .justify_center()
-                                            .text_color(if selected {
-                                                rgb(0x37352f)
-                                            } else {
-                                                rgb(0x5c5b57)
-                                            })
+                                            .text_color(if selected { text_fg } else { muted_fg })
                                             .child(
                                                 crate::ui::icon(item.icon)
                                                     .w(px(14.))
@@ -5663,7 +5646,7 @@ impl MarkdownPane {
                                             .overflow_hidden()
                                             .text_ellipsis()
                                             .text_size(px(13.))
-                                            .text_color(rgb(0x37352f))
+                                            .text_color(text_fg)
                                             .child(item.title),
                                     ),
                             )
@@ -5678,16 +5661,8 @@ impl MarkdownPane {
                                         .px_1p5()
                                         .py_0p5()
                                         .rounded(px(4.))
-                                        .bg(if selected {
-                                            rgb(0xe6e6e3)
-                                        } else {
-                                            rgb(0xf5f5f4)
-                                        })
-                                        .text_color(if selected {
-                                            rgb(0x6b6a65)
-                                        } else {
-                                            rgb(0x9b9a97)
-                                        })
+                                        .bg(if selected { pressed_bg } else { hover_bg })
+                                        .text_color(if selected { text_fg } else { muted_fg })
                                         .child(item.subtitle),
                                 )
                             })
@@ -5711,23 +5686,16 @@ impl MarkdownPane {
             below_y
         };
 
-        let slash_card = div()
-            .id("md-slash-menu")
+        let slash_card = crate::ui::popover_card("md-slash-menu")
             .w(menu_w)
             .p_1p5()
             .rounded(px(12.))
-            .bg(rgb(0xffffff))
-            .border_1()
-            .border_color(rgb(0xeae9e5))
-            .shadow_lg()
             .flex()
             .flex_col()
             .gap_1()
             .on_hover(cx.listener(|pane, hovered: &bool, _, _| {
                 pane.slash_menu_hovered = *hovered;
             }))
-            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-            .on_scroll(|_, _, cx| cx.stop_propagation())
             .when_some(header_label, |el, label| {
                 el.child(
                     div()
@@ -5735,9 +5703,9 @@ impl MarkdownPane {
                         .pt_1()
                         .pb_1p5()
                         .border_b_1()
-                        .border_color(rgb(0xf1f0eb))
+                        .border_color(divider_bg)
                         .text_size(px(11.))
-                        .text_color(rgb(0x9b9a97))
+                        .text_color(muted_fg)
                         .child(label),
                 )
             })
@@ -5761,10 +5729,10 @@ impl MarkdownPane {
                             .children(rows),
                     )
                     .child(
-                        div().absolute().inset_0().child(
-                            Scrollbar::vertical(&self.slash_scroll)
-                                .mode(ScrollbarMode::Always),
-                        ),
+                        div()
+                            .absolute()
+                            .inset_0()
+                            .child(crate::ui::scrollbar_vertical(&self.slash_scroll)),
                     ),
             );
 
@@ -5900,6 +5868,18 @@ impl MarkdownPane {
         }
 
         let open_menu = self.block_menu_for.filter(|menu| menu.block == target_id);
+        let palette = crate::theme::palette();
+        let text_fg = gpui_kit::rgb(palette.text);
+        let muted_fg = gpui_kit::rgb(palette.muted);
+        let hover_bg = gpui_kit::rgb(palette.hover);
+        let pressed_bg = gpui_kit::rgb(palette.pressed);
+        let selection_bg = gpui_kit::rgb(palette.selection);
+        let accent_fg = gpui_kit::rgb(palette.accent);
+        let handle_hover_bg = palette.accent_alpha(0.12);
+        let handle_active_bg = palette.accent_alpha(0.20);
+        let danger_fg = gpui_kit::rgb(palette.danger);
+        let danger_hover_bg = palette.danger_surface();
+
         let handle = div()
             .id("md-block-gutter-handle")
             .absolute()
@@ -5916,10 +5896,10 @@ impl MarkdownPane {
             } else {
                 CursorStyle::OpenHand
             })
-            .text_color(rgb(0x2b6cb0))
-            .when(open_menu.is_some(), |s| s.bg(rgb(0xeef4fb)))
-            .hover(|s| s.bg(rgb(0xeef4fb)))
-            .active(|s| s.bg(rgb(0xdde9f6)))
+            .text_color(accent_fg)
+            .when(open_menu.is_some(), move |s| s.bg(handle_hover_bg))
+            .hover(move |s| s.bg(handle_hover_bg))
+            .active(move |s| s.bg(handle_active_bg))
             .when(show_badge, |handle| {
                 handle.child(div().w(px(16.)).flex().justify_center().child(badge_el))
             })
@@ -5978,21 +5958,12 @@ impl MarkdownPane {
             );
             let menu_x = rel_x.min((pane_size.width - primary_w - px(12.)).max(px(8.)));
 
-            let mut primary_card = div()
-                .id("md-block-action-menu")
+            let mut primary_card = crate::ui::popover_card("md-block-action-menu")
                 .w(primary_w)
                 .p(card_padding)
-                .rounded(px(10.))
-                .bg(rgb(0xffffff))
-                .border_1()
-                .border_color(rgb(0xeae9e5))
-                .shadow_lg()
                 .flex()
                 .flex_col()
-                .gap(row_gap)
-                .occlude()
-                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                .on_scroll(|_, _, cx| cx.stop_propagation());
+                .gap(row_gap);
 
             if can_turn {
                 primary_card = primary_card
@@ -6009,14 +5980,14 @@ impl MarkdownPane {
                             .size(button_size)
                             .rounded(px(6.))
                             .cursor_pointer()
-                            .when(turn_open, |s| s.bg(rgb(0xf2f2f0)))
-                            .hover(|s| s.bg(rgb(0xf7f7f5)))
-                            .active(|s| s.bg(rgb(0xeae9e6)))
+                            .when(turn_open, move |s| s.bg(selection_bg))
+                            .hover(move |s| s.bg(hover_bg))
+                            .active(move |s| s.bg(pressed_bg))
                             .child(
                                 crate::ui::icon(IconName::RefreshCw)
                                     .w(px(15.))
                                     .h(px(15.))
-                                    .text_color(rgb(0x5c5b57)),
+                                    .text_color(if turn_open { text_fg } else { muted_fg }),
                             )
                             .on_hover(cx.listener(|pane, hovered: &bool, _, cx| {
                                 if *hovered && !pane.block_menu_turn_open {
@@ -6064,7 +6035,7 @@ impl MarkdownPane {
                                 crate::ui::icon(icon)
                                     .w(px(15.))
                                     .h(px(15.))
-                                    .text_color(rgb(0x5c5b57)),
+                                    .text_color(muted_fg),
                             )
                             .on_hover(cx.listener(|pane, hovered: &bool, _, cx| {
                                 if *hovered && pane.block_menu_turn_open {
@@ -6075,8 +6046,8 @@ impl MarkdownPane {
                             .when(!enabled, |row| row.opacity(0.4))
                             .when(enabled, |row| {
                                 row.cursor_pointer()
-                                    .hover(|s| s.bg(rgb(0xf7f7f5)))
-                                    .active(|s| s.bg(rgb(0xeae9e6)))
+                                    .hover(move |s| s.bg(hover_bg))
+                                    .active(move |s| s.bg(pressed_bg))
                                     .on_click(cx.listener(move |pane, _, window, cx| {
                                         pane.block_menu_for = Some(BlockMenuAnchor {
                                             block: target_id,
@@ -6112,13 +6083,13 @@ impl MarkdownPane {
                         .size(button_size)
                         .rounded(px(6.))
                         .cursor_pointer()
-                        .hover(|s| s.bg(rgb(0xf7f7f5)))
-                        .active(|s| s.bg(rgb(0xeae9e6)))
+                        .hover(move |s| s.bg(hover_bg))
+                        .active(move |s| s.bg(pressed_bg))
                         .child(
                             crate::ui::icon(IconName::TextQuote)
                                 .w(px(15.))
                                 .h(px(15.))
-                                .text_color(rgb(0x5c5b57)),
+                                .text_color(muted_fg),
                         )
                         .on_hover(cx.listener(|pane, hovered: &bool, _, cx| {
                             if *hovered && pane.block_menu_turn_open {
@@ -6156,13 +6127,13 @@ impl MarkdownPane {
                             .size(button_size)
                             .rounded(px(6.))
                             .cursor_pointer()
-                            .hover(|s| s.bg(rgb(0xf7f7f5)))
-                            .active(|s| s.bg(rgb(0xeae9e6)))
+                            .hover(move |s| s.bg(hover_bg))
+                            .active(move |s| s.bg(pressed_bg))
                             .child(
                                 crate::ui::icon(IconName::ListIndentDecrease)
                                     .w(px(15.))
                                     .h(px(15.))
-                                    .text_color(rgb(0x5c5b57)),
+                                    .text_color(muted_fg),
                             )
                             .on_hover(cx.listener(|pane, hovered: &bool, _, cx| {
                                 if *hovered && pane.block_menu_turn_open {
@@ -6197,13 +6168,13 @@ impl MarkdownPane {
                             .size(button_size)
                             .rounded(px(6.))
                             .cursor_pointer()
-                            .hover(|s| s.bg(rgb(0xf7f7f5)))
-                            .active(|s| s.bg(rgb(0xeae9e6)))
+                            .hover(move |s| s.bg(hover_bg))
+                            .active(move |s| s.bg(pressed_bg))
                             .child(
                                 crate::ui::icon(IconName::Columns2)
                                     .w(px(15.))
                                     .h(px(15.))
-                                    .text_color(rgb(0x5c5b57)),
+                                    .text_color(muted_fg),
                             )
                             .on_hover(cx.listener(|pane, hovered: &bool, _, cx| {
                                 if *hovered && pane.block_menu_turn_open {
@@ -6236,13 +6207,13 @@ impl MarkdownPane {
                     .size(button_size)
                     .rounded(px(6.))
                     .cursor_pointer()
-                    .hover(|s| s.bg(rgb(0xfff1f0)))
-                    .active(|s| s.bg(rgb(0xffdcd8)))
+                    .hover(move |s| s.bg(danger_hover_bg))
+                    .active(move |s| s.bg(danger_hover_bg))
                     .child(
                         crate::ui::icon(IconName::Trash)
                             .w(px(15.))
                             .h(px(15.))
-                            .text_color(rgb(0xd93025)),
+                            .text_color(danger_fg),
                     )
                     .on_hover(cx.listener(|pane, hovered: &bool, _, cx| {
                         if *hovered && pane.block_menu_turn_open {
@@ -6337,9 +6308,13 @@ impl MarkdownPane {
                         .h(px(34.))
                         .rounded(px(8.))
                         .cursor_pointer()
-                        .when(is_current, |s| s.bg(rgb(0xf2f2f0)))
-                        .hover(|s| s.bg(rgb(0xf7f7f5)))
-                        .active(|s| s.bg(rgb(0xeae9e6)))
+                        .when(is_current, move |s| {
+                            s.bg(selection_bg).active(move |a| a.bg(pressed_bg))
+                        })
+                        .when(!is_current, move |s| {
+                            s.hover(move |h| h.bg(hover_bg))
+                                .active(move |a| a.bg(pressed_bg))
+                        })
                         .child(
                             div()
                                 .flex()
@@ -6352,17 +6327,13 @@ impl MarkdownPane {
                                         .flex()
                                         .items_center()
                                         .justify_center()
-                                        .text_color(if is_current {
-                                            rgb(0x37352f)
-                                        } else {
-                                            rgb(0x5c5b57)
-                                        })
+                                        .text_color(if is_current { text_fg } else { muted_fg })
                                         .child(crate::ui::icon(*ic).w(px(15.)).h(px(15.))),
                                 )
                                 .child(
                                     div()
                                         .text_size(px(13.))
-                                        .text_color(rgb(0x37352f))
+                                        .text_color(text_fg)
                                         .child(*label),
                                 ),
                         )
@@ -6370,7 +6341,7 @@ impl MarkdownPane {
                             crate::ui::icon(IconName::Check)
                                 .w(px(14.))
                                 .h(px(14.))
-                                .text_color(rgb(0x2b6cb0))
+                                .text_color(accent_fg)
                                 .into_any_element()
                         } else {
                             div()
@@ -6383,8 +6354,8 @@ impl MarkdownPane {
                                 .flex()
                                 .items_center()
                                 .justify_center()
-                                .bg(rgb(0xf5f5f4))
-                                .text_color(rgb(0xa8a7a3))
+                                .bg(hover_bg)
+                                .text_color(muted_fg)
                                 .child(*hint)
                                 .into_any_element()
                         })
@@ -6400,20 +6371,12 @@ impl MarkdownPane {
                 });
 
                 let sub_max_h = (pane_size.height - px(48.)).clamp(px(160.), px(384.));
-                div()
-                    .id("md-block-turn-submenu")
+                crate::ui::popover_card("md-block-turn-submenu")
                     .w(submenu_w)
                     .p_1p5()
                     .rounded(px(12.))
-                    .bg(rgb(0xffffff))
-                    .border_1()
-                    .border_color(rgb(0xeae9e5))
-                    .shadow_lg()
                     .flex()
                     .flex_col()
-                    .occlude()
-                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                    .on_scroll(|_, _, cx| cx.stop_propagation())
                     .child(
                         div()
                             .id("md-block-turn-submenu-items")
