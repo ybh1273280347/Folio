@@ -513,10 +513,10 @@ pub(super) fn close_streaming_markdown(input: &str) -> Cow<'_, str> {
 }
 
 fn is_escaped_at(source: &str, index: usize) -> bool {
-    source[..index]
-        .bytes()
+    source.as_bytes()[..index]
+        .iter()
         .rev()
-        .take_while(|&b| b == b'\\')
+        .take_while(|&&b| b == b'\\')
         .count()
         % 2
         == 1
@@ -621,7 +621,7 @@ fn truncate_unclosed_math<'a>(input: &'a str, closed_fences: &[std::ops::Range<u
         }
 
         if let Some(ref open) = open_math {
-            if input[i..].starts_with(open.close) && !is_escaped_at(input, i) {
+            if bytes[i..].starts_with(open.close.as_bytes()) && !is_escaped_at(input, i) {
                 i += open.close.len();
                 open_math = None;
                 continue;
@@ -1190,6 +1190,66 @@ mod tests {
             close_streaming_markdown("```\n$$\n```\nnext"),
             "```\n$$\n```\nnext"
         );
+    }
+
+    #[test]
+    fn streaming_markdown_releases_each_formula_when_its_delimiter_arrives() {
+        assert_eq!(close_streaming_markdown("Before $x^2"), "Before ");
+        assert_eq!(
+            close_streaming_markdown("Before $x^2$ after"),
+            "Before $x^2$ after"
+        );
+        assert_eq!(close_streaming_markdown("Before $$\nx^2"), "Before ");
+        assert_eq!(
+            close_streaming_markdown("Before $$\nx^2\n$$\nafter"),
+            "Before $$\nx^2\n$$\nafter"
+        );
+        assert_eq!(
+            close_streaming_markdown("Costs $50 per month"),
+            "Costs $50 per month"
+        );
+    }
+
+    #[test]
+    fn streaming_markdown_handles_multibyte_utf8_inside_math() {
+        let sample = concat!(
+            "联合密度为\n\n$$\n",
+            "f_{X,Y}(x,y)=\n",
+            "\\begin{cases}\n",
+            "\\dfrac14,& |x|<1,\\ |y|<1,\\\\[4pt]\n",
+            "0,&\\text{其他}.\n",
+            "\\end{cases}\n",
+            "$$\n\n",
+            "行内 $x \\text{ 且 } y$ 与 \\(中文\\) 及 \\[\\text{分段}\\] 完成。"
+        );
+
+        // Every UTF-8 prefix must close without panicking on non-ASCII bytes inside math.
+        for (idx, ch) in sample.char_indices() {
+            let prefix = &sample[..idx + ch.len_utf8()];
+            let _ = close_streaming_markdown(prefix);
+        }
+        assert_eq!(close_streaming_markdown(sample), sample);
+        assert_eq!(
+            close_streaming_markdown("联合密度为\n\n$$\n0,&\\text{其他}"),
+            "联合密度为"
+        );
+
+        // Drive the real word-stepping pacer + StreamingMath projection to settlement.
+        let mut pacer = StreamPacer::new(ReleaseUnit::Word, 0.0);
+        pacer.sync_source(sample, true);
+        for _ in 0..400 {
+            let _ = pacer.normalized_markdown();
+            if !pacer.advance(0.016, false) {
+                break;
+            }
+        }
+        pacer.sync_source(sample, false);
+        while pacer.advance(0.016, false) {
+            let _ = pacer.normalized_markdown();
+        }
+        let final_md = pacer.normalized_markdown();
+        assert!(final_md.contains("\\text{其他}"));
+        assert!(final_md.contains("\\text{分段}"));
     }
 
     #[test]

@@ -37,7 +37,51 @@ mod workspace;
 use gpui_kit::*;
 use workspace::Workspace;
 
+fn install_panic_hook() {
+    let previous = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        let _ = write_panic_report(info);
+        previous(info);
+    }));
+}
+
+fn write_panic_report(info: &std::panic::PanicHookInfo<'_>) -> std::io::Result<()> {
+    use std::io::Write as _;
+
+    let directory = storage::data_directory()?.join("crash-reports");
+    std::fs::create_dir_all(&directory)?;
+    let mut file = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(directory.join("panic.log"))?;
+    let timestamp = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_millis();
+    let thread = std::thread::current();
+    let payload = info
+        .payload()
+        .downcast_ref::<&'static str>()
+        .copied()
+        .or_else(|| info.payload().downcast_ref::<String>().map(String::as_str))
+        .unwrap_or("non-string panic payload");
+    let location = info
+        .location()
+        .map(|loc| format!("{}:{}:{}", loc.file(), loc.line(), loc.column()))
+        .unwrap_or_else(|| "<unknown>".to_owned());
+    writeln!(
+        file,
+        "\n[{timestamp}] Folio panic\nprocess_id={} thread_id={:?} thread_name={:?} location={location}\npanic={payload}\nbacktrace:\n{}",
+        std::process::id(),
+        thread.id(),
+        thread.name(),
+        std::backtrace::Backtrace::force_capture(),
+    )?;
+    file.sync_all()
+}
+
 fn main() {
+    install_panic_hook();
     #[cfg(target_os = "windows")]
     unsafe {
         std::env::set_var("GPUI_DISABLE_DIRECT_COMPOSITION", "true");
