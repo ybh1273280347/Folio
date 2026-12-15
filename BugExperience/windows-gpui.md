@@ -1,0 +1,25 @@
+# Windows 与 GPUI 平台边界隐蔽 Bug 经验
+
+## 1. Windows GUI 进程 panic 无日志、无 WER 静默闪退
+
+### 现象与误导点
+- **现象**：Release 版 `Folio.exe` 在渲染期间发生 Rust panic 直接退出，但：
+  - `%APPDATA%\folio-gpui\crash-reports\gpui-window-panic.log` 不存在；
+  - Windows Application 事件日志和 `%LOCALAPPDATA%\CrashDumps` 无当次崩溃记录；
+  - 容易误以为是原生 C++/GPU 崩溃、系统杀进程或根本没有发生 Rust panic。
+
+### 真实根因
+1. **Windows 桌面应用使用 `#![windows_subsystem = "windows"]`**，无控制台 stderr，Rust 默认 panic 输出直接丢失。
+2. **GPUI Windows 后端存在两个 `window_procedure`**：
+   - `target/folio-gpui/crates/gpui_platform_windows/src/platform.rs`：仅负责隐藏的平台消息窗口；此前补丁（`ad28c3199`）只在这里加了 `catch_unwind` 与 `gpui-window-panic.log`。
+   - `target/folio-gpui/crates/gpui_platform_windows/src/window.rs`：负责实际可见应用窗口（`Zed::Window`），所有 `WM_PAINT`、布局、绘制与 UI 回调都在这里运行，此处没有 `catch_unwind`。
+3. 当 UI 渲染在 `window.rs::window_procedure` 内发生 panic 时，unwind 撞上 `extern "system"` FFI 边界直接由 Rust `panic_cannot_unwind` 终止进程，完全不会进入 `platform.rs` 的日志分支。
+
+### 修复要点
+- 在 [src/main.rs](../src/main.rs) 启动入口通过 `std::panic::set_hook` 安装全局 panic hook，在转发默认 hook 之前，同步把时间戳、PID、线程名/ID、源码位置、panic payload 与 `Backtrace::force_capture()` 落盘并 `sync_all()` 到 `<data_directory>/crash-reports/panic.log`（默认 `%APPDATA%\folio-gpui\crash-reports\panic.log`）。
+- panic hook 在 unwind 触达任何 FFI 边界或线程退出之前就会执行，因此不修改 GPUI fork 即可覆盖可见窗口 `WM_PAINT`、异步任务与后台工作线程的全部 Rust panic。
+
+### 通用防线
+- **排查 Windows 闪退先查 `%APPDATA%\folio-gpui\crash-reports\panic.log`**（以及 `FOLIO_USER_DATA` 对应目录）。
+- 凡修改 `gpui_platform_windows` 窗口消息相关逻辑时，务必同时确认涉及的是平台隐藏窗口（`platform.rs`）还是可见业务窗口（`window.rs`）。
+- 编写 panic hook 时内部绝不能再发生 panic（I/O 错误必须静默忽略），否则会触发 double panic 直接 abort。

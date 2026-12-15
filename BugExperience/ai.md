@@ -1,0 +1,29 @@
+# AI 流式渲染与宿主会话隐蔽 Bug 经验
+
+## 1. 流式数学公式含多字节 UTF-8 字符触发 char boundary panic
+
+### 现象与误导点
+- **现象**：AI 面板流式输出带数学公式的中文回复时，Folio 进程突然闪退；重开 Folio 后，同一条未完成消息在界面上能正常显示，不再闪退。
+- **三大强误导点**：
+  1. **静态重开正常，容易误判不是渲染问题**：重开后消息已处于非流式状态（`active_pacer` 为 `None`），直接走 `text.normalized()`，完全绕过了流式闭合路径 `close_streaming_markdown`。
+  2. **截断点错位，容易查错公式**：`StreamPacer` 按约 110 字符/秒逐词释放，明显滞后于模型吐字速度。当 pacer 释放到前面公式里的中文时进程崩溃，Pi 宿主早已把更后面的第 1、2 步文本写进 `.partial.json`，重启恢复后看到的截断点远在真正触发崩溃的公式之后。
+  3. **独立公式 parser/layout 探针全部通过**：崩溃发生在 `src/ai/stream.rs` 的文本预处理阶段，根本还没走到 `latex_rust` 排版或原生 glyph 绘制。
+
+### 真实根因
+- [src/ai/stream.rs](../src/ai/stream.rs) 的 `truncate_unclosed_math` 在进入数学定界符（`$$`、`$`、`\[`、`\(`）后按单字节步进（`i += 1`），但直接对 `&str` 切片：
+  ```rust
+  if input[i..].starts_with(open.close) && !is_escaped_at(input, i)
+  ```
+- 只要公式内部出现任意非 ASCII 多字节 UTF-8 字符（如 `\text{其他}` 中的 `'其'`，或 `×`、`≤` 等），步进到该字符第 2 个字节时即触发 Rust UTF-8 char boundary panic。
+- 同文件的 `is_escaped_at` 也存在对 `source[..index]` 做 `&str` 切片的同类风险。
+- 此前单测只覆盖了纯 ASCII 公式（`$x^2$`、`$$a + b$$`），未能暴露该问题。
+
+### 修复要点
+- `truncate_unclosed_math` 改用字节切片匹配：`bytes[i..].starts_with(open.close.as_bytes())`。
+- `is_escaped_at` 改用 `source.as_bytes()[..index]` 反向扫描 `b'\\'`。
+- 在 `ai::stream::tests` 中补充回归测试 `streaming_markdown_handles_multibyte_utf8_inside_math`：对含中文块级/行内公式的样例遍历**每一个 UTF-8 字符前缀**调用 `close_streaming_markdown`，并驱动 `StreamPacer` 全程推进至 settled。
+
+### 通用防线
+- **按 `bytes[i]` / `i += 1` 扫描字符串时，严禁直接 `&s[i..]` 或 `&s[..i]`**：要么全部在 `&[u8]` 上匹配（ASCII 定界符优先），要么用 `char_indices()` 按字符推进。
+- **凡涉及 Markdown / LaTeX / 流式扫描的单测，必须包含中文等 3 字节 UTF-8 字符并做全前缀遍历**，避免只测 ASCII 造成盲区。
+- 排查「流式崩、重开不崩」类问题时，优先对比 [src/ai/render.rs](../src/ai/render.rs) 中 `active_pacer.is_some()` 与 `None` 两条分支的差异路径。
