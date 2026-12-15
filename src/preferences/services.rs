@@ -32,7 +32,7 @@ impl Preferences {
         let copy_btn = |id: &'static str, value: String, copied: bool, cx: &Context<Self>| {
             div()
                 .id(id)
-                .h(px(32.))
+                .h(px(34.))
                 .px_2p5()
                 .rounded(px(7.))
                 .border_1()
@@ -43,7 +43,7 @@ impl Preferences {
                 .gap_1p5()
                 .flex_shrink_0()
                 .cursor_pointer()
-                .text_size(scale.sub)
+                .text_size(scale.base)
                 .text_color(if copied {
                     rgb(palette.accent)
                 } else {
@@ -127,7 +127,11 @@ impl Preferences {
                         div()
                             .flex_1()
                             .min_w_0()
-                            .child(crate::ui::TextField::new(&self.ai_base_url).surface_bg()),
+                            .child(
+                                crate::ui::TextField::new(&self.ai_base_url)
+                                    .surface_bg()
+                                    .text_size(scale.base),
+                            ),
                     )
                     .child(copy_btn(
                         "copy-ai-base-url",
@@ -139,14 +143,19 @@ impl Preferences {
             .render(palette, scale);
 
         let title_model_row = RowSpec::new(p::TITLE_MODEL_ID.get())
-            .body(crate::ui::TextField::new(&self.ai_title_model).surface_bg())
+            .body(
+                crate::ui::TextField::new(&self.ai_title_model)
+                    .surface_bg()
+                    .text_size(scale.base),
+            )
             .render(palette, scale);
 
         let exa_row = RowSpec::new("Exa API Key")
             .body(
                 crate::ui::TextField::new(&self.ai_exa_key)
                     .surface_bg()
-                    .mask_toggle(),
+                    .mask_toggle()
+                    .text_size(scale.base),
             )
             .render(palette, scale);
 
@@ -154,7 +163,8 @@ impl Preferences {
             .body(
                 crate::ui::TextField::new(&self.ai_qianfan_key)
                     .surface_bg()
-                    .mask_toggle(),
+                    .mask_toggle()
+                    .text_size(scale.base),
             )
             .render(palette, scale);
 
@@ -180,7 +190,8 @@ impl Preferences {
             .body(
                 crate::ui::TextField::new(&self.rag_ocr_token)
                     .surface_bg()
-                    .mask_toggle(),
+                    .mask_toggle()
+                    .text_size(scale.base),
             )
             .render(palette, scale);
 
@@ -215,7 +226,11 @@ impl Preferences {
             .render(palette, scale);
 
         let server_bin_row = RowSpec::new("llama-server")
-            .body(crate::ui::TextField::new(&self.rag_server_bin).surface_bg())
+            .body(
+                crate::ui::TextField::new(&self.rag_server_bin)
+                    .surface_bg()
+                    .text_size(scale.base),
+            )
             .render(palette, scale);
 
         let embed_url_row = RowSpec::new("Embedding URL")
@@ -231,11 +246,19 @@ impl Preferences {
                     }))
                     .into_any_element()
             }))
-            .body(crate::ui::TextField::new(&self.rag_embed_url).surface_bg())
+            .body(
+                crate::ui::TextField::new(&self.rag_embed_url)
+                    .surface_bg()
+                    .text_size(scale.base),
+            )
             .render(palette, scale);
 
         let embed_gguf_row = RowSpec::new("Embedding GGUF")
-            .body(crate::ui::TextField::new(&self.rag_embed_model_path).surface_bg())
+            .body(
+                crate::ui::TextField::new(&self.rag_embed_model_path)
+                    .surface_bg()
+                    .text_size(scale.base),
+            )
             .render(palette, scale);
 
         let rerank_url_row = RowSpec::new("Rerank URL")
@@ -251,11 +274,19 @@ impl Preferences {
                     }))
                     .into_any_element()
             }))
-            .body(crate::ui::TextField::new(&self.rag_rerank_url).surface_bg())
+            .body(
+                crate::ui::TextField::new(&self.rag_rerank_url)
+                    .surface_bg()
+                    .text_size(scale.base),
+            )
             .render(palette, scale);
 
         let rerank_gguf_row = RowSpec::new("Rerank GGUF")
-            .body(crate::ui::TextField::new(&self.rag_rerank_model_path).surface_bg())
+            .body(
+                crate::ui::TextField::new(&self.rag_rerank_model_path)
+                    .surface_bg()
+                    .text_size(scale.base),
+            )
             .render(palette, scale);
 
         let rag_advanced = advanced_fold(
@@ -335,7 +366,7 @@ impl Preferences {
                                 div()
                                     .w(px(116.))
                                     .flex_shrink_0()
-                                    .text_size(scale.sub)
+                                    .text_size(scale.base)
                                     .text_color(rgb(palette.muted))
                                     .child("APP ID"),
                             )
@@ -343,7 +374,8 @@ impl Preferences {
                                 div().flex_1().min_w_0().child(
                                     crate::ui::TextField::new(&self.baidu_app_id)
                                         .surface_bg()
-                                        .mask_toggle(),
+                                        .mask_toggle()
+                                        .text_size(scale.base),
                                 ),
                             )
                             .child(copy_btn(
@@ -362,7 +394,7 @@ impl Preferences {
                                 div()
                                     .w(px(116.))
                                     .flex_shrink_0()
-                                    .text_size(scale.sub)
+                                    .text_size(scale.base)
                                     .text_color(rgb(palette.muted))
                                     .child(p::API_KEY_SECRET_LABEL.get()),
                             )
@@ -370,7 +402,8 @@ impl Preferences {
                                 div().flex_1().min_w_0().child(
                                     crate::ui::TextField::new(&self.baidu_api_key)
                                         .surface_bg()
-                                        .mask_toggle(),
+                                        .mask_toggle()
+                                        .text_size(scale.base),
                                 ),
                             )
                             .child(copy_btn(

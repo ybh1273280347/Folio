@@ -4,7 +4,14 @@ use crate::i18n::preferences as p;
 use crate::theme::{Palette, color as rgb};
 use gpui_kit::{
     assets::IconName,
-    base::StyledExt,
+    base::{
+        Slider as BaseSlider, SliderIndicator, SliderThumb, SliderTrack, StyledExt,
+        slider::SliderState,
+    },
+    component::{
+        Sizable, Size,
+        select::{Select, SelectDelegate, SelectItem, SelectState},
+    },
     prelude::FluentBuilder,
     *,
 };
@@ -281,7 +288,7 @@ pub(super) fn advanced_fold<V: 'static>(
                 .items_center()
                 .gap_1p5()
                 .cursor_pointer()
-                .text_size(scale.sub)
+                .text_size(scale.base)
                 .font_medium()
                 .text_color(rgb(palette.muted))
                 .hover(|s| s.text_color(rgb(palette.text)).bg(palette.paper_hover()))
@@ -346,12 +353,12 @@ pub(super) fn segmented_control<T: Copy + PartialEq + 'static, V: 'static>(
         palette.paper_header()
     };
     div()
-        .h(px(32.))
+        .h(px(34.))
         .flex()
         .items_center()
         .gap_0p5()
         .p(px(3.))
-        .rounded(px(8.))
+        .rounded(px(9.))
         .bg(track_bg)
         .border_1()
         .border_color(palette.subtle_border())
@@ -362,19 +369,21 @@ pub(super) fn segmented_control<T: Copy + PartialEq + 'static, V: 'static>(
                 .h_full()
                 .px_3()
                 .rounded(px(6.))
+                .border_1()
                 .flex()
                 .items_center()
                 .justify_center()
-                .text_size(scale.sub)
+                .text_size(scale.base)
                 .cursor_pointer()
                 .when(active, |btn| {
-                    btn.bg(palette.settings_card_bg())
+                    btn.bg(rgb(palette.selection))
+                        .border_color(palette.card_border())
                         .text_color(rgb(palette.text))
                         .font_medium()
-                        .shadow_xs()
                 })
                 .when(!active, |btn| {
-                    btn.text_color(rgb(palette.muted))
+                    btn.border_color(transparent_black())
+                        .text_color(rgb(palette.muted))
                         .hover(|s| s.text_color(rgb(palette.text)))
                 })
                 .child(label)
@@ -402,7 +411,7 @@ pub(super) fn stepper<V: 'static>(
     let divider = palette.divider();
     let label: SharedString = value_label.into();
     div()
-        .h(px(32.))
+        .h(px(34.))
         .rounded(px(8.))
         .border_1()
         .border_color(palette.card_border())
@@ -442,7 +451,7 @@ pub(super) fn stepper<V: 'static>(
                 .items_center()
                 .justify_center()
                 .font_family("Consolas")
-                .text_size(scale.sub)
+                .text_size(scale.base)
                 .font_medium()
                 .text_color(rgb(palette.text))
                 .child(label),
@@ -471,26 +480,110 @@ pub(super) fn stepper<V: 'static>(
         .into_any_element()
 }
 
-/// Monospace tabular value badge paired with continuous sliders.
-pub(super) fn value_pill(value: impl Into<SharedString>, palette: Palette, scale: TypeScale) -> Div {
-    let pill_bg = if palette.is_dark() {
-        rgb(palette.background)
+/// Unified T3Code-style select dropdown: trigger and popup items both use `scale.base`.
+pub(super) fn settings_select<D>(
+    state: &Entity<SelectState<D>>,
+    palette: Palette,
+    scale: TypeScale,
+) -> Select<D>
+where
+    D: SelectDelegate + 'static,
+    <D::Item as SelectItem>::Value: PartialEq + Clone,
+{
+    Select::new(state)
+        .with_size(Size::Large)
+        .w_full()
+        .h(px(34.))
+        .px_3()
+        .py_0()
+        .rounded(px(8.))
+        .bg(palette.settings_card_bg())
+        .border_color(palette.card_border())
+        .text_size(scale.base)
+}
+
+/// Crisp T3Code-style continuous slider: 6px track, theme accent fill, 16px outlined thumb.
+pub(super) fn settings_slider(
+    state: &Entity<SliderState>,
+    palette: Palette,
+    cx: &App,
+) -> AnyElement {
+    let pct = state.read(cx).percentage().end.clamp(0., 1.);
+    let track_bg = if palette.is_dark() {
+        rgb(palette.pressed)
     } else {
-        palette.paper_header()
+        rgb(palette.border)
     };
+    let fill_color = rgb(palette.accent);
+    let thumb_bg = rgb(palette.surface);
+
+    BaseSlider::new(state)
+        .axis(Axis::Horizontal)
+        .flex()
+        .flex_1()
+        .w_full()
+        .items_center()
+        .justify_center()
+        .child(
+            SliderTrack::new(state)
+                .axis(Axis::Horizontal)
+                .flex()
+                .items_center()
+                .h(px(24.))
+                .w_full()
+                .flex_shrink_0()
+                .cursor_pointer()
+                .child(
+                    SliderIndicator::new(state)
+                        .relative()
+                        .w_full()
+                        .h(px(6.))
+                        .rounded_full()
+                        .bg(track_bg)
+                        .child(
+                            div()
+                                .absolute()
+                                .h_full()
+                                .left(relative(0.))
+                                .right(relative(1. - pct))
+                                .rounded_full()
+                                .bg(fill_color),
+                        )
+                        .child(
+                            SliderThumb::new(state)
+                                .axis(Axis::Horizontal)
+                                .start(false)
+                                .absolute()
+                                .top(px(-5.))
+                                .left(relative(pct))
+                                .ml(px(-8.))
+                                .w(px(16.))
+                                .h(px(16.))
+                                .rounded_full()
+                                .bg(thumb_bg)
+                                .border_2()
+                                .border_color(fill_color)
+                                .shadow_xs()
+                                .cursor_pointer(),
+                        ),
+                ),
+        )
+        .into_any_element()
+}
+
+/// Soft borderless tabular value badge paired with continuous sliders (T3Code style).
+pub(super) fn value_pill(value: impl Into<SharedString>, palette: Palette, scale: TypeScale) -> Div {
     div()
-        .min_w(px(56.))
-        .h(px(28.))
-        .px_2()
-        .rounded(px(6.))
-        .bg(pill_bg)
-        .border_1()
-        .border_color(palette.subtle_border())
+        .min_w(px(62.))
+        .h(px(30.))
+        .px_2p5()
+        .rounded(px(7.))
+        .bg(rgb(palette.selection))
         .flex()
         .items_center()
         .justify_center()
         .font_family("Consolas")
-        .text_size(scale.sub)
+        .text_size(scale.base)
         .font_medium()
         .text_color(rgb(palette.text))
         .child(value.into())
@@ -516,7 +609,7 @@ pub(super) fn status_badge(
         .bg(bg)
         .border_1()
         .border_color(border)
-        .text_size(scale.sub)
+        .text_size(scale.base)
         .font_medium()
         .text_color(fg)
         .child(label.into())
@@ -551,7 +644,7 @@ pub(super) fn kbd_cap(label: impl Into<SharedString>, palette: Palette, scale: T
         .bg(palette.paper_header())
         .text_center()
         .font_family("Consolas")
-        .text_size(scale.group)
+        .text_size(scale.base)
         .font_medium()
         .text_color(rgb(palette.text))
         .child(label.into())
@@ -561,6 +654,6 @@ pub(super) fn kbd_cap(label: impl Into<SharedString>, palette: Palette, scale: T
 pub(super) fn action_btn(id: impl Into<ElementId>, label: &'static str, scale: TypeScale) -> Stateful<Div> {
     crate::ui::button_secondary(id, label)
         .px_3()
-        .h(px(32.))
-        .text_size(scale.sub)
+        .h(px(34.))
+        .text_size(scale.base)
 }

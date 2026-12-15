@@ -129,14 +129,14 @@ impl Preferences {
                             .gap_0p5()
                             .child(
                                 div()
-                                    .text_size(scale.sub)
+                                    .text_size(scale.base)
                                     .font_medium()
                                     .text_color(rgb(palette.text))
                                     .child(p::LINE_HEIGHT_CUSTOM_LABEL.get()),
                             )
                             .child(
                                 div()
-                                    .text_size(scale.group)
+                                    .text_size(scale.sub)
                                     .text_color(rgb(palette.muted))
                                     .child(p::LINE_HEIGHT_CUSTOM_DESC.get()),
                             ),
@@ -164,7 +164,7 @@ impl Preferences {
                                 div().w(px(76.)).child(
                                     crate::ui::TextField::new(&self.line_height_input)
                                         .surface_bg()
-                                        .text_size(scale.sub),
+                                        .text_size(scale.base),
                                 ),
                             )
                             .child(

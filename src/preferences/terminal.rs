@@ -4,16 +4,13 @@ use super::{
     Preferences,
     components::{
         RowSpec, TypeScale, advanced_fold, reset_icon_btn, settings_group, settings_section,
-        stepper, value_pill,
+        settings_select, settings_slider, stepper, value_pill,
     },
 };
 use crate::i18n::preferences as p;
 use crate::model::{AppSettings, TERMINAL_FONT_SIZE, monospace_family};
 use crate::theme::color as rgb;
-use gpui_kit::{
-    component::{select::Select, slider::Slider},
-    *,
-};
+use gpui_kit::*;
 
 impl Preferences {
     pub(super) fn render_terminal(
@@ -53,7 +50,11 @@ impl Preferences {
                     .flex()
                     .items_center()
                     .gap_2p5()
-                    .child(div().w(px(196.)).child(Select::new(&self.terminal_font_family).w_full()))
+                    .child(div().w(px(196.)).child(settings_select(
+                        &self.terminal_font_family,
+                        palette,
+                        scale,
+                    )))
                     .child(stepper(
                         "step-term-font-size",
                         format!("{} px", term.font_size),
@@ -120,12 +121,16 @@ impl Preferences {
             )
             .control(
                 div()
-                    .w(px(230.))
+                    .w(px(236.))
                     .flex()
                     .items_center()
                     .gap_3()
                     .child(value_pill(format!("{:.0} px", term.panel_width), palette, scale))
-                    .child(div().flex_1().min_w_0().child(Slider::new(&self.terminal_panel_width))),
+                    .child(div().flex_1().min_w_0().child(settings_slider(
+                        &self.terminal_panel_width,
+                        palette,
+                        cx,
+                    ))),
             )
             .render(palette, scale);
 
@@ -142,7 +147,11 @@ impl Preferences {
                     }))
                     .into_any_element()
             }))
-            .body(crate::ui::TextField::new(&self.terminal_shell).surface_bg())
+            .body(
+                crate::ui::TextField::new(&self.terminal_shell)
+                    .surface_bg()
+                    .text_size(scale.base),
+            )
             .render(palette, scale);
 
         let args_row = RowSpec::new(p::TERMINAL_ARGS.get())

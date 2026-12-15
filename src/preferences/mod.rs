@@ -1361,7 +1361,7 @@ impl Render for Preferences {
                 div().flex_1().min_w_0().child(
                     gpui_kit::component::input::Input::new(&self.search_input)
                         .appearance(false)
-                        .text_size(scale.sub),
+                        .text_size(scale.base),
                 ),
             )
             .when(is_searching, |box_el| {
@@ -1429,7 +1429,7 @@ impl Render for Preferences {
                                     .flex_col()
                                     .child(
                                         div()
-                                            .text_size(scale.sub)
+                                            .text_size(scale.base)
                                             .font_medium()
                                             .text_color(rgb(palette.text))
                                             .overflow_hidden()
@@ -1559,7 +1559,7 @@ impl Render for Preferences {
                             .flex()
                             .items_center()
                             .gap_1p5()
-                            .text_size(scale.sub)
+                            .text_size(scale.base)
                             .when(can_restore, |btn| {
                                 btn.cursor_pointer()
                                     .text_color(rgb(palette.muted))

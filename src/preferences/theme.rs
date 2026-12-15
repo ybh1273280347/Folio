@@ -4,7 +4,7 @@ use super::{
     Preferences,
     components::{
         BadgeTone, RowSpec, TypeScale, action_btn, reset_icon_btn, settings_group,
-        settings_section, status_badge, value_pill,
+        settings_section, settings_slider, status_badge, value_pill,
     },
 };
 use crate::i18n::preferences as p;
@@ -13,7 +13,7 @@ use crate::theme::{ColorRole, Palette, color as rgb};
 use gpui_kit::{
     assets::IconName,
     base::StyledExt,
-    component::{color_picker::ColorPicker, slider::Slider},
+    component::color_picker::ColorPicker,
     prelude::FluentBuilder,
     *,
 };
@@ -135,7 +135,7 @@ impl Preferences {
                                 .flex_col()
                                 .child(
                                     div()
-                                        .text_size(scale.sub)
+                                        .text_size(scale.base)
                                         .font_semibold()
                                         .text_color(rgb(palette.text))
                                         .overflow_hidden()
@@ -248,7 +248,7 @@ impl Preferences {
                                     .flex_col()
                                     .child(
                                         div()
-                                            .text_size(scale.sub)
+                                            .text_size(scale.base)
                                             .text_color(rgb(palette.text))
                                             .child(label.get()),
                                     )
@@ -332,14 +332,16 @@ impl Preferences {
                                     .gap_2()
                                     .child(
                                         div().flex_1().min_w_0().child(
-                                            crate::ui::TextField::new(&self.theme_name).surface_bg(),
+                                            crate::ui::TextField::new(&self.theme_name)
+                                                .surface_bg()
+                                                .text_size(scale.base),
                                         ),
                                     )
                                     .child(
                                         crate::ui::button_primary("save-theme", p::SAVE_THEME.get())
                                             .px_3()
-                                            .h(px(32.))
-                                            .text_size(scale.sub)
+                                            .h(px(34.))
+                                            .text_size(scale.base)
                                             .on_click(cx.listener(|panel, _, _, cx| {
                                                 let name = panel
                                                     .theme_name
@@ -365,8 +367,8 @@ impl Preferences {
                                                 p::DELETE_THEME.get(),
                                             )
                                             .px_3()
-                                            .h(px(32.))
-                                            .text_size(scale.sub)
+                                            .h(px(34.))
+                                            .text_size(scale.base)
                                             .on_click(cx.listener(|panel, _, window, cx| {
                                                 panel
                                                     .settings
@@ -497,7 +499,7 @@ impl Preferences {
                     )
                     .control(
                         div()
-                            .w(px(230.))
+                            .w(px(236.))
                             .flex()
                             .items_center()
                             .gap_3()
@@ -506,12 +508,11 @@ impl Preferences {
                                 palette,
                                 scale,
                             ))
-                            .child(
-                                div()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .child(Slider::new(&self.background_image_opacity)),
-                            ),
+                            .child(div().flex_1().min_w_0().child(settings_slider(
+                                &self.background_image_opacity,
+                                palette,
+                                cx,
+                            ))),
                     )
                     .render(palette, scale),
             );
