@@ -294,6 +294,7 @@ pub struct Workspace {
     backdrop: appearance::Backdrop,
     preferences: Option<Entity<Preferences>>,
     preferences_sub: Option<Subscription>,
+    preferences_close_sub: Option<Subscription>,
     math: Entity<MathRenderer>,
     show_preferences: bool,
     tags: tags::TagPanel,
@@ -448,6 +449,7 @@ impl Workspace {
             backdrop: appearance::Backdrop::default(),
             preferences: None,
             preferences_sub: None,
+            preferences_close_sub: None,
             math,
             show_preferences: false,
             tags,
@@ -2280,41 +2282,38 @@ impl Render for Workspace {
         {
             let palette = crate::theme::palette();
             let card = div()
-                .w(px(900.))
-                .h(px(640.))
-                .max_w(relative(0.94))
-                .max_h(relative(0.92))
-                .p_7()
-                .pr_0()
-                .rounded(px(12.))
+                .id("preferences-modal-card")
+                .w(px(895.))
+                .h(px(660.))
+                .max_w(relative(0.86))
+                .max_h(relative(0.84))
+                .rounded(px(16.))
                 .border_1()
                 .border_color(palette.card_border())
                 .shadow(palette.modal_shadow())
-                .bg(palette.elevated_surface())
+                .bg(rgb(palette.background))
                 .flex()
                 .flex_col()
-                .child(
-                    crate::ui::control("close-preferences", IconName::Close)
-                        .absolute()
-                        .top_3()
-                        .right_3()
-                        .on_click(cx.listener(|app, _, _, cx| {
-                            app.close_preferences();
-                            cx.notify();
-                        })),
-                )
+                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                 .child(
                     div()
                         .id("preferences-content")
                         .flex_1()
                         .min_h_0()
                         .min_w_0()
+                        .rounded(px(15.))
                         .child(preferences),
                 );
             app = app.child(
                 deferred(
                     crate::ui::modal_shell("preferences-overlay", card)
-                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                        .on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(|app, _, _, cx| {
+                                app.close_preferences();
+                                cx.notify();
+                            }),
+                        )
                         .on_scroll(|_, _, cx| cx.stop_propagation()),
                 )
                 .with_priority(10),

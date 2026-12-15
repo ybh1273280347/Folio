@@ -403,6 +403,59 @@ impl Palette {
             rgb(self.surface)
         }
     }
+
+    /// Independent tinted sidebar background inside the Settings modal.
+    pub fn settings_sidebar_bg(self) -> Rgba {
+        if self.is_dark() {
+            mix(self.background, 0x000000, 0.14)
+        } else {
+            mix(self.background, self.border, 0.24)
+        }
+    }
+
+    /// Grouped settings card surface sitting on top of the modal content canvas.
+    pub fn settings_card_bg(self) -> Rgba {
+        if self.is_dark() {
+            mix(self.surface, self.text, 0.025)
+        } else {
+            rgb(self.surface)
+        }
+    }
+
+    /// Semantic status badge (bg, border, text) for configured/ready states.
+    pub fn success_badge(self) -> (Rgba, Rgba, Rgba) {
+        if self.is_dark() {
+            (mix(self.surface, 0x22c55e, 0.16), mix(self.border, 0x22c55e, 0.36), rgb(0x6ee7a8))
+        } else {
+            (rgb(0xeaf5ee), rgb(0xc6e5d0), rgb(0x237844))
+        }
+    }
+
+    /// Semantic status badge (bg, border, text) for pending/warning/conflict states.
+    pub fn warning_badge(self) -> (Rgba, Rgba, Rgba) {
+        if self.is_dark() {
+            (mix(self.surface, 0xf59e0b, 0.18), mix(self.border, 0xf59e0b, 0.38), rgb(0xf5c97a))
+        } else {
+            (rgb(0xfff4e5), rgb(0xf2d3a6), rgb(0x9a5b13))
+        }
+    }
+
+    /// Semantic status badge (bg, border, text) derived from the active accent color.
+    pub fn accent_badge(self) -> (Rgba, Rgba, Rgba) {
+        if self.is_dark() {
+            (
+                mix(self.surface, self.accent, 0.20),
+                mix(self.border, self.accent, 0.42),
+                mix(self.accent, self.text, 0.38),
+            )
+        } else {
+            (
+                mix(self.surface, self.accent, 0.10),
+                mix(self.border, self.accent, 0.30),
+                self.accent_hover(),
+            )
+        }
+    }
 }
 
 #[derive(Clone, Copy)]
