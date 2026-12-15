@@ -2,6 +2,8 @@
 
 use super::*;
 
+const VISUAL_EDITOR_PADDING_X: f32 = 36.;
+
 impl Render for MarkdownPane {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let pane_bounds = self.scroll.bounds();
@@ -76,7 +78,12 @@ impl Render for MarkdownPane {
                     // Mount the empty editor during preparation so it can measure the
                     // actual text area without shaping the entire source in prepaint.
                     .child(div().size_full().min_w_0()
-                        .when(self.settings.line_width_limited, |editor| editor.max_w(px(840.)))
+                        .when(self.settings.line_width_limited, |editor| {
+                            editor.max_w(px(
+                                crate::markdown::LIMITED_LINE_WIDTH
+                                    + crate::markdown::EDITOR_INNER_PADDING_X * 2.,
+                            ))
+                        })
                         .when(loading, |editor| editor.invisible())
                         .child(editor))
                     .when(loading, |source| {
@@ -604,9 +611,14 @@ impl Render for MarkdownPane {
                                 el.line_height(relative(ratio))
                             })
                             .when(self.settings.line_width_limited, |content| {
-                                content.max_w(px(840.))
+                                content.max_w(px(
+                                    crate::markdown::LIMITED_LINE_WIDTH
+                                        + (VISUAL_EDITOR_PADDING_X
+                                            + crate::markdown::EDITOR_INNER_PADDING_X)
+                                            * 2.,
+                                ))
                             })
-                            .px(px(36.))
+                            .px(px(VISUAL_EDITOR_PADDING_X))
                             .pt_6()
                             .pb(trailing_space)
                             .child(document_title)

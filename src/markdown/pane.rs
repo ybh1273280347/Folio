@@ -744,6 +744,7 @@ impl MarkdownPane {
         let math = self.math.clone();
         let layout_math = math.clone();
         let width = self.export_width;
+        let limited = self.settings.line_width_limited;
         let mermaid = self.mermaid.clone();
         let bookmark = self.bookmark.clone();
         let tweet = self.tweet.clone();
@@ -763,14 +764,22 @@ impl MarkdownPane {
                         move |_, window, cx| {
                             let math_revision = layout_math.read(cx).revision();
                             let padding = gpui::rems(1.5).to_pixels(window.rem_size());
-                            let content = BlockEditor::document(&editor, width - padding * 2., window, cx);
+                            let content_width = width - padding * 2.;
+                            let content_width = if limited {
+                                content_width.min(px(crate::markdown::LIMITED_LINE_WIDTH))
+                            } else {
+                                content_width
+                            };
+                            let outer_width = content_width + padding * 2.;
+                            let content =
+                                BlockEditor::document(&editor, content_width, window, cx);
                             let background: Hsla = gpui_kit::rgb(crate::theme::palette().surface).into();
                             let mut element =
-                                div().w(width).p(padding)
+                                div().w(outer_width).p(padding)
                                     .bg(background)
                                     .child(content).into_any_element();
                             let size = element.layout_as_root(
-                                size(AvailableSpace::Definite(width), AvailableSpace::MinContent),
+                                size(AvailableSpace::Definite(outer_width), AvailableSpace::MinContent),
                                 window,
                                 cx,
                             );
@@ -831,11 +840,7 @@ impl MarkdownPane {
             self.load_visual(false, cx);
         }
         *self.export.borrow_mut() = Some((request, self.math.read(cx).begin_export()));
-        self.export_width = if self.settings.line_width_limited {
-            self.scroll.bounds().size.width.min(px(840.))
-        } else {
-            self.scroll.bounds().size.width
-        };
+        self.export_width = self.scroll.bounds().size.width;
         cx.notify();
     }
 
