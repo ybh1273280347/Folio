@@ -1110,7 +1110,7 @@ impl Workspace {
                     .when(self.settings.line_width_limited, |editor| {
                         editor.max_w(px(
                             crate::markdown::LIMITED_LINE_WIDTH
-                                + crate::markdown::EDITOR_INNER_PADDING_X * 2.,
+                                + crate::markdown::SOURCE_EDITOR_INNER_PADDING_X * 2.,
                         ))
                     })
                     .child(

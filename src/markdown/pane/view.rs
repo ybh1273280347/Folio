@@ -2,6 +2,7 @@
 
 use super::*;
 
+/// Horizontal padding applied by the visual editor column.
 const VISUAL_EDITOR_PADDING_X: f32 = 36.;
 
 impl Render for MarkdownPane {
@@ -81,7 +82,7 @@ impl Render for MarkdownPane {
                         .when(self.settings.line_width_limited, |editor| {
                             editor.max_w(px(
                                 crate::markdown::LIMITED_LINE_WIDTH
-                                    + crate::markdown::EDITOR_INNER_PADDING_X * 2.,
+                                    + crate::markdown::SOURCE_EDITOR_INNER_PADDING_X * 2.,
                             ))
                         })
                         .when(loading, |editor| editor.invisible())
@@ -613,9 +614,7 @@ impl Render for MarkdownPane {
                             .when(self.settings.line_width_limited, |content| {
                                 content.max_w(px(
                                     crate::markdown::LIMITED_LINE_WIDTH
-                                        + (VISUAL_EDITOR_PADDING_X
-                                            + crate::markdown::EDITOR_INNER_PADDING_X)
-                                            * 2.,
+                                        + VISUAL_EDITOR_PADDING_X * 2.,
                                 ))
                             })
                             .px(px(VISUAL_EDITOR_PADDING_X))

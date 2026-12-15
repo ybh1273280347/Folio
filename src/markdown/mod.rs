@@ -1,7 +1,9 @@
 //! Folio's Markdown content extensions, editor pane, and PDF publication.
 
+/// Net text width inside the editor column, excluding horizontal padding.
 pub(crate) const LIMITED_LINE_WIDTH: f32 = 735.;
-pub(crate) const EDITOR_INNER_PADDING_X: f32 = 10.;
+/// Horizontal padding applied internally by gpui-kit's source Editor/Input.
+pub(crate) const SOURCE_EDITOR_INNER_PADDING_X: f32 = 10.;
 
 pub(crate) mod extensions;
 pub(crate) mod frontmatter;
