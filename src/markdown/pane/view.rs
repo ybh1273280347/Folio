@@ -439,9 +439,9 @@ impl Render for MarkdownPane {
                 window.request_animation_frame();
             }
 
-            // Comfortable ~68-72px per discrete 3-line Windows mouse-wheel notch.
+            // Chrome-like ~96-100px per discrete 3-line Windows mouse-wheel notch.
             let wheel_line_height =
-                px((self.settings.markdown_font_size as f32 * 1.45).clamp(20.0, 26.0));
+                px((self.settings.markdown_font_size as f32 * 2.0).clamp(30.0, 36.0));
 
             content = content.child(
                 // Floating controls must be outside the scroll owner: their

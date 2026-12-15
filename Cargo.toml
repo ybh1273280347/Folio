@@ -14,7 +14,7 @@ gpui-kit = { git = "https://github.com/ybh1273280347/gpui-kit.git", rev = "ba8c2
 gpui-webview = "1.0.0"
 raw-window-handle = "0.6"
 wry = "0.57.3"
-gpui-kit-markdown-editor = { git = "https://github.com/ybh1273280347/gpui-kit-markdown-editor.git", rev = "fa4e2b9", default-features = false }
+gpui-kit-markdown-editor = { git = "https://github.com/ybh1273280347/gpui-kit-markdown-editor.git", rev = "77182dc", default-features = false }
 gpui_xterm = { git = "https://github.com/ybh1273280347/gpui_xterm.git", rev = "72e33d1" }
 portable-pty = "0.9"
 gpui-pdf = { path = "vendor/gpui-pdf", features = ["search"] }
