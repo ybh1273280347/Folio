@@ -155,8 +155,16 @@ impl Workspace {
                         app.apply_settings(event.apply_to(&app.settings), window, cx);
                     },
                 );
+                let close_sub = cx.subscribe(
+                    &created,
+                    |app, _, _: &crate::preferences::ClosePreferences, cx| {
+                        app.close_preferences();
+                        cx.notify();
+                    },
+                );
                 self.preferences = Some(created.clone());
                 self.preferences_sub = Some(sub);
+                self.preferences_close_sub = Some(close_sub);
                 created
             }
         };
@@ -166,6 +174,7 @@ impl Workspace {
             if select_api_tab {
                 panel.select_api_tab(cx);
             }
+            panel.focus_panel(window, cx);
         });
         self.show_preferences = true;
         cx.notify();
@@ -175,6 +184,7 @@ impl Workspace {
         self.show_preferences = false;
         self.preferences = None;
         self.preferences_sub = None;
+        self.preferences_close_sub = None;
     }
 
     pub(super) fn apply_settings(&mut self, mut next: AppSettings, window: &mut Window, cx: &mut Context<Self>) {
