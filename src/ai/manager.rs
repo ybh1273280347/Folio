@@ -33,16 +33,46 @@ struct HistoryEntry {
     #[serde(default)]
     failed: bool,
 }
+fn single_line_text(raw: &str, max_chars: Option<usize>) -> String {
+    let mut out = String::new();
+    let mut count = 0usize;
+    let mut pending_space = false;
+    for ch in raw.chars() {
+        if ch.is_whitespace() {
+            if !out.is_empty() {
+                pending_space = true;
+            }
+            continue;
+        }
+        if pending_space {
+            if max_chars.is_some_and(|limit| count >= limit) {
+                break;
+            }
+            out.push(' ');
+            count += 1;
+            pending_space = false;
+        }
+        if max_chars.is_some_and(|limit| count >= limit) {
+            break;
+        }
+        out.push(ch);
+        count += 1;
+    }
+    out
+}
+
 impl HistoryEntry {
     fn title(&self) -> String {
         self.name
-            .clone()
-            .filter(|s| !s.trim().is_empty())
+            .as_deref()
+            .map(|s| single_line_text(s, None))
+            .filter(|s| !s.is_empty())
             .unwrap_or_else(|| {
-                if self.preview.trim().is_empty() {
+                let preview = single_line_text(&self.preview, Some(48));
+                if preview.is_empty() {
                     crate::i18n::ai::NEW_SESSION.get().into()
                 } else {
-                    self.preview.chars().take(48).collect()
+                    preview
                 }
             })
     }
@@ -1377,8 +1407,9 @@ impl Render for AiPane {
             .map(|tab| tab.state.borrow());
         let active_title = active_session
             .as_ref()
-            .and_then(|v| v.session_name.clone())
-            .filter(|s| !s.trim().is_empty())
+            .and_then(|v| v.session_name.as_deref())
+            .map(|s| single_line_text(s, None))
+            .filter(|s| !s.is_empty())
             .or_else(|| active_entry.map(HistoryEntry::title))
             .unwrap_or_else(|| crate::i18n::ai::NEW_SESSION.get().into());
         let active_waiting = active_session.as_ref().is_some_and(|v| v.pending_ui.is_some())
@@ -1428,6 +1459,7 @@ impl Render for AiPane {
                 div()
                     .h(px(crate::ui::PANE_HEADER_HEIGHT))
                     .px_2()
+                    .overflow_hidden()
                     .flex_shrink_0()
                     .flex()
                     .items_center()
@@ -1640,5 +1672,55 @@ impl Render for AiPane {
                     .with_priority(6),
                 )
             })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::HistoryEntry;
+
+    #[test]
+    fn history_entry_title_collapses_newlines_and_limits_chars() {
+        let entry = HistoryEntry {
+            id: "s1".into(),
+            name: None,
+            preview: "@图论证明通关(第八章).md\n\n选出你认为最困难的三个证明".into(),
+            modified: String::new(),
+            pinned: false,
+            running: false,
+            waiting: false,
+            failed: false,
+        };
+        assert_eq!(
+            entry.title(),
+            "@图论证明通关(第八章).md 选出你认为最困难的三个证明"
+        );
+    }
+
+    #[test]
+    fn history_entry_title_prefers_single_line_name_and_handles_blank() {
+        let named = HistoryEntry {
+            id: "s2".into(),
+            name: Some("  标题第一行\n标题第二行  ".into()),
+            preview: "ignored".into(),
+            modified: String::new(),
+            pinned: false,
+            running: false,
+            waiting: false,
+            failed: false,
+        };
+        assert_eq!(named.title(), "标题第一行 标题第二行");
+
+        let blank = HistoryEntry {
+            id: "s3".into(),
+            name: Some(" \n\t ".into()),
+            preview: "  \r\n ".into(),
+            modified: String::new(),
+            pinned: false,
+            running: false,
+            waiting: false,
+            failed: false,
+        };
+        assert_eq!(blank.title(), crate::i18n::ai::NEW_SESSION.get());
     }
 }
