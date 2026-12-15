@@ -107,9 +107,25 @@ pub enum DatabaseEvent {
     },
     BatchUpdateTag {
         paths: Vec<String>,
-        tag_id: Option<String>,
-        tag_name: String,
+        tag_id: String,
         add: bool,
+    },
+    CreateTag {
+        paths: Vec<String>,
+        name: String,
+        color: u8,
+    },
+    RenameTag {
+        tag_id: String,
+        name: String,
+    },
+    SetTagColor {
+        tag_id: String,
+        color: u8,
+    },
+    DeleteTag {
+        tag_id: String,
+        name: String,
     },
     OpenDocument {
         path: String,
@@ -180,6 +196,7 @@ pub(crate) enum ActiveOverlay {
     TagsEditor {
         paths: Vec<String>,
     },
+    TagManager,
     FolderEditor {
         paths: Vec<String>,
     },
@@ -374,6 +391,10 @@ pub struct DatabasePane {
     pub(crate) project_folders: Vec<String>,
     pub(crate) project_schemas: Vec<PropertySchema>,
     pub(crate) tags: Vec<Tag>,
+    pub(crate) tag_create_color: u8,
+    pub(crate) tag_manager_creating: bool,
+    pub(crate) tag_manager_renaming: Option<String>,
+    pub(crate) tag_manager_coloring: Option<String>,
     pub(crate) query_result: QueryResult,
     pub(crate) quick_filters: BTreeMap<ColumnKey, ColumnQuickFilter>,
     pub(crate) quick_filter_multi_modes: BTreeMap<ColumnKey, MultiFilterMode>,
@@ -637,20 +658,24 @@ impl DatabasePane {
                                     .count();
                                 cx.emit(DatabaseEvent::BatchUpdateTag {
                                     paths,
-                                    tag_id: Some(tag.id),
-                                    tag_name: tag.name,
+                                    tag_id: tag.id,
                                     add: count < total,
                                 });
                             } else {
-                                cx.emit(DatabaseEvent::BatchUpdateTag {
+                                cx.emit(DatabaseEvent::CreateTag {
                                     paths,
-                                    tag_id: None,
-                                    tag_name: query,
-                                    add: true,
+                                    name: query,
+                                    color: this.tag_create_color,
                                 });
+                                this.tag_create_color = 0;
                             }
                             state.update(cx, |i, cx| i.set_value(String::new(), window, cx));
                             cx.notify();
+                        }
+                        ActiveOverlay::TagManager => {
+                            if this.tag_manager_creating {
+                                this.commit_tag_manager_create(window, cx);
+                            }
                         }
                         ActiveOverlay::FolderEditor { paths } => {
                             let target = query.trim().trim_matches(['/', '\\']).replace('\\', "/");
@@ -688,6 +713,9 @@ impl DatabasePane {
                         renaming: true,
                     } => {
                         this.rename_property_label(&key, &raw, window, cx);
+                    }
+                    ActiveOverlay::TagManager => {
+                        this.commit_tag_manager_rename(cx);
                     }
                     _ => {}
                 }
@@ -885,6 +913,10 @@ impl DatabasePane {
             project_folders: Vec::new(),
             project_schemas: Vec::new(),
             tags: Vec::new(),
+            tag_create_color: 0,
+            tag_manager_creating: false,
+            tag_manager_renaming: None,
+            tag_manager_coloring: None,
             query_result: QueryResult::default(),
             quick_filters: BTreeMap::new(),
             quick_filter_multi_modes: BTreeMap::new(),
@@ -1269,6 +1301,10 @@ impl DatabasePane {
         self.overlay_trigger_key = None;
         self.dropdown = None;
         self.filter_editing_idx = None;
+        self.tag_create_color = 0;
+        self.tag_manager_creating = false;
+        self.tag_manager_renaming = None;
+        self.tag_manager_coloring = None;
         if let Some(window) = window {
             self.focus_handle.focus(window, cx);
         }
@@ -1593,11 +1629,7 @@ impl DatabasePane {
         if paths.is_empty() {
             return;
         }
-        self.option_search_input.update(cx, |input, cx| {
-            input.set_placeholder(i18n_db::PLACEHOLDER_TAG_SEARCH.get(), window, cx);
-            input.set_value(String::new(), window, cx);
-            input.focus(window, cx);
-        });
+        self.prepare_tags_search_input(window, cx);
         self.open_anchored_overlay(
             trigger_key,
             false,
@@ -1605,6 +1637,92 @@ impl DatabasePane {
             ActiveOverlay::TagsEditor { paths },
             cx,
         );
+    }
+
+    pub(crate) fn open_tags_editor_at(
+        &mut self,
+        paths: Vec<String>,
+        pos: Point<Pixels>,
+        anchor: Anchor,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if paths.is_empty() {
+            return;
+        }
+        self.prepare_tags_search_input(window, cx);
+        self.open_overlay_at(pos, anchor, ActiveOverlay::TagsEditor { paths }, cx);
+    }
+
+    fn prepare_tags_search_input(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.tag_create_color = 0;
+        self.option_search_input.update(cx, |input, cx| {
+            input.set_placeholder(i18n_db::PLACEHOLDER_TAG_SEARCH.get(), window, cx);
+            input.set_value(String::new(), window, cx);
+            input.focus(window, cx);
+        });
+    }
+
+    pub(crate) fn open_tag_manager(
+        &mut self,
+        trigger_key: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.tag_manager_creating = false;
+        self.tag_manager_renaming = None;
+        self.tag_manager_coloring = None;
+        self.tag_create_color = 0;
+        self.option_search_input.update(cx, |input, cx| {
+            input.set_placeholder(crate::i18n::tags::NEW_TAG_PLACEHOLDER.get(), window, cx);
+            input.set_value(String::new(), window, cx);
+        });
+        self.toggle_anchored_overlay(trigger_key, true, ActiveOverlay::TagManager, cx);
+    }
+
+    pub(crate) fn commit_tag_manager_create(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let value = self.option_search_input.read(cx).value().trim().to_owned();
+        if value.is_empty() || self.tags.iter().any(|tag| tag.name.eq_ignore_ascii_case(&value)) {
+            return;
+        }
+        cx.emit(DatabaseEvent::CreateTag {
+            paths: Vec::new(),
+            name: value,
+            color: self.tag_create_color,
+        });
+        self.tag_create_color = 0;
+        self.tag_manager_creating = false;
+        self.option_search_input.update(cx, |input, cx| {
+            input.set_value(String::new(), window, cx);
+        });
+        cx.notify();
+    }
+
+    pub(crate) fn commit_tag_manager_rename(&mut self, cx: &mut Context<Self>) {
+        let Some(tag_id) = self.tag_manager_renaming.clone() else {
+            return;
+        };
+        let value = self.rename_input.read(cx).value().trim().to_owned();
+        let unchanged = self
+            .tags
+            .iter()
+            .find(|tag| tag.id == tag_id)
+            .is_some_and(|tag| tag.name == value);
+        if value.is_empty() || unchanged {
+            self.tag_manager_renaming = None;
+            cx.notify();
+            return;
+        }
+        cx.emit(DatabaseEvent::RenameTag {
+            tag_id,
+            name: value,
+        });
+        self.tag_manager_renaming = None;
+        cx.notify();
     }
 
     pub(crate) fn open_folder_editor(

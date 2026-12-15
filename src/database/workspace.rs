@@ -398,28 +398,47 @@ impl Workspace {
             DatabaseEvent::BatchUpdateTag {
                 paths,
                 tag_id,
-                tag_name,
                 add,
             } => {
-                if let Some(id) = tag_id {
-                    self.change_tags(
-                        crate::tags::Change::Assign {
-                            tag: id,
-                            paths,
-                            add: *add,
-                        },
-                        cx,
-                    );
-                } else {
-                    self.change_tags(
-                        crate::tags::Change::Create {
-                            name: tag_name,
-                            paths,
-                            color: 0,
-                        },
-                        cx,
-                    );
-                }
+                self.change_tags(
+                    crate::tags::Change::Assign {
+                        tag: tag_id,
+                        paths,
+                        add: *add,
+                    },
+                    cx,
+                );
+            }
+            DatabaseEvent::CreateTag { paths, name, color } => {
+                self.change_tags(
+                    crate::tags::Change::Create {
+                        name,
+                        paths,
+                        color: *color,
+                    },
+                    cx,
+                );
+            }
+            DatabaseEvent::RenameTag { tag_id, name } => {
+                self.change_tags(
+                    crate::tags::Change::Rename {
+                        tag: tag_id,
+                        name,
+                    },
+                    cx,
+                );
+            }
+            DatabaseEvent::SetTagColor { tag_id, color } => {
+                self.change_tags(
+                    crate::tags::Change::Color {
+                        tag: tag_id,
+                        color: *color,
+                    },
+                    cx,
+                );
+            }
+            DatabaseEvent::DeleteTag { tag_id, name } => {
+                self.delete_tag(tag_id.clone(), name.clone(), cx);
             }
             DatabaseEvent::OpenDocument {
                 path,

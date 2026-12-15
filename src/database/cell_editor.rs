@@ -135,6 +135,49 @@ pub(crate) fn render_colored_pill(
         .into_any_element()
 }
 
+fn tag_color_swatches(
+    id_prefix: &'static str,
+    selected: u8,
+    dark: bool,
+    on_select: impl Fn(&mut DatabasePane, u8, &mut Context<DatabasePane>) + Clone + 'static,
+    cx: &Context<DatabasePane>,
+) -> Div {
+    let mut swatches = div().flex().items_center().gap_1p5().px_2().pb_1();
+    for slot in 0..TAG_COLORS.len() as u8 {
+        let (bg, fg) = pill_colors(slot, dark);
+        let is_cur = selected == slot;
+        let title = TAG_COLORS[slot as usize].0.get();
+        let on_select = on_select.clone();
+        swatches = swatches.child(
+            div()
+                .id(SharedString::from(format!("{id_prefix}-{slot}")))
+                .size(px(18.))
+                .rounded_full()
+                .bg(bg)
+                .border_1()
+                .border_color(if is_cur { fg } else { fg.opacity(0.22) })
+                .flex()
+                .items_center()
+                .justify_center()
+                .cursor_pointer()
+                .hover(move |s| s.border_color(fg))
+                .tooltip(move |w, cx| crate::ui::tooltip(title, w, cx))
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    cx.stop_propagation();
+                    on_select(this, slot, cx);
+                }))
+                .when(is_cur, |d| {
+                    d.child(
+                        crate::ui::icon(IconName::Check)
+                            .size(px(11.))
+                            .text_color(fg),
+                    )
+                }),
+        );
+    }
+    swatches
+}
+
 impl DatabasePane {
     pub(crate) fn tag_color_for_name(&self, name: &str) -> u8 {
         self.tags
@@ -1272,7 +1315,6 @@ impl DatabasePane {
                     let partial = total > 1 && count > 0 && count < total;
                     let target_paths = paths.clone();
                     let tag_id = tag.id.clone();
-                    let tag_name = tag.name.clone();
                     let add = count < total;
                     list = list.child(
                         div()
@@ -1289,8 +1331,7 @@ impl DatabasePane {
                             .on_click(cx.listener(move |_this, _, _, cx| {
                                 cx.emit(DatabaseEvent::BatchUpdateTag {
                                     paths: target_paths.clone(),
-                                    tag_id: Some(tag_id.clone()),
-                                    tag_name: tag_name.clone(),
+                                    tag_id: tag_id.clone(),
                                     add,
                                 });
                                 cx.notify();
@@ -1374,10 +1415,8 @@ impl DatabasePane {
                             let pill_bg = gpui_kit::rgb(bg_hex).opacity(if dark { 0.34 } else { 1.0 });
                             let pill_fg = gpui_kit::rgb(if dark { bg_hex } else { fg_hex });
                             let id_add = tag.id.clone();
-                            let name_add = tag.name.clone();
                             let paths_add = paths.clone();
                             let id_remove = tag.id.clone();
-                            let name_remove = tag.name.clone();
                             let paths_remove = paths.clone();
                             div()
                                 .id(SharedString::from(format!("db-assigned-chip-{}", tag.id)))
@@ -1411,8 +1450,7 @@ impl DatabasePane {
                                             .on_click(cx.listener(move |_, _, _, cx| {
                                                 cx.emit(DatabaseEvent::BatchUpdateTag {
                                                     paths: paths_add.clone(),
-                                                    tag_id: Some(id_add.clone()),
-                                                    tag_name: name_add.clone(),
+                                                    tag_id: id_add.clone(),
                                                     add: true,
                                                 });
                                                 cx.notify();
@@ -1439,8 +1477,7 @@ impl DatabasePane {
                                         .on_click(cx.listener(move |_, _, _, cx| {
                                             cx.emit(DatabaseEvent::BatchUpdateTag {
                                                 paths: paths_remove.clone(),
-                                                tag_id: Some(id_remove.clone()),
-                                                tag_name: name_remove.clone(),
+                                                tag_id: id_remove.clone(),
                                                 add: false,
                                             });
                                             cx.notify();
@@ -1456,36 +1493,388 @@ impl DatabasePane {
                 if !filter.is_empty() && !exact_exists {
                     let new_tag = filter.clone();
                     let target_paths = paths;
+                    let selected_color = self.tag_create_color;
+                    let swatches = tag_color_swatches(
+                        "db-tag-create-color",
+                        selected_color,
+                        dark,
+                        |this, slot, cx| {
+                            this.tag_create_color = slot;
+                            cx.notify();
+                        },
+                        cx,
+                    );
+                    let create_row = div()
+                        .id("db-tag-create")
+                        .h(px(28.))
+                        .px_2()
+                        .rounded(px(6.))
+                        .cursor_pointer()
+                        .hover(move |s| s.bg(hover_bg))
+                        .flex()
+                        .items_center()
+                        .gap_1p5()
+                        .text_size(px(db_type.header))
+                        .text_color(accent)
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            cx.emit(DatabaseEvent::CreateTag {
+                                paths: target_paths.clone(),
+                                name: new_tag.clone(),
+                                color: this.tag_create_color,
+                            });
+                            this.tag_create_color = 0;
+                            this.option_search_input.update(cx, |i, cx| {
+                                i.set_value(String::new(), window, cx);
+                            });
+                            cx.notify();
+                        }))
+                        .child(crate::ui::icon(IconName::Plus).size(px(13.)))
+                        .child(format!("{} #{filter}", i18n_db::BTN_CREATE.get()));
                     card = card.child(
                         div()
-                            .id("db-tag-create")
+                            .flex()
+                            .flex_col()
+                            .gap_1()
+                            .child(create_row)
+                            .child(swatches),
+                    );
+                }
+
+                Some(self.attach_dismiss_outside(card, cx).into_any_element())
+            }
+            ActiveOverlay::TagManager => {
+                let mut tag_counts: std::collections::HashMap<String, usize> =
+                    std::collections::HashMap::new();
+                for row in self.rows.iter() {
+                    for tag_name in &row.tags {
+                        *tag_counts.entry(tag_name.to_lowercase()).or_insert(0) += 1;
+                    }
+                }
+
+                let header = div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .child(
+                        crate::ui::icon(IconName::Tag)
+                            .size(px(13.))
+                            .text_color(muted),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(db_type.header))
+                            .font_medium()
+                            .text_color(text_color)
+                            .child(crate::i18n::tags::TAGS_TITLE.get()),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(db_type.meta))
+                            .text_color(muted)
+                            .child(format!("{}", self.tags.len())),
+                    )
+                    .child(div().flex_1())
+                    .child(
+                        crate::ui::control_sized(
+                            "db-tag-manager-close",
+                            IconName::Close,
+                            22.,
+                            12.,
+                        )
+                        .on_click(cx.listener(|this, _, _, cx| this.close_overlay(None, cx))),
+                    );
+
+                let mut card = popover_card("db-tag-manager")
+                    .w(px(300.))
+                    .p_2()
+                    .flex()
+                    .flex_col()
+                    .gap_1p5()
+                    .child(header);
+
+                if self.tag_manager_creating {
+                    let create_row = div()
+                        .flex()
+                        .items_center()
+                        .gap_1()
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .child(Input::new(&self.option_search_input)),
+                        )
+                        .child(
+                            crate::ui::control_sized(
+                                "db-tag-manager-create-save",
+                                IconName::Check,
+                                24.,
+                                13.,
+                            )
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.commit_tag_manager_create(window, cx);
+                            })),
+                        )
+                        .child(
+                            crate::ui::control_sized(
+                                "db-tag-manager-create-cancel",
+                                IconName::Close,
+                                24.,
+                                13.,
+                            )
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.tag_manager_creating = false;
+                                this.tag_create_color = 0;
+                                this.option_search_input.update(cx, |input, cx| {
+                                    input.set_value(String::new(), window, cx);
+                                });
+                                cx.notify();
+                            })),
+                        );
+                    card = card.child(create_row).child(tag_color_swatches(
+                        "db-tag-manager-color",
+                        self.tag_create_color,
+                        dark,
+                        |this, slot, cx| {
+                            this.tag_create_color = slot;
+                            cx.notify();
+                        },
+                        cx,
+                    ));
+                } else {
+                    card = card.child(
+                        div()
+                            .id("db-tag-manager-create-toggle")
                             .h(px(28.))
                             .px_2()
                             .rounded(px(6.))
-                            .cursor_pointer()
-                            .hover(move |s| s.bg(hover_bg))
                             .flex()
                             .items_center()
                             .gap_1p5()
+                            .cursor_pointer()
                             .text_size(px(db_type.header))
                             .text_color(accent)
-                            .on_click(cx.listener(move |this, _, window, cx| {
-                                cx.emit(DatabaseEvent::BatchUpdateTag {
-                                    paths: target_paths.clone(),
-                                    tag_id: None,
-                                    tag_name: new_tag.clone(),
-                                    add: true,
-                                });
-                                this.option_search_input.update(cx, |i, cx| {
-                                    i.set_value(String::new(), window, cx);
+                            .hover(move |s| s.bg(hover_bg))
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.tag_manager_creating = true;
+                                this.tag_manager_renaming = None;
+                                this.tag_manager_coloring = None;
+                                this.tag_create_color = 0;
+                                this.option_search_input.update(cx, |input, cx| {
+                                    input.set_placeholder(
+                                        crate::i18n::tags::NEW_TAG_PLACEHOLDER.get(),
+                                        window,
+                                        cx,
+                                    );
+                                    input.set_value(String::new(), window, cx);
+                                    input.focus(window, cx);
                                 });
                                 cx.notify();
                             }))
                             .child(crate::ui::icon(IconName::Plus).size(px(13.)))
-                            .child(format!("{} #{filter}", i18n_db::BTN_CREATE.get())),
+                            .child(crate::i18n::tags::NEW_TAG_BTN.get()),
                     );
                 }
 
+                let mut list = div()
+                    .id("db-tag-manager-list")
+                    .max_h(px(260.))
+                    .overflow_y_scroll()
+                    .flex()
+                    .flex_col()
+                    .gap_0p5();
+
+                if self.tags.is_empty() {
+                    list = list.child(
+                        div()
+                            .px_2()
+                            .py_3()
+                            .text_size(px(db_type.pill))
+                            .text_color(muted)
+                            .child(crate::i18n::tags::NO_ASSIGNED_TAGS.get()),
+                    );
+                }
+
+                for (ix, tag) in self.tags.iter().enumerate() {
+                    let tag_id = tag.id.clone();
+                    let tag_name = tag.name.clone();
+                    let tag_color = tag.color;
+
+                    if self.tag_manager_renaming.as_deref() == Some(&tag_id) {
+                        list = list.child(
+                            div()
+                                .id(SharedString::from(format!(
+                                    "db-tag-manager-rename-row-{ix}"
+                                )))
+                                .flex()
+                                .items_center()
+                                .gap_1()
+                                .px_1()
+                                .child(
+                                    div()
+                                        .flex_1()
+                                        .min_w_0()
+                                        .child(Input::new(&self.rename_input)),
+                                )
+                                .child(
+                                    crate::ui::control_sized(
+                                        SharedString::from(format!(
+                                            "db-tag-manager-rename-save-{ix}"
+                                        )),
+                                        IconName::Check,
+                                        24.,
+                                        13.,
+                                    )
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.commit_tag_manager_rename(cx);
+                                    })),
+                                )
+                                .child(
+                                    crate::ui::control_sized(
+                                        SharedString::from(format!(
+                                            "db-tag-manager-rename-cancel-{ix}"
+                                        )),
+                                        IconName::Close,
+                                        24.,
+                                        13.,
+                                    )
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.tag_manager_renaming = None;
+                                        cx.notify();
+                                    })),
+                                ),
+                        );
+                        continue;
+                    }
+
+                    let count = tag_counts
+                        .get(&tag_name.to_lowercase())
+                        .copied()
+                        .unwrap_or(0);
+                    let rename_id = tag_id.clone();
+                    let rename_name = tag_name.clone();
+                    let color_id = tag_id.clone();
+                    let delete_id = tag_id.clone();
+                    let delete_name = tag_name.clone();
+                    let showing_colors = self.tag_manager_coloring.as_deref() == Some(&tag_id);
+
+                    let row = div()
+                        .id(SharedString::from(format!("db-tag-manager-tag-{ix}")))
+                        .h(px(30.))
+                        .px_1()
+                        .rounded(px(6.))
+                        .flex()
+                        .items_center()
+                        .gap_1()
+                        .child(render_colored_pill(
+                            &tag_name,
+                            tag_color,
+                            Some("#"),
+                            dark,
+                            db_type.pill,
+                        ))
+                        .child(div().flex_1())
+                        .child(
+                            div()
+                                .text_size(px(db_type.meta))
+                                .text_color(muted)
+                                .child(format!("{count}")),
+                        )
+                        .child(
+                            crate::ui::control_sized(
+                                SharedString::from(format!("db-tag-manager-rename-{ix}")),
+                                IconName::PencilLine,
+                                22.,
+                                12.,
+                            )
+                            .tooltip(|w, cx| {
+                                crate::ui::tooltip(
+                                    crate::i18n::tags::MODE_RENAME_TAG.get(),
+                                    w,
+                                    cx,
+                                )
+                            })
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                this.tag_manager_creating = false;
+                                this.tag_manager_coloring = None;
+                                this.tag_manager_renaming = Some(rename_id.clone());
+                                this.rename_input.update(cx, |input, cx| {
+                                    input.set_value(rename_name.clone(), window, cx);
+                                });
+                                let rename_input = this.rename_input.clone();
+                                window.defer(cx, move |window, cx| {
+                                    rename_input.update(cx, |input, cx| {
+                                        input.focus(window, cx)
+                                    })
+                                });
+                                cx.notify();
+                            })),
+                        )
+                        .child(
+                            crate::ui::control_sized(
+                                SharedString::from(format!("db-tag-manager-color-{ix}")),
+                                IconName::Palette,
+                                22.,
+                                12.,
+                            )
+                            .tooltip(|w, cx| {
+                                crate::ui::tooltip(
+                                    crate::i18n::tags::CHANGE_TAG_COLOR.get(),
+                                    w,
+                                    cx,
+                                )
+                            })
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.tag_manager_creating = false;
+                                this.tag_manager_renaming = None;
+                                if this.tag_manager_coloring.as_ref() == Some(&color_id) {
+                                    this.tag_manager_coloring = None;
+                                } else {
+                                    this.tag_manager_coloring = Some(color_id.clone());
+                                }
+                                cx.notify();
+                            })),
+                        )
+                        .child(
+                            crate::ui::control_sized(
+                                SharedString::from(format!("db-tag-manager-delete-{ix}")),
+                                IconName::Trash,
+                                22.,
+                                12.,
+                            )
+                            .tooltip(|w, cx| {
+                                crate::ui::tooltip(crate::i18n::tags::DELETE_TAG.get(), w, cx)
+                            })
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                cx.emit(DatabaseEvent::DeleteTag {
+                                    tag_id: delete_id.clone(),
+                                    name: delete_name.clone(),
+                                });
+                                this.tag_manager_coloring = None;
+                                cx.notify();
+                            })),
+                        );
+                    list = list.child(row);
+
+                    if showing_colors {
+                        let color_tag_id = tag_id.clone();
+                        list = list.child(tag_color_swatches(
+                            "db-tag-manager-row-color",
+                            tag_color,
+                            dark,
+                            move |this, color, cx| {
+                                cx.emit(DatabaseEvent::SetTagColor {
+                                    tag_id: color_tag_id.clone(),
+                                    color,
+                                });
+                                this.tag_manager_coloring = None;
+                                cx.notify();
+                            },
+                            cx,
+                        ));
+                    }
+                }
+
+                card = card.child(list);
                 Some(self.attach_dismiss_outside(card, cx).into_any_element())
             }
             ActiveOverlay::DateEditor {
@@ -1747,6 +2136,7 @@ impl DatabasePane {
                 let c_left = col_key.clone();
                 let c_right = col_key.clone();
                 let c_hide = col_key.clone();
+                let is_grouped = self.document.active_view().group_by.as_ref() == Some(&col_key);
 
                 let mut card = popover_card("db-col-menu-popover")
                     .w(px(208.))
@@ -1776,11 +2166,24 @@ impl DatabasePane {
                     ))
                     .child(self.menu_action_row(
                         "db-col-group",
-                        IconName::ListTree,
-                        i18n_db::COL_MENU_GROUP_BY.get(),
+                        if is_grouped {
+                            IconName::X
+                        } else {
+                            IconName::ListTree
+                        },
+                        if is_grouped {
+                            i18n_db::COL_MENU_UNGROUP.get()
+                        } else {
+                            i18n_db::COL_MENU_GROUP_BY.get()
+                        },
                         db_type.header,
                         move |this, cx| {
-                            this.document.active_view_mut().group_by = Some(c_grp.clone());
+                            this.document.active_view_mut().group_by = if is_grouped {
+                                None
+                            } else {
+                                Some(c_grp.clone())
+                            };
+                            this.document.active_view_mut().collapsed_groups.clear();
                             this.recompute_query();
                             this.emit_document_change(cx);
                             this.close_overlay(None, cx);
@@ -2317,6 +2720,7 @@ impl DatabasePane {
             ActiveOverlay::RowMenu { path, group } => {
                 let p_tab = path.clone();
                 let p_split = path.clone();
+                let p_tags = path.clone();
                 let p_rename = path.clone();
                 let p_move = path.clone();
                 let p_delete = path.clone();
@@ -2356,6 +2760,46 @@ impl DatabasePane {
                         },
                         cx,
                     ))
+                    .child(
+                        div()
+                            .id("db-row-act-tags")
+                            .h(px(26.))
+                            .px_2()
+                            .rounded(px(5.))
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .cursor_pointer()
+                            .text_size(px(db_type.header))
+                            .text_color(text_color)
+                            .hover(move |s| s.bg(hover_bg))
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                cx.stop_propagation();
+                                if let Some(trigger_key) = this.overlay_trigger_key.clone() {
+                                    this.open_tags_editor(
+                                        vec![p_tags.clone()],
+                                        &trigger_key,
+                                        true,
+                                        window,
+                                        cx,
+                                    );
+                                } else if let Some((pos, anchor)) = this.overlay_anchor {
+                                    this.open_tags_editor_at(
+                                        vec![p_tags.clone()],
+                                        pos,
+                                        anchor,
+                                        window,
+                                        cx,
+                                    );
+                                }
+                            }))
+                            .child(
+                                crate::ui::icon(IconName::Tag)
+                                    .size(px(13.))
+                                    .text_color(muted),
+                            )
+                            .child(i18n_db::BTN_BATCH_TAGS.get()),
+                    )
                     .child(div().my_1().h(px(1.)).bg(palette.subtle_border()))
                     .child(
                         div()

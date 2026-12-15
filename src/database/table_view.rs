@@ -625,6 +625,26 @@ impl DatabasePane {
                                 .child(label),
                         ),
                 )
+                .when(col.key == ColumnKey::BuiltIn(BuiltInColumn::Tags), |d| {
+                    d.child(
+                        crate::ui::control_sized(
+                            "db-th-manage-tags",
+                            IconName::Settings,
+                            20.,
+                            12.,
+                        )
+                        .relative()
+                        .child(self.anchor_marker("db-th-manage-tags"))
+                        .tooltip(|w, cx| {
+                            crate::ui::tooltip(i18n_db::BTN_MANAGE_TAGS.get(), w, cx)
+                        })
+                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            cx.stop_propagation();
+                            this.open_tag_manager("db-th-manage-tags", window, cx);
+                        })),
+                    )
+                })
                 .when(has_quick_filter, |d| {
                     d.child(
                         crate::ui::icon(IconName::SlidersHorizontal)
