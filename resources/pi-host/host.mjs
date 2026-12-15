@@ -113,6 +113,51 @@ const sessions = new SessionRegistry(owner => {
 });
 const listedSessionFiles = new Map();
 const key = (project, id) => sessions.identity(project, id);
+const partialPath = manager => manager.getSessionFile() ? `${manager.getSessionFile()}.partial.json` : undefined;
+function readPartialSnapshot(file) {
+  if (!fs.existsSync(file)) return undefined;
+  const raw = fs.readFileSync(file, 'utf8');
+  try {
+    const snapshot = JSON.parse(raw);
+    if (typeof snapshot.parentId !== 'string' || snapshot.partial?.role !== 'assistant'
+      || !Array.isArray(snapshot.partial.content)) return undefined;
+    return snapshot;
+  } catch (error) {
+    if (error instanceof SyntaxError) return undefined;
+    throw error;
+  }
+}
+function readInterruptedPartial(manager) {
+  const file = partialPath(manager);
+  if (!file) return undefined;
+  const temporary = `${file}.tmp`;
+  const snapshot = readPartialSnapshot(temporary) ?? readPartialSnapshot(file);
+  if (!snapshot) {
+    fs.rmSync(temporary, { force: true });
+    return undefined;
+  }
+  const { parentId, partial } = snapshot;
+  const content = Array.isArray(partial.content)
+    ? partial.content.filter(part => part.type === 'text' || part.type === 'thinking')
+    : [];
+  if (manager.getLeafId() === parentId && content.some(part => part.type === 'text' && part.text.trim())) {
+    manager.appendMessage({ ...partial, content, stopReason: 'aborted' });
+  }
+  fs.rmSync(file, { force: true });
+  fs.rmSync(temporary, { force: true });
+  return undefined;
+}
+function persistInterruptedPartial(manager, partial, parentId) {
+  const file = partialPath(manager);
+  if (!file) return;
+  const temporary = `${file}.tmp`;
+  fs.writeFileSync(temporary, JSON.stringify({ parentId, partial }));
+  fs.renameSync(temporary, file);
+}
+function clearInterruptedPartial(manager) {
+  const file = partialPath(manager);
+  if (file) fs.rmSync(file, { force: true });
+}
 let settings = JSON.parse(process.env.FOLIO_AI_SETTINGS ?? '{}');
 let exiting = false;
 
@@ -222,6 +267,7 @@ async function createRecord(cwd, manager, replacement) {
   if (!replacement && sessions.get(project, id)) return sessions.get(project, id);
   const record = { project, id, cwd, manager, sequence: 0, running: false, failed: false,
     pending: new Map(), editorText: '', retained: true, models: await ModelRuntime.create() };
+  record.partial = readInterruptedPartial(manager);
   await configureModels(record);
   const bundledSkills = ['folio-annotations', 'folio-canvas', 'folio-drawio', 'folio-graph', 'folio-intro', 'folio-markdown']
     .filter(name => !fs.existsSync(path.join(getAgentDir(), 'skills', name, 'SKILL.md')))
@@ -310,13 +356,22 @@ async function createRecord(cwd, manager, replacement) {
     if (event.type === 'message_update' && event.assistantMessageEvent?.partial) {
       const { partial, ...assistantMessageEvent } = event.assistantMessageEvent;
       record.partial = partial;
+      persistInterruptedPartial(manager, partial, manager.getLeafId());
       // Reconnects use the cumulative snapshot; the live panel needs only deltas and the active tool call.
       if (assistantMessageEvent.type.startsWith('toolcall_')) {
         assistantMessageEvent.toolCall ??= partial.content[assistantMessageEvent.contentIndex];
       }
       event = { type: event.type, assistantMessageEvent };
     }
-    if (event.type === 'message_end') record.partial = undefined;
+    if (event.type === 'message_end' && event.message.role === 'assistant') {
+      record.partial = undefined;
+      queueMicrotask(() => {
+        if (manager.getLeafEntry()?.type === 'message'
+          && manager.getLeafEntry().message === event.message) {
+          clearInterruptedPartial(manager);
+        }
+      });
+    }
     if (event.type === 'agent_start') record.running = true;
     if (event.type === 'agent_settled') {
       record.running = false;

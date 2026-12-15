@@ -485,6 +485,67 @@ test('tool argument deltas reach the conversation before generation ends', { tim
   assert.equal((await run).success, true);
 });
 
+test('a process exit during an assistant stream restores its partial reply on reopen', { timeout: 45000 }, async t => {
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'folio-partial-recovery-'));
+  const agentDir = path.join(directory, 'agent');
+  const cwd = path.join(directory, 'project');
+  fs.mkdirSync(agentDir); fs.mkdirSync(cwd);
+  const finish = Promise.withResolvers();
+  let child;
+  t.after(async () => {
+    finish.resolve();
+    if (child?.exitCode === null) child.kill();
+    await new Promise(resolve => setImmediate(resolve));
+    fs.rmSync(directory, { recursive: true, force: true });
+  });
+  const server = http.createServer(async (request, response) => {
+    request.resume(); await once(request, 'end');
+    response.setHeader('Content-Type', 'text/event-stream');
+    response.write(`data: ${JSON.stringify({ id: 'partial-run', choices: [{ index: 0,
+      delta: { role: 'assistant', content: '公式中间结果 $x^2+' }, finish_reason: null }] })}\n\n`);
+    await finish.promise;
+    response.end();
+  });
+  server.listen(0, '127.0.0.1'); await once(server, 'listening');
+  t.after(() => { server.closeAllConnections(); server.close(); });
+  const baseUrl = `http://127.0.0.1:${server.address().port}`;
+  fs.writeFileSync(path.join(agentDir, 'models.json'), JSON.stringify({ providers: { magpie: {
+    baseUrl: `${baseUrl}/v1`, api: 'openai-completions', apiKey: 'magpie', models: [{ id: 'test-model', name: 'test-model',
+      reasoning: false, input: ['text'], contextWindow: 16000, maxTokens: 1024,
+      cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 } }],
+  } } }));
+  fs.writeFileSync(path.join(agentDir, 'settings.json'), JSON.stringify({ defaultProvider: 'magpie', defaultModel: 'test-model' }));
+  const launchHost = () => spawn(process.execPath, [fileURLToPath(new URL('../host.mjs', import.meta.url))], {
+    env: { ...process.env, PI_CODING_AGENT_DIR: agentDir, FOLIO_USER_DATA: directory,
+      FOLIO_AI_SETTINGS: JSON.stringify({ baseUrl, titleModelId: '' }) }, windowsHide: true,
+  });
+  child = launchHost();
+  const firstClient = driver(child);
+  const project = { cwd, projectKey: fs.realpathSync.native(cwd).replaceAll('/', '\\').replace(/\\+$/, '').toLowerCase() };
+  const created = await firstClient.request({ ...project, type: 'create_session' });
+  const sessionId = created.data.sessionId;
+  const prompt = firstClient.request({ ...project, sessionId, type: 'prompt', message: '解释这条公式' }).catch(error => error);
+  const delta = await firstClient.event(sessionId, 'message_update', 'text_delta');
+  assert.match(delta.assistantMessageEvent.delta, /公式中间结果/);
+  const activeSnapshot = await firstClient.request({ ...project, sessionId, type: 'snapshot' });
+  const partialPath = `${activeSnapshot.data.sessionFile}.partial.json`;
+  const partialSnapshot = JSON.parse(fs.readFileSync(partialPath, 'utf8'));
+  partialSnapshot.partial.content.find(part => part.type === 'text').text += ' 临时文件里的最后增量';
+  fs.writeFileSync(`${partialPath}.tmp`, JSON.stringify(partialSnapshot));
+  const firstExit = once(child, 'exit');
+  child.kill('SIGKILL');
+  await firstExit;
+  await prompt;
+
+  child = launchHost();
+  const restored = await driver(child).request({ ...project, sessionId, type: 'snapshot' });
+  assert.equal(restored.success, true, restored.error);
+  const partial = restored.data.messages.at(-1);
+  assert.equal(partial.role, 'assistant');
+  assert.equal(partial.stopReason, 'aborted');
+  assert.match(partial.content.map(part => part.text ?? '').join(''), /公式中间结果 \$x\^2\+ 临时文件里的最后增量/);
+});
+
 test('editing a conversation replaces the turn and preserves tool side effects', { timeout: 45000 }, async t => {
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'folio-write-diff-'));
   const agentDir = path.join(directory, 'agent');
