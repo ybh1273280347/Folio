@@ -1291,11 +1291,7 @@ impl Render for Preferences {
             let selected_bounds = selected_bounds.clone();
             let selection = self.tab_selection.clone();
             let selected = self.tab;
-            let pill_bg = if palette.is_dark() {
-                rgb(palette.hover)
-            } else {
-                rgb(palette.surface)
-            };
+            let pill_bg = rgb(palette.selection);
             canvas(
                 |_, _, _| (),
                 move |row, _, window, cx| {
