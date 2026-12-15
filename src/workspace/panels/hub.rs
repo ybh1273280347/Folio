@@ -224,16 +224,8 @@ pub(crate) fn render_hub(
     let row_hover = gpui_kit::rgb(palette.hover);
     let row_selected = fg_alpha(palette.text, 0.06);
     let badge_bg = fg_alpha(palette.text, 0.06);
-    let card_bg = if palette.is_dark() {
-        fg_alpha(palette.text, 0.055)
-    } else {
-        gpui_kit::rgb(0xf4f4f2)
-    };
-    let card_hover = if palette.is_dark() {
-        fg_alpha(palette.text, 0.095)
-    } else {
-        gpui_kit::rgb(0xecebe8)
-    };
+    let card_bg = fg_alpha(palette.text, if palette.is_dark() { 0.055 } else { 0.04 });
+    let card_hover = fg_alpha(palette.text, if palette.is_dark() { 0.095 } else { 0.075 });
     let card_border = fg_alpha(palette.border, if palette.is_dark() { 0.5 } else { 0.65 });
     let search_shadow = vec![
         BoxShadow::new(
