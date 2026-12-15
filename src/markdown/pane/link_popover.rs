@@ -411,6 +411,32 @@ impl MarkdownPane {
         cx.notify();
     }
 
+    pub(super) fn open_link_edit_at_caret(
+        &mut self,
+        fallback_bounds: Option<Bounds<Pixels>>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.dismiss_link_hover(cx);
+        self.show_color_picker = false;
+        self.bookmark_create = None;
+        self.tweet_create = None;
+        self.footnote_edit = None;
+        let anchor_bounds = self
+            .visual_editor
+            .read(cx)
+            .caret_window_bounds()
+            .or(fallback_bounds)
+            .unwrap_or_else(|| Bounds::new(point(px(240.), px(160.)), size(px(1.), px(22.))));
+        self.link_edit = Some(LinkEditSession {
+            span: None,
+            anchor_bounds,
+            is_existing_link: false,
+        });
+        self.populate_and_focus_link_inputs(String::new(), String::new(), window, cx);
+        cx.notify();
+    }
+
     fn populate_and_focus_link_inputs(
         &self,
         url: String,

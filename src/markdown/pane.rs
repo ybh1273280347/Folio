@@ -2979,6 +2979,9 @@ impl MarkdownPane {
             cx.notify();
             return;
         }
+        let fallback_bounds = (cmd_id == "link")
+            .then(|| self.visual_editor.read(cx).caret_window_bounds())
+            .flatten();
         self.visual_editor.update(cx, |editor, cx| {
             if let Ok(mut range) = editor.capture_suffix(token_len) {
                 let _ = editor.replace_captured(&mut range, "", cx);
@@ -3038,7 +3041,16 @@ impl MarkdownPane {
                 });
             }
             "link" => {
-                self.open_link_edit_from_editor(None, window, cx);
+                // Defer opening until after replace_captured's SelectionChanged flushes,
+                // otherwise SelectionChanged sees !has_selection and clears link_edit.
+                let weak_pane = cx.weak_entity();
+                window.defer(cx, move |window, cx| {
+                    if let Some(pane) = weak_pane.upgrade() {
+                        pane.update(cx, |pane, cx| {
+                            pane.open_link_edit_at_caret(fallback_bounds, window, cx);
+                        });
+                    }
+                });
                 return;
             }
             "image" => self.insert_image(window, cx),
