@@ -127,6 +127,7 @@ impl TagPanel {
         self.creating = false;
         self.renaming = None;
         self.coloring = None;
+        self.create_color = 0;
         self.edit_index = 0;
     }
 }
@@ -742,6 +743,7 @@ impl Workspace {
         self.tags.renaming = None;
         self.tags.coloring = None;
         self.tags.creating = true;
+        self.tags.create_color = 0;
         self.tags.input.update(cx, |input, cx| {
             input.set_placeholder(crate::i18n::tags::NEW_TAG_PLACEHOLDER.get(), window, cx);
             input.set_value(String::new(), window, cx);
@@ -755,6 +757,7 @@ impl Workspace {
 
     fn cancel_tag_create(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.tags.creating = false;
+        self.tags.create_color = 0;
         self.tags
             .input
             .update(cx, |input, cx| input.set_value(String::new(), window, cx));
@@ -771,7 +774,7 @@ impl Workspace {
             Change::Create {
                 name: &name,
                 paths: &[],
-                color: 0,
+                color: self.tags.create_color,
             },
             cx,
         ) {
@@ -1571,16 +1574,33 @@ impl Workspace {
             }
         }
         let create_row = self.tags.creating.then(|| {
-            Self::inline_tag_input_row(
-                "tag-creating-row".into(),
-                &self.tags.input,
-                "save-new-tag",
-                crate::i18n::tags::NEW_TAG_BTN.get(),
-                |app, window, cx| app.create_browse_tag(window, cx),
-                "cancel-new-tag",
-                |app, window, cx| app.cancel_tag_create(window, cx),
-                cx,
-            )
+            div()
+                .flex()
+                .flex_col()
+                .gap_1()
+                .child(Self::inline_tag_input_row(
+                    "tag-creating-row".into(),
+                    &self.tags.input,
+                    "save-new-tag",
+                    crate::i18n::tags::NEW_TAG_BTN.get(),
+                    |app, window, cx| app.create_browse_tag(window, cx),
+                    "cancel-new-tag",
+                    |app, window, cx| app.cancel_tag_create(window, cx),
+                    cx,
+                ))
+                .child(
+                    Self::render_tag_swatches(
+                        "browse-new",
+                        self.tags.create_color,
+                        |app, color, cx| {
+                            app.tags.create_color = color;
+                            cx.notify();
+                        },
+                        cx,
+                    )
+                    .px_1()
+                    .pb_0p5(),
+                )
         });
 
         let empty_hint = (self.tags.snapshot.tags.is_empty()
