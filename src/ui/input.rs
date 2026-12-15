@@ -2,25 +2,22 @@
 //! without leaking upstream default chrome.
 use gpui_kit::{
     assets::IconName,
-    component::input::{Input, InputState, Textarea, TextareaState},
+    component::{
+        Sizable,
+        input::{Input, InputState, Textarea, TextareaState},
+    },
     prelude::FluentBuilder,
     *,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum FieldSize {
+    /// `22px` height, `5px` radius, `11px` text — for inline row renaming.
+    Tiny,
     /// `28px` height, `6px` radius, `12px` text — for popovers and sidebars.
     Compact,
     /// `32px` height, `8px` radius, `12.5px` text — for modals and preferences.
     Regular,
-}
-
-fn focus_halo_shadow(palette: crate::theme::Palette) -> Vec<BoxShadow> {
-    vec![
-        BoxShadow::new(px(0.), px(0.), palette.accent_alpha(0.16).into())
-            .blur_radius(px(0.))
-            .spread_radius(px(2.)),
-    ]
 }
 
 /// Folio-styled single-line text field wrapping a borderless `Input`.
@@ -44,6 +41,11 @@ impl TextField {
             text_size: None,
             font_family: None,
         }
+    }
+
+    pub fn tiny(mut self) -> Self {
+        self.size = FieldSize::Tiny;
+        self
     }
 
     pub fn compact(mut self) -> Self {
@@ -72,6 +74,7 @@ impl RenderOnce for TextField {
         let palette = crate::theme::palette();
         let focused = self.state.focus_handle(cx).is_focused(window);
         let (height, pad_x, radius, default_text_size) = match self.size {
+            FieldSize::Tiny => (px(22.), px(6.), px(5.), px(11.)),
             FieldSize::Compact => (px(28.), px(8.), px(6.), px(12.)),
             FieldSize::Regular => (px(32.), px(10.), px(8.), px(12.5)),
         };
@@ -89,8 +92,10 @@ impl RenderOnce for TextField {
         let mut input = Input::new(&self.state)
             .appearance(false)
             .bordered(false)
+            .when(self.size != FieldSize::Regular, |input| input.xsmall())
             .flex_1()
             .min_w_0()
+            .h_full()
             .px_0()
             .py_0()
             .text_size(text_size)
@@ -102,18 +107,23 @@ impl RenderOnce for TextField {
             input = input.font_family(family);
         }
 
-        div()
-            .w_full()
-            .h(height)
-            .px(pad_x)
-            .rounded(radius)
-            .bg(bg)
-            .border_1()
-            .border_color(border)
-            .when(focused, |el| el.shadow(focus_halo_shadow(palette)))
-            .flex()
-            .items_center()
-            .child(input)
+        super::focus_halo_shell(
+            focused,
+            palette.accent_alpha(0.16),
+            radius + px(2.),
+            div()
+                .w_full()
+                .h(height)
+                .px(pad_x)
+                .rounded(radius)
+                .bg(bg)
+                .border_1()
+                .border_color(border)
+                .flex()
+                .items_center()
+                .child(input),
+        )
+        .w_full()
     }
 }
 
@@ -164,6 +174,7 @@ impl RenderOnce for SearchField {
         let focused = self.state.focus_handle(cx).is_focused(window);
         let has_query = !self.state.read(cx).value().is_empty();
         let (height, pad_x, radius, default_text_size) = match self.size {
+            FieldSize::Tiny => (px(22.), px(6.), px(5.), px(11.)),
             FieldSize::Compact => (px(28.), px(8.), px(6.), px(12.)),
             FieldSize::Regular => (px(32.), px(10.), px(8.), px(12.5)),
         };
@@ -181,8 +192,10 @@ impl RenderOnce for SearchField {
         let mut input = Input::new(&self.state)
             .appearance(false)
             .bordered(false)
+            .when(self.size != FieldSize::Regular, |input| input.xsmall())
             .flex_1()
             .min_w_0()
+            .h_full()
             .px_0()
             .py_0()
             .text_size(text_size)
@@ -194,50 +207,55 @@ impl RenderOnce for SearchField {
         let on_clear = self.on_clear;
         let clear_id = ElementId::NamedChild(self.id.into(), "clear".into());
 
-        div()
-            .w_full()
-            .h(height)
-            .px(pad_x)
-            .rounded(radius)
-            .bg(bg)
-            .border_1()
-            .border_color(border)
-            .when(focused, |el| el.shadow(focus_halo_shadow(palette)))
-            .flex()
-            .items_center()
-            .gap_1p5()
-            .child(
-                super::icon(IconName::Search)
-                    .size(px(13.))
-                    .flex_shrink_0()
-                    .text_color(gpui_kit::rgb(palette.muted)),
-            )
-            .child(input)
-            .when(has_query, |bar| {
-                bar.child(
-                    div()
-                        .id(clear_id)
-                        .size(px(18.))
-                        .rounded_full()
+        super::focus_halo_shell(
+            focused,
+            palette.accent_alpha(0.16),
+            radius + px(2.),
+            div()
+                .w_full()
+                .h(height)
+                .px(pad_x)
+                .rounded(radius)
+                .bg(bg)
+                .border_1()
+                .border_color(border)
+                .flex()
+                .items_center()
+                .gap_1p5()
+                .child(
+                    super::icon(IconName::Search)
+                        .size(px(13.))
                         .flex_shrink_0()
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .cursor_pointer()
-                        .text_color(gpui_kit::rgb(palette.muted))
-                        .hover(move |s| {
-                            s.bg(gpui_kit::rgb(palette.hover))
-                                .text_color(gpui_kit::rgb(palette.text))
-                        })
-                        .on_click(move |_, window, cx| {
-                            clear_state.update(cx, |input, cx| input.set_value("", window, cx));
-                            if let Some(cb) = &on_clear {
-                                cb(window, cx);
-                            }
-                        })
-                        .child(super::icon(IconName::Close).size(px(11.))),
+                        .text_color(gpui_kit::rgb(palette.muted)),
                 )
-            })
+                .child(input)
+                .when(has_query, |bar| {
+                    bar.child(
+                        div()
+                            .id(clear_id)
+                            .size(px(18.))
+                            .rounded_full()
+                            .flex_shrink_0()
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .cursor_pointer()
+                            .text_color(gpui_kit::rgb(palette.muted))
+                            .hover(move |s| {
+                                s.bg(gpui_kit::rgb(palette.hover))
+                                    .text_color(gpui_kit::rgb(palette.text))
+                            })
+                            .on_click(move |_, window, cx| {
+                                clear_state.update(cx, |input, cx| input.set_value("", window, cx));
+                                if let Some(cb) = &on_clear {
+                                    cb(window, cx);
+                                }
+                            })
+                            .child(super::icon(IconName::Close).size(px(11.))),
+                    )
+                }),
+        )
+        .w_full()
     }
 }
 
@@ -286,25 +304,30 @@ impl RenderOnce for TextAreaField {
             palette.card_border()
         };
 
-        div()
-            .w_full()
-            .when_some(self.height, |d, h| d.h(h))
-            .px_2p5()
-            .py_1p5()
-            .rounded(px(8.))
-            .bg(bg)
-            .border_1()
-            .border_color(border)
-            .when(focused, |el| el.shadow(focus_halo_shadow(palette)))
-            .child(
-                Textarea::new(&self.state)
-                    .appearance(false)
-                    .bordered(false)
-                    .size_full()
-                    .px_0()
-                    .py_0()
-                    .text_size(self.text_size)
-                    .text_color(gpui_kit::rgb(palette.text)),
-            )
+        super::focus_halo_shell(
+            focused,
+            palette.accent_alpha(0.16),
+            px(10.),
+            div()
+                .w_full()
+                .when_some(self.height, |d, h| d.h(h))
+                .px_2p5()
+                .py_1p5()
+                .rounded(px(8.))
+                .bg(bg)
+                .border_1()
+                .border_color(border)
+                .child(
+                    Textarea::new(&self.state)
+                        .appearance(false)
+                        .bordered(false)
+                        .size_full()
+                        .px_0()
+                        .py_0()
+                        .text_size(self.text_size)
+                        .text_color(gpui_kit::rgb(palette.text)),
+                ),
+        )
+        .w_full()
     }
 }

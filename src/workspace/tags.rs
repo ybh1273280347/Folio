@@ -1536,14 +1536,15 @@ impl Workspace {
     ) -> Stateful<Div> {
         div()
             .id(id)
+            .h(px(26.))
+            .px_1()
             .flex()
             .items_center()
             .gap_1()
-            .py_0p5()
             .child(
                 div().flex_1().min_w_0().child(
                     crate::ui::TextField::new(input)
-                        .compact()
+                        .tiny()
                         .surface_bg(),
                 ),
             )
@@ -1798,8 +1799,8 @@ impl Workspace {
             .items_center()
             .gap_1()
             .min_w_0()
+            .h(px(26.))
             .px_1()
-            .py(px(2.))
             .rounded(px(6.))
             .when(active_filter, |row| row.bg(gpui_kit::rgb(palette.selection)))
             .when(!active_filter, |row| {
