@@ -411,7 +411,6 @@ impl KbPanelState {
 struct FileHitGroup<'a> {
     clean_path: &'a str,
     file_name: String,
-    dir_hint: Option<String>,
     is_pdf: bool,
     is_accurate: bool,
     hits: Vec<&'a SearchHit>,
@@ -444,7 +443,6 @@ fn group_hits_by_file<'a>(hits: &'a [SearchHit], filter: KbFilter) -> Vec<FileHi
             let first = file_hits[0];
             let clean_path = first.path.strip_suffix("#annotations").unwrap_or(&first.path);
             let file_name = clean_path.rsplit('/').next().unwrap_or(clean_path).to_owned();
-            let dir_hint = middle_ellipsis_dir(clean_path);
             let is_pdf = clean_path.to_ascii_lowercase().ends_with(".pdf");
             let is_accurate = file_hits
                 .iter()
@@ -452,7 +450,6 @@ fn group_hits_by_file<'a>(hits: &'a [SearchHit], filter: KbFilter) -> Vec<FileHi
             Some(FileHitGroup {
                 clean_path,
                 file_name,
-                dir_hint,
                 is_pdf,
                 is_accurate,
                 hits: file_hits,
@@ -644,6 +641,7 @@ fn kb_paper_shadow(is_dark: bool) -> Vec<BoxShadow> {
 fn render_grid_rows(cards: Vec<AnyElement>, cols: usize, gap_px: f32) -> AnyElement {
     if cols <= 1 {
         return div()
+            .w_full()
             .flex()
             .flex_col()
             .gap(px(gap_px))
@@ -653,7 +651,7 @@ fn render_grid_rows(cards: Vec<AnyElement>, cols: usize, gap_px: f32) -> AnyElem
     let mut row_els = Vec::new();
     let mut iter = cards.into_iter().peekable();
     while iter.peek().is_some() {
-        let mut row = div().flex().items_start().gap(px(gap_px));
+        let mut row = div().w_full().flex().items_start().gap(px(gap_px));
         for _ in 0..cols {
             let cell = iter
                 .next()
@@ -663,6 +661,7 @@ fn render_grid_rows(cards: Vec<AnyElement>, cols: usize, gap_px: f32) -> AnyElem
         row_els.push(row.into_any_element());
     }
     div()
+        .w_full()
         .flex()
         .flex_col()
         .gap(px(gap_px))
@@ -1469,6 +1468,8 @@ impl Workspace {
                     .child(
                         div()
                             .id(SharedString::from(format!("kb-book-head-{group_idx}")))
+                            .w_full()
+                            .min_w_0()
                             .flex_shrink_0()
                             .cursor_pointer()
                             .bg(head_bg)
@@ -1506,33 +1507,15 @@ impl Workspace {
                                     )
                                     .child(
                                         div()
-                                            .flex()
-                                            .flex_col()
                                             .min_w_0()
                                             .flex_1()
-                                            .child(
-                                                div()
-                                                    .min_w_0()
-                                                    .whitespace_nowrap()
-                                                    .overflow_hidden()
-                                                    .text_size(px(t.body))
-                                                    .font_medium()
-                                                    .text_color(gpui_kit::rgb(palette.text))
-                                                    .text_ellipsis()
-                                                    .child(group.file_name.clone()),
-                                            )
-                                            .when_some(group.dir_hint.clone(), |head, dir| {
-                                                head.child(
-                                                    div()
-                                                        .min_w_0()
-                                                        .whitespace_nowrap()
-                                                        .overflow_hidden()
-                                                        .text_size(px(t.micro))
-                                                        .text_color(gpui_kit::rgb(palette.muted))
-                                                        .text_ellipsis()
-                                                        .child(dir),
-                                                )
-                                            }),
+                                            .whitespace_nowrap()
+                                            .overflow_hidden()
+                                            .text_size(px(t.body))
+                                            .font_medium()
+                                            .text_color(gpui_kit::rgb(palette.text))
+                                            .text_ellipsis()
+                                            .child(group.file_name.clone()),
                                     ),
                             )
                             .when(group.is_accurate || total_hits > 1, |head| {
@@ -1620,6 +1603,9 @@ impl Workspace {
                                 .id(SharedString::from(format!(
                                     "kb-hit-{group_idx}-{hit_idx}"
                                 )))
+                                .w_full()
+                                .min_w_0()
+                                .overflow_hidden()
                                 .flex_shrink_0()
                                 .px_3()
                                 .pt_2()
@@ -1646,6 +1632,8 @@ impl Workspace {
                                     |row| {
                                         row.child(
                                             div()
+                                                .w_full()
+                                                .min_w_0()
                                                 .flex()
                                                 .items_center()
                                                 .justify_between()
@@ -1681,6 +1669,8 @@ impl Workspace {
                                 )
                                 .child(
                                     div()
+                                        .w_full()
+                                        .min_w_0()
                                         .max_h(px(snippet_max_h))
                                         .overflow_hidden()
                                         .text_size(px(t.body))
@@ -1708,6 +1698,8 @@ impl Workspace {
                             .collect();
 
                         let mut col = div()
+                            .w_full()
+                            .min_w_0()
                             .flex_1()
                             .min_h_0()
                             .overflow_hidden()
@@ -1721,6 +1713,8 @@ impl Workspace {
                                 .map(|(offset, hit)| render_hit_row(base_count + offset, hit))
                                 .collect();
                             let extra_box = div()
+                                .w_full()
+                                .min_w_0()
                                 .flex()
                                 .flex_col()
                                 .children(extra_rows);
@@ -1751,6 +1745,8 @@ impl Workspace {
                     body_col = body_col.child(
                         div()
                             .id(SharedString::from(format!("kb-book-more-{group_idx}")))
+                            .w_full()
+                            .min_w_0()
                             .flex_shrink_0()
                             .mt_auto()
                             .px_3()
@@ -1796,13 +1792,15 @@ impl Workspace {
                     .child(body_col);
 
                 // At most 1 subtle stacked sheet when collapsed with hidden hits.
-                // Reserve stack insets consistently for foldable cards so expanding
-                // never narrows/widens main_card and reflows text.
+                // Reserve the right stack inset consistently across all cards so
+                // every card and hit row occupies the exact same width regardless of fold state.
                 div()
-                    .flex_1()
+                    .when(cols > 1, |el| el.flex_1())
+                    .when(cols <= 1, |el| el.w_full())
                     .min_w_0()
                     .relative()
-                    .when(extra_count > 0, |wrap| wrap.pb(px(3.0)).pr(px(2.5)))
+                    .pr(px(2.5))
+                    .when(extra_count > 0, |wrap| wrap.pb(px(3.0)))
                     .when(has_stack, |wrap| {
                         wrap.child(
                             div()
