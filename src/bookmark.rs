@@ -5,8 +5,9 @@
 use std::{
     collections::{HashMap, HashSet},
     io::{Read, Write},
-    net::TcpStream,
+    net::{SocketAddr, TcpStream, ToSocketAddrs},
     path::PathBuf,
+    sync::{Mutex, OnceLock},
     time::{Duration, Instant},
 };
 
@@ -307,6 +308,81 @@ fn http_get_url(url_str: &str, max_bytes: usize, timeout_ms: i32) -> Result<(u16
     Ok((resp.status, resp.body))
 }
 
+fn read_html_head_prefix(reader: &mut impl Read, max_bytes: usize) -> Vec<u8> {
+    let mut out = Vec::with_capacity(max_bytes.min(32 * 1024));
+    let mut chunk = [0u8; 8192];
+    while out.len() < max_bytes {
+        let to_read = chunk.len().min(max_bytes - out.len());
+        match reader.read(&mut chunk[..to_read]) {
+            Ok(0) => break,
+            Ok(n) => {
+                out.extend_from_slice(&chunk[..n]);
+                // Check recent window for `</head>` so we don't download large bodies unnecessarily.
+                let scan_from = out.len().saturating_sub(n + 16);
+                if contains_ascii_case_insensitive(&out[scan_from..], b"</head>") {
+                    break;
+                }
+            }
+            Err(_) => break,
+        }
+    }
+    out
+}
+
+fn contains_ascii_case_insensitive(haystack: &[u8], needle: &[u8]) -> bool {
+    if needle.is_empty() || haystack.len() < needle.len() {
+        return false;
+    }
+    haystack
+        .windows(needle.len())
+        .any(|w| w.eq_ignore_ascii_case(needle))
+}
+
+fn http_get_html_prefix(url_str: &str, max_bytes: usize, timeout_ms: i32) -> Result<(u16, Vec<u8>), String> {
+    let parsed = url::Url::parse(url_str).map_err(|e| e.to_string())?;
+    let https = match parsed.scheme() {
+        "https" => true,
+        "http" => false,
+        other => return Err(format!("unsupported scheme: {other}")),
+    };
+    let host = parsed.host_str().ok_or_else(|| "missing host".to_owned())?;
+    let port = parsed.port_or_known_default().unwrap_or(if https { 443 } else { 80 });
+    let mut path = parsed.path().to_owned();
+    if path.is_empty() {
+        path.push('/');
+    }
+    if let Some(query) = parsed.query() {
+        path.push('?');
+        path.push_str(query);
+    }
+    let headers = [
+        (
+            "Accept",
+            "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.5",
+        ),
+        ("Accept-Language", "zh-CN,zh;q=0.9,en;q=0.8"),
+    ];
+    let (status, mut reader) = http::open(RequestOptions {
+        https,
+        host,
+        port,
+        method: "GET",
+        path: &path,
+        headers: &headers,
+        body: &[],
+        connect_timeout_ms: timeout_ms.min(6000),
+        receive_timeout_ms: timeout_ms,
+        use_system_proxy: true,
+        use_env_proxy: true,
+        // Allow streaming past MAX_HTML_BYTES without ResponseBody aborting with http_too_large;
+        // read_html_head_prefix caps the actual bytes read to `max_bytes`.
+        max_response_bytes: 2 * 1024 * 1024,
+        label: "bookmark",
+    })?;
+    let body = read_html_head_prefix(&mut reader, max_bytes);
+    Ok((status, body))
+}
+
 fn download_cached_image(image_url: &str) -> Option<PathBuf> {
     if let Some(existing) = existing_cached_image(image_url) {
         return Some(existing);
@@ -383,7 +459,7 @@ fn looks_incomplete_or_blocked(data: &BookmarkData) -> bool {
 }
 
 fn fetch_via_http(url_str: &str) -> Option<BookmarkData> {
-    let (status, body) = http_get_url(url_str, MAX_HTML_BYTES, 8000).ok()?;
+    let (status, body) = http_get_html_prefix(url_str, MAX_HTML_BYTES, 8000).ok()?;
     if !(200..400).contains(&status) || body.is_empty() {
         return None;
     }
@@ -616,17 +692,84 @@ fn resolve_relative_url(base: Option<&url::Url>, href: &str) -> Option<String> {
 // Optional local Chrome CDP background rendering fallback (127.0.0.1 only)
 // ---------------------------------------------------------------------------
 
-fn chrome_cdp_base_url() -> String {
+struct CdpSession {
+    ws_url: String,
+    ws: LoopbackWs,
+    next_id: u64,
+}
+
+static CDP_SESSION: OnceLock<Mutex<Option<CdpSession>>> = OnceLock::new();
+
+fn chrome_cdp_env_url() -> Option<String> {
     std::env::var("FOLIO_CHROME_CDP_URL")
         .ok()
         .map(|s| s.trim().trim_end_matches('/').to_owned())
         .filter(|s| !s.is_empty())
-        .unwrap_or_else(|| DEFAULT_CHROME_CDP_URL.to_owned())
 }
 
-fn fetch_via_chrome_cdp(target_url: &str) -> Option<BookmarkData> {
-    let base = chrome_cdp_base_url();
-    let parsed_base = url::Url::parse(&base).ok()?;
+fn parse_devtools_active_port(content: &str) -> Option<(u16, String)> {
+    let mut lines = content.lines().map(str::trim).filter(|l| !l.is_empty());
+    let port: u16 = lines.next()?.parse().ok()?;
+    let ws_path = lines.next()?;
+    if port == 0 || !ws_path.starts_with('/') {
+        return None;
+    }
+    Some((port, ws_path.to_owned()))
+}
+
+fn devtools_active_port_candidates() -> Vec<PathBuf> {
+    let mut paths = Vec::new();
+    #[cfg(windows)]
+    if let Ok(local_app_data) = std::env::var("LOCALAPPDATA") {
+        let base = PathBuf::from(local_app_data);
+        for rel in [
+            "Google\\Chrome\\User Data\\DevToolsActivePort",
+            "Google\\Chrome Beta\\User Data\\DevToolsActivePort",
+            "Google\\Chrome SxS\\User Data\\DevToolsActivePort",
+            "Chromium\\User Data\\DevToolsActivePort",
+            "Microsoft\\Edge\\User Data\\DevToolsActivePort",
+        ] {
+            paths.push(base.join(rel));
+        }
+    }
+    paths
+}
+
+fn find_devtools_active_port_ws_url(required_port: Option<u16>) -> Option<String> {
+    for path in devtools_active_port_candidates() {
+        let Ok(content) = std::fs::read_to_string(&path) else {
+            continue;
+        };
+        let Some((port, ws_path)) = parse_devtools_active_port(&content) else {
+            continue;
+        };
+        if let Some(expected) = required_port
+            && port != expected
+        {
+            continue;
+        }
+        return Some(format!("ws://127.0.0.1:{port}{ws_path}"));
+    }
+    None
+}
+
+fn resolve_chrome_cdp_ws_url() -> Option<(String, Duration)> {
+    let env_url = chrome_cdp_env_url();
+    if let Some(ref raw) = env_url
+        && raw.starts_with("ws://")
+    {
+        let parsed = url::Url::parse(raw).ok()?;
+        let host = parsed.host_str()?;
+        if !matches!(host, "127.0.0.1" | "localhost") {
+            return None;
+        }
+        return Some((raw.clone(), Duration::from_secs(15)));
+    }
+
+    let base = env_url
+        .as_deref()
+        .unwrap_or(DEFAULT_CHROME_CDP_URL);
+    let parsed_base = url::Url::parse(base).ok()?;
     let host = parsed_base.host_str()?;
     // Only ever talk to loopback CDP endpoints.
     if !matches!(host, "127.0.0.1" | "localhost") {
@@ -634,7 +777,8 @@ fn fetch_via_chrome_cdp(target_url: &str) -> Option<BookmarkData> {
     }
     let port = parsed_base.port().unwrap_or(9222);
 
-    let resp = http::send(RequestOptions {
+    // 1. Standard `--remote-debugging-port` HTTP discovery endpoint.
+    if let Ok(resp) = http::send(RequestOptions {
         https: false,
         host,
         port,
@@ -648,26 +792,67 @@ fn fetch_via_chrome_cdp(target_url: &str) -> Option<BookmarkData> {
         use_env_proxy: false,
         max_response_bytes: 32 * 1024,
         label: "chrome-cdp-probe",
-    })
-    .ok()?;
-    if resp.status != 200 {
-        return None;
+    }) && resp.status == 200
+        && let Ok(version) = serde_json::from_slice::<serde_json::Value>(&resp.body)
+        && let Some(ws_url) = version.get("webSocketDebuggerUrl").and_then(|v| v.as_str())
+    {
+        return Some((ws_url.to_owned(), Duration::from_secs(6)));
     }
-    let version: serde_json::Value = serde_json::from_slice(&resp.body).ok()?;
-    let ws_url = version.get("webSocketDebuggerUrl")?.as_str()?;
 
-    let mut ws = LoopbackWs::connect(ws_url, Duration::from_secs(6)).ok()?;
-    let mut next_id = 1u64;
+    // 2. Chrome 136+ `chrome://inspect/#remote-debugging` disables `/json/version` (404)
+    //    and publishes the browser WebSocket path in `DevToolsActivePort`.
+    let required_port = env_url.is_some().then_some(port);
+    let ws_url = find_devtools_active_port_ws_url(required_port)?;
+    Some((ws_url, Duration::from_secs(15)))
+}
 
-    let created = ws
-        .cdp_call(
-            &mut next_id,
-            None,
-            "Target.createTarget",
-            serde_json::json!({ "url": "about:blank", "background": true }),
-        )
-        .ok()?;
-    let target_id = created.get("targetId")?.as_str()?.to_owned();
+fn fetch_via_chrome_cdp(target_url: &str) -> Option<BookmarkData> {
+    let (ws_url, handshake_timeout) = resolve_chrome_cdp_ws_url()?;
+    let mut slot = CDP_SESSION
+        .get_or_init(|| Mutex::new(None))
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+
+    // Reuse an already-approved browser WebSocket session when possible.
+    if let Some(session) = slot.as_mut()
+        && session.ws_url == ws_url
+    {
+        match fetch_bookmark_with_session(session, target_url) {
+            Ok(data) => return data,
+            Err(_) => {
+                *slot = None;
+            }
+        }
+    }
+
+    let ws = LoopbackWs::connect(&ws_url, handshake_timeout).ok()?;
+    let mut session = CdpSession {
+        ws_url,
+        ws,
+        next_id: 1,
+    };
+    match fetch_bookmark_with_session(&mut session, target_url) {
+        Ok(data) => {
+            *slot = Some(session);
+            data
+        }
+        Err(_) => None,
+    }
+}
+
+fn fetch_bookmark_with_session(
+    session: &mut CdpSession,
+    target_url: &str,
+) -> Result<Option<BookmarkData>, String> {
+    let created = session.ws.cdp_call(
+        &mut session.next_id,
+        None,
+        "Target.createTarget",
+        serde_json::json!({ "url": "about:blank", "background": true }),
+    )?;
+    let Some(target_id) = created.get("targetId").and_then(|v| v.as_str()).map(str::to_owned) else {
+        return Ok(None);
+    };
 
     struct CloseGuard<'a> {
         ws: &'a mut LoopbackWs,
@@ -686,33 +871,32 @@ fn fetch_via_chrome_cdp(target_url: &str) -> Option<BookmarkData> {
     }
 
     let guard = CloseGuard {
-        ws: &mut ws,
-        next_id: &mut next_id,
+        ws: &mut session.ws,
+        next_id: &mut session.next_id,
         target_id: target_id.clone(),
     };
 
-    let attached = guard
-        .ws
-        .cdp_call(
-            guard.next_id,
-            None,
-            "Target.attachToTarget",
-            serde_json::json!({ "targetId": target_id, "flatten": true }),
-        )
-        .ok()?;
-    let session_id = attached.get("sessionId")?.as_str()?.to_owned();
+    let attached = guard.ws.cdp_call(
+        guard.next_id,
+        None,
+        "Target.attachToTarget",
+        serde_json::json!({ "targetId": target_id, "flatten": true }),
+    )?;
+    let Some(session_id) = attached.get("sessionId").and_then(|v| v.as_str()).map(str::to_owned) else {
+        return Ok(None);
+    };
 
     let _ = guard
         .ws
         .cdp_call(guard.next_id, Some(&session_id), "Page.enable", serde_json::json!({}));
-    let _ = guard.ws.cdp_call(
+    guard.ws.cdp_call(
         guard.next_id,
         Some(&session_id),
         "Page.navigate",
         serde_json::json!({ "url": target_url }),
-    );
+    )?;
 
-    // Wait briefly for loadEventFired (capped at 5s), then allow short SPA hydration.
+    // Wait briefly for loadEventFired (capped at 5s), then allow bounded SPA hydration.
     let deadline = Instant::now() + Duration::from_secs(5);
     while Instant::now() < deadline {
         match guard.ws.read_json_timeout(Duration::from_millis(300)) {
@@ -727,7 +911,6 @@ fn fetch_via_chrome_cdp(target_url: &str) -> Option<BookmarkData> {
             Err(_) => break,
         }
     }
-    std::thread::sleep(Duration::from_millis(650));
 
     let js = r#"(() => {
         const pick = (sel, attr='content') => {
@@ -741,7 +924,7 @@ fn fetch_via_chrome_cdp(target_url: &str) -> Option<BookmarkData> {
             || pick('meta[name="twitter:description"]')
             || pick('meta[name="description"]');
         if (!desc) {
-            const p = document.querySelector('article p, main p, [data-testid="tweetText"]');
+            const p = document.querySelector('[data-testid="tweetText"], article p, main p');
             if (p && p.innerText) desc = p.innerText.trim().slice(0, 220);
         }
         let image = pick('meta[property="og:image"]')
@@ -756,9 +939,12 @@ fn fetch_via_chrome_cdp(target_url: &str) -> Option<BookmarkData> {
         return { title, description: desc, image, favicon };
     })()"#;
 
-    let eval = guard
-        .ws
-        .cdp_call(
+    let base = url::Url::parse(target_url).ok();
+    let mut best: Option<BookmarkData> = None;
+
+    for attempt in 0..5 {
+        std::thread::sleep(Duration::from_millis(if attempt == 0 { 500 } else { 450 }));
+        let eval = guard.ws.cdp_call(
             guard.next_id,
             Some(&session_id),
             "Runtime.evaluate",
@@ -766,37 +952,44 @@ fn fetch_via_chrome_cdp(target_url: &str) -> Option<BookmarkData> {
                 "expression": js,
                 "returnByValue": true,
             }),
-        )
-        .ok()?;
+        )?;
+        let Some(val) = eval.pointer("/result/value") else {
+            continue;
+        };
+        let str_opt = |k: &str| {
+            val.get(k)
+                .and_then(|v| v.as_str())
+                .map(sanitize_single_line)
+                .filter(|s| !s.is_empty())
+        };
+        let title = str_opt("title");
+        let description = str_opt("description");
+        let image = str_opt("image").and_then(|s| resolve_relative_url(base.as_ref(), &s));
+        let favicon = str_opt("favicon").and_then(|s| resolve_relative_url(base.as_ref(), &s));
 
-    let val = eval.pointer("/result/value")?;
-    let base = url::Url::parse(target_url).ok();
-    let str_opt = |k: &str| {
-        val.get(k)
-            .and_then(|v| v.as_str())
-            .map(sanitize_single_line)
-            .filter(|s| !s.is_empty())
-    };
-    let title = str_opt("title");
-    let description = str_opt("description");
-    let image = str_opt("image").and_then(|s| resolve_relative_url(base.as_ref(), &s));
-    let favicon = str_opt("favicon").and_then(|s| resolve_relative_url(base.as_ref(), &s));
+        // Never accept an anti-bot challenge page as valid metadata.
+        if title.as_deref().is_some_and(|t| {
+            let l = t.to_ascii_lowercase();
+            l.contains("just a moment") || l.contains("verify you are human") || l.contains("captcha")
+        }) {
+            return Ok(None);
+        }
 
-    // Never accept an anti-bot challenge page as valid metadata.
-    if title.as_deref().is_some_and(|t| {
-        let l = t.to_ascii_lowercase();
-        l.contains("just a moment") || l.contains("verify you are human") || l.contains("captcha")
-    }) {
-        return None;
+        let candidate = BookmarkData {
+            url: target_url.to_owned(),
+            title,
+            description,
+            favicon,
+            image,
+        };
+        let ready = !looks_incomplete_or_blocked(&candidate);
+        best = Some(candidate);
+        if ready {
+            break;
+        }
     }
 
-    Some(BookmarkData {
-        url: target_url.to_owned(),
-        title,
-        description,
-        favicon,
-        image,
-    })
+    Ok(best)
 }
 
 /// Minimal RFC 6455 text WebSocket client restricted to local `ws://127.0.0.1` CDP sockets.
@@ -816,7 +1009,13 @@ impl LoopbackWs {
         }
         let port = parsed.port().unwrap_or(9222);
         let addr = format!("{host}:{port}");
-        let mut stream = TcpStream::connect(&addr).map_err(|e| e.to_string())?;
+        let sock_addr: SocketAddr = addr
+            .to_socket_addrs()
+            .map_err(|e| e.to_string())?
+            .next()
+            .ok_or_else(|| "cannot resolve loopback address".to_owned())?;
+        let mut stream =
+            TcpStream::connect_timeout(&sock_addr, Duration::from_millis(500)).map_err(|e| e.to_string())?;
         let _ = stream.set_read_timeout(Some(timeout));
         let _ = stream.set_write_timeout(Some(timeout));
 
@@ -1545,5 +1744,37 @@ mod tests {
             data.favicon.as_deref(),
             Some("https://docs.example.org/icons/fav.png")
         );
+    }
+
+    #[test]
+    fn parse_devtools_active_port_extracts_port_and_ws_path() {
+        let content = "9222\r\n/devtools/browser/79de8030-023b-455d-a1d8-1358fad16b8a\r\n";
+        assert_eq!(
+            parse_devtools_active_port(content),
+            Some((
+                9222,
+                "/devtools/browser/79de8030-023b-455d-a1d8-1358fad16b8a".to_owned()
+            ))
+        );
+        assert_eq!(parse_devtools_active_port("0\n/devtools/browser/x"), None);
+        assert_eq!(parse_devtools_active_port("9222\nrelative"), None);
+        assert_eq!(parse_devtools_active_port("not-a-port\n/devtools/browser/x"), None);
+    }
+
+    #[test]
+    fn read_html_head_prefix_stops_at_head_close_or_limit() {
+        let mut html = b"<html><head><title>Repo</title></head><body>".to_vec();
+        html.extend(vec![b'x'; 400_000]);
+        let mut cursor = std::io::Cursor::new(html);
+        let prefix = read_html_head_prefix(&mut cursor, MAX_HTML_BYTES);
+        assert!(prefix.len() <= 8192);
+        let data = parse_html_metadata("https://github.com/pingdotgg/t3code", &String::from_utf8_lossy(&prefix));
+        assert_eq!(data.title.as_deref(), Some("Repo"));
+
+        // Without </head>, stops cleanly at max_bytes instead of failing.
+        let oversized = vec![b'a'; 32_768];
+        let mut cursor2 = std::io::Cursor::new(oversized);
+        let capped = read_html_head_prefix(&mut cursor2, 1024);
+        assert_eq!(capped.len(), 1024);
     }
 }
