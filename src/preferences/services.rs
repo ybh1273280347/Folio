@@ -1,10 +1,10 @@
-//! AI & Services preferences page: Magpie gateway, translation backends, and local RAG / PaddleOCR.
+//! AI & Services preferences page with fluid field layouts, semantic badges, and collapsible RAG config.
 
 use super::{
     Preferences,
     components::{
-        BadgeTone, RowSpec, advanced_fold, reset_icon_btn, segmented_control, settings_group,
-        settings_section, status_badge, toggle_switch,
+        BadgeTone, RowSpec, TypeScale, advanced_fold, reset_icon_btn, segmented_control,
+        settings_group, settings_section, status_badge, toggle_switch,
     },
 };
 use crate::i18n::{common as common_i18n, preferences as p};
@@ -13,7 +13,12 @@ use crate::theme::color as rgb;
 use gpui_kit::{assets::IconName, *};
 
 impl Preferences {
-    pub(super) fn render_api(&self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+    pub(super) fn render_api(
+        &self,
+        scale: TypeScale,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let palette = self.settings.theme.palette;
         let defaults = AppSettings::default();
         let ai_defaults = AiSettings::default();
@@ -27,18 +32,18 @@ impl Preferences {
         let copy_btn = |id: &'static str, value: String, copied: bool, cx: &Context<Self>| {
             div()
                 .id(id)
-                .h(px(28.))
-                .px_2()
-                .rounded(px(6.))
+                .h(px(32.))
+                .px_2p5()
+                .rounded(px(7.))
                 .border_1()
                 .border_color(palette.card_border())
                 .bg(palette.settings_card_bg())
                 .flex()
                 .items_center()
-                .gap_1()
+                .gap_1p5()
                 .flex_shrink_0()
                 .cursor_pointer()
-                .text_xs()
+                .text_size(scale.sub)
                 .text_color(if copied {
                     rgb(palette.accent)
                 } else {
@@ -52,7 +57,7 @@ impl Preferences {
                     } else {
                         IconName::Copy
                     })
-                    .size(px(12.)),
+                    .size(px(13.)),
                 )
                 .child(if copied {
                     common_i18n::COPIED.get()
@@ -89,13 +94,14 @@ impl Preferences {
                 &tool_views,
                 self.settings.tool_execution_view,
                 palette,
+                scale,
                 cx,
                 |panel, next, _, cx| {
                     panel.settings.tool_execution_view = next;
                     panel.changed(cx);
                 },
             ))
-            .render(palette);
+            .render(palette, scale);
 
         let base_url_row = RowSpec::new("Base URL")
             .highlighted(self.is_highlighted("ai-service"))
@@ -111,9 +117,9 @@ impl Preferences {
                     }))
                     .into_any_element()
             }))
-            .control(
+            .body(
                 div()
-                    .w(px(360.))
+                    .w_full()
                     .flex()
                     .items_center()
                     .gap_2()
@@ -130,35 +136,27 @@ impl Preferences {
                         cx,
                     )),
             )
-            .render(palette);
+            .render(palette, scale);
 
         let title_model_row = RowSpec::new(p::TITLE_MODEL_ID.get())
-            .control(
-                div()
-                    .w(px(360.))
-                    .child(crate::ui::TextField::new(&self.ai_title_model).surface_bg()),
-            )
-            .render(palette);
+            .body(crate::ui::TextField::new(&self.ai_title_model).surface_bg())
+            .render(palette, scale);
 
         let exa_row = RowSpec::new("Exa API Key")
-            .control(
-                div().w(px(360.)).child(
-                    crate::ui::TextField::new(&self.ai_exa_key)
-                        .surface_bg()
-                        .mask_toggle(),
-                ),
+            .body(
+                crate::ui::TextField::new(&self.ai_exa_key)
+                    .surface_bg()
+                    .mask_toggle(),
             )
-            .render(palette);
+            .render(palette, scale);
 
         let qianfan_row = RowSpec::new(p::QIANFAN_API_KEY.get())
-            .control(
-                div().w(px(360.)).child(
-                    crate::ui::TextField::new(&self.ai_qianfan_key)
-                        .surface_bg()
-                        .mask_toggle(),
-                ),
+            .body(
+                crate::ui::TextField::new(&self.ai_qianfan_key)
+                    .surface_bg()
+                    .mask_toggle(),
             )
-            .render(palette);
+            .render(palette, scale);
 
         let ai_badge = status_badge(
             if ai_ready {
@@ -172,20 +170,19 @@ impl Preferences {
                 BadgeTone::Warning
             },
             palette,
+            scale,
         )
         .into_any_element();
 
         // --- Section 2: RAG & PaddleOCR ---
         let ocr_row = RowSpec::new("PaddleOCR Token")
             .highlighted(self.is_highlighted("rag-ocr"))
-            .control(
-                div().w(px(360.)).child(
-                    crate::ui::TextField::new(&self.rag_ocr_token)
-                        .surface_bg()
-                        .mask_toggle(),
-                ),
+            .body(
+                crate::ui::TextField::new(&self.rag_ocr_token)
+                    .surface_bg()
+                    .mask_toggle(),
             )
-            .render(palette);
+            .render(palette, scale);
 
         let auto_manage_row = RowSpec::new(p::RAG_AUTO_MANAGE.get())
             .desc(p::RAG_AUTO_MANAGE_DESC.get())
@@ -215,15 +212,11 @@ impl Preferences {
                     panel.changed(cx);
                 })),
             )
-            .render(palette);
+            .render(palette, scale);
 
         let server_bin_row = RowSpec::new("llama-server")
-            .control(
-                div()
-                    .w(px(360.))
-                    .child(crate::ui::TextField::new(&self.rag_server_bin).surface_bg()),
-            )
-            .render(palette);
+            .body(crate::ui::TextField::new(&self.rag_server_bin).surface_bg())
+            .render(palette, scale);
 
         let embed_url_row = RowSpec::new("Embedding URL")
             .reset((self.settings.rag.embed_url != rag_defaults.embed_url).then(|| {
@@ -238,20 +231,12 @@ impl Preferences {
                     }))
                     .into_any_element()
             }))
-            .control(
-                div()
-                    .w(px(360.))
-                    .child(crate::ui::TextField::new(&self.rag_embed_url).surface_bg()),
-            )
-            .render(palette);
+            .body(crate::ui::TextField::new(&self.rag_embed_url).surface_bg())
+            .render(palette, scale);
 
         let embed_gguf_row = RowSpec::new("Embedding GGUF")
-            .control(
-                div()
-                    .w(px(360.))
-                    .child(crate::ui::TextField::new(&self.rag_embed_model_path).surface_bg()),
-            )
-            .render(palette);
+            .body(crate::ui::TextField::new(&self.rag_embed_model_path).surface_bg())
+            .render(palette, scale);
 
         let rerank_url_row = RowSpec::new("Rerank URL")
             .reset((self.settings.rag.rerank_url != rag_defaults.rerank_url).then(|| {
@@ -266,20 +251,12 @@ impl Preferences {
                     }))
                     .into_any_element()
             }))
-            .control(
-                div()
-                    .w(px(360.))
-                    .child(crate::ui::TextField::new(&self.rag_rerank_url).surface_bg()),
-            )
-            .render(palette);
+            .body(crate::ui::TextField::new(&self.rag_rerank_url).surface_bg())
+            .render(palette, scale);
 
         let rerank_gguf_row = RowSpec::new("Rerank GGUF")
-            .control(
-                div()
-                    .w(px(360.))
-                    .child(crate::ui::TextField::new(&self.rag_rerank_model_path).surface_bg()),
-            )
-            .render(palette);
+            .body(crate::ui::TextField::new(&self.rag_rerank_model_path).surface_bg())
+            .render(palette, scale);
 
         let rag_advanced = advanced_fold(
             "rag-advanced-fold",
@@ -292,6 +269,7 @@ impl Preferences {
                 rerank_gguf_row,
             ],
             palette,
+            scale,
             window,
             cx,
             |panel, cx| {
@@ -312,6 +290,7 @@ impl Preferences {
                 BadgeTone::Warning
             },
             palette,
+            scale,
         )
         .into_any_element();
 
@@ -319,8 +298,13 @@ impl Preferences {
         let google_row = RowSpec::new(p::GOOGLE_TRANSLATE_TITLE.get())
             .desc(p::GOOGLE_TRANSLATE_DESC.get())
             .highlighted(self.is_highlighted("translate-service"))
-            .control(status_badge(p::ZERO_CONFIG.get(), BadgeTone::Success, palette))
-            .render(palette);
+            .control(status_badge(
+                p::ZERO_CONFIG.get(),
+                BadgeTone::Success,
+                palette,
+                scale,
+            ))
+            .render(palette, scale);
 
         let baidu_row = RowSpec::new(p::BAIDU_TRANSLATE_TITLE.get())
             .control(status_badge(
@@ -335,6 +319,7 @@ impl Preferences {
                     BadgeTone::Warning
                 },
                 palette,
+                scale,
             ))
             .body(
                 div()
@@ -345,12 +330,12 @@ impl Preferences {
                         div()
                             .flex()
                             .items_center()
-                            .gap_2()
+                            .gap_2p5()
                             .child(
                                 div()
-                                    .w(px(110.))
+                                    .w(px(116.))
                                     .flex_shrink_0()
-                                    .text_xs()
+                                    .text_size(scale.sub)
                                     .text_color(rgb(palette.muted))
                                     .child("APP ID"),
                             )
@@ -372,12 +357,12 @@ impl Preferences {
                         div()
                             .flex()
                             .items_center()
-                            .gap_2()
+                            .gap_2p5()
                             .child(
                                 div()
-                                    .w(px(110.))
+                                    .w(px(116.))
                                     .flex_shrink_0()
-                                    .text_xs()
+                                    .text_size(scale.sub)
                                     .text_color(rgb(palette.muted))
                                     .child(p::API_KEY_SECRET_LABEL.get()),
                             )
@@ -396,7 +381,7 @@ impl Preferences {
                             )),
                     ),
             )
-            .render(palette);
+            .render(palette, scale);
 
         div()
             .flex()
@@ -417,6 +402,7 @@ impl Preferences {
                     palette,
                 ),
                 palette,
+                scale,
             ))
             .child(settings_section(
                 p::RAG_SERVICE_TITLE.get(),
@@ -424,6 +410,7 @@ impl Preferences {
                 Some(ocr_badge),
                 settings_group(vec![ocr_row, auto_manage_row, rag_advanced], palette),
                 palette,
+                scale,
             ))
             .child(settings_section(
                 p::TRANSLATE_SERVICE_TITLE.get(),
@@ -431,6 +418,7 @@ impl Preferences {
                 None,
                 settings_group(vec![google_row, baidu_row], palette),
                 palette,
+                scale,
             ))
             .into_any_element()
     }

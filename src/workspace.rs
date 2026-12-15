@@ -2283,16 +2283,15 @@ impl Render for Workspace {
             let palette = crate::theme::palette();
             let card = div()
                 .id("preferences-modal-card")
-                .w(px(1120.))
-                .h(px(740.))
-                .max_w(relative(0.92))
-                .max_h(relative(0.90))
+                .w(px(980.))
+                .h(px(660.))
+                .max_w(relative(0.86))
+                .max_h(relative(0.84))
                 .rounded(px(16.))
                 .border_1()
                 .border_color(palette.card_border())
                 .shadow(palette.modal_shadow())
                 .bg(rgb(palette.background))
-                .overflow_hidden()
                 .flex()
                 .flex_col()
                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
@@ -2302,6 +2301,7 @@ impl Render for Workspace {
                         .flex_1()
                         .min_h_0()
                         .min_w_0()
+                        .rounded(px(15.))
                         .child(preferences),
                 );
             app = app.child(

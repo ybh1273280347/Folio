@@ -11,16 +11,14 @@ mod theme;
 mod typography;
 
 use self::{
-    components::kbd_cap,
+    components::{TypeScale, kbd_cap},
     search::{AdvancedFoldKind, SearchEntry, filter_entries},
 };
 use crate::i18n::{BiText, preferences as p};
 use crate::theme::color as rgb;
 use crate::{
     model::{
-        AppSettings, BACKDROP_OPACITY, BODY_FONT_SIZE, CJK_FONT_SCALE, CODE_FONT_SCALE,
-        INTERFACE_FONT_SIZE, MATH_FONT_SCALE, MathFont, TERMINAL_FONT_SIZE, TERMINAL_PANEL_WIDTH,
-        monospace_family,
+        AppSettings, BACKDROP_OPACITY, MathFont, TERMINAL_PANEL_WIDTH, monospace_family,
     },
     theme::ColorRole,
 };
@@ -187,9 +185,12 @@ pub struct Preferences {
     published_settings: AppSettings,
     tab: PreferencesTab,
     tab_selection: Rc<RefCell<Option<TabSelection>>>,
+    content_scroll: ScrollHandle,
     search_input: Entity<InputState>,
     search_query: String,
     search_active_index: usize,
+    pub(super) shortcut_filter: Entity<InputState>,
+    pub(super) shortcut_filter_query: String,
     highlighted_target: Option<&'static str>,
     highlight_task: Task<()>,
     pub(super) typography_advanced_open: bool,
@@ -203,16 +204,10 @@ pub struct Preferences {
     pub(super) markdown_font: Entity<SelectState<SearchableVec<String>>>,
     pub(super) ai_font: Entity<SelectState<SearchableVec<String>>>,
     pub(super) cjk_fallback_font: Entity<SelectState<SearchableVec<String>>>,
-    pub(super) cjk_font_scale: Entity<SliderState>,
     pub(super) inline_code_font: Entity<SelectState<SearchableVec<String>>>,
     pub(super) block_code_font: Entity<SelectState<SearchableVec<String>>>,
-    pub(super) inline_code_scale: Entity<SliderState>,
-    pub(super) block_code_scale: Entity<SliderState>,
     pub(super) math_font: Entity<SelectState<SearchableVec<String>>>,
     pub(super) line_height_input: Entity<InputState>,
-    pub(super) sizes: [Entity<SliderState>; 4],
-    pub(super) math_scale: Entity<SliderState>,
-    pub(super) inline_math_scale: Entity<SliderState>,
     pub(super) background_image_opacity: Entity<SliderState>,
     pub(super) background_image_error: Option<String>,
     pub(super) theme_name: Entity<InputState>,
@@ -221,7 +216,6 @@ pub struct Preferences {
     pub(super) terminal_shell: Entity<InputState>,
     pub(super) terminal_args: Entity<TextareaState>,
     pub(super) terminal_font_family: Entity<SelectState<SearchableVec<String>>>,
-    pub(super) terminal_font_size: Entity<SliderState>,
     pub(super) terminal_panel_width: Entity<SliderState>,
     pub(super) baidu_app_id: Entity<InputState>,
     pub(super) baidu_api_key: Entity<InputState>,
@@ -263,6 +257,17 @@ impl Preferences {
                     }
                 }
                 _ => {}
+            }
+        })
+        .detach();
+
+        let shortcut_filter = cx.new(|cx| {
+            InputState::new(window, cx).placeholder(p::SHORTCUTS_FILTER_PLACEHOLDER.get())
+        });
+        cx.subscribe(&shortcut_filter, |panel, state, event: &InputEvent, cx| {
+            if matches!(event, InputEvent::Change) {
+                panel.shortcut_filter_query = state.read(cx).value().to_string();
+                cx.notify();
             }
         })
         .detach();
@@ -367,21 +372,6 @@ impl Preferences {
         })
         .detach();
 
-        let terminal_font_size = cx.new(|_| {
-            SliderState::new()
-                .min(f32::from(*TERMINAL_FONT_SIZE.start()))
-                .max(f32::from(*TERMINAL_FONT_SIZE.end()))
-                .step(1.)
-                .default_value(settings.terminal.font_size as f32)
-        });
-        cx.subscribe(&terminal_font_size, |panel, _, event: &SliderEvent, cx| {
-            if let SliderEvent::Change(value) = event {
-                panel.settings.terminal.font_size = value.end().round() as u8;
-                panel.changed(cx);
-            }
-        })
-        .detach();
-
         let terminal_panel_width = cx.new(|_| {
             SliderState::new()
                 .min(*TERMINAL_PANEL_WIDTH.start())
@@ -436,21 +426,6 @@ impl Preferences {
         let ai_font = font_selector();
         let cjk_fallback_font = font_selector();
 
-        let cjk_font_scale = cx.new(|_| {
-            SliderState::new()
-                .min(*CJK_FONT_SCALE.start())
-                .max(*CJK_FONT_SCALE.end())
-                .step(0.02)
-                .default_value(settings.cjk_font_scale)
-        });
-        cx.subscribe(&cjk_font_scale, |panel, _, event: &SliderEvent, cx| {
-            if let SliderEvent::Change(value) = event {
-                panel.settings.cjk_font_scale = (value.end() * 50.).round() / 50.;
-                panel.changed(cx);
-            }
-        })
-        .detach();
-
         fonts[0] = p::DEFAULT_MONOSPACE.get().into();
         let inline_code_font = cx.new(|cx| {
             SelectState::new(SearchableVec::new(fonts.clone()), None, window, cx).searchable(true)
@@ -458,35 +433,6 @@ impl Preferences {
         let block_code_font = cx.new(|cx| {
             SelectState::new(SearchableVec::new(fonts), None, window, cx).searchable(true)
         });
-        let inline_code_scale = cx.new(|_| {
-            SliderState::new()
-                .min(*CODE_FONT_SCALE.start())
-                .max(*CODE_FONT_SCALE.end())
-                .step(0.025)
-                .default_value(settings.inline_code_scale)
-        });
-        cx.subscribe(&inline_code_scale, |panel, _, event: &SliderEvent, cx| {
-            if let SliderEvent::Change(value) = event {
-                panel.settings.inline_code_scale = (value.end() * 40.).round() / 40.;
-                panel.changed(cx);
-            }
-        })
-        .detach();
-
-        let block_code_scale = cx.new(|_| {
-            SliderState::new()
-                .min(*CODE_FONT_SCALE.start())
-                .max(*CODE_FONT_SCALE.end())
-                .step(0.025)
-                .default_value(settings.block_code_scale)
-        });
-        cx.subscribe(&block_code_scale, |panel, _, event: &SliderEvent, cx| {
-            if let SliderEvent::Change(value) = event {
-                panel.settings.block_code_scale = (value.end() * 40.).round() / 40.;
-                panel.changed(cx);
-            }
-        })
-        .detach();
 
         for (selector, selected, inline) in [
             (&inline_code_font, &settings.inline_code_font, true),
@@ -524,59 +470,6 @@ impl Preferences {
             )
             .detach();
         }
-
-        let sizes = std::array::from_fn(|index| {
-            cx.new(|_| {
-                let range = if index == 0 {
-                    INTERFACE_FONT_SIZE
-                } else {
-                    BODY_FONT_SIZE
-                };
-                SliderState::new()
-                    .min(f32::from(*range.start()))
-                    .max(f32::from(*range.end()))
-                    .step(1.)
-                    .default_value(
-                        [
-                            settings.interface_font_size,
-                            settings.editor_font_size,
-                            settings.markdown_font_size,
-                            settings.ai_font_size,
-                        ][index] as f32,
-                    )
-            })
-        });
-        for (index, slider) in sizes.iter().enumerate() {
-            cx.subscribe(slider, move |panel, _, event: &SliderEvent, cx| {
-                let SliderEvent::Change(value) = event else {
-                    return;
-                };
-                let size = value.end().round() as u8;
-                match index {
-                    0 => panel.settings.interface_font_size = size,
-                    1 => panel.settings.editor_font_size = size,
-                    2 => panel.settings.markdown_font_size = size,
-                    _ => panel.settings.ai_font_size = size,
-                }
-                panel.changed(cx);
-            })
-            .detach();
-        }
-
-        let math_scale = cx.new(|_| {
-            SliderState::new()
-                .min(*MATH_FONT_SCALE.start())
-                .max(*MATH_FONT_SCALE.end())
-                .step(0.1)
-                .default_value(settings.math_scale)
-        });
-        cx.subscribe(&math_scale, |panel, _, event: &SliderEvent, cx| {
-            if let SliderEvent::Change(value) = event {
-                panel.settings.math_scale = (value.end() * 10.).round() / 10.;
-                panel.changed(cx);
-            }
-        })
-        .detach();
 
         let math_font = cx.new(|cx| {
             SelectState::new(
@@ -648,21 +541,6 @@ impl Preferences {
                 _ => {}
             },
         )
-        .detach();
-
-        let inline_math_scale = cx.new(|_| {
-            SliderState::new()
-                .min(*MATH_FONT_SCALE.start())
-                .max(*MATH_FONT_SCALE.end())
-                .step(0.1)
-                .default_value(settings.inline_math_scale)
-        });
-        cx.subscribe(&inline_math_scale, |panel, _, event: &SliderEvent, cx| {
-            if let SliderEvent::Change(value) = event {
-                panel.settings.inline_math_scale = (value.end() * 10.).round() / 10.;
-                panel.changed(cx);
-            }
-        })
         .detach();
 
         let font_selectors: [(_, _, fn(&mut AppSettings) -> &mut String); 5] = [
@@ -881,9 +759,12 @@ impl Preferences {
             settings,
             tab: PreferencesTab::General,
             tab_selection: Rc::default(),
+            content_scroll: ScrollHandle::new(),
             search_input,
             search_query: String::new(),
             search_active_index: 0,
+            shortcut_filter,
+            shortcut_filter_query: String::new(),
             highlighted_target: None,
             highlight_task: Task::ready(()),
             typography_advanced_open: false,
@@ -897,25 +778,18 @@ impl Preferences {
             markdown_font,
             ai_font,
             cjk_fallback_font,
-            cjk_font_scale,
             inline_code_font,
             block_code_font,
-            inline_code_scale,
-            block_code_scale,
             math_font,
             line_height_input,
-            math_scale,
-            inline_math_scale,
             background_image_opacity,
             background_image_error: None,
-            sizes,
             theme_name,
             theme_colors,
             extra_text_extensions,
             terminal_shell,
             terminal_args,
             terminal_font_family,
-            terminal_font_size,
             terminal_panel_width,
             baidu_app_id,
             baidu_api_key,
@@ -937,7 +811,15 @@ impl Preferences {
     }
 
     pub fn select_api_tab(&mut self, cx: &mut Context<Self>) {
-        self.tab = PreferencesTab::Api;
+        self.switch_tab(PreferencesTab::Api, cx);
+    }
+
+    fn switch_tab(&mut self, tab: PreferencesTab, cx: &mut Context<Self>) {
+        if self.tab != tab {
+            self.tab = tab;
+            self.content_scroll.set_offset(point(px(0.), px(0.)));
+        }
+        self.recording = None;
         cx.notify();
     }
 
@@ -959,11 +841,13 @@ impl Preferences {
                 AdvancedFoldKind::Rag => self.rag_advanced_open = true,
             }
         }
+        self.content_scroll
+            .set_offset(point(px(0.), px(-entry.scroll_hint_px)));
         self.highlighted_target = Some(entry.id);
         let target_id = entry.id;
         self.highlight_task = cx.spawn(async move |this, cx| {
             cx.background_executor()
-                .timer(Duration::from_millis(2200))
+                .timer(Duration::from_millis(2400))
                 .await;
             let _ = this.update(cx, |panel, cx| {
                 if panel.highlighted_target == Some(target_id) {
@@ -1016,15 +900,6 @@ impl Preferences {
                 );
             });
         }
-        self.cjk_font_scale.update(cx, |state, cx| {
-            state.set_value(settings.cjk_font_scale, window, cx)
-        });
-        self.inline_code_scale.update(cx, |state, cx| {
-            state.set_value(settings.inline_code_scale, window, cx)
-        });
-        self.block_code_scale.update(cx, |state, cx| {
-            state.set_value(settings.block_code_scale, window, cx)
-        });
         for (selector, selected) in [
             (&self.inline_code_font, &settings.inline_code_font),
             (&self.block_code_font, &settings.block_code_font),
@@ -1041,20 +916,6 @@ impl Preferences {
                 );
             });
         }
-        for (slider, size) in self.sizes.iter().zip([
-            settings.interface_font_size,
-            settings.editor_font_size,
-            settings.markdown_font_size,
-            settings.ai_font_size,
-        ]) {
-            slider.update(cx, |state, cx| state.set_value(size as f32, window, cx));
-        }
-        self.math_scale.update(cx, |state, cx| {
-            state.set_value(settings.math_scale, window, cx)
-        });
-        self.inline_math_scale.update(cx, |state, cx| {
-            state.set_value(settings.inline_math_scale, window, cx)
-        });
         self.math_font.update(cx, |state, cx| {
             state.set_selected_value(&settings.math_font.family().to_owned(), window, cx)
         });
@@ -1088,9 +949,6 @@ impl Preferences {
                 window,
                 cx,
             );
-        });
-        self.terminal_font_size.update(cx, |state, cx| {
-            state.set_value(settings.terminal.font_size as f32, window, cx)
         });
         self.terminal_panel_width.update(cx, |state, cx| {
             state.set_value(settings.terminal.panel_width, window, cx)
@@ -1141,6 +999,9 @@ impl Preferences {
     pub fn refresh_locale(&self, window: &mut Window, cx: &mut Context<Self>) {
         self.search_input.update(cx, |input, cx| {
             input.set_placeholder(p::SEARCH_PLACEHOLDER.get(), window, cx);
+        });
+        self.shortcut_filter.update(cx, |input, cx| {
+            input.set_placeholder(p::SHORTCUTS_FILTER_PLACEHOLDER.get(), window, cx);
         });
         self.theme_name.update(cx, |input, cx| {
             input.set_placeholder(p::THEME_NAME_PLACEHOLDER.get(), window, cx);
@@ -1296,8 +1157,6 @@ impl Preferences {
                     || (s.block_code_scale - d.block_code_scale).abs() > 1e-4
                     || (s.math_scale - d.math_scale).abs() > 1e-4
                     || (s.inline_math_scale - d.inline_math_scale).abs() > 1e-4
-                    || s.terminal.font_family != d.terminal.font_family
-                    || s.terminal.font_size != d.terminal.font_size
             }
             PreferencesTab::Editor => {
                 s.show_line_numbers != d.show_line_numbers
@@ -1342,8 +1201,6 @@ impl Preferences {
                 self.settings.block_code_scale = d.block_code_scale;
                 self.settings.math_scale = d.math_scale;
                 self.settings.inline_math_scale = d.inline_math_scale;
-                self.settings.terminal.font_family = d.terminal.font_family;
-                self.settings.terminal.font_size = d.terminal.font_size;
             }
             PreferencesTab::Editor => {
                 self.settings.show_line_numbers = d.show_line_numbers;
@@ -1359,7 +1216,6 @@ impl Preferences {
                 self.recording = None;
             }
             PreferencesTab::Api => {
-                // Keep user API keys/tokens intact; reset only UI display preference.
                 self.settings.tool_execution_view = d.tool_execution_view;
             }
         }
@@ -1372,7 +1228,7 @@ impl Preferences {
 impl Render for Preferences {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let palette = self.settings.theme.palette;
-        let ui_font_size = px(self.settings.interface_font_size as f32);
+        let scale = TypeScale::from_ui(self.settings.interface_font_size);
         let selected_bounds = Rc::new(Cell::new(Bounds::default()));
         let is_searching = !self.search_query.trim().is_empty();
         let search_results = if is_searching {
@@ -1391,14 +1247,14 @@ impl Render for Preferences {
             div()
                 .id(id)
                 .min_w_0()
-                .h(px(32.))
+                .h(px(34.))
                 .flex()
                 .items_center()
                 .gap_2p5()
                 .px_2p5()
                 .rounded(px(7.))
                 .cursor_pointer()
-                .text_size(px(13.))
+                .text_size(scale.base)
                 .when(active, |s| {
                     let selected_bounds = selected_bounds.clone();
                     s.font_medium()
@@ -1427,9 +1283,7 @@ impl Render for Preferences {
                         .child(tab.label().get()),
                 )
                 .on_click(cx.listener(move |panel, _, _, cx| {
-                    panel.tab = tab;
-                    panel.recording = None;
-                    cx.notify();
+                    panel.switch_tab(tab, cx);
                 }))
         };
 
@@ -1492,18 +1346,18 @@ impl Render for Preferences {
         };
 
         let search_box = div()
-            .h(px(32.))
-            .px_2()
-            .rounded(px(7.))
+            .h(px(34.))
+            .px_2p5()
+            .rounded(px(8.))
             .bg(palette.settings_card_bg())
             .border_1()
             .border_color(palette.subtle_border())
             .flex()
             .items_center()
-            .gap_1p5()
+            .gap_2()
             .child(
                 crate::ui::icon(IconName::Search)
-                    .size(px(13.))
+                    .size(px(14.))
                     .text_color(rgb(palette.muted))
                     .flex_shrink_0(),
             )
@@ -1511,7 +1365,7 @@ impl Render for Preferences {
                 div().flex_1().min_w_0().child(
                     gpui_kit::component::input::Input::new(&self.search_input)
                         .appearance(false)
-                        .text_xs(),
+                        .text_size(scale.sub),
                 ),
             )
             .when(is_searching, |box_el| {
@@ -1533,7 +1387,9 @@ impl Render for Preferences {
                         })),
                 )
             })
-            .when(!is_searching, |box_el| box_el.child(kbd_cap("/", palette)));
+            .when(!is_searching, |box_el| {
+                box_el.child(kbd_cap("/", palette, scale))
+            });
 
         let sidebar_body = if is_searching {
             if search_results.is_empty() {
@@ -1541,7 +1397,7 @@ impl Render for Preferences {
                     .px_2()
                     .py_8()
                     .text_center()
-                    .text_xs()
+                    .text_size(scale.sub)
                     .text_color(rgb(palette.muted))
                     .child(p::SEARCH_EMPTY.get())
                     .into_any_element()
@@ -1577,7 +1433,7 @@ impl Render for Preferences {
                                     .flex_col()
                                     .child(
                                         div()
-                                            .text_xs()
+                                            .text_size(scale.sub)
                                             .font_medium()
                                             .text_color(rgb(palette.text))
                                             .overflow_hidden()
@@ -1586,7 +1442,7 @@ impl Render for Preferences {
                                     )
                                     .child(
                                         div()
-                                            .text_size(px(11.))
+                                            .text_size(scale.group)
                                             .text_color(rgb(palette.muted))
                                             .overflow_hidden()
                                             .text_ellipsis()
@@ -1615,7 +1471,7 @@ impl Render for Preferences {
                             div()
                                 .px_2p5()
                                 .pb_1()
-                                .text_size(px(11.))
+                                .text_size(scale.group)
                                 .font_medium()
                                 .text_color(rgb(palette.muted))
                                 .child(heading.get()),
@@ -1637,13 +1493,13 @@ impl Render for Preferences {
         };
 
         let body = match self.tab {
-            PreferencesTab::General => self.render_general(cx),
-            PreferencesTab::Theme => self.render_theme(cx),
-            PreferencesTab::Fonts => self.render_fonts(window, cx),
-            PreferencesTab::Editor => self.render_editor(cx),
-            PreferencesTab::Terminal => self.render_terminal(window, cx),
-            PreferencesTab::Shortcuts => self.render_shortcuts(cx),
-            PreferencesTab::Api => self.render_api(window, cx),
+            PreferencesTab::General => self.render_general(scale, cx),
+            PreferencesTab::Theme => self.render_theme(scale, cx),
+            PreferencesTab::Fonts => self.render_fonts(scale, window, cx),
+            PreferencesTab::Editor => self.render_editor(scale, cx),
+            PreferencesTab::Terminal => self.render_terminal(scale, window, cx),
+            PreferencesTab::Shortcuts => self.render_shortcuts(scale, cx),
+            PreferencesTab::Api => self.render_api(scale, window, cx),
         };
         let animated_body = if cx.reduce_motion() {
             div().child(body).into_any_element()
@@ -1663,6 +1519,7 @@ impl Render for Preferences {
             .h(px(48.))
             .flex_shrink_0()
             .px_5()
+            .rounded_tr(px(15.))
             .border_b_1()
             .border_color(palette.divider())
             .flex()
@@ -1670,12 +1527,11 @@ impl Render for Preferences {
             .justify_between()
             .gap_3()
             .child(
-                // Breadcrumb: Settings / Current Section
                 div()
                     .flex()
                     .items_center()
                     .gap_1p5()
-                    .text_size(px(13.))
+                    .text_size(scale.base)
                     .child(
                         div()
                             .text_color(rgb(palette.muted))
@@ -1683,7 +1539,7 @@ impl Render for Preferences {
                     )
                     .child(
                         crate::ui::icon(IconName::ChevronRight)
-                            .size(px(13.))
+                            .size(px(14.))
                             .text_color(rgb(palette.muted)),
                     )
                     .child(
@@ -1701,13 +1557,13 @@ impl Render for Preferences {
                     .child(
                         div()
                             .id("restore-page-defaults")
-                            .h(px(28.))
+                            .h(px(30.))
                             .px_2p5()
                             .rounded(px(6.))
                             .flex()
                             .items_center()
                             .gap_1p5()
-                            .text_xs()
+                            .text_size(scale.sub)
                             .when(can_restore, |btn| {
                                 btn.cursor_pointer()
                                     .text_color(rgb(palette.muted))
@@ -1720,7 +1576,7 @@ impl Render for Preferences {
                             .when(!can_restore, |btn| {
                                 btn.text_color(rgb(palette.muted)).opacity(0.42)
                             })
-                            .child(crate::ui::icon(IconName::RotateCcw).size(px(12.5)))
+                            .child(crate::ui::icon(IconName::RotateCcw).size(px(13.)))
                             .child(p::RESTORE_PAGE_DEFAULTS.get()),
                     )
                     .child(
@@ -1779,7 +1635,8 @@ impl Render for Preferences {
                     && !event.keystroke.modifiers.platform
                     && !event.keystroke.modifiers.alt
                     && !event.keystroke.modifiers.shift
-                    && !panel.search_input.focus_handle(cx).is_focused(window);
+                    && !panel.search_input.focus_handle(cx).is_focused(window)
+                    && !panel.shortcut_filter.focus_handle(cx).is_focused(window);
 
                 if is_find || is_slash {
                     cx.stop_propagation();
@@ -1819,17 +1676,18 @@ impl Render for Preferences {
             }))
             .flex()
             .size_full()
-            .min_h(px(480.))
-            .bg(rgb(palette.background))
+            .rounded(px(15.))
             .font_family(crate::ui::sans_font(&self.settings.interface_font))
-            .text_size(ui_font_size)
+            .text_size(scale.base)
             .text_color(rgb(palette.text))
             .child(
-                // Left sidebar navigation
+                // Left sidebar navigation (corner-matched to outer 16px modal radius)
                 div()
-                    .w(px(236.))
+                    .w(px(216.))
                     .h_full()
                     .flex_shrink_0()
+                    .rounded_tl(px(15.))
+                    .rounded_bl(px(15.))
                     .bg(palette.settings_sidebar_bg())
                     .border_r_1()
                     .border_color(palette.divider())
@@ -1845,27 +1703,32 @@ impl Render for Preferences {
                     ),
             )
             .child(
-                // Right main content column
+                // Right main content column (corner-matched to outer 16px modal radius)
                 div()
                     .flex_1()
                     .h_full()
                     .min_w_0()
                     .min_h_0()
+                    .rounded_tr(px(15.))
+                    .rounded_br(px(15.))
                     .flex()
                     .flex_col()
                     .child(top_bar)
                     .child(
                         div()
+                            .id("preferences-scroll-viewport")
                             .flex_1()
                             .min_h_0()
                             .min_w_0()
+                            .rounded_br(px(15.))
+                            .track_scroll(&self.content_scroll)
                             .overflow_y_scrollbar()
                             .child(
                                 div()
                                     .w_full()
-                                    .max_w(px(800.))
+                                    .max_w(px(700.))
                                     .mx_auto()
-                                    .px_7()
+                                    .px_6()
                                     .pt_6()
                                     .pb_12()
                                     .flex()
@@ -1874,11 +1737,11 @@ impl Render for Preferences {
                                     .child(animated_body)
                                     .children(self.error.iter().map(|error| {
                                         div()
-                                            .px_3()
-                                            .py_2()
+                                            .px_3p5()
+                                            .py_2p5()
                                             .rounded(px(8.))
                                             .bg(palette.danger_surface())
-                                            .text_xs()
+                                            .text_size(scale.sub)
                                             .text_color(rgb(palette.danger))
                                             .child(error.clone())
                                     })),

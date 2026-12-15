@@ -1,4 +1,4 @@
-//! Reusable T3Code-inspired settings primitives (sections, grouped cards, rows, switches, segmented controls).
+//! Reusable T3Code-inspired settings primitives with relative typography scaling and corner-safe cards.
 
 use crate::i18n::preferences as p;
 use crate::theme::{Palette, color as rgb};
@@ -8,6 +8,28 @@ use gpui_kit::{
     prelude::FluentBuilder,
     *,
 };
+
+/// Relative typography scale derived from the active `interface_font_size`.
+/// Eliminates undersized hardcoded labels and keeps labels balanced with controls.
+#[derive(Clone, Copy)]
+pub(super) struct TypeScale {
+    pub base: Pixels,
+    pub section: Pixels,
+    pub sub: Pixels,
+    pub group: Pixels,
+}
+
+impl TypeScale {
+    pub(super) fn from_ui(interface_font_size: u8) -> Self {
+        let ui = f32::from(interface_font_size).clamp(12., 20.);
+        Self {
+            base: px(ui),
+            section: px(ui + 1.5),
+            sub: px((ui - 1.5).max(12.)),
+            group: px((ui - 2.0).max(12.)),
+        }
+    }
+}
 
 #[derive(Clone, Copy)]
 pub(super) enum BadgeTone {
@@ -23,6 +45,7 @@ pub(super) fn settings_section(
     header_action: Option<AnyElement>,
     card: AnyElement,
     palette: Palette,
+    scale: TypeScale,
 ) -> Div {
     let title: SharedString = title.into();
     div()
@@ -44,7 +67,7 @@ pub(super) fn settings_section(
                         .min_h(px(26.))
                         .child(
                             div()
-                                .text_size(px(15.))
+                                .text_size(scale.section)
                                 .font_semibold()
                                 .text_color(rgb(palette.text))
                                 .child(title),
@@ -54,8 +77,8 @@ pub(super) fn settings_section(
                 .when_some(description, |header, desc| {
                     header.child(
                         div()
-                            .text_xs()
-                            .line_height(px(17.))
+                            .text_size(scale.sub)
+                            .line_height(px(f32::from(scale.sub) * 1.45))
                             .text_color(rgb(palette.muted))
                             .child(desc),
                     )
@@ -65,21 +88,26 @@ pub(super) fn settings_section(
 }
 
 /// Rounded surface card containing stacked rows separated by subtle hairline dividers.
+/// First and last rows receive matching inner radii so row highlights never bleed past the card border.
 pub(super) fn settings_group(rows: Vec<AnyElement>, palette: Palette) -> AnyElement {
     let divider_color = palette.divider();
+    let total = rows.len();
     let mut card = div()
         .flex()
         .flex_col()
         .rounded(px(12.))
         .border_1()
         .border_color(palette.card_border())
-        .bg(palette.settings_card_bg())
-        .overflow_hidden();
+        .bg(palette.settings_card_bg());
 
     for (idx, row) in rows.into_iter().enumerate() {
+        let is_first = idx == 0;
+        let is_last = idx + 1 == total;
         card = card.child(
             div()
-                .when(idx > 0, |el| el.border_t_1().border_color(divider_color))
+                .when(!is_first, |el| el.border_t_1().border_color(divider_color))
+                .when(is_first, |el| el.rounded_t(px(11.)))
+                .when(is_last, |el| el.rounded_b(px(11.)))
                 .child(row),
         );
     }
@@ -135,7 +163,7 @@ impl RowSpec {
         self
     }
 
-    pub(super) fn render(self, palette: Palette) -> AnyElement {
+    pub(super) fn render(self, palette: Palette, scale: TypeScale) -> AnyElement {
         let has_body = self.body.is_some();
         div()
             .flex()
@@ -144,14 +172,15 @@ impl RowSpec {
             .px_4()
             .py_3p5()
             .when(self.highlighted, |el| {
-                el.bg(palette.accent_alpha(if palette.is_dark() { 0.14 } else { 0.08 }))
+                el.rounded(px(10.))
+                    .bg(palette.accent_alpha(if palette.is_dark() { 0.16 } else { 0.09 }))
             })
             .child(
                 div()
                     .flex()
                     .items_center()
                     .justify_between()
-                    .gap_6()
+                    .gap_5()
                     .child(
                         div()
                             .flex_1()
@@ -164,10 +193,10 @@ impl RowSpec {
                                     .flex()
                                     .items_center()
                                     .gap_1p5()
-                                    .min_h(px(20.))
+                                    .min_h(px(22.))
                                     .child(
                                         div()
-                                            .text_size(px(13.5))
+                                            .text_size(scale.base)
                                             .font_medium()
                                             .text_color(rgb(palette.text))
                                             .child(self.title),
@@ -177,8 +206,8 @@ impl RowSpec {
                             .when_some(self.description, |col, desc| {
                                 col.child(
                                     div()
-                                        .text_xs()
-                                        .line_height(px(17.))
+                                        .text_size(scale.sub)
+                                        .line_height(px(f32::from(scale.sub) * 1.45))
                                         .text_color(rgb(palette.muted))
                                         .child(desc),
                                 )
@@ -199,6 +228,7 @@ pub(super) fn advanced_fold<V: 'static>(
     expanded: bool,
     rows: Vec<AnyElement>,
     palette: Palette,
+    scale: TypeScale,
     window: &mut Window,
     cx: &mut Context<V>,
     on_toggle: impl Fn(&mut V, &mut Context<V>) + 'static,
@@ -246,11 +276,12 @@ pub(super) fn advanced_fold<V: 'static>(
                 .id(id)
                 .min_h(px(40.))
                 .px_4()
+                .when(!expanded, |el| el.rounded_b(px(11.)))
                 .flex()
                 .items_center()
                 .gap_1p5()
                 .cursor_pointer()
-                .text_xs()
+                .text_size(scale.sub)
                 .font_medium()
                 .text_color(rgb(palette.muted))
                 .hover(|s| s.text_color(rgb(palette.text)).bg(palette.paper_hover()))
@@ -278,8 +309,8 @@ pub(super) fn toggle_switch(id: impl Into<ElementId>, checked: bool, palette: Pa
     };
     div()
         .id(id)
-        .w(px(36.))
-        .h(px(20.))
+        .w(px(38.))
+        .h(px(22.))
         .p(px(2.))
         .rounded_full()
         .bg(track_bg)
@@ -288,13 +319,11 @@ pub(super) fn toggle_switch(id: impl Into<ElementId>, checked: bool, palette: Pa
         .when(checked, |track| track.justify_end())
         .when(!checked, |track| track.justify_start())
         .cursor_pointer()
-        .hover(|s| {
-            s.opacity(if checked { 0.92 } else { 0.88 })
-        })
+        .hover(|s| s.opacity(if checked { 0.92 } else { 0.88 }))
         .child(
             div()
-                .w(px(16.))
-                .h(px(16.))
+                .w(px(18.))
+                .h(px(18.))
                 .rounded_full()
                 .bg(thumb_bg)
                 .shadow_xs(),
@@ -307,6 +336,7 @@ pub(super) fn segmented_control<T: Copy + PartialEq + 'static, V: 'static>(
     options: &[(T, &'static str)],
     selected: T,
     palette: Palette,
+    scale: TypeScale,
     cx: &mut Context<V>,
     on_select: impl Fn(&mut V, T, &mut Window, &mut Context<V>) + Copy + 'static,
 ) -> AnyElement {
@@ -316,6 +346,7 @@ pub(super) fn segmented_control<T: Copy + PartialEq + 'static, V: 'static>(
         palette.paper_header()
     };
     div()
+        .h(px(32.))
         .flex()
         .items_center()
         .gap_0p5()
@@ -328,10 +359,13 @@ pub(super) fn segmented_control<T: Copy + PartialEq + 'static, V: 'static>(
             let active = value == selected;
             div()
                 .id(SharedString::from(format!("{id_prefix}-{idx}")))
-                .px_2p5()
-                .py(px(4.))
+                .h_full()
+                .px_3()
                 .rounded(px(6.))
-                .text_xs()
+                .flex()
+                .items_center()
+                .justify_center()
+                .text_size(scale.sub)
                 .cursor_pointer()
                 .when(active, |btn| {
                     btn.bg(palette.settings_card_bg())
@@ -353,31 +387,122 @@ pub(super) fn segmented_control<T: Copy + PartialEq + 'static, V: 'static>(
         .into_any_element()
 }
 
-/// Monospace tabular value badge paired with sliders.
-pub(super) fn value_pill(value: impl Into<SharedString>, palette: Palette) -> Div {
+/// Precision numeric stepper `[ − | 14 px | + ]` replacing cramped short sliders for discrete values.
+pub(super) fn stepper<V: 'static>(
+    id_prefix: &'static str,
+    value_label: impl Into<SharedString>,
+    can_dec: bool,
+    can_inc: bool,
+    palette: Palette,
+    scale: TypeScale,
+    cx: &mut Context<V>,
+    on_dec: impl Fn(&mut V, &mut Window, &mut Context<V>) + 'static,
+    on_inc: impl Fn(&mut V, &mut Window, &mut Context<V>) + 'static,
+) -> AnyElement {
+    let divider = palette.divider();
+    let label: SharedString = value_label.into();
+    div()
+        .h(px(32.))
+        .rounded(px(8.))
+        .border_1()
+        .border_color(palette.card_border())
+        .bg(palette.settings_card_bg())
+        .flex()
+        .items_center()
+        .child(
+            div()
+                .id(SharedString::from(format!("{id_prefix}-dec")))
+                .w(px(28.))
+                .h_full()
+                .rounded_l(px(7.))
+                .flex()
+                .items_center()
+                .justify_center()
+                .when(can_dec, |btn| {
+                    btn.cursor_pointer()
+                        .text_color(rgb(palette.text))
+                        .hover(|s| s.bg(rgb(palette.hover)))
+                        .active(|s| s.bg(rgb(palette.pressed)))
+                        .on_click(cx.listener(move |view, _, window, cx| on_dec(view, window, cx)))
+                })
+                .when(!can_dec, |btn| {
+                    btn.text_color(rgb(palette.muted)).opacity(0.38)
+                })
+                .child(crate::ui::icon(IconName::Minus).size(px(12.))),
+        )
+        .child(
+            div()
+                .min_w(px(58.))
+                .h_full()
+                .px_2()
+                .border_l_1()
+                .border_r_1()
+                .border_color(divider)
+                .flex()
+                .items_center()
+                .justify_center()
+                .font_family("Consolas")
+                .text_size(scale.sub)
+                .font_medium()
+                .text_color(rgb(palette.text))
+                .child(label),
+        )
+        .child(
+            div()
+                .id(SharedString::from(format!("{id_prefix}-inc")))
+                .w(px(28.))
+                .h_full()
+                .rounded_r(px(7.))
+                .flex()
+                .items_center()
+                .justify_center()
+                .when(can_inc, |btn| {
+                    btn.cursor_pointer()
+                        .text_color(rgb(palette.text))
+                        .hover(|s| s.bg(rgb(palette.hover)))
+                        .active(|s| s.bg(rgb(palette.pressed)))
+                        .on_click(cx.listener(move |view, _, window, cx| on_inc(view, window, cx)))
+                })
+                .when(!can_inc, |btn| {
+                    btn.text_color(rgb(palette.muted)).opacity(0.38)
+                })
+                .child(crate::ui::icon(IconName::Plus).size(px(12.))),
+        )
+        .into_any_element()
+}
+
+/// Monospace tabular value badge paired with continuous sliders.
+pub(super) fn value_pill(value: impl Into<SharedString>, palette: Palette, scale: TypeScale) -> Div {
     let pill_bg = if palette.is_dark() {
         rgb(palette.background)
     } else {
         palette.paper_header()
     };
     div()
-        .min_w(px(52.))
+        .min_w(px(56.))
+        .h(px(28.))
         .px_2()
-        .py(px(3.))
         .rounded(px(6.))
         .bg(pill_bg)
         .border_1()
         .border_color(palette.subtle_border())
-        .text_center()
+        .flex()
+        .items_center()
+        .justify_center()
         .font_family("Consolas")
-        .text_xs()
+        .text_size(scale.sub)
         .font_medium()
         .text_color(rgb(palette.text))
         .child(value.into())
 }
 
 /// Semantic pill badge derived entirely from the active palette.
-pub(super) fn status_badge(label: impl Into<SharedString>, tone: BadgeTone, palette: Palette) -> Div {
+pub(super) fn status_badge(
+    label: impl Into<SharedString>,
+    tone: BadgeTone,
+    palette: Palette,
+    scale: TypeScale,
+) -> Div {
     let (bg, border, fg) = match tone {
         BadgeTone::Success => palette.success_badge(),
         BadgeTone::Warning => palette.warning_badge(),
@@ -385,13 +510,13 @@ pub(super) fn status_badge(label: impl Into<SharedString>, tone: BadgeTone, pale
     };
     div()
         .flex_shrink_0()
-        .px_2()
-        .py(px(2.))
+        .px_2p5()
+        .py(px(3.))
         .rounded_full()
         .bg(bg)
         .border_1()
         .border_color(border)
-        .text_xs()
+        .text_size(scale.sub)
         .font_medium()
         .text_color(fg)
         .child(label.into())
@@ -401,8 +526,8 @@ pub(super) fn status_badge(label: impl Into<SharedString>, tone: BadgeTone, pale
 pub(super) fn reset_icon_btn(id: impl Into<ElementId>, palette: Palette) -> Stateful<Div> {
     div()
         .id(id)
-        .w(px(20.))
-        .h(px(20.))
+        .w(px(22.))
+        .h(px(22.))
         .rounded(px(5.))
         .flex()
         .items_center()
@@ -411,31 +536,31 @@ pub(super) fn reset_icon_btn(id: impl Into<ElementId>, palette: Palette) -> Stat
         .text_color(rgb(palette.muted))
         .hover(|s| s.bg(rgb(palette.hover)).text_color(rgb(palette.text)))
         .active(|s| s.bg(rgb(palette.pressed)))
-        .child(crate::ui::icon(IconName::RotateCcw).size(px(12.)))
+        .child(crate::ui::icon(IconName::RotateCcw).size(px(12.5)))
 }
 
 /// Modern keyboard keycap badge (e.g. `/` hint or shortcut keycap).
-pub(super) fn kbd_cap(label: impl Into<SharedString>, palette: Palette) -> Div {
+pub(super) fn kbd_cap(label: impl Into<SharedString>, palette: Palette, scale: TypeScale) -> Div {
     div()
-        .px_1p5()
+        .px_2()
         .py(px(2.))
-        .min_w(px(22.))
+        .min_w(px(24.))
         .rounded(px(5.))
         .border_1()
         .border_color(palette.card_border())
         .bg(palette.paper_header())
         .text_center()
         .font_family("Consolas")
-        .text_size(px(11.))
+        .text_size(scale.group)
         .font_medium()
         .text_color(rgb(palette.text))
         .child(label.into())
 }
 
-/// Secondary compact button for settings actions (Choose image, Reset, etc.).
-pub(super) fn action_btn(id: impl Into<ElementId>, label: &'static str) -> Stateful<Div> {
+/// Secondary compact button for settings actions (Choose image, Edit colors, etc.).
+pub(super) fn action_btn(id: impl Into<ElementId>, label: &'static str, scale: TypeScale) -> Stateful<Div> {
     crate::ui::button_secondary(id, label)
         .px_3()
-        .min_h(px(28.))
-        .text_xs()
+        .h(px(32.))
+        .text_size(scale.sub)
 }

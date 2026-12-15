@@ -1,17 +1,17 @@
-//! Editor preferences page: gutter, smooth caret, reading width, and line height.
+//! Editor preferences page: switches, line height mode, custom stepper, and live prose preview.
 
 use super::{
     Preferences,
     components::{
-        RowSpec, action_btn, reset_icon_btn, segmented_control, settings_group, settings_section,
-        toggle_switch,
+        RowSpec, TypeScale, action_btn, reset_icon_btn, segmented_control, settings_group,
+        settings_section, toggle_switch,
     },
     format_line_height, step_line_height,
 };
 use crate::i18n::preferences as p;
 use crate::model::{AppSettings, MarkdownLineHeight};
 use crate::theme::color as rgb;
-use gpui_kit::{base::StyledExt, *};
+use gpui_kit::{base::StyledExt, prelude::FluentBuilder, *};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum LineHeightChoice {
@@ -21,7 +21,7 @@ enum LineHeightChoice {
 }
 
 impl Preferences {
-    pub(super) fn render_editor(&self, cx: &mut Context<Self>) -> AnyElement {
+    pub(super) fn render_editor(&self, scale: TypeScale, cx: &mut Context<Self>) -> AnyElement {
         let palette = self.settings.theme.palette;
         let defaults = AppSettings::default();
 
@@ -46,7 +46,7 @@ impl Preferences {
                         panel.changed(cx);
                     })),
             )
-            .render(palette);
+            .render(palette, scale);
 
         let smooth_caret_row = RowSpec::new(p::SMOOTH_CARET.get())
             .desc(p::SMOOTH_CARET_DESC.get())
@@ -69,7 +69,7 @@ impl Preferences {
                     }),
                 ),
             )
-            .render(palette);
+            .render(palette, scale);
 
         let limit_width_row = RowSpec::new(p::LIMIT_LINE_WIDTH.get())
             .desc(p::LIMIT_LINE_WIDTH_DESC.get())
@@ -93,7 +93,7 @@ impl Preferences {
                     }),
                 ),
             )
-            .render(palette);
+            .render(palette, scale);
 
         let line_height_choice = match self.settings.markdown_line_height {
             MarkdownLineHeight::Standard => LineHeightChoice::Standard,
@@ -110,7 +110,7 @@ impl Preferences {
             MarkdownLineHeight::Custom(current) => Some(
                 div()
                     .w_full()
-                    .px_3()
+                    .px_3p5()
                     .py_2p5()
                     .rounded(px(8.))
                     .bg(palette.paper_header())
@@ -129,14 +129,14 @@ impl Preferences {
                             .gap_0p5()
                             .child(
                                 div()
-                                    .text_xs()
+                                    .text_size(scale.sub)
                                     .font_medium()
                                     .text_color(rgb(palette.text))
                                     .child(p::LINE_HEIGHT_CUSTOM_LABEL.get()),
                             )
                             .child(
                                 div()
-                                    .text_xs()
+                                    .text_size(scale.group)
                                     .text_color(rgb(palette.muted))
                                     .child(p::LINE_HEIGHT_CUSTOM_DESC.get()),
                             ),
@@ -148,8 +148,9 @@ impl Preferences {
                             .gap_1p5()
                             .flex_shrink_0()
                             .child(
-                                action_btn("line-height-dec", "−").px_2().on_click(cx.listener(
-                                    move |panel, _, window, cx| {
+                                action_btn("line-height-dec", "−", scale)
+                                    .px_2p5()
+                                    .on_click(cx.listener(move |panel, _, window, cx| {
                                         let next = step_line_height(current, -0.05);
                                         panel.settings.markdown_line_height =
                                             MarkdownLineHeight::Custom(next);
@@ -157,19 +158,19 @@ impl Preferences {
                                             input.set_value(format_line_height(next), window, cx);
                                         });
                                         panel.changed(cx);
-                                    },
-                                )),
+                                    })),
                             )
                             .child(
-                                div().w(px(74.)).child(
+                                div().w(px(76.)).child(
                                     crate::ui::TextField::new(&self.line_height_input)
                                         .surface_bg()
-                                        .text_size(px(12.5)),
+                                        .text_size(scale.sub),
                                 ),
                             )
                             .child(
-                                action_btn("line-height-inc", "+").px_2().on_click(cx.listener(
-                                    move |panel, _, window, cx| {
+                                action_btn("line-height-inc", "+", scale)
+                                    .px_2p5()
+                                    .on_click(cx.listener(move |panel, _, window, cx| {
                                         let next = step_line_height(current, 0.05);
                                         panel.settings.markdown_line_height =
                                             MarkdownLineHeight::Custom(next);
@@ -177,15 +178,34 @@ impl Preferences {
                                             input.set_value(format_line_height(next), window, cx);
                                         });
                                         panel.changed(cx);
-                                    },
-                                )),
+                                    })),
                             ),
                     ),
             ),
             _ => None,
         };
 
-        let mut line_height_row = RowSpec::new(p::LINE_HEIGHT_LABEL.get())
+        let preview_ratio = self
+            .settings
+            .markdown_line_height
+            .ratio()
+            .unwrap_or(crate::ui::MD_LINE_HEIGHT_RATIO);
+        let preview_size = f32::from(self.settings.markdown_font_size).clamp(13., 18.);
+        let line_height_preview = div()
+            .w_full()
+            .px_3p5()
+            .py_3()
+            .rounded(px(8.))
+            .bg(palette.paper_header())
+            .border_1()
+            .border_color(palette.subtle_border())
+            .font_family(crate::ui::sans_font(&self.settings.markdown_font))
+            .text_size(px(preview_size))
+            .line_height(px(preview_size * preview_ratio))
+            .text_color(rgb(palette.text))
+            .child(p::LINE_HEIGHT_PREVIEW_TEXT.get());
+
+        let line_height_row = RowSpec::new(p::LINE_HEIGHT_LABEL.get())
             .desc(p::LINE_HEIGHT_DESC.get())
             .highlighted(self.is_highlighted("line-height"))
             .reset(
@@ -204,6 +224,7 @@ impl Preferences {
                 &line_height_options,
                 line_height_choice,
                 palette,
+                scale,
                 cx,
                 |panel, choice, window, cx| {
                     panel.settings.markdown_line_height = match choice {
@@ -225,10 +246,16 @@ impl Preferences {
                     };
                     panel.changed(cx);
                 },
-            ));
-        if let Some(custom) = custom_height_panel {
-            line_height_row = line_height_row.body(custom);
-        }
+            ))
+            .body(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_2p5()
+                    .when_some(custom_height_panel, |col, panel| col.child(panel))
+                    .child(line_height_preview),
+            )
+            .render(palette, scale);
 
         div()
             .flex()
@@ -240,13 +267,15 @@ impl Preferences {
                 None,
                 settings_group(vec![line_numbers_row, smooth_caret_row], palette),
                 palette,
+                scale,
             ))
             .child(settings_section(
                 p::SECTION_EDITOR_LAYOUT.get(),
                 None,
                 None,
-                settings_group(vec![limit_width_row, line_height_row.render(palette)], palette),
+                settings_group(vec![limit_width_row, line_height_row], palette),
                 palette,
+                scale,
             ))
             .into_any_element()
     }

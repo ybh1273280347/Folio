@@ -1,19 +1,69 @@
-//! Keyboard shortcuts preferences page with grouped cards and modern keycap badges.
+//! Keyboard shortcuts preferences page with live filter, grouped cards, and modern keycap badges.
 
 use super::{
     Preferences,
     components::{
-        BadgeTone, kbd_cap, reset_icon_btn, settings_group, settings_section, status_badge,
+        BadgeTone, TypeScale, kbd_cap, reset_icon_btn, settings_group, settings_section,
+        status_badge,
     },
 };
 use crate::i18n::preferences as p;
 use crate::model::{AppSettings, SHORTCUT_DEFS};
 use crate::theme::color as rgb;
-use gpui_kit::{base::StyledExt, prelude::FluentBuilder, *};
+use gpui_kit::{assets::IconName, base::StyledExt, prelude::FluentBuilder, *};
 
 impl Preferences {
-    pub(super) fn render_shortcuts(&self, cx: &mut Context<Self>) -> AnyElement {
+    pub(super) fn render_shortcuts(&self, scale: TypeScale, cx: &mut Context<Self>) -> AnyElement {
         let palette = self.settings.theme.palette;
+        let query = self.shortcut_filter_query.trim().to_ascii_lowercase();
+
+        let filter_bar = div()
+            .h(px(34.))
+            .px_3()
+            .rounded(px(8.))
+            .bg(palette.settings_card_bg())
+            .border_1()
+            .border_color(palette.card_border())
+            .flex()
+            .items_center()
+            .gap_2()
+            .child(
+                crate::ui::icon(IconName::Search)
+                    .size(px(14.))
+                    .text_color(rgb(palette.muted))
+                    .flex_shrink_0(),
+            )
+            .child(
+                div().flex_1().min_w_0().child(
+                    gpui_kit::component::input::Input::new(&self.shortcut_filter)
+                        .appearance(false)
+                        .text_size(scale.sub),
+                ),
+            )
+            .when(!query.is_empty(), |bar| {
+                bar.child(
+                    div()
+                        .id("clear-shortcut-filter")
+                        .w(px(20.))
+                        .h(px(20.))
+                        .rounded(px(4.))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .cursor_pointer()
+                        .text_color(rgb(palette.muted))
+                        .hover(|s| s.bg(rgb(palette.hover)).text_color(rgb(palette.text)))
+                        .child(crate::ui::icon(IconName::X).size(px(11.5)))
+                        .on_click(cx.listener(|panel, _, window, cx| {
+                            panel.shortcut_filter_query.clear();
+                            panel.shortcut_filter.update(cx, |input, cx| {
+                                input.set_value(String::new(), window, cx);
+                            });
+                            cx.notify();
+                        })),
+                )
+            });
+
         let mut categories: Vec<crate::i18n::BiText> = Vec::new();
         for def in SHORTCUT_DEFS {
             if !categories.contains(&def.category) {
@@ -21,10 +71,30 @@ impl Preferences {
             }
         }
 
-        let sections = categories.into_iter().enumerate().map(|(cat_idx, cat)| {
-            let rows: Vec<AnyElement> = SHORTCUT_DEFS
+        let mut sections: Vec<Div> = Vec::new();
+        for (cat_idx, cat) in categories.into_iter().enumerate() {
+            let matching_defs: Vec<_> = SHORTCUT_DEFS
                 .iter()
                 .filter(|def| def.category == cat)
+                .filter(|def| {
+                    if query.is_empty() {
+                        return true;
+                    }
+                    let current = self.settings.key_for(def.id);
+                    let badge = AppSettings::format_key_badge(&current).to_ascii_lowercase();
+                    def.label.zh.to_ascii_lowercase().contains(&query)
+                        || def.label.en.to_ascii_lowercase().contains(&query)
+                        || current.to_ascii_lowercase().contains(&query)
+                        || badge.contains(&query)
+                })
+                .collect();
+
+            if matching_defs.is_empty() {
+                continue;
+            }
+
+            let rows: Vec<AnyElement> = matching_defs
+                .into_iter()
                 .map(|def| {
                     let id = def.id;
                     let current = self.settings.key_for(id);
@@ -69,7 +139,7 @@ impl Preferences {
                                         .min_w_0()
                                         .overflow_hidden()
                                         .text_ellipsis()
-                                        .text_size(px(13.5))
+                                        .text_size(scale.base)
                                         .text_color(rgb(palette.text))
                                         .child(def.label.get()),
                                 )
@@ -93,6 +163,7 @@ impl Preferences {
                                         p::shortcut_conflict(other),
                                         BadgeTone::Warning,
                                         palette,
+                                        scale,
                                     ))
                                 }),
                         )
@@ -100,7 +171,7 @@ impl Preferences {
                             div()
                                 .id(SharedString::from(format!("record-key-{id}")))
                                 .flex_shrink_0()
-                                .min_h(px(28.))
+                                .min_h(px(30.))
                                 .px_2()
                                 .py_1()
                                 .rounded(px(7.))
@@ -118,7 +189,7 @@ impl Preferences {
                                             0.10
                                         }))
                                         .border_color(rgb(palette.accent))
-                                        .text_xs()
+                                        .text_size(scale.sub)
                                         .font_medium()
                                         .text_color(rgb(palette.accent))
                                         .child(p::PRESS_SHORTCUT_PROMPT.get())
@@ -134,7 +205,7 @@ impl Preferences {
                                         .children(
                                             key_parts
                                                 .into_iter()
-                                                .map(|cap| kbd_cap(cap, palette)),
+                                                .map(|cap| kbd_cap(cap, palette, scale)),
                                         )
                                 })
                                 .on_click(cx.listener(move |panel, _, window, cx| {
@@ -151,19 +222,31 @@ impl Preferences {
                 })
                 .collect();
 
-            settings_section(
+            sections.push(settings_section(
                 cat.get(),
-                (cat_idx == 0).then(|| p::SHORTCUTS_HINT.get()),
+                (cat_idx == 0 && query.is_empty()).then(|| p::SHORTCUTS_HINT.get()),
                 None,
                 settings_group(rows, palette),
                 palette,
-            )
-        });
+                scale,
+            ));
+        }
 
         div()
             .flex()
             .flex_col()
-            .gap_7()
+            .gap_5()
+            .child(filter_bar)
+            .when(sections.is_empty(), |col| {
+                col.child(
+                    div()
+                        .py_10()
+                        .text_center()
+                        .text_size(scale.sub)
+                        .text_color(rgb(palette.muted))
+                        .child(p::SHORTCUTS_EMPTY.get()),
+                )
+            })
             .children(sections)
             .into_any_element()
     }

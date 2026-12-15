@@ -1,20 +1,27 @@
-//! Terminal preferences page: font, drawer width, and collapsible shell launch options.
+//! Terminal preferences page: font stepper, live terminal preview, width slider, and collapsible shell options.
 
 use super::{
     Preferences,
     components::{
-        RowSpec, advanced_fold, reset_icon_btn, settings_group, settings_section, value_pill,
+        RowSpec, TypeScale, advanced_fold, reset_icon_btn, settings_group, settings_section,
+        stepper, value_pill,
     },
 };
 use crate::i18n::preferences as p;
-use crate::model::{AppSettings, monospace_family};
+use crate::model::{AppSettings, TERMINAL_FONT_SIZE, monospace_family};
+use crate::theme::color as rgb;
 use gpui_kit::{
     component::{select::Select, slider::Slider},
     *,
 };
 
 impl Preferences {
-    pub(super) fn render_terminal(&self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+    pub(super) fn render_terminal(
+        &self,
+        scale: TypeScale,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let palette = self.settings.theme.palette;
         let defaults = AppSettings::default().terminal;
         let term = &self.settings.terminal;
@@ -37,9 +44,6 @@ impl Preferences {
                                 cx,
                             );
                         });
-                        panel.terminal_font_size.update(cx, |s, cx| {
-                            s.set_value(def.font_size as f32, window, cx);
-                        });
                         panel.changed(cx);
                     }))
                     .into_any_element()
@@ -48,12 +52,54 @@ impl Preferences {
                 div()
                     .flex()
                     .items_center()
-                    .gap_3()
-                    .child(div().w(px(190.)).child(Select::new(&self.terminal_font_family).w_full()))
-                    .child(value_pill(format!("{} px", term.font_size), palette))
-                    .child(div().w(px(108.)).child(Slider::new(&self.terminal_font_size))),
+                    .gap_2p5()
+                    .child(div().w(px(196.)).child(Select::new(&self.terminal_font_family).w_full()))
+                    .child(stepper(
+                        "step-term-font-size",
+                        format!("{} px", term.font_size),
+                        term.font_size > *TERMINAL_FONT_SIZE.start(),
+                        term.font_size < *TERMINAL_FONT_SIZE.end(),
+                        palette,
+                        scale,
+                        cx,
+                        |panel, _, cx| {
+                            panel.settings.terminal.font_size = panel
+                                .settings
+                                .terminal
+                                .font_size
+                                .saturating_sub(1)
+                                .max(*TERMINAL_FONT_SIZE.start());
+                            panel.changed(cx);
+                        },
+                        |panel, _, cx| {
+                            panel.settings.terminal.font_size = panel
+                                .settings
+                                .terminal
+                                .font_size
+                                .saturating_add(1)
+                                .min(*TERMINAL_FONT_SIZE.end());
+                            panel.changed(cx);
+                        },
+                    )),
             )
-            .render(palette);
+            .body(
+                div()
+                    .px_3p5()
+                    .py_2p5()
+                    .rounded(px(8.))
+                    .bg(rgb(palette.code_background))
+                    .border_1()
+                    .border_color(palette.subtle_border())
+                    .font_family(monospace_family(&term.font_family).to_owned())
+                    .text_size(px(term.font_size as f32))
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .child(div().text_color(rgb(palette.accent)).child("PS"))
+                    .child(div().text_color(rgb(palette.muted)).child("D:\\workspace>"))
+                    .child(div().text_color(rgb(palette.text)).child("folio --version")),
+            )
+            .render(palette, scale);
 
         let width_row = RowSpec::new(p::TERMINAL_PANEL_WIDTH.get())
             .desc(p::TERMINAL_PANEL_WIDTH_DESC.get())
@@ -74,14 +120,14 @@ impl Preferences {
             )
             .control(
                 div()
-                    .w(px(220.))
+                    .w(px(230.))
                     .flex()
                     .items_center()
                     .gap_3()
-                    .child(value_pill(format!("{:.0} px", term.panel_width), palette))
+                    .child(value_pill(format!("{:.0} px", term.panel_width), palette, scale))
                     .child(div().flex_1().min_w_0().child(Slider::new(&self.terminal_panel_width))),
             )
-            .render(palette);
+            .render(palette, scale);
 
         let shell_row = RowSpec::new(p::TERMINAL_SHELL.get())
             .desc(p::TERMINAL_SHELL_DESC.get())
@@ -97,7 +143,7 @@ impl Preferences {
                     .into_any_element()
             }))
             .body(crate::ui::TextField::new(&self.terminal_shell).surface_bg())
-            .render(palette);
+            .render(palette, scale);
 
         let args_row = RowSpec::new(p::TERMINAL_ARGS.get())
             .desc(p::TERMINAL_ARGS_DESC.get())
@@ -114,13 +160,14 @@ impl Preferences {
                     .into_any_element()
             }))
             .body(crate::ui::TextAreaField::new(&self.terminal_args).h(px(108.)))
-            .render(palette);
+            .render(palette, scale);
 
         let advanced_shell = advanced_fold(
             "terminal-advanced-fold",
             self.terminal_advanced_open,
             vec![shell_row, args_row],
             palette,
+            scale,
             window,
             cx,
             |panel, cx| {
@@ -139,6 +186,7 @@ impl Preferences {
                 None,
                 settings_group(vec![font_row, width_row, advanced_shell], palette),
                 palette,
+                scale,
             ))
             .into_any_element()
     }

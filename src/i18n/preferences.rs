@@ -45,6 +45,9 @@ pub const THEME_LIGHT_SUBTITLE: BiText = BiText::new("内置浅色", "Built-in l
 pub const THEME_DARK_SUBTITLE: BiText = BiText::new("内置深色", "Built-in dark");
 pub const THEME_CUSTOM_SUBTITLE: BiText = BiText::new("已保存主题", "Saved theme");
 pub const THEME_UNSAVED_HINT: BiText = BiText::new("当前有未保存的配色修改", "Unsaved color edits");
+pub const PALETTE_GROUP_SURFACES: BiText = BiText::new("画布与表面", "Surfaces");
+pub const PALETTE_GROUP_INK: BiText = BiText::new("文字与边框", "Ink & Borders");
+pub const PALETTE_GROUP_INTERACTION: BiText = BiText::new("交互与强调", "Interaction & Accent");
 pub const THEME_NAME_PLACEHOLDER: BiText = BiText::new("输入主题名称以保存", "Theme name");
 pub const EDIT_COLORS: BiText = BiText::new("自定义配色", "Customize Colors");
 pub const COLLAPSE_COLORS: BiText = BiText::new("收起配色", "Hide Colors");
@@ -96,7 +99,9 @@ pub const EDITOR_FONT_SAMPLE: BiText = BiText::new(
 pub const SECTION_SHARED_TYPOGRAPHY: BiText = BiText::new("代码、公式与回退", "Code, Math & Fallback");
 pub const SECTION_SHARED_TYPOGRAPHY_DESC: BiText = BiText::new("Markdown 与 AI 面板共享的代码块、数学公式及中文字体回退策略。", "Shared code, math, and CJK fallback settings for Markdown and AI.");
 pub const INLINE_CODE_FONT: BiText = BiText::new("行内代码字体", "Inline Code Font");
+pub const INLINE_CODE_DESC: BiText = BiText::new("正文与 AI 回复中反引号包裹的行内代码。", "Inline code spans inside Markdown and AI replies.");
 pub const BLOCK_CODE_FONT: BiText = BiText::new("代码块字体", "Code Block Font");
+pub const BLOCK_CODE_DESC: BiText = BiText::new("围栏代码块与语法高亮区域的等宽字体。", "Fenced code blocks and syntax-highlighted snippets.");
 pub const MARKDOWN_FONT_SAMPLE: BiText = BiText::new(
     "调用 `merge(39, 61)` 合并两个结点。\n\n```rust\nlet root = merge(39, 61);\n```",
     "Call `merge(39, 61)` to join two nodes.\n\n```rust\nlet root = merge(39, 61);\n```",
@@ -125,6 +130,10 @@ pub const LINE_HEIGHT_RELAXED: BiText = BiText::new("宽松", "Relaxed");
 pub const LINE_HEIGHT_CUSTOM: BiText = BiText::new("自定义", "Custom");
 pub const LINE_HEIGHT_CUSTOM_LABEL: BiText = BiText::new("自定义行高倍数", "Custom Line Height");
 pub const LINE_HEIGHT_CUSTOM_DESC: BiText = BiText::new("支持 1.0 及以上任意倍数，可微调步进。", "Custom multiplier (1.0 or higher).");
+pub const LINE_HEIGHT_PREVIEW_TEXT: BiText = BiText::new(
+    "行高决定了长文阅读的呼吸节奏。适当增加行距可以让中英文混排和行内公式在屏幕上更加舒展易读，减少连续阅读时的视觉疲劳。",
+    "Line height shapes the breathing rhythm of long-form reading. Balanced spacing keeps mixed prose and inline math crisp and effortless to scan.",
+);
 
 // Terminal section
 pub const SECTION_TERMINAL_DISPLAY: BiText = BiText::new("外观与尺寸", "Display & Layout");
@@ -170,6 +179,8 @@ pub const RAG_AUTO_MANAGE_DESC: BiText = BiText::new("检索时按需拉起，�
 
 // Shortcuts section
 pub const SHORTCUTS_HINT: BiText = BiText::new("点击任意键帽开始录制，按 Esc 取消。", "Click any shortcut badge to rebind, or press Esc to cancel.");
+pub const SHORTCUTS_FILTER_PLACEHOLDER: BiText = BiText::new("筛选快捷键或动作名称…", "Filter shortcuts or actions…");
+pub const SHORTCUTS_EMPTY: BiText = BiText::new("没有匹配的快捷键", "No matching shortcuts");
 pub const PRESS_SHORTCUT_PROMPT: BiText = BiText::new("按下快捷键… (Esc取消)", "Press keys… (Esc)");
 
 pub fn shortcut_conflict(other: &str) -> String {
