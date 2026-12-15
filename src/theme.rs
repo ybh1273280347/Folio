@@ -21,6 +21,7 @@ pub struct Palette {
     pub accent: u32,
     pub on_accent: u32,
     pub code_background: u32,
+    pub terminal_background: u32,
     pub selection: u32,
     pub danger: u32,
 }
@@ -44,6 +45,7 @@ impl Palette {
         accent: 0x52769a,
         on_accent: 0xffffff,
         code_background: 0xf5f5f5,
+        terminal_background: 0x24273a,
         selection: 0xe8e7e4,
         danger: 0xd4373f,
     };
@@ -60,6 +62,7 @@ impl Palette {
         accent: 0xd97757,
         on_accent: 0x141413,
         code_background: 0x191918,
+        terminal_background: 0x24273a,
         selection: 0x44352e,
         danger: 0xf08c86,
     };
@@ -77,6 +80,7 @@ impl Palette {
             accent: 0xd97757,
             on_accent: 0xffffff,
             code_background: 0xf7f7f7,
+            terminal_background: 0x24273a,
             selection: 0xebebea,
             danger: 0xd4373f,
         }
@@ -95,14 +99,14 @@ impl Palette {
             accent: 0x4d6bfe,
             on_accent: 0xf2f7ff,
             code_background: 0x1b1e26,
+            terminal_background: 0x24273a,
             selection: 0x262b36,
             danger: 0xef8585,
         }
     }
 
     pub fn is_dark(self) -> bool {
-        let c = rgb(self.background);
-        0.2126 * c.r + 0.7152 * c.g + 0.0722 * c.b < 0.5
+        is_dark_color(self.background)
     }
 
     pub fn get(self, role: ColorRole) -> u32 {
@@ -125,6 +129,7 @@ impl Palette {
             ColorRole::Accent => &self.accent,
             ColorRole::OnAccent => &self.on_accent,
             ColorRole::Code => &self.code_background,
+            ColorRole::Terminal => &self.terminal_background,
             ColorRole::Selection => &self.selection,
             ColorRole::Danger => &self.danger,
         }
@@ -142,6 +147,7 @@ impl Palette {
             ColorRole::Accent => &mut self.accent,
             ColorRole::OnAccent => &mut self.on_accent,
             ColorRole::Code => &mut self.code_background,
+            ColorRole::Terminal => &mut self.terminal_background,
             ColorRole::Selection => &mut self.selection,
             ColorRole::Danger => &mut self.danger,
         }
@@ -470,12 +476,13 @@ pub enum ColorRole {
     Accent,
     OnAccent,
     Code,
+    Terminal,
     Selection,
     Danger,
 }
 
 impl ColorRole {
-    pub const ALL: [(Self, crate::i18n::BiText); 12] = [
+    pub const ALL: [(Self, crate::i18n::BiText); 13] = [
         (Self::Background, crate::i18n::preferences::COLOR_BACKGROUND),
         (Self::Surface, crate::i18n::preferences::COLOR_SURFACE),
         (Self::Text, crate::i18n::preferences::COLOR_TEXT),
@@ -486,6 +493,7 @@ impl ColorRole {
         (Self::Accent, crate::i18n::preferences::COLOR_ACCENT),
         (Self::OnAccent, crate::i18n::preferences::COLOR_ON_ACCENT),
         (Self::Code, crate::i18n::preferences::COLOR_CODE),
+        (Self::Terminal, crate::i18n::preferences::COLOR_TERMINAL),
         (Self::Selection, crate::i18n::preferences::COLOR_SELECTION),
         (Self::Danger, crate::i18n::preferences::COLOR_DANGER),
     ];
@@ -562,6 +570,11 @@ impl ThemeSettings {
 }
 
 thread_local! { static ACTIVE: Cell<Option<Palette>> = const { Cell::new(None) }; }
+
+pub fn is_dark_color(color: u32) -> bool {
+    let c = rgb(color);
+    0.2126 * c.r + 0.7152 * c.g + 0.0722 * c.b < 0.5
+}
 
 pub fn palette() -> Palette {
     ACTIVE.with(Cell::get).unwrap_or_else(Palette::light)

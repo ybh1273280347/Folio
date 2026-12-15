@@ -576,6 +576,8 @@ impl Render for TerminalPane {
             .flex_col()
             .min_w_0()
             .min_h_0()
+            .rounded(px(crate::workspace::CANVAS_RADIUS))
+            .overflow_hidden()
             .bg(gpui_kit::rgb(palette.surface))
             .text_color(gpui_kit::rgb(palette.text))
             .child(

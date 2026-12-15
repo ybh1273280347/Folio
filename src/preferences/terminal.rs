@@ -9,7 +9,6 @@ use super::{
 };
 use crate::i18n::preferences as p;
 use crate::model::{AppSettings, TERMINAL_FONT_SIZE, monospace_family};
-use crate::theme::color as rgb;
 use gpui_kit::*;
 
 impl Preferences {
@@ -83,23 +82,24 @@ impl Preferences {
                         },
                     )),
             )
-            .body(
+            .body({
+                let term_palette = crate::terminal::theme::terminal_palette(palette);
                 div()
                     .px_3p5()
                     .py_2p5()
                     .rounded(px(8.))
-                    .bg(rgb(palette.code_background))
+                    .bg(gpui_kit::rgb(term_palette.surface))
                     .border_1()
-                    .border_color(palette.subtle_border())
+                    .border_color(gpui_kit::rgb(term_palette.border))
                     .font_family(monospace_family(&term.font_family).to_owned())
                     .text_size(px(term.font_size as f32))
                     .flex()
                     .items_center()
                     .gap_2()
-                    .child(div().text_color(rgb(palette.accent)).child("PS"))
-                    .child(div().text_color(rgb(palette.muted)).child("D:\\workspace>"))
-                    .child(div().text_color(rgb(palette.text)).child("folio --version")),
-            )
+                    .child(div().text_color(gpui_kit::rgb(term_palette.accent)).child("PS"))
+                    .child(div().text_color(gpui_kit::rgb(term_palette.muted)).child("D:\\workspace>"))
+                    .child(div().text_color(gpui_kit::rgb(term_palette.text)).child("folio --version"))
+            })
             .render(palette, scale);
 
         let width_row = RowSpec::new(p::TERMINAL_PANEL_WIDTH.get())

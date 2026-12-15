@@ -74,6 +74,7 @@ pub const COLOR_PRESSED: BiText = BiText::new("按下背景", "Pressed Backgroun
 pub const COLOR_ACCENT: BiText = BiText::new("强调色", "Accent");
 pub const COLOR_ON_ACCENT: BiText = BiText::new("强调色上的文字", "Text on Accent");
 pub const COLOR_CODE: BiText = BiText::new("代码背景", "Code Background");
+pub const COLOR_TERMINAL: BiText = BiText::new("终端背景", "Terminal Background");
 pub const COLOR_SELECTION: BiText = BiText::new("选中背景", "Selection Background");
 pub const COLOR_DANGER: BiText = BiText::new("错误与删除", "Danger & Error");
 
