@@ -3671,7 +3671,7 @@ dependencies = [
 [[package]]
 name = "gpui-kit-markdown-editor"
 version = "0.2.0"
-source = "git+https://github.com/ybh1273280347/gpui-kit-markdown-editor.git?rev=2604089#2604089c41e95d5f3af07c27c45a4b6a7cc71122"
+source = "git+https://github.com/ybh1273280347/gpui-kit-markdown-editor.git?rev=fa4e2b9#fa4e2b921e22296dbbed38bf0237c39bda8e5520"
 dependencies = [
  "gpui-kit",
  "html5ever 0.27.0",
