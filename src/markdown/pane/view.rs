@@ -1330,7 +1330,7 @@ impl Render for MarkdownPane {
                                 col.child(annotations::ui::render_markdown_comment(
                                     ("md-drawer-md", id as usize),
                                     &comment,
-                                    self.extensions.clone(),
+                                    self.preview_extensions.clone(),
                                     cx,
                                 ))
                             }),

@@ -1,7 +1,7 @@
 //! Markdown panes share one GPUI block editor for live editing and keep the
 //! source editor only for the explicit source-mode toggle.
 use super::{
-    extensions::{CALLOUTS, markdown_extensions},
+    extensions::{CALLOUTS, markdown_extensions, preview_markdown_extensions},
     pdf,
 };
 use crate::theme::color as rgb;
@@ -906,7 +906,8 @@ impl MarkdownPane {
             }
         }).detach();
         let extensions = markdown_extensions(&math, MathDisplaySize::Markdown, cx);
-        let preview_extensions = markdown_extensions(&math, MathDisplaySize::MarkdownPreview, cx);
+        let preview_extensions =
+            preview_markdown_extensions(&math, MathDisplaySize::MarkdownPreview, cx);
         let callout_styles: Vec<_> = CALLOUTS
             .iter()
             .map(|&(name, title, color)| CalloutStyle {
@@ -6693,7 +6694,7 @@ impl MarkdownPane {
                             .child(annotations::ui::render_markdown_comment(
                                 ("md-pop-md", id as usize),
                                 &item.comment,
-                                self.extensions.clone(),
+                                self.preview_extensions.clone(),
                                 cx,
                             )),
                     )

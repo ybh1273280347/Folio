@@ -1,7 +1,16 @@
 //! Content extensions shared by the editor, AI replies, and annotation placement.
 
+use std::sync::Arc;
+
 use crate::math::{MathDisplaySize, MathRenderer};
-use gpui_kit::{base::text::MarkdownExtensions, *};
+use gpui_kit::{
+    base::{
+        Theme,
+        text::{FoldSurfaceRenderers, MarkdownExtensions},
+    },
+    prelude::FluentBuilder as _,
+    *,
+};
 use markdown_editor::{callout_container, callout_header};
 
 pub(super) const CALLOUTS: &[(&str, &str, u32)] = &[
@@ -32,7 +41,97 @@ pub(super) const CALLOUTS: &[(&str, &str, u32)] = &[
     ("cite", "❝  Cite", 0x6e7781),
 ];
 
-/// Build Folio's shared Markdown extensions (math typesetting + 25 callout surfaces).
+fn resolve_callout_style(name: &str, cx: &App) -> (SharedString, Hsla) {
+    if let Some(&(_, title, color)) = CALLOUTS.iter().find(|&&(key, _, _)| key == name) {
+        return (title.into(), gpui_kit::rgb(color).into());
+    }
+    let mut chars = name.chars();
+    let label = match chars.next() {
+        Some(first) => format!("{}{}", first.to_ascii_uppercase(), chars.as_str()),
+        None => "Note".to_string(),
+    };
+    (label.into(), Theme::global(cx).tokens.colors.primary)
+}
+
+fn fold_surface_renderers() -> FoldSurfaceRenderers {
+    FoldSurfaceRenderers {
+        callout_container: Arc::new(|name, has_title, _, cx| {
+            let (title, color) = resolve_callout_style(name, cx);
+            let container = callout_container(color);
+            if has_title {
+                container
+            } else {
+                container.child(callout_header(title, color).pb(px(6.)))
+            }
+        }),
+        callout_header: Arc::new(|name, _, cx| {
+            let (title, color) = resolve_callout_style(name, cx);
+            div()
+                .flex()
+                .flex_row()
+                .items_start()
+                .gap(px(6.))
+                .child(callout_header(title, color).flex_shrink_0())
+        }),
+        details_container: Arc::new(|has_summary, _, cx| {
+            let colors = &Theme::global(cx).tokens.colors;
+            let accent = colors.primary;
+            let border = colors.border;
+            let is_dark = colors.background.l < 0.5;
+            let card_bg = colors.muted.opacity(if is_dark { 0.45 } else { 0.55 });
+            let container = div()
+                .relative()
+                .overflow_hidden()
+                .rounded(px(8.))
+                .border_1()
+                .border_color(border)
+                .bg(card_bg)
+                .pl(px(16.))
+                .pr(px(14.))
+                .py(px(10.))
+                .child(
+                    div()
+                        .absolute()
+                        .left(px(5.))
+                        .top(px(8.))
+                        .bottom(px(8.))
+                        .w(px(3.))
+                        .rounded_full()
+                        .bg(accent),
+                );
+            if has_summary {
+                container
+            } else {
+                container.child(
+                    div()
+                        .pb(px(6.))
+                        .mb(px(6.))
+                        .border_b_1()
+                        .border_color(border.opacity(0.55))
+                        .font_weight(FontWeight::MEDIUM)
+                        .child(crate::i18n::markdown::SLASH_DETAILS.get()),
+                )
+            }
+        }),
+        details_header: Arc::new(|has_body, _, cx| {
+            let border = Theme::global(cx).tokens.colors.border;
+            div()
+                .flex()
+                .flex_row()
+                .items_start()
+                .gap(px(6.))
+                .when(has_body, |header| {
+                    header
+                        .pb(px(6.))
+                        .border_b_1()
+                        .border_color(border.opacity(0.55))
+                })
+        }),
+    }
+}
+
+/// Build Folio's shared Markdown extensions (math typesetting + 25 callout surfaces)
+/// for `BlockEditor` / `BlockEditorModel`, which parse foldable containers natively.
 pub(crate) fn markdown_extensions(
     math: &Entity<MathRenderer>,
     display_size: MathDisplaySize,
@@ -48,4 +147,15 @@ pub(crate) fn markdown_extensions(
         });
     }
     extensions
+}
+
+/// Build Folio's Markdown extensions for read-only `TextView::markdown` previews
+/// (hover cards, Canvas excerpts, AI replies, annotation comments), expanding
+/// foldable callouts (`[!name]-`/`+`, titled callouts) and `<details>` containers.
+pub(crate) fn preview_markdown_extensions(
+    math: &Entity<MathRenderer>,
+    display_size: MathDisplaySize,
+    cx: &App,
+) -> MarkdownExtensions {
+    markdown_extensions(math, display_size, cx).fold_surfaces(fold_surface_renderers())
 }

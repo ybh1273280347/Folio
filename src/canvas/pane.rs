@@ -235,7 +235,7 @@ impl CanvasPane {
             })
             .unwrap_or_default();
 
-        let md_extensions = crate::markdown::extensions::markdown_extensions(
+        let md_extensions = crate::markdown::extensions::preview_markdown_extensions(
             &math,
             MathDisplaySize::Ai,
             cx,

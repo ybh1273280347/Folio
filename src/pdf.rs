@@ -134,7 +134,7 @@ impl PdfPane {
     ) -> Self {
         let annotations = annotations::load_annotations(&path);
         let bookmarks = annotations::load_pdf_bookmarks(&path).into_iter().collect();
-        let md_extensions = crate::markdown::extensions::markdown_extensions(
+        let md_extensions = crate::markdown::extensions::preview_markdown_extensions(
             &math,
             MathDisplaySize::Ai,
             cx,

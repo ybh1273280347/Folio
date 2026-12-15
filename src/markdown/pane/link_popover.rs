@@ -1073,7 +1073,7 @@ impl MarkdownPane {
                                 markdown_editor::normalize_math(&body),
                             )
                             .selectable(true)
-                            .markdown_extensions(self.extensions.clone())
+                            .markdown_extensions(self.preview_extensions.clone())
                             .style(style)
                             .text_size(body_size),
                         )

@@ -445,7 +445,7 @@ impl ChatPane {
         cx: &mut Context<Self>,
     ) -> Self {
         let mermaid = cx.new(|cx| MermaidRenderer::new(true, cx));
-        let md_extensions = crate::markdown::extensions::markdown_extensions(
+        let md_extensions = crate::markdown::extensions::preview_markdown_extensions(
             &math, MathDisplaySize::Ai, cx,
         )
             .plugin(mermaid.read(cx).plugin(mermaid.downgrade()));
