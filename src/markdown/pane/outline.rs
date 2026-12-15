@@ -11,7 +11,7 @@ use gpui_kit::{
 use std::collections::BTreeSet;
 use std::time::Duration;
 
-pub(super) const PANEL_WIDTH: f32 = 280.0;
+pub(super) const PANEL_WIDTH: f32 = MIN_WIDTH;
 pub(super) const MIN_WIDTH: f32 = 180.0;
 pub(super) const MAX_WIDTH: f32 = 480.0;
 pub(super) const AUTO_OPEN_WIDTH: f32 = 1080.0;
