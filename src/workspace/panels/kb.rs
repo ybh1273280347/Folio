@@ -968,12 +968,6 @@ impl Workspace {
                         .compact()
                         .h(px(30.))
                         .px_4()
-                        .icon(
-                            crate::ui::icon(IconName::Sparkles)
-                                .w(px(13.))
-                                .h(px(13.))
-                                .text_color(gpui_kit::rgb(palette.accent)),
-                        )
                         .label(rp::KB_ENABLE_BTN.get())
                         .on_click(cx.listener(|app, _, _, cx| {
                             app.run_kb_sync(false, None, Vec::new(), cx);
@@ -1788,6 +1782,7 @@ impl Workspace {
                 let main_card = div()
                     .id(SharedString::from(format!("kb-book-{group_idx}")))
                     .w_full()
+                    .when(cols > 1, |el| el.min_h(px(288.)))
                     .when(cols > 1 && !expanded && fold_progress <= 0.001, |el| el.h(px(288.)))
                     .rounded_l(px(2.))
                     .rounded_r(px(6.))
@@ -2333,7 +2328,9 @@ impl Workspace {
                     };
 
                     let mut meta_parts: Vec<String> = Vec::new();
-                    if let Some(dir) = dir_hint {
+                    if let Some(dir) = dir_hint
+                        && !dir.eq_ignore_ascii_case("pdf")
+                    {
                         meta_parts.push(dir);
                     }
                     if let Some(pages) = item.total_pages {
@@ -2602,6 +2599,9 @@ impl Workspace {
                                             }))
                                             .child(
                                                 div()
+                                                    .min_w_0()
+                                                    .whitespace_nowrap()
+                                                    .overflow_hidden()
                                                     .text_size(px(t.body))
                                                     .font_medium()
                                                     .text_color(gpui_kit::rgb(palette.text))
@@ -2611,6 +2611,9 @@ impl Workspace {
                                             .when(!subtitle_text.is_empty(), |col| {
                                                 col.child(
                                                     div()
+                                                        .min_w_0()
+                                                        .whitespace_nowrap()
+                                                        .overflow_hidden()
                                                         .text_size(px(t.micro))
                                                         .text_color(if has_error {
                                                             gpui_kit::rgb(palette.danger)
@@ -2797,11 +2800,15 @@ impl Workspace {
                                 div()
                                     .px_1p5()
                                     .py_1()
+                                    .min_w_0()
                                     .flex()
                                     .flex_col()
                                     .gap(px(0.5))
                                     .child(
                                         div()
+                                            .min_w_0()
+                                            .whitespace_nowrap()
+                                            .overflow_hidden()
                                             .text_size(px(t.meta))
                                             .line_height(relative(1.18))
                                             .font_medium()
@@ -2809,22 +2816,27 @@ impl Workspace {
                                             .text_ellipsis()
                                             .child(stem),
                                     )
-                                    .when(!subtitle_text.is_empty(), |col| {
-                                        col.child(
-                                            div()
-                                                .text_size(px(t.micro))
-                                                .line_height(relative(1.12))
-                                                .text_color(if has_error {
-                                                    gpui_kit::rgb(palette.danger)
-                                                } else if phase.is_some() {
-                                                    gpui_kit::rgb(palette.accent)
-                                                } else {
-                                                    gpui_kit::rgb(palette.muted)
-                                                })
-                                                .text_ellipsis()
-                                                .child(subtitle_text),
-                                        )
-                                    }),
+                                    .child(
+                                        div()
+                                            .min_w_0()
+                                            .whitespace_nowrap()
+                                            .overflow_hidden()
+                                            .text_size(px(t.micro))
+                                            .line_height(relative(1.12))
+                                            .text_color(if has_error {
+                                                gpui_kit::rgb(palette.danger)
+                                            } else if phase.is_some() {
+                                                gpui_kit::rgb(palette.accent)
+                                            } else {
+                                                gpui_kit::rgb(palette.muted)
+                                            })
+                                            .text_ellipsis()
+                                            .child(if subtitle_text.is_empty() {
+                                                " ".to_owned()
+                                            } else {
+                                                subtitle_text
+                                            }),
+                                    ),
                             )
                             .into_any_element()
                     }
