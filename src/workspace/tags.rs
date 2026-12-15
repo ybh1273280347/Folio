@@ -879,7 +879,7 @@ impl Workspace {
         }
     }
 
-    fn delete_tag(
+    pub(super) fn delete_tag(
         &mut self,
         id: String,
         name: String,
