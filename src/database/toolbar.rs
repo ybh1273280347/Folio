@@ -26,7 +26,7 @@ use super::{
 use crate::{
     i18n::database as i18n_db,
     theme::palette as active_palette,
-    ui::popover_card,
+    ui::{popover_card, SPACING},
 };
 
 impl DatabasePane {
@@ -64,7 +64,7 @@ impl DatabasePane {
                 let filters = self.document.active_view().filters.clone();
                 let all_cols = self.all_available_columns();
 
-                let mut body = div().flex().flex_col().gap_2();
+                let mut body = div().flex().flex_col().gap(SPACING.inline);
 
                 if filters.conditions.len() >= 2 {
                     let is_and = filters.logic == FilterLogic::And;
@@ -73,7 +73,7 @@ impl DatabasePane {
                         div()
                             .flex()
                             .items_center()
-                            .gap_1p5()
+                            .gap(SPACING.inline)
                             .text_size(px(db_type.header))
                             .text_color(muted)
                             .child(before)
@@ -82,14 +82,14 @@ impl DatabasePane {
                                     .id("db-filter-logic")
                                     .relative()
                                     .h(px(26.))
-                                    .px_2()
+                                    .px(SPACING.inset_compact)
                                     .rounded(px(6.))
                                     .bg(palette.paper_surface())
                                     .border_1()
                                     .border_color(subtle_border)
                                     .flex()
                                     .items_center()
-                                    .gap_1()
+                                    .gap(SPACING.inline_tight)
                                     .cursor_pointer()
                                     .text_size(px(db_type.header))
                                     .text_color(text_color)
@@ -172,7 +172,7 @@ impl DatabasePane {
                                 .flex_1()
                                 .min_w(px(96.))
                                 .h(px(28.))
-                                .px_2()
+                                .px(SPACING.inset_compact)
                                 .rounded(px(6.))
                                 .bg(palette.paper_surface())
                                 .border_1()
@@ -180,7 +180,7 @@ impl DatabasePane {
                                 .flex()
                                 .items_center()
                                 .justify_between()
-                                .gap_1()
+                                .gap(SPACING.inline_tight)
                                 .cursor_pointer()
                                 .hover(move |s| s.bg(hover_bg))
                                 .text_size(px(db_type.header))
@@ -301,7 +301,7 @@ impl DatabasePane {
                                 .min_w_0()
                                 .flex()
                                 .items_center()
-                                .gap_1()
+                                .gap(SPACING.inline_tight)
                                 .overflow_hidden();
                             if selected.is_empty() {
                                 preview = preview.child(
@@ -334,7 +334,7 @@ impl DatabasePane {
                                     .flex_1()
                                     .min_w(px(120.))
                                     .h(px(28.))
-                                    .px_2()
+                                    .px(SPACING.inset_compact)
                                     .rounded(px(6.))
                                     .bg(palette.paper_surface())
                                     .border_1()
@@ -342,7 +342,7 @@ impl DatabasePane {
                                     .flex()
                                     .items_center()
                                     .justify_between()
-                                    .gap_1()
+                                    .gap(SPACING.inline_tight)
                                     .cursor_pointer()
                                     .hover(move |s| s.bg(hover_bg))
                                     .child(self.anchor_marker(opts_trigger.clone()))
@@ -449,14 +449,14 @@ impl DatabasePane {
                         div()
                             .flex()
                             .items_center()
-                            .gap_1p5()
+                            .gap(SPACING.inline)
                             .child(
                                 div()
                                     .id(SharedString::from(col_trigger.clone()))
                                     .relative()
                                     .w(px(124.))
                                     .h(px(28.))
-                                    .px_2()
+                                    .px(SPACING.inset_compact)
                                     .rounded(px(6.))
                                     .bg(palette.paper_surface())
                                     .border_1()
@@ -464,7 +464,7 @@ impl DatabasePane {
                                     .flex()
                                     .items_center()
                                     .justify_between()
-                                    .gap_1()
+                                    .gap(SPACING.inline_tight)
                                     .cursor_pointer()
                                     .hover(move |s| s.bg(hover_bg))
                                     .text_size(px(db_type.header))
@@ -535,7 +535,7 @@ impl DatabasePane {
                                             .min_w_0()
                                             .flex()
                                             .items_center()
-                                            .gap_1()
+                                            .gap(SPACING.inline_tight)
                                             .child(
                                                 crate::ui::icon(column_icon(&cond.column, ty))
                                                     .size(px(12.))
@@ -568,7 +568,7 @@ impl DatabasePane {
                                         .relative()
                                         .w(px(94.))
                                         .h(px(28.))
-                                        .px_2()
+                                        .px(SPACING.inset_compact)
                                         .rounded(px(6.))
                                         .bg(palette.paper_surface())
                                         .border_1()
@@ -576,7 +576,7 @@ impl DatabasePane {
                                         .flex()
                                         .items_center()
                                         .justify_between()
-                                        .gap_1()
+                                        .gap(SPACING.inline_tight)
                                         .cursor_pointer()
                                         .hover(move |s| s.bg(hover_bg))
                                         .text_size(px(db_type.header))
@@ -663,7 +663,7 @@ impl DatabasePane {
                         .overflow_y_scroll()
                         .flex()
                         .flex_col()
-                        .gap_0p5();
+                        .gap(SPACING.none);
                     for (ix, col) in all_cols.iter().enumerate() {
                         let ty = self.document.column_type(col);
                         let schema = match col {
@@ -676,11 +676,11 @@ impl DatabasePane {
                             div()
                                 .id(SharedString::from(format!("db-filter-pick-{ix}")))
                                 .h(px(28.))
-                                .px_2()
+                                .px(SPACING.inset_compact)
                                 .rounded(px(5.))
                                 .flex()
                                 .items_center()
-                                .gap_1p5()
+                                .gap(SPACING.inline)
                                 .cursor_pointer()
                                 .text_size(px(db_type.header))
                                 .text_color(text_color)
@@ -732,7 +732,7 @@ impl DatabasePane {
                     }
                     let card = popover_card("db-filter-popover")
                         .w(px(236.))
-                        .p_1p5()
+                        .p(SPACING.inset_compact)
                         .child(list);
                     return Some(self.attach_dismiss_outside(card, cx).into_any_element());
                 }
@@ -748,7 +748,7 @@ impl DatabasePane {
                                 .id("db-filter-add")
                                 .relative()
                                 .h(px(26.))
-                                .px_2()
+                                .px(SPACING.inset_compact)
                                 .rounded(px(6.))
                                 .flex()
                                 .items_center()
@@ -859,7 +859,7 @@ impl DatabasePane {
 
                 let card = popover_card("db-filter-popover")
                     .w(px(496.))
-                    .p_3()
+                    .p(SPACING.inset)
                     .child(body);
                 Some(self.attach_dismiss_outside(card, cx).into_any_element())
             }
@@ -867,7 +867,7 @@ impl DatabasePane {
                 let sorts = self.document.active_view().sorts.clone();
                 let all_cols = self.all_available_columns();
 
-                let mut body = div().flex().flex_col().gap_2();
+                let mut body = div().flex().flex_col().gap(SPACING.inline);
 
                 for (idx, rule) in sorts.iter().enumerate() {
                     let ty = self.document.column_type(&rule.column);
@@ -897,7 +897,7 @@ impl DatabasePane {
                             .id(SharedString::from(format!("db-s-seg-{idx}-{seg_id}")))
                             .flex_1()
                             .h(px(22.))
-                            .px_2()
+                            .px(SPACING.inset_compact)
                             .rounded(px(4.))
                             .flex()
                             .items_center()
@@ -931,7 +931,7 @@ impl DatabasePane {
                         div()
                             .flex()
                             .items_center()
-                            .gap_1p5()
+                            .gap(SPACING.inline)
                             .child(
                                 div()
                                     .id(SharedString::from(col_trigger.clone()))
@@ -939,7 +939,7 @@ impl DatabasePane {
                                     .flex_1()
                                     .min_w(px(120.))
                                     .h(px(28.))
-                                    .px_2()
+                                    .px(SPACING.inset_compact)
                                     .rounded(px(6.))
                                     .bg(palette.paper_surface())
                                     .border_1()
@@ -947,7 +947,7 @@ impl DatabasePane {
                                     .flex()
                                     .items_center()
                                     .justify_between()
-                                    .gap_1()
+                                    .gap(SPACING.inline_tight)
                                     .cursor_pointer()
                                     .hover(move |s| s.bg(hover_bg))
                                     .text_size(px(db_type.header))
@@ -1002,7 +1002,7 @@ impl DatabasePane {
                                             .min_w_0()
                                             .flex()
                                             .items_center()
-                                            .gap_1()
+                                            .gap(SPACING.inline_tight)
                                             .child(
                                                 crate::ui::icon(column_icon(&rule.column, ty))
                                                     .size(px(12.))
@@ -1037,7 +1037,7 @@ impl DatabasePane {
                                     .border_color(subtle_border)
                                     .flex()
                                     .items_center()
-                                    .gap(px(2.))
+                                    .gap(SPACING.inline_tight)
                                     .child(dir_seg(0, i18n_db::SORT_ASC.get(), !desc, false))
                                     .child(dir_seg(1, i18n_db::SORT_DESC.get(), desc, true)),
                             )
@@ -1075,11 +1075,11 @@ impl DatabasePane {
                                     .id("db-sort-add")
                                     .relative()
                                     .h(px(26.))
-                                    .px_2()
+                                    .px(SPACING.inset_compact)
                                     .rounded(px(6.))
                                     .flex()
                                     .items_center()
-                                    .gap_1()
+                                    .gap(SPACING.inline_tight)
                                     .cursor_pointer()
                                     .text_size(px(db_type.header))
                                     .text_color(muted)
@@ -1150,7 +1150,7 @@ impl DatabasePane {
                 let w = if sorts.is_empty() { 220.0 } else { 356.0 };
                 let card = popover_card("db-sort-popover")
                     .w(px(w))
-                    .p_3()
+                    .p(SPACING.inset)
                     .child(body);
                 Some(self.attach_dismiss_outside(card, cx).into_any_element())
             }
@@ -1164,12 +1164,12 @@ impl DatabasePane {
                     .overflow_y_scroll()
                     .flex()
                     .flex_col()
-                    .gap_0p5()
+                    .gap(SPACING.none)
                     .child(
                         div()
                             .id("db-group-none")
                             .h(px(28.))
-                            .px_2()
+                            .px(SPACING.inset_compact)
                             .rounded(px(5.))
                             .flex()
                             .items_center()
@@ -1194,7 +1194,7 @@ impl DatabasePane {
                                 )
                             }),
                     )
-                    .child(div().h(px(1.)).my_0p5().bg(divider));
+                    .child(div().h(px(1.)).my(SPACING.inline_tight).bg(divider));
 
                 for (ix, col) in all_cols.into_iter().enumerate() {
                     let ty = self.document.column_type(&col);
@@ -1209,7 +1209,7 @@ impl DatabasePane {
                         div()
                             .id(SharedString::from(format!("db-group-col-{ix}")))
                             .h(px(28.))
-                            .px_2()
+                            .px(SPACING.inset_compact)
                             .rounded(px(5.))
                             .flex()
                             .items_center()
@@ -1229,7 +1229,7 @@ impl DatabasePane {
                                 div()
                                     .flex()
                                     .items_center()
-                                    .gap_1p5()
+                                    .gap(SPACING.inline)
                                     .child(
                                         crate::ui::icon(column_icon(&col, ty))
                                             .size(px(13.))
@@ -1249,10 +1249,10 @@ impl DatabasePane {
 
                 let mut card = popover_card("db-group-popover")
                     .w(px(236.))
-                    .p_1p5()
+                    .p(SPACING.inset_compact)
                     .flex()
                     .flex_col()
-                    .gap_1()
+                    .gap(SPACING.inline_tight)
                     .child(list);
 
                 if current_group.is_some() {
@@ -1261,7 +1261,7 @@ impl DatabasePane {
                             .flex()
                             .items_center()
                             .justify_end()
-                            .gap_0p5()
+                            .gap(SPACING.inline_tight)
                             .child(
                                 crate::ui::control_sized(
                                     "db-group-collapse-all",
@@ -1313,7 +1313,7 @@ impl DatabasePane {
                     .overflow_y_scroll()
                     .flex()
                     .flex_col()
-                    .gap_0p5();
+                    .gap(SPACING.none);
                 for (idx, col_cfg) in cols.iter().enumerate() {
                     let ty = self.document.column_type(&col_cfg.key);
                     let schema = match &col_cfg.key {
@@ -1331,12 +1331,12 @@ impl DatabasePane {
                         .id(SharedString::from(format!("db-cols-item-{idx}")))
                         .group(row_grp.clone())
                         .h(px(30.))
-                        .px_2()
+                        .px(SPACING.inset_compact)
                         .rounded(px(6.))
                         .flex()
                         .items_center()
                         .justify_between()
-                        .gap_2()
+                        .gap(SPACING.inline)
                         .when(!is_primary, |d| {
                             d.cursor_pointer().hover(move |s| s.bg(hover_bg)).on_click(
                                 cx.listener(move |this, _, _, cx| {
@@ -1361,7 +1361,7 @@ impl DatabasePane {
                                 .min_w_0()
                                 .flex()
                                 .items_center()
-                                .gap_1p5()
+                                .gap(SPACING.inline)
                                 .text_size(px(db_type.header))
                                 .text_color(if hidden { muted } else { text_color })
                                 .child(
@@ -1383,7 +1383,7 @@ impl DatabasePane {
                             div()
                                 .flex()
                                 .items_center()
-                                .gap_1()
+                                .gap(SPACING.inline_tight)
                                 .when(idx > 1, |d| {
                                     d.child(
                                         div()
@@ -1472,10 +1472,10 @@ impl DatabasePane {
 
                 let card = popover_card("db-columns-popover")
                     .w(px(284.))
-                    .p_2()
+                    .p(SPACING.inset_compact)
                     .flex()
                     .flex_col()
-                    .gap_1()
+                    .gap(SPACING.inline_tight)
                     .child(list)
                     .child(div().h(px(1.)).bg(divider))
                     .child(
@@ -1487,11 +1487,11 @@ impl DatabasePane {
                                 div()
                                     .id("db-columns-add-prop")
                                     .h(px(26.))
-                                    .px_2()
+                                    .px(SPACING.inset_compact)
                                     .rounded(px(6.))
                                     .flex()
                                     .items_center()
-                                    .gap_1p5()
+                                    .gap(SPACING.inline)
                                     .cursor_pointer()
                                     .text_size(px(db_type.header))
                                     .font_medium()
@@ -1517,7 +1517,7 @@ impl DatabasePane {
                                 div()
                                     .flex()
                                     .items_center()
-                                    .gap_0p5()
+                                    .gap(SPACING.inline_tight)
                                     .child(
                                         crate::ui::control_sized(
                                             "db-cols-show-all",
@@ -1567,7 +1567,7 @@ impl DatabasePane {
                 selected_type,
                 insert_at,
             } => {
-                let mut type_list = div().flex().flex_col().gap_0p5();
+                let mut type_list = div().flex().flex_col().gap(SPACING.none);
                 for ty in PropertyType::ALL {
                     let t = *ty;
                     let active = t == selected_type;
@@ -1575,7 +1575,7 @@ impl DatabasePane {
                         div()
                             .id(SharedString::from(format!("db-new-prop-ty-{t:?}")))
                             .h(px(28.))
-                            .px_2()
+                            .px(SPACING.inset_compact)
                             .rounded(px(5.))
                             .when(active, |d| d.bg(palette.accent_alpha(0.11)))
                             .when(!active, |d| d.hover(move |s| s.bg(hover_bg)))
@@ -1596,7 +1596,7 @@ impl DatabasePane {
                                 div()
                                     .flex()
                                     .items_center()
-                                    .gap_1p5()
+                                    .gap(SPACING.inline)
                                     .child(
                                         crate::ui::icon(property_type_icon(t))
                                             .size(px(13.))
@@ -1616,22 +1616,22 @@ impl DatabasePane {
 
                 let card = popover_card("db-add-prop-popover")
                     .w(px(236.))
-                    .p_2p5()
+                    .p(SPACING.inset)
                     .flex()
                     .flex_col()
-                    .gap_2()
+                    .gap(SPACING.inline)
                     .child(Input::new(&self.prop_name_input))
                     .child(type_list)
                     .child(
                         div()
                             .flex()
                             .justify_end()
-                            .gap_1p5()
+                            .gap(SPACING.inline)
                             .child(
                                 div()
                                     .id("db-add-prop-cancel")
                                     .h(px(26.))
-                                    .px_2p5()
+                                    .px(SPACING.inset)
                                     .rounded(px(6.))
                                     .flex()
                                     .items_center()
@@ -1648,7 +1648,7 @@ impl DatabasePane {
                                 div()
                                     .id("db-add-prop-confirm")
                                     .h(px(26.))
-                                    .px_3()
+                                    .px(SPACING.inset)
                                     .rounded(px(6.))
                                     .bg(accent)
                                     .flex()
@@ -1692,7 +1692,11 @@ impl DatabasePane {
                     .trim_matches(['/', '\\'])
                     .replace('\\', "/");
 
-                let mut type_row = div().flex().flex_wrap().items_center().gap_1();
+                let mut type_row = div()
+                    .flex()
+                    .flex_wrap()
+                    .items_center()
+                    .gap(SPACING.inline_tight);
                 for &ext in FILE_TYPES {
                     let selected = active_ext == ext;
                     let label = format!(".{ext}");
@@ -1700,7 +1704,7 @@ impl DatabasePane {
                         div()
                             .id(SharedString::from(format!("db-new-file-ext-{ext}")))
                             .h(px(22.))
-                            .px(px(7.))
+                            .px(SPACING.inset_compact)
                             .rounded(px(5.))
                             .border_1()
                             .border_color(if selected {
@@ -1740,7 +1744,7 @@ impl DatabasePane {
                     .id("db-new-file-folder-btn")
                     .relative()
                     .h(px(28.))
-                    .px_2()
+                    .px(SPACING.inset_compact)
                     .rounded(px(6.))
                     .border_1()
                     .border_color(subtle_border)
@@ -1748,7 +1752,7 @@ impl DatabasePane {
                     .flex_shrink_0()
                     .flex()
                     .items_center()
-                    .gap_1()
+                    .gap(SPACING.inline_tight)
                     .cursor_pointer()
                     .text_color(muted)
                     .hover(move |s| s.bg(hover_bg).text_color(text_color))
@@ -1798,7 +1802,7 @@ impl DatabasePane {
                     .id("db-new-file-open-preview")
                     .flex()
                     .items_center()
-                    .gap_1p5()
+                    .gap(SPACING.inline)
                     .cursor_pointer()
                     .text_size(px(db_type.meta))
                     .text_color(muted)
@@ -1834,16 +1838,16 @@ impl DatabasePane {
 
                 let card = popover_card("db-new-note-popover")
                     .w(px(320.))
-                    .p_3()
+                    .p(SPACING.inset)
                     .flex()
                     .flex_col()
-                    .gap_2p5()
+                    .gap(SPACING.stack)
                     .child(Input::new(&self.new_note_input))
                     .child(
                         div()
                             .flex()
                             .flex_col()
-                            .gap_1()
+                            .gap(SPACING.inline_tight)
                             .child(
                                 div()
                                     .text_size(px(db_type.meta))
@@ -1856,7 +1860,7 @@ impl DatabasePane {
                         div()
                             .flex()
                             .flex_col()
-                            .gap_1()
+                            .gap(SPACING.inline_tight)
                             .child(
                                 div()
                                     .text_size(px(db_type.meta))
@@ -1867,7 +1871,7 @@ impl DatabasePane {
                                 div()
                                     .flex()
                                     .items_center()
-                                    .gap_1p5()
+                                    .gap(SPACING.inline)
                                     .child(
                                         div()
                                             .flex_1()
@@ -1879,24 +1883,24 @@ impl DatabasePane {
                     )
                     .child(
                         div()
-                            .pt_1()
+                            .pt(SPACING.inline_tight)
                             .border_t_1()
                             .border_color(subtle_border)
                             .flex()
                             .items_center()
                             .justify_between()
-                            .gap_2()
+                            .gap(SPACING.inline)
                             .child(preview_toggle)
                             .child(
                                 div()
                                     .flex()
                                     .items_center()
-                                    .gap_1p5()
+                                    .gap(SPACING.inline)
                                     .child(
                                         div()
                                             .id("db-new-note-cancel")
                                             .h(px(26.))
-                                            .px_2p5()
+                                            .px(SPACING.inset)
                                             .rounded(px(6.))
                                             .flex()
                                             .items_center()
@@ -1913,7 +1917,7 @@ impl DatabasePane {
                                         div()
                                             .id("db-new-note-confirm")
                                             .h(px(26.))
-                                            .px_3()
+                                            .px(SPACING.inset)
                                             .rounded(px(6.))
                                             .bg(accent)
                                             .flex()
@@ -1971,7 +1975,7 @@ impl DatabasePane {
                 .flex_1()
                 .min_w(px(110.))
                 .h(px(28.))
-                .px_2()
+                .px(SPACING.inset_compact)
                 .rounded(px(6.))
                 .bg(palette.paper_surface())
                 .border_1()

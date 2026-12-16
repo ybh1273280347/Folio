@@ -29,14 +29,14 @@ use super::{
 use crate::{
     i18n::database as i18n_db,
     theme::palette as active_palette,
-    ui::{popover_card, popover_enter, scrollbar_vertical},
+    ui::{popover_card, popover_enter, scrollbar_vertical, SPACING},
 };
 
 const ADD_PROP_W: f32 = 112.0;
 const MIN_COL_W: f32 = 84.0;
 const FREEZE_MIN_VIEWPORT_W: f32 = 420.0;
 const HSCROLL_LANE_H: f32 = 14.0;
-const GROUP_GAP_H: f32 = 14.0;
+const GROUP_GAP_H: f32 = 16.0;
 const COL_DRAG_SLOP: f32 = 5.0;
 
 enum TableEntry<'a> {
@@ -231,10 +231,10 @@ impl DatabasePane {
         let bar = popover_card("db-findbar")
             .w(px(bar_w))
             .h(px(36.))
-            .px(px(10.))
+            .px(SPACING.inset)
             .flex()
             .items_center()
-            .gap(px(6.))
+            .gap(SPACING.inline)
             .child(
                 crate::ui::icon(IconName::Search)
                     .size(px(13.))
@@ -247,8 +247,8 @@ impl DatabasePane {
                     .bordered(false)
                     .flex_1()
                     .min_w_0()
-                    .px_0()
-                    .py_0()
+                    .px(SPACING.none)
+                    .py(SPACING.none)
                     .text_size(px(db_type.body))
                     .text_color(text_color),
             )
@@ -475,7 +475,7 @@ impl DatabasePane {
                 .w(px(col_w))
                 .h(px(header_h))
                 .flex_shrink_0()
-                .px_2p5()
+                .px(SPACING.inset)
                 .border_r_1()
                 .border_color(if is_last_frozen && hx > 0.5 {
                     divider
@@ -485,7 +485,7 @@ impl DatabasePane {
                 .flex()
                 .items_center()
                 .justify_between()
-                .gap_1()
+                .gap(SPACING.inline_tight)
                 .cursor_pointer()
                 .when(is_drag_source, |d| {
                     d.opacity(drag_source_opacity)
@@ -542,7 +542,7 @@ impl DatabasePane {
                         .min_w_0()
                         .flex()
                         .items_center()
-                        .gap_1p5()
+                        .gap(SPACING.inline)
                         .when(idx == 0, |d| {
                             let (visible_total, visible_selected) = if self.selected_rows.is_empty() {
                                 (0, 0)
@@ -809,10 +809,10 @@ impl DatabasePane {
                                 .w(px(ADD_PROP_W))
                                 .h_full()
                                 .flex_shrink_0()
-                                .px_2p5()
+                                .px(SPACING.inset)
                                 .flex()
                                 .items_center()
-                                .gap_1()
+                                .gap(SPACING.inline_tight)
                                 .cursor_pointer()
                                 .text_size(px(db_type.header))
                                 .text_color(muted)
@@ -840,13 +840,13 @@ impl DatabasePane {
             body_list = body_list.child(
                 div()
                     .w_full()
-                    .py_12()
-                    .px_4()
+                    .py(SPACING.page)
+                    .px(SPACING.inset_surface)
                     .flex()
                     .flex_col()
                     .items_center()
                     .justify_center()
-                    .gap_2p5()
+                    .gap(SPACING.stack)
                     .child(
                         div()
                             .size(px(40.))
@@ -1122,11 +1122,11 @@ impl DatabasePane {
                                 .w_full()
                                 .h(px(group_h))
                                 .flex_shrink_0()
-                                .px_3()
+                                .px(SPACING.inset)
                                 .bg(header_bg)
                                 .flex()
                                 .items_center()
-                                .gap_2()
+                                .gap(SPACING.inline)
                                 .cursor_pointer()
                                 .hover(move |s| s.bg(row_hover_bg))
                                 .on_click(cx.listener(move |this, _, _, cx| {
@@ -1248,13 +1248,13 @@ impl DatabasePane {
                 .w_full()
                 .h(px(row_h))
                 .flex_shrink_0()
-                .px_3()
+                .px(SPACING.inset)
                 .border_b_1()
                 .border_color(divider)
                 .bg(palette.accent_alpha(0.04))
                 .flex()
                 .items_center()
-                .gap_2()
+                .gap(SPACING.inline)
                 .child(crate::ui::icon(IconName::Plus).size(px(13.)).text_color(accent))
                 .child(
                     div()
@@ -1264,8 +1264,8 @@ impl DatabasePane {
                             Input::new(&self.new_note_input)
                                 .appearance(false)
                                 .bordered(false)
-                                .px_0()
-                                .py_0()
+                                .px(SPACING.none)
+                                .py(SPACING.none)
                                 .text_size(px(db_type.body)),
                         ),
                 )
@@ -1287,12 +1287,12 @@ impl DatabasePane {
                 .w_full()
                 .h(px(row_h))
                 .flex_shrink_0()
-                .px_3()
+                .px(SPACING.inset)
                 .border_b_1()
                 .border_color(divider)
                 .flex()
                 .items_center()
-                .gap_1p5()
+                .gap(SPACING.inline)
                 .cursor_pointer()
                 .text_size(px(db_type.body))
                 .text_color(muted)
@@ -1325,7 +1325,7 @@ impl DatabasePane {
                 .w(px(col_w))
                 .h(px(footer_h))
                 .flex_shrink_0()
-                .px_2p5()
+                .px(SPACING.inset)
                 .border_r_1()
                 .border_color(col_line)
                 .flex()
@@ -1389,7 +1389,7 @@ impl DatabasePane {
 
         // Interactive Horizontal Scrollbar (visible whenever columns overflow horizontally)
         let hscroll_bar = (max_hx > 1.0).then(|| {
-            let track_pad_x = 8.0_f32;
+            let track_pad_x = f32::from(SPACING.inline);
             let track_w = (avail_scroll_w - track_pad_x * 2.0).max(40.0);
             let thumb_w = (track_w * (avail_scroll_w / total_scroll_w)).clamp(36.0, track_w);
             let travel = (track_w - thumb_w).max(0.0);
@@ -1430,7 +1430,7 @@ impl DatabasePane {
                         .flex_1()
                         .min_w_0()
                         .h_full()
-                        .px(px(track_pad_x))
+                        .px(SPACING.inline)
                         .flex()
                         .items_center()
                         .child(
@@ -1620,7 +1620,7 @@ impl DatabasePane {
                                 div()
                                     .w_full()
                                     .h(px(header_h))
-                                    .px_2p5()
+                                    .px(SPACING.inset)
                                     .bg(Rgba { a: 0.78, ..header_bg })
                                     .flex()
                                     .items_center()
