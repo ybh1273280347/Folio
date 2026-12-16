@@ -1098,6 +1098,11 @@ pub fn modal_presence_shell<E: IntoElement + 'static>(
     let animated_scrim = div().absolute().inset_0().bg(scrim).opacity(sample.opacity);
     let animated_card = div()
         .relative()
+        .w_full()
+        .h_full()
+        .flex()
+        .items_center()
+        .justify_center()
         .top(px(8.0 * (1.0 - sample.geometry)))
         .opacity(sample.opacity)
         .child(card);

@@ -216,6 +216,7 @@ impl Preferences {
             && self.settings.theme.saved.contains_key(active);
 
         let palette_groups = div()
+            .w_full()
             .flex()
             .flex_col()
             .gap(SPACING.group_tight)
@@ -231,7 +232,8 @@ impl Preferences {
                     let hex = palette.get(target_role);
                     Some(
                         div()
-                            .w(px(292.))
+                            .w_full()
+                            .min_w_0()
                             .flex()
                             .items_center()
                             .justify_between()
@@ -266,6 +268,7 @@ impl Preferences {
                     )
                 });
                 div()
+                    .w_full()
                     .flex()
                     .flex_col()
                     .gap(SPACING.inline)
@@ -276,7 +279,7 @@ impl Preferences {
                             .text_color(rgb(palette.muted))
                             .child(group_label.get()),
                     )
-                    .child(div().flex().flex_wrap().gap(SPACING.stack).children(items))
+                    .child(div().w_full().grid().grid_cols(2).gap(SPACING.stack).children(items))
             }));
 
         let theme_picker_body = div()
@@ -320,6 +323,7 @@ impl Preferences {
             )
             .body(
                 div()
+                    .w_full()
                     .when(!self.editing_theme, |el| el.hidden())
                     .when(self.editing_theme, |el| {
                         el.flex()
@@ -521,6 +525,7 @@ impl Preferences {
         }
 
         div()
+            .w_full()
             .flex()
             .flex_col()
             .gap(SPACING.section)

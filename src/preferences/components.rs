@@ -23,6 +23,7 @@ use gpui_kit::{
 pub(super) struct TypeScale {
     pub base: Pixels,
     pub section: Pixels,
+    pub control: Pixels,
     pub sub: Pixels,
     pub group: Pixels,
 }
@@ -32,9 +33,10 @@ impl TypeScale {
         let ui = f32::from(interface_font_size).clamp(12., 20.);
         Self {
             base: px(ui),
-            section: px(ui + 1.5),
-            sub: px((ui - 1.5).max(12.)),
-            group: px((ui - 2.0).max(12.)),
+            section: px(ui + 2.0),
+            control: px((ui - 1.0).max(11.5)),
+            sub: px((ui - 2.0).max(11.0)),
+            group: px((ui - 2.5).max(10.5)),
         }
     }
 }
@@ -57,6 +59,7 @@ pub(super) fn settings_section(
 ) -> Div {
     let title: SharedString = title.into();
     div()
+        .w_full()
         .flex()
         .flex_col()
         .gap(SPACING.stack)
@@ -101,6 +104,7 @@ pub(super) fn settings_group(rows: Vec<AnyElement>, palette: Palette) -> AnyElem
     let divider_color = palette.divider();
     let total = rows.len();
     let mut card = div()
+        .w_full()
         .flex()
         .flex_col()
         .rounded(px(12.))
@@ -113,6 +117,7 @@ pub(super) fn settings_group(rows: Vec<AnyElement>, palette: Palette) -> AnyElem
         let is_last = idx + 1 == total;
         card = card.child(
             div()
+                .w_full()
                 .when(!is_first, |el| el.border_t_1().border_color(divider_color))
                 .when(is_first, |el| el.rounded_t(px(11.)))
                 .when(is_last, |el| el.rounded_b(px(11.)))
@@ -174,6 +179,7 @@ impl RowSpec {
     pub(super) fn render(self, palette: Palette, scale: TypeScale) -> AnyElement {
         let has_body = self.body.is_some();
         div()
+            .w_full()
             .flex()
             .flex_col()
             .gap(SPACING.stack)
@@ -381,7 +387,7 @@ pub(super) fn segmented_control<T: Copy + PartialEq + 'static, V: 'static>(
                 .flex()
                 .items_center()
                 .justify_center()
-                .text_size(scale.base)
+                .text_size(scale.control)
                 .cursor_pointer()
                 .when(active, |btn| {
                     btn.bg(rgb(palette.selection))
@@ -458,8 +464,7 @@ pub(super) fn stepper<V: 'static>(
                 .flex()
                 .items_center()
                 .justify_center()
-                .font_family("Consolas")
-                .text_size(scale.base)
+                .text_size(scale.control)
                 .font_medium()
                 .text_color(rgb(palette.text))
                 .child(label),
@@ -507,7 +512,7 @@ where
         .rounded(px(8.))
         .bg(palette.settings_card_bg())
         .border_color(palette.card_border())
-        .text_size(scale.base)
+        .text_size(scale.control)
 }
 
 /// Crisp T3Code-style continuous slider: 6px track, theme accent fill, 16px outlined thumb.
@@ -590,8 +595,7 @@ pub(super) fn value_pill(value: impl Into<SharedString>, palette: Palette, scale
         .flex()
         .items_center()
         .justify_center()
-        .font_family("Consolas")
-        .text_size(scale.base)
+        .text_size(scale.control)
         .font_medium()
         .text_color(rgb(palette.text))
         .child(value.into())
@@ -617,7 +621,7 @@ pub(super) fn status_badge(
         .bg(bg)
         .border_1()
         .border_color(border)
-        .text_size(scale.base)
+        .text_size(scale.sub)
         .font_medium()
         .text_color(fg)
         .child(label.into())
@@ -651,8 +655,7 @@ pub(super) fn kbd_cap(label: impl Into<SharedString>, palette: Palette, scale: T
         .border_color(palette.card_border())
         .bg(palette.paper_header())
         .text_center()
-        .font_family("Consolas")
-        .text_size(scale.base)
+        .text_size(scale.control)
         .font_medium()
         .text_color(rgb(palette.text))
         .child(label.into())
@@ -663,5 +666,5 @@ pub(super) fn action_btn(id: impl Into<ElementId>, label: &'static str, scale: T
     crate::ui::button_secondary(id, label)
         .px(SPACING.inset)
         .h(px(34.))
-        .text_size(scale.base)
+        .text_size(scale.control)
 }

@@ -133,7 +133,9 @@ where
         if let Some(disabled) = self.disabled {
             select = select.disabled(disabled);
         }
-        select.refine_style(&self.style)
+        select
+            .font_family(cx.theme().font_family.clone())
+            .refine_style(&self.style)
     }
 }
 
