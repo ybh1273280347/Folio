@@ -12,7 +12,7 @@ use gpui_kit::{
 use std::collections::BTreeSet;
 use std::time::Duration;
 
-pub(super) const PANEL_WIDTH: f32 = MIN_WIDTH;
+pub(super) const PANEL_WIDTH: f32 = 240.0;
 pub(super) const MIN_WIDTH: f32 = 180.0;
 pub(super) const MAX_WIDTH: f32 = 480.0;
 pub(super) const AUTO_OPEN_WIDTH: f32 = 1080.0;
@@ -733,7 +733,7 @@ fn render_nodes(
             is_collapsed && active_heading.is_some_and(|active_ix| node.contains_index(active_ix));
         let is_active = is_direct_active || is_collapsed_ancestor_active;
 
-        let font_size = if depth == 0 { px(13.) } else { px(12.5) };
+        let font_size = if depth == 0 { px(13.5) } else { px(13.) };
         let line_height = if depth == 0 { px(18.5) } else { px(18.) };
         let row_py = if depth == 0 { px(5.) } else { px(4.) };
         let rest_color = if is_active {

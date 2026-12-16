@@ -182,6 +182,8 @@ pub struct Preferences {
     published_settings: AppSettings,
     tab: PreferencesTab,
     tab_direction: f32,
+    tab_anim_pending: bool,
+    tab_anim_gen: u64,
     tab_selection: SharedSelectionIndicator<PreferencesTab>,
     content_scroll: ScrollHandle,
     search_input: Entity<InputState>,
@@ -736,6 +738,8 @@ impl Preferences {
             settings,
             tab: PreferencesTab::General,
             tab_direction: 1.0,
+            tab_anim_pending: false,
+            tab_anim_gen: 0,
             tab_selection: SharedSelectionIndicator::default(),
             content_scroll: ScrollHandle::new(),
             search_input,
@@ -795,6 +799,8 @@ impl Preferences {
         if self.tab != tab {
             self.tab_direction = if tab_order(tab) >= tab_order(self.tab) { 1.0 } else { -1.0 };
             self.tab = tab;
+            self.tab_anim_pending = true;
+            self.tab_anim_gen = self.tab_anim_gen.wrapping_add(1);
             self.content_scroll.set_offset(point(px(0.), px(0.)));
         }
         self.recording = None;
@@ -813,6 +819,8 @@ impl Preferences {
         if self.tab != entry.tab {
             self.tab_direction = if tab_order(entry.tab) >= tab_order(self.tab) { 1.0 } else { -1.0 };
             self.tab = entry.tab;
+            self.tab_anim_pending = true;
+            self.tab_anim_gen = self.tab_anim_gen.wrapping_add(1);
         }
         self.recording = None;
         if let Some(fold) = entry.fold {
@@ -1415,16 +1423,18 @@ impl Render for Preferences {
             .flex_col()
             .items_stretch()
             .child(body);
-        let animated_body = if cx.reduce_motion() {
+        let animated_body = if cx.reduce_motion() || !self.tab_anim_pending {
             body_wrapper.into_any_element()
         } else {
             let direction = self.tab_direction;
+            let anim_gen = self.tab_anim_gen;
             body_wrapper
                 .with_animation(
                     SharedString::from(format!(
-                        "pref-tab-body-{}-{}",
+                        "pref-tab-body-{}-{}-{}",
                         self.tab as usize,
-                        if direction > 0.0 { 1 } else { 0 }
+                        if direction > 0.0 { 1 } else { 0 },
+                        anim_gen
                     )),
                     Animation::new(Duration::from_millis(240)),
                     move |el, t| {
