@@ -22,7 +22,7 @@ flowchart LR
 | 需求 | 从哪里进入 | 该模块负责什么 |
 | --- | --- | --- |
 | 项目登记、空间切换与会话恢复 | [workspace/projects.rs](src/workspace/projects.rs) | 管理项目配置、当前空间和已保存的导航会话。切换前准备新目录和监听器，切换时协调文档、文件树和构建预览。 |
-| 文件格式、打开与保存 | [files.rs](src/files.rs)、[workspace/documents.rs](src/workspace/documents.rs)、[workspace/documents/](src/workspace/documents/) | `files` 定义原生格式、源文件扩展名和高亮语言。普通页签、阅读分栏、改名与会话恢复使用同一分派规则。文本窗格共享缓冲，查看器随文件路径重新挂载。 |
+| 文件格式、打开与保存 | [files.rs](src/files.rs)、[workspace/documents.rs](src/workspace/documents.rs)、[workspace/documents/](src/workspace/documents/) | `files` 定义固定的原生格式、LaTeX / 纯文本扩展名和高亮语言。普通页签、阅读分栏、改名与会话恢复使用同一分派规则。文本窗格共享缓冲，查看器随文件路径重新挂载。页面内部链接只把受支持目标交给 Folio，其余本地文件交给系统默认关联程序。 |
 | 文件分类与读写 | [files.rs](src/files.rs) | 文件发现、可打开性、UTF-8 文档读写、磁盘版本校验和项目路径搬移匹配都由此提供。工作区和图谱共用可打开性判断。 |
 | 文件树、选区、筛选和回收站 | [workspace/file_tree.rs](src/workspace/file_tree.rs) | 管理目录索引、选区、折叠、搜索、拖放和回收站视图。文件操作成功后通知文档、项目和标签模块更新各自的记录。 |
 | 窗口布局、右侧面板和弹窗 | [workspace.rs](src/workspace.rs)、[workspace/panels.rs](src/workspace/panels.rs)、[workspace/dialogs.rs](src/workspace/dialogs.rs) | Workspace 组合各视图并协调专注模式。右侧面板管理功能中心、AI 和终端的切换及搜索焦点。确认弹窗保存待恢复的动作，选择后由原动作消费结果。 |

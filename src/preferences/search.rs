@@ -38,14 +38,6 @@ pub(super) const SEARCH_ENTRIES: &[SearchEntry] = &[
         title: p::INTERNAL_LINK_TARGET,
         keywords: "link split pane editor wikilink 链接 分屏 跳转 双向链接",
     },
-    SearchEntry {
-        id: "extra-text-extensions",
-        tab: PreferencesTab::General,
-        fold: None,
-        scroll_hint_px: 220.,
-        title: p::EXTRA_TEXT_EXTENSIONS,
-        keywords: "extension whitelist plain text file 扩展名 白名单 纯文本",
-    },
     // Theme & Backdrop
     SearchEntry {
         id: "theme-presets",

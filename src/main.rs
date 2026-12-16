@@ -93,7 +93,6 @@ fn main() {
         canvas::bind_shortcuts(cx);
         let initial_settings = storage::load_settings().expect(i18n::workspace::ERR_LOAD_SETTINGS.get());
         math_layout::register_font(initial_settings.math_font, cx);
-        files::set_extra_text_extensions(&initial_settings.extra_text_extensions);
         i18n::apply_settings(&initial_settings);
         cx.set_global(initial_settings.translate.clone());
         theme::apply_settings(&initial_settings, cx);

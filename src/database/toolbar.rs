@@ -1680,7 +1680,7 @@ impl DatabasePane {
                 Some(self.attach_dismiss_outside(card, cx).into_any_element())
             }
             ActiveOverlay::NewNote => {
-                const FILE_TYPES: &[&str] = &["md", "canvas", "tex", "drawio", "base", "txt", "others"];
+                const FILE_TYPES: &[&str] = &["md", "canvas", "tex", "drawio", "base", "txt"];
                 let active_ext = self.new_file_ext;
                 let open_preview = self.new_file_open_preview;
                 let known_folders = self.all_known_folders();
@@ -1695,11 +1695,7 @@ impl DatabasePane {
                 let mut type_row = div().flex().flex_wrap().items_center().gap_1();
                 for &ext in FILE_TYPES {
                     let selected = active_ext == ext;
-                    let label = if ext == "others" {
-                        "others".to_owned()
-                    } else {
-                        format!(".{ext}")
-                    };
+                    let label = format!(".{ext}");
                     type_row = type_row.child(
                         div()
                             .id(SharedString::from(format!("db-new-file-ext-{ext}")))
@@ -1729,13 +1725,8 @@ impl DatabasePane {
                             .on_click(cx.listener(move |this, _, window, cx| {
                                 cx.stop_propagation();
                                 this.new_file_ext = ext;
-                                let placeholder = if ext == "others" {
-                                    i18n_db::PLACEHOLDER_NOTE_TITLE_OTHERS.get()
-                                } else {
-                                    i18n_db::PLACEHOLDER_NOTE_TITLE.get()
-                                };
                                 this.new_note_input.update(cx, |input, cx| {
-                                    input.set_placeholder(placeholder, window, cx);
+                                    input.set_placeholder(i18n_db::PLACEHOLDER_NOTE_TITLE.get(), window, cx);
                                 });
                                 cx.notify();
                             }))

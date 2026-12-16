@@ -39,7 +39,6 @@ pub const GROUP_NONE: BiText = BiText::new("不分组", "No grouping");
 pub const GROUP_UNSET: BiText = BiText::new("未设置", "Unset");
 
 pub const PLACEHOLDER_NOTE_TITLE: BiText = BiText::new("输入文件名，回车创建…", "File name, Enter to create…");
-pub const PLACEHOLDER_NOTE_TITLE_OTHERS: BiText = BiText::new("输入文件名（含后缀，如 main.cpp）…", "File name with extension (e.g. main.cpp)…");
 pub const LABEL_FILE_TYPE: BiText = BiText::new("类型", "Type");
 pub const LABEL_TARGET_FOLDER: BiText = BiText::new("目录", "Folder");
 pub const PLACEHOLDER_FOLDER_PATH: BiText = BiText::new("根目录（可输入新子目录）", "Root (or type new subfolder)");

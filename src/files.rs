@@ -3,7 +3,6 @@ use std::{
     fs::{self, File},
     io::{self, Read},
     path::{Component, Path, PathBuf},
-    sync::{OnceLock, RwLock},
 };
 
 use sha2::{Digest, Sha256};
@@ -25,9 +24,9 @@ impl FileKind {
         matches!(self, Self::Text | Self::Markdown | Self::Canvas | Self::Base)
     }
 
-    /// An already open source remains editable if its custom extension is removed.
+    /// The caller must have established that `path` is a supported file.
     pub(crate) fn for_open_path(path: &Path) -> Self {
-        relevant_kind(path).unwrap_or(Self::Text)
+        relevant_kind(path).expect("open path has a supported file kind")
     }
 }
 
@@ -47,78 +46,17 @@ pub struct DiskDocument {
 const MAX_TEXT_DOCUMENT_BYTES: u64 = 4 * 1024 * 1024;
 
 const SOURCE_FORMATS: &[(&str, &[&str])] = &[
-    ("latex", &["tex", "ltx", "sty", "cls", "bib"]),
-    ("markdown", &["mdx"]),
-    ("json", &["json", "jsonc", "json5"]),
-    ("yaml", &["yaml", "yml"]),
-    ("toml", &["toml"]),
-    ("typescript", &["ts", "mts", "cts"]),
-    ("tsx", &["tsx"]),
-    ("javascript", &["js", "mjs", "cjs"]),
-    ("jsx", &["jsx"]),
-    ("rust", &["rs"]),
-    ("python", &["py", "pyi"]),
-    ("go", &["go"]),
-    ("java", &["java"]),
-    ("kotlin", &["kt", "kts"]),
-    ("c", &["c", "h"]),
-    ("cpp", &["cpp", "cc", "cxx", "hpp", "hh", "hxx"]),
-    ("csharp", &["cs"]),
-    ("swift", &["swift"]),
-    ("ruby", &["rb"]),
-    ("php", &["php"]),
-    ("lua", &["lua"]),
-    ("scala", &["scala"]),
-    ("dart", &["dart"]),
-    ("css", &["css"]),
-    ("scss", &["scss", "sass"]),
-    ("less", &["less"]),
-    ("bash", &["sh", "bash", "zsh", "fish"]),
-    ("powershell", &["ps1", "psm1"]),
-    ("batch", &["bat", "cmd"]),
-    ("sql", &["sql"]),
-    ("graphql", &["graphql", "gql"]),
-    ("xml", &["xml", "xsl", "xsd"]),
-    ("ini", &["ini", "conf", "cfg", "properties"]),
-    ("diff", &["diff", "patch"]),
-    ("makefile", &["mk"]),
-    ("dockerfile", &["dockerfile"]),
-    ("plaintext", &[
-        "bst", "bbx", "cbx", "def", "clo", "ist", "glsdefs", "txt", "rst", "adoc", "org",
-        "csv", "tsv", "dat", "tikz", "pgf", "asy", "eps", "env", "log",
-        "vue", "svelte", "astro", "zig", "ex", "exs", "erl", "hs", "ml", "mli", "r", "jl",
-        "proto", "cmake", "gradle", "tf", "hcl", "nix", "prisma",
-    ]),
+    (
+        "latex",
+        &[
+            "tex", "ltx", "sty", "cls", "bib", "bst", "bbx", "cbx", "cfg", "def", "clo",
+            "ist", "glsdefs", "tikz", "pgf", "asy",
+        ],
+    ),
+    ("plaintext", &["txt"]),
 ];
 
-const NAMED_SOURCE_FORMATS: &[(&str, &[&str])] = &[
-    ("makefile", &["Makefile", "GNUmakefile"]),
-    ("dockerfile", &["Dockerfile", "Containerfile"]),
-];
-
-const SPECIAL_TEXT_FILENAMES: &[&str] = &[
-    ".latexmkrc",
-    "Justfile",
-    "Procfile",
-    "LICENSE",
-    "README",
-    "CHANGELOG",
-    "CONTRIBUTING",
-    "AUTHORS",
-    "NOTICE",
-    ".gitignore",
-    ".gitattributes",
-    ".gitmodules",
-    ".editorconfig",
-    ".prettierrc",
-    ".eslintrc",
-    ".npmrc",
-    ".nvmrc",
-    ".dockerignore",
-    ".env",
-    ".env.example",
-    ".env.local",
-];
+const SPECIAL_TEXT_FILENAMES: &[&str] = &[".latexmkrc"];
 
 const DOCUMENT_FORMATS: &[(FileKind, &[&str])] = &[
     (FileKind::Markdown, &["md"]),
@@ -153,51 +91,6 @@ pub const EXCLUDED_DIRECTORIES: &[&str] = &[
     "coverage",
 ];
 
-fn extra_text_extensions_store() -> &'static RwLock<BTreeSet<String>> {
-    static STORE: OnceLock<RwLock<BTreeSet<String>>> = OnceLock::new();
-    STORE.get_or_init(|| RwLock::new(BTreeSet::new()))
-}
-
-fn normalize_extra_extension(raw: &str) -> Option<String> {
-    let ext = raw.trim().trim_start_matches('.').to_ascii_lowercase();
-    if ext.is_empty()
-        || ext.len() > 24
-        || !ext
-            .bytes()
-            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'+' | b'-' | b'_'))
-        || DOCUMENT_FORMATS.iter().any(|(kind, extensions)| !kind.is_text() && extensions.contains(&ext.as_str()))
-    {
-        return None;
-    }
-    Some(ext)
-}
-
-pub fn sanitize_extra_text_extensions(raw: impl IntoIterator<Item = String>) -> Vec<String> {
-    let set: BTreeSet<String> = raw
-        .into_iter()
-        .filter_map(|item| normalize_extra_extension(&item))
-        .collect();
-    set.into_iter().collect()
-}
-
-pub fn parse_extra_text_extensions(raw: &str) -> Vec<String> {
-    let tokens = raw
-        .split(|ch: char| matches!(ch, ',' | '，' | ';' | '；') || ch.is_whitespace())
-        .map(str::to_owned);
-    sanitize_extra_text_extensions(tokens)
-}
-
-pub fn format_extra_text_extensions(extensions: &[String]) -> String {
-    extensions.join(", ")
-}
-
-pub fn set_extra_text_extensions(extensions: &[String]) {
-    // The settings decoder and text field both supply normalized extensions.
-    *extra_text_extensions_store()
-        .write()
-        .expect("extra text extensions lock poisoned") = extensions.iter().cloned().collect();
-}
-
 pub fn supported_dialog_extensions() -> Vec<String> {
     let mut set = BTreeSet::new();
     for ext in DOCUMENT_FORMATS.iter()
@@ -205,13 +98,6 @@ pub fn supported_dialog_extensions() -> Vec<String> {
         .chain(SOURCE_FORMATS.iter().flat_map(|(_, extensions)| extensions.iter()))
     {
         set.insert((*ext).to_owned());
-    }
-    for ext in extra_text_extensions_store()
-        .read()
-        .expect("extra text extensions lock poisoned")
-        .iter()
-    {
-        set.insert(ext.clone());
     }
     set.into_iter().collect()
 }
@@ -288,13 +174,7 @@ pub(crate) fn relevant_kind(path: &Path) -> Option<FileKind> {
     let extension = path.extension().and_then(|ext| ext.to_str()).unwrap_or_default().to_ascii_lowercase();
     let extension = extension.as_str();
     (SPECIAL_TEXT_FILENAMES.contains(&name)
-        || NAMED_SOURCE_FORMATS.iter().any(|(_, names)| names.contains(&name))
-        || SOURCE_FORMATS.iter().any(|(_, extensions)| extensions.contains(&extension))
-        || (!extension.is_empty()
-            && extra_text_extensions_store()
-                .read()
-                .expect("extra text extensions lock poisoned")
-                .contains(extension)))
+        || SOURCE_FORMATS.iter().any(|(_, extensions)| extensions.contains(&extension)))
     .then_some(FileKind::Text)
 }
 
@@ -305,10 +185,10 @@ pub(crate) fn editor_language(path: &Path, kind: FileKind) -> &'static str {
     if kind == FileKind::Base {
         return "json";
     }
-    let name = path.file_name().and_then(|name| name.to_str()).unwrap_or_default();
     let ext = path.extension().and_then(|ext| ext.to_str()).unwrap_or_default().to_ascii_lowercase();
-    NAMED_SOURCE_FORMATS.iter().find(|(_, names)| names.contains(&name))
-        .or_else(|| SOURCE_FORMATS.iter().find(|(_, extensions)| extensions.contains(&ext.as_str())))
+    SOURCE_FORMATS
+        .iter()
+        .find(|(_, extensions)| extensions.contains(&ext.as_str()))
         .map_or("plaintext", |(language, _)| *language)
 }
 
@@ -889,9 +769,14 @@ mod tests {
         fs::write(temp.path().join("image.png"), "asset").unwrap();
         fs::write(temp.path().join("build/ignored.tex"), "generated").unwrap();
         fs::write(temp.path().join("notes.exe"), "unsupported").unwrap();
+        fs::write(temp.path().join("main.rs"), "unsupported").unwrap();
+        fs::write(temp.path().join("Makefile"), "unsupported").unwrap();
+        fs::write(temp.path().join(".gitignore"), "unsupported").unwrap();
         fs::write(temp.path().join("note.MD"), "markdown").unwrap();
         fs::write(temp.path().join("note.mdx"), "source").unwrap();
         fs::write(temp.path().join("board.canvas"), "{}").unwrap();
+        fs::write(temp.path().join("draft.txt"), "plain text").unwrap();
+        fs::write(temp.path().join(".latexmkrc"), "latex config").unwrap();
         fs::write(temp.path().join("diagram.svg"), "<svg/>").unwrap();
         let diagram = rename_file(temp.path(), "diagram.svg", "diagram.DRAWIO.SVG").unwrap();
         assert_eq!(diagram, "diagram.DRAWIO.SVG");
@@ -904,12 +789,13 @@ mod tests {
                 .map(|file| (file.path.as_str(), file.kind))
                 .collect::<Vec<_>>(),
             [
+                (".latexmkrc", FileKind::Text),
                 ("board.canvas", FileKind::Canvas),
                 ("chapters/intro.tex", FileKind::Text),
                 ("diagram.DRAWIO.SVG", FileKind::Drawio),
+                ("draft.txt", FileKind::Text),
                 ("image.png", FileKind::Image),
                 ("note.MD", FileKind::Markdown),
-                ("note.mdx", FileKind::Text),
             ]
         );
     }
@@ -1000,8 +886,17 @@ mod tests {
         assert!(create_file(temp.path(), "chart.drawio").is_ok());
         assert!(create_file(temp.path(), "chart.drawio.svg").is_ok());
         assert!(create_file(temp.path(), ".latexmkrc").is_ok());
+        assert!(create_file(temp.path(), "draft.txt").is_ok());
 
-        for readonly in ["doc.pdf", "photo.png", "cover.jpg", "page.html", "index.htm", "bad.exe"] {
+        for readonly in [
+            "doc.pdf",
+            "photo.png",
+            "cover.jpg",
+            "page.html",
+            "index.htm",
+            "bad.exe",
+            "script.py",
+        ] {
             assert_eq!(
                 create_file(temp.path(), readonly).unwrap_err().kind(),
                 io::ErrorKind::InvalidInput,
@@ -1042,36 +937,16 @@ mod tests {
     }
 
     #[test]
-    fn code_files_and_special_project_files_are_editable_text() {
-        for path in [
-            "src/index.ts",
-            "src/App.tsx",
-            "src/main.rs",
-            "scripts/build.py",
-            "Dockerfile",
-            "Makefile",
-            ".gitignore",
-        ] {
-            let p = Path::new(path);
-            assert!(is_relevant(p), "expected {path} to be relevant");
-            assert!(is_text(p), "expected {path} to be text");
-            assert!(is_creatable(p), "expected {path} to be creatable");
-        }
-    }
-
-    #[test]
-    fn extra_text_extensions_parse_and_hot_reload() {
-        let parsed = parse_extra_text_extensions(" .WGSL, custom_ext; pdf ， ../bad  foo-bar ");
-        assert_eq!(parsed, vec!["custom_ext", "foo-bar", "wgsl"]);
-
+    fn generic_source_and_special_files_are_not_supported() {
+        assert!(!is_relevant(Path::new("src/index.ts")));
+        assert!(!is_relevant(Path::new("src/main.rs")));
+        assert!(!is_relevant(Path::new("scripts/build.py")));
+        assert!(!is_relevant(Path::new("Dockerfile")));
+        assert!(!is_relevant(Path::new("Makefile")));
+        assert!(!is_relevant(Path::new(".gitignore")));
+        assert!(!is_relevant(Path::new("note.mdx")));
         assert!(!is_relevant(Path::new("shader.wgsl")));
-        set_extra_text_extensions(&parsed);
-        assert!(is_relevant(Path::new("shader.wgsl")));
-        assert!(is_text(Path::new("shader.wgsl")));
-        assert!(supported_dialog_extensions().contains(&"wgsl".to_owned()));
-
-        set_extra_text_extensions(&[]);
-        assert!(!is_relevant(Path::new("shader.wgsl")));
+        assert!(!supported_dialog_extensions().contains(&"wgsl".to_owned()));
     }
 
     #[test]

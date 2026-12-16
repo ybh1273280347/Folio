@@ -781,12 +781,6 @@ impl Workspace {
         self.documents.document_watch.invalidate_tree();
     }
 
-    pub(super) fn schedule_document_tree_refresh(&mut self) {
-        // Coalesce settings edits with watcher refreshes without discarding changed paths.
-        self.documents.document_watch.tree = true;
-        self.documents.document_watch.changed_at = Some(Instant::now());
-    }
-
     pub(super) fn refresh_all_files(&mut self, window: &mut Window, cx: &mut Context<Self>) -> io::Result<()> {
         // Manual refresh reconciles all drafts, regardless of watcher event filtering.
         self.documents.document_watch.invalidate_tree();
@@ -2271,7 +2265,12 @@ impl Workspace {
         let old = self.document_path(key);
         if old.file_name().unwrap() == name { return Ok(()); }
         let parent = old.parent().unwrap();
-        let new_kind = FileKind::for_open_path(Path::new(name));
+        let new_kind = files::relevant_kind(Path::new(name)).ok_or_else(|| {
+            io::Error::new(
+                io::ErrorKind::InvalidInput,
+                crate::i18n::workspace::ERR_INVALID_FILENAME_EXT.get(),
+            )
+        })?;
         if !new_kind.is_text() && self.documents.open.get(key).is_some_and(|doc| doc.buffer.is_dirty()) {
             return Err(io::Error::other(crate::i18n::workspace::ERR_SAVE_DRAFT_BEFORE_FORMAT_CHANGE.get()));
         }

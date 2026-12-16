@@ -1,4 +1,4 @@
-//! General preferences page: language, link opening behavior, and interactive extension chips.
+//! General preferences page: language and link opening behavior.
 
 use super::{
     Preferences,
@@ -8,8 +8,7 @@ use super::{
 };
 use crate::i18n::{Locale, preferences as p};
 use crate::model::{AppSettings, InternalLinkOpenTarget};
-use crate::theme::color as rgb;
-use gpui_kit::{assets::IconName, prelude::FluentBuilder, *};
+use gpui_kit::*;
 
 impl Preferences {
     pub(super) fn render_general(&self, scale: TypeScale, cx: &mut Context<Self>) -> AnyElement {
@@ -80,89 +79,6 @@ impl Preferences {
             ))
             .render(palette, scale);
 
-        let chips = (!self.settings.extra_text_extensions.is_empty()).then(|| {
-            div()
-                .flex()
-                .flex_wrap()
-                .gap_1p5()
-                .children(self.settings.extra_text_extensions.iter().cloned().map(|ext| {
-                    let remove_ext = ext.clone();
-                    div()
-                        .id(SharedString::from(format!("ext-chip-{ext}")))
-                        .px_2()
-                        .py(px(3.))
-                        .rounded(px(6.))
-                        .bg(palette.paper_header())
-                        .border_1()
-                        .border_color(palette.subtle_border())
-                        .flex()
-                        .items_center()
-                        .gap_1p5()
-                        .font_family("Consolas")
-                        .text_size(scale.base)
-                        .text_color(rgb(palette.text))
-                        .child(format!(".{ext}"))
-                        .child(
-                            div()
-                                .id(SharedString::from(format!("remove-ext-{ext}")))
-                                .w(px(16.))
-                                .h(px(16.))
-                                .rounded(px(4.))
-                                .flex()
-                                .items_center()
-                                .justify_center()
-                                .cursor_pointer()
-                                .text_color(rgb(palette.muted))
-                                .hover(|s| s.bg(rgb(palette.hover)).text_color(rgb(palette.text)))
-                                .child(crate::ui::icon(IconName::X).size(px(10.5)))
-                                .on_click(cx.listener(move |panel, _, window, cx| {
-                                    panel
-                                        .settings
-                                        .extra_text_extensions
-                                        .retain(|item| item != &remove_ext);
-                                    let formatted = crate::files::format_extra_text_extensions(
-                                        &panel.settings.extra_text_extensions,
-                                    );
-                                    panel.extra_text_extensions.update(cx, |input, cx| {
-                                        input.set_value(formatted, window, cx);
-                                    });
-                                    panel.changed(cx);
-                                })),
-                        )
-                }))
-        });
-
-        let ext_row = RowSpec::new(p::EXTRA_TEXT_EXTENSIONS.get())
-            .desc(p::EXTRA_TEXT_EXTENSIONS_DESC.get())
-            .highlighted(self.is_highlighted("extra-text-extensions"))
-            .reset(
-                (self.settings.extra_text_extensions != defaults.extra_text_extensions).then(|| {
-                    reset_icon_btn("reset-extra-ext", palette)
-                        .on_click(cx.listener(|panel, _, window, cx| {
-                            panel.settings.extra_text_extensions =
-                                AppSettings::default().extra_text_extensions;
-                            panel.extra_text_extensions.update(cx, |input, cx| {
-                                input.set_value(String::new(), window, cx);
-                            });
-                            panel.changed(cx);
-                        }))
-                        .into_any_element()
-                }),
-            )
-            .body(
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap_2p5()
-                    .child(
-                        crate::ui::TextField::new(&self.extra_text_extensions)
-                            .surface_bg()
-                            .text_size(scale.base),
-                    )
-                    .when_some(chips, |col, chips_row| col.child(chips_row)),
-            )
-            .render(palette, scale);
-
         div()
             .flex()
             .flex_col()
@@ -179,7 +95,7 @@ impl Preferences {
                 p::SECTION_GENERAL_FILES.get(),
                 None,
                 None,
-                settings_group(vec![link_row, ext_row], palette),
+                settings_group(vec![link_row], palette),
                 palette,
                 scale,
             ))

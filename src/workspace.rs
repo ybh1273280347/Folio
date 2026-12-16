@@ -706,8 +706,16 @@ impl Workspace {
             self.report(crate::i18n::workspace::err_file_not_found(path), cx);
             return;
         };
-        if !resolved.is_file() || !files::is_relevant(&resolved) {
+        if resolved.is_dir() {
+            self.open_local_externally(&resolved, None, cx);
+            return;
+        }
+        if !resolved.is_file() {
             self.report(crate::i18n::workspace::err_unsupported_open(&resolved), cx);
+            return;
+        }
+        if !files::is_relevant(&resolved) {
+            self.open_local_externally(&resolved, None, cx);
             return;
         }
         if let Some(project) = self.projects.directory()
