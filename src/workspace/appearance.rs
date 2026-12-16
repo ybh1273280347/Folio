@@ -182,9 +182,8 @@ impl Workspace {
 
     pub(super) fn close_preferences(&mut self) {
         self.show_preferences = false;
-        self.preferences = None;
-        self.preferences_sub = None;
-        self.preferences_close_sub = None;
+        // The preferences entity stays mounted until its exit presence settles;
+        // Workspace::render drops it once the backdrop is gone.
     }
 
     pub(super) fn apply_settings(&mut self, mut next: AppSettings, window: &mut Window, cx: &mut Context<Self>) {

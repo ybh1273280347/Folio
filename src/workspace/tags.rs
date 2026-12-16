@@ -22,6 +22,8 @@ pub(super) struct TagPanel {
     rename_input: Entity<InputState>,
     open: bool,
     mode: Mode,
+    editor_open: bool,
+    editor_presence: crate::ui::MotionPresence,
     creating: bool,
     renaming: Option<String>,
     coloring: Option<String>,
@@ -72,7 +74,12 @@ impl TagPanel {
     }
 
     pub(super) fn is_editing(&self) -> bool {
-        self.open && matches!(self.mode, Mode::Edit { .. })
+        self.open && self.editor_open && matches!(self.mode, Mode::Edit { .. })
+    }
+
+    pub(super) fn editor_visible(&self) -> bool {
+        matches!(self.mode, Mode::Edit { .. })
+            && self.editor_presence.should_render(self.editor_open)
     }
 
     pub(super) fn new(window: &mut Window, cx: &mut Context<Workspace>) -> Self {
@@ -101,6 +108,8 @@ impl TagPanel {
             rename_input,
             open: false,
             mode: Mode::Browse,
+            editor_open: false,
+            editor_presence: crate::ui::MotionPresence::default(),
             creating: false,
             renaming: None,
             coloring: None,
@@ -127,6 +136,7 @@ impl TagPanel {
         self.filter.clear();
         self.open = false;
         self.mode = Mode::Browse;
+        self.editor_open = false;
         self.creating = false;
         self.renaming = None;
         self.coloring = None;
@@ -438,8 +448,13 @@ impl Workspace {
             Mode::Browse => crate::i18n::tags::NEW_TAG_PLACEHOLDER.get(),
             Mode::Recover(_) => crate::i18n::common::SEARCH_ELLIPSIS.get(),
         };
+        let was_edit = matches!(self.tags.mode, Mode::Edit { .. });
         self.tags.open = true;
         self.tags.mode = mode;
+        self.tags.editor_open = matches!(self.tags.mode, Mode::Edit { .. });
+        if !was_edit {
+            self.tags.editor_presence.snap(false);
+        }
         self.tags.creating = false;
         self.tags.renaming = None;
         self.tags.coloring = None;
@@ -532,7 +547,11 @@ impl Workspace {
         } else if self.tags.is_editing() {
             self.tree.focus(window, cx);
         }
-        self.tags.open = false;
+        if matches!(self.tags.mode, Mode::Edit { .. }) {
+            self.tags.editor_open = false;
+        } else {
+            self.tags.open = false;
+        }
         self.tags.creating = false;
         self.tags.renaming = None;
         self.tags.coloring = None;
@@ -1093,20 +1112,48 @@ impl Workspace {
         Some(chips.into_any_element())
     }
 
-    pub(super) fn render_tag_editor(&self, cx: &Context<Self>) -> AnyElement {
-        crate::ui::modal_shell(
-            "tag-editor-backdrop",
-            div()
-                .id("tag-editor-card")
-                .w(px(440.))
-                .max_w_full()
-                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                .on_click(|_, _, cx| cx.stop_propagation())
-                .children(self.render_tag_panel(cx)),
-        )
-        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-        .on_click(cx.listener(|app, _, window, cx| app.close_tag_panel(window, cx)))
-        .into_any_element()
+    pub(super) fn render_tag_editor(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        if !matches!(self.tags.mode, Mode::Edit { .. }) {
+            return Empty.into_any_element();
+        }
+        let open = self.tags.editor_open;
+        if !self.tags.editor_presence.should_render(open) {
+            if !open {
+                self.tags.open = false;
+            }
+            return Empty.into_any_element();
+        }
+        if cx.reduce_motion() {
+            self.tags.editor_presence.snap(open);
+        }
+        let sample = crate::ui::sample_presence(
+            &mut self.tags.editor_presence,
+            open,
+            0,
+            crate::ui::motion::MODAL,
+            window,
+        );
+        if !open && !sample.active && sample.raw <= 0.0 {
+            self.tags.open = false;
+            return Empty.into_any_element();
+        }
+        let card = div()
+            .id("tag-editor-card")
+            .w(px(440.))
+            .max_w_full()
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .on_click(|_, _, cx| cx.stop_propagation())
+            .children(self.render_tag_panel(cx));
+        crate::ui::modal_presence_shell("tag-editor-backdrop", card, open, sample)
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .when(open, |shell| {
+                shell.on_click(cx.listener(|app, _, window, cx| app.close_tag_panel(window, cx)))
+            })
+            .into_any_element()
     }
 
     pub(super) fn render_tag_panel(&self, cx: &Context<Self>) -> Option<AnyElement> {

@@ -270,6 +270,7 @@ pub struct Workspace {
     preferences: Option<Entity<Preferences>>,
     preferences_sub: Option<Subscription>,
     preferences_close_sub: Option<Subscription>,
+    preferences_presence: crate::ui::MotionPresence,
     math: Entity<MathRenderer>,
     show_preferences: bool,
     tags: tags::TagPanel,
@@ -301,6 +302,8 @@ pub struct Workspace {
     last_network_reap: Instant,
     notice: Option<String>,
     notice_until: Option<Instant>,
+    notice_open: bool,
+    notice_presence: crate::ui::MotionPresence,
     focus: FocusHandle,
     close_requested: bool,
     dialogs: Dialogs,
@@ -425,6 +428,7 @@ impl Workspace {
             preferences: None,
             preferences_sub: None,
             preferences_close_sub: None,
+            preferences_presence: crate::ui::MotionPresence::default(),
             math,
             show_preferences: false,
             tags,
@@ -456,6 +460,8 @@ impl Workspace {
             last_network_reap: Instant::now(),
             notice: None,
             notice_until: None,
+            notice_open: false,
+            notice_presence: crate::ui::MotionPresence::default(),
             focus: cx.focus_handle(),
             close_requested: false,
             dialogs: Dialogs::default(),
@@ -667,7 +673,7 @@ impl Workspace {
             self.settings.sidebar_open = false;
             self.suspend_right_panel(cx);
             self.build.set_panel_visibility(BuildPanelVisibility::default());
-            self.notice = None;
+            self.notice_open = false;
             self.notice_until = None;
             if !window.is_fullscreen() {
                 window.toggle_fullscreen();
@@ -739,6 +745,7 @@ impl Workspace {
     fn report(&mut self, error: impl std::fmt::Display, cx: &mut Context<Self>) {
         self.notice = Some(error.to_string());
         self.notice_until = Some(Instant::now() + Duration::from_millis(2000));
+        self.notice_open = true;
         cx.notify();
     }
     fn export_pdf(&mut self, source: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
@@ -844,7 +851,7 @@ impl Workspace {
             .notice_until
             .is_some_and(|deadline| Instant::now() >= deadline)
         {
-            self.notice = None;
+            self.notice_open = false;
             self.notice_until = None;
             cx.notify();
         }
@@ -938,6 +945,17 @@ fn button(id: impl Into<ElementId>, text: impl Into<SharedString>) -> Stateful<D
 
 impl Render for Workspace {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if !self.show_preferences
+            && self.preferences_presence.resting_closed()
+            && self.preferences.is_some()
+        {
+            self.preferences = None;
+            self.preferences_sub = None;
+            self.preferences_close_sub = None;
+        }
+        if !self.notice_open && self.notice_presence.resting_closed() && self.notice.is_some() {
+            self.notice = None;
+        }
         // New sessions follow the active workspace; live shells retain their cwd.
         let directory = self.terminal_directory();
         self.terminal.update(cx, |pane, _| pane.set_directory(directory.clone()));
@@ -1110,9 +1128,9 @@ impl Render for Workspace {
         let log_open = self.build.panel_visibility().logs;
         let log_target_w = self.settings.log_width.clamp(220., 700.);
         let log_progress =
-            crate::ui::sample_drawer("workspace-build-log-motion", log_open, 200, window, cx);
+            crate::ui::sample_drawer("workspace-build-log-motion", log_open, window, cx);
         let log_rendered = log_open || log_progress > 0.001;
-        let log_w = log_target_w * log_progress;
+        let log_w = log_target_w * crate::ui::motion::resize_curve(log_progress);
         let rail_w = if self.zen_mode { 0.0 } else { RAIL_WIDTH };
         let area_width = (f32::from(window.viewport_size().width)
             - rail_w
@@ -2142,46 +2160,8 @@ impl Render for Workspace {
                         })
                 }),
             )
-            .when(self.tags.is_editing(), |app| app.child(self.render_tag_editor(cx)))
-            .when_some(self.notice.clone(), |app, notice| {
-                app.child(
-                    div()
-                        .id("notice-toast")
-                        .absolute()
-                        .bottom(SPACING.section)
-                        .right(SPACING.inset)
-                        .max_w(px(360.))
-                        .flex()
-                        .items_center()
-                        .gap(SPACING.inline)
-                        .pl(SPACING.inset)
-                        .pr(SPACING.inline)
-                        .py(SPACING.stack_tight)
-                        .rounded(px(8.))
-                        .bg(rgb(0xfffaf0))
-                        .border_1()
-                        .border_color(rgb(0xf0dec0))
-                        .shadow_md()
-                        .text_xs()
-                        .text_color(rgb(0x5c4628))
-                        .child(div().flex_1().min_w_0().child(notice))
-                        .child(
-                            crate::ui::control("dismiss-notice", IconName::Close)
-                                .size(px(20.))
-                                .on_click(cx.listener(|app, _, _, cx| {
-                                    app.notice = None;
-                                    app.notice_until = None;
-                                    cx.notify();
-                                })),
-                        )
-                        .with_animation(
-                            "notice-toast-in",
-                            Animation::new(Duration::from_millis(140))
-                                .with_easing(ease_out_quint()),
-                            |toast, t| toast.opacity(t),
-                        ),
-                )
-            })
+            .when(self.tags.editor_visible(), |app| app.child(self.render_tag_editor(window, cx)))
+            .children(self.render_notice(window, cx))
             .when(
                 self.zen_mode
                     && !right_panel_visible
@@ -2223,54 +2203,13 @@ impl Render for Workspace {
                     )
                 },
             );
-        app = app.children(self.render_name_dialog(cx));
-        if self.show_preferences
-            && let Some(preferences) = self.preferences.clone()
-        {
-            let palette = crate::theme::palette();
-            let card = div()
-                .id("preferences-modal-card")
-                .w(px(960.))
-                .h(px(708.))
-                .max_w(relative(0.86))
-                .max_h(relative(0.84))
-                .rounded(px(16.))
-                .border_1()
-                .border_color(palette.card_border())
-                .shadow(palette.modal_shadow())
-                .bg(rgb(palette.background))
-                .flex()
-                .flex_col()
-                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                .child(
-                    div()
-                        .id("preferences-content")
-                        .flex_1()
-                        .min_h_0()
-                        .min_w_0()
-                        .rounded(px(15.))
-                        .child(preferences),
-                );
-            app = app.child(
-                deferred(
-                    crate::ui::modal_shell("preferences-overlay", card)
-                        .on_mouse_down(
-                            MouseButton::Left,
-                            cx.listener(|app, _, _, cx| {
-                                app.close_preferences();
-                                cx.notify();
-                            }),
-                        )
-                        .on_scroll(|_, _, cx| cx.stop_propagation()),
-                )
-                .with_priority(10),
-            );
-        }
-        app.children(self.render_project_menu_popover(cx))
-            .when_some(self.render_dialog(cx), |app, dialog| {
+        app = app.children(self.render_name_dialog(window, cx));
+        app = app.children(self.render_preferences_overlay(window, cx));
+        app.children(self.render_project_menu_popover(window, cx))
+            .when_some(self.render_dialog(window, cx), |app, dialog| {
                 app.child(deferred(dialog).with_priority(10))
             })
-            .when_some(self.render_canvas_target_picker(cx), |app, picker| {
+            .when_some(self.render_canvas_target_picker(window, cx), |app, picker| {
                 app.child(deferred(picker).with_priority(10))
             })
             .when_some(self.image_lightbox.as_ref(), |app, (lightbox, _)| {
@@ -2280,6 +2219,121 @@ impl Render for Workspace {
 }
 
 impl Workspace {
+    fn render_preferences_overlay(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        let open = self.show_preferences;
+        if !self.preferences_presence.should_render(open) {
+            return None;
+        }
+        let preferences = self.preferences.clone()?;
+        if cx.reduce_motion() {
+            self.preferences_presence.snap(open);
+        }
+        let sample = crate::ui::sample_presence(
+            &mut self.preferences_presence,
+            open,
+            0,
+            crate::ui::motion::LARGE_MODAL,
+            window,
+        );
+        let palette = crate::theme::palette();
+        let card = div()
+            .id("preferences-modal-card")
+            .w(px(960.))
+            .h(px(708.))
+            .max_w(relative(0.86))
+            .max_h(relative(0.84))
+            .rounded(px(16.))
+            .border_1()
+            .border_color(palette.card_border())
+            .shadow(palette.modal_shadow())
+            .bg(rgb(palette.background))
+            .flex()
+            .flex_col()
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .child(
+                div()
+                    .id("preferences-content")
+                    .flex_1()
+                    .min_h_0()
+                    .min_w_0()
+                    .rounded(px(15.))
+                    .child(preferences),
+            );
+        let shell = crate::ui::modal_presence_shell("preferences-overlay", card, open, sample)
+            .on_scroll(|_, _, cx| cx.stop_propagation())
+            .when(open, |shell| {
+                shell.on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(|app, _, _, cx| {
+                        app.close_preferences();
+                        cx.notify();
+                    }),
+                )
+            });
+        Some(deferred(shell).with_priority(10).into_any_element())
+    }
+
+    fn render_notice(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let open = self.notice_open;
+        let notice = self.notice.clone()?;
+        if !self.notice_presence.should_render(open) {
+            return None;
+        }
+        if cx.reduce_motion() {
+            self.notice_presence.snap(open);
+        }
+        let sample = crate::ui::sample_presence(
+            &mut self.notice_presence,
+            open,
+            0,
+            crate::ui::motion::TOAST,
+            window,
+        );
+        if !open && !sample.active && sample.raw <= 0.0 {
+            return None;
+        }
+        let rise = 12.0 * (1.0 - sample.geometry);
+        Some(
+            div()
+                .id("notice-toast")
+                .absolute()
+                .bottom(SPACING.section - px(rise))
+                .right(SPACING.inset - px(rise))
+                .max_w(px(360.))
+                .flex()
+                .items_center()
+                .gap(SPACING.inline)
+                .pl(SPACING.inset)
+                .pr(SPACING.inline)
+                .py(SPACING.stack_tight)
+                .rounded(px(8.))
+                .bg(rgb(0xfffaf0))
+                .border_1()
+                .border_color(rgb(0xf0dec0))
+                .shadow_md()
+                .text_xs()
+                .text_color(rgb(0x5c4628))
+                .opacity(sample.opacity)
+                .child(div().flex_1().min_w_0().child(notice))
+                .child(
+                    crate::ui::control("dismiss-notice", IconName::Close)
+                        .size(px(20.))
+                        .when(open, |control| {
+                            control.on_click(cx.listener(|app, _, _, cx| {
+                                app.notice_open = false;
+                                app.notice_until = None;
+                                cx.notify();
+                            }))
+                        }),
+                )
+                .into_any_element(),
+        )
+    }
+
     fn show_lightbox(
         &mut self,
         lightbox: Entity<crate::image::ImageLightbox>,

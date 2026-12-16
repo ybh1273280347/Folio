@@ -98,6 +98,8 @@ pub(super) struct Documents {
     tabs: Vec<String>,
     recent_tabs: Vec<String>,
     active: String,
+    tab_direction: f32,
+    tab_anim_gen: u64,
     reading_panes: Vec<String>,
     reading_pane_initial_widths: BTreeMap<String, f32>,
     focused_markdown: Option<String>,
@@ -115,6 +117,8 @@ pub(super) struct Documents {
     active_canvas_backlinks: Vec<crate::canvas::CanvasBacklink>,
     active_markdown_backlinks: Vec<crate::markdown::links::MarkdownBacklink>,
     pending_canvas_insert: Option<PendingCanvasInsert>,
+    canvas_picker_open: bool,
+    canvas_picker_presence: crate::ui::MotionPresence,
     source_version: u64,
     document_watch: DocumentWatch,
     canvas_links_indexed: bool,
@@ -191,7 +195,9 @@ impl Documents {
     }
 
     pub(super) fn clear_pending_canvas_insert(&mut self) {
-        self.pending_canvas_insert = None;
+        if self.pending_canvas_insert.is_some() {
+            self.canvas_picker_open = false;
+        }
     }
 
     pub(super) fn open_buffers(&self) -> impl Iterator<Item = (&str, &DocumentBuffer)> {
@@ -1788,9 +1794,23 @@ impl Workspace {
         true
     }
 
+    fn record_tab_switch(&mut self, next: &str) {
+        if self.documents.active == next {
+            return;
+        }
+        let old = self.documents.tabs.iter().position(|p| p == &self.documents.active);
+        let new = self.documents.tabs.iter().position(|p| p == next);
+        self.documents.tab_direction = match (old, new) {
+            (Some(old), Some(new)) if new < old => -1.0,
+            _ => 1.0,
+        };
+        self.documents.tab_anim_gen = self.documents.tab_anim_gen.wrapping_add(1);
+    }
+
     pub(super) fn select_tab_from_tree(&mut self, path: &str, focus_editor: bool, window: &mut Window, cx: &mut Context<Self>) {
         self.graph.dismiss();
         self.database.dismiss();
+        self.record_tab_switch(path);
         self.documents.active = path.to_owned();
         self.documents.touch_recent_tab(path);
         self.sync_graph_active_document(path, cx);
@@ -1818,6 +1838,7 @@ impl Workspace {
         self.graph.dismiss();
         self.database.dismiss();
         self.documents.clear_reading_focus();
+        self.record_tab_switch(path);
         self.documents.active = path.to_owned();
         self.documents.touch_recent_tab(path);
         self.sync_graph_active_document(path, cx);

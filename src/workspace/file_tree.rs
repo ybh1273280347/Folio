@@ -87,6 +87,8 @@ pub(super) struct FileTree {
     file_tree_focus: FocusHandle,
     file_scroll: ScrollHandle,
     name_action: Option<NameAction>,
+    name_dialog_active: bool,
+    name_dialog_presence: crate::ui::MotionPresence,
     name_input: Entity<InputState>,
 }
 
@@ -94,7 +96,7 @@ impl FileTree {
     pub(super) fn new(window: &mut Window, cx: &mut Context<Workspace>) -> Self {
         let name_input = cx.new(|cx| InputState::new(window, cx));
         cx.subscribe_in(&name_input, window, |app, _, event: &InputEvent, window, cx| {
-            if matches!(event, InputEvent::PressEnter { .. }) && app.tree.name_action.is_some() {
+            if matches!(event, InputEvent::PressEnter { .. }) && app.tree.name_dialog_active {
                 if let Err(error) = app.apply_name(window, cx) {
                     app.report(error, cx);
                 }
@@ -133,6 +135,8 @@ impl FileTree {
             file_tree_focus: cx.focus_handle(),
             file_scroll: ScrollHandle::new(),
             name_action: None,
+            name_dialog_active: false,
+            name_dialog_presence: crate::ui::MotionPresence::default(),
             name_input,
         }
     }
@@ -166,18 +170,18 @@ impl FileTree {
     }
 
     pub(super) fn is_peek_locked(&self, window: &Window, cx: &App) -> bool {
-        self.name_action.is_some()
+        self.name_dialog_active
             || self.tree_drag.is_some()
             || (self.searching && self.search_input.read(cx).focus_handle(cx).is_focused(window))
             || (cx.has_active_drag() && self.dragging_tree_item.load(Ordering::Relaxed))
     }
 
     pub(super) fn name_dialog_open(&self) -> bool {
-        self.name_action.is_some()
+        self.name_dialog_active
     }
 
     pub(super) fn dismiss_overlays(&mut self) {
-        self.name_action = None;
+        self.name_dialog_active = false;
         self.searching = false;
     }
 
@@ -365,7 +369,33 @@ impl Workspace {
         });
     }
 
-    pub(super) fn render_name_dialog(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+    pub(super) fn render_name_dialog(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        let open = self.tree.name_dialog_active;
+        if self.tree.name_action.is_none() {
+            return None;
+        }
+        if !self.tree.name_dialog_presence.should_render(open) {
+            self.tree.name_action = None;
+            return None;
+        }
+        if cx.reduce_motion() {
+            self.tree.name_dialog_presence.snap(open);
+        }
+        let sample = crate::ui::sample_presence(
+            &mut self.tree.name_dialog_presence,
+            open,
+            0,
+            crate::ui::motion::MODAL,
+            window,
+        );
+        if !open && !sample.active && sample.raw <= 0.0 {
+            self.tree.name_action = None;
+            return None;
+        }
         let action = self.tree.name_action.as_ref()?;
         let title = match action {
             NameAction::CreateFolder => crate::i18n::workspace::MODAL_CREATE_FOLDER.get(),
@@ -392,11 +422,12 @@ impl Workspace {
                     .justify_between()
                     .child(div().font_semibold().text_color(gpui_kit::rgb(palette.text)).child(title))
                     .child(
-                        crate::ui::control("close-name-dialog", IconName::Close)
-                            .on_click(cx.listener(|app, _, _, cx| {
-                                app.tree.name_action = None;
+                        crate::ui::control("close-name-dialog", IconName::Close).when(open, |control| {
+                            control.on_click(cx.listener(|app, _, _, cx| {
+                                app.tree.name_dialog_active = false;
                                 cx.notify();
-                            })),
+                            }))
+                        }),
                     ),
             )
             .child(crate::ui::TextField::new(&self.tree.name_input))
@@ -407,10 +438,12 @@ impl Workspace {
                     .gap(SPACING.stack)
                     .child(
                         crate::ui::button_secondary("cancel-name", crate::i18n::common::CANCEL.get())
-                            .on_click(cx.listener(|app, _, _, cx| {
-                                app.tree.name_action = None;
-                                cx.notify();
-                            })),
+                            .when(open, |button| {
+                                button.on_click(cx.listener(|app, _, _, cx| {
+                                    app.tree.name_dialog_active = false;
+                                    cx.notify();
+                                }))
+                            }),
                     )
                     .child(
                         crate::ui::button_primary("apply-name", crate::i18n::common::CONFIRM.get()).on_click(
@@ -422,7 +455,10 @@ impl Workspace {
                         ),
                     ),
             );
-        Some(crate::ui::modal_shell("name-dialog-backdrop", card).into_any_element())
+        Some(
+            crate::ui::modal_presence_shell("name-dialog-backdrop", card, open, sample)
+                .into_any_element(),
+        )
     }
 
     pub(super) fn start_rename_project(
@@ -443,6 +479,7 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         self.tree.name_action = Some(action);
+        self.tree.name_dialog_active = true;
         self.tree.name_input.update(cx, |input, cx| {
             input.set_value(value.to_owned(), window, cx);
         });
@@ -965,7 +1002,7 @@ impl Workspace {
             }
         }
         self.remember_session()?;
-        self.tree.name_action = None;
+        self.tree.name_dialog_active = false;
         cx.notify();
         Ok(())
     }
