@@ -112,7 +112,9 @@ pub fn block_code_style(settings: &crate::model::AppSettings, body_size: Pixels)
 }
 
 pub fn markdown_table_style() -> StyleRefinement {
-    StyleRefinement::default().rounded(MD_BLOCK_RADIUS)
+    let mut style = StyleRefinement::default().rounded(MD_BLOCK_RADIUS);
+    style.overflow.x = Some(gpui_kit::Overflow::Scroll);
+    style
 }
 
 pub const MD_LINE_HEIGHT_RATIO: f32 = 1.82;
