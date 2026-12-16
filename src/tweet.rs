@@ -25,6 +25,7 @@ use sha2::{Digest, Sha256};
 
 use crate::http::{self, RequestOptions};
 use crate::theme::color as rgb;
+use crate::ui::SPACING;
 
 const MAX_JSON_BYTES: usize = 256 * 1024;
 const MAX_IMAGE_BYTES: usize = 6 * 1024 * 1024;
@@ -965,12 +966,12 @@ impl TweetRenderer {
             .flex()
             .items_center()
             .justify_between()
-            .gap(px(10.))
+            .gap(SPACING.stack)
             .child(
                 div()
                     .flex()
                     .items_center()
-                    .gap(px(10.))
+                    .gap(SPACING.inline)
                     .min_w_0()
                     .child(avatar_el)
                     .child(
@@ -982,7 +983,7 @@ impl TweetRenderer {
                                 div()
                                     .flex()
                                     .items_center()
-                                    .gap(px(4.))
+                                    .gap(SPACING.inline_tight)
                                     .child(
                                         div()
                                             .truncate()
@@ -1030,7 +1031,7 @@ impl TweetRenderer {
             div()
                 .flex()
                 .flex_col()
-                .gap(px(4.))
+                .gap(SPACING.inline_tight)
                 .child(
                     div()
                         .text_size(px(13.))
@@ -1065,7 +1066,7 @@ impl TweetRenderer {
                 .w_full()
                 .flex()
                 .flex_col()
-                .gap(px(10.))
+                .gap(SPACING.stack)
                 .children(paragraphs)
                 .into_any_element()
         };
@@ -1100,24 +1101,24 @@ impl TweetRenderer {
         let copy_url_for_footer = url_copy.clone();
         let footer = div()
             .w_full()
-            .pt(px(10.))
+            .pt(SPACING.stack)
             .border_t_1()
             .border_color(palette.card_border())
             .flex()
             .items_center()
             .justify_between()
-            .gap(px(12.))
+            .gap(SPACING.stack)
             .child(
                 div()
                     .flex()
                     .items_center()
-                    .gap(px(18.))
+                    .gap(SPACING.group_tight)
                     .when_some(display.likes, |el, likes| {
                         el.child(
                             div()
                                 .flex()
                                 .items_center()
-                                .gap(px(5.))
+                                .gap(SPACING.inline)
                                 .child(
                                     svg()
                                         .path("icons/folio-heart.svg")
@@ -1139,7 +1140,7 @@ impl TweetRenderer {
                             div()
                                 .flex()
                                 .items_center()
-                                .gap(px(5.))
+                                .gap(SPACING.inline)
                                 .child(
                                     svg()
                                         .path("icons/folio-reply.svg")
@@ -1162,9 +1163,9 @@ impl TweetRenderer {
                                 .id(("tweet-copy-link", block.as_u64() as usize))
                                 .flex()
                                 .items_center()
-                                .gap(px(4.))
-                                .px(px(6.))
-                                .py(px(2.))
+                                .gap(SPACING.inline_tight)
+                                .px(SPACING.inset_compact)
+                                .py(SPACING.inline_tight)
                                 .rounded(px(5.))
                                 .cursor_pointer()
                                 .hover(|s| s.bg(rgb(palette.hover)))
@@ -1200,9 +1201,9 @@ impl TweetRenderer {
                 .right(px(42.))
                 .flex()
                 .items_center()
-                .gap(px(2.))
-                .px(px(3.))
-                .py(px(2.))
+                .gap(SPACING.inline_tight)
+                .px(SPACING.inline_tight)
+                .py(SPACING.inline_tight)
                 .rounded(px(6.))
                 .bg(rgb(palette.surface).opacity(0.92))
                 .border_1()
@@ -1254,14 +1255,14 @@ impl TweetRenderer {
                     .relative()
                     .w_full()
                     .max_w(px(520.))
-                    .p(px(16.))
+                    .p(SPACING.inset_surface)
                     .rounded(px(12.))
                     .border_1()
                     .border_color(palette.card_border())
                     .bg(rgb(palette.surface))
                     .flex()
                     .flex_col()
-                    .gap(px(12.))
+                    .gap(SPACING.stack)
                     .when(interactive, |el| {
                         el.cursor_pointer()
                             .on_mouse_down(MouseButton::Left, move |event, _, cx| {
