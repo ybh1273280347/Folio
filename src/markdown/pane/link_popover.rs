@@ -1,5 +1,6 @@
 use super::*;
 use crate::markdown::links::{MarkdownLinkTarget, classify_markdown_link};
+use crate::ui::SPACING;
 use gpui_kit::base::text::TextView;
 use std::time::{Duration, SystemTime};
 
@@ -786,7 +787,7 @@ impl MarkdownPane {
                 let body_font = crate::ui::sans_font(&self.settings.markdown_font);
                 let body_el = if body.is_empty() {
                     div()
-                        .py_6()
+                        .py(SPACING.group)
                         .text_xs()
                         .text_color(gpui_kit::rgb(palette.muted))
                         .child(crate::i18n::markdown::LINK_PREVIEW_EMPTY.get())
@@ -827,7 +828,7 @@ impl MarkdownPane {
                         .when(*truncated, |el| {
                             el.child(
                                 div()
-                                    .pt_2()
+                                    .pt(SPACING.stack_tight)
                                     .text_xs()
                                     .text_color(gpui_kit::rgb(palette.muted))
                                     .child("…"),
@@ -910,14 +911,14 @@ impl MarkdownPane {
                     .flex_col()
                     .child(
                         div()
-                            .px(px(18.))
-                            .py(px(11.))
+                            .px(SPACING.inset_surface)
+                            .py(SPACING.stack)
                             .border_b_1()
                             .border_color(divider_color)
                             .flex()
                             .items_center()
                             .justify_between()
-                            .gap_2()
+                            .gap(SPACING.inline)
                             .child(
                                 div()
                                     .id("md-link-preview-title")
@@ -925,7 +926,7 @@ impl MarkdownPane {
                                     .min_w_0()
                                     .flex()
                                     .items_center()
-                                    .gap_2()
+                                    .gap(SPACING.inline)
                                     .cursor_pointer()
                                     .text_color(gpui_kit::rgb(palette.muted))
                                     .hover(move |s| s.text_color(gpui_kit::rgb(palette.accent)))
@@ -955,7 +956,7 @@ impl MarkdownPane {
                                 div()
                                     .flex()
                                     .items_center()
-                                    .gap_1()
+                                    .gap(SPACING.inline_tight)
                                     .child(copy_btn)
                                     .child(edit_btn)
                                     .child(open_btn),
@@ -975,10 +976,10 @@ impl MarkdownPane {
                                     .on_scroll(cx.listener(|_, _: &ScrollEvent, _, cx| {
                                         cx.notify();
                                     }))
-                                    .pl(px(22.))
-                                    .pr(px(24.))
-                                    .pt(px(16.))
-                                    .pb(px(22.))
+                                    .pl(SPACING.group)
+                                    .pr(SPACING.group)
+                                    .pt(SPACING.inset_surface)
+                                    .pb(SPACING.group)
                                     .child(body_el),
                             )
                             .child(crate::ui::scrollbar_vertical(&self.link_preview_scroll))
@@ -1029,7 +1030,7 @@ impl MarkdownPane {
                 let body_font = crate::ui::sans_font(&self.settings.markdown_font);
                 let body_el = if body.trim().is_empty() {
                     div()
-                        .py_2()
+                        .py(SPACING.stack_tight)
                         .text_size(body_size)
                         .text_color(gpui_kit::rgb(palette.muted))
                         .child("脚注暂无内容")
@@ -1106,21 +1107,21 @@ impl MarkdownPane {
                     .flex_col()
                     .child(
                         div()
-                            .px(px(10.))
-                            .py(px(5.))
+                            .px(SPACING.inset_compact)
+                            .py(SPACING.inline_tight)
                             .border_b_1()
                             .border_color(Hsla::from(gpui_kit::rgb(palette.border)).alpha(0.48))
                             .flex()
                             .items_center()
                             .justify_between()
-                            .gap_1p5()
+                            .gap(SPACING.inline)
                             .child(
                                 div()
                                     .flex_1()
                                     .min_w_0()
                                     .flex()
                                     .items_center()
-                                    .gap_1p5()
+                                    .gap(SPACING.inline)
                                     .text_color(gpui_kit::rgb(palette.muted))
                                     .child(crate::ui::icon(IconName::NotebookPen).size(px(12.)))
                                     .child(
@@ -1136,7 +1137,7 @@ impl MarkdownPane {
                                 div()
                                     .flex()
                                     .items_center()
-                                    .gap_0p5()
+                                    .gap(SPACING.inline_tight)
                                     .child(
                                         icon_btn(
                                             "md-footnote-hover-copy",
@@ -1186,10 +1187,10 @@ impl MarkdownPane {
                                     .on_scroll(cx.listener(|_, _: &ScrollEvent, _, cx| {
                                         cx.notify();
                                     }))
-                                    .pl(px(10.))
-                                    .pr(px(12.))
-                                    .pt(px(7.))
-                                    .pb(px(9.))
+                                    .pl(SPACING.inset)
+                                    .pr(SPACING.inset)
+                                    .pt(SPACING.stack_tight)
+                                    .pb(SPACING.stack)
                                     .child(body_el),
                             )
                             .child(crate::ui::scrollbar_vertical(&self.link_preview_scroll)),
@@ -1209,11 +1210,11 @@ impl MarkdownPane {
                         pane.set_link_card_hovered(*hovered, cx);
                     }))
                     .max_w(card_w)
-                    .px_3()
-                    .py_1p5()
+                    .px(SPACING.inset)
+                    .py(SPACING.stack_tight)
                     .flex()
                     .items_center()
-                    .gap_2()
+                    .gap(SPACING.inline)
                     .child(
                         div()
                             .size(px(20.))
@@ -1242,7 +1243,7 @@ impl MarkdownPane {
                         div()
                             .flex()
                             .items_center()
-                            .gap_0p5()
+                            .gap(SPACING.inline_tight)
                             .flex_shrink_0()
                             .child(copy_btn)
                             .child(edit_btn)
@@ -1260,8 +1261,8 @@ impl MarkdownPane {
             .id("md-link-hover-bridge")
             .absolute()
             .left(rel_x)
-            .when(!place_above, |el| el.top(top_y).pt(px(4.)))
-            .when(place_above, |el| el.bottom(anchor_bottom).pb(px(4.)))
+            .when(!place_above, |el| el.top(top_y).pt(SPACING.inline_tight))
+            .when(place_above, |el| el.bottom(anchor_bottom).pb(SPACING.inline_tight))
             .on_hover(cx.listener(|pane, hovered: &bool, _, cx| {
                 pane.set_link_bridge_hovered(*hovered, cx);
             }))
@@ -1289,15 +1290,19 @@ impl MarkdownPane {
         let est_h = px(208.);
 
         let rel_x = (session.anchor_bounds.origin.x - pane_origin.x)
-            .max(px(16.))
-            .min((pane_size.width - card_w - px(16.)).max(px(16.)));
-        let below_y = session.anchor_bounds.bottom() - pane_origin.y + px(6.);
-        let above_y = session.anchor_bounds.top() - pane_origin.y - est_h - px(6.);
-        let place_above = below_y + est_h + px(12.) > pane_size.height && above_y >= px(12.);
+            .max(SPACING.inset_surface)
+            .min(
+                (pane_size.width - card_w - SPACING.inset_surface)
+                    .max(SPACING.inset_surface),
+            );
+        let below_y = session.anchor_bounds.bottom() - pane_origin.y + SPACING.stack_tight;
+        let above_y = session.anchor_bounds.top() - pane_origin.y - est_h - SPACING.stack_tight;
+        let place_above =
+            below_y + est_h + SPACING.inset > pane_size.height && above_y >= SPACING.inset;
         let top_y = if place_above {
-            above_y.max(px(12.))
+            above_y.max(SPACING.inset)
         } else {
-            below_y.max(px(12.))
+            below_y.max(SPACING.inset)
         };
         let direction = if place_above {
             crate::ui::PopoverDirection::Up
@@ -1308,15 +1313,15 @@ impl MarkdownPane {
         let is_existing = session.is_existing_link;
         let card = crate::ui::popover_card("md-link-edit-card")
             .w(card_w)
-            .p_3()
+            .p(SPACING.inset)
             .flex()
             .flex_col()
-            .gap_2p5()
+            .gap(SPACING.stack)
             .child(
                 div()
                     .flex()
                     .flex_col()
-                    .gap_1()
+                    .gap(SPACING.inline_tight)
                     .child(
                         div()
                             .text_xs()
@@ -1330,7 +1335,7 @@ impl MarkdownPane {
                 div()
                     .flex()
                     .flex_col()
-                    .gap_1()
+                    .gap(SPACING.inline_tight)
                     .child(
                         div()
                             .text_xs()
@@ -1342,16 +1347,16 @@ impl MarkdownPane {
             )
             .child(
                 div()
-                    .pt_1()
+                    .pt(SPACING.inline_tight)
                     .flex()
                     .items_center()
                     .justify_between()
-                    .gap_2()
+                    .gap(SPACING.inline)
                     .child(if is_existing {
                         div()
                             .id("md-link-edit-remove")
-                            .px_1p5()
-                            .py_1()
+                            .px(SPACING.inset_compact)
+                            .py(SPACING.inline_tight)
                             .rounded(px(6.))
                             .cursor_pointer()
                             .text_xs()
@@ -1372,7 +1377,7 @@ impl MarkdownPane {
                         div()
                             .flex()
                             .items_center()
-                            .gap_1p5()
+                            .gap(SPACING.inline)
                             .child(
                                 crate::ui::button_secondary(
                                     "md-link-edit-cancel",
@@ -1428,12 +1433,20 @@ impl MarkdownPane {
         let card_w = px(380.);
         let est_h = px(330.);
         let rel_x = (session.anchor_bounds.origin.x - pane_origin.x)
-            .max(px(16.))
-            .min((pane_size.width - card_w - px(16.)).max(px(16.)));
-        let below_y = session.anchor_bounds.bottom() - pane_origin.y + px(6.);
-        let above_y = session.anchor_bounds.top() - pane_origin.y - est_h - px(6.);
-        let place_above = below_y + est_h + px(12.) > pane_size.height && above_y >= px(12.);
-        let top_y = if place_above { above_y.max(px(12.)) } else { below_y.max(px(12.)) };
+            .max(SPACING.inset_surface)
+            .min(
+                (pane_size.width - card_w - SPACING.inset_surface)
+                    .max(SPACING.inset_surface),
+            );
+        let below_y = session.anchor_bounds.bottom() - pane_origin.y + SPACING.stack_tight;
+        let above_y = session.anchor_bounds.top() - pane_origin.y - est_h - SPACING.stack_tight;
+        let place_above =
+            below_y + est_h + SPACING.inset > pane_size.height && above_y >= SPACING.inset;
+        let top_y = if place_above {
+            above_y.max(SPACING.inset)
+        } else {
+            below_y.max(SPACING.inset)
+        };
         let direction = if place_above {
             crate::ui::PopoverDirection::Up
         } else {
@@ -1441,15 +1454,15 @@ impl MarkdownPane {
         };
         let card = crate::ui::popover_card("md-footnote-edit-card")
             .w(card_w)
-            .p_3()
+            .p(SPACING.inset)
             .flex()
             .flex_col()
-            .gap_2p5()
+            .gap(SPACING.stack)
             .child(
                 div()
                     .flex()
                     .items_center()
-                    .gap_2()
+                    .gap(SPACING.inline)
                     .child(crate::ui::icon(IconName::NotebookPen).size(px(14.)))
                     .child(
                         div()
@@ -1463,7 +1476,7 @@ impl MarkdownPane {
                 div()
                     .flex()
                     .flex_col()
-                    .gap_1()
+                    .gap(SPACING.inline_tight)
                     .child(
                         div()
                             .text_xs()
@@ -1477,7 +1490,7 @@ impl MarkdownPane {
                 div()
                     .flex()
                     .flex_col()
-                    .gap_1()
+                    .gap(SPACING.inline_tight)
                     .child(
                         div()
                             .text_xs()
@@ -1495,7 +1508,7 @@ impl MarkdownPane {
                 div()
                     .flex()
                     .justify_end()
-                    .gap_1p5()
+                    .gap(SPACING.inline)
                     .child(
                         crate::ui::button_secondary("md-footnote-edit-cancel", crate::i18n::common::CANCEL.get())
                             .on_click(cx.listener(|pane, _, window, cx| {

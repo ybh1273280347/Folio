@@ -1,6 +1,7 @@
 //! Shared Markdown outline panel: heading sanitization, collapsible tree,
 //! active-section tracking, and smooth left-side docked / narrow-overlay layout.
 use super::{MarkdownPane, OutlineHeading};
+use crate::ui::SPACING;
 use gpui_kit::{
     assets::IconName,
     base::{Scrollbar, ScrollbarMode, StyledExt},
@@ -553,10 +554,10 @@ fn render_panel_body(
 
     let header = div()
         .flex_shrink_0()
-        .pt(px(10.))
-        .pb(px(8.))
-        .pl(px(12.))
-        .pr(px(12.))
+        .pt(SPACING.stack)
+        .pb(SPACING.stack_tight)
+        .pl(SPACING.inset)
+        .pr(SPACING.inset)
         .flex()
         .items_center()
         .justify_between()
@@ -565,9 +566,9 @@ fn render_panel_body(
                 .id("md-outline-header-toggle")
                 .flex()
                 .items_center()
-                .gap(px(4.))
-                .py(px(2.))
-                .px(px(4.))
+                .gap(SPACING.inline_tight)
+                .py(SPACING.inline_tight)
+                .px(SPACING.inline_tight)
                 .rounded(px(4.))
                 .text_size(px(12.))
                 .font_medium()
@@ -600,8 +601,8 @@ fn render_panel_body(
 
     let list_content = if tree.is_empty() {
         div()
-            .px_2()
-            .py_3()
+            .px(SPACING.inline)
+            .py(SPACING.stack)
             .text_size(px(12.5))
             .text_color(colors.header_text)
             .child(crate::i18n::markdown::OUTLINE_EMPTY.get())
@@ -610,7 +611,7 @@ fn render_panel_body(
         div()
             .w_full()
             .min_w_0()
-            .ml(px(4.))
+            .ml(SPACING.inline_tight)
             .pl(px(1.))
             .border_l_1()
             .border_color(colors.guide_line)
@@ -639,9 +640,9 @@ fn render_panel_body(
                 .overflow_y_scroll()
                 .track_scroll(&pane.outline_scroll)
                 .on_scroll(|_, _, cx| cx.stop_propagation())
-                .pl(px(16.))
-                .pr(px(12.))
-                .pb(px(28.))
+                .pl(SPACING.inset_surface)
+                .pr(SPACING.inset)
+                .pb(SPACING.section)
                 .child(list_content),
         )
         .child(
@@ -711,8 +712,12 @@ fn render_nodes(
     window: &mut Window,
     cx: &mut Context<MarkdownPane>,
 ) -> Div {
-    let list_gap = if depth == 0 { px(4.) } else { px(2.) };
-    let mut list = div().flex().flex_col().gap(list_gap).w_full().min_w_0();
+    let mut list = div()
+        .flex()
+        .flex_col()
+        .gap(SPACING.inline_tight)
+        .w_full()
+        .min_w_0();
 
     for node in nodes {
         let index = node.index;
@@ -834,8 +839,8 @@ fn render_nodes(
             let child_group = div()
                 .ml(px(guide_ml))
                 .pl(px(guide_pl))
-                .mt(px(2.))
-                .mb(px(4.))
+                .mt(SPACING.inline_tight)
+                .mb(SPACING.inline_tight)
                 .border_l_1()
                 .border_color(colors.guide_line)
                 .child(render_nodes(
@@ -1035,10 +1040,10 @@ pub(super) fn render_peek(
             .id("md-outline-peek-overlay")
             .absolute()
             .top_0()
-            .bottom(px(12.))
-            .left(px(8. + slide))
+            .bottom(SPACING.inset)
+            .left(px(f32::from(SPACING.inline) + slide))
             .w(px(width))
-            .pt(px(6.))
+            .pt(SPACING.stack_tight)
             .opacity(peek_progress)
             .on_hover(cx.listener(|pane, hovered, _, cx| {
                 pane.on_outline_peek_bridge_hover(*hovered, cx);
