@@ -123,7 +123,7 @@ impl SettingsChanged {
             math_scale, inline_math_scale, math_font, line_width_limited, markdown_line_height,
             internal_link_open_target, tool_execution_view, show_line_numbers, smooth_caret,
             terminal.shell, terminal.args, terminal.font_family, terminal.font_size, terminal.panel_width,
-            translate, ai, rag, keybindings, extra_text_extensions,
+            translate, ai, rag, keybindings,
         );
         merged
     }
@@ -197,7 +197,6 @@ pub struct Preferences {
     pub(super) background_image_error: Option<String>,
     pub(super) theme_name: Entity<InputState>,
     pub(super) theme_colors: Vec<(ColorRole, Entity<ColorPickerState>)>,
-    pub(super) extra_text_extensions: Entity<InputState>,
     pub(super) terminal_shell: Entity<InputState>,
     pub(super) terminal_args: Entity<TextareaState>,
     pub(super) terminal_font_family: Entity<SelectState<SearchableVec<String>>>,
@@ -307,26 +306,6 @@ impl Preferences {
                 (role, picker)
             })
             .collect();
-
-        let extra_text_extensions = cx.new(|cx| {
-            InputState::new(window, cx).placeholder(p::EXTRA_TEXT_EXTENSIONS_PLACEHOLDER.get())
-        });
-        if !settings.extra_text_extensions.is_empty() {
-            let formatted = crate::files::format_extra_text_extensions(&settings.extra_text_extensions);
-            extra_text_extensions.update(cx, |input, cx| {
-                input.set_value(formatted, window, cx);
-            });
-        }
-        cx.subscribe(&extra_text_extensions, |panel, state, event: &InputEvent, cx| {
-            if matches!(event, InputEvent::Change) {
-                let parsed = crate::files::parse_extra_text_extensions(&state.read(cx).value());
-                if panel.settings.extra_text_extensions != parsed {
-                    panel.settings.extra_text_extensions = parsed;
-                    panel.changed(cx);
-                }
-            }
-        })
-        .detach();
 
         let terminal_shell = cx.new(|cx| {
             InputState::new(window, cx).placeholder(p::TERMINAL_SHELL_PLACEHOLDER.get())
@@ -771,7 +750,6 @@ impl Preferences {
             background_image_error: None,
             theme_name,
             theme_colors,
-            extra_text_extensions,
             terminal_shell,
             terminal_args,
             terminal_font_family,
@@ -912,15 +890,6 @@ impl Preferences {
                 });
             }
         }
-        let current_extra =
-            crate::files::parse_extra_text_extensions(&self.extra_text_extensions.read(cx).value());
-        if current_extra != settings.extra_text_extensions {
-            let formatted =
-                crate::files::format_extra_text_extensions(&settings.extra_text_extensions);
-            self.extra_text_extensions.update(cx, |input, cx| {
-                input.set_value(formatted, window, cx);
-            });
-        }
         self.terminal_shell.update(cx, |input, cx| {
             input.set_value(settings.terminal.shell.clone(), window, cx);
         });
@@ -990,9 +959,6 @@ impl Preferences {
         });
         self.theme_name.update(cx, |input, cx| {
             input.set_placeholder(p::THEME_NAME_PLACEHOLDER.get(), window, cx);
-        });
-        self.extra_text_extensions.update(cx, |input, cx| {
-            input.set_placeholder(p::EXTRA_TEXT_EXTENSIONS_PLACEHOLDER.get(), window, cx);
         });
         self.terminal_shell.update(cx, |input, cx| {
             input.set_placeholder(p::TERMINAL_SHELL_PLACEHOLDER.get(), window, cx);
@@ -1116,7 +1082,6 @@ impl Preferences {
             PreferencesTab::General => {
                 s.locale != d.locale
                     || s.internal_link_open_target != d.internal_link_open_target
-                    || s.extra_text_extensions != d.extra_text_extensions
             }
             PreferencesTab::Theme => {
                 s.theme.active != d.theme.active
@@ -1161,7 +1126,6 @@ impl Preferences {
             PreferencesTab::General => {
                 self.settings.locale = d.locale;
                 self.settings.internal_link_open_target = d.internal_link_open_target;
-                self.settings.extra_text_extensions = d.extra_text_extensions;
             }
             PreferencesTab::Theme => {
                 self.settings.theme.restore_presets();

@@ -276,10 +276,6 @@ impl Workspace {
         if previous.rag != self.settings.rag {
             self.refresh_kb_snapshot(cx);
         }
-        if previous.extra_text_extensions != self.settings.extra_text_extensions {
-            crate::files::set_extra_text_extensions(&self.settings.extra_text_extensions);
-            self.schedule_document_tree_refresh();
-        }
         self.persist_settings(cx);
         cx.notify();
     }

@@ -170,6 +170,11 @@ impl Workspace {
             self.report(crate::i18n::workspace::err_file_not_found(&full), cx);
             return;
         }
+        if !files::is_relevant(&full) {
+            self.remove_canvas_index(&backlink.canvas_path, cx);
+            self.report(crate::i18n::workspace::err_unsupported_open(&full), cx);
+            return;
+        }
         // If this canvas is already open side-by-side in a reading split, focus it in place
         // instead of replacing the source document tab.
         if !self.zen_mode && let Some(pane) = self
@@ -636,8 +641,19 @@ impl Workspace {
             self.report(crate::i18n::workspace::err_link_target_not_found(&candidate), cx);
             return;
         };
-        if !resolved.is_file() || !files::is_relevant(&resolved) {
+        let external_fragment = fallback_subpath
+            .map(|subpath| subpath.trim_start_matches('#'))
+            .filter(|subpath| !subpath.is_empty());
+        if resolved.is_dir() {
+            self.open_local_externally(&resolved, None, cx);
+            return;
+        }
+        if !resolved.is_file() {
             self.report(crate::i18n::workspace::err_unsupported_open(&resolved), cx);
+            return;
+        }
+        if !files::is_relevant(&resolved) {
+            self.open_local_externally(&resolved, external_fragment, cx);
             return;
         }
 

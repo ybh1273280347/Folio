@@ -200,6 +200,10 @@ impl Workspace {
                     self.mark_graph_dirty(cx);
                     return;
                 }
+                if !files::is_relevant(&full) {
+                    self.report(crate::i18n::workspace::err_unsupported_open(&full), cx);
+                    return;
+                }
                 let file = ProjectFile {
                     kind: FileKind::for_open_path(&full),
                     path: rel_path.clone(),

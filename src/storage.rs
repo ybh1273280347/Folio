@@ -109,8 +109,6 @@ fn decode_settings(mut values: serde_json::Map<String, serde_json::Value>) -> io
     settings.normalize_display();
     settings.text_color_presets =
         crate::model::sanitize_text_color_presets(std::mem::take(&mut settings.text_color_presets));
-    settings.extra_text_extensions =
-        files::sanitize_extra_text_extensions(std::mem::take(&mut settings.extra_text_extensions));
     Ok(settings)
 }
 
@@ -172,7 +170,6 @@ mod tests {
         let settings = decode_settings(serde_json::from_str(r##"{
             "interfaceFont": " Georgia ", "interfaceFontSize": 25,
             "markdownFont": "", "backgroundImageOpacity": 180, "inlineMathScale": 0.1,
-            "extraTextExtensions": [".WGSL", "wgsl", "pdf"],
             "textColorPresets": ["#ABC", "aabbcc", "invalid"]
         }"##).unwrap()).unwrap();
         assert_eq!(settings.interface_font, "Georgia");
@@ -183,7 +180,6 @@ mod tests {
         assert_eq!(settings.background_image_opacity, 100);
         assert_eq!(settings.inline_math_scale, 0.5);
         assert_eq!(settings.block_code_scale, AppSettings::default().block_code_scale);
-        assert_eq!(settings.extra_text_extensions, ["wgsl"]);
         assert_eq!(settings.text_color_presets, ["#aabbcc"]);
         let saved = serde_json::to_vec(&settings).unwrap();
         assert_eq!(decode_settings(serde_json::from_slice(&saved).unwrap()).unwrap(), settings);

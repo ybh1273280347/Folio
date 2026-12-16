@@ -808,40 +808,17 @@ impl MarkdownPane {
                                 .selectable(true)
                                 .markdown_extensions(self.preview_extensions.clone())
                                 .on_link_click(move |url, event, window, cx| {
-                                    let modifiers = event.modifiers();
-                                    let secondary = if cfg!(target_os = "macos") {
-                                        modifiers.platform
-                                    } else {
-                                        modifiers.control
-                                    };
-                                    let primary = matches!(
-                                        event,
-                                        ClickEvent::Mouse(click)
-                                            if click.up.button == MouseButton::Left
-                                    );
-                                    if secondary && primary {
-                                        if let Some(pane) = pane.upgrade() {
-                                            pane.update(cx, |pane, cx| {
-                                                pane.open_preview_link(
-                                                    &preview_path,
-                                                    url.as_ref(),
-                                                    window,
-                                                    cx,
-                                                );
-                                            });
-                                        }
-                                        return;
-                                    }
-                                    let activate = match event {
-                                        ClickEvent::Mouse(click) => matches!(
-                                            click.up.button,
-                                            MouseButton::Left | MouseButton::Middle
-                                        ),
-                                        ClickEvent::Keyboard(_) => true,
-                                        ClickEvent::Touch(click) => !click.long_press,
-                                    };
-                                    if activate {
-                                        cx.open_url(url.as_ref());
+                                    if link_activated(event)
+                                        && let Some(pane) = pane.upgrade()
+                                    {
+                                        pane.update(cx, |pane, cx| {
+                                            pane.open_preview_link(
+                                                &preview_path,
+                                                url.as_ref(),
+                                                window,
+                                                cx,
+                                            );
+                                        });
                                     }
                                 })
                                 .style(style)
@@ -1060,6 +1037,8 @@ impl MarkdownPane {
                 } else {
                     let style = link_preview_markdown_style(&self.settings, body_size, cx)
                         .with_paragraph_gap(rems(0.45));
+                    let footnote_path = self.path.clone();
+                    let pane = cx.entity().downgrade();
                     div()
                         .w_full()
                         .min_w_0()
@@ -1074,6 +1053,20 @@ impl MarkdownPane {
                             )
                             .selectable(true)
                             .markdown_extensions(self.preview_extensions.clone())
+                            .on_link_click(move |url, event, window, cx| {
+                                if link_activated(event)
+                                    && let Some(pane) = pane.upgrade()
+                                {
+                                    pane.update(cx, |pane, cx| {
+                                        pane.open_preview_link(
+                                            &footnote_path,
+                                            url.as_ref(),
+                                            window,
+                                            cx,
+                                        );
+                                    });
+                                }
+                            })
                             .style(style)
                             .text_size(body_size),
                         )
@@ -1690,6 +1683,17 @@ fn preview_link_url(
             Some(target.to_string())
         }
         MarkdownLinkTarget::Invalid(_) => None,
+    }
+}
+
+fn link_activated(event: &ClickEvent) -> bool {
+    match event {
+        ClickEvent::Mouse(click) => matches!(
+            click.up.button,
+            MouseButton::Left | MouseButton::Middle
+        ),
+        ClickEvent::Keyboard(_) => true,
+        ClickEvent::Touch(click) => !click.long_press,
     }
 }
 

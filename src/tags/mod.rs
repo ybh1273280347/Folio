@@ -523,8 +523,8 @@ impl Store {
             .filter(|file| file.trash.is_none() && !file.missing)
         {
             let path = self.absolute(&file.path);
-            // The inventory is a discovery filter. An extension setting can hide
-            // a tracked file without changing its identity or tag membership.
+            // The inventory is a discovery filter. A tracked file can stop being
+            // visible when supported types change without losing its identity.
             let exists = file_exists(&path)?;
             let disk = exists.then(|| disk_identity(&path)).flatten();
             if exists && (migrated || same_or_unavailable(&file.disk, &disk)) {

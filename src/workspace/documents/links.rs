@@ -105,6 +105,12 @@ impl Workspace {
             self.report(crate::i18n::workspace::err_file_not_found(&full), cx);
             return;
         }
+        if !files::is_relevant(&full) {
+            self.remove_markdown_links_index(&backlink.source_path, cx);
+            self.refresh_active_markdown_backlinks(cx);
+            self.report(crate::i18n::workspace::err_unsupported_open(&full), cx);
+            return;
+        }
         let file = ProjectFile {
             kind: FileKind::for_open_path(&full),
             path: backlink.source_path.clone(),
@@ -150,6 +156,11 @@ impl Workspace {
         let full = self.document_path(source_rel);
         if !full.is_file() {
             self.report(crate::i18n::workspace::err_file_not_found(&full), cx);
+            self.mark_graph_dirty(cx);
+            return;
+        }
+        if !files::is_relevant(&full) {
+            self.report(crate::i18n::workspace::err_unsupported_open(&full), cx);
             self.mark_graph_dirty(cx);
             return;
         }
@@ -399,10 +410,7 @@ impl Workspace {
             return;
         };
         if resolved.is_dir() {
-            match url::Url::from_directory_path(&resolved) {
-                Ok(dir_url) => cx.open_url(dir_url.as_str()),
-                Err(()) => self.report(crate::i18n::workspace::err_open_dir(&resolved), cx),
-            }
+            self.open_local_externally(&resolved, None, cx);
             return;
         }
         if let Some(root) = workspace_root
@@ -422,7 +430,7 @@ impl Workspace {
             }
             return;
         }
-        if self.projects.directory().is_none() && files::is_relevant(&resolved) {
+        if files::is_relevant(&resolved) {
             match self.prepare_standalone_file(&resolved).and_then(|file| {
                 self.open_internal_link_file(&file, anchor.as_deref(), window, cx)
             }) {
@@ -431,9 +439,21 @@ impl Workspace {
             }
             return;
         }
-        match url::Url::from_file_path(&resolved) {
-            Ok(file_url) => cx.open_url(file_url.as_str()),
-            Err(()) => self.report(crate::i18n::workspace::err_open_file(&resolved), cx),
+        self.open_local_externally(&resolved, anchor.as_deref(), cx);
+    }
+
+    pub(in crate::workspace) fn open_local_externally(
+        &mut self,
+        path: &Path,
+        fragment: Option<&str>,
+        cx: &mut Context<Self>,
+    ) {
+        match local_file_url(path, fragment) {
+            Ok(url) => cx.open_url(url.as_str()),
+            Err(()) if path.is_dir() => {
+                self.report(crate::i18n::workspace::err_open_dir(path), cx);
+            }
+            Err(()) => self.report(crate::i18n::workspace::err_open_file(path), cx),
         }
     }
 
@@ -456,10 +476,20 @@ impl Workspace {
     }
 }
 
+fn local_file_url(path: &Path, fragment: Option<&str>) -> Result<url::Url, ()> {
+    if path.is_dir() {
+        return url::Url::from_directory_path(path);
+    }
+    let mut url = url::Url::from_file_path(path).map_err(|()| ())?;
+    if let Some(fragment) = fragment.filter(|fragment| !fragment.is_empty()) {
+        url.set_fragment(Some(&files::percent_decode(fragment)));
+    }
+    Ok(url)
+}
 
 #[cfg(test)]
 mod tests {
-    use super::{classify_markdown_link, MarkdownLinkTarget};
+    use super::{classify_markdown_link, local_file_url, MarkdownLinkTarget};
     use std::path::PathBuf;
 
     #[test]
@@ -501,5 +531,14 @@ mod tests {
                 anchor: None,
             }
         );
+    }
+
+    #[test]
+    fn local_file_url_preserves_percent_decoded_fragments() {
+        let path = std::env::temp_dir().join("folio-report.docx");
+        let url = local_file_url(&path, Some("section%202")).expect("file url");
+
+        assert!(url.as_str().starts_with("file:///"));
+        assert_eq!(url.fragment(), Some("section%202"));
     }
 }

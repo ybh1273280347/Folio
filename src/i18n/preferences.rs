@@ -30,13 +30,6 @@ pub const INTERNAL_LINK_TARGET: BiText = BiText::new("内部链接跳转位置",
 pub const INTERNAL_LINK_TARGET_DESC: BiText = BiText::new("点击文档内的双向链接或相对路径链接时的默认打开位置。", "Default pane when opening internal document links.");
 pub const TARGET_MAIN_EDITOR: BiText = BiText::new("主编辑区", "Main Editor");
 pub const TARGET_SPLIT_PANE: BiText = BiText::new("右侧分屏", "Right Split Pane");
-pub const EXTRA_TEXT_EXTENSIONS: BiText = BiText::new("额外文本文件白名单", "Extra Text File Extensions");
-pub const EXTRA_TEXT_EXTENSIONS_DESC: BiText = BiText::new("允许直接在编辑器中以纯文本打开的自定义扩展名。", "Additional file extensions treated as plain text in the editor.");
-pub const EXTRA_TEXT_EXTENSIONS_PLACEHOLDER: BiText = BiText::new(
-    "例如：vue, svelte, zig, wgsl（逗号或空格分隔）",
-    "e.g. vue, svelte, zig, wgsl (comma or space separated)",
-);
-
 // Theme & Backdrop section
 pub const SECTION_THEME_PRESETS: BiText = BiText::new("颜色主题", "Color Themes");
 pub const SECTION_THEME_PRESETS_DESC: BiText = BiText::new("选择内置或已保存的主题配色，或展开自定义调色板。", "Choose a built-in or saved palette, or customize individual colors.");
@@ -90,7 +83,7 @@ pub const FONT_MARKDOWN_DESC: BiText = BiText::new("所见即所得正文与阅�
 pub const FONT_AI: BiText = BiText::new("AI 面板", "AI Panel");
 pub const FONT_AI_DESC: BiText = BiText::new("AI 对话消息与输入框文字。", "AI conversation messages and composer.");
 pub const FONT_EDITOR: BiText = BiText::new("源码编辑器", "Source Editor");
-pub const FONT_EDITOR_DESC: BiText = BiText::new("LaTeX、Markdown 源码与代码文件。", "LaTeX, Markdown source, and code files.");
+pub const FONT_EDITOR_DESC: BiText = BiText::new("LaTeX、Markdown 与纯文本源码。", "LaTeX, Markdown, and plain-text source.");
 pub const FONT_TERMINAL: BiText = BiText::new("终端字体", "Terminal");
 pub const FONT_TERMINAL_DESC: BiText = BiText::new("内置终端所使用的等宽字体与字号。", "Monospace family and size for the built-in terminal.");
 pub const EDITOR_FONT_SAMPLE: BiText = BiText::new(

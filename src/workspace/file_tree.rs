@@ -50,7 +50,6 @@ impl TreeSelectionDrag {
 
 #[derive(Clone)]
 enum NameAction {
-    Create,
     CreateFolder,
     RenameFile(String),
     RenameFolder(String),
@@ -366,7 +365,6 @@ impl Workspace {
     pub(super) fn render_name_dialog(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let action = self.tree.name_action.as_ref()?;
         let title = match action {
-            NameAction::Create => crate::i18n::workspace::MODAL_CREATE_FILE.get(),
             NameAction::CreateFolder => crate::i18n::workspace::MODAL_CREATE_FOLDER.get(),
             NameAction::RenameFile(_) => crate::i18n::workspace::MODAL_RENAME_FILE.get(),
             NameAction::RenameFolder(_) => crate::i18n::workspace::MODAL_RENAME_FOLDER.get(),
@@ -577,6 +575,12 @@ impl Workspace {
                     crate::i18n::workspace::ERR_IMPORT_FILES_ONLY.get(),
                 ));
             }
+            if !files::is_relevant(source) {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    crate::i18n::workspace::err_unsupported_file_type(source),
+                ));
+            }
             let name = source.file_name().expect("absolute file has a name");
             let target = destination.join(name);
             let exists = match target.symlink_metadata() {
@@ -601,12 +605,10 @@ impl Workspace {
             io::copy(&mut std::fs::File::open(source)?, staged.as_file_mut())?;
             staged.persist_noclobber(&target).map_err(|error| error.error)?;
             count += 1;
-            if files::is_relevant(&target) {
-                let relative = Path::new(folder).join(target.file_name().expect("import target has name"));
-                let relative = relative.to_string_lossy().replace('\\', "/");
-                self.expand_ancestors(&relative);
-                visible.insert(relative);
-            }
+            let relative = Path::new(folder).join(target.file_name().expect("import target has name"));
+            let relative = relative.to_string_lossy().replace('\\', "/");
+            self.expand_ancestors(&relative);
+            visible.insert(relative);
             Ok(())
         });
         if count == 0 {
@@ -833,28 +835,6 @@ impl Workspace {
         self.open_file(&file, window, cx)
     }
 
-    fn start_create_other(
-        &mut self,
-        folder: Option<&str>,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> io::Result<()> {
-        let target_folder = folder.map(ToOwned::to_owned);
-        if !self.ensure_creatable_workspace(window, cx, move |app, window, cx| {
-            if let Err(error) = app.start_create_other(target_folder.as_deref(), window, cx) {
-                app.report(error, cx);
-            }
-        })? {
-            return Ok(());
-        }
-        let prefix = folder
-            .map(|folder| folder.trim().trim_matches(['/', '\\']))
-            .filter(|folder| !folder.is_empty())
-            .map_or_else(String::new, |folder| format!("{folder}/"));
-        self.start_name(NameAction::Create, &prefix, window, cx);
-        Ok(())
-    }
-
     /// Both menus use the directory chosen by their trigger. No folder means the root,
     /// even when a child folder still has focus.
     fn populate_new_menu(
@@ -895,17 +875,7 @@ impl Workspace {
                 }),
             );
         }
-        menu.separator().item(
-            FolioMenuItem::new(crate::i18n::workspace::MENU_NEW_OTHER.get())
-                .icon(IconName::Plus)
-                .on_click(move |_, window, cx| {
-                    app.update(cx, |app, cx| {
-                        if let Err(error) = app.start_create_other(folder.as_deref(), window, cx) {
-                            app.report(error, cx);
-                        }
-                    });
-                }),
-        )
+        menu
     }
 
     fn render_new_file_split_button(&self, cx: &Context<Self>) -> AnyElement {
@@ -963,20 +933,6 @@ impl Workspace {
     fn apply_name(&mut self, window: &mut Window, cx: &mut Context<Self>) -> io::Result<()> {
         let name = self.tree.name_input.read(cx).value().trim().to_owned();
         match self.tree.name_action.clone().expect("modal has action") {
-            NameAction::Create => {
-                let root = PathBuf::from(&self.projects.directory().expect("file creation has a directory").folder);
-                files::create_file(&root, &name)?;
-                (self.tree.files, self.tree.folders) = files::list_project(&root)?;
-                self.mark_graph_dirty(cx);
-                let normalized = name.trim().replace('\\', "/");
-                let file = self.tree.files
-                    .iter()
-                    .find(|file| file.path == normalized)
-                    .expect("new supported file appears in scan")
-                    .clone();
-                self.expand_ancestors(&file.path);
-                self.open_file(&file, window, cx)?;
-            }
             NameAction::CreateFolder => {
                 let root = PathBuf::from(&self.projects.directory().expect("folder creation has a directory").folder);
                 files::create_folder(&root, &name)?;
@@ -2120,11 +2076,9 @@ impl Workspace {
                                 .expect("folder has name")
                                 .to_string_lossy()
                                 .into_owned();
-                            let folder_prefix = format!("{deleted}/");
-                            let folder_prefix_dir = folder_prefix.clone();
+                            let folder_prefix_dir = format!("{deleted}/");
                             let app = app.clone();
                             let rename_app = app.clone();
-                            let create_file_app = app.clone();
                             let create_folder_app = app.clone();
                             let paste_app = app.clone();
                             let paste_folder = deleted.clone();
@@ -2156,32 +2110,18 @@ impl Workspace {
                                 ))
                             });
                             menu.item(
-                                FolioMenuItem::new(crate::i18n::workspace::MENU_NEW_FILE.get())
-                                    .icon(IconName::Plus)
+                                FolioMenuItem::new(crate::i18n::workspace::MENU_NEW_FOLDER.get())
+                                    .icon(IconName::FolderPlus)
                                     .on_click(move |_, window, cx| {
-                                        create_file_app.update(cx, |app, cx| {
+                                        create_folder_app.update(cx, |app, cx| {
                                             app.start_name(
-                                                NameAction::Create,
-                                                &folder_prefix,
+                                                NameAction::CreateFolder,
+                                                &folder_prefix_dir,
                                                 window,
                                                 cx,
                                             )
                                         })
                                     }),
-                            )
-                                .item(
-                                    FolioMenuItem::new(crate::i18n::workspace::MENU_NEW_FOLDER.get())
-                                        .icon(IconName::FolderPlus)
-                                        .on_click(move |_, window, cx| {
-                                            create_folder_app.update(cx, |app, cx| {
-                                                app.start_name(
-                                                    NameAction::CreateFolder,
-                                                    &folder_prefix_dir,
-                                                    window,
-                                                    cx,
-                                                )
-                                            })
-                                        }),
                                 )
                                 .item(
                                     FolioMenuItem::new(crate::i18n::workspace::MENU_PASTE_IMAGE.get())

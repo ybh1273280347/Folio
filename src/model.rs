@@ -521,8 +521,6 @@ pub struct AppSettings {
     pub keybindings: BTreeMap<String, String>,
     /// User-editable foreground text color presets for the Markdown floating toolbar.
     pub text_color_presets: Vec<String>,
-    /// Extra file extensions (lowercase, without leading dot) treated as editable text files.
-    pub extra_text_extensions: Vec<String>,
 }
 
 impl AppSettings {
@@ -633,7 +631,6 @@ impl Default for AppSettings {
             rag: RagConfig::default(),
             keybindings: BTreeMap::new(),
             text_color_presets: default_text_color_presets(),
-            extra_text_extensions: Vec::new(),
         }
     }
 }
