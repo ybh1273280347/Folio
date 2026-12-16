@@ -3934,6 +3934,7 @@ impl Element for EditorRoot {
                 cx.stop_propagation();
                 return;
             }
+            let mut activated_image = false;
             entity.update(cx, |state, cx| {
                 let focus = state.focus_handle.clone();
                 window.focus(&focus, cx);
@@ -3941,6 +3942,13 @@ impl Element for EditorRoot {
                     || state.footnote_link_at(event.position))
                     && state.follow_link_at(event.position, cx)
                 {
+                    return;
+                }
+                if !event.modifiers.shift
+                    && event.click_count == 2
+                    && state.activate_image_at(event.position, cx)
+                {
+                    activated_image = true;
                     return;
                 }
                 state.dragging = true;
@@ -3958,6 +3966,9 @@ impl Element for EditorRoot {
                     state.select_unit(event.click_count >= 3, cx);
                 }
             });
+            if activated_image {
+                cx.stop_propagation();
+            }
         });
         let entity = self.state.clone();
         let moving_bodies = self.fold_body_bounds.clone();

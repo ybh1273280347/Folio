@@ -728,7 +728,7 @@ fn rasterize_svg_tree(tree: &Arc<usvg::Tree>, density: f32) -> Result<Arc<Render
     Ok(Arc::new(RenderImage::new(vec![image::Frame::new(buffer)])))
 }
 
-fn decode_static_raster_bgra(bytes: &[u8]) -> Result<image::RgbaImage, String> {
+pub(super) fn decode_static_raster_bgra(bytes: &[u8]) -> Result<image::RgbaImage, String> {
     let mut decoder = image::ImageReader::new(std::io::Cursor::new(bytes))
         .with_guessed_format()
         .map_err(|err| err.to_string())?

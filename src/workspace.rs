@@ -305,7 +305,7 @@ pub struct Workspace {
     focus: FocusHandle,
     close_requested: bool,
     dialogs: Dialogs,
-    svg_lightbox: Option<(Entity<crate::image::SvgLightbox>, Subscription)>,
+    image_lightbox: Option<(Entity<crate::image::ImageLightbox>, Subscription)>,
     editor_zoom_hud: crate::ui::ZoomHud,
     _tick: Task<()>,
     _history_escape: Subscription,
@@ -388,8 +388,8 @@ impl Workspace {
                 let key = event.keystroke.key.as_str();
                 if matches!(key, "escape" | "up" | "down") {
                     let _ = this.update(cx, |app, cx| {
-                        if key == "escape" && app.svg_lightbox.is_some() {
-                            app.close_svg_lightbox(window, cx);
+                        if key == "escape" && app.image_lightbox.is_some() {
+                            app.close_image_lightbox(window, cx);
                             cx.stop_propagation();
                             return;
                         }
@@ -460,7 +460,7 @@ impl Workspace {
             focus: cx.focus_handle(),
             close_requested: false,
             dialogs: Dialogs::default(),
-            svg_lightbox: None,
+            image_lightbox: None,
             editor_zoom_hud: crate::ui::ZoomHud::default(),
             _tick: tick,
             _history_escape: history_escape,
@@ -963,7 +963,7 @@ impl Render for Workspace {
             || self.tags.is_editing()
             || self.tree.name_dialog_open()
             || self.dialogs.blocks_workspace()
-            || self.svg_lightbox.is_some();
+            || self.image_lightbox.is_some();
         let right_panel_visible = self.right_panel.is_open();
         let maximized = right_panel_visible && self.right_panel.is_maximized();
         let has_active_drag = cx.has_active_drag();
@@ -1434,7 +1434,7 @@ impl Render for Workspace {
                 if app.show_preferences
                     || app.dialogs.blocks_workspace()
                     || app.tree.name_dialog_open()
-                    || app.svg_lightbox.is_some()
+                    || app.image_lightbox.is_some()
                 {
                     cx.propagate();
                     return;
@@ -1450,7 +1450,7 @@ impl Render for Workspace {
             .on_action(cx.listener(Self::find_file))
             .on_action(cx.listener(|app, _: &Dismiss, window, cx| {
                 app.close_preferences();
-                app.close_svg_lightbox(window, cx);
+                app.close_image_lightbox(window, cx);
                 app.close_project_menu(cx);
                 app.documents.clear_pending_canvas_insert();
                 app.tree.dismiss_overlays();
@@ -2267,13 +2267,31 @@ impl Render for Workspace {
             .when_some(self.render_canvas_target_picker(cx), |app, picker| {
                 app.child(deferred(picker).with_priority(10))
             })
-            .when_some(self.svg_lightbox.as_ref(), |app, (lightbox, _)| {
+            .when_some(self.image_lightbox.as_ref(), |app, (lightbox, _)| {
                 app.child(deferred(lightbox.clone()).with_priority(20))
             })
     }
 }
 
 impl Workspace {
+    fn show_lightbox(
+        &mut self,
+        lightbox: Entity<crate::image::ImageLightbox>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.close_image_lightbox(window, cx);
+        let subscription = cx.subscribe_in(
+            &lightbox,
+            window,
+            |app, _, _: &crate::image::LightboxClose, window, cx| {
+                app.close_image_lightbox(window, cx);
+            },
+        );
+        self.image_lightbox = Some((lightbox, subscription));
+        cx.notify();
+    }
+
     pub(super) fn open_svg_lightbox(
         &mut self,
         tree: Arc<usvg::Tree>,
@@ -2281,18 +2299,24 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.close_svg_lightbox(window, cx);
-        let lightbox = cx.new(|cx| crate::image::SvgLightbox::new(tree, image, window, cx));
-        let subscription =
-            cx.subscribe_in(&lightbox, window, |app, _, _: &crate::image::LightboxClose, window, cx| {
-                app.close_svg_lightbox(window, cx);
-            });
-        self.svg_lightbox = Some((lightbox, subscription));
-        cx.notify();
+        let lightbox = cx.new(|cx| crate::image::ImageLightbox::new_svg(tree, image, window, cx));
+        self.show_lightbox(lightbox, window, cx);
     }
 
-    fn close_svg_lightbox(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some((lightbox, _)) = self.svg_lightbox.take() {
+    pub(super) fn open_image_lightbox(
+        &mut self,
+        doc_dir: PathBuf,
+        uri: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let lightbox =
+            cx.new(|cx| crate::image::ImageLightbox::new_markdown_image(doc_dir, uri, window, cx));
+        self.show_lightbox(lightbox, window, cx);
+    }
+
+    fn close_image_lightbox(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some((lightbox, _)) = self.image_lightbox.take() {
             lightbox.update(cx, |view, cx| view.release(window, cx));
             cx.notify();
         }

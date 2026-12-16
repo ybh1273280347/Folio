@@ -1540,6 +1540,9 @@ impl Workspace {
                 MarkdownEvent::OpenMermaidLightbox { tree, image } => {
                     app.open_svg_lightbox(tree.clone(), image.clone(), window, cx);
                 }
+                MarkdownEvent::OpenImageLightbox { doc_dir, uri } => {
+                    app.open_image_lightbox(doc_dir.clone(), uri.clone(), window, cx);
+                }
             }
             cx.notify();
         })

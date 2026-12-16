@@ -346,6 +346,12 @@ pub enum BlockEditorEvent {
     LinkHovered {
         url: Option<SharedString>,
     },
+    /// Double-click on an image atom. The host decides how to preview it.
+    ImageActivated {
+        url: SharedString,
+        alt: Option<SharedString>,
+        title: Option<SharedString>,
+    },
     Focus,
     Blur,
     /// Enter requested submission; emitted only outside IME composition. The
@@ -4881,6 +4887,68 @@ impl BlockEditorState {
             }
         }
         None
+    }
+
+    fn exact_image_at(&self, at: Point<Pixels>) -> Option<(BlockPosition, ImageNode)> {
+        let frame = self.frame.borrow();
+        for leaf in &frame.leaves {
+            let lb = leaf.bounds();
+            if at.y < lb.top() - px(4.)
+                || at.y > lb.bottom() + px(4.)
+                || at.x < lb.left() - px(4.)
+                || at.x > lb.right() + px(4.)
+            {
+                continue;
+            }
+            if let Some(viewport) = frame.table_viewport_for_block(leaf.info.block)
+                && !viewport.contains(&at)
+            {
+                continue;
+            }
+            let Some(inline) = self.model.doc.inline(leaf.info.block) else {
+                continue;
+            };
+            for (range, _, atom) in inline.pieces() {
+                if let Some(InlineAtom::Image(image)) = atom
+                    && let Some(bounds) = leaf.atom_bounds(range.start)
+                    && bounds.contains(&at)
+                {
+                    return Some((
+                        BlockPosition::new(leaf.info.block, range.start),
+                        image.clone(),
+                    ));
+                }
+            }
+        }
+        None
+    }
+
+    pub(crate) fn activate_image_at(&mut self, at: Point<Pixels>, cx: &mut Context<Self>) -> bool {
+        if self.image_policy == super::ImagePolicy::Placeholder {
+            return false;
+        }
+        let Some((pos, image)) = self.exact_image_at(at) else {
+            return false;
+        };
+        let url = image.url.to_string();
+        if url.trim().is_empty() {
+            return false;
+        }
+        self.goal_x = None;
+        self.dragging = false;
+        self.block_drag = None;
+        self.end_composition();
+        let _ = self.model.set_selection(BlockSelection::Text {
+            anchor: pos,
+            head: BlockPosition::new(pos.block, pos.offset + ATOM_LEN),
+        });
+        self.selection_changed(cx);
+        cx.emit(BlockEditorEvent::ImageActivated {
+            url: url.into(),
+            alt: image.alt.clone(),
+            title: image.title.clone(),
+        });
+        true
     }
 
     fn is_standalone_image(&self, pos: BlockPosition) -> bool {

@@ -74,6 +74,10 @@ pub enum MarkdownEvent {
         tree: Arc<usvg::Tree>,
         image: Arc<RenderImage>,
     },
+    OpenImageLightbox {
+        doc_dir: PathBuf,
+        uri: String,
+    },
 }
 
 enum PendingVisualJump {
@@ -1393,6 +1397,18 @@ impl MarkdownPane {
                 }
                 BlockEditorEvent::LinkHovered { url } => {
                     pane.handle_link_hovered(url.clone(), cx);
+                }
+                BlockEditorEvent::ImageActivated { url, .. } => {
+                    pane.dismiss_link_hover(cx);
+                    let doc_dir = pane
+                        .path
+                        .parent()
+                        .unwrap_or_else(|| std::path::Path::new("."))
+                        .to_path_buf();
+                    cx.emit(MarkdownEvent::OpenImageLightbox {
+                        doc_dir,
+                        uri: url.to_string(),
+                    });
                 }
                 BlockEditorEvent::PasteRequested { request, item } => {
                     let text_fallback = item.text().map(|s| s.to_string());
