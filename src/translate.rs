@@ -2,6 +2,7 @@
 use crate::{
     model::TranslateSettings,
     theme::color as rgb,
+    ui::SPACING,
 };
 use gpui_kit::{
     assets::IconName,
@@ -244,7 +245,7 @@ impl TranslatePopover {
                 let active = self.target_lang == code;
                 div()
                     .id(SharedString::from(format!("{id_prefix}-tl-{code}")))
-                    .px_1p5()
+                    .px(SPACING.inset_compact)
                     .h(px(20.))
                     .rounded(px(4.))
                     .flex()
@@ -273,12 +274,12 @@ impl TranslatePopover {
             .flex()
             .items_center()
             .justify_between()
-            .gap_2()
+            .gap(SPACING.inline)
             .child(
                 div()
                     .flex()
                     .items_center()
-                    .gap_1p5()
+                    .gap(SPACING.inline)
                     .min_w_0()
                     .child(
                         div()
@@ -290,8 +291,8 @@ impl TranslatePopover {
                     )
                     .child(
                         div()
-                            .px_1p5()
-                            .py(px(1.))
+                            .px(SPACING.inset_compact)
+                            .py(SPACING.inline_tight)
                             .rounded(px(4.))
                             .bg(rgb(0xf7f7f5))
                             .border_1()
@@ -306,10 +307,16 @@ impl TranslatePopover {
                 div()
                     .flex()
                     .items_center()
-                    .gap_1()
+                    .gap(SPACING.inline_tight)
                     .flex_shrink_0()
                     .children(target_pills)
-                    .child(div().w(px(1.)).h(px(14.)).mx_0p5().bg(rgb(0xe8e7e3)))
+                    .child(
+                        div()
+                            .w(px(1.))
+                            .h(px(14.))
+                            .mx(SPACING.inline_tight)
+                            .bg(rgb(0xe8e7e3)),
+                    )
                     .child(
                         div()
                             .id(SharedString::from(format!("{id_prefix}-copy")))
@@ -377,8 +384,8 @@ impl TranslatePopover {
             .id(SharedString::from(format!("{id_prefix}-source")))
             .max_h(px(68.))
             .overflow_y_scroll()
-            .px_2p5()
-            .py_1p5()
+            .px(SPACING.inset)
+            .py(SPACING.stack_tight)
             .rounded(px(6.))
             .bg(rgb(0xf7f7f5))
             .border_1()
@@ -398,11 +405,11 @@ impl TranslatePopover {
             .overflow_y_scroll()
             .flex()
             .flex_col()
-            .gap_2()
+            .gap(SPACING.inline)
             .when(self.loading, |box_| {
                 box_.child(
                     div()
-                        .py_2()
+                        .py(SPACING.stack_tight)
                         .text_size(px(base_size))
                         .text_color(rgb(0x787774))
                         .child(crate::i18n::media::TRANSLATE_LOADING.get()),
@@ -414,8 +421,8 @@ impl TranslatePopover {
                     div()
                         .flex()
                         .flex_col()
-                        .gap_2()
-                        .py_1()
+                        .gap(SPACING.inline)
+                        .py(SPACING.inline_tight)
                         .child(
                             div()
                                 .text_size(px(small_size))
@@ -454,18 +461,18 @@ impl TranslatePopover {
                 )
                 .when(!self.dict.is_empty(), |box_| {
                     box_.child(div().h(px(1.)).bg(rgb(0xf1f0eb))).child(
-                        div().flex().flex_col().gap_1().children(
+                        div().flex().flex_col().gap(SPACING.inline_tight).children(
                             self.dict.iter().enumerate().map(|(idx, entry)| {
                                 div()
                                     .flex()
                                     .items_start()
-                                    .gap_1p5()
+                                    .gap(SPACING.inline)
                                     .text_size(px(small_size))
                                     .line_height(relative(1.45))
                                     .when(!entry.pos.is_empty(), |row| {
                                         row.child(
                                             div()
-                                                .px_1()
+                                                .px(SPACING.inline_tight)
                                                 .rounded(px(3.))
                                                 .bg(rgb(0xf2f3f5))
                                                 .text_color(rgb(0x5b5b58))
@@ -496,7 +503,7 @@ impl TranslatePopover {
             .id(SharedString::from(format!("{id_prefix}-card")))
             .w(px(POPOVER_WIDTH))
             .max_h(px(420.))
-            .p_3()
+            .p(SPACING.inset)
             .rounded(px(10.))
             .bg(rgb(0xffffff))
             .border_1()
@@ -504,7 +511,7 @@ impl TranslatePopover {
             .shadow_lg()
             .flex()
             .flex_col()
-            .gap_2()
+            .gap(SPACING.inline)
             .when_some(explicit_font, |s, f| s.font_family(f))
             .text_size(px(base_size))
             .occlude()
