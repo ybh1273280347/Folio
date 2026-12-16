@@ -2239,6 +2239,12 @@ impl Workspace {
             crate::ui::motion::LARGE_MODAL,
             window,
         );
+        if !open && !sample.active && sample.raw <= 0.0 {
+            self.preferences = None;
+            self.preferences_sub = None;
+            self.preferences_close_sub = None;
+            return None;
+        }
         let palette = crate::theme::palette();
         let card = div()
             .id("preferences-modal-card")

@@ -739,6 +739,9 @@ impl Workspace {
             crate::ui::motion::POPOVER,
             window,
         );
+        if !open && !sample.active && sample.raw <= 0.0 {
+            return None;
+        }
         let palette = self.settings.theme.palette;
         let ui_font = f32::from(self.settings.interface_font_size);
         let row_height = (ui_font + 18.0).max(32.0);

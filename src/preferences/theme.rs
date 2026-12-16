@@ -98,7 +98,7 @@ impl Preferences {
             let delete_name = name.clone();
             div()
                 .id(SharedString::from(format!("theme-card-{name}")))
-                .w(px(192.))
+                .w(px(164.))
                 .flex()
                 .flex_col()
                 .rounded(px(10.))
