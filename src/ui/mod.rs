@@ -6,7 +6,7 @@ mod menu;
 mod surface;
 
 pub use input::{SearchField, TextAreaField, TextField};
-pub use folio_ui::SharedSelectionIndicator;
+pub use folio_ui::{SharedSelectionIndicator, SPACING};
 pub use menu::{
     FolioContextMenuExt, FolioDropdownMenuExt, FolioMenu, FolioMenuItem,
     has_open_context_menu, populate_editor_context_menu,
@@ -275,8 +275,8 @@ impl ZoomHud {
         border.a = 0.90;
 
         let pill = div()
-            .px_2p5()
-            .py_1()
+            .px(SPACING.inset)
+            .py(SPACING.inline_tight)
             .rounded_full()
             .bg(bg)
             .border_1()
@@ -334,8 +334,8 @@ pub fn char_count_badge(count: usize) -> impl IntoElement {
         .absolute()
         .bottom_2()
         .right_4()
-        .px(px(7.))
-        .py(px(2.))
+        .px(SPACING.inline)
+        .py(SPACING.inline_tight)
         .rounded_full()
         .bg(bg)
         .border_1()
@@ -964,7 +964,7 @@ pub fn modal_overlay(
     let palette = crate::theme::palette();
     let card = div()
         .w(px(420.))
-        .p_6()
+        .p(SPACING.group)
         .rounded(px(12.))
         .border_1()
         .border_color(palette.card_border())
@@ -972,7 +972,7 @@ pub fn modal_overlay(
         .shadow(palette.modal_shadow())
         .flex()
         .flex_col()
-        .gap_4()
+        .gap(SPACING.group_tight)
         .child(div().font_semibold().text_color(gpui_kit::rgb(palette.text)).child(title))
         .when_some(description.filter(|d| !d.is_empty()), |card, desc| {
             card.child(div().text_color(gpui_kit::rgb(palette.muted)).child(desc))
@@ -989,8 +989,8 @@ fn button_base(id: impl Into<ElementId>, text: SharedString) -> Stateful<Div> {
         .items_center()
         .justify_center()
         .min_h(px(27.))
-        .px_2()
-        .py_1()
+        .px(SPACING.inset_compact)
+        .py(SPACING.inline_tight)
         .rounded(px(6.))
         .cursor_pointer()
         // Pass "" to build a custom body (icon + text) with `.child(...)`.
@@ -1030,7 +1030,7 @@ pub fn button_primary(id: impl Into<ElementId>, text: impl Into<SharedString>) -
     let hover = palette.accent_hover();
     let active = palette.accent_active();
     button_base(id, text.into())
-        .px_3()
+        .px(SPACING.inset)
         .font_medium()
         .text_color(gpui_kit::rgb(palette.on_accent))
         .bg(gpui_kit::rgb(palette.accent))
@@ -1047,7 +1047,7 @@ pub fn button_danger(id: impl Into<ElementId>, text: impl Into<SharedString>) ->
     let hover = palette.danger_hover();
     let active = palette.danger_active();
     button_base(id, text.into())
-        .px_3()
+        .px(SPACING.inset)
         .font_medium()
         .text_color(gpui_kit::rgb(palette.on_accent))
         .bg(gpui_kit::rgb(palette.danger))
@@ -1199,7 +1199,7 @@ pub fn label(text: SharedString) -> AnyElement {
     div()
         .flex()
         .items_center()
-        .gap_1()
+        .gap(SPACING.inline_tight)
         .flex_shrink_0()
         .child(self::icon(icon))
         .children((!caption.is_empty()).then_some(caption))
@@ -1312,7 +1312,7 @@ impl RenderOnce for ApprovalCard {
                     let hover_fg = if dark { 0xfca5a5 } else { 0xcf1322 };
                     button_base(act.id, act.label)
                         .min_h(px(26.))
-                        .px_2p5()
+                        .px(SPACING.inset_compact)
                         .rounded(px(6.))
                         .text_size(px(12.))
                         .text_color(gpui_kit::rgb(p.muted))
@@ -1324,7 +1324,7 @@ impl RenderOnce for ApprovalCard {
                 }
                 ApprovalActionKind::Secondary => button_base(act.id, act.label)
                     .min_h(px(26.))
-                    .px_2p5()
+                    .px(SPACING.inset_compact)
                     .rounded(px(6.))
                     .text_size(px(12.))
                     .text_color(gpui_kit::rgb(p.text))
@@ -1336,7 +1336,7 @@ impl RenderOnce for ApprovalCard {
                     }),
                 ApprovalActionKind::Primary => button_base(act.id, act.label)
                     .min_h(px(26.))
-                    .px_3()
+                    .px(SPACING.inset)
                     .rounded(px(6.))
                     .text_size(px(12.))
                     .font_medium()
@@ -1357,21 +1357,21 @@ impl RenderOnce for ApprovalCard {
             .border_color(gpui_kit::rgb(p.border))
             .bg(gpui_kit::rgb(p.surface))
             .shadow_sm()
-            .p_3()
+            .p(SPACING.inset)
             .flex()
             .flex_col()
-            .gap_2p5()
+            .gap(SPACING.stack)
             .child(
                 div()
                     .flex()
                     .items_center()
                     .justify_between()
-                    .gap_2()
+                    .gap(SPACING.inline)
                     .child(
                         div()
                             .flex()
                             .items_center()
-                            .gap_1p5()
+                            .gap(SPACING.inline)
                             .min_w_0()
                             .flex_1()
                             .child(
@@ -1395,7 +1395,7 @@ impl RenderOnce for ApprovalCard {
                             .flex_shrink_0()
                             .flex()
                             .items_center()
-                            .gap_1()
+                            .gap(SPACING.inline_tight)
                             .child(
                                 div()
                                     .w(px(6.))
@@ -1425,7 +1425,7 @@ impl RenderOnce for ApprovalCard {
                         .flex()
                         .items_center()
                         .justify_end()
-                        .gap_1p5()
+                        .gap(SPACING.inline)
                         .children(footer_actions),
                 )
             })
@@ -1441,8 +1441,8 @@ pub fn approval_command_body(
 ) -> AnyElement {
     div()
         .w_full()
-        .px_2p5()
-        .py_2()
+        .px(SPACING.inset)
+        .py(SPACING.stack_tight)
         .rounded(px(8.))
         .bg(gpui_kit::rgb(palette.code_background))
         .font_family(font)
@@ -1450,7 +1450,7 @@ pub fn approval_command_body(
         .line_height(relative(1.45))
         .flex()
         .items_start()
-        .gap_1p5()
+        .gap(SPACING.inline)
         .child(
             div()
                 .flex_shrink_0()
