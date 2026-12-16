@@ -17,6 +17,7 @@ use crate::model::{ProjectConfig, WorkspaceSession};
 
 pub(super) struct ProjectMenu {
     open: bool,
+    presence: crate::ui::MotionPresence,
     search: Entity<InputState>,
 }
 
@@ -56,7 +57,11 @@ impl ProjectMenu {
             },
         )
         .detach();
-        Self { open: false, search }
+        Self {
+            open: false,
+            presence: crate::ui::MotionPresence::default(),
+            search,
+        }
     }
 
     pub(super) fn refresh_locale(&self, window: &mut Window, cx: &mut App) {
@@ -715,10 +720,25 @@ impl Workspace {
         }
     }
 
-    pub(super) fn render_project_menu_popover(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        if !self.project_menu.open || self.zen_mode {
+    pub(super) fn render_project_menu_popover(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        let open = self.project_menu.open;
+        if self.zen_mode || !self.project_menu.presence.should_render(open) {
             return None;
         }
+        if cx.reduce_motion() {
+            self.project_menu.presence.snap(open);
+        }
+        let sample = crate::ui::sample_presence(
+            &mut self.project_menu.presence,
+            open,
+            0,
+            crate::ui::motion::POPOVER,
+            window,
+        );
         let palette = self.settings.theme.palette;
         let ui_font = f32::from(self.settings.interface_font_size);
         let row_height = (ui_font + 18.0).max(32.0);
@@ -773,7 +793,7 @@ impl Workspace {
                 .flex()
                 .flex_col()
                 .gap(SPACING.inline_tight)
-                .children(filtered.into_iter().map(|project| {
+                .children(filtered.into_iter().enumerate().map(|(row_idx, project)| {
                     let id = project.id.clone();
                     let rename_id = id.clone();
                     let remove_id = id.clone();
@@ -796,7 +816,7 @@ impl Workspace {
                             .child(crate::ui::icon(icon).size(px(12.5)))
                     };
 
-                    div()
+                    let row = div()
                         .id(SharedString::from(format!("project-menu-item-{}", project.id)))
                         .h(px(row_height))
                         .px(SPACING.inset_compact)
@@ -909,7 +929,12 @@ impl Workspace {
                                         app.remove_project(&remove_id, window, cx);
                                     })),
                                 ),
-                        )
+                        );
+                    crate::ui::list_item_enter(
+                        row,
+                        SharedString::from(format!("pm-row-enter-{query}-{row_idx}")),
+                        row_idx,
+                    )
                 }))
                 .into_any_element()
         };
@@ -967,29 +992,36 @@ impl Workspace {
                     .id("project-menu-backdrop")
                     .absolute()
                     .inset_0()
-                    .on_mouse_down(
-                        MouseButton::Left,
-                        cx.listener(|app, _, _, cx| {
-                            cx.stop_propagation();
-                            app.close_project_menu(cx);
-                        }),
-                    )
-                    .on_mouse_down(
-                        MouseButton::Right,
-                        cx.listener(|app, _, _, cx| {
-                            cx.stop_propagation();
-                            app.close_project_menu(cx);
-                        }),
-                    )
+                    .when(open, |backdrop| {
+                        backdrop
+                            .on_mouse_down(
+                                MouseButton::Left,
+                                cx.listener(|app, _, _, cx| {
+                                    cx.stop_propagation();
+                                    app.close_project_menu(cx);
+                                }),
+                            )
+                            .on_mouse_down(
+                                MouseButton::Right,
+                                cx.listener(|app, _, _, cx| {
+                                    cx.stop_propagation();
+                                    app.close_project_menu(cx);
+                                }),
+                            )
+                    })
+                    .when(!open, |backdrop| {
+                        backdrop.child(div().absolute().inset_0().block_mouse_except_scroll())
+                    })
                     .child(
                         div()
                             .absolute()
                             .top(px(crate::ui::TITLEBAR_HEIGHT + 2.))
                             .left(px(6.))
-                            .child(crate::ui::popover_enter(
+                            .child(crate::ui::popover_pose(
                                 popover_card,
-                                "project-menu-pop",
                                 crate::ui::PopoverDirection::Down,
+                                6.0,
+                                sample,
                             )),
                     ),
             )
