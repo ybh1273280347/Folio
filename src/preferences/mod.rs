@@ -1408,13 +1408,18 @@ impl Render for Preferences {
             PreferencesTab::Shortcuts => self.render_shortcuts(scale, cx),
             PreferencesTab::Api => self.render_api(scale, window, cx),
         };
+        let body_wrapper = div()
+            .relative()
+            .w_full()
+            .flex()
+            .flex_col()
+            .items_stretch()
+            .child(body);
         let animated_body = if cx.reduce_motion() {
-            div().child(body).into_any_element()
+            body_wrapper.into_any_element()
         } else {
             let direction = self.tab_direction;
-            div()
-                .relative()
-                .child(body)
+            body_wrapper
                 .with_animation(
                     SharedString::from(format!(
                         "pref-tab-body-{}-{}",
