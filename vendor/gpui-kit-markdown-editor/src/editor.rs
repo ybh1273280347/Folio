@@ -637,17 +637,20 @@ impl BlockEditorModel {
     }
 
     /// Undo one group and return the affected `(BlockId, byte_range)` spans in the
-    /// resulting document for directional visual feedback.
-    pub(crate) fn undo_with_spans(&mut self) -> Option<Vec<(BlockId, std::ops::Range<usize>)>> {
+    /// resulting document together with whether the undone steps touched a table structure.
+    pub(crate) fn undo_with_spans(
+        &mut self,
+    ) -> Option<(Vec<(BlockId, std::ops::Range<usize>)>, bool)> {
         let entry = self.history.pop_undo()?;
         if Transaction::replay(&entry.inverse, &mut self.doc).is_err() {
             return None;
         }
+        let touches_table = step_touches_table(&entry.inverse, &self.doc);
         let spans = extract_step_spans(&entry.inverse, &self.doc);
         self.selection = self.valid_or_start(entry.selection_before.clone());
         self.stored_marks = None;
         self.history.push_redo(entry);
-        Some(spans)
+        Some((spans, touches_table))
     }
 
     /// Redo one group; returns whether anything changed.
@@ -656,17 +659,20 @@ impl BlockEditorModel {
     }
 
     /// Redo one group and return the affected `(BlockId, byte_range)` spans in the
-    /// resulting document for directional visual feedback.
-    pub(crate) fn redo_with_spans(&mut self) -> Option<Vec<(BlockId, std::ops::Range<usize>)>> {
+    /// resulting document together with whether the redone steps touched a table structure.
+    pub(crate) fn redo_with_spans(
+        &mut self,
+    ) -> Option<(Vec<(BlockId, std::ops::Range<usize>)>, bool)> {
         let entry = self.history.pop_redo()?;
         if Transaction::replay(&entry.steps, &mut self.doc).is_err() {
             return None;
         }
+        let touches_table = step_touches_table(&entry.steps, &self.doc);
         let spans = extract_step_spans(&entry.steps, &self.doc);
         self.selection = self.valid_or_start(entry.selection_after.clone());
         self.stored_marks = None;
         self.history.push_undo(entry);
-        Some(spans)
+        Some((spans, touches_table))
     }
 
     fn valid_or_start(&self, selection: BlockSelection) -> BlockSelection {
@@ -923,6 +929,26 @@ fn find_footnote_ranges(text: &str) -> Vec<(usize, usize, String)> {
         }
     }
     out
+}
+
+fn step_touches_table(steps: &[Step], doc: &EditorDocument) -> bool {
+    steps.iter().any(|step| {
+        let id = match step {
+            Step::InsertBlocks { parent, .. } | Step::RemoveBlocks { parent, .. } => *parent,
+            Step::SetKind { block, .. }
+            | Step::ReplaceText { block, .. }
+            | Step::ReplacePlain { block, .. } => *block,
+        };
+        matches!(
+            doc.kind(id),
+            Some(
+                super::kind::BlockKindData::Table { .. }
+                    | super::kind::BlockKindData::TableRow
+                    | super::kind::BlockKindData::HtmlTable(_)
+                    | super::kind::BlockKindData::HtmlTableRow(_)
+            )
+        )
+    })
 }
 
 /// Collect post-replay `(BlockId, byte_range)` spans touched by `steps` for

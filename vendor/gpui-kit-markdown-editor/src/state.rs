@@ -3290,13 +3290,30 @@ impl BlockEditorState {
         Ok(changed)
     }
 
+    fn is_caret_in_viewport(&self) -> bool {
+        let Some(handle) = self.scroll_handle.as_ref() else {
+            return false;
+        };
+        let Some(pos) = self.model.caret() else {
+            return false;
+        };
+        self.frame
+            .borrow()
+            .caret_bounds(pos, self.style.caret_width())
+            .is_some_and(|caret| handle.bounds().contains(&caret.center()))
+    }
+
     /// Undo the last transaction (or IME composition) group.
     pub fn undo(&mut self, cx: &mut Context<Self>) {
         if self.readonly {
             return;
         }
-        if let Some(spans) = self.model.undo_with_spans() {
+        let caret_was_visible = self.is_caret_in_viewport();
+        if let Some((spans, touches_table)) = self.model.undo_with_spans() {
             self.after_edit(EditOrigin::Undo, cx);
+            if caret_was_visible && touches_table && !self.is_caret_in_viewport() {
+                self.reveal.set(false);
+            }
             self.edit_pulse = crate::support::EditPulse::new(spans, crate::support::PulseDirection::Backward);
         }
     }
@@ -3306,8 +3323,12 @@ impl BlockEditorState {
         if self.readonly {
             return;
         }
-        if let Some(spans) = self.model.redo_with_spans() {
+        let caret_was_visible = self.is_caret_in_viewport();
+        if let Some((spans, touches_table)) = self.model.redo_with_spans() {
             self.after_edit(EditOrigin::Redo, cx);
+            if caret_was_visible && touches_table && !self.is_caret_in_viewport() {
+                self.reveal.set(false);
+            }
             self.edit_pulse = crate::support::EditPulse::new(spans, crate::support::PulseDirection::Forward);
         }
     }
