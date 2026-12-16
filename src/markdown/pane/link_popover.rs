@@ -1639,14 +1639,16 @@ fn link_preview_markdown_style(
     } else {
         0.16
     });
-    base.with_paragraph_gap(rems(0.75))
-        .with_heading(move |level| {
-            let size = px(f32::from(body_size) * crate::ui::markdown_heading_scale(level));
-            StyleRefinement::default()
-                .text_size(size)
-                .font_weight(FontWeight::SEMIBOLD)
-        })
-        .with_inline_code_style(crate::ui::inline_code_style(settings, body_size))
+    crate::ui::apply_inline_code_style(
+        base.with_paragraph_gap(rems(0.75))
+            .with_heading(move |level| {
+                let size = px(f32::from(body_size) * crate::ui::markdown_heading_scale(level));
+                StyleRefinement::default()
+                    .text_size(size)
+                    .font_weight(FontWeight::SEMIBOLD)
+            }),
+        crate::ui::inline_code_style(settings, body_size),
+    )
         .with_code_block(crate::ui::block_code_style(settings, body_size))
         .with_table(crate::ui::markdown_table_style())
         .with_selection(selection)

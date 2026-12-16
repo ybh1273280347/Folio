@@ -96,6 +96,26 @@ pub fn inline_code_style(settings: &crate::model::AppSettings, body_size: Pixels
     style
 }
 
+/// Apply inline-code styling to a `TextViewStyle`, promoting any solid fill into
+/// `code_background`/`inline_code` so `<mark>` highlights can override the pill fill.
+pub fn apply_inline_code_style(
+    mut base: gpui_kit::base::text::TextViewStyle,
+    mut inline_style: StyleRefinement,
+) -> gpui_kit::base::text::TextViewStyle {
+    if let Some(bg) = inline_style
+        .background
+        .as_ref()
+        .and_then(|fill| fill.color())
+        .and_then(|bg| bg.as_solid())
+    {
+        inline_style.background = None;
+        let mut inline_code = base.inline_code();
+        inline_code.background_color = Some(bg);
+        base = base.with_code_background(bg).with_inline_code(inline_code);
+    }
+    base.with_inline_code_style(inline_style)
+}
+
 /// Shared corner radius for Markdown block containers (code blocks, tables),
 /// aligned with the WYSIWYG Markdown editor (`gpui-kit-markdown-editor`).
 pub const MD_BLOCK_RADIUS: Pixels = px(8.);
@@ -1466,4 +1486,21 @@ pub fn focus_halo_shell(
             )
         })
         .child(inner)
+}
+
+#[cfg(test)]
+mod inline_code_style_tests {
+    use super::*;
+
+    #[::core::prelude::v1::test]
+    fn apply_inline_code_style_promotes_bg_so_mark_highlights_win() {
+        let code_bg: gpui_kit::Hsla = gpui_kit::rgb(0x123456).into();
+        let style = apply_inline_code_style(
+            gpui_kit::base::text::TextViewStyle::default(),
+            StyleRefinement::default().text_size(px(13.)).bg(code_bg),
+        );
+        assert!(style.inline_code_style().background.is_none());
+        assert_eq!(style.code_background(), code_bg);
+        assert_eq!(style.inline_code().background_color, Some(code_bg));
+    }
 }

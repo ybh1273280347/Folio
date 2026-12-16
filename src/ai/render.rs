@@ -490,7 +490,10 @@ impl ChatPane {
     pub(super) fn md_style(&self, body_size: Pixels, cx: &App) -> TextViewStyle {
         let base = TextViewStyle::from_theme(&gpui_kit::base::Theme::global(cx));
         let soft_selection = base.selection().alpha(0.3);
-        base.with_inline_code_style(crate::ui::inline_code_style(&self.settings, body_size))
+        crate::ui::apply_inline_code_style(
+            base,
+            crate::ui::inline_code_style(&self.settings, body_size),
+        )
             .with_code_block(crate::ui::block_code_style(&self.settings, body_size))
             .with_heading(move |level| crate::ui::markdown_heading_style(body_size, level))
             .with_table(crate::ui::markdown_table_style())

@@ -303,10 +303,11 @@ impl Preferences {
             .render(palette, scale);
 
         let md_size = px(settings.markdown_font_size as f32);
-        let preview_style =
-            gpui_kit::base::text::TextViewStyle::from_theme(&gpui_kit::base::Theme::global(cx))
-                .with_inline_code_style(crate::ui::inline_code_style(settings, md_size))
-                .with_code_block(crate::ui::block_code_style(settings, md_size));
+        let preview_style = crate::ui::apply_inline_code_style(
+            gpui_kit::base::text::TextViewStyle::from_theme(&gpui_kit::base::Theme::global(cx)),
+            crate::ui::inline_code_style(settings, md_size),
+        )
+            .with_code_block(crate::ui::block_code_style(settings, md_size));
 
         let block_code_row = RowSpec::new(p::BLOCK_CODE_FONT.get())
             .desc(p::BLOCK_CODE_DESC.get())

@@ -24,6 +24,19 @@ fn annotation_markdown_requires_disambiguation_and_preserves_other_formatting() 
 }
 
 #[test]
+fn annotation_markdown_highlights_across_inline_code() {
+    let source = "通过 `RemoteExecutionEnv` 访问\n";
+    let prepared = prepare_markdown(
+        source,
+        &request("过 RemoteExecutionEnv"),
+        MarkdownExtensions::default(),
+    )
+    .unwrap();
+    let marked = prepared.markdown.unwrap();
+    assert_eq!(marked.trim_end(), "通<mark>过 `RemoteExecutionEnv`</mark> 访问");
+}
+
+#[test]
 fn annotation_rejects_cross_block_and_code_targets() {
     let error = prepare_markdown("第一段\n\n第二段", &request("第一段\n第二段"), MarkdownExtensions::default()).err().unwrap();
     assert_eq!(error.0["error"]["code"], "quote_not_found");

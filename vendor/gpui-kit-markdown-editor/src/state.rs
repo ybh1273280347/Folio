@@ -3174,16 +3174,25 @@ impl BlockEditorState {
         if let Some(resolver) = self.image_source.clone() {
             context = context.with_image_source(move |uri| resolver(uri));
         }
-        let mut style = context.style().clone()
-            .with_inline_code_style({
-                let mut inline_code_style = self.inline_code_style.clone();
-                // Keep the pill's base color behind the separately painted mark ranges.
-                let base = context.style();
-                inline_code_style.background.get_or_insert_with(|| {
-                    base.inline_code().background_color.unwrap_or_else(|| base.code_background()).into()
-                });
-                inline_code_style
-            })
+        let mut inline_code_style = self.inline_code_style.clone();
+        // Keep `inline_code_style.background` unset so `gpui-base` lets `<mark>`
+        // highlights override the default inline-code pill fill.
+        let inline_code_bg = inline_code_style
+            .background
+            .as_ref()
+            .and_then(|fill| fill.color())
+            .and_then(|bg| bg.as_solid());
+        if inline_code_bg.is_some() {
+            inline_code_style.background = None;
+        }
+        let mut style = context.style().clone();
+        if let Some(bg) = inline_code_bg {
+            let mut inline_code = style.inline_code();
+            inline_code.background_color = Some(bg);
+            style = style.with_code_background(bg).with_inline_code(inline_code);
+        }
+        let mut style = style
+            .with_inline_code_style(inline_code_style)
             .with_code_block(self.block_code_style.clone());
         if let Some(gap) = self.paragraph_gap {
             style = style.with_paragraph_gap(gap);

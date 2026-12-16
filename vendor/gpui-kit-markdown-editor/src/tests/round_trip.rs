@@ -39,6 +39,20 @@ fn highlight_round_trips_as_mark() {
 }
 
 #[test]
+fn highlight_over_inline_code_round_trips() {
+    let source = "通<mark>过 `RemoteExecutionEnv`</mark> 访问";
+    let m = model(source);
+    let p = m.doc.children(m.doc.root)[0];
+    let inline = m.doc.inline(p).unwrap();
+    let code_piece = inline
+        .pieces()
+        .find(|(_, mark, _)| mark.code)
+        .expect("inline code piece");
+    assert!(code_piece.1.highlight.is_some());
+    assert_eq!(m.source(), source);
+}
+
+#[test]
 fn highlight_color_survives() {
     let source = r##"<mark color="#ff000059">x</mark>"##;
     assert_eq!(round_trip(source), source);

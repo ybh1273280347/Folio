@@ -29,18 +29,18 @@ pub fn annotation_markdown_style(cx: &App) -> TextViewStyle {
     let base = TextViewStyle::from_theme(&gpui_kit::base::Theme::global(cx));
     let soft_selection = base.selection().alpha(0.3);
     let code_bg = gpui_kit::rgb(palette.code_background);
-    base.with_paragraph_gap(rems(0.45))
-        .with_heading(|level| {
-            let size = px(ANNOTATION_BODY_SIZE * crate::ui::markdown_heading_scale(level));
-            StyleRefinement::default()
-                .text_size(size)
-                .font_weight(FontWeight::SEMIBOLD)
-        })
-        .with_inline_code_style(
-            StyleRefinement::default()
-                .text_size(px(11.5))
-                .bg(code_bg),
-        )
+    crate::ui::apply_inline_code_style(
+        base.with_paragraph_gap(rems(0.45))
+            .with_heading(|level| {
+                let size = px(ANNOTATION_BODY_SIZE * crate::ui::markdown_heading_scale(level));
+                StyleRefinement::default()
+                    .text_size(size)
+                    .font_weight(FontWeight::SEMIBOLD)
+            }),
+        StyleRefinement::default()
+            .text_size(px(11.5))
+            .bg(code_bg),
+    )
         .with_code_block(
             StyleRefinement::default()
                 .text_size(px(11.5))

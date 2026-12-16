@@ -111,6 +111,7 @@
   - 在 `element.rs` 将 `with_live_surfaces` 改为 `Cow<'a, BlockNode>` 配合无分配 `block_needs_live_surface` 判定，纯正文/标题/列表滚动零深克隆；可见区不含代码/表格/原子/折叠块时跳过 `MarkdownExtensions` 克隆与表面注册。
   - 在 `support.rs` 将 `ViewportGlide::wheel` 升级为解析临界阻尼弹簧（$\omega = 28\text{ rad/s}$、单调初速 $\alpha = 0.5$、首帧 8ms 提前量，连滚速度连续继承且数学保证零过冲，反向立即清旧惯性，触控板直通，锚定平移 `shift` 同步联动），并在 `state.rs` 保留 `instant_wheel_scroll` 供 `reduce_motion` 场景使用；优化 `visible_highlight_end_bounds` 跳过无高亮段落的临时 `Vec` 分配。
 - **图片双击预览事件**：在 `BlockEditorEvent` 新增 `ImageActivated { url, alt, title }`，于 `EditorRoot` 左键双击（`click_count == 2` 且非 `Shift`/修饰键跳链/缩放手柄）精确命中 `InlineAtom::Image` 渲染边界（含表格视口裁剪校验）时选中该图片原子并派发事件，供宿主打开可缩放平移的图片灯箱预览。
+- **荧光高亮覆盖行内代码**：在 `BlockEditorState::render_context` 移除向 `inline_code_style.background` 强制回填默认底色的旧逻辑，改为把调用方 `inline_code_style.background` 的纯色填充提升至 `TextViewStyle::code_background` 与 `inline_code.background_color`（保持 `inline_code_style.background` 为 `None`），使 `gpui-base` 的 `code_background` 绘制路径在存在 `<mark>` 荧光标记时优先使用荧光色覆盖行内代码胶囊底色。
 
 ## `gpui-pre 0.3.15`
 

@@ -3602,18 +3602,18 @@ fn canvas_excerpt_markdown_style(
     });
     let code_bg = gpui_kit::rgb(palette.code_background);
     let body_f = f32::from(body_size);
-    base.with_paragraph_gap(rems(if in_popover { 0.65 } else { 0.4 }))
-        .with_heading(move |level| {
-            let scale = crate::ui::markdown_heading_scale(level);
-            StyleRefinement::default()
-                .text_size(px(body_f * scale))
-                .font_weight(FontWeight::SEMIBOLD)
-        })
-        .with_inline_code_style(
-            StyleRefinement::default()
-                .text_size(px((body_f * 0.92).max(8.0)))
-                .bg(code_bg),
-        )
+    crate::ui::apply_inline_code_style(
+        base.with_paragraph_gap(rems(if in_popover { 0.65 } else { 0.4 }))
+            .with_heading(move |level| {
+                let scale = crate::ui::markdown_heading_scale(level);
+                StyleRefinement::default()
+                    .text_size(px(body_f * scale))
+                    .font_weight(FontWeight::SEMIBOLD)
+            }),
+        StyleRefinement::default()
+            .text_size(px((body_f * 0.92).max(8.0)))
+            .bg(code_bg),
+    )
         .with_code_block(
             StyleRefinement::default()
                 .text_size(px((body_f * 0.9).max(8.0)))
