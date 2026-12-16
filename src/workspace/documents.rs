@@ -24,6 +24,7 @@ use crate::markdown::{MarkdownEvent, MarkdownPane};
 use crate::pdf::{PdfPane, PdfPaneEvent};
 use crate::rag::SearchHit;
 use crate::web_view::{HtmlPane, HtmlPaneEvent};
+use crate::ui::SPACING;
 use gpui_kit::component::input::{
     BufferPoint, EditorState, InputEvent, RangeDecoration, RangeDecorationCollection, RangeDecorationStyle,
     RopeExt,
@@ -2547,11 +2548,11 @@ impl Workspace {
 
         let mut titlebar = div()
             .h(px(crate::ui::PANE_HEADER_HEIGHT))
-            .px_2()
+            .px(SPACING.inset_compact)
             .flex_shrink_0()
             .flex()
             .items_center()
-            .gap_1()
+            .gap(SPACING.inline_tight)
             .when(!show_background, |bar| bar.bg(gpui_kit::rgb(palette.surface)))
             .border_b_1()
             .border_color(gpui_kit::rgb(palette.border));
@@ -2682,11 +2683,11 @@ impl Workspace {
             .h(px(crate::ui::TAB_HEIGHT))
             .max_w(relative(0.68))
             .min_w_0()
-            .px_2p5()
+            .px(SPACING.inset)
             .rounded(px(6.))
             .flex()
             .items_center()
-            .gap_1p5()
+            .gap(SPACING.inline)
             .overflow_hidden()
             .bg(if show_background {
                 translucent_tab_bg

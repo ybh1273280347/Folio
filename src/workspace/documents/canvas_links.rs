@@ -1,7 +1,7 @@
 //! Bidirectional navigation, backlink indexing, and path relocation for `.canvas` files.
 
 use super::{PaneKey, Workspace};
-use crate::{files::{self, FileKind, ProjectFile}, storage, theme::color as rgb};
+use crate::{files::{self, FileKind, ProjectFile}, storage, theme::color as rgb, ui::SPACING};
 use gpui_kit::{assets::IconName, prelude::FluentBuilder, *};
 use std::{collections::BTreeSet, io, path::{Path, PathBuf}};
 use crate::canvas::{
@@ -449,7 +449,7 @@ impl Workspace {
             .id("canvas-picker-list")
             .flex()
             .flex_col()
-            .gap_1()
+            .gap(SPACING.inline_tight)
             .max_h(px(220.))
             .overflow_y_scroll();
 
@@ -458,13 +458,13 @@ impl Workspace {
             list = list.child(
                 div()
                     .id(("canvas-picker-item", idx))
-                    .px_2p5()
-                    .py_1p5()
+                    .px(SPACING.inset)
+                    .py(SPACING.stack_tight)
                     .rounded(px(6.))
                     .flex()
                     .items_center()
                     .justify_between()
-                    .gap_2()
+                    .gap(SPACING.inline)
                     .cursor_pointer()
                     .hover(|s| s.bg(rgb(palette.hover)))
                     .on_click(cx.listener(move |app, _, window, cx| {
@@ -483,7 +483,7 @@ impl Workspace {
                         div()
                             .flex()
                             .items_center()
-                            .gap_2()
+                            .gap(SPACING.inline)
                             .flex_1()
                             .min_w_0()
                             .child(
@@ -506,8 +506,8 @@ impl Workspace {
                     .when(is_open, |row| {
                         row.child(
                             div()
-                                .px_1p5()
-                                .py(px(1.))
+                                .px(SPACING.inset_compact)
+                                .py(SPACING.inline_tight)
                                 .rounded(px(4.))
                                 .bg(rgb(palette.selection))
                                 .text_xs()
@@ -521,7 +521,7 @@ impl Workspace {
         let card = div()
             .id("canvas-target-picker-card")
             .w(px(420.))
-            .p_5()
+            .p(SPACING.group)
             .rounded(px(12.))
             .bg(palette.elevated_surface())
             .border_1()
@@ -529,14 +529,14 @@ impl Workspace {
             .shadow(palette.modal_shadow())
             .flex()
             .flex_col()
-            .gap_3()
+            .gap(SPACING.stack)
             .on_click(|_, _, cx| cx.stop_propagation())
             .child(
                 div()
                     .flex()
                     .items_center()
                     .justify_between()
-                    .gap_2()
+                    .gap(SPACING.inline)
                     .child(
                         div()
                             .text_sm()
@@ -556,13 +556,13 @@ impl Workspace {
             .child(
                 div()
                     .when(has_canvases, |row| {
-                        row.pt_2p5()
+                        row.pt(SPACING.stack)
                             .border_t_1()
                             .border_color(palette.divider())
                     })
                     .flex()
                     .items_center()
-                    .gap_2()
+                    .gap(SPACING.inline)
                     .child(
                         div().flex_1().min_w_0().child(
                             crate::ui::TextField::new(&pending.name_input)

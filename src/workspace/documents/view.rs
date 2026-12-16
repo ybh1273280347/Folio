@@ -3,7 +3,7 @@
 use super::{OpenDocument, PaneKey, Workspace};
 use crate::{
     files, markdown::MarkdownPane, model::AppSettings, pdf::PdfPane, theme::color as rgb,
-    ui::{FolioContextMenuExt, FolioDropdownMenuExt, FolioMenuItem},
+    ui::{FolioContextMenuExt, FolioDropdownMenuExt, FolioMenuItem, SPACING},
 };
 use crate::workspace::{MUTED, button, panels::RightPanelView};
 use gpui_kit::{
@@ -47,7 +47,7 @@ pub(super) fn markdown_toolbar_actions(
         bar = bar.child(
             div()
                 .id(annotations_id)
-                .px_2p5()
+                .px(SPACING.inset_compact)
                 .h(px(24.))
                 .rounded_full()
                 .bg(rgb(0xfef9c3))
@@ -55,7 +55,7 @@ pub(super) fn markdown_toolbar_actions(
                 .border_color(rgb(0xfde047))
                 .flex()
                 .items_center()
-                .gap_1()
+                .gap(SPACING.inline_tight)
                 .cursor_pointer()
                 .hover(|s| s.bg(rgb(0xfef08a)))
                 .active(|s| s.bg(rgb(0xfde047)))
@@ -109,7 +109,7 @@ pub(super) fn pdf_toolbar_actions(
     let ann_button = if count > 0 {
         div()
             .id(annotations_id)
-            .px_2p5()
+            .px(SPACING.inset_compact)
             .h(px(24.))
             .rounded_full()
             .bg(if ann_open {
@@ -125,7 +125,7 @@ pub(super) fn pdf_toolbar_actions(
             })
             .flex()
             .items_center()
-            .gap_1()
+            .gap(SPACING.inline_tight)
             .cursor_pointer()
             .hover(|s| s.bg(rgb(0xfef08a)))
             .active(|s| s.bg(rgb(0xfde047)))
@@ -199,11 +199,11 @@ impl Workspace {
         let active_tab_bg = gpui_kit::rgb(palette.selection);
         let mut bar = div()
             .h(px(crate::ui::PANE_HEADER_HEIGHT))
-            .px_2()
+            .px(SPACING.inset_compact)
             .flex_shrink_0()
             .flex()
             .items_center()
-            .gap_1()
+            .gap(SPACING.inline_tight)
             .when(!show_background, |bar| {
                 bar.bg(gpui_kit::rgb(palette.surface)).when(!self.zen_mode, |bar| {
                     bar.rounded_tl(px(crate::workspace::CANVAS_RADIUS))
@@ -336,12 +336,12 @@ impl Workspace {
                 .flex_shrink(1.)
                 .when(current, |tab| tab.flex_shrink_0().max_w(relative(0.65)))
                 .h(px(crate::ui::TAB_HEIGHT))
-                .px_2p5()
+                .px(SPACING.inset)
                 .rounded(px(6.))
                 .flex()
                 .overflow_hidden()
                 .items_center()
-                .gap_1()
+                .gap(SPACING.inline_tight)
                 .cursor_pointer()
                 .text_color(gpui_kit::rgb(palette.muted))
                 .when(current, |s| {
@@ -383,7 +383,7 @@ impl Workspace {
                 .min_w_0()
                 .flex()
                 .items_center()
-                .gap_1()
+                .gap(SPACING.inline_tight)
                 .overflow_hidden()
                 .children(selection_layer)
                 .children(visible_tabs.iter().map(|path| {
@@ -546,7 +546,7 @@ impl Workspace {
                     .compact()
                     .with_size(px(14.))
                     .h(px(24.))
-                    .px_2()
+                    .px(SPACING.inset_compact)
                     .rounded(px(6.))
                     .text_size(px(12.))
                     .icon(crate::ui::icon(pill_icon).size(px(14.)))
@@ -713,11 +713,11 @@ impl Workspace {
             div()
                 .id(SharedString::from(format!("editor-tabs-more-{path}")))
                 .h(px(32.))
-                .px_2p5()
+                .px(SPACING.inset)
                 .rounded(px(6.))
                 .flex()
                 .items_center()
-                .gap_2()
+                .gap(SPACING.inline)
                 .cursor_pointer()
                 .text_color(if current { text } else { muted })
                 .when(current, |row| row.bg(selection).font_medium())
@@ -742,8 +742,10 @@ impl Workspace {
         });
         let popover = crate::ui::popover_card("editor-tabs-more-popover")
             .absolute()
-            .top(px(crate::ui::PANE_HEADER_HEIGHT + 4.))
-            .left(px(8.))
+            .top(px(
+                crate::ui::PANE_HEADER_HEIGHT + f32::from(SPACING.inline_tight),
+            ))
+            .left(SPACING.inline)
             .w(px(280.))
             .max_h(px(340.))
             .font_family(font_family)
@@ -760,10 +762,10 @@ impl Workspace {
                         div()
                             .id("editor-tabs-more-scroll")
                             .size_full()
-                            .p_1p5()
+                            .p(SPACING.stack_tight)
                             .flex()
                             .flex_col()
-                            .gap(px(2.))
+                            .gap(SPACING.inline_tight)
                             .overflow_y_scroll()
                             .track_scroll(&self.tab_more_scroll)
                             .children(rows),
@@ -772,8 +774,8 @@ impl Workspace {
                         div()
                             .absolute()
                             .right_0()
-                            .top(px(4.))
-                            .bottom(px(4.))
+                            .top(SPACING.inline_tight)
+                            .bottom(SPACING.inline_tight)
                             .child(crate::ui::scrollbar_vertical(&self.tab_more_scroll)),
                     ),
             )
@@ -782,7 +784,11 @@ impl Workspace {
                 Animation::new(std::time::Duration::from_millis(160))
                     .with_easing(gpui_kit::base::animation::ease_out_cubic),
                 |card, t| {
-                    card.top(px(crate::ui::PANE_HEADER_HEIGHT + 4. - 8. * (1. - t)))
+                    card.top(px(
+                        crate::ui::PANE_HEADER_HEIGHT
+                            + f32::from(SPACING.inline_tight)
+                            - 8. * (1. - t),
+                    ))
                         .opacity(0.25 + 0.75 * t)
                 },
             );
@@ -882,7 +888,7 @@ impl Workspace {
                     .flex_col()
                     .items_center()
                     .justify_center()
-                    .gap_3()
+            .gap(SPACING.stack)
                     .text_color(rgb(MUTED))
                     .child(div().text_xl().child("Folio"))
                     .when(self.projects.directory().is_none(), |area| {
@@ -908,8 +914,8 @@ impl Workspace {
                 div()
                     .id("zen-outline-zone")
                     .absolute()
-                    .top_2p5()
-                    .left(px(docked_w + 12.0))
+                    .top(SPACING.stack)
+                    .left(px(docked_w + f32::from(SPACING.inset)))
                     .opacity(if outline_open { 0.36 } else { 0.28 })
                     .hover(|s| s.opacity(1.0))
                     .on_hover(move |hovered, _, cx| {
@@ -959,8 +965,8 @@ impl Workspace {
         if document.buffer.is_deleted() {
             return Some(
                 div()
-                    .px_4()
-                    .py_2()
+                    .px(SPACING.inset_surface)
+                    .py(SPACING.stack_tight)
                     .bg(rgb(0xfff4e5))
                     .child(crate::i18n::workspace::BANNER_FILE_DELETED.get())
                     .into_any_element(),
@@ -973,9 +979,9 @@ impl Workspace {
                 div()
                     .flex()
                     .items_center()
-                    .gap_3()
-                    .px_4()
-                    .py_2()
+                    .gap(SPACING.stack)
+                    .px(SPACING.inset_surface)
+                    .py(SPACING.stack_tight)
                     .bg(rgb(0xfff4e5))
                     .child(crate::i18n::workspace::BANNER_DISK_MODIFIED.get())
                     .child(
@@ -1028,7 +1034,7 @@ impl Workspace {
             .flex_1()
             .min_h_0()
             .min_w_0()
-            .p_2()
+            .p(SPACING.inset_compact)
             .flex()
             .justify_center()
             .child(crate::ui::ctrl_scroll_capture(cx.listener(
