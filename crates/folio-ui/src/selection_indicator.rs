@@ -1,6 +1,6 @@
 use gpui::{
-    AnyElement, App, BorderStyle, Bounds, BoxShadow, Corners, IntoElement, Pixels, RenderOnce,
-    Rgba, Styled, Window, canvas, px, quad, transparent_black,
+    canvas, px, quad, transparent_black, AnyElement, App, BorderStyle, Bounds, BoxShadow, Corners,
+    IntoElement, Pixels, RenderOnce, Rgba, Styled, Window,
 };
 use std::{
     cell::{Cell, RefCell},
@@ -8,7 +8,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-pub const SELECTION_ANIMATION_DURATION: Duration = Duration::from_millis(200);
+pub const SELECTION_ANIMATION_DURATION: Duration = Duration::from_millis(120);
 
 fn smooth_selection_progress(progress: f32) -> f32 {
     let t = progress.clamp(0.0, 1.0);
