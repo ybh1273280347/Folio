@@ -6,7 +6,7 @@ pub(in crate::workspace) use jobs::RagSyncState;
 
 use super::RightPanelView;
 use crate::{
-    ui::{FolioDropdownMenuExt, FolioMenuItem, SharedSelectionIndicator},
+    ui::{FolioDropdownMenuExt, FolioMenuItem, SharedSelectionIndicator, SPACING},
     workspace::Workspace,
 };
 use gpui_kit::{
@@ -530,11 +530,11 @@ fn filter_chip(
         .id(id)
         .relative()
         .h(px(22.))
-        .px_2()
+        .px(SPACING.inset_compact)
         .rounded(px(5.))
         .flex()
         .items_center()
-        .gap_1()
+        .gap(SPACING.inline_tight)
         .text_size(px(text_size))
         .cursor_pointer()
         .when(active, |el| {
@@ -590,20 +590,20 @@ fn kb_paper_shadow(is_dark: bool) -> Vec<BoxShadow> {
     ]
 }
 
-fn render_grid_rows(cards: Vec<AnyElement>, cols: usize, gap_px: f32) -> AnyElement {
+fn render_grid_rows(cards: Vec<AnyElement>, cols: usize, gap: Pixels) -> AnyElement {
     if cols <= 1 {
         return div()
             .w_full()
             .flex()
             .flex_col()
-            .gap(px(gap_px))
+            .gap(gap)
             .children(cards)
             .into_any_element();
     }
     let mut row_els = Vec::new();
     let mut iter = cards.into_iter().peekable();
     while iter.peek().is_some() {
-        let mut row = div().w_full().flex().items_start().gap(px(gap_px));
+        let mut row = div().w_full().flex().items_start().gap(gap);
         for _ in 0..cols {
             let cell = iter
                 .next()
@@ -616,7 +616,7 @@ fn render_grid_rows(cards: Vec<AnyElement>, cols: usize, gap_px: f32) -> AnyElem
         .w_full()
         .flex()
         .flex_col()
-        .gap(px(gap_px))
+        .gap(gap)
         .children(row_els)
         .into_any_element()
 }
@@ -736,13 +736,13 @@ impl Workspace {
         let menu_app = cx.entity();
         let header = div()
             .h(px(crate::ui::PANE_HEADER_HEIGHT))
-            .px_2()
+            .px(SPACING.inset_compact)
             .flex_shrink_0()
             .overflow_hidden()
             .flex()
             .items_center()
             .justify_between()
-            .gap_1()
+            .gap(SPACING.inline_tight)
             .rounded_t(px(crate::workspace::CANVAS_RADIUS))
             .bg(chrome_bg)
             .border_b_1()
@@ -751,7 +751,7 @@ impl Workspace {
                 div()
                     .flex()
                     .items_center()
-                    .gap_1p5()
+                    .gap(SPACING.inline)
                     .min_w_0()
                     .child(
                         crate::ui::panel_toolbar_button("kb-back-to-hub", palette, cx)
@@ -781,7 +781,7 @@ impl Workspace {
                 div()
                     .flex()
                     .items_center()
-                    .gap_1()
+                    .gap(SPACING.inline_tight)
                     .flex_shrink_0()
                     .when(is_project && enabled, |bar| {
                         let app_menu = menu_app.clone();
@@ -918,7 +918,7 @@ impl Workspace {
                         .border_color(palette.card_border())
                         .compact()
                         .h(px(30.))
-                        .px_4()
+                        .px(SPACING.inset_surface)
                         .label(rp::KB_ENABLE_BTN.get())
                         .on_click(cx.listener(|app, _, _, cx| {
                             app.run_kb_sync(false, None, Vec::new(), cx);
@@ -979,13 +979,13 @@ impl Workspace {
         div()
             .flex_1()
             .min_h_0()
-            .px_6()
+            .px(SPACING.group)
             .bg(canvas_bg)
             .flex()
             .flex_col()
             .items_center()
             .justify_center()
-            .gap_3()
+            .gap(SPACING.stack)
             .child(
                 div()
                     .size(px(42.))
@@ -1006,7 +1006,9 @@ impl Workspace {
                     .text_center()
                     .child(title),
             )
-            .when_some(action, |col, btn| col.child(div().pt_1().child(btn)))
+            .when_some(action, |col, btn| {
+                col.child(div().pt(SPACING.inline_tight).child(btn))
+            })
             .into_any_element()
     }
 
@@ -1057,14 +1059,14 @@ impl Workspace {
             div()
                     .w_full()
                     .h(px(32.))
-                    .px(px(10.))
+                    .px(SPACING.inset)
                     .rounded(px(8.))
                     .bg(gpui_kit::rgb(palette.surface))
                     .border_1()
                     .border_color(ring_color)
                     .flex()
                     .items_center()
-                    .gap(px(8.))
+                    .gap(SPACING.inline)
                     .child(search_prefix)
                     .child(
                         Input::new(&kb.search)
@@ -1072,8 +1074,8 @@ impl Workspace {
                             .bordered(false)
                             .flex_1()
                             .min_w_0()
-                            .px_0()
-                            .py_0()
+                            .px(SPACING.none)
+                            .py(SPACING.none)
                             .text_size(px(t.body))
                             .text_color(gpui_kit::rgb(palette.text)),
                     )
@@ -1143,7 +1145,7 @@ impl Workspace {
             .flex()
             .items_center()
             .justify_between()
-            .gap_2()
+            .gap(SPACING.inline)
             .child(
                 div()
                     .relative()
@@ -1152,7 +1154,7 @@ impl Workspace {
                     .p(px(2.))
                     .rounded(px(7.))
                     .bg(seg_bg)
-                    .gap_0p5()
+                    .gap(SPACING.inline_tight)
                     .child(selection_layer)
                     .child(chip("kb-filter-all", KbFilter::All, None, rp::KB_FILTER_ALL.get()))
                     .child(chip(
@@ -1172,7 +1174,7 @@ impl Workspace {
                 div()
                     .flex()
                     .items_center()
-                    .gap_1()
+                    .gap(SPACING.inline_tight)
                     .text_size(px(t.meta))
                     .text_color(gpui_kit::rgb(if syncing && !has_submitted_search {
                         palette.accent
@@ -1213,23 +1215,23 @@ impl Workspace {
             .flex_col()
             .child(
                 div()
-                    .px_3()
-                    .pt_2p5()
-                    .pb_2p5()
+                    .px(SPACING.inset)
+                    .pt(SPACING.stack)
+                    .pb(SPACING.stack)
                     .flex_shrink_0()
                     .bg(gpui_kit::rgb(palette.surface))
                     .border_b_1()
                     .border_color(gpui_kit::rgb(palette.border))
                     .flex()
                     .flex_col()
-                    .gap_2()
+                    .gap(SPACING.inline)
                     .child(search_bar)
                     .child(status_strip)
                     .when_some(error_banner, |col, msg| {
                         col.child(
                             div()
-                                .px_2p5()
-                                .py_1p5()
+                                .px(SPACING.inset)
+                                .py(SPACING.stack_tight)
                                 .rounded(px(6.))
                                 .bg(mix_color(palette.surface, palette.danger, 0.1))
                                 .border_1()
@@ -1237,12 +1239,12 @@ impl Workspace {
                                 .flex()
                                 .items_center()
                                 .justify_between()
-                                .gap_2()
+                                .gap(SPACING.inline)
                                 .child(
                                     div()
                                         .flex()
                                         .items_center()
-                                        .gap_1p5()
+                                        .gap(SPACING.inline)
                                         .min_w_0()
                                         .child(
                                             crate::ui::icon(IconName::ShieldAlert)
@@ -1263,14 +1265,14 @@ impl Workspace {
                                     div()
                                         .flex()
                                         .items_center()
-                                        .gap_1()
+                                        .gap(SPACING.inline_tight)
                                         .flex_shrink_0()
                                         .when(!kb.accurate_configured, |actions| {
                                             actions.child(
                                                 div()
                                                     .id("kb-err-settings")
-                                                    .px_1p5()
-                                                    .py_0p5()
+                                                    .px(SPACING.inset_compact)
+                                                    .py(SPACING.inline_tight)
                                                     .rounded(px(4.))
                                                     .text_size(px(t.meta))
                                                     .font_medium()
@@ -1417,8 +1419,8 @@ impl Workspace {
                             .bg(head_bg)
                             .border_b_1()
                             .border_color(paper_border)
-                            .px_3()
-                            .py_2()
+                            .px(SPACING.inset)
+                            .py(SPACING.stack_tight)
                             .hover(move |s| s.bg(card_hover))
                             .on_click(cx.listener(move |app, _, window, cx| {
                                 app.open_kb_location(
@@ -1432,12 +1434,12 @@ impl Workspace {
                             .flex()
                             .items_start()
                             .justify_between()
-                            .gap_2()
+                            .gap(SPACING.inline)
                             .child(
                                 div()
                                     .flex()
                                     .items_center()
-                                    .gap_2()
+                                    .gap(SPACING.inline)
                                     .min_w_0()
                                     .flex_1()
                                     .child(
@@ -1465,7 +1467,7 @@ impl Workspace {
                                     div()
                                         .flex()
                                         .items_center()
-                                        .gap_1p5()
+                                        .gap(SPACING.inline)
                                         .flex_shrink_0()
                                         .when(group.is_accurate, |row| {
                                             row.child(
@@ -1549,9 +1551,9 @@ impl Workspace {
                                 .min_w_0()
                                 .overflow_hidden()
                                 .flex_shrink_0()
-                                .px_3()
-                                .pt_2()
-                                .pb_1p5()
+                                .px(SPACING.inset)
+                                .pt(SPACING.stack_tight)
+                                .pb(SPACING.stack_tight)
                                 .when(hit_idx > 0, |row| {
                                     row.border_t_1().border_color(divider_color)
                                 })
@@ -1568,7 +1570,7 @@ impl Workspace {
                                 }))
                                 .flex()
                                 .flex_col()
-                                .gap_1()
+                                .gap(SPACING.inline_tight)
                                 .when(
                                     subtitle.is_some() || extra_tag.is_some(),
                                     |row| {
@@ -1579,7 +1581,7 @@ impl Workspace {
                                                 .flex()
                                                 .items_center()
                                                 .justify_between()
-                                                .gap_2()
+                                                .gap(SPACING.inline)
                                                 .child(
                                                     div()
                                                         .flex_1()
@@ -1598,7 +1600,7 @@ impl Workspace {
                                                 .when_some(extra_tag, |r, tag| {
                                                     r.child(
                                                         div()
-                                                            .px_1()
+                                                            .px(SPACING.inline_tight)
                                                             .rounded(px(3.))
                                                             .bg(badge_bg)
                                                             .text_size(px(t.micro))
@@ -1623,7 +1625,7 @@ impl Workspace {
                                     row.child(
                                         div()
                                             .w_full()
-                                            .pt_0p5()
+                                            .pt(SPACING.inline_tight)
                                             .flex()
                                             .justify_center()
                                             .text_size(px(t.micro))
@@ -1691,15 +1693,15 @@ impl Workspace {
                             .min_w_0()
                             .flex_shrink_0()
                             .mt_auto()
-                            .px_3()
-                            .py_1p5()
+                            .px(SPACING.inset)
+                            .py(SPACING.stack_tight)
                             .border_t_1()
                             .border_color(divider_color)
                             .bg(head_bg)
                             .flex()
                             .items_center()
                             .justify_center()
-                            .gap_1()
+                            .gap(SPACING.inline_tight)
                             .text_size(px(t.meta))
                             .font_medium()
                             .text_color(gpui_kit::rgb(palette.accent))
@@ -1763,7 +1765,7 @@ impl Workspace {
             })
             .collect();
 
-        let rows = render_grid_rows(cards, cols, 10.0);
+        let rows = render_grid_rows(cards, cols, SPACING.stack);
 
         div()
             .id("kb-results-scroll")
@@ -1771,8 +1773,8 @@ impl Workspace {
             .min_h_0()
             .overflow_y_scroll()
             .bg(canvas_bg)
-            .p_3()
-            .pb_4()
+            .p(SPACING.inset)
+            .pb(SPACING.inset_surface)
             .child(rows)
             .into_any_element()
     }
@@ -1882,13 +1884,13 @@ impl Workspace {
 
         let header = div()
             .h(px(crate::ui::PANE_HEADER_HEIGHT))
-            .px_2()
+            .px(SPACING.inset_compact)
             .flex_shrink_0()
             .overflow_hidden()
             .flex()
             .items_center()
             .justify_between()
-            .gap_1()
+            .gap(SPACING.inline_tight)
             .rounded_t(px(crate::workspace::CANVAS_RADIUS))
             .bg(chrome_bg)
             .border_b_1()
@@ -1897,7 +1899,7 @@ impl Workspace {
                 div()
                     .flex()
                     .items_center()
-                    .gap_1p5()
+                    .gap(SPACING.inline)
                     .min_w_0()
                     .child(
                         crate::ui::panel_toolbar_button("kb-pdf-mgr-back", palette, cx)
@@ -1928,7 +1930,7 @@ impl Workspace {
                 div()
                     .flex()
                     .items_center()
-                    .gap_1()
+                    .gap(SPACING.inline_tight)
                     .flex_shrink_0()
                     .child(
                         crate::ui::panel_toolbar_button("kb-pdf-mgr-sync", palette, cx)
@@ -1992,16 +1994,16 @@ impl Workspace {
         };
 
         let controls = div()
-            .px_3()
-            .pt_2p5()
-            .pb_2()
+            .px(SPACING.inset)
+            .pt(SPACING.stack)
+            .pb(SPACING.stack_tight)
             .flex_shrink_0()
             .bg(gpui_kit::rgb(palette.surface))
             .border_b_1()
             .border_color(gpui_kit::rgb(palette.border))
             .flex()
             .flex_col()
-            .gap_2()
+            .gap(SPACING.inline)
             .child(
                 div()
                     .relative()
@@ -2011,7 +2013,7 @@ impl Workspace {
                     .flex()
                     .items_center()
                     .flex_wrap()
-                    .gap_0p5()
+                    .gap(SPACING.inline_tight)
                     .child(pdf_selection_layer)
                     .child(pdf_filter_chip(
                         "pdf-f-all",
@@ -2076,13 +2078,13 @@ impl Workspace {
                     .flex()
                     .items_center()
                     .justify_between()
-                    .px_0p5()
+                    .px(SPACING.inline_tight)
                     .child(
                         div()
                             .id("pdf-select-all")
                             .flex()
                             .items_center()
-                            .gap_1p5()
+                            .gap(SPACING.inline)
                             .cursor_pointer()
                             .text_size(px(t.meta))
                             .text_color(gpui_kit::rgb(palette.muted))
@@ -2135,8 +2137,8 @@ impl Workspace {
             .when_some(kb.ocr_error.clone(), |col, msg| {
                 col.child(
                     div()
-                        .px_2p5()
-                        .py_1p5()
+                        .px(SPACING.inset)
+                        .py(SPACING.stack_tight)
                         .rounded(px(6.))
                         .bg(mix_color(palette.surface, palette.danger, 0.1))
                         .border_1()
@@ -2144,12 +2146,12 @@ impl Workspace {
                         .flex()
                         .items_center()
                         .justify_between()
-                        .gap_2()
+                        .gap(SPACING.inline)
                         .child(
                             div()
                                 .flex()
                                 .items_center()
-                                .gap_1p5()
+                                .gap(SPACING.inline)
                                 .min_w_0()
                                 .child(
                                     crate::ui::icon(IconName::ShieldAlert)
@@ -2171,14 +2173,14 @@ impl Workspace {
                             div()
                                 .flex()
                                 .items_center()
-                                .gap_1()
+                                .gap(SPACING.inline_tight)
                                 .flex_shrink_0()
                                 .when(!kb.accurate_configured, |banner| {
                                     banner.child(
                                         div()
                                             .id("pdf-mgr-open-settings")
-                                            .px_1p5()
-                                            .py_0p5()
+                                            .px(SPACING.inset_compact)
+                                            .py(SPACING.inline_tight)
                                             .rounded(px(4.))
                                             .text_size(px(t.meta))
                                             .font_medium()
@@ -2496,11 +2498,11 @@ impl Workspace {
                             })
                             .child(
                                 div()
-                                    .px_2p5()
-                                    .py_2()
+                                    .px(SPACING.inset)
+                                    .py(SPACING.stack_tight)
                                     .flex()
                                     .items_center()
-                                    .gap_2p5()
+                                    .gap(SPACING.stack)
                                     .when(!show_ignored, |row| row.child(checkbox_el))
                                     .child(render_pdf_cover_thumb(cover_img, 36.0, 48.0, true, palette))
                                     .child(
@@ -2510,7 +2512,7 @@ impl Workspace {
                                             .min_w_0()
                                             .flex()
                                             .flex_col()
-                                            .gap(px(2.))
+                                            .gap(SPACING.inline_tight)
                                             .cursor_pointer()
                                             .tooltip(move |window, cx| {
                                                 gpui_kit::component::tooltip::Tooltip::new(
@@ -2561,7 +2563,7 @@ impl Workspace {
                                         div()
                                             .flex()
                                             .items_center()
-                                            .gap_1()
+                                            .gap(SPACING.inline_tight)
                                             .flex_shrink_0()
                                             .children(ignore_btn)
                                             .children(action_btn)
@@ -2661,8 +2663,8 @@ impl Workspace {
                                         div()
                                             .when(show_ignored, |checkbox| checkbox.hidden())
                                             .absolute()
-                                            .top_1p5()
-                                            .left_1p5()
+                                    .top(SPACING.inline)
+                                    .left(SPACING.inline)
                                             .rounded(px(4.))
                                             .bg(fg_alpha(palette.surface, 0.85))
                                             .p(px(1.5))
@@ -2674,10 +2676,10 @@ impl Workspace {
                                                 "pdf-row-tier-{idx}"
                                             )))
                                             .absolute()
-                                            .top_1p5()
-                                            .right_1p5()
-                                            .px_1p5()
-                                            .py(px(1.))
+                                            .top(SPACING.inline)
+                                            .right(SPACING.inline)
+                                            .px(SPACING.inset_compact)
+                                            .py(SPACING.inline_tight)
                                             .rounded(px(4.))
                                             .bg(fg_alpha(palette.surface, 0.90))
                                             .border_1()
@@ -2700,8 +2702,8 @@ impl Workspace {
                                         stage.child(
                                             div()
                                                 .absolute()
-                                                .bottom_1p5()
-                                                .right_1p5()
+                                                .bottom(SPACING.inline)
+                                                .right(SPACING.inline)
                                                 .rounded(px(5.))
                                                 .bg(fg_alpha(palette.surface, 0.92))
                                                 .border_1()
@@ -2728,12 +2730,12 @@ impl Workspace {
                             })
                             .child(
                                 div()
-                                    .px_1p5()
-                                    .py_1()
+                                    .px(SPACING.inset_compact)
+                                    .py(SPACING.inline_tight)
                                     .min_w_0()
                                     .flex()
                                     .flex_col()
-                                    .gap(px(0.5))
+                                    .gap(SPACING.inline_tight)
                                     .child(
                                         div()
                                             .min_w_0()
@@ -2777,7 +2779,7 @@ impl Workspace {
                 div()
                     .flex()
                     .flex_col()
-                    .gap(px(8.))
+                    .gap(SPACING.inline)
                     .children(cards)
                     .into_any_element()
             } else {
@@ -2785,7 +2787,7 @@ impl Workspace {
                     .flex()
                     .flex_wrap()
                     .items_start()
-                    .gap(px(12.))
+                    .gap(SPACING.stack)
                     .children(cards)
                     .into_any_element()
             };
@@ -2796,8 +2798,8 @@ impl Workspace {
                 .min_h_0()
                 .overflow_y_scroll()
                 .bg(canvas_bg)
-                .p_3()
-                .pb_4()
+                .p(SPACING.inset)
+                .pb(SPACING.inset_surface)
                 .child(layout_el)
                 .into_any_element()
         };
@@ -2819,7 +2821,7 @@ impl Workspace {
             div()
                 .flex()
                 .items_center()
-                .gap_1p5()
+                .gap(SPACING.inline)
                 .child(
                     crate::ui::icon(IconName::LoaderCircle)
                         .w(px(12.))
@@ -2861,8 +2863,8 @@ impl Workspace {
         };
 
         let footer = div()
-            .px_2p5()
-            .py_2()
+            .px(SPACING.inset)
+            .py(SPACING.stack_tight)
             .flex_shrink_0()
             .border_t_1()
             .border_color(gpui_kit::rgb(palette.border))
@@ -2871,25 +2873,25 @@ impl Workspace {
             .items_center()
             .justify_between()
             .flex_wrap()
-            .gap_1p5()
+            .gap(SPACING.inline)
             .child(footer_left)
             .child(
                 div()
                     .flex()
                     .items_center()
                     .flex_wrap()
-                    .gap_1()
+                    .gap(SPACING.inline_tight)
                     .min_w_0()
                     .when(!show_ignored && only_ocr_count > 0 && !ocr_active, |bar| {
                         bar.child(
                             div()
                                 .id("pdf-mgr-run-only-ocr")
                                 .h(px(26.))
-                                .px_2p5()
+                                .px(SPACING.inset)
                                 .rounded(px(6.))
                                 .flex()
                                 .items_center()
-                                .gap_1()
+                                .gap(SPACING.inline_tight)
                                 .text_size(px(t.body))
                                 .font_medium()
                                 .bg(if fill_disabled {
@@ -2928,14 +2930,14 @@ impl Workspace {
                             div()
                                 .id("pdf-mgr-run-selected")
                                 .h(px(26.))
-                                .px_2()
+                                .px(SPACING.inset_compact)
                                 .rounded(px(6.))
                                 .border_1()
                                 .border_color(gpui_kit::rgb(palette.border))
                                 .bg(gpui_kit::rgb(palette.surface))
                                 .flex()
                                 .items_center()
-                                .gap_1()
+                                .gap(SPACING.inline_tight)
                                 .text_size(px(t.body))
                                 .font_medium()
                                 .text_color(if accurate_disabled {
@@ -2963,14 +2965,14 @@ impl Workspace {
                             div()
                                 .id("pdf-mgr-export-selected")
                                 .h(px(26.))
-                                .px_2()
+                                .px(SPACING.inset_compact)
                                 .rounded(px(6.))
                                 .border_1()
                                 .border_color(gpui_kit::rgb(palette.border))
                                 .bg(gpui_kit::rgb(palette.surface))
                                 .flex()
                                 .items_center()
-                                .gap_1()
+                                .gap(SPACING.inline_tight)
                                 .text_size(px(t.body))
                                 .font_medium()
                                 .text_color(if export_disabled {
@@ -3002,14 +3004,14 @@ impl Workspace {
                             div()
                                 .id("pdf-mgr-cancel-all")
                                 .h(px(26.))
-                                .px_2()
+                                .px(SPACING.inset_compact)
                                 .rounded(px(6.))
                                 .border_1()
                                 .border_color(mix_color(palette.border, palette.danger, 0.35))
                                 .bg(mix_color(palette.surface, palette.danger, 0.08))
                                 .flex()
                                 .items_center()
-                                .gap_1()
+                                .gap(SPACING.inline_tight)
                                 .text_size(px(t.body))
                                 .font_medium()
                                 .text_color(gpui_kit::rgb(palette.danger))
