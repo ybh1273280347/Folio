@@ -15,7 +15,7 @@ use gpui_kit::{
     },
     prelude::FluentBuilder, *,
 };
-use std::{cell::Cell, path::Path, rc::Rc, time::Instant};
+use std::path::Path;
 
 fn mix_color(base: u32, tint: u32, weight: f32) -> Rgba {
     let weight = weight.clamp(0.0, 1.0);
@@ -313,56 +313,12 @@ impl Workspace {
             .iter()
             .any(|path| path == &self.documents.active)
             .then(|| self.documents.active.clone());
-        let selected_bounds = Rc::new(Cell::new(Bounds::default()));
+        let tab_selection = self.tab_selection.clone();
         let selection_layer = indicator_path.clone().map(|selected| {
-            let visible_tabs = visible_tabs.clone();
-            let selected_bounds = selected_bounds.clone();
-            let selection = self.tab_selection.clone();
-            canvas(
-                |_, _, _| (),
-                move |row, _, window, cx| {
-                    let mut target = selected_bounds.get();
-                    target.origin -= row.origin;
-                    let now = Instant::now();
-                    let mut state = selection.borrow_mut();
-                    let motion = state.as_ref().and_then(|previous| {
-                        if cx.reduce_motion() || previous.visible_tabs != visible_tabs {
-                            None
-                        } else if previous.selected != selected {
-                            Some((now, previous.bounds_at(now)))
-                        } else if previous.target == target {
-                            previous.motion.filter(|(started, _)| {
-                                now.duration_since(*started)
-                                    < crate::ui::SELECTION_ANIMATION_DURATION
-                            })
-                        } else {
-                            None
-                        }
-                    });
-                    let next = crate::workspace::DocumentTabSelection {
-                        visible_tabs,
-                        selected,
-                        target,
-                        motion,
-                    };
-                    let mut bounds = next.bounds_at(now);
-                    bounds.origin += row.origin;
-                    if next.motion.is_some() {
-                        window.request_animation_frame();
-                    }
-                    *state = Some(next);
-                    window.paint_quad(quad(
-                        bounds,
-                        Corners::all(px(6.)),
-                        gpui_kit::rgb(palette.selection),
-                        px(0.),
-                        transparent_black(),
-                        BorderStyle::Solid,
-                    ));
-                },
-            )
-            .absolute()
-            .inset_0()
+            tab_selection
+                .layer(selected, gpui_kit::rgb(palette.selection))
+                .radius(px(6.))
+                .scope(visible_tabs.clone())
         });
         let tab_shell = |
             id: SharedString,
@@ -371,7 +327,7 @@ impl Workspace {
             animated: bool,
             indicator_target: bool,
         | {
-            let selected_bounds = selected_bounds.clone();
+            let tab_selection = tab_selection.clone();
             div()
                 .id(id)
                 .relative()
@@ -402,14 +358,7 @@ impl Workspace {
                     })
                 })
                 .when(indicator_target, |tab| {
-                    tab.child(
-                        canvas(
-                            move |bounds, _, _| selected_bounds.set(bounds),
-                            |_, _, _, _| {},
-                        )
-                        .absolute()
-                        .inset_0(),
-                    )
+                    tab.child(tab_selection.marker())
                 })
                 .when(show_background, |tab| {
                     tab.focusable().tab_stop(true).focus_visible(move |s| s.bg(tab_hover_bg))

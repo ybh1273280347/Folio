@@ -796,7 +796,7 @@ impl Workspace {
 
     pub(super) fn clear_open_documents(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.tab_more_open = false;
-        self.tab_selection.replace(None);
+        self.tab_selection.reset();
         self.release_all_pdf_panes(window, cx);
         self.release_all_html_panes(window, cx);
         self.release_all_drawio_panes(window, cx);

@@ -31,7 +31,9 @@ use crate::{
     files::{self, FileKind, ProjectFile},
     model::{AppSettings, Engine, Project, TERMINAL_PANEL_WIDTH, WorkspaceLocation},
 };
-use crate::ui::{FolioContextMenuExt, FolioDropdownMenuExt, FolioMenuItem};
+use crate::ui::{
+    FolioContextMenuExt, FolioDropdownMenuExt, FolioMenuItem, SharedSelectionIndicator,
+};
 use gpui_kit::{
     assets::IconName,
     base::{Easing, Transition, transition_with_status},
@@ -44,7 +46,6 @@ use gpui_kit::{
     *,
 };
 use std::{
-    cell::{Cell, RefCell},
     path::{Path, PathBuf},
     rc::Rc,
     sync::Arc,
@@ -86,31 +87,6 @@ const RIGHT_PANEL_COLLAPSE_OFFSET: f32 = SIDEBAR_MIN_WIDTH - SIDEBAR_COLLAPSE_TH
 const SIDEBAR_PEEK_OPEN_DELAY_MS: u64 = 70;
 const SIDEBAR_PEEK_CLOSE_DELAY_MS: u64 = 130;
 const NETWORK_REAP_INTERVAL: Duration = Duration::from_secs(15);
-struct ProjectSelection {
-    visible_projects: Vec<String>,
-    selected: String,
-    target: Bounds<Pixels>,
-    motion: Option<(Instant, Bounds<Pixels>)>,
-}
-
-struct DocumentTabSelection {
-    visible_tabs: Vec<String>,
-    selected: String,
-    target: Bounds<Pixels>,
-    motion: Option<(Instant, Bounds<Pixels>)>,
-}
-
-impl DocumentTabSelection {
-    fn bounds_at(&self, now: Instant) -> Bounds<Pixels> {
-        crate::ui::selection_bounds_at(self.target, self.motion, now)
-    }
-}
-
-impl ProjectSelection {
-    fn bounds_at(&self, now: Instant) -> Bounds<Pixels> {
-        crate::ui::selection_bounds_at(self.target, self.motion, now)
-    }
-}
 
 #[derive(Clone, Copy)]
 struct SidebarDragState {
@@ -285,8 +261,8 @@ pub struct Workspace {
     tool_requests: tools::ToolRequests,
     rag_sync: RagSyncState,
     projects: Projects,
-    project_selection: Rc<RefCell<Option<ProjectSelection>>>,
-    tab_selection: Rc<RefCell<Option<DocumentTabSelection>>>,
+    project_selection: SharedSelectionIndicator<String>,
+    tab_selection: SharedSelectionIndicator<String>,
     tab_more_open: bool,
     tab_more_scroll: ScrollHandle,
     project_menu: ProjectMenu,
@@ -440,8 +416,8 @@ impl Workspace {
             tool_requests: tools::ToolRequests::default(),
             rag_sync: RagSyncState::default(),
             projects,
-            project_selection: Rc::default(),
-            tab_selection: Rc::default(),
+            project_selection: SharedSelectionIndicator::default(),
+            tab_selection: SharedSelectionIndicator::default(),
             tab_more_open: false,
             tab_more_scroll: ScrollHandle::new(),
             project_menu,
@@ -1243,7 +1219,7 @@ impl Render for Workspace {
         let shell_hover = palette.island_shell_hover();
         let shell_active = palette.island_shell_active();
         if self.zen_mode {
-            self.project_selection.replace(None);
+            self.project_selection.reset();
         }
         let shell_text = gpui_kit::rgb(palette.text);
         let titlebar_control = |id, icon, box_size, icon_size| {
@@ -1532,7 +1508,7 @@ impl Render for Workspace {
                     self.projects.active_id().map(str::to_owned)
                 };
                 if active_project_id.is_none() {
-                    self.project_selection.replace(None);
+                    self.project_selection.reset();
                 }
                 let pill_text = shell_text;
                 let pill_muted = gpui_kit::rgb(palette.muted);
@@ -1562,59 +1538,22 @@ impl Render for Workspace {
                         .into_any_element()
                 } else {
                     let app_entity = cx.entity();
-                    let selected_bounds = Rc::new(Cell::new(Bounds::default()));
+                    let project_selection = self.project_selection.clone();
                     let selection_layer = active_project_id.clone().map(|selected| {
                         let visible_projects: Vec<_> =
                             recent_projects.iter().map(|project| project.id.clone()).collect();
-                        let selected_bounds = selected_bounds.clone();
-                        let selection = self.project_selection.clone();
                         let dark = palette.is_dark();
-                        canvas(
-                            |_, _, _| (),
-                            move |row, _, window, cx| {
-                                // All pills have completed layout before the background paints.
-                                let mut target = selected_bounds.get();
-                                target.origin -= row.origin;
-                                let now = Instant::now();
-                                let mut state = selection.borrow_mut();
-                                let motion = state.as_ref().and_then(|previous| {
-                                    if cx.reduce_motion() || previous.visible_projects != visible_projects {
-                                        None
-                                    } else if previous.selected != selected {
-                                        Some((now, previous.bounds_at(now)))
-                                    } else if previous.target == target {
-                                        previous.motion.filter(|(started, _)| {
-                                            now.duration_since(*started)
-                                                < crate::ui::SELECTION_ANIMATION_DURATION
-                                        })
-                                    } else {
-                                        None
-                                    }
-                                });
-                                let next = ProjectSelection { visible_projects, selected, target, motion };
-                                let mut bounds = next.bounds_at(now);
-                                bounds.origin += row.origin;
-                                if next.motion.is_some() {
-                                    window.request_animation_frame();
-                                }
-                                *state = Some(next);
-                                let radii = Corners::all(px(6.));
-                                if !dark {
-                                    window.paint_drop_shadows(
-                                        bounds,
-                                        radii,
-                                        &[BoxShadow::new(px(0.), px(1.), hsla(0., 0., 0., 0.06))
-                                            .blur_radius(px(2.))],
-                                    );
-                                }
-                                window.paint_quad(quad(
-                                    bounds, radii, shell_active, px(0.), transparent_black(),
-                                    BorderStyle::Solid,
-                                ));
-                            },
-                        )
-                        .absolute()
-                        .inset_0()
+                        let mut layer = project_selection
+                            .layer(selected, shell_active)
+                            .radius(px(6.))
+                            .scope(visible_projects);
+                        if !dark {
+                            layer = layer.shadow(
+                                BoxShadow::new(px(0.), px(1.), hsla(0., 0., 0., 0.06))
+                                    .blur_radius(px(2.)),
+                            );
+                        }
+                        layer
                     });
                     div()
                         .relative()
@@ -1631,6 +1570,7 @@ impl Render for Workspace {
                             let root = PathBuf::from(&project.folder);
                             let app = app_entity.clone();
                             let is_active = active_project_id.as_deref() == Some(id.as_str());
+                            let project_selection = project_selection.clone();
                             div()
                                 .id(SharedString::from(format!("top-project-{id}")))
                                 .relative()
@@ -1644,15 +1584,8 @@ impl Render for Workspace {
                                 .text_size(px(12.5))
                                 .text_ellipsis()
                                 .when(is_active, |pill| {
-                                    let selected_bounds = selected_bounds.clone();
-                                    pill.text_color(pill_text).child(
-                                        canvas(
-                                            move |bounds, _, _| selected_bounds.set(bounds),
-                                            |_, _, _, _| {},
-                                        )
-                                        .absolute()
-                                        .inset_0(),
-                                    )
+                                    pill.text_color(pill_text)
+                                        .child(project_selection.marker())
                                 })
                                 .when(!is_active, |pill| {
                                     pill.text_color(pill_muted)

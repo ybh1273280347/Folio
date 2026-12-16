@@ -72,6 +72,9 @@ version = "1.0.0"
 default-features = false
 features = ["gpui-pre", "component", "assets"]
 
+[dependencies.folio-ui]
+path = "../../crates/folio-ui"
+
 [dependencies.hayro]
 version = "0.8"
 

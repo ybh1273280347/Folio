@@ -5,7 +5,10 @@ mod jobs;
 pub(in crate::workspace) use jobs::RagSyncState;
 
 use super::RightPanelView;
-use crate::{ui::{FolioDropdownMenuExt, FolioMenuItem}, workspace::Workspace};
+use crate::{
+    ui::{FolioDropdownMenuExt, FolioMenuItem, SharedSelectionIndicator},
+    workspace::Workspace,
+};
 use gpui_kit::{
     assets::IconName, base::StyledExt,
     component::{button::{Button, ButtonVariants}, input::{Input, InputEvent, InputState}},
@@ -19,11 +22,9 @@ use crate::rag::{
 };
 use gpui_kit::base::Disableable;
 use gpui_kit::component::button::ButtonCustomVariant;
-use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
-use std::rc::Rc;
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 enum KbFilter {
@@ -31,66 +32,6 @@ enum KbFilter {
     All,
     Notes,
     Pdf,
-}
-
-struct FilterSelection<T> {
-    selected: T,
-    target: Bounds<Pixels>,
-    motion: Option<(Instant, Bounds<Pixels>)>,
-}
-
-impl<T> FilterSelection<T> {
-    fn bounds_at(&self, now: Instant) -> Bounds<Pixels> {
-        crate::ui::selection_bounds_at(self.target, self.motion, now)
-    }
-}
-
-fn filter_selection_layer<T: PartialEq + Copy + 'static>(
-    selection: Rc<RefCell<Option<FilterSelection<T>>>>,
-    selected: T,
-    selected_bounds: Rc<Cell<Bounds<Pixels>>>,
-    active_bg: Rgba,
-) -> AnyElement {
-    canvas(
-        |_, _, _| (),
-        move |row, _, window, cx| {
-            let mut target = selected_bounds.get();
-            target.origin -= row.origin;
-            let now = Instant::now();
-            let mut state = selection.borrow_mut();
-            let motion = state.as_ref().and_then(|previous| {
-                if cx.reduce_motion() {
-                    None
-                } else if previous.selected != selected {
-                    Some((now, previous.bounds_at(now)))
-                } else if previous.target == target {
-                    previous.motion.filter(|(started, _)| {
-                        now.duration_since(*started) < crate::ui::SELECTION_ANIMATION_DURATION
-                    })
-                } else {
-                    None
-                }
-            });
-            let next = FilterSelection { selected, target, motion };
-            let mut bounds = next.bounds_at(now);
-            bounds.origin += row.origin;
-            if next.motion.is_some() {
-                window.request_animation_frame();
-            }
-            *state = Some(next);
-            window.paint_quad(quad(
-                bounds,
-                Corners::all(px(5.)),
-                active_bg,
-                px(0.),
-                transparent_black(),
-                BorderStyle::Solid,
-            ));
-        },
-    )
-    .absolute()
-    .inset_0()
-    .into_any_element()
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -138,7 +79,7 @@ pub(super) struct KbPanelState {
     searching: bool,
     snapshot: KbSearchSnapshots,
     filter: KbFilter,
-    filter_selection: Rc<RefCell<Option<FilterSelection<KbFilter>>>>,
+    filter_selection: SharedSelectionIndicator<KbFilter>,
     expanded_files: HashSet<String>,
     search_error: Option<String>,
     sync_error: Option<String>,
@@ -146,7 +87,7 @@ pub(super) struct KbPanelState {
     accurate_configured: bool,
     pdf_manager_open: bool,
     pdf_filter: PdfManagerFilter,
-    pdf_filter_selection: Rc<RefCell<Option<FilterSelection<PdfManagerFilter>>>>,
+    pdf_filter_selection: SharedSelectionIndicator<PdfManagerFilter>,
     pdf_items: Vec<PdfLibraryItem>,
     ignored_pdf_hashes: HashSet<String>,
     selected_pdfs: BTreeSet<String>,
@@ -194,7 +135,7 @@ impl KbPanelState {
             searching: false,
             snapshot: KbSearchSnapshots::default(),
             filter: KbFilter::All,
-            filter_selection: Rc::new(RefCell::new(None)),
+            filter_selection: SharedSelectionIndicator::default(),
             expanded_files: HashSet::new(),
             search_error: None,
             sync_error: None,
@@ -202,7 +143,7 @@ impl KbPanelState {
             accurate_configured: false,
             pdf_manager_open: false,
             pdf_filter: PdfManagerFilter::All,
-            pdf_filter_selection: Rc::new(RefCell::new(None)),
+            pdf_filter_selection: SharedSelectionIndicator::default(),
             pdf_items: Vec::new(),
             ignored_pdf_hashes: HashSet::new(),
             selected_pdfs: BTreeSet::new(),
@@ -1152,27 +1093,17 @@ impl Workspace {
         let filtered_doc_count = groups.len();
         let total_doc_count = kb.stats.as_ref().map_or(0, |s| s.indexed_files);
 
-        let selected_bounds = Rc::new(Cell::new(Bounds::default()));
-        let selection_layer = filter_selection_layer(
-            kb.filter_selection.clone(),
-            kb.filter,
-            selected_bounds.clone(),
-            fg_alpha(palette.accent, 0.13),
-        );
+        let filter_selection = kb.filter_selection.clone();
+        let selection_layer = filter_selection
+            .layer(kb.filter, fg_alpha(palette.accent, 0.13))
+            .radius(px(5.));
 
         let chip = |id: &'static str, filter_val: KbFilter, icon: Option<IconName>, label: &'static str| {
             let active = kb.filter == filter_val;
-            let selected_bounds = selected_bounds.clone();
+            let filter_selection = filter_selection.clone();
             filter_chip(id, active, false, palette, hover_bg, t.meta)
                 .when(active, |el| {
-                    el.child(
-                        canvas(
-                            move |bounds, _, _| selected_bounds.set(bounds),
-                            |_, _, _, _| {},
-                        )
-                        .absolute()
-                        .inset_0(),
-                    )
+                    el.child(filter_selection.marker())
                 })
                 .on_click(cx.listener(move |app, _, _, cx| {
                     if app.right_panel.kb.filter == filter_val {
@@ -2012,13 +1943,10 @@ impl Workspace {
                     ),
             );
 
-        let pdf_selected_bounds = Rc::new(Cell::new(Bounds::default()));
-        let pdf_selection_layer = filter_selection_layer(
-            kb.pdf_filter_selection.clone(),
-            kb.pdf_filter,
-            pdf_selected_bounds.clone(),
-            fg_alpha(palette.accent, 0.13),
-        );
+        let pdf_filter_selection = kb.pdf_filter_selection.clone();
+        let pdf_selection_layer = pdf_filter_selection
+            .layer(kb.pdf_filter, fg_alpha(palette.accent, 0.13))
+            .radius(px(5.));
 
         let pdf_filter_chip = |id: &'static str,
                            val: PdfManagerFilter,
@@ -2026,17 +1954,10 @@ impl Workspace {
                            label: &'static str,
                            count: usize| {
             let active = kb.pdf_filter == val;
-            let pdf_selected_bounds = pdf_selected_bounds.clone();
+            let pdf_filter_selection = pdf_filter_selection.clone();
             filter_chip(id, active, false, palette, hover_bg, t.meta)
                 .when(active, |el| {
-                    el.child(
-                        canvas(
-                            move |bounds, _, _| pdf_selected_bounds.set(bounds),
-                            |_, _, _, _| {},
-                        )
-                        .absolute()
-                        .inset_0(),
-                    )
+                    el.child(pdf_filter_selection.marker())
                 })
                 .on_click(cx.listener(move |app, _, _, cx| {
                     if app.right_panel.kb.pdf_filter == val {

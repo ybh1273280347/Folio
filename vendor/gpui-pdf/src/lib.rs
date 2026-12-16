@@ -30,22 +30,20 @@
 //! # }
 //! ```
 
-use std::cell::{Cell, RefCell};
 use std::collections::BTreeSet;
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU8, Ordering};
-use std::time::{Duration, Instant};
 
 use gpui::{
-    AnyView, App, AppContext, BorderStyle, Bounds, BoxShadow, Context, Corners, Entity,
-    EventEmitter, FocusHandle, FontWeight, Hsla, InteractiveElement, IntoElement, KeyDownEvent,
-    MouseButton, MouseDownEvent, ParentElement, Pixels, Render, RenderImage, ScrollHandle,
-    SharedString, StatefulInteractiveElement, Styled, Subscription, Window, canvas, div, hsla, img,
-    point, prelude::FluentBuilder, px, quad, size, transparent_black,
+    AnyView, App, AppContext, Bounds, BoxShadow, Context, Entity, EventEmitter, FocusHandle,
+    FontWeight, Hsla, InteractiveElement, IntoElement, KeyDownEvent, MouseButton, MouseDownEvent,
+    ParentElement, Render, RenderImage, ScrollHandle, SharedString, StatefulInteractiveElement,
+    Styled, Subscription, Window, div, hsla, img, point, prelude::FluentBuilder, px, size,
 };
 use gpui_kit::{assets::IconName, component::Icon};
+use folio_ui::SharedSelectionIndicator;
 #[cfg(feature = "search")]
 use gpui_kit::component::{
     Sizable,
@@ -225,7 +223,6 @@ const PAGE_PAD_Y: f32 = 16.0;
 const SCROLLBAR_W: f32 = 12.0;
 const THUMB_WIDTH: f32 = 200.0;
 const THUMB_ROW_HEIGHT: f32 = 204.0;
-const OUTLINE_TAB_ANIMATION_DURATION: Duration = Duration::from_millis(250);
 static LAST_OUTLINE_MODE: AtomicU8 = AtomicU8::new(0);
 /// Minimum thumb height (px) so the scrollbar stays grabbable in very long PDFs.
 const MIN_THUMB_H: f32 = 32.0;
@@ -411,38 +408,6 @@ impl OutlineMode {
             Self::Bookmarks => 1,
             Self::Directory => 2,
         }
-    }
-}
-
-/// Quintic smoothstep matching Folio's shared-element sliding selection indicator.
-fn smooth_selection_progress(progress: f32) -> f32 {
-    let t = progress.clamp(0.0, 1.0);
-    t * t * t * (t * (t * 6.0 - 15.0) + 10.0)
-}
-
-#[derive(Clone, Copy)]
-struct OutlineTabSelection {
-    selected: OutlineMode,
-    target: Bounds<Pixels>,
-    motion: Option<(Instant, Bounds<Pixels>)>,
-}
-
-impl OutlineTabSelection {
-    fn bounds_at(&self, now: Instant) -> Bounds<Pixels> {
-        let Some((started, from)) = self.motion else {
-            return self.target;
-        };
-        let progress = (now.duration_since(started).as_secs_f32()
-            / OUTLINE_TAB_ANIMATION_DURATION.as_secs_f32())
-        .min(1.0);
-        let eased = smooth_selection_progress(progress);
-        Bounds::new(
-            from.origin + (self.target.origin - from.origin) * eased,
-            size(
-                from.size.width + (self.target.size.width - from.size.width) * eased,
-                self.target.size.height,
-            ),
-        )
     }
 }
 
@@ -847,7 +812,7 @@ pub struct PdfView {
     bookmark_scroll: ScrollHandle,
     bookmark_scrollbar_drag: Option<f32>,
     /// Shared-element sliding indicator state for the 3-tab sidebar header.
-    outline_tab_selection: Rc<RefCell<Option<OutlineTabSelection>>>,
+    outline_tab_selection: SharedSelectionIndicator<OutlineMode>,
     document_generation: u64,
     scroll: ScrollHandle,
     /// While the scrollbar thumb is being dragged: the pointer's vertical offset (px)
@@ -1078,7 +1043,7 @@ impl PdfView {
             on_toggle_bookmark: None,
             bookmark_scroll: ScrollHandle::new(),
             bookmark_scrollbar_drag: None,
-            outline_tab_selection: Rc::default(),
+            outline_tab_selection: SharedSelectionIndicator::default(),
             document_generation: 0,
             scroll: ScrollHandle::new(),
             scrollbar_drag: None,
@@ -2219,7 +2184,7 @@ impl PdfView {
     pub fn toggle_outline(&mut self, cx: &mut Context<Self>) {
         self.outline_open = !self.outline_open;
         if self.outline_open {
-            self.outline_tab_selection.replace(None);
+            self.outline_tab_selection.reset();
             if self.thumbnails_visible() {
                 self.ensure_thumbnails(cx);
             }
@@ -4452,61 +4417,21 @@ impl Render for PdfView {
                 }
             };
 
-            let selected_tab_bounds = Rc::new(Cell::new(Bounds::default()));
-            let indicator_layer = {
-                let selected_tab_bounds = selected_tab_bounds.clone();
-                let selection = self.outline_tab_selection.clone();
-                let accent = style.accent;
-                canvas(
-                    |_, _, _| (),
-                    move |row, _, window, _cx| {
-                        let raw = selected_tab_bounds.get();
-                        if f32::from(raw.size.width) <= 0.0 {
-                            return;
-                        }
-                        let bar_w = (f32::from(raw.size.width) * 0.46).clamp(24.0, 36.0);
-                        let bar_h = 2.5_f32;
-                        let local_x = f32::from(raw.origin.x - row.origin.x)
-                            + (f32::from(raw.size.width) - bar_w) * 0.5;
-                        let local_y = (f32::from(row.size.height) - bar_h).max(0.0);
-                        let target = Bounds::new(point(px(local_x), px(local_y)), size(px(bar_w), px(bar_h)));
-                        let now = Instant::now();
-                        let mut state = selection.borrow_mut();
-                        let motion = state.as_ref().and_then(|previous| {
-                            if previous.selected != outline_mode {
-                                Some((now, previous.bounds_at(now)))
-                            } else if previous.target == target {
-                                previous.motion.filter(|(started, _)| {
-                                    now.duration_since(*started) < OUTLINE_TAB_ANIMATION_DURATION
-                                })
-                            } else {
-                                None
-                            }
-                        });
-                        let next = OutlineTabSelection {
-                            selected: outline_mode,
-                            target,
-                            motion,
-                        };
-                        let mut bounds = next.bounds_at(now);
-                        bounds.origin += row.origin;
-                        if next.motion.is_some() {
-                            window.request_animation_frame();
-                        }
-                        *state = Some(next);
-                        window.paint_quad(quad(
-                            bounds,
-                            Corners::all(px(1.5)),
-                            accent,
-                            px(0.0),
-                            transparent_black(),
-                            BorderStyle::Solid,
-                        ));
-                    },
-                )
-                .absolute()
-                .inset_0()
-            };
+            let tab_selection = self.outline_tab_selection.clone();
+            let indicator_layer = tab_selection
+                .layer(outline_mode, style.accent)
+                .radius(px(1.5))
+                .map_bounds(|raw, row| {
+                    let bar_w = (f32::from(raw.size.width) * 0.46).clamp(24.0, 36.0);
+                    let bar_h = 2.5_f32;
+                    let local_x = f32::from(raw.origin.x)
+                        + (f32::from(raw.size.width) - bar_w) * 0.5;
+                    let local_y = (f32::from(row.size.height) - bar_h).max(0.0);
+                    Bounds::new(
+                        point(px(local_x), px(local_y)),
+                        size(px(bar_w), px(bar_h)),
+                    )
+                });
 
             let make_tab = |id: &'static str,
                             icon: IconName,
@@ -4514,7 +4439,7 @@ impl Render for PdfView {
                             tip_text: &'static str,
                             cx: &mut Context<Self>| {
                 let active = outline_mode == mode;
-                let selected_tab_bounds = selected_tab_bounds.clone();
+                let tab_selection = tab_selection.clone();
                 div()
                     .id(id)
                     .relative()
@@ -4537,14 +4462,7 @@ impl Render for PdfView {
                         })
                     })
                     .when(active, |tab| {
-                        tab.child(
-                            canvas(
-                                move |bounds, _, _| selected_tab_bounds.set(bounds),
-                                |_, _, _, _| {},
-                            )
-                            .absolute()
-                            .inset_0(),
-                        )
+                        tab.child(tab_selection.marker())
                     })
                     .child(Icon::new(icon).size(px(16.0)))
                     .tooltip(self.tip(tip_text))
@@ -4663,7 +4581,7 @@ impl Render for PdfView {
                         if let Some((start_x, start_w)) = this.toc_drag {
                             let delta = f32::from(e.event.position.x) - start_x;
                             this.toc_width = (start_w + delta).clamp(168.0, 420.0);
-                            this.outline_tab_selection.replace(None);
+                            this.outline_tab_selection.reset();
                             cx.notify();
                         }
                     },

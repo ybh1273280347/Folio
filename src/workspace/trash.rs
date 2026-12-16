@@ -6,11 +6,10 @@ use gpui_kit::{
     assets::IconName, base::{Scrollbar, ScrollbarMode, StyledExt},
     component::{input::{Input, InputEvent, InputState}}, prelude::FluentBuilder, *,
 };
+use crate::ui::SharedSelectionIndicator;
 use std::{
-    cell::{Cell, RefCell},
     collections::{BTreeMap, BTreeSet},
     path::Path,
-    rc::Rc,
     time::{Duration, Instant},
 };
 use crate::i18n::workspace as text;
@@ -43,24 +42,11 @@ pub(super) enum TrashScope {
     AllProjects,
 }
 
-#[derive(Clone)]
-struct ScopeSelection {
-    selected: TrashScope,
-    target: Bounds<Pixels>,
-    motion: Option<(Instant, Bounds<Pixels>)>,
-}
-
-impl ScopeSelection {
-    fn bounds_at(&self, now: Instant) -> Bounds<Pixels> {
-        crate::ui::selection_bounds_at(self.target, self.motion, now)
-    }
-}
-
 pub(super) struct TrashView {
     entries: Vec<crate::trash::TrashEntry>,
     open: bool,
     scope: TrashScope,
-    scope_selection: Rc<RefCell<Option<ScopeSelection>>>,
+    scope_selection: SharedSelectionIndicator<TrashScope>,
     search_input: Entity<InputState>,
     selected: BTreeSet<String>,
     collapsed_projects: BTreeSet<String>,
@@ -89,7 +75,7 @@ impl TrashView {
             entries: Vec::new(),
             open: false,
             scope: TrashScope::CurrentProject,
-            scope_selection: Rc::new(RefCell::new(None)),
+            scope_selection: SharedSelectionIndicator::default(),
             search_input,
             selected: BTreeSet::new(),
             collapsed_projects: BTreeSet::new(),
@@ -877,13 +863,13 @@ impl Workspace {
         let danger_hover_bg = if dark { 0x3b1d22 } else { 0xfff1f0 };
         let danger_fg = gpui_kit::rgb(palette.danger);
 
-        let selected_scope_bounds = Rc::new(Cell::new(Bounds::default()));
+        let scope_selection = self.trash.scope_selection.clone();
         let scope_chip = |id: &'static str,
                           scope_val: TrashScope,
                           label: &'static str,
                           count: usize| {
             let active = effective_scope == scope_val;
-            let selected_scope_bounds = selected_scope_bounds.clone();
+            let scope_selection = scope_selection.clone();
             div()
                 .id(id)
                 .relative()
@@ -898,14 +884,7 @@ impl Workspace {
                 .when(active, |el| {
                     el.font_medium()
                         .text_color(gpui_kit::rgb(palette.text))
-                        .child(
-                            canvas(
-                                move |bounds, _, _| selected_scope_bounds.set(bounds),
-                                |_, _, _, _| {},
-                            )
-                            .absolute()
-                            .inset_0(),
-                        )
+                        .child(scope_selection.marker())
                 })
                 .when(!active, |el| {
                     el.text_color(gpui_kit::rgb(palette.muted))
@@ -941,59 +920,12 @@ impl Workspace {
                         .child(count.to_string()),
                 )
         };
-        let scope_selection_layer = {
-            let selected_bounds = selected_scope_bounds.clone();
-            let selection = self.trash.scope_selection.clone();
-            let pill_bg = palette.paper_surface();
-            let pill_border = palette.paper_border();
-            canvas(
-                |_, _, _| (),
-                move |row, _, window, cx| {
-                    let mut target = selected_bounds.get();
-                    if target.size.width <= px(0.) {
-                        return;
-                    }
-                    target.origin -= row.origin;
-                    let now = Instant::now();
-                    let mut state = selection.borrow_mut();
-                    let motion = state.as_ref().and_then(|previous| {
-                        if cx.reduce_motion() {
-                            None
-                        } else if previous.selected != effective_scope {
-                            Some((now, previous.bounds_at(now)))
-                        } else if previous.target == target {
-                            previous.motion.filter(|(started, _)| {
-                                now.duration_since(*started)
-                                    < crate::ui::SELECTION_ANIMATION_DURATION
-                            })
-                        } else {
-                            None
-                        }
-                    });
-                    let next = ScopeSelection {
-                        selected: effective_scope,
-                        target,
-                        motion,
-                    };
-                    let mut bounds = next.bounds_at(now);
-                    bounds.origin += row.origin;
-                    if next.motion.is_some() {
-                        window.request_animation_frame();
-                    }
-                    *state = Some(next);
-                    window.paint_quad(quad(
-                        bounds,
-                        Corners::all(px(6.)),
-                        pill_bg,
-                        px(1.),
-                        pill_border,
-                        BorderStyle::Solid,
-                    ));
-                },
-            )
-            .absolute()
-            .inset_0()
-        };
+        let scope_selection_layer = self
+            .trash
+            .scope_selection
+            .layer(effective_scope, palette.paper_surface())
+            .radius(px(6.))
+            .border(px(1.), palette.paper_border());
 
         let search_box = crate::ui::focus_halo_shell(
             search_focused,

@@ -21,6 +21,7 @@ use crate::{
         AppSettings, BACKDROP_OPACITY, MathFont, TERMINAL_PANEL_WIDTH, monospace_family,
     },
     theme::ColorRole,
+    ui::SharedSelectionIndicator,
 };
 use gpui_kit::{
     assets::IconName,
@@ -35,11 +36,7 @@ use gpui_kit::{
     prelude::FluentBuilder,
     *,
 };
-use std::{
-    cell::{Cell, RefCell},
-    rc::Rc,
-    time::{Duration, Instant},
-};
+use std::time::Duration;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum PreferencesTab {
@@ -97,18 +94,6 @@ const NAV_GROUPS: &[(BiText, &[PreferencesTab])] = &[
     ),
     (p::NAV_GROUP_SERVICES, &[PreferencesTab::Api]),
 ];
-
-struct TabSelection {
-    selected: PreferencesTab,
-    target: Bounds<Pixels>,
-    motion: Option<(Instant, Bounds<Pixels>)>,
-}
-
-impl TabSelection {
-    fn bounds_at(&self, now: Instant) -> Bounds<Pixels> {
-        crate::ui::selection_bounds_at(self.target, self.motion, now)
-    }
-}
 
 /// Emitted when the user requests closing the settings modal from its header button or Escape.
 pub struct ClosePreferences;
@@ -184,7 +169,7 @@ pub struct Preferences {
     pub(super) settings: AppSettings,
     published_settings: AppSettings,
     tab: PreferencesTab,
-    tab_selection: Rc<RefCell<Option<TabSelection>>>,
+    tab_selection: SharedSelectionIndicator<PreferencesTab>,
     content_scroll: ScrollHandle,
     search_input: Entity<InputState>,
     search_query: String,
@@ -758,7 +743,7 @@ impl Preferences {
             published_settings: settings.clone(),
             settings,
             tab: PreferencesTab::General,
-            tab_selection: Rc::default(),
+            tab_selection: SharedSelectionIndicator::default(),
             content_scroll: ScrollHandle::new(),
             search_input,
             search_query: String::new(),
@@ -1229,7 +1214,7 @@ impl Render for Preferences {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let palette = self.settings.theme.palette;
         let scale = TypeScale::from_ui(self.settings.interface_font_size);
-        let selected_bounds = Rc::new(Cell::new(Bounds::default()));
+        let tab_selection = self.tab_selection.clone();
         let is_searching = !self.search_query.trim().is_empty();
         let search_results = if is_searching {
             filter_entries(&self.search_query)
@@ -1256,17 +1241,10 @@ impl Render for Preferences {
                 .cursor_pointer()
                 .text_size(scale.base)
                 .when(active, |s| {
-                    let selected_bounds = selected_bounds.clone();
+                    let tab_selection = tab_selection.clone();
                     s.font_medium()
                         .text_color(rgb(palette.text))
-                        .child(
-                            canvas(
-                                move |bounds, _, _| selected_bounds.set(bounds),
-                                |_, _, _, _| {},
-                            )
-                            .absolute()
-                            .inset_0(),
-                        )
+                        .child(tab_selection.marker())
                 })
                 .when(!active, |s| {
                     s.text_color(rgb(palette.muted))
@@ -1287,59 +1265,10 @@ impl Render for Preferences {
                 }))
         };
 
-        let selection_layer = {
-            let selected_bounds = selected_bounds.clone();
-            let selection = self.tab_selection.clone();
-            let selected = self.tab;
-            let pill_bg = rgb(palette.selection);
-            canvas(
-                |_, _, _| (),
-                move |row, _, window, cx| {
-                    let mut target = selected_bounds.get();
-                    if target.size.width <= px(0.) || target.size.height <= px(0.) {
-                        return;
-                    }
-                    target.origin -= row.origin;
-                    let now = Instant::now();
-                    let mut state = selection.borrow_mut();
-                    let motion = state.as_ref().and_then(|previous| {
-                        if cx.reduce_motion() {
-                            None
-                        } else if previous.selected != selected {
-                            Some((now, previous.bounds_at(now)))
-                        } else if previous.target == target {
-                            previous.motion.filter(|(started, _)| {
-                                now.duration_since(*started)
-                                    < crate::ui::SELECTION_ANIMATION_DURATION
-                            })
-                        } else {
-                            None
-                        }
-                    });
-                    let next = TabSelection {
-                        selected,
-                        target,
-                        motion,
-                    };
-                    let mut bounds = next.bounds_at(now);
-                    bounds.origin += row.origin;
-                    if next.motion.is_some() {
-                        window.request_animation_frame();
-                    }
-                    *state = Some(next);
-                    window.paint_quad(quad(
-                        bounds,
-                        Corners::all(px(7.)),
-                        pill_bg,
-                        px(0.),
-                        transparent_black(),
-                        BorderStyle::Solid,
-                    ));
-                },
-            )
-            .absolute()
-            .inset_0()
-        };
+        let selection_layer = self
+            .tab_selection
+            .layer(self.tab, rgb(palette.selection))
+            .radius(px(7.));
 
         let search_box = div()
             .h(px(34.))

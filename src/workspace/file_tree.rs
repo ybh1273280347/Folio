@@ -9,7 +9,7 @@ use crate::{
     files::{self, ProjectFile},
     model::AppSettings,
     theme::color as rgb,
-    ui::{FolioContextMenuExt, FolioDropdownMenuExt, FolioMenuItem},
+    ui::{FolioContextMenuExt, FolioDropdownMenuExt, FolioMenuItem, SharedSelectionIndicator},
 };
 use gpui_kit::{
     assets::IconName, base::StyledExt,
@@ -17,7 +17,7 @@ use gpui_kit::{
     prelude::FluentBuilder, *,
 };
 use std::{collections::{BTreeMap, BTreeSet}, io, path::{Path, PathBuf}, sync::Arc, time::{Duration, Instant}};
-use std::{cell::{Cell, RefCell}, rc::Rc};
+use std::{cell::RefCell, rc::Rc};
 use std::collections::HashMap;
 use std::sync::{Mutex, atomic::{AtomicBool, Ordering}};
 
@@ -37,77 +37,6 @@ struct TreeDropHover {
     row: String,
     directory: String,
     started: Instant,
-}
-
-/// Shared-layout pill for one highlighted tree row: the target bounds move as a
-/// whole, so the pill slides between rows instead of jumping.
-struct TreeRowSelection {
-    selected: String,
-    target: Bounds<Pixels>,
-    motion: Option<(Instant, Bounds<Pixels>)>,
-}
-
-impl TreeRowSelection {
-    fn bounds_at(&self, now: Instant) -> Bounds<Pixels> {
-        crate::ui::selection_bounds_at(self.target, self.motion, now)
-    }
-}
-
-/// Paint one animated selection pill behind the tree rows.
-///
-/// `target` is written during layout by the highlighted row; this canvas paints
-/// after layout, so it always reads the current frame's row bounds.
-fn tree_selection_layer(
-    target: Rc<Cell<Option<Bounds<Pixels>>>>,
-    state: Rc<RefCell<Option<TreeRowSelection>>>,
-    selected: String,
-    color: Rgba,
-    enabled: bool,
-) -> AnyElement {
-    canvas(
-        |_, _, _| (),
-        move |row, _, window, cx| {
-            let target = target.get().filter(|_| enabled);
-            let Some(mut target) = target else {
-                *state.borrow_mut() = None;
-                return;
-            };
-            target.origin -= row.origin;
-            let now = Instant::now();
-            let mut slot = state.borrow_mut();
-            let motion = slot.as_ref().and_then(|previous| {
-                if cx.reduce_motion() {
-                    None
-                } else if previous.selected != selected {
-                    Some((now, previous.bounds_at(now)))
-                } else if previous.target == target {
-                    previous.motion.filter(|(started, _)| {
-                        now.duration_since(*started) < crate::ui::SELECTION_ANIMATION_DURATION
-                    })
-                } else {
-                    None
-                }
-            });
-            let next = TreeRowSelection { selected, target, motion };
-            let mut bounds = next.bounds_at(now);
-            bounds.origin += row.origin;
-            if next.motion.is_some() {
-                window.request_animation_frame();
-            }
-            *slot = Some(next);
-            window.paint_quad(quad(
-                bounds,
-                Corners::all(px(6.)),
-                color,
-                px(0.),
-                transparent_black(),
-                BorderStyle::Solid,
-            ));
-        },
-    )
-    .absolute()
-    .inset_0()
-    .into_any_element()
 }
 
 impl TreeSelectionDrag {
@@ -144,8 +73,8 @@ pub(super) struct FileTree {
     focused_folder: Option<String>,
     focused_file: Option<String>,
     selected_files: BTreeSet<String>,
-    folder_selection: Rc<RefCell<Option<TreeRowSelection>>>,
-    file_selection: Rc<RefCell<Option<TreeRowSelection>>>,
+    folder_selection: SharedSelectionIndicator<String>,
+    file_selection: SharedSelectionIndicator<String>,
     tree_row_bounds: Arc<Mutex<BTreeMap<String, (bool, Bounds<Pixels>)>>>,
     tree_drag: Option<TreeSelectionDrag>,
     trash_bounds: Arc<Mutex<Option<Bounds<Pixels>>>>,
@@ -190,8 +119,8 @@ impl FileTree {
             focused_folder: None,
             focused_file: None,
             selected_files: BTreeSet::new(),
-            folder_selection: Rc::default(),
-            file_selection: Rc::default(),
+            folder_selection: SharedSelectionIndicator::default(),
+            file_selection: SharedSelectionIndicator::default(),
             tree_row_bounds: Arc::new(Mutex::new(BTreeMap::new())),
             tree_drag: None,
             trash_bounds: Arc::new(Mutex::new(None)),
@@ -1931,8 +1860,8 @@ impl Workspace {
             })
             .peekable();
         let drag_palette = crate::theme::palette();
-        let folder_bounds: Rc<Cell<Option<Bounds<Pixels>>>> = Rc::default();
-        let file_bounds: Rc<Cell<Option<Bounds<Pixels>>>> = Rc::default();
+        let folder_selection = self.tree.folder_selection.clone();
+        let file_selection = self.tree.file_selection.clone();
         let build_row = |path: &String, folder: &bool, interactive: bool| {
                 let row_path = path.clone();
                 let is_file = !*folder && self.projects.directory().is_some();
@@ -2113,12 +2042,8 @@ impl Workspace {
                         .pr_1p5()
                         .cursor_pointer()
                         .when(is_focused, |row| {
-                            let bounds = folder_bounds.clone();
-                            row.child(
-                                canvas(move |area, _, _| bounds.set(Some(area)), |_, _, _, _| {})
-                                    .absolute()
-                                    .inset_0(),
-                            )
+                            let selection = folder_selection.clone();
+                            row.child(selection.marker())
                         })
                         .hover(move |style| style.bg(gpui_kit::rgb(drag_palette.hover)))
                         .active(move |style| style.bg(gpui_kit::rgb(drag_palette.pressed)))
@@ -2389,12 +2314,8 @@ impl Workspace {
                     .cursor_pointer()
                     .when(is_selected, |row| row.bg(selected_row_bg))
                     .when(!is_selected && is_active, |row| {
-                        let bounds = file_bounds.clone();
-                        row.font_medium().relative().child(
-                            canvas(move |area, _, _| bounds.set(Some(area)), |_, _, _, _| {})
-                                .absolute()
-                                .inset_0(),
-                        )
+                        let selection = file_selection.clone();
+                        row.font_medium().relative().child(selection.marker())
                     })
                     .hover(move |style| style.bg(gpui_kit::rgb(drag_palette.hover)))
                     .active(move |style| style.bg(gpui_kit::rgb(drag_palette.pressed)))
@@ -2683,24 +2604,20 @@ impl Workspace {
         let pill_color = gpui_kit::rgb(drag_palette.selection);
         let folder_pill = self.tree.focused_folder.clone().map(|selected| {
             let enabled = !inside_moving_fold(&selected);
-            tree_selection_layer(
-                folder_bounds.clone(),
-                self.tree.folder_selection.clone(),
-                selected,
-                pill_color,
-                enabled,
-            )
+            self.tree
+                .folder_selection
+                .layer(selected, pill_color)
+                .radius(px(6.))
+                .enabled(enabled)
         });
         let active_path = self.documents.active().to_owned();
         let file_pill = (!active_path.is_empty()).then(|| {
             let enabled = !inside_moving_fold(&active_path);
-            tree_selection_layer(
-                file_bounds.clone(),
-                self.tree.file_selection.clone(),
-                active_path,
-                pill_color,
-                enabled,
-            )
+            self.tree
+                .file_selection
+                .layer(active_path, pill_color)
+                .radius(px(6.))
+                .enabled(enabled)
         });
         div()
             .w_full()

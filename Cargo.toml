@@ -18,6 +18,7 @@ gpui-kit-markdown-editor = { git = "https://github.com/ybh1273280347/gpui-kit-ma
 gpui_xterm = { git = "https://github.com/ybh1273280347/gpui_xterm.git", rev = "72e33d1" }
 portable-pty = "0.9"
 gpui-pdf = { path = "vendor/gpui-pdf", features = ["search"] }
+folio-ui = { path = "crates/folio-ui" }
 pdf-inspector = "1.27.0"
 image = { version = "0.25.10", default-features = false }
 log = "0.4"
