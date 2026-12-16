@@ -1,0 +1,282 @@
+//! Shared motion primitives for overlay, disclosure and list transitions.
+//!
+//! Geometry follows the fast-out `cubic-bezier(0.22, 1, 0.36, 1)` curve while
+//! opacity completes at roughly half the geometry duration, so content is fully
+//! opaque before it settles. Layout resizing (drawers, accordions, banners) uses
+//! a gentler curve so wide panes and long documents do not jump on the first
+//! frame. Presence is caller-owned so an exiting element can stay mounted until
+//! its reverse/exit animation finishes.
+
+use std::time::{Duration, Instant};
+
+/// Fast-out, slow-settle enter curve for movable overlays.
+pub fn standard_curve(t: f32) -> f32 {
+    gpui_kit::base::animation::cubic_bezier(0.22, 1.0, 0.36, 1.0)(t.clamp(0.0, 1.0))
+}
+
+/// Gentle start/end curve for width/height layout motion.
+pub fn resize_curve(t: f32) -> f32 {
+    gpui_kit::base::animation::cubic_bezier(0.4, 0.0, 0.2, 1.0)(t.clamp(0.0, 1.0))
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct MotionSpec {
+    pub enter_ms: u32,
+    pub exit_ms: u32,
+    pub opacity_ms: u32,
+}
+
+impl MotionSpec {
+    pub const fn new(enter_ms: u32, exit_ms: u32, opacity_ms: u32) -> Self {
+        Self {
+            enter_ms,
+            exit_ms,
+            opacity_ms,
+        }
+    }
+}
+
+pub const POPOVER: MotionSpec = MotionSpec::new(360, 150, 170);
+pub const SUBMENU: MotionSpec = MotionSpec::new(360, 150, 170);
+pub const HOVER_CARD: MotionSpec = MotionSpec::new(140, 150, 100);
+pub const MODAL: MotionSpec = MotionSpec::new(180, 150, 80);
+pub const LARGE_MODAL: MotionSpec = MotionSpec::new(360, 150, 170);
+pub const DRAWER: MotionSpec = MotionSpec::new(280, 160, 140);
+pub const DISCLOSURE: MotionSpec = MotionSpec::new(280, 200, 140);
+pub const TOAST: MotionSpec = MotionSpec::new(260, 150, 130);
+pub const LIST_ITEM: MotionSpec = MotionSpec::new(240, 150, 120);
+pub const SELECTION_TOOLBAR: MotionSpec = MotionSpec::new(280, 150, 140);
+
+pub const STAGGER_STEP_MS: u32 = 30;
+pub const STAGGER_MAX_ITEMS: usize = 8;
+
+/// Stagger delay capped so long lists do not cascade for seconds.
+pub fn stagger_delay_ms(index: usize) -> u32 {
+    (index.min(STAGGER_MAX_ITEMS - 1) as u32) * STAGGER_STEP_MS
+}
+
+#[derive(Clone, Copy, Debug)]
+struct Segment {
+    from: f32,
+    to: f32,
+    started: Instant,
+    duration: Duration,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct MotionSample {
+    /// Linear progress 0..1. Use for callers that need their own curve.
+    pub raw: f32,
+    /// Curved geometry progress 0..1.
+    pub geometry: f32,
+    /// Curved opacity progress 0..1; reaches 1 around half the enter duration.
+    pub opacity: f32,
+    /// More frames are needed for this presence.
+    pub active: bool,
+}
+
+/// Caller-owned interruptible 0..1 presence.
+///
+/// Keep this beside the data that must remain mounted during exit. In render:
+///
+/// ```ignore
+/// if !self.presence.should_render(open) { return None; }
+/// let sample = self.presence.sample(open, Instant::now(), motion::POPOVER);
+/// if sample.active { window.request_animation_frame(); }
+/// ```
+///
+/// The state is time-based, so reversing midway continues from the sampled
+/// position without jumping, and no frames are requested after it settles.
+#[derive(Clone, Debug, Default)]
+pub struct MotionPresence {
+    raw: f32,
+    target: f32,
+    segment: Option<Segment>,
+}
+
+impl MotionPresence {
+    pub fn should_render(&self, open: bool) -> bool {
+        open || self.raw > 0.0 || self.segment.is_some()
+    }
+
+    pub fn resting_closed(&self) -> bool {
+        self.raw <= 0.0 && self.segment.is_none()
+    }
+
+    /// Jump to the target without animating, used when reduced motion is active.
+    pub fn snap(&mut self, open: bool) {
+        let value = if open { 1.0 } else { 0.0 };
+        self.raw = value;
+        self.target = value;
+        self.segment = None;
+    }
+
+    #[cfg(test)]
+    pub fn sample(&mut self, open: bool, now: Instant, spec: MotionSpec) -> MotionSample {
+        self.sample_delayed(open, now, 0, spec)
+    }
+
+    pub fn sample_delayed(
+        &mut self,
+        open: bool,
+        now: Instant,
+        enter_delay_ms: u32,
+        spec: MotionSpec,
+    ) -> MotionSample {
+        self.advance(now);
+        let desired = if open { 1.0 } else { 0.0 };
+        if (desired - self.target).abs() > f32::EPSILON {
+            let from = self.raw;
+            let distance = (desired - from).abs();
+            if distance <= f32::EPSILON {
+                self.raw = desired;
+                self.segment = None;
+            } else {
+                let base = if desired > from {
+                    spec.enter_ms as f32
+                } else {
+                    spec.exit_ms as f32
+                };
+                let delay = if desired > from && from <= 0.0 && enter_delay_ms > 0 {
+                    enter_delay_ms
+                } else {
+                    0
+                };
+                let duration_ms = (base * distance).round().max(50.0) as u64;
+                self.segment = Some(Segment {
+                    from,
+                    to: desired,
+                    started: now + Duration::from_millis(delay as u64),
+                    duration: Duration::from_millis(duration_ms),
+                });
+            }
+            self.target = desired;
+        }
+
+        let raw = self.raw.clamp(0.0, 1.0);
+        let opacity_raw = if spec.enter_ms == 0 {
+            raw
+        } else {
+            (raw * spec.enter_ms as f32 / spec.opacity_ms.max(1) as f32).min(1.0)
+        };
+        MotionSample {
+            raw,
+            geometry: standard_curve(raw),
+            opacity: standard_curve(opacity_raw),
+            active: self.segment.is_some(),
+        }
+    }
+
+    fn advance(&mut self, now: Instant) {
+        let Some(segment) = self.segment else {
+            return;
+        };
+        if now < segment.started {
+            return;
+        }
+        let elapsed = now.saturating_duration_since(segment.started).as_secs_f32();
+        let duration = segment.duration.as_secs_f32().max(f32::EPSILON);
+        let t = (elapsed / duration).clamp(0.0, 1.0);
+        self.raw = segment.from + (segment.to - segment.from) * t;
+        if t >= 1.0 {
+            self.raw = segment.to;
+            self.segment = None;
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn at(start: Instant, ms: u64) -> Instant {
+        start + Duration::from_millis(ms)
+    }
+
+    #[test]
+    fn enters_and_settles_without_trailing_frames() {
+        let start = Instant::now();
+        let mut presence = MotionPresence::default();
+        assert!(!presence.should_render(false));
+        assert!(presence.should_render(true));
+        let first = presence.sample(true, start, POPOVER);
+        assert!(first.active);
+        assert_eq!(first.raw, 0.0);
+        let middle = presence.sample(true, at(start, 180), POPOVER);
+        assert!(middle.active);
+        assert!(middle.geometry > 0.5);
+        let end = presence.sample(true, at(start, POPOVER.enter_ms as u64), POPOVER);
+        assert!(!end.active);
+        assert_eq!(end.raw, 1.0);
+        assert_eq!(end.geometry, 1.0);
+    }
+
+    #[test]
+    fn opacity_completes_around_half_of_enter_duration() {
+        let start = Instant::now();
+        let mut presence = MotionPresence::default();
+        presence.sample(true, start, POPOVER);
+        let mid = presence.sample(true, at(start, POPOVER.opacity_ms as u64), POPOVER);
+        assert!(mid.opacity >= 0.999);
+        assert!(mid.geometry < 0.999);
+    }
+
+    #[test]
+    fn reversal_starts_at_current_pose_not_zero() {
+        let start = Instant::now();
+        let mut presence = MotionPresence::default();
+        presence.sample(true, start, POPOVER);
+        let before = presence.sample(true, at(start, 120), POPOVER);
+        assert!(before.raw > 0.0 && before.raw < 1.0);
+        let reversed = presence.sample(false, at(start, 120), POPOVER);
+        assert!(reversed.active);
+        assert!((reversed.raw - before.raw).abs() < 1e-6);
+        assert!((reversed.geometry - before.geometry).abs() < 1e-6);
+        assert!((reversed.opacity - before.opacity).abs() < 1e-6);
+        let closing = presence.sample(false, at(start, 135), POPOVER);
+        assert!(closing.raw < reversed.raw);
+        let reopened = presence.sample(true, at(start, 135), POPOVER);
+        assert!(reopened.active);
+        assert!((reopened.raw - closing.raw).abs() < 1e-6);
+        assert!((reopened.geometry - closing.geometry).abs() < 1e-6);
+        assert!((reopened.opacity - closing.opacity).abs() < 1e-6);
+        let opened = presence.sample(true, at(start, 1000), POPOVER);
+        assert!(!opened.active);
+        assert_eq!(opened.raw, 1.0);
+        let closing = presence.sample(false, at(start, 1000), POPOVER);
+        assert!(closing.active);
+        let settled = presence.sample(false, at(start, 1200), POPOVER);
+        assert!(!settled.active);
+        assert_eq!(settled.raw, 0.0);
+        assert!(!presence.should_render(false));
+    }
+
+    #[test]
+    fn delayed_entries_hold_initial_pose_then_run() {
+        let start = Instant::now();
+        let mut presence = MotionPresence::default();
+        let held = presence.sample_delayed(true, start, 60, LIST_ITEM);
+        assert!(held.active);
+        assert_eq!(held.raw, 0.0);
+        let still = presence.sample_delayed(true, at(start, 30), 60, LIST_ITEM);
+        assert_eq!(still.raw, 0.0);
+        let moving = presence.sample_delayed(true, at(start, 90), 60, LIST_ITEM);
+        assert!(moving.raw > 0.0 && moving.raw < 1.0);
+    }
+
+    #[test]
+    fn stagger_caps_at_eight_items() {
+        assert_eq!(stagger_delay_ms(0), 0);
+        assert_eq!(stagger_delay_ms(3), 90);
+        assert_eq!(stagger_delay_ms(7), 210);
+        assert_eq!(stagger_delay_ms(8), 210);
+        assert_eq!(stagger_delay_ms(100), 210);
+    }
+
+    #[test]
+    fn resize_curve_starts_gently() {
+        assert!(resize_curve(0.07) < standard_curve(0.07));
+        assert_eq!(resize_curve(0.0), 0.0);
+        assert_eq!(resize_curve(1.0), 1.0);
+    }
+}
