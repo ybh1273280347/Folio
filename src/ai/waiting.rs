@@ -3,6 +3,7 @@
 
 use super::stream::ease_out_cubic_bezier;
 use crate::gpui::{LineCap, LineJoin, PathBuilder, PathStyle, Rgba, StrokeOptions};
+use crate::ui::SPACING;
 use gpui_kit::*;
 use std::time::{Duration, Instant};
 
@@ -277,7 +278,7 @@ pub(super) fn render_waiting_indicator(
     div()
         .flex()
         .items_center()
-        .gap_1p5()
+        .gap(SPACING.inline)
         .min_h(px(f32::from(box_size).max(24.0)))
         .child(rose)
         .child(label)

@@ -4,6 +4,7 @@ use super::{
     ProcessStyle,
     stream::{SOFT_EDGE_CHARS, soft_edge_color},
 };
+use crate::ui::SPACING;
 use gpui_kit::{base::ElementExt, *};
 use std::sync::Arc;
 
@@ -88,8 +89,8 @@ impl RenderOnce for ThinkingScrollBox {
             div()
                 .id(self.id)
                 .track_scroll(&scroll)
-                .px_1p5()
-                .py_1()
+                .px(SPACING.inset_compact)
+                .py(SPACING.inline_tight)
                 .max_h(px(160.))
                 .overflow_y_scroll()
                 .font_family(self.ui_font)

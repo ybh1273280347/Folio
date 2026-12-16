@@ -1,5 +1,6 @@
 //! Project-scoped tab ownership. Conversation entities stay alive while their tasks run off screen.
 use super::*;
+use crate::ui::SPACING;
 use folio_ui::DropdownSearchField;
 use gpui_kit::base::Selectable;
 use gpui_kit::component::Sizable;
@@ -871,11 +872,11 @@ impl AiPane {
             .group(row_group.clone())
             .h(px(34.))
             .flex_shrink_0()
-            .px_2p5()
+            .px(SPACING.inset)
             .rounded(px(7.))
             .flex()
             .items_center()
-            .gap_2()
+            .gap(SPACING.inline)
             .when(is_active, |row| row.bg(active_bg))
             .when(!is_active && pinned, |row| row.bg(pin_tint))
             .cursor_pointer()
@@ -935,7 +936,7 @@ impl AiPane {
                         .flex_shrink_0()
                         .flex()
                         .items_center()
-                        .gap(px(2.))
+                        .gap(SPACING.inline_tight)
                         .child(
                             div()
                                 .id(SharedString::from(format!("pin-{id}")))
@@ -1024,8 +1025,8 @@ impl AiPane {
     fn history(&self, cx: &mut Context<Self>) -> AnyElement {
         const RECENT_LIMIT: usize = 5;
         const ROW_H: f32 = 34.;
-        const ROW_GAP: f32 = 2.;
-        const LIST_PAD: f32 = 12.;
+        let row_gap = f32::from(SPACING.inline_tight);
+        let list_pad = 2.0 * f32::from(SPACING.inset_compact);
 
         let palette = active_palette();
         let ui_font = crate::ui::sans_font(&self.settings.ai_font);
@@ -1054,10 +1055,14 @@ impl AiPane {
         let compact_height = if compact_shown == 0 {
             48.
         } else {
-            LIST_PAD
+            list_pad
                 + compact_shown as f32 * ROW_H
-                + compact_shown.saturating_sub(1) as f32 * ROW_GAP
-                + if has_more { ROW_H + 6. } else { 0. }
+                + compact_shown.saturating_sub(1) as f32 * row_gap
+                + if has_more {
+                    ROW_H + row_gap + 2.0 * f32::from(SPACING.inline_tight)
+                } else {
+                    0.
+                }
         };
 
         let query = if self.history_expanded {
@@ -1083,11 +1088,11 @@ impl AiPane {
         });
 
         let expanded_list_h = if filtered_rows.is_empty() {
-            52.
+            56.
         } else {
-            (LIST_PAD
+            (list_pad
                 + filtered_rows.len() as f32 * ROW_H
-                + filtered_rows.len().saturating_sub(1) as f32 * ROW_GAP)
+                + filtered_rows.len().saturating_sub(1) as f32 * row_gap)
                 .min(340.)
         };
         // Header (38px) + Search bar (42px) + list
@@ -1110,10 +1115,10 @@ impl AiPane {
 
         let page_content: AnyElement = if !self.history_expanded {
             div()
-                .p_1p5()
+                .p(SPACING.inset_compact)
                 .flex()
                 .flex_col()
-                .gap(px(ROW_GAP))
+                .gap(SPACING.inline_tight)
                 .children(
                     all_rows
                         .iter()
@@ -1123,19 +1128,19 @@ impl AiPane {
                 .when(has_more, |list| {
                     list.child(
                         div()
-                            .mt(px(2.))
-                            .pt(px(2.))
+                            .mt(SPACING.inline_tight)
+                            .pt(SPACING.inline_tight)
                             .border_t_1()
                             .border_color(palette.divider())
                             .child(
                                 div()
                                     .id("ai-history-more")
                                     .h(px(ROW_H))
-                                    .px_2p5()
+                                    .px(SPACING.inset)
                                     .rounded(px(7.))
                                     .flex()
                                     .items_center()
-                                    .gap_2()
+                                    .gap(SPACING.inline)
                                     .cursor_pointer()
                                     .text_color(text_color)
                                     .hover(move |s| s.bg(hover_bg))
@@ -1190,7 +1195,7 @@ impl AiPane {
                     div()
                         .h(px(38.))
                         .flex_shrink_0()
-                        .px_1p5()
+                        .px(SPACING.inset_compact)
                         .flex()
                         .items_center()
                         .border_b_1()
@@ -1200,11 +1205,11 @@ impl AiPane {
                                 .id("ai-history-back")
                                 .flex_1()
                                 .h(px(30.))
-                                .px_2()
+                                .px(SPACING.inset_compact)
                                 .rounded(px(6.))
                                 .flex()
                                 .items_center()
-                                .gap_1p5()
+                                .gap(SPACING.inline)
                                 .cursor_pointer()
                                 .text_color(text_color)
                                 .hover(move |s| s.bg(hover_bg))
@@ -1232,7 +1237,7 @@ impl AiPane {
                     div()
                         .h(px(42.))
                         .flex_shrink_0()
-                        .px_2()
+                        .px(SPACING.inset_compact)
                         .flex()
                         .items_center()
                         .border_b_1()
@@ -1254,16 +1259,16 @@ impl AiPane {
                             div()
                                 .id("ai-history-list")
                                 .size_full()
-                                .p_1p5()
+                                .p(SPACING.inset_compact)
                                 .flex()
                                 .flex_col()
-                                .gap(px(ROW_GAP))
+                                .gap(SPACING.inline_tight)
                                 .overflow_y_scroll()
                                 .track_scroll(&self.history_scroll)
                                 .when(filtered_rows.is_empty(), |list| {
                                     list.child(
                                         div()
-                                            .py_3()
+                                            .py(SPACING.stack)
                                             .text_center()
                                             .text_color(muted_color)
                                             .child(crate::i18n::ai::NO_MATCHING_SESSIONS.get()),
@@ -1460,12 +1465,12 @@ impl Render for AiPane {
             .child(
                 div()
                     .h(px(crate::ui::PANE_HEADER_HEIGHT))
-                    .px_2()
+                    .px(SPACING.inset_compact)
                     .overflow_hidden()
                     .flex_shrink_0()
                     .flex()
                     .items_center()
-                    .gap_1()
+                    .gap(SPACING.inline_tight)
                     .rounded_t(px(crate::workspace::CANVAS_RADIUS))
                     .bg(gpui_kit::rgb(header_bg))
                     .border_b_1()
@@ -1480,10 +1485,10 @@ impl Render for AiPane {
                         div()
                             .flex_1()
                             .min_w_0()
-                            .px_1()
+                            .px(SPACING.inline_tight)
                             .flex()
                             .items_center()
-                            .gap_1p5()
+                            .gap(SPACING.inline)
                             .when_some(active_dot, |el, dot| {
                                 el.child(
                                     div()
@@ -1510,7 +1515,7 @@ impl Render for AiPane {
                             .flex_shrink_0()
                             .flex()
                             .items_center()
-                            .gap_0p5()
+                            .gap(SPACING.inline_tight)
                             .child(
                                 div()
                                     .on_mouse_down(MouseButton::Left, |_, _, cx| {
@@ -1565,12 +1570,12 @@ impl Render for AiPane {
             .when_some(self.error.clone(), |root, error| {
                 root.child(
                     div()
-                        .px_3()
-                        .py_1()
+                        .px(SPACING.inset)
+                        .py(SPACING.inline_tight)
                         .flex()
                         .items_center()
                         .justify_between()
-                        .gap_2()
+                        .gap(SPACING.inline)
                         .bg(mix_color(palette.surface, palette.danger, 0.1))
                         .text_xs()
                         .text_color(gpui_kit::rgb(palette.danger))
@@ -1626,11 +1631,11 @@ impl Render for AiPane {
                 };
                 let confirm_card = crate::ui::popover_card("ai-delete-confirm")
                     .w(px(284.))
-                    .p_3p5()
+                    .p(SPACING.inset_surface)
                     .font_family(crate::ui::sans_font(&self.settings.ai_font))
                     .flex()
                     .flex_col()
-                    .gap_3()
+                    .gap(SPACING.stack)
                     .text_size(px(12.5))
                     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                     .child(div().text_color(gpui_kit::rgb(palette.text)).child(prompt))
@@ -1638,14 +1643,14 @@ impl Render for AiPane {
                         div()
                             .flex()
                             .justify_end()
-                            .gap_2()
+                            .gap(SPACING.inline)
                             .child(
                                 crate::ui::button_secondary(
                                     "cancel-ai-delete",
                                     crate::i18n::common::CANCEL.get(),
                                 )
                                 .text_size(px(12.))
-                                .px_2p5()
+                                .px(SPACING.inset)
                                 .on_click(cx.listener(|pane, _, _, cx| {
                                     pane.pending_deletion = None;
                                     cx.notify();

@@ -1,6 +1,7 @@
 //! Chat transcript, tool activity and composer rendering.
 
 use super::*;
+use crate::ui::SPACING;
 use folio_ui::DropdownSearchField;
 
 pub(super) fn inline_quote_token(
@@ -304,7 +305,7 @@ impl ChatPane {
                 .left(px(30. + slide_x))
                 .top(px(22.0 + (top_px - 22.0).clamp(-16.0, (rail_height - 44.0).max(0.0))))
                 .w(px(300.))
-                .p_3()
+                .p(SPACING.inset)
                 .rounded(px(12.))
                 .border_1()
                 .border_color(subtle_border(palette.border))
@@ -327,7 +328,7 @@ impl ChatPane {
                 .when_some(turn.assistant_preview.as_ref(), |card, reply| {
                     card.child(
                         div()
-                            .mt_1()
+                            .mt(SPACING.inline_tight)
                             .w_full()
                             .max_h(typo.sm * 1.45 * 3.0)
                             .overflow_hidden()
@@ -452,7 +453,7 @@ impl ChatPane {
                     .w(px(20.))
                     .h(px(20.))
                     .ml(px(-6.))
-                    .mb(px(2.))
+                    .mb(SPACING.inline_tight)
                     .flex()
                     .items_center()
                     .justify_center()
@@ -464,7 +465,7 @@ impl ChatPane {
                     .w(px(20.))
                     .h(px(20.))
                     .ml(px(-6.))
-                    .mt(px(2.))
+                    .mt(SPACING.inline_tight)
                     .flex()
                     .items_center()
                     .justify_center()
@@ -551,14 +552,14 @@ impl ChatPane {
                         div()
                             .flex()
                             .min_h(typo.sm * 1.4)
-                            .pr_2()
+                            .pr(SPACING.inline)
                             .text_color(fg)
                             .when_some(bg, |el, bg| el.bg(bg))
                             .when_some(*number, |el, n| {
                                 el.child(
                                     div()
                                         .w(typo.sm * 4.6)
-                                        .pr_2()
+                                        .pr(SPACING.inline)
                                         .flex_shrink_0()
                                         .text_right()
                                         .child(n.to_string()),
@@ -571,8 +572,8 @@ impl ChatPane {
                     .when(diff.lines.len() > 120, |el| {
                         el.child(
                             div()
-                                .px_2()
-                                .py_1()
+                                .px(SPACING.inset_compact)
+                                .py(SPACING.inline_tight)
                                 .text_color(muted)
                                 .child(crate::i18n::ai::PREVIEW_FIRST_120_LINES.get()),
                         )
@@ -689,11 +690,11 @@ impl ChatPane {
                         div()
                             .flex()
                             .items_center()
-                            .gap_1()
+                            .gap(SPACING.inline_tight)
                             .when_some(lang, |row, lang| {
                                 row.child(
                                     div()
-                                        .pl_1p5()
+                                        .pl(SPACING.inline)
                                         .text_size(typo.xs)
                                         .text_color(gpui_kit::rgb(palette.muted))
                                         .child(lang),
@@ -966,8 +967,8 @@ impl ChatPane {
                     flush_applied(self, &mut applied_run, &mut rendered_process, cx);
                     rendered_process.push(
                         div()
-                            .pt(px(2.))
-                            .pb(px(4.))
+                            .pt(SPACING.inline_tight)
+                            .pb(SPACING.inline_tight)
                             .child(self.render_markdown_block(
                                 SharedString::from(format!(
                                     "ai-assistant-mid-{msg_idx}-{part_idx}"
@@ -1076,8 +1077,8 @@ impl ChatPane {
                     .flex()
                     .items_center()
                     .justify_start()
-                    .gap_0p5()
-                    .pt_1()
+                    .gap(SPACING.inline_tight)
+                    .pt(SPACING.inline_tight)
                     .child(ai_copy_button(
                         SharedString::from(format!("ai-copy-msg-{run_start}")),
                         crate::i18n::ai::COPY_ANSWER.get(),
@@ -1155,9 +1156,9 @@ impl ChatPane {
             })
             .children(errors.into_iter().map(|err| {
                 div()
-                    .mt_2()
-                    .px_2p5()
-                    .py_2()
+                    .mt(SPACING.stack_tight)
+                    .px(SPACING.inset)
+                    .py(SPACING.stack_tight)
                     .rounded(px(6.))
                     .border_1()
                     .border_color(ps.error_fg)
@@ -1236,8 +1237,8 @@ impl ChatPane {
                         .unwrap_or_else(|| ((*text).to_owned(), None));
                     col.child(
                         div()
-                            .ml(px(12.))
-                            .pl_3()
+                            .ml(SPACING.stack)
+                            .pl(SPACING.inset)
                             .border_l_1()
                             .border_color(ps.guide_line)
                             .child(render_thinking_detail(
@@ -1292,8 +1293,8 @@ impl ChatPane {
             .when(group_expanded, |col| {
                 col.child(
                     div()
-                        .ml(px(12.))
-                        .pl_3()
+                        .ml(SPACING.stack)
+                        .pl(SPACING.inset)
                         .border_l_1()
                         .border_color(ps.guide_line)
                         .flex()
@@ -1487,7 +1488,7 @@ impl ChatPane {
                         div()
                             .flex()
                             .flex_col()
-                            .gap_1()
+                            .gap(SPACING.inline_tight)
                             .child(
                                 div()
                                     .text_size(ps.meta_size)
@@ -1500,7 +1501,7 @@ impl ChatPane {
                                         .id(SharedString::from(format!(
                                             "tool-{kind}-{msg_idx}-{part_idx}"
                                         )))
-                                        .p_2()
+                                        .p(SPACING.inset_compact)
                                         .max_h(px(180.))
                                         .overflow_y_scroll()
                                         .rounded(px(6.))
@@ -1637,21 +1638,21 @@ impl ChatPane {
         let warn_bg = mix_color(palette.surface, palette.accent, 0.08);
         let card = || {
             div()
-                .mx_3()
-                .mb_2()
-                .p_2p5()
+                .mx(SPACING.stack)
+                .mb(SPACING.inline)
+                .p(SPACING.inset)
                 .rounded(px(8.))
                 .border_1()
                 .border_color(gpui_kit::rgb(palette.accent))
                 .bg(warn_bg)
                 .flex()
                 .flex_col()
-                .gap_2()
+                .gap(SPACING.inline)
                 .child(
                     div()
                         .flex()
                         .items_center()
-                        .gap_1p5()
+                        .gap(SPACING.inline)
                         .text_size(typo.sm)
                         .font_semibold()
                         .text_color(gpui_kit::rgb(palette.text))
@@ -1668,13 +1669,13 @@ impl ChatPane {
                 div()
                     .flex()
                     .flex_wrap()
-                    .gap_1p5()
+                    .gap(SPACING.inline)
                     .children(options.iter().enumerate().map(|(idx, opt)| {
                         let choice = opt.clone();
                         crate::ui::button_secondary(("ext-opt", idx), opt.clone())
                             .text_size(typo.sm)
                             .min_h(px(26.))
-                            .px_2p5()
+                            .px(SPACING.inset)
                             .on_click(cx.listener(move |pane, _, _, cx| {
                                 pane.respond_select(choice.clone(), cx);
                             }))
@@ -1683,7 +1684,7 @@ impl ChatPane {
                         crate::ui::button("ext-select-cancel", crate::i18n::common::CANCEL.get())
                             .text_size(typo.sm)
                             .min_h(px(26.))
-                            .px_2p5()
+                            .px(SPACING.inset)
                             .on_click(cx.listener(|pane, _, _, cx| {
                                 pane.cancel_pending_ext(cx);
                             })),
@@ -1719,7 +1720,7 @@ impl ChatPane {
                             .flex()
                             .items_center()
                             .justify_end()
-                            .gap_1p5()
+                            .gap(SPACING.inline)
                             .child(
                                 crate::ui::button_secondary(
                                     "ext-input-cancel",
@@ -1727,7 +1728,7 @@ impl ChatPane {
                                 )
                                 .text_size(typo.sm)
                                 .min_h(px(26.))
-                                .px_2p5()
+                                .px(SPACING.inset)
                                 .on_click(cx.listener(|pane, _, _, cx| {
                                     pane.cancel_pending_ext(cx);
                                 })),
@@ -1868,10 +1869,10 @@ impl ChatPane {
             .bg(gpui_kit::rgb(palette.surface))
             .shadow(popover_shadow(palette.is_dark()))
             .font_family(ui_font)
-            .p_1p5()
+            .p(SPACING.inset_compact)
             .flex()
             .flex_col()
-            .gap_0p5()
+            .gap(SPACING.inline_tight)
             .occlude()
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .children(items.into_iter().enumerate().map(|(idx, item)| {
@@ -1888,14 +1889,14 @@ impl ChatPane {
                 };
                 div()
                     .id(("ai-slash-item", idx))
-                    .px_2()
-                    .py_1p5()
+                    .px(SPACING.inset_compact)
+                    .py(SPACING.inline)
                     .rounded(px(8.))
                     .cursor_pointer()
                     .flex()
                     .items_center()
                     .justify_between()
-                    .gap_2()
+                    .gap(SPACING.inline)
                     .when(selected, |row| row.bg(sel_bg))
                     .when(!selected, |row| {
                         row.hover(move |s| s.bg(gpui_kit::rgb(palette.hover)))
@@ -1907,7 +1908,7 @@ impl ChatPane {
                         div()
                             .flex()
                             .items_center()
-                            .gap_2()
+                            .gap(SPACING.inline)
                             .min_w_0()
                             .child(
                                 div()
@@ -2026,7 +2027,7 @@ impl ChatPane {
                             .min_w_0()
                             .border_r_1()
                             .border_color(subtle_border(palette.border))
-                            .p_1p5()
+                            .p(SPACING.inset_compact)
                             .child(
                                 DropdownSearchField::new(&self.model_search_input)
                                     .font_family(ui_font.clone())
@@ -2037,8 +2038,8 @@ impl ChatPane {
                         div()
                             .w(px(136.))
                             .flex_shrink_0()
-                            .px_2p5()
-                            .py_1p5()
+                            .px(SPACING.inset)
+                            .py(SPACING.inline)
                             .flex()
                             .items_center()
                             .child(
@@ -2070,15 +2071,15 @@ impl ChatPane {
                                     .flex_1()
                                     .min_h_0()
                                     .overflow_y_scroll()
-                                    .p_1p5()
+                                    .p(SPACING.inset_compact)
                                     .flex()
                                     .flex_col()
-                                    .gap_0p5()
+                                    .gap(SPACING.inline_tight)
                                     .when(models.is_empty(), |list| {
                                         list.child(
                                             div()
-                                                .px_2p5()
-                                                .py_4()
+                                                .px(SPACING.inset)
+                                                .py(SPACING.group_tight)
                                                 .text_size(typo.sm)
                                                 .text_color(gpui_kit::rgb(palette.muted))
                                                 .child(
@@ -2106,14 +2107,14 @@ impl ChatPane {
                                                 .id(("ai-model-row", idx))
                                                 .w_full()
                                                 .min_w_0()
-                                                .px_2()
-                                                .py_1p5()
+                                                .px(SPACING.inset_compact)
+                                                .py(SPACING.inline)
                                                 .rounded(px(7.))
                                                 .cursor_pointer()
                                                 .flex()
                                                 .items_center()
                                                 .justify_between()
-                                                .gap_1p5()
+                                                .gap(SPACING.inline)
                                                 .when(selected, |r| r.bg(sel_bg))
                                                 .when(!selected, |r| {
                                                     r.hover(move |s| {
@@ -2137,7 +2138,7 @@ impl ChatPane {
                                                     div()
                                                         .flex()
                                                         .items_center()
-                                                        .gap_1p5()
+                                                        .gap(SPACING.inline)
                                                         .min_w_0()
                                                         .flex_1()
                                                         .overflow_hidden()
@@ -2175,7 +2176,7 @@ impl ChatPane {
                                                     div()
                                                         .flex()
                                                         .items_center()
-                                                        .gap_1()
+                                                        .gap(SPACING.inline_tight)
                                                         .flex_shrink_0()
                                                         .when(selected, |r| {
                                                             r.child(
@@ -2250,15 +2251,15 @@ impl ChatPane {
                                     .flex_1()
                                     .min_h_0()
                                     .overflow_y_scroll()
-                                    .p_1p5()
+                                    .p(SPACING.inset_compact)
                                     .flex()
                                     .flex_col()
-                                    .gap_0p5()
+                                    .gap(SPACING.inline_tight)
                                     .when(!supports_thinking, |col| {
                                         col.child(
                                             div()
-                                                .px_2()
-                                                .py_2()
+                                                .px(SPACING.inset_compact)
+                                                .py(SPACING.stack_tight)
                                                 .text_size(typo.xs)
                                                 .text_color(gpui_kit::rgb(palette.muted))
                                                 .child(
@@ -2280,14 +2281,14 @@ impl ChatPane {
                                                     let lvl_set = lvl.clone();
                                                     div()
                                                         .id(("ai-think-row", idx))
-                                                        .px_2()
-                                                        .py_1p5()
+                                                        .px(SPACING.inset_compact)
+                                                        .py(SPACING.inline)
                                                         .rounded(px(7.))
                                                         .cursor_pointer()
                                                         .flex()
                                                         .items_center()
                                                         .justify_between()
-                                                        .gap_1p5()
+                                                        .gap(SPACING.inline)
                                                         .when(checked, |r| r.bg(sel_bg))
                                                         .when(!checked, |r| {
                                                             r.hover(move |s| {
@@ -2348,8 +2349,8 @@ impl ChatPane {
         div()
             .id("ai-toast-popover")
             .w_full()
-            .px_3()
-            .py_2()
+            .px(SPACING.inset)
+            .py(SPACING.stack_tight)
             .rounded(px(10.))
             .border_1()
             .border_color(if is_err {
@@ -2363,7 +2364,7 @@ impl ChatPane {
             .flex()
             .items_center()
             .justify_between()
-            .gap_2()
+            .gap(SPACING.inline)
             .text_size(typo.sm)
             .text_color(gpui_kit::rgb(if is_err {
                 palette.danger
@@ -2455,7 +2456,7 @@ impl ChatPane {
             .flex_1()
             .min_h_0()
             .w_full()
-            .px_3()
+            .px(SPACING.inset)
             .flex()
             .flex_col()
             .items_center()
@@ -2477,7 +2478,7 @@ impl ChatPane {
                     .child(
                         div()
                             .w_full()
-                            .mt(px(22.))
+                            .mt(SPACING.group)
                             .child(self.render_composer(palette, typo, ui_font, window, cx)),
                     ),
             )
@@ -2598,10 +2599,10 @@ impl ChatPane {
                                 .left_0()
                                 .right_0()
                                 .bottom_full()
-                                .mb_2()
+                                .mb(SPACING.inline)
                                 .flex()
                                 .flex_col()
-                                .gap_1p5()
+                                .gap(SPACING.inline)
                                 .when_some(toast_item, |col, (msg, is_err)| {
                                     col.child(self.render_toast_popover(
                                         msg,
@@ -2633,12 +2634,12 @@ impl ChatPane {
             )
             .child(
                 confirmation::conversation_surface(palette)
-                    .px_3()
-                    .pt_2()
-                    .pb_1p5()
+                    .px(SPACING.inset)
+                    .pt(SPACING.stack_tight)
+                    .pb(SPACING.inline)
                     .flex()
                     .flex_col()
-                    .gap_1()
+                    .gap(SPACING.inline_tight)
                     .when(has_chips, |card| {
                         card.child(
                             div()
@@ -2647,7 +2648,7 @@ impl ChatPane {
                                 .flex()
                                 .flex_wrap()
                                 .items_center()
-                                .gap_1()
+                                .gap(SPACING.inline_tight)
                                 .when_some(attached_chip, |row, file| {
                                     let open_path = file.path.clone();
                                     row.child(
@@ -2657,9 +2658,9 @@ impl ChatPane {
                                             .overflow_hidden()
                                             .flex()
                                             .items_center()
-                                            .gap_1()
-                                            .px_2()
-                                            .py(px(2.))
+                                            .gap(SPACING.inline_tight)
+                                            .px(SPACING.inset_compact)
+                                            .py(SPACING.inline_tight)
                                             .rounded(px(6.))
                                             .bg(gpui_kit::rgb(palette.background))
                                             .border_1()
@@ -2673,7 +2674,7 @@ impl ChatPane {
                                                     .overflow_hidden()
                                                     .flex()
                                                     .items_center()
-                                                    .gap_1()
+                                                    .gap(SPACING.inline_tight)
                                                     .cursor_pointer()
                                                     .on_click(cx.listener(move |_, _, _, cx| {
                                                         cx.emit(AiPaneEvent::OpenFile(
@@ -2723,10 +2724,10 @@ impl ChatPane {
                                     div()
                                         .flex()
                                         .items_center()
-                                        .gap_1p5()
-                                        .pl_1()
-                                        .pr_1p5()
-                                        .py(px(2.))
+                                        .gap(SPACING.inline)
+                                        .pl(SPACING.inline_tight)
+                                        .pr(SPACING.inline)
+                                        .py(SPACING.inline_tight)
                                         .rounded(px(7.))
                                         .bg(gpui_kit::rgb(palette.background))
                                         .border_1()
@@ -2737,7 +2738,7 @@ impl ChatPane {
                                                 .id(("ai-preview-draft-img", rm_id as usize))
                                                 .flex()
                                                 .items_center()
-                                                .gap_1p5()
+                                                .gap(SPACING.inline)
                                                 .cursor_pointer()
                                                 .on_click(cx.listener(move |pane, _, window, cx| {
                                                     pane.open_overlay(preview.clone(), window, cx);
@@ -2855,14 +2856,14 @@ impl ChatPane {
                             .flex()
                             .items_center()
                             .justify_between()
-                            .gap_1()
+                            .gap(SPACING.inline_tight)
                             .overflow_hidden()
                             .child(
                                 div()
                                     .flex_shrink_0()
                                     .flex()
                                     .items_center()
-                                    .gap_1()
+                                    .gap(SPACING.inline_tight)
                                     .child(
                                         Button::new("ai-pick-files")
                                             .custom(subtle_btn(cx))
@@ -2968,7 +2969,7 @@ impl ChatPane {
                                     .flex()
                                     .items_center()
                                     .justify_end()
-                                    .gap_1()
+                                    .gap(SPACING.inline_tight)
                                     .overflow_hidden()
                                     .child(
                                         div()
@@ -2987,12 +2988,12 @@ impl ChatPane {
                                             .flex_shrink(1.)
                                             .overflow_hidden()
                                             .h(px(26.))
-                                            .px_2()
+                                            .px(SPACING.inset_compact)
                                             .rounded(px(8.))
                                             .when(open, |el| el.bg(hover_bg))
                                             .flex()
                                             .items_center()
-                                            .gap_1()
+                                            .gap(SPACING.inline_tight)
                                             .cursor_pointer()
                                             .text_size(typo.sm)
                                             .text_color(gpui_kit::rgb(palette.text))
