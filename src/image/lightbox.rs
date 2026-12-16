@@ -27,6 +27,7 @@ use super::{
     viewer::decode_static_raster_bgra,
     viewport::{self, WHEEL_ZOOM_STEP, ZoomMode},
 };
+use crate::ui::SPACING;
 
 const ZOOM_STEP: f32 = 1.25;
 const FIT_PADDING: f32 = 96.0;
@@ -602,8 +603,8 @@ impl Render for ImageLightbox {
                         .justify_center()
                         .child(
                             div()
-                                .px_4()
-                                .py_2()
+                                .px(SPACING.inset_surface)
+                                .py(SPACING.stack_tight)
                                 .rounded(px(8.))
                                 .bg(crate::theme::color(palette.surface))
                                 .border_1()
@@ -622,12 +623,12 @@ impl Render for ImageLightbox {
                         .flex()
                         .items_center()
                         .justify_center()
-                        .p_8()
+                        .p(SPACING.section)
                         .child(
                             div()
                                 .max_w(px(480.))
-                                .px_4()
-                                .py_3()
+                                .px(SPACING.inset_surface)
+                                .py(SPACING.stack)
                                 .rounded(px(8.))
                                 .bg(crate::theme::color(palette.surface))
                                 .border_1()
@@ -735,8 +736,8 @@ impl Render for ImageLightbox {
             div()
                 .id("image-lightbox-close-wrap")
                 .absolute()
-                .top_4()
-                .right_4()
+                .top(SPACING.inset_surface)
+                .right(SPACING.inset_surface)
                 .rounded(px(8.))
                 .bg(crate::theme::color(palette.surface))
                 .border_1()
@@ -764,10 +765,10 @@ impl Render for ImageLightbox {
             let hud = div()
                 .id("image-lightbox-hud")
                 .absolute()
-                .bottom_4()
-                .right_4()
+                .bottom(SPACING.inset_surface)
+                .right(SPACING.inset_surface)
                 .h(px(30.))
-                .px_1p5()
+                .px(SPACING.inset_compact)
                 .rounded(px(8.))
                 .bg(crate::theme::color(palette.surface))
                 .border_1()
@@ -775,7 +776,7 @@ impl Render for ImageLightbox {
                 .shadow_md()
                 .flex()
                 .items_center()
-                .gap_1()
+                .gap(SPACING.inline_tight)
                 .cursor_default()
                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                 .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
@@ -796,7 +797,7 @@ impl Render for ImageLightbox {
                 .child(
                     div()
                         .id("lightbox-zoom-fit")
-                        .px_1p5()
+                        .px(SPACING.inset_compact)
                         .h(px(22.))
                         .rounded(px(4.))
                         .flex()
@@ -836,7 +837,7 @@ impl Render for ImageLightbox {
                 .child(
                     div()
                         .id("lightbox-zoom-actual")
-                        .px_1p5()
+                        .px(SPACING.inset_compact)
                         .h(px(22.))
                         .rounded(px(4.))
                         .flex()
