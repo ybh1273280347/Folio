@@ -134,8 +134,6 @@ pub struct SearchField {
     state: Entity<InputState>,
     size: FieldSize,
     surface_bg: bool,
-    text_size: Option<Pixels>,
-    font_family: Option<SharedString>,
     on_clear: Option<Box<dyn Fn(&mut Window, &mut App) + 'static>>,
 }
 
@@ -146,24 +144,12 @@ impl SearchField {
             state: state.clone(),
             size: FieldSize::Compact,
             surface_bg: false,
-            text_size: None,
-            font_family: None,
             on_clear: None,
         }
     }
 
     pub fn surface_bg(mut self) -> Self {
         self.surface_bg = true;
-        self
-    }
-
-    pub fn text_size(mut self, size: Pixels) -> Self {
-        self.text_size = Some(size);
-        self
-    }
-
-    pub fn font_family(mut self, family: impl Into<SharedString>) -> Self {
-        self.font_family = Some(family.into());
         self
     }
 }
@@ -188,8 +174,7 @@ impl RenderOnce for SearchField {
         } else {
             palette.card_border()
         };
-        let text_size = self.text_size.unwrap_or(default_text_size);
-        let mut input = Input::new(&self.state)
+        let input = Input::new(&self.state)
             .appearance(false)
             .bordered(false)
             .when(self.size != FieldSize::Regular, |input| input.xsmall())
@@ -198,11 +183,8 @@ impl RenderOnce for SearchField {
             .h_full()
             .px_0()
             .py_0()
-            .text_size(text_size)
+            .text_size(default_text_size)
             .text_color(gpui_kit::rgb(palette.text));
-        if let Some(family) = self.font_family {
-            input = input.font_family(family);
-        }
         let clear_state = self.state.clone();
         let on_clear = self.on_clear;
         let clear_id = ElementId::NamedChild(self.id.into(), "clear".into());

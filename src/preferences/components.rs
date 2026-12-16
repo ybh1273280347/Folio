@@ -2,6 +2,7 @@
 
 use crate::i18n::preferences as p;
 use crate::theme::{Palette, color as rgb};
+use folio_ui::DropdownSearch;
 use gpui_kit::{
     assets::IconName,
     base::{
@@ -10,7 +11,7 @@ use gpui_kit::{
     },
     component::{
         Sizable, Size,
-        select::{Select, SelectDelegate, SelectItem, SelectState},
+        select::{SelectDelegate, SelectItem, SelectState},
     },
     prelude::FluentBuilder,
     *,
@@ -485,12 +486,12 @@ pub(super) fn settings_select<D>(
     state: &Entity<SelectState<D>>,
     palette: Palette,
     scale: TypeScale,
-) -> Select<D>
+) -> DropdownSearch<D>
 where
     D: SelectDelegate + 'static,
     <D::Item as SelectItem>::Value: PartialEq + Clone,
 {
-    Select::new(state)
+    DropdownSearch::new(state)
         .with_size(Size::Large)
         .w_full()
         .h(px(34.))

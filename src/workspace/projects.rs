@@ -6,6 +6,7 @@ use crate::{
     model::{Engine, Project, WorkspaceLocation},
     storage,
 };
+use folio_ui::DropdownSearchField;
 use gpui_kit::{
     assets::IconName, base::StyledExt, component::{input::{InputEvent, InputState}},
     prelude::FluentBuilder, *,
@@ -926,7 +927,7 @@ impl Workspace {
                     .border_b_1()
                     .border_color(palette.divider())
                     .child(
-                        crate::ui::SearchField::new("project-menu-search", &self.project_menu.search)
+                        DropdownSearchField::new(&self.project_menu.search)
                             .text_size(px((ui_font - 0.5).max(12.0))),
                     ),
             )

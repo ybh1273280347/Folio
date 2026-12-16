@@ -6,3 +6,8 @@ publish = false
 
 [dependencies]
 gpui = "0.3"
+
+[dependencies.gpui-kit]
+version = "1.0.0"
+default-features = false
+features = ["gpui-pre", "component", "assets"]

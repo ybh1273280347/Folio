@@ -1,5 +1,6 @@
 //! Project-scoped tab ownership. Conversation entities stay alive while their tasks run off screen.
 use super::*;
+use folio_ui::DropdownSearchField;
 use gpui_kit::base::Selectable;
 use gpui_kit::component::Sizable;
 use serde::{Deserialize, Serialize};
@@ -1237,7 +1238,7 @@ impl AiPane {
                         .border_color(palette.divider())
                         .child(
                             div().w_full().child(
-                                crate::ui::SearchField::new("ai-history-search", &self.search)
+                                DropdownSearchField::new(&self.search)
                                     .text_size(px(font_size))
                                     .font_family(ui_font.clone()),
                             ),

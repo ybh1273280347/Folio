@@ -2553,6 +2553,7 @@ name = "folio-ui"
 version = "0.1.0"
 dependencies = [
  "gpui",
+ "gpui-kit",
 ]
 
 [[package]]
@@ -3189,7 +3190,7 @@ dependencies = [
 [[package]]
 name = "gpui-base"
 version = "1.0.0"
-source = "git+https://github.com/ybh1273280347/gpui-kit.git?rev=ba8c2063#ba8c206394cf3853ec2902cdc7db14909ab282dd"
+source = "git+https://github.com/ybh1273280347/gpui-kit.git?rev=8fbb7e85#8fbb7e85d5a8992c27de2ea18f80fc54cb6f549a"
 dependencies = [
  "aho-corasick",
  "anyhow",
@@ -3230,7 +3231,7 @@ dependencies = [
 [[package]]
 name = "gpui-component"
 version = "1.0.0"
-source = "git+https://github.com/ybh1273280347/gpui-kit.git?rev=ba8c2063#ba8c206394cf3853ec2902cdc7db14909ab282dd"
+source = "git+https://github.com/ybh1273280347/gpui-kit.git?rev=8fbb7e85#8fbb7e85d5a8992c27de2ea18f80fc54cb6f549a"
 dependencies = [
  "anyhow",
  "core-text",
@@ -3279,7 +3280,7 @@ dependencies = [
 [[package]]
 name = "gpui-component-macros"
 version = "1.0.0"
-source = "git+https://github.com/ybh1273280347/gpui-kit.git?rev=ba8c2063#ba8c206394cf3853ec2902cdc7db14909ab282dd"
+source = "git+https://github.com/ybh1273280347/gpui-kit.git?rev=8fbb7e85#8fbb7e85d5a8992c27de2ea18f80fc54cb6f549a"
 dependencies = [
  "proc-macro-crate 3.5.0",
  "proc-macro2",
@@ -3650,7 +3651,7 @@ dependencies = [
 [[package]]
 name = "gpui-kit"
 version = "1.0.0"
-source = "git+https://github.com/ybh1273280347/gpui-kit.git?rev=ba8c2063#ba8c206394cf3853ec2902cdc7db14909ab282dd"
+source = "git+https://github.com/ybh1273280347/gpui-kit.git?rev=8fbb7e85#8fbb7e85d5a8992c27de2ea18f80fc54cb6f549a"
 dependencies = [
  "gpui",
  "gpui-base",
@@ -3665,7 +3666,7 @@ dependencies = [
 [[package]]
 name = "gpui-kit-assets"
 version = "1.0.0"
-source = "git+https://github.com/ybh1273280347/gpui-kit.git?rev=ba8c2063#ba8c206394cf3853ec2902cdc7db14909ab282dd"
+source = "git+https://github.com/ybh1273280347/gpui-kit.git?rev=8fbb7e85#8fbb7e85d5a8992c27de2ea18f80fc54cb6f549a"
 dependencies = [
  "anyhow",
  "gpui",
@@ -3679,7 +3680,7 @@ dependencies = [
 [[package]]
 name = "gpui-kit-markdown-editor"
 version = "0.2.0"
-source = "git+https://github.com/ybh1273280347/gpui-kit-markdown-editor.git?rev=77182dc#77182dc4656983c4c86f406ffedc72ba54538c74"
+source = "git+https://github.com/ybh1273280347/gpui-kit-markdown-editor.git?rev=d8b28b3#d8b28b3fb7814e0bacef135fa5fe47dc891aaea7"
 dependencies = [
  "gpui-kit",
  "html5ever 0.27.0",

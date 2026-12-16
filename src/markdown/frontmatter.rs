@@ -8,6 +8,7 @@ use std::{
 };
 
 use chrono::{Datelike, Local, NaiveDate};
+use folio_ui::DropdownSearchField;
 use gpui_kit::{
     Anchor, Bounds, ClickEvent, MouseButton, MouseDownEvent, Pixels, Point, SharedString,
     anchored, canvas, deferred, point,
@@ -2146,7 +2147,7 @@ pub(crate) fn render_preview(
                     .flex()
                     .flex_col()
                     .gap_1p5()
-                    .child(Input::new(&picker_input_entity))
+                    .child(DropdownSearchField::new(&picker_input_entity))
                     .child(list);
 
                 if !filter.is_empty() && !exact_exists {

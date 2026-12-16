@@ -3,6 +3,7 @@
 use std::collections::BTreeSet;
 
 use chrono::{Datelike, Duration, Local, NaiveDate};
+use folio_ui::DropdownSearchField;
 use gpui::{
     Anchor, ClickEvent, MouseButton, MouseDownEvent, Pixels, Point, ScrollDelta, ScrollEvent,
     ScrollHandle,
@@ -1224,7 +1225,7 @@ impl DatabasePane {
                     .flex()
                     .flex_col()
                     .gap_2()
-                    .child(Input::new(&self.option_search_input))
+                    .child(DropdownSearchField::new(&self.option_search_input))
                     .child(list);
 
                 if !filter.is_empty() && !exact_exists {
@@ -1369,7 +1370,7 @@ impl DatabasePane {
                     .flex()
                     .flex_col()
                     .gap_2()
-                    .child(Input::new(&self.option_search_input));
+                    .child(DropdownSearchField::new(&self.option_search_input));
 
                 if total > 1 {
                     let assigned_tags: Vec<(&crate::tags::Tag, usize)> = self
@@ -2660,7 +2661,7 @@ impl DatabasePane {
                     .flex()
                     .flex_col()
                     .gap_1p5()
-                    .child(Input::new(&self.option_search_input))
+                    .child(DropdownSearchField::new(&self.option_search_input))
                     .child(list);
 
                 if !exact_match {
@@ -3222,7 +3223,7 @@ impl DatabasePane {
                 container = container.child(
                     div()
                         .px_1()
-                        .child(Input::new(&self.quick_filter_search_input)),
+                        .child(DropdownSearchField::new(&self.quick_filter_search_input)),
                 );
             }
             let needle = self.quick_filter_search.trim().to_lowercase();

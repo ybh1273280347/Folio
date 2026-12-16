@@ -1,6 +1,7 @@
 //! Chat transcript, tool activity and composer rendering.
 
 use super::*;
+use folio_ui::DropdownSearchField;
 
 pub(super) fn inline_quote_token(
     context: &gpui_kit::component::input::InlineTokenContext,
@@ -2020,27 +2021,11 @@ impl ChatPane {
                             .min_w_0()
                             .border_r_1()
                             .border_color(subtle_border(palette.border))
-                            .px_2p5()
-                            .py_1()
-                            .flex()
-                            .items_center()
-                            .gap_1p5()
+                            .p_1p5()
                             .child(
-                                crate::ui::icon(IconName::Search)
-                                    .w(px(12.))
-                                    .h(px(12.))
-                                    .text_color(gpui_kit::rgb(palette.muted)),
-                            )
-                            .child(
-                                div().flex_1().min_w_0().text_size(typo.sm).child(
-                                    Input::new(&self.model_search_input)
-                                        .xsmall()
-                                        .h(px(20.))
-                                        .appearance(false)
-                                        .bordered(false)
-                                        .font_family(ui_font.clone())
-                                        .text_size(typo.sm),
-                                ),
+                                DropdownSearchField::new(&self.model_search_input)
+                                    .font_family(ui_font.clone())
+                                    .text_size(typo.sm),
                             ),
                     )
                     .child(

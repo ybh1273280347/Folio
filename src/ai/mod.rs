@@ -41,7 +41,7 @@ use gpui_kit::{
         button::{Button, ButtonCustomVariant, ButtonVariants},
         diff::{Diff, DiffChangeIndicator, DiffHunkSeparator, DiffState},
         input::{
-            Enter, Escape, IndentInline, InlineToken, Input, InputContent, InputEvent, InputState, InputToken,
+            Enter, Escape, IndentInline, InlineToken, InputContent, InputEvent, InputState, InputToken,
             MoveDown, MoveUp, Textarea, TextareaState,
         },
         tooltip::Tooltip,
