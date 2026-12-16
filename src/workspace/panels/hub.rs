@@ -1,6 +1,7 @@
 //! Feature hub actions, filtering and rendering.
 use crate::i18n::right_panel as rp;
 use crate::theme::Palette;
+use crate::ui::SPACING;
 use gpui_kit::{
     assets::IconName,
     base::StyledExt,
@@ -207,8 +208,8 @@ pub(crate) fn render_hub(
     let search_focused = search_input.read(cx).focus_handle(cx).is_focused(window);
     let has_query = !props.query.trim().is_empty();
     let compact = props.panel_width < 340.0;
-    let h_pad = if compact { 14.0 } else { 20.0 };
-    let top_pad = if has_query { 20.0 } else { 52.0 };
+    let h_pad = if compact { SPACING.inset_surface } else { SPACING.group };
+    let top_pad = if has_query { SPACING.group } else { SPACING.page };
     let selected = if items.is_empty() {
         0
     } else {
@@ -243,7 +244,7 @@ pub(crate) fn render_hub(
         div()
                 .w_full()
                 .h(px(40.))
-                .px(px(16.))
+                .px(SPACING.inset_surface)
                 .rounded_full()
                 .bg(gpui_kit::rgb(palette.surface))
                 .border_1()
@@ -251,7 +252,7 @@ pub(crate) fn render_hub(
                 .shadow(search_shadow)
                 .flex()
                 .items_center()
-                .gap(px(9.))
+                .gap(SPACING.inline)
                 .child(
                     crate::ui::icon(IconName::Search)
                         .w(px(15.))
@@ -265,8 +266,8 @@ pub(crate) fn render_hub(
                         .bordered(false)
                         .flex_1()
                         .min_w_0()
-                        .px_0()
-                        .py_0()
+                        .px(SPACING.none)
+                        .py(SPACING.none)
                         .text_size(px(13.5))
                         .text_color(gpui_kit::rgb(palette.text)),
                 )
@@ -291,7 +292,7 @@ pub(crate) fn render_hub(
     .w_full();
 
     let main_section = if !has_query {
-        let card_gap = if compact { 8.0 } else { 10.0 };
+        let card_gap = if compact { SPACING.inline } else { SPACING.stack };
         let render_card = |id: SharedString,
                            action: RightPanelAction,
                            icon: IconName,
@@ -304,7 +305,7 @@ pub(crate) fn render_hub(
                 .w_full()
                 .min_w_0()
                 .h(px(92.))
-                .p(px(14.))
+                .p(SPACING.inset_surface)
                 .rounded(px(12.))
                 .bg(card_bg)
                 .border_1()
@@ -321,7 +322,7 @@ pub(crate) fn render_hub(
                         .flex()
                         .items_center()
                         .justify_between()
-                        .gap_2()
+                        .gap(SPACING.inline)
                         .child(
                             crate::ui::icon(icon)
                                 .w(px(18.))
@@ -346,7 +347,7 @@ pub(crate) fn render_hub(
             .w_full()
             .grid()
             .grid_cols(3)
-            .gap(px(card_gap))
+            .gap(card_gap)
             .children(items.into_iter().enumerate().map(|(idx, item)| {
                 let action = item.action.clone();
                 let icon_color = if item.danger {
@@ -414,8 +415,8 @@ pub(crate) fn render_hub(
             .into_any_element()
     } else if items.is_empty() {
         div()
-            .px(px(10.))
-            .py(px(12.))
+            .px(SPACING.inset)
+            .py(SPACING.stack)
             .text_size(px(12.5))
             .text_color(gpui_kit::rgb(palette.muted))
             .child(rp::NO_MATCHING_FEATURES.get())
@@ -424,7 +425,7 @@ pub(crate) fn render_hub(
         div()
             .flex()
             .flex_col()
-            .gap(px(2.))
+            .gap(SPACING.inline_tight)
             .children(items.into_iter().enumerate().map(|(idx, item)| {
                 let action = item.action.clone();
                 let trigger = on_action.clone();
@@ -444,12 +445,12 @@ pub(crate) fn render_hub(
                 div()
                     .id(SharedString::from(format!("right-hub-item-{idx}")))
                     .h(px(34.))
-                    .px(px(10.))
+                    .px(SPACING.inset)
                     .rounded(px(8.))
                     .flex()
                     .items_center()
                     .justify_between()
-                    .gap_3()
+                    .gap(SPACING.stack)
                     .cursor_pointer()
                     .when(is_selected, |row| row.bg(row_selected))
                     .hover(move |s| s.bg(row_hover))
@@ -458,7 +459,7 @@ pub(crate) fn render_hub(
                         div()
                             .flex()
                             .items_center()
-                            .gap(px(10.))
+                            .gap(SPACING.inline)
                             .min_w_0()
                             .child(
                                 crate::ui::icon(item.icon)
@@ -552,27 +553,27 @@ pub(crate) fn render_hub(
         .child(
             div()
                 .w_full()
-                .pt(px(top_pad))
-                .px(px(h_pad))
-                .pb(px(24.))
+                .pt(top_pad)
+                .px(h_pad)
+                .pb(SPACING.group)
                 .flex()
                 .flex_col()
-                .gap(px(22.))
+                .gap(SPACING.group)
                 .child(search_bar)
                 .child(main_section)
                 .when(!has_query && task_count > 0, |col| {
                     col.child(
                         div()
-                            .pt(px(4.))
+                            .pt(SPACING.inline_tight)
                             .flex()
                             .flex_col()
-                            .gap(px(6.))
+                            .gap(SPACING.stack_tight)
                             .child(
                                 div()
-                                    .px(px(10.))
+                                    .px(SPACING.inset)
                                     .flex()
                                     .items_center()
-                                    .gap(px(8.))
+                                    .gap(SPACING.inline)
                                     .child(
                                         div()
                                             .text_size(px(12.))
@@ -582,8 +583,8 @@ pub(crate) fn render_hub(
                                     )
                                     .child(
                                         div()
-                                            .px(px(6.))
-                                            .py(px(1.))
+                                            .px(SPACING.inset_compact)
+                                            .py(SPACING.inline_tight)
                                             .rounded_full()
                                             .bg(badge_bg)
                                             .text_size(px(11.))
@@ -595,19 +596,19 @@ pub(crate) fn render_hub(
                                 div()
                                     .flex()
                                     .flex_col()
-                                    .gap(px(2.))
+                                    .gap(SPACING.inline_tight)
                                     .children(task_rows.into_iter().map(
                                         |(id, icon, title, status, action)| {
                                             let trigger = on_action.clone();
                                             div()
                                                 .id(id)
                                                 .h(px(32.))
-                                                .px(px(10.))
+                                                .px(SPACING.inset)
                                                 .rounded(px(8.))
                                                 .flex()
                                                 .items_center()
                                                 .justify_between()
-                                                .gap_3()
+                                                .gap(SPACING.stack)
                                                 .cursor_pointer()
                                                 .hover(move |s| s.bg(row_hover))
                                                 .on_click(move |_, window, cx| {
@@ -617,7 +618,7 @@ pub(crate) fn render_hub(
                                                     div()
                                                         .flex()
                                                         .items_center()
-                                                        .gap(px(10.))
+                                                        .gap(SPACING.inline)
                                                         .min_w_0()
                                                         .child(
                                                             crate::ui::icon(icon)
