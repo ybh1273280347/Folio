@@ -62,6 +62,17 @@ impl KbType {
             micro: (s - 2.5).max(10.0),
         }
     }
+
+    /// Fixed scale for search result cards so dense multi-column 288px cards stay balanced
+    /// regardless of the global interface font size.
+    const fn card() -> Self {
+        Self {
+            title: 13.0,
+            body: 12.5,
+            meta: 11.5,
+            micro: 10.5,
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -1295,7 +1306,7 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let kb = &self.right_panel.kb;
-        let t = KbType::from_ui_font(self.settings.interface_font_size);
+        let t = KbType::card();
         if kb.searching && groups.is_empty() {
             return self.render_kb_centered_state(
                 IconName::LoaderCircle,
@@ -1442,7 +1453,7 @@ impl Workspace {
                                             .flex_1()
                                             .whitespace_nowrap()
                                             .overflow_hidden()
-                                            .text_size(px(t.body))
+                                            .text_size(px(t.title))
                                             .font_medium()
                                             .text_color(gpui_kit::rgb(palette.text))
                                             .text_ellipsis()
