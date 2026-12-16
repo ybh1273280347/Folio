@@ -355,8 +355,8 @@ impl Render for HtmlPane {
                 .flex_shrink_0()
                 .flex()
                 .items_center()
-                .gap_1()
-                .px_2()
+                .gap(ui::SPACING.inline_tight)
+                .px(ui::SPACING.inset_compact)
                 .bg(rgb(0xfafaf9))
                 .border_b_1()
                 .border_color(rgb(BORDER))
@@ -391,10 +391,10 @@ impl Render for HtmlPane {
                     div()
                         .flex_1()
                         .min_w_0()
-                        .px_2()
+                        .px(ui::SPACING.inset_compact)
                         .flex()
                         .items_center()
-                        .gap_2()
+                        .gap(ui::SPACING.inline)
                         .child(ui::icon(IconName::Globe).text_color(rgb(0xd97706)))
                         .child(
                             div()
@@ -442,8 +442,8 @@ impl Render for HtmlPane {
                     .flex_col()
                     .items_center()
                     .justify_center()
-                    .gap_3()
-                    .p_6()
+                    .gap(ui::SPACING.stack)
+                    .p(ui::SPACING.group)
                     .text_color(rgb(MUTED))
                     .child(
                         div()
@@ -456,7 +456,7 @@ impl Render for HtmlPane {
                     .child(
                         div()
                             .flex()
-                            .gap_2()
+                            .gap(ui::SPACING.inline)
                             .child(ui::button_secondary("html-retry", crate::i18n::common::RETRY.get()).on_click(
                                 cx.listener(|pane, _, window, cx| {
                                     pane.attempted = false;
