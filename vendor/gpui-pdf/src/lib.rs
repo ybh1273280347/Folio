@@ -2563,6 +2563,17 @@ impl PdfView {
         self.go_to_page(self.current_page_index().saturating_sub(1), cx);
     }
 
+    /// Scroll to the very bottom of the document.
+    pub fn scroll_to_bottom(&mut self, cx: &mut Context<Self>) {
+        if self.dims.is_empty() {
+            return;
+        }
+        let max_y = f32::from(self.scroll.max_offset().y).max(0.0);
+        let cur_x = self.scroll.offset().x;
+        self.scroll.set_offset(point(cur_x, px(-max_y)));
+        cx.notify();
+    }
+
     /// On-screen column width at the current zoom.
     fn page_width(&self) -> f32 {
         PAGE_WIDTH * self.zoom
@@ -4226,33 +4237,57 @@ impl Render for PdfView {
                 )
         });
 
-        // "Scroll to top": a floating button over the page area, shown once scrolled
-        // down past half a viewport. Jumps to the document top (also bound to Home).
-        let scroll_top_btn = {
+        // Floating jump buttons above the bottom-right capsule: "scroll to top"
+        // (shown past half a viewport from top) and "scroll to bottom" (shown
+        // when more than half a viewport remains below).
+        let scroll_jump_btns = {
             let viewport_h = f32::from(self.scroll.bounds().size.height);
             let scroll_y = f32::from(-self.scroll.offset().y).max(0.0);
-            (viewport_h > 1.0 && scroll_y > viewport_h * 0.5).then(|| {
+            let max_scroll = self
+                .scrollbar_metrics()
+                .map(|m| m.max_scroll)
+                .unwrap_or_else(|| f32::from(self.scroll.max_offset().y).max(0.0));
+            let show_top = viewport_h > 1.0 && scroll_y > viewport_h * 0.5;
+            let show_bottom = viewport_h > 1.0 && max_scroll - scroll_y > viewport_h * 0.5;
+
+            let make_jump_btn =
+                |id: &'static str, icon: IconName, tip_text: &'static str| {
+                    div()
+                        .id(id)
+                        .size(px(32.0))
+                        .rounded(px(16.0))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .bg(style.surface)
+                        .text_color(style.header_fg)
+                        .border_1()
+                        .border_color(style.card_border)
+                        .shadow(style.popover_shadow())
+                        .cursor_pointer()
+                        .hover(|s| s.bg(style.hover))
+                        .child(Icon::new(icon).size(px(15.0)))
+                        .tooltip(self.tip(tip_text))
+                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                };
+
+            (show_top || show_bottom).then(|| {
                 div()
-                    .id("pdf-scroll-top")
+                    .id("pdf-scroll-jump-controls")
                     .absolute()
                     .bottom(px(56.0))
                     .right(px(14.0))
-                    .size(px(32.0))
-                    .rounded(px(16.0))
                     .flex()
-                    .items_center()
-                    .justify_center()
-                    .bg(style.surface)
-                    .text_color(style.header_fg)
-                    .border_1()
-                    .border_color(style.card_border)
-                    .shadow(style.popover_shadow())
-                    .cursor_pointer()
-                    .hover(|s| s.bg(style.hover))
-                    .child(Icon::new(IconName::ChevronUp).size(px(15.0)))
-                    .tooltip(self.tip("回到顶部 (Home)"))
-                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                    .on_click(cx.listener(|this, _, _window, cx| this.go_to_page(0, cx)))
+                    .flex_col()
+                    .gap(px(8.0))
+                    .children(show_top.then(|| {
+                        make_jump_btn("pdf-scroll-top", IconName::ChevronUp, "回到顶部 (Home)")
+                            .on_click(cx.listener(|this, _, _window, cx| this.go_to_page(0, cx)))
+                    }))
+                    .children(show_bottom.then(|| {
+                        make_jump_btn("pdf-scroll-bottom", IconName::ChevronDown, "直达底部")
+                            .on_click(cx.listener(|this, _, _window, cx| this.scroll_to_bottom(cx)))
+                    }))
             })
         };
 
@@ -4657,7 +4692,7 @@ impl Render for PdfView {
                 .size_full(),
             )
             .children(scrollbar)
-            .children(scroll_top_btn)
+            .children(scroll_jump_btns)
             .child(bottom_right_capsule)
             .children(pan_cursor_veil);
 
