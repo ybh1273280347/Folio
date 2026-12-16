@@ -120,7 +120,7 @@ DropdownSearchField::new(&self.option_search_input)
 
 - `folio-ui` 可以依赖 `gpui` 与 `gpui-kit`，但不得反向依赖主应用模块、Workspace 或具体文档视图。
 - `vendor/gpui-pdf` 通过相对路径依赖 `folio-ui`，因此这里不能引入会依赖 `gpui-pdf` 的循环依赖。
-- `gpui-kit-markdown-editor` 通过独立 Git 依赖进入 Folio，不能反向依赖本仓库中的 `folio-ui`。代码块语言选择器直接消费同一个 `gpui_kit::component::select::dropdown_search_input_style`，避免视觉规格分叉。
+- `vendor/gpui-kit-markdown-editor` 保持仅依赖 `gpui-kit` 公开宿主层，不反向依赖 `folio-ui`。代码块语言选择器直接消费同一个 `gpui_kit::component::select::dropdown_search_input_style`，避免视觉规格分叉。
 - 主应用已有统一出口 `src/ui/mod.rs`；文档或面板需要复用共享控件时，优先通过该出口或直接使用 `folio_ui` 的公开类型。
 
 ## 扩展新组件
