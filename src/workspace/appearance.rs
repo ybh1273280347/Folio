@@ -211,7 +211,9 @@ impl Workspace {
             self.terminal.update(cx, |pane, cx| pane.sync(&settings.terminal, settings.theme.palette, cx));
         }
         if previous.ai != settings.ai || previous.ai_font != settings.ai_font
-            || previous.ai_font_size != settings.ai_font_size || previous.tool_execution_view != settings.tool_execution_view
+            || previous.ai_font_size != settings.ai_font_size
+            || previous.markdown_line_height != settings.markdown_line_height
+            || previous.tool_execution_view != settings.tool_execution_view
             || previous.inline_code_font != settings.inline_code_font || previous.block_code_font != settings.block_code_font
             || previous.inline_code_scale != settings.inline_code_scale || previous.block_code_scale != settings.block_code_scale
             || previous.theme.palette.code_background != settings.theme.palette.code_background

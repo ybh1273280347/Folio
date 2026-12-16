@@ -683,6 +683,7 @@ impl AiPane {
         let host_changed = self.settings.ai != settings.ai;
         let view_changed = self.settings.ai_font != settings.ai_font
             || self.settings.ai_font_size != settings.ai_font_size
+            || self.settings.markdown_line_height != settings.markdown_line_height
             || self.settings.tool_execution_view != settings.tool_execution_view
             || self.settings.block_code_font != settings.block_code_font
             || self.settings.block_code_scale != settings.block_code_scale

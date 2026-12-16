@@ -627,7 +627,9 @@ impl ChatPane {
             }))
             .font_family(ui_font.clone())
             .text_size(typo.body)
-            .line_height(relative(1.6))
+            .when_some(self.settings.markdown_line_height.ratio(), |el, ratio| {
+                el.line_height(relative(ratio))
+            })
             .text_color(gpui_kit::rgb(palette.text))
             .child(
                 tv

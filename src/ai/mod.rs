@@ -2154,7 +2154,11 @@ impl Render for ChatPane {
                                             )
                                         })
                                         .when(!editing && !display_text.is_empty(), |b| {
-                                            b.child(
+                                            b.when_some(
+                                                self.settings.markdown_line_height.ratio(),
+                                                |el, ratio| el.line_height(relative(ratio)),
+                                            )
+                                            .child(
                                                 body.render(msg_idx)
                                                 .selectable(true)
                                                 .style(md_style.clone())
