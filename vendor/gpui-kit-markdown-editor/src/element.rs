@@ -17,7 +17,7 @@ use gpui::{
     Element, ElementId, ElementInputHandler, Entity, FontWeight, GlobalElementId, Hitbox,
     HitboxBehavior, Hsla, InspectorElementId, InteractiveElement, IntoElement, LayoutId,
     MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Overflow, ParentElement, Pixels,
-    Refineable, Rems, RenderOnce, Role, SharedString, StatefulInteractiveElement, Style, StyleRefinement,
+    Refineable, Rems, RenderOnce, Role, ScrollHandle, SharedString, StatefulInteractiveElement, Style, StyleRefinement,
     Styled, TextStyle, Window, anchored, canvas, deferred, div, fill, point, px, size,
 };
 
@@ -33,7 +33,7 @@ use super::{
 use crate::support::secondary_modifier;
 use gpui_kit::{
     base::{
-        StyledExt as _,
+        Scrollbar, ScrollbarMode, StyledExt as _,
         text::{
             MarkdownExtensions,
             editor_host::{BlockNode, BlockState, FlowPosition, Table, collect_leaf_geometry, RenderContext},
@@ -47,6 +47,33 @@ type FoldProgress = HashMap<BlockId, Option<f32>>;
 const DRAG_SOURCE_OPACITY: f32 = 0.35;
 const DRAG_CARD_MAX_HEIGHT: f32 = 360.;
 const DRAG_CARD_MAX_BLOCKS: usize = 8;
+
+/// Renders a horizontal scrollbar synced with `gpui-kit`'s `BlockNode::Table`
+/// scroll handle (`("table-scroll", ix)`).
+fn table_horizontal_scrollbar(
+    ix: usize,
+    window: &mut Window,
+    cx: &mut App,
+) -> Option<AnyElement> {
+    if window.is_vector_capture() {
+        return None;
+    }
+    let scroll = window
+        .use_keyed_state(("table-scroll", ix), cx, |_, _| ScrollHandle::default())
+        .read(cx)
+        .clone();
+    Some(
+        Scrollbar::horizontal(&scroll)
+            .id(("table-scrollbar", ix))
+            .mode(ScrollbarMode::Always)
+            .styles(|styles| {
+                styles
+                    .track(|track| track.width(px(12.)))
+                    .thumb(|thumb| thumb.width(px(6.)).inset(px(3.)))
+            })
+            .into_any_element(),
+    )
+}
 
 /// Positions a floating element at exact window coordinates and clips it only
 /// against the window viewport rather than clamping it back inside screen edges.
@@ -435,6 +462,12 @@ fn with_live_surfaces<'a>(
                 table.column_aligns().to_vec(),
             ))
         };
+        let direct_editor_table = doc.parent(id).is_some_and(|parent| {
+            parent == doc.root || matches!(doc.kind(parent), Some(BlockKindData::Column { .. }))
+        });
+        if direct_editor_table {
+            return Cow::Owned(visible);
+        }
         return Cow::Owned(BlockNode::Surface {
             name: format!("editor-table-{}", id.as_u64()).into(),
             children: vec![visible],
@@ -837,11 +870,22 @@ fn register_table_surfaces(
         let Some(entry) = doc.get(id) else {
             continue;
         };
-        if matches!(entry.kind, super::kind::BlockKindData::Table { .. }) && doc.children(id).len() > 1 {
+        let direct_editor_table = doc.parent(id).is_some_and(|parent| {
+            parent == doc.root || matches!(doc.kind(parent), Some(BlockKindData::Column { .. }))
+        });
+        if !direct_editor_table
+            && matches!(entry.kind, super::kind::BlockKindData::Table { .. })
+            && doc.children(id).len() > 1
+        {
             let state = state.clone();
             *extensions = std::mem::take(extensions).block_surface(
                 format!("editor-table-{}", id.as_u64()),
-                move |window, cx| div().relative().children(super::table_ui::controls(&state, id, window, cx)),
+                move |window, cx| {
+                    div()
+                        .relative()
+                        .children(super::table_ui::controls(&state, id, window, cx))
+                        .children(table_horizontal_scrollbar(0, window, cx))
+                },
             );
         }
     }
@@ -2038,9 +2082,25 @@ impl RenderOnce for BlockEditor {
                                         BlockNode::Table(_) => {
                                             let table = inner_node.render(c_ix, c_flow, &node_cx, window, cx);
                                             let viewports = table_viewports.clone();
+                                            let foldable = {
+                                                let st = self.state.read(cx);
+                                                st.content_folding && st.model.doc.children(child_id).len() > 1
+                                            };
+                                            let controls = super::table_ui::controls(
+                                                &self.state,
+                                                child_id,
+                                                window,
+                                                cx,
+                                            );
+                                            let (controls_above, controls_overlay) = if foldable {
+                                                (controls, None)
+                                            } else {
+                                                (None, controls)
+                                            };
                                             div()
                                                 .relative()
                                                 .w_full()
+                                                .children(controls_above)
                                                 .child(table)
                                                 .child(
                                                     canvas(
@@ -2055,12 +2115,8 @@ impl RenderOnce for BlockEditor {
                                                     .absolute()
                                                     .inset_0(),
                                                 )
-                                                .children(super::table_ui::controls(
-                                                    &self.state,
-                                                    child_id,
-                                                    window,
-                                                    cx,
-                                                ))
+                                                .children(controls_overlay)
+                                                .children(table_horizontal_scrollbar(c_ix, window, cx))
                                                 .into_any_element()
                                         }
                                         _ => {
@@ -2459,9 +2515,25 @@ impl RenderOnce for BlockEditor {
                         let table = live_node.render(node_ix, flow.last(is_last_node), &node_cx, window, cx);
                         let table_id = unit.id;
                         let viewports = table_viewports.clone();
+                        let foldable = {
+                            let st = self.state.read(cx);
+                            st.content_folding && st.model.doc.children(table_id).len() > 1
+                        };
+                        let controls = super::table_ui::controls(
+                            &self.state,
+                            unit.id,
+                            window,
+                            cx,
+                        );
+                        let (controls_above, controls_overlay) = if foldable {
+                            (controls, None)
+                        } else {
+                            (None, controls)
+                        };
                         div()
                             .relative()
                             .w_full()
+                            .children(controls_above)
                             .child(table)
                             .child(
                                 canvas(
@@ -2476,12 +2548,8 @@ impl RenderOnce for BlockEditor {
                                 .absolute()
                                 .inset_0(),
                             )
-                            .children(super::table_ui::controls(
-                                &self.state,
-                                unit.id,
-                                window,
-                                cx,
-                            ))
+                            .children(controls_overlay)
+                            .children(table_horizontal_scrollbar(node_ix, window, cx))
                             .into_any_element()
                     }
                     _ => {
