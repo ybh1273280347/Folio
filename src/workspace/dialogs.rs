@@ -1,6 +1,7 @@
 //! Window-modal confirmations and the response consumed when an action resumes.
 
 use super::Workspace;
+use crate::ui::SPACING;
 use gpui_kit::{AnyElement, Context, IntoElement, ParentElement, StatefulInteractiveElement, Styled, Window, div, px};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -150,7 +151,7 @@ impl Workspace {
                     let button = match (primary, destructive) {
                         (true, true) => crate::ui::button_danger(id, label),
                         (true, false) => crate::ui::button_primary(id, label),
-                        (false, _) => crate::ui::button_secondary(id, label).px_3(),
+                        (false, _) => crate::ui::button_secondary(id, label).px(SPACING.inset),
                     }
                     .min_w(px(64.))
                     .on_click(cx.listener(
@@ -161,7 +162,7 @@ impl Workspace {
         Some(crate::ui::modal_overlay(
             prompt.title.clone(),
             Some(prompt.description.clone()),
-            div().flex().justify_end().gap_2().children(choices),
+            div().flex().justify_end().gap(SPACING.inline).children(choices),
         ).into_any_element())
     }
 }
