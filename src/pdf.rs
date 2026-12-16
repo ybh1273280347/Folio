@@ -914,13 +914,19 @@ impl PdfPane {
             .flex()
             .items_center()
             .justify_between()
-            .gap_2()
-            .child(div().flex().items_center().gap_1p5().children(swatches))
+            .gap(ui::SPACING.inline)
             .child(
                 div()
                     .flex()
                     .items_center()
-                    .gap_0p5()
+                    .gap(ui::SPACING.inline)
+                    .children(swatches),
+            )
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(ui::SPACING.inline_tight)
                     .when(id != 0, |actions| {
                         let drag = self.canvas_excerpt_drag(item);
                         actions
@@ -985,10 +991,10 @@ impl PdfPane {
 
         let mut card = ui::popover_card("pdf-mark-card")
             .w(px(308.))
-            .p_3()
+            .p(ui::SPACING.inset)
             .flex()
             .flex_col()
-            .gap_2()
+            .gap(ui::SPACING.inline)
             .child(top_bar)
             .child(
                 div()
@@ -1016,8 +1022,8 @@ impl PdfPane {
                             )
                             .text_size(px(12.))
                             .min_h(px(26.))
-                            .px(px(10.))
-                            .py(px(3.))
+                            .px(ui::SPACING.inset)
+                            .py(ui::SPACING.inline_tight)
                             .on_click(cx.listener(|this, _, window, cx| {
                                 this.save_active_annotation_comment(cx);
                                 if this.active_annotation.is_none() {
@@ -1051,7 +1057,7 @@ impl PdfPane {
             }
             card = card.child(
                 div()
-                    .pt_1p5()
+                    .pt(ui::SPACING.stack_tight)
                     .border_t_1()
                     .border_color(palette.divider())
                     .flex()
@@ -1059,11 +1065,11 @@ impl PdfPane {
                     .justify_end()
                     .child(
                         ui::button("pdf-note-edit", "")
-                            .gap_1()
+                            .gap(ui::SPACING.inline_tight)
                             .text_size(px(12.))
                             .min_h(px(26.))
-                            .px(px(8.))
-                            .py(px(3.))
+                            .px(ui::SPACING.inset_compact)
+                            .py(ui::SPACING.inline_tight)
                             .child(
                                 ui::icon(if has_comment {
                                     IconName::PencilLine
@@ -1237,14 +1243,14 @@ impl PdfPane {
                             .min_w_0()
                             .flex()
                             .flex_col()
-                            .gap(px(4.))
+                            .gap(ui::SPACING.inline_tight)
                             .child(
                                 div()
                                     .w_full()
                                     .flex()
                                     .items_center()
                                     .justify_between()
-                                    .gap_1()
+                                    .gap(ui::SPACING.inline_tight)
                                     .child(
                                         div()
                                             .flex_1()
@@ -1259,7 +1265,7 @@ impl PdfPane {
                                         div()
                                             .flex()
                                             .items_center()
-                                            .gap_0p5()
+                                            .gap(ui::SPACING.inline_tight)
                                             .flex_shrink_0()
                                             .child(
                                                 ui::control_sized(
@@ -1329,7 +1335,7 @@ impl PdfPane {
                                         .w_full()
                                         .flex()
                                         .flex_col()
-                                        .gap(px(6.))
+                                        .gap(ui::SPACING.stack_tight)
                                         .on_mouse_down(MouseButton::Left, |_, _, cx| {
                                             cx.stop_propagation();
                                         })
@@ -1349,25 +1355,25 @@ impl PdfPane {
                                         ))
                                         .child(
                                             div()
-                                                .pt(px(6.))
+                                                .pt(ui::SPACING.stack_tight)
                                                 .border_t_1()
                                                 .border_color(palette.subtle_border())
                                                 .flex()
                                                 .items_center()
                                                 .justify_between()
-                                                .gap_2()
+                                                .gap(ui::SPACING.inline)
                                                 .child(
                                                     div()
                                                         .flex()
                                                         .items_center()
-                                                        .gap_1p5()
+                                                        .gap(ui::SPACING.inline)
                                                         .children(drawer_swatches),
                                                 )
                                                 .child(
                                                     div()
                                                         .flex()
                                                         .items_center()
-                                                        .gap_1()
+                                                        .gap(ui::SPACING.inline_tight)
                                                         .child(
                                                             ui::button(
                                                                 "cancel-pdf-drawer-ann",
@@ -1375,8 +1381,8 @@ impl PdfPane {
                                                             )
                                                             .text_size(px(12.))
                                                             .min_h(px(24.))
-                                                            .px(px(8.))
-                                                            .py(px(2.))
+                                                            .px(ui::SPACING.inset_compact)
+                                                            .py(ui::SPACING.inline_tight)
                                                             .on_click(cx.listener(
                                                                 |this, _, window, cx| {
                                                                     this.editing_drawer_annotation_id =
@@ -1394,8 +1400,8 @@ impl PdfPane {
                                                             )
                                                             .text_size(px(12.))
                                                             .min_h(px(24.))
-                                                            .px(px(8.))
-                                                            .py(px(2.))
+                                                            .px(ui::SPACING.inset_compact)
+                                                            .py(ui::SPACING.inline_tight)
                                                             .on_click(cx.listener(
                                                                 move |this, _, window, cx| {
                                                                     let next_comment = this
@@ -1438,13 +1444,13 @@ impl PdfPane {
                 .w_full()
                 .flex()
                 .flex_col()
-                .gap(px(2.))
+                .gap(ui::SPACING.inline_tight)
                 .child(
                     div()
                         .w_full()
-                        .px(px(10.))
-                        .pt(px(8.))
-                        .pb(px(4.))
+                        .px(ui::SPACING.inset)
+                        .pt(ui::SPACING.stack_tight)
+                        .pb(ui::SPACING.inline_tight)
                         .flex()
                         .items_center()
                         .justify_between()
@@ -1484,7 +1490,7 @@ impl PdfPane {
                 div()
                     .h(px(38.))
                     .flex_shrink_0()
-                    .px_3()
+                    .px(ui::SPACING.inset)
                     .border_b_1()
                     .border_color(palette.subtle_border())
                     .flex()
@@ -1517,21 +1523,21 @@ impl PdfPane {
                             .size_full()
                             .overflow_y_scroll()
                             .track_scroll(&self.annotation_list_scroll)
-                            .px(px(6.))
-                            .pb_3()
+                            .px(ui::SPACING.inset_compact)
+                            .pb(ui::SPACING.inset)
                             .flex()
                             .flex_col()
-                            .gap(px(4.))
+                            .gap(ui::SPACING.inline_tight)
                             .when(pdf_annotations.is_empty(), |list| {
                                 list.child(
                                     div()
                                         .w_full()
-                                        .py_8()
-                                        .px_3()
+                                        .py(ui::SPACING.section)
+                                        .px(ui::SPACING.inset)
                                         .flex()
                                         .flex_col()
                                         .items_center()
-                                        .gap_2()
+                                        .gap(ui::SPACING.inline)
                                         .text_center()
                                         .child(
                                             ui::icon(IconName::MessageSquareText)
