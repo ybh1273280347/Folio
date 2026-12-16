@@ -16,6 +16,7 @@ use gpui_kit::{
 use markdown_editor::split_frontmatter;
 
 use crate::database::model::{PropertySchema, PropertyType};
+use crate::ui::SPACING;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum FrontMatterValue {
@@ -1831,10 +1832,10 @@ pub(crate) fn render_preview(
         {
             let mut sug_card = popover_card("fm-new-key-suggestions")
                 .w(px(210.))
-                .p_1()
+                .p(SPACING.inline_tight)
                 .flex()
                 .flex_col()
-                .gap_0p5();
+                .gap(SPACING.inline_tight);
             for (six, sch) in suggestions.iter().enumerate() {
                 let pick_state = inline_state.clone();
                 let pick_key = sch.key.clone();
@@ -1842,11 +1843,11 @@ pub(crate) fn render_preview(
                     div()
                         .id(("fm-sug", six))
                         .h(px(26.))
-                        .px_2()
+                        .px(SPACING.inset_compact)
                         .rounded(px(5.))
                         .flex()
                         .items_center()
-                        .gap_1p5()
+                        .gap(SPACING.inline)
                         .cursor_pointer()
                         .text_size(px(key_px))
                         .text_color(text_color)
@@ -1870,7 +1871,7 @@ pub(crate) fn render_preview(
                     anchored()
                         .position(pos)
                         .anchor(Anchor::TopLeft)
-                        .snap_to_window_with_margin(px(8.))
+                        .snap_to_window_with_margin(SPACING.inline)
                         .child(popover_enter(
                             div().child(sug_card),
                             "fm-sug-anim",
@@ -1944,10 +1945,10 @@ pub(crate) fn render_preview(
 
                 let mut card = attach_out(popover_card("fm-type-popover"))
                     .w(px(186.))
-                    .p_1p5()
+                    .p(SPACING.inset_compact)
                     .flex()
                     .flex_col()
-                    .gap_0p5();
+                    .gap(SPACING.inline_tight);
 
                 for &target_ty in PropertyType::ALL {
                     let active = cur_ty == Some(target_ty);
@@ -1960,7 +1961,7 @@ pub(crate) fn render_preview(
                         div()
                             .id(("fm-ty-item", target_ty as usize))
                             .h(px(26.))
-                            .px_2()
+                            .px(SPACING.inset_compact)
                             .rounded(px(5.))
                             .flex()
                             .items_center()
@@ -2009,7 +2010,7 @@ pub(crate) fn render_preview(
                                 div()
                                     .flex()
                                     .items_center()
-                                    .gap_2()
+                                    .gap(SPACING.inline)
                                     .child(
                                         crate::ui::icon(property_type_icon(target_ty))
                                             .size(px(13.))
@@ -2030,31 +2031,38 @@ pub(crate) fn render_preview(
                 let del_st = inline_state.clone();
                 let del_y = yaml.clone();
                 let del_k = key_name;
-                card = card.child(div().h(px(1.)).my_1().bg(divider)).child(
-                    div()
-                        .id("fm-ty-delete")
-                        .h(px(26.))
-                        .px_2()
-                        .rounded(px(5.))
-                        .flex()
-                        .items_center()
-                        .gap_2()
-                        .cursor_pointer()
-                        .text_size(px(12.))
-                        .text_color(danger)
-                        .hover(move |s| s.bg(palette.danger_surface()))
-                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                        .on_click(move |_, _, cx| {
-                            cx.stop_propagation();
-                            let next_yaml = remove_key_in_yaml(&del_y, &del_k);
-                            del_st.update(cx, |s, cx| {
-                                s.apply_yaml(next_yaml, cx);
-                                s.close_popover(cx);
-                            });
-                        })
-                        .child(crate::ui::icon(IconName::Trash).size(px(13.)).text_color(danger))
-                        .child(crate::i18n::markdown::FM_DELETE_ROW.get()),
-                );
+                card = card
+                    .child(
+                        div()
+                            .h(px(1.))
+                            .my(SPACING.inline_tight)
+                            .bg(divider),
+                    )
+                    .child(
+                        div()
+                            .id("fm-ty-delete")
+                            .h(px(26.))
+                            .px(SPACING.inset_compact)
+                            .rounded(px(5.))
+                            .flex()
+                            .items_center()
+                            .gap(SPACING.inline)
+                            .cursor_pointer()
+                            .text_size(px(12.))
+                            .text_color(danger)
+                            .hover(move |s| s.bg(palette.danger_surface()))
+                            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                            .on_click(move |_, _, cx| {
+                                cx.stop_propagation();
+                                let next_yaml = remove_key_in_yaml(&del_y, &del_k);
+                                del_st.update(cx, |s, cx| {
+                                    s.apply_yaml(next_yaml, cx);
+                                    s.close_popover(cx);
+                                });
+                            })
+                            .child(crate::ui::icon(IconName::Trash).size(px(13.)).text_color(danger))
+                            .child(crate::i18n::markdown::FM_DELETE_ROW.get()),
+                    );
 
                 card.into_any_element()
             }
@@ -2096,7 +2104,7 @@ pub(crate) fn render_preview(
                     .overflow_y_scroll()
                     .flex()
                     .flex_col()
-                    .gap_0p5();
+                    .gap(SPACING.inline_tight);
 
                 for (oix, opt) in options.iter().enumerate() {
                     if !filter_lower.is_empty()
@@ -2114,12 +2122,12 @@ pub(crate) fn render_preview(
                         div()
                             .id(("fm-sel-opt", oix))
                             .h(px(28.))
-                            .px_2()
+                            .px(SPACING.inset_compact)
                             .rounded(px(5.))
                             .flex()
                             .items_center()
                             .justify_between()
-                            .gap_1p5()
+                            .gap(SPACING.inline)
                             .cursor_pointer()
                             .hover(move |s| s.bg(hover_bg))
                             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
@@ -2143,10 +2151,10 @@ pub(crate) fn render_preview(
 
                 let mut card = attach_out(popover_card("fm-select-popover"))
                     .w(px(248.))
-                    .p_2()
+                    .p(SPACING.inset_compact)
                     .flex()
                     .flex_col()
-                    .gap_1p5()
+                    .gap(SPACING.inline)
                     .child(DropdownSearchField::new(&picker_input_entity))
                     .child(list);
 
@@ -2159,11 +2167,11 @@ pub(crate) fn render_preview(
                         div()
                             .id("fm-sel-create")
                             .h(px(28.))
-                            .px_2()
+                            .px(SPACING.inset_compact)
                             .rounded(px(5.))
                             .flex()
                             .items_center()
-                            .gap_1p5()
+                            .gap(SPACING.inline)
                             .cursor_pointer()
                             .text_size(px(12.))
                             .text_color(accent)
@@ -2217,7 +2225,7 @@ pub(crate) fn render_preview(
                 let leading_blanks = first_of_month.weekday().num_days_from_monday() as usize;
                 let days_in_month = days_in_ym(year, month);
 
-                let mut grid = div().flex().flex_col().gap_1();
+                let mut grid = div().flex().flex_col().gap(SPACING.inline_tight);
                 grid = grid.child(div().flex().children(
                     ["一", "二", "三", "四", "五", "六", "日"]
                         .into_iter()
@@ -2305,10 +2313,10 @@ pub(crate) fn render_preview(
 
                 let card = attach_out(popover_card("fm-date-popover"))
                     .w(px(238.))
-                    .p_2p5()
+                    .p(SPACING.inset)
                     .flex()
                     .flex_col()
-                    .gap_2()
+                    .gap(SPACING.inline)
                     .child(Input::new(&picker_input_entity))
                     .child(
                         div()
@@ -2362,7 +2370,7 @@ pub(crate) fn render_preview(
                     .child(grid)
                     .child(
                         div()
-                            .pt_1p5()
+                            .pt(SPACING.stack_tight)
                             .border_t_1()
                             .border_color(divider)
                             .flex()
@@ -2411,7 +2419,7 @@ pub(crate) fn render_preview(
                 anchored()
                     .position(pos)
                     .anchor(Anchor::TopLeft)
-                    .snap_to_window_with_margin(px(8.))
+                    .snap_to_window_with_margin(SPACING.inline)
                     .child(popover_enter(
                         div().child(pop_card),
                         ("fm-pop-anim", popover_seq),
