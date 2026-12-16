@@ -22,7 +22,7 @@ use crate::{
     i18n::canvas as i18n_canvas,
     math::{MathDisplaySize, MathReady, MathRenderer},
     theme::palette as active_palette,
-    ui::{FolioDropdownMenuExt, FolioMenuItem},
+    ui::{FolioDropdownMenuExt, FolioMenuItem, SPACING},
 };
 use gpui::{
     ClipboardItem, CursorStyle, EventEmitter, FocusHandle, Focusable, KeyBinding, KeyDownEvent,
@@ -113,8 +113,8 @@ impl Render for CanvasExcerptDragView {
         let accent = gpui_kit::rgb(palette.accent);
         div()
             .w(px(230.))
-            .px_3()
-            .py_2()
+            .px(SPACING.inset)
+            .py(SPACING.stack_tight)
             .rounded(px(10.))
             .bg(palette.elevated_surface())
             .border_1()
@@ -123,7 +123,7 @@ impl Render for CanvasExcerptDragView {
             .opacity(0.92)
             .flex()
             .items_start()
-            .gap_2()
+            .gap(SPACING.inline)
             .child(
                 crate::ui::icon(IconName::LayoutGrid)
                     .size(px(13.))
@@ -1815,14 +1815,14 @@ impl CanvasPane {
             }))
             .child(
                     div()
-                        .px(px(16.))
-                        .py(px(10.))
+                        .px(SPACING.inset_surface)
+                        .py(SPACING.stack)
                         .border_b_1()
                         .border_color(divider_color)
                         .flex()
                         .items_center()
                         .justify_between()
-                        .gap_2()
+                        .gap(SPACING.inline)
                         .child(
                             div()
                                 .id("canvas-excerpt-preview-title")
@@ -1830,7 +1830,7 @@ impl CanvasPane {
                                 .min_w_0()
                                 .flex()
                                 .items_center()
-                                .gap_2()
+                                .gap(SPACING.inline)
                                 .cursor_pointer()
                                 .text_color(gpui_kit::rgb(palette.muted))
                                 .hover(move |s| s.text_color(gpui_kit::rgb(palette.accent)))
@@ -1861,7 +1861,7 @@ impl CanvasPane {
                             div()
                                 .flex()
                                 .items_center()
-                                .gap_1()
+                                .gap(SPACING.inline_tight)
                                 .child(copy_btn)
                                 .child(open_btn)
                                 .child(close_btn),
@@ -1881,17 +1881,17 @@ impl CanvasPane {
                                 .on_scroll(cx.listener(|_, _: &ScrollEvent, _, cx| {
                                     cx.notify();
                                 }))
-                                .pl(px(20.))
-                                .pr(px(22.))
-                                .pt(px(14.))
-                                .pb(px(20.))
+                                .pl(SPACING.group)
+                                .pr(SPACING.group)
+                                .pt(SPACING.inset_surface)
+                                .pb(SPACING.group)
                                 .flex()
                                 .flex_col()
-                                .gap_2()
+                                .gap(SPACING.inline)
                                 .when_some(user_note, |el, note| {
                                     el.child(
                                         div()
-                                            .pb_2()
+                                            .pb(SPACING.stack_tight)
                                             .border_b_1()
                                             .border_color(divider_color)
                                             .text_size(px(13.5))
@@ -2901,10 +2901,10 @@ impl Render for CanvasPane {
             viewport = viewport.child(
                 div()
                     .absolute()
-                    .top_3()
-                    .left_3()
-                    .px_3()
-                    .py_1p5()
+                    .top(SPACING.inset)
+                    .left(SPACING.inset)
+                    .px(SPACING.inset)
+                    .py(SPACING.stack_tight)
                     .rounded(px(6.))
                     .bg(gpui_kit::rgb(0xfff1f0))
                     .border_1()
@@ -2918,17 +2918,17 @@ impl Render for CanvasPane {
                 div()
                     .id("canvas-notice-error")
                     .absolute()
-                    .top_3()
-                    .left_3()
-                    .px_2p5()
-                    .py_1()
+                    .top(SPACING.inset)
+                    .left(SPACING.inset)
+                    .px(SPACING.inset)
+                    .py(SPACING.inline_tight)
                     .rounded(px(6.))
                     .bg(gpui_kit::rgb(0xfff1f0))
                     .border_1()
                     .border_color(gpui_kit::rgb(palette.danger))
                     .flex()
                     .items_center()
-                    .gap_2()
+                    .gap(SPACING.inline)
                     .text_xs()
                     .text_color(gpui_kit::rgb(palette.danger))
                     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
@@ -2987,7 +2987,7 @@ impl Render for CanvasPane {
             .min_w_0()
             .overflow_hidden()
             .items_center()
-            .gap_1()
+            .gap(SPACING.inline_tight)
             .child(
                 div()
                     .flex()
@@ -3002,11 +3002,11 @@ impl Render for CanvasPane {
                         div()
                             .id("canvas-mode-freeform")
                             .h(px(21.))
-                            .px_2()
+                            .px(SPACING.inset_compact)
                             .rounded(px(4.))
                             .flex()
                             .items_center()
-                            .gap_1()
+                            .gap(SPACING.inline_tight)
                             .cursor_pointer()
                             .text_xs()
                             .when(is_freeform, |s| {
@@ -3030,11 +3030,11 @@ impl Render for CanvasPane {
                         div()
                             .id("canvas-mode-tree-h")
                             .h(px(21.))
-                            .px_2()
+                            .px(SPACING.inset_compact)
                             .rounded(px(4.))
                             .flex()
                             .items_center()
-                            .gap_1()
+                            .gap(SPACING.inline_tight)
                             .cursor_pointer()
                             .text_xs()
                             .when(is_tree_h, |s| {
@@ -3059,11 +3059,11 @@ impl Render for CanvasPane {
                         div()
                             .id("canvas-mode-tree-v")
                             .h(px(21.))
-                            .px_2()
+                            .px(SPACING.inset_compact)
                             .rounded(px(4.))
                             .flex()
                             .items_center()
-                            .gap_1()
+                            .gap(SPACING.inline_tight)
                             .cursor_pointer()
                             .text_xs()
                             .when(is_tree_v, |s| {
@@ -3085,7 +3085,13 @@ impl Render for CanvasPane {
                             .child(i18n_canvas::VIEW_TREE_VERTICAL.get()),
                     ),
             )
-            .child(div().w(px(1.)).h(px(14.)).mx_0p5().bg(gpui_kit::rgb(palette.border)))
+            .child(
+                div()
+                    .w(px(1.))
+                    .h(px(14.))
+                    .mx(SPACING.inline_tight)
+                    .bg(gpui_kit::rgb(palette.border)),
+            )
             .child(
                 Button::new("canvas-bar-add-node")
                     .ghost()
@@ -3111,7 +3117,13 @@ impl Render for CanvasPane {
                         pane.insert_image_dialog(window, cx);
                     })),
             )
-            .child(div().w(px(1.)).h(px(14.)).mx_0p5().bg(gpui_kit::rgb(palette.border)))
+            .child(
+                div()
+                    .w(px(1.))
+                    .h(px(14.))
+                    .mx(SPACING.inline_tight)
+                    .bg(gpui_kit::rgb(palette.border)),
+            )
             .child(
                 Button::new("canvas-bar-undo")
                     .ghost()
@@ -3150,13 +3162,19 @@ impl Render for CanvasPane {
                         pane.select_all(cx);
                     })),
             )
-            .child(div().w(px(1.)).h(px(14.)).mx_0p5().bg(gpui_kit::rgb(palette.border)))
+            .child(
+                div()
+                    .w(px(1.))
+                    .h(px(14.))
+                    .mx(SPACING.inline_tight)
+                    .bg(gpui_kit::rgb(palette.border)),
+            )
             .child(
                 Button::new("canvas-bar-edge-kind")
                     .ghost()
                     .compact()
                     .h(px(24.))
-                    .px_1p5()
+                    .px(SPACING.inset_compact)
                     .when(default_is_hierarchy, |b| b.bg(gpui_kit::rgb(palette.selection)))
                     .icon(crate::ui::icon(IconName::Link))
                     .label(if default_is_hierarchy {
@@ -3173,7 +3191,13 @@ impl Render for CanvasPane {
                         cx.notify();
                     })),
             )
-            .child(div().w(px(1.)).h(px(14.)).mx_0p5().bg(gpui_kit::rgb(palette.border)))
+            .child(
+                div()
+                    .w(px(1.))
+                    .h(px(14.))
+                    .mx(SPACING.inline_tight)
+                    .bg(gpui_kit::rgb(palette.border)),
+            )
             .child(
                 Button::new("canvas-bar-export")
                     .ghost()
@@ -3217,7 +3241,11 @@ impl Render for CanvasPane {
                     }),
             );
 
-        let mut right_group = div().flex().flex_shrink_0().items_center().gap_1();
+        let mut right_group = div()
+            .flex()
+            .flex_shrink_0()
+            .items_center()
+            .gap(SPACING.inline_tight);
         if has_selection {
             right_group = right_group
                 .child(
@@ -3307,14 +3335,14 @@ impl Render for CanvasPane {
             .h(px(34.))
             .w_full()
             .flex_shrink_0()
-            .px_2p5()
+            .px(SPACING.inset)
             .bg(gpui_kit::rgb(header_bg))
             .border_b_1()
             .border_color(gpui_kit::rgb(palette.border))
             .flex()
             .items_center()
             .justify_between()
-            .gap_2()
+            .gap(SPACING.inline)
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .child(left_group)
             .child(right_group);
@@ -3332,7 +3360,7 @@ impl Render for CanvasPane {
             let mut swatch_row = div()
                 .id("canvas-color-popover")
                 .h(px(32.))
-                .px_2()
+                .px(SPACING.inset_compact)
                 .rounded(px(8.))
                 .bg(gpui_kit::rgb(palette.surface))
                 .border_1()
@@ -3340,14 +3368,14 @@ impl Render for CanvasPane {
                 .shadow_md()
                 .flex()
                 .items_center()
-                .gap_1p5()
+                .gap(SPACING.inline)
                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                 .child(
                     Button::new("canvas-color-clear")
                         .ghost()
                         .compact()
                         .h(px(20.))
-                        .px_1p5()
+                        .px(SPACING.inset_compact)
                         .label(i18n_canvas::COLOR_CLEAR.get())
                         .on_click(cx.listener(|pane, _, _, cx| {
                             pane.set_selection_color(None, cx);
@@ -3377,8 +3405,8 @@ impl Render for CanvasPane {
             viewport = viewport.child(
                 div()
                     .absolute()
-                    .top_2()
-                    .right_3()
+                    .top(SPACING.stack_tight)
+                    .right(SPACING.inset)
                     .child(crate::ui::popover_enter(
                         swatch_row,
                         "canvas-color-pop",
@@ -3398,7 +3426,7 @@ impl Render for CanvasPane {
             let edge_bar = div()
                 .id("canvas-edge-toolbar")
                 .h(px(28.))
-                .px_1p5()
+                .px(SPACING.inset_compact)
                 .rounded(px(7.))
                 .bg(gpui_kit::rgb(palette.surface))
                 .border_1()
@@ -3406,14 +3434,14 @@ impl Render for CanvasPane {
                 .shadow_md()
                 .flex()
                 .items_center()
-                .gap_1()
+                .gap(SPACING.inline_tight)
                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                 .child(
                     Button::new("canvas-edge-toggle-kind")
                         .ghost()
                         .compact()
                         .h(px(20.))
-                        .px_1p5()
+                        .px(SPACING.inset_compact)
                         .icon(crate::ui::icon(IconName::Link))
                         .label(if is_ref {
                             i18n_canvas::EDGE_TO_SOLID.get()
@@ -3486,10 +3514,10 @@ impl Render for CanvasPane {
             div()
                 .id("canvas-controls-pill")
                 .absolute()
-                .bottom_3()
-                .right_3()
+                .bottom(SPACING.inset)
+                .right(SPACING.inset)
                 .h(px(28.))
-                .px_1p5()
+                .px(SPACING.inset_compact)
                 .rounded(px(8.))
                 .bg(gpui_kit::rgb(palette.surface))
                 .border_1()
@@ -3497,7 +3525,7 @@ impl Render for CanvasPane {
                 .shadow_md()
                 .flex()
                 .items_center()
-                .gap_1()
+                .gap(SPACING.inline_tight)
                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                 .child(
                     Button::new("canvas-zoom-out")
@@ -3518,7 +3546,7 @@ impl Render for CanvasPane {
                 .child(
                     div()
                         .id("canvas-zoom-fit")
-                        .px_1p5()
+                        .px(SPACING.inset_compact)
                         .h(px(22.))
                         .rounded(px(4.))
                         .flex()
@@ -3554,7 +3582,7 @@ impl Render for CanvasPane {
                 .child(
                     div()
                         .id("canvas-zoom-100")
-                        .px_1p5()
+                        .px(SPACING.inset_compact)
                         .h(px(22.))
                         .rounded(px(4.))
                         .flex()
