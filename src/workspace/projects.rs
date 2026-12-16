@@ -6,7 +6,7 @@ use crate::{
     model::{Engine, Project, WorkspaceLocation},
     storage,
 };
-use folio_ui::DropdownSearchField;
+use folio_ui::{DropdownSearchField, SPACING};
 use gpui_kit::{
     assets::IconName, base::StyledExt, component::{input::{InputEvent, InputState}},
     prelude::FluentBuilder, *,
@@ -749,16 +749,16 @@ impl Workspace {
 
         let list_body = if all_projects.is_empty() {
             div()
-                .px_3()
-                .py_4()
+                .px(SPACING.inset)
+                .py(SPACING.inset_surface)
                 .text_size(px(ui_font))
                 .text_color(muted)
                 .child(crate::i18n::workspace::NO_PROJECTS_YET.get())
                 .into_any_element()
         } else if filtered.is_empty() {
             div()
-                .px_3()
-                .py_4()
+                .px(SPACING.inset)
+                .py(SPACING.inset_surface)
                 .text_size(px(ui_font))
                 .text_color(muted)
                 .child(crate::i18n::workspace::NO_MATCHING_PROJECTS.get())
@@ -768,11 +768,11 @@ impl Workspace {
                 .id("project-menu-scroll")
                 .max_h(px(280.))
                 .overflow_y_scroll()
-                .px_1p5()
-                .py_1()
+                .px(SPACING.inset_compact)
+                .py(SPACING.inline_tight)
                 .flex()
                 .flex_col()
-                .gap(px(2.))
+                .gap(SPACING.inline_tight)
                 .children(filtered.into_iter().map(|project| {
                     let id = project.id.clone();
                     let rename_id = id.clone();
@@ -799,11 +799,11 @@ impl Workspace {
                     div()
                         .id(SharedString::from(format!("project-menu-item-{}", project.id)))
                         .h(px(row_height))
-                        .px_2()
+                        .px(SPACING.inset_compact)
                         .rounded(px(6.))
                         .flex()
                         .items_center()
-                        .gap_2()
+                        .gap(SPACING.inline)
                         .cursor_pointer()
                         .when(is_active, |row| row.bg(active_bg))
                         .hover(move |s| s.bg(hover_bg))
@@ -847,7 +847,7 @@ impl Workspace {
                             div()
                                 .flex()
                                 .items_center()
-                                .gap_0p5()
+                                .gap(SPACING.inline_tight)
                                 .flex_shrink_0()
                                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                                 .child(
@@ -922,8 +922,8 @@ impl Workspace {
             .overflow_hidden()
             .child(
                 div()
-                    .px_2p5()
-                    .py_2()
+                    .px(SPACING.inset)
+                    .py(SPACING.stack_tight)
                     .border_b_1()
                     .border_color(palette.divider())
                     .child(
@@ -936,16 +936,16 @@ impl Workspace {
                 div()
                     .border_t_1()
                     .border_color(gpui_kit::rgb(palette.border))
-                    .p_1p5()
+                    .p(SPACING.inset_compact)
                     .child(
                         div()
                             .id("project-menu-add")
                             .h(px((ui_font + 16.0).max(30.0)))
-                            .px_2()
+                            .px(SPACING.inset_compact)
                             .rounded(px(6.))
                             .flex()
                             .items_center()
-                            .gap_2()
+                            .gap(SPACING.inline)
                             .cursor_pointer()
                             .text_size(px(ui_font))
                             .text_color(muted)
