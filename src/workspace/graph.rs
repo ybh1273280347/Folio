@@ -3,6 +3,7 @@
 
 use super::{Workspace, panels::RightPanelView};
 use crate::files::{self, FileKind, ProjectFile};
+use crate::ui::SPACING;
 use gpui_kit::{assets::IconName, base::StyledExt, prelude::FluentBuilder, *};
 use std::path::{Path, PathBuf};
 use crate::graph::{GraphPane, GraphPaneEvent, model::GraphSnapshot};
@@ -422,13 +423,13 @@ impl Workspace {
 
         let header = div()
             .h(px(crate::ui::PANE_HEADER_HEIGHT))
-            .px_2()
+            .px(SPACING.inset_compact)
             .flex_shrink_0()
             .overflow_hidden()
             .flex()
             .items_center()
             .justify_between()
-            .gap_1()
+            .gap(SPACING.inline_tight)
             .bg(chrome_bg)
             .border_b_1()
             .border_color(gpui_kit::rgb(palette.border))
@@ -436,7 +437,7 @@ impl Workspace {
                 div()
                     .flex()
                     .items_center()
-                    .gap_1p5()
+                    .gap(SPACING.inline)
                     .min_w_0()
                     .child(
                         crate::ui::panel_toolbar_button("local-graph-back-to-hub", palette, cx)
@@ -468,14 +469,14 @@ impl Workspace {
                 div()
                     .flex()
                     .items_center()
-                    .gap_1()
+                    .gap(SPACING.inline_tight)
                     .flex_shrink_0()
                     .when(has_target, |row| {
                         row.child(
                             div()
                                 .id("local-graph-hop-1")
                                 .h(px(22.))
-                                .px_1p5()
+                                .px(SPACING.inset_compact)
                                 .rounded(px(5.))
                                 .flex()
                                 .items_center()
@@ -499,7 +500,7 @@ impl Workspace {
                             div()
                                 .id("local-graph-hop-2")
                                 .h(px(22.))
-                                .px_1p5()
+                                .px(SPACING.inset_compact)
                                 .rounded(px(5.))
                                 .flex()
                                 .items_center()

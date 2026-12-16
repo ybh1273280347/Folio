@@ -1,3 +1,4 @@
+use crate::SPACING;
 use gpui::{
     App, Entity, Focusable, IntoElement, Length, ParentElement, Pixels, RenderOnce, SharedString,
     StyleRefinement, Styled, Window, div, px,
@@ -178,13 +179,15 @@ impl RenderOnce for DropdownSearchField {
             .cleanable(true)
             .flex_1()
             .min_w_0()
-            .p_0()
+            .p(SPACING.none)
             .text_size(self.text_size.unwrap_or(px(12.)));
         if let Some(family) = self.font_family {
             input = input.font_family(family);
         }
         div()
             .refine_style(&dropdown_search_input_style(theme))
+            .px(SPACING.inset_compact)
+            .gap(SPACING.inline)
             .when(focused, |this| this.border_color(theme.ring))
             .child(
                 Icon::new(IconName::Search)

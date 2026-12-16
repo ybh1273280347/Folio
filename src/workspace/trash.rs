@@ -6,7 +6,7 @@ use gpui_kit::{
     assets::IconName, base::{Scrollbar, ScrollbarMode, StyledExt},
     component::{input::{Input, InputEvent, InputState}}, prelude::FluentBuilder, *,
 };
-use crate::ui::SharedSelectionIndicator;
+use crate::ui::{SharedSelectionIndicator, SPACING};
 use std::{
     collections::{BTreeMap, BTreeSet},
     path::Path,
@@ -656,7 +656,7 @@ impl Workspace {
                         div()
                             .id("trash-clear-filter")
                             .h(px(28.))
-                            .px_3()
+                            .px(SPACING.inset)
                             .rounded(px(7.))
                             .bg(palette.paper_surface())
                             .border_1()
@@ -690,7 +690,7 @@ impl Workspace {
                         div()
                             .id("trash-view-all-projects")
                             .h(px(28.))
-                            .px_3()
+                            .px(SPACING.inset)
                             .rounded(px(7.))
                             .bg(gpui_kit::rgb(palette.accent))
                             .flex()
@@ -740,12 +740,12 @@ impl Workspace {
                 .max_w(px(860.))
                 .w_full()
                 .mx_auto()
-                .px_6()
-                .pt_1()
+                .px(SPACING.group)
+                .pt(SPACING.inline_tight)
                 .pb(px(76.))
                 .flex()
                 .flex_col()
-                .gap_4()
+                .gap(SPACING.group_tight)
                 .children(cards)
                 .into_any_element()
         };
@@ -874,11 +874,11 @@ impl Workspace {
                 .id(id)
                 .relative()
                 .h(px(26.))
-                .px_2p5()
+                .px(SPACING.inset)
                 .rounded(px(6.))
                 .flex()
                 .items_center()
-                .gap(px(6.))
+                .gap(SPACING.inline)
                 .text_size(px(t.meta))
                 .cursor_pointer()
                 .when(active, |el| {
@@ -903,8 +903,8 @@ impl Workspace {
                 .child(label)
                 .child(
                     div()
-                        .px_1p5()
-                        .py(px(1.))
+                        .px(SPACING.inset_compact)
+                        .py(SPACING.inline_tight)
                         .rounded(px(4.))
                         .bg(if active {
                             fg_alpha(palette.accent, 0.12)
@@ -934,14 +934,14 @@ impl Workspace {
             div()
                     .w_full()
                     .h(px(30.))
-                    .px(px(10.))
+                    .px(SPACING.inset)
                     .rounded(px(8.))
                     .bg(gpui_kit::rgb(palette.surface))
                     .border_1()
                     .border_color(ring_color)
                     .flex()
                     .items_center()
-                    .gap(px(7.))
+                    .gap(SPACING.inline)
                     .child(
                         crate::ui::icon(IconName::Search)
                             .w(px(13.))
@@ -955,8 +955,8 @@ impl Workspace {
                             .bordered(false)
                             .flex_1()
                             .min_w_0()
-                            .px_0()
-                            .py_0()
+                            .px(SPACING.none)
+                            .py(SPACING.none)
                             .text_size(px(t.body))
                             .text_color(gpui_kit::rgb(palette.text)),
                     )
@@ -994,18 +994,18 @@ impl Workspace {
             .max_w(px(860.))
             .w_full()
             .mx_auto()
-            .px_6()
-            .pt_5()
-            .pb_3()
+            .px(SPACING.group)
+            .pt(SPACING.group)
+            .pb(SPACING.stack)
             .flex()
             .flex_col()
-            .gap_3()
+            .gap(SPACING.stack)
             .child(
                 div()
                     .flex()
                     .items_center()
                     .justify_between()
-                    .gap_4()
+                    .gap(SPACING.group_tight)
                     .child(
                         div()
                             .text_size(px(t.heading))
@@ -1017,11 +1017,11 @@ impl Workspace {
                         div()
                             .id("trash-clear-scope")
                             .h(px(28.))
-                            .px_2p5()
+                            .px(SPACING.inset)
                             .rounded(px(7.))
                             .flex()
                             .items_center()
-                            .gap(px(6.))
+                            .gap(SPACING.inline)
                             .text_size(px(t.meta))
                             .font_medium()
                             .border_1()
@@ -1052,17 +1052,17 @@ impl Workspace {
                     .flex()
                     .items_center()
                     .justify_between()
-                    .gap_3()
+                    .gap(SPACING.stack)
                     .flex_wrap()
                     .child(
                         div()
                             .relative()
                             .flex()
                             .items_center()
-                            .p(px(2.))
+                            .p(SPACING.inline_tight)
                             .rounded(px(8.))
                             .bg(seg_bg)
-                            .gap(px(2.))
+                            .gap(SPACING.inline_tight)
                             .child(scope_selection_layer)
                             .when(has_active_project, |seg| {
                                 seg.child(scope_chip(
@@ -1096,13 +1096,13 @@ impl Workspace {
         div()
             .w_full()
             .min_h(px(340.))
-            .px_6()
-            .py_12()
+            .px(SPACING.group)
+            .py(SPACING.page)
             .flex()
             .flex_col()
             .items_center()
             .justify_center()
-            .gap_3()
+            .gap(SPACING.stack)
             .child(
                 div()
                     .size(px(44.))
@@ -1137,7 +1137,9 @@ impl Workspace {
                         .child(sub),
                 )
             })
-            .when_some(action, |col, btn| col.child(div().pt_1().child(btn)))
+            .when_some(action, |col, btn| {
+                col.child(div().pt(SPACING.inline_tight).child(btn))
+            })
             .into_any_element()
     }
 
@@ -1233,7 +1235,7 @@ impl Workspace {
             .min_w_0()
             .flex()
             .items_center()
-            .gap(px(8.))
+            .gap(SPACING.inline)
             .when(collapsible && !query_active, |el| {
                 el.cursor_pointer().on_click(cx.listener(move |app, _, _, cx| {
                     let opening = app.trash.collapsed_projects.remove(&group_key_toggle);
@@ -1306,8 +1308,8 @@ impl Workspace {
             .when(!group.is_registered, |el| {
                 el.child(
                     div()
-                        .px_1p5()
-                        .py(px(1.))
+                        .px(SPACING.inset_compact)
+                        .py(SPACING.inline_tight)
                         .rounded(px(4.))
                         .bg(fg_alpha(palette.text, 0.06))
                         .text_size(px(t.micro))
@@ -1319,8 +1321,8 @@ impl Workspace {
             .when(!root_exists, |el| {
                 el.child(
                     div()
-                        .px_1p5()
-                        .py(px(1.))
+                        .px(SPACING.inset_compact)
+                        .py(SPACING.inline_tight)
                         .rounded(px(4.))
                         .bg(gpui_kit::rgb(warn_bg))
                         .text_size(px(t.micro))
@@ -1333,11 +1335,11 @@ impl Workspace {
         let restore_all_btn = div()
             .id(SharedString::from(format!("trash-group-restore-{}", group.key)))
             .h(px(24.))
-            .px_2()
+            .px(SPACING.inset_compact)
             .rounded(px(6.))
             .flex()
             .items_center()
-            .gap(px(5.))
+            .gap(SPACING.inline)
             .text_size(px(t.meta))
             .text_color(if root_exists {
                 gpui_kit::rgb(palette.muted)
@@ -1366,7 +1368,7 @@ impl Workspace {
         let header = div()
             .w_full()
             .h(px(38.))
-            .px(px(14.))
+            .px(SPACING.inset_surface)
             .bg(palette.paper_header())
             .when(show_drawer, |h| {
                 h.border_b_1().border_color(palette.paper_border())
@@ -1374,14 +1376,14 @@ impl Workspace {
             .flex()
             .items_center()
             .justify_between()
-            .gap_3()
+            .gap(SPACING.stack)
             .child(
                 div()
                     .flex_1()
                     .min_w_0()
                     .flex()
                     .items_center()
-                    .gap(px(10.))
+                    .gap(SPACING.inline)
                     .child(group_checkbox)
                     .child(title_cluster),
             )
@@ -1390,7 +1392,7 @@ impl Workspace {
                     .flex_shrink_0()
                     .flex()
                     .items_center()
-                    .gap_1()
+                    .gap(SPACING.inline_tight)
                     .child(restore_all_btn)
                     .when(collapsible, |actions| {
                         actions.child(
@@ -1400,11 +1402,11 @@ impl Workspace {
                                     group.key
                                 )))
                                 .h(px(24.))
-                                .px_2()
+                                .px(SPACING.inset_compact)
                                 .rounded(px(6.))
                                 .flex()
                                 .items_center()
-                                .gap(px(4.))
+                                .gap(SPACING.inline_tight)
                                 .text_size(px(t.meta))
                                 .cursor_pointer()
                                 .text_color(gpui_kit::rgb(palette.muted))
@@ -1556,12 +1558,12 @@ impl Workspace {
 
         let countdown_pill = div()
             .id(SharedString::from(format!("trash-time-{}", entry.id)))
-            .px(px(6.))
-            .py(px(2.))
+            .px(SPACING.inset_compact)
+            .py(SPACING.inline_tight)
             .rounded(px(5.))
             .flex()
             .items_center()
-            .gap(px(4.))
+            .gap(SPACING.inline_tight)
             .text_size(px(t.micro))
             .when(urgent, |el| {
                 el.bg(gpui_kit::rgb(warn_bg))
@@ -1635,7 +1637,7 @@ impl Workspace {
         let actions = div()
             .flex()
             .items_center()
-            .gap(px(2.))
+            .gap(SPACING.inline_tight)
             .opacity(if is_selected { 0.85 } else { 0.0 })
             .group_hover(row_group.clone(), |s| s.opacity(1.0))
             .child(restore_btn)
@@ -1646,7 +1648,7 @@ impl Workspace {
             .group(row_group)
             .h(px(t.row_height))
             .flex_shrink_0()
-            .px(px(14.))
+            .px(SPACING.inset_surface)
             .when(show_divider, |row| {
                 row.border_t_1().border_color(palette.paper_divider())
             })
@@ -1656,7 +1658,7 @@ impl Workspace {
             })
             .flex()
             .items_center()
-            .gap(px(10.))
+            .gap(SPACING.inline)
             .cursor_pointer()
             .on_click(cx.listener(move |app, _, _, cx| {
                 if !app.trash.selected.remove(&toggle_id) {
@@ -1673,13 +1675,13 @@ impl Workspace {
                     .overflow_hidden()
                     .flex()
                     .flex_col()
-                    .gap(px(2.))
+                    .gap(SPACING.inline_tight)
                     .child(
                         div()
                             .w_full()
                             .flex()
                             .items_center()
-                            .gap(px(6.))
+                            .gap(SPACING.inline)
                             .min_w_0()
                             .overflow_hidden()
                             .child(
@@ -1696,8 +1698,8 @@ impl Workspace {
                             .when(entry.was_main, |line| {
                                 line.child(
                                     div()
-                                        .px_1p5()
-                                        .py(px(1.))
+                                        .px(SPACING.inset_compact)
+                                        .py(SPACING.inline_tight)
                                         .rounded(px(4.))
                                         .bg(fg_alpha(palette.accent, 0.12))
                                         .text_size(px(t.micro))
@@ -1726,7 +1728,7 @@ impl Workspace {
                     .flex_shrink_0()
                     .flex()
                     .items_center()
-                    .gap(px(8.))
+                    .gap(SPACING.inline)
                     .child(countdown_pill)
                     .child(actions),
             )
@@ -1768,15 +1770,15 @@ impl Workspace {
             .border_1()
             .border_color(palette.paper_border())
             .shadow(shadow)
-            .px_3()
-            .py(px(6.))
+            .px(SPACING.inset)
+            .py(SPACING.stack_tight)
             .flex()
             .items_center()
-            .gap_2()
+            .gap(SPACING.inline)
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .child(
                 div()
-                    .px_1()
+                    .px(SPACING.inline_tight)
                     .text_size(px(t.meta))
                     .font_medium()
                     .text_color(gpui_kit::rgb(palette.text))
@@ -1787,11 +1789,11 @@ impl Workspace {
                 div()
                     .id("trash-batch-restore")
                     .h(px(26.))
-                    .px_2p5()
+                    .px(SPACING.inset)
                     .rounded(px(6.))
                     .flex()
                     .items_center()
-                    .gap(px(5.))
+                    .gap(SPACING.inline)
                     .text_size(px(t.meta))
                     .font_medium()
                     .when(can_restore, |el| {
@@ -1819,11 +1821,11 @@ impl Workspace {
                 div()
                     .id("trash-batch-purge")
                     .h(px(26.))
-                    .px_2p5()
+                    .px(SPACING.inset)
                     .rounded(px(6.))
                     .flex()
                     .items_center()
-                    .gap(px(5.))
+                    .gap(SPACING.inline)
                     .cursor_pointer()
                     .text_size(px(t.meta))
                     .font_medium()

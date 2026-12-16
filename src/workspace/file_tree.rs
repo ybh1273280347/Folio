@@ -9,7 +9,10 @@ use crate::{
     files::{self, ProjectFile},
     model::AppSettings,
     theme::color as rgb,
-    ui::{FolioContextMenuExt, FolioDropdownMenuExt, FolioMenuItem, SharedSelectionIndicator},
+    ui::{
+        FolioContextMenuExt, FolioDropdownMenuExt, FolioMenuItem, SharedSelectionIndicator,
+        SPACING,
+    },
 };
 use gpui_kit::{
     assets::IconName, base::StyledExt,
@@ -373,7 +376,7 @@ impl Workspace {
         let palette = crate::theme::palette();
         let card = div()
             .w(px(420.))
-            .p_6()
+            .p(SPACING.group)
             .rounded(px(12.))
             .border_1()
             .border_color(palette.card_border())
@@ -381,7 +384,7 @@ impl Workspace {
             .bg(palette.elevated_surface())
             .flex()
             .flex_col()
-            .gap_4()
+            .gap(SPACING.group_tight)
             .child(
                 div()
                     .flex()
@@ -401,7 +404,7 @@ impl Workspace {
                 div()
                     .flex()
                     .justify_end()
-                    .gap_3()
+                    .gap(SPACING.stack)
                     .child(
                         crate::ui::button_secondary("cancel-name", crate::i18n::common::CANCEL.get())
                             .on_click(cx.listener(|app, _, _, cx| {
@@ -888,8 +891,8 @@ impl Workspace {
             .child(
                 button("new-markdown", "")
                     .rounded_r_none()
-                    .px_1p5()
-                    .gap_0p5()
+                    .px(SPACING.inset_compact)
+                    .gap(SPACING.inline_tight)
                     .child(crate::ui::icon(IconName::Plus).w(px(12.)).h(px(12.)))
                     .child(crate::ui::icon(IconName::NotebookPen).w(px(13.)).h(px(13.)))
                     .tooltip(|window, cx| {
@@ -1470,7 +1473,7 @@ impl Workspace {
                         .right(px(2.))
                         .min_w(px(14.))
                         .h(px(14.))
-                        .px_1()
+                        .px(SPACING.inline_tight)
                         .rounded_full()
                         .bg(if is_loose { accent } else { gpui_kit::rgb(palette.border) })
                         .flex()
@@ -1660,20 +1663,20 @@ impl Workspace {
             .flex_col()
             .items_center()
             .justify_between()
-            .py_2()
+            .py(SPACING.stack_tight)
             .bg(palette.island_canvas())
             .child(
                 div()
                     .flex()
                     .flex_col()
                     .items_center()
-                    .gap_1()
+                    .gap(SPACING.inline_tight)
                     .child(toggle_sidebar_btn)
                     .child(default_space_btn)
                     .child(loose_files_btn)
                     .child(graph_btn)
                     .child(database_btn)
-                    .child(div().w(px(20.)).h(px(1.)).my_1p5().bg(rgb(BORDER)))
+                    .child(div().w(px(20.)).h(px(1.)).my(SPACING.inline).bg(rgb(BORDER)))
                     .child(open_file_btn)
                     .child(zen_btn),
             )
@@ -1682,7 +1685,7 @@ impl Workspace {
                     .flex()
                     .flex_col()
                     .items_center()
-                    .gap_1()
+                    .gap(SPACING.inline_tight)
                     .child(trash_btn)
                     .child(prefs_btn),
             )
@@ -1870,10 +1873,10 @@ impl Workspace {
                         .flex()
                         .items_center()
                         .h(px(PROJECT_ROW_HEIGHT))
-                        .mx(px(6.))
-                        .px_2()
+                        .mx(SPACING.inline)
+                        .px(SPACING.inset_compact)
                         .rounded(px(6.))
-                        .gap_2()
+                        .gap(SPACING.inline)
                         .cursor_pointer()
                         .when(active, |row| row.bg(gpui_kit::rgb(drag_palette.selection)).font_medium())
                         .hover(move |style| style.bg(gpui_kit::rgb(drag_palette.hover)))
@@ -1990,12 +1993,12 @@ impl Workspace {
                         .relative()
                         .flex()
                         .h(px(PROJECT_ROW_HEIGHT))
-                        .mx(px(6.))
+                        .mx(SPACING.inline)
                         .rounded(px(6.))
                         .items_center()
-                        .gap_2()
+                        .gap(SPACING.inline)
                         .pl(px(6. + depth as f32 * 15.))
-                        .pr_1p5()
+                        .pr(SPACING.inline)
                         .cursor_pointer()
                         .when(is_focused, |row| {
                             let selection = folder_selection.clone();
@@ -2246,11 +2249,11 @@ impl Workspace {
                     .flex()
                     .items_center()
                     .h(px(PROJECT_ROW_HEIGHT))
-                    .mx(px(6.))
+                    .mx(SPACING.inline)
                     .rounded(px(6.))
                     .pl(px(8. + depth as f32 * 15.))
-                    .pr_1p5()
-                    .gap_2()
+                    .pr(SPACING.inline)
+                    .gap(SPACING.inline)
                     .cursor_pointer()
                     .when(is_selected, |row| row.bg(selected_row_bg))
                     .when(!is_selected && is_active, |row| {
@@ -2572,9 +2575,9 @@ impl Workspace {
             .text_size(px(self.settings.interface_font_size as f32))
             .child(
                 div()
-                    .px_3p5()
-                    .pt_3()
-                    .pb_1()
+                    .px(SPACING.inset_surface)
+                    .pt(SPACING.stack)
+                    .pb(SPACING.inline_tight)
                     .flex_shrink_0()
                     .text_size(px(13.5))
                     .font_semibold()
@@ -2586,11 +2589,11 @@ impl Workspace {
                 div()
                     .flex()
                     .items_center()
-                    .px_2p5()
-                    .pt_1()
+                    .px(SPACING.inset)
+                    .pt(SPACING.inline_tight)
                     .flex_shrink_0()
-                    .pb_2()
-                    .gap_0p5()
+                    .pb(SPACING.stack_tight)
+                    .gap(SPACING.inline_tight)
                     .text_color(rgb(MUTED))
                     .child(self.render_tag_toggle(cx))
                             .child(self.render_new_file_split_button(cx))
@@ -2641,9 +2644,9 @@ impl Workspace {
                     let search_row = div()
                         .flex()
                         .items_center()
-                        .gap_1()
-                        .px_3()
-                        .pb_2()
+                        .gap(SPACING.inline_tight)
+                        .px(SPACING.inset)
+                        .pb(SPACING.stack_tight)
                         .child(
                             div().flex_1().min_w_0().child(
                                 crate::ui::SearchField::new("file-tree-search", &self.tree.search_input)
@@ -2688,10 +2691,10 @@ impl Workspace {
                 };
                 sidebar.child(crate::ui::popover_enter(
                     div()
-                        .mx_2()
-                        .mb_2()
-                        .px_2()
-                        .py_1p5()
+                        .mx(SPACING.inline)
+                        .mb(SPACING.inline)
+                        .px(SPACING.inset_compact)
+                        .py(SPACING.inline)
                         .rounded(px(6.))
                         .bg(rgb(0xf7f6f3))
                         .border_1()
@@ -2699,10 +2702,15 @@ impl Workspace {
                         .flex()
                         .items_center()
                         .justify_between()
-                        .gap_1p5()
+                        .gap(SPACING.inline)
                         .min_w_0()
                         .child(
-                            div().flex().items_center().gap_1().flex_shrink_0().child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap(SPACING.inline_tight)
+                                .flex_shrink_0()
+                                .child(
                                 div()
                                     .text_xs()
                                     .text_color(rgb(0x787774))
@@ -2714,7 +2722,7 @@ impl Workspace {
                                 .flex()
                                 .flex_shrink_0()
                                 .items_center()
-                                .gap_1()
+                                .gap(SPACING.inline_tight)
                                 .child(action_icon("batch-tags", IconName::Tag, 0x7d838b, 0x343a40, 0x1f2328)
                                     .tooltip(|window, cx| gpui_kit::component::tooltip::Tooltip::new(crate::i18n::workspace::BATCH_EDIT_TAGS_TOOLTIP.get()).build(window, cx))
                                     .on_click(cx.listener(|app, _, window, cx| {
@@ -2823,7 +2831,16 @@ impl Workspace {
                         }
                         app.tree.file_tree_focus.focus(window, cx);
                     }))
-                    .when(no_tag_results, |tree| tree.child(div().px_3().py_2().text_xs().text_color(rgb(MUTED)).child(crate::i18n::workspace::NO_MATCHING_FILES.get())))
+                    .when(no_tag_results, |tree| {
+                        tree.child(
+                            div()
+                                .px(SPACING.inset)
+                                .py(SPACING.stack_tight)
+                                .text_xs()
+                                .text_color(rgb(MUTED))
+                                .child(crate::i18n::workspace::NO_MATCHING_FILES.get()),
+                        )
+                    })
                     .children(tree_rows)
                     .when(dragging_tree_item, |tree| {
                         let hover = self.tree.drop_hover.clone();

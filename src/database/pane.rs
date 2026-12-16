@@ -42,7 +42,7 @@ use crate::{
     markdown::frontmatter::FrontMatterValue,
     tags::Tag,
     theme::palette as active_palette,
-    ui::popover_enter,
+    ui::{popover_enter, SPACING},
 };
 
 #[derive(Clone, Copy, Debug)]
@@ -283,16 +283,16 @@ impl Render for DatabaseRowDragPreview {
                 .flex()
                 .flex_col()
                 .items_start()
-                .gap(px(3.))
+                .gap(SPACING.inline_tight)
                 .font_family(ui_font)
                 .text_size(px(db_type.meta))
                 .child(
                     div()
                         .flex()
                         .items_center()
-                        .gap(px(5.))
+                        .gap(SPACING.inline)
                         .h(px(24.))
-                        .px_2()
+                        .px(SPACING.inset_compact)
                         .max_w(px(240.))
                         .rounded(px(7.))
                         .border_1()
@@ -329,7 +329,7 @@ impl Render for DatabaseRowDragPreview {
                                 div()
                                     .flex_shrink_0()
                                     .rounded(px(8.))
-                                    .px_1()
+                                    .px(SPACING.inline_tight)
                                     .bg(gpui_kit::rgb(palette.text).opacity(0.07))
                                     .text_color(gpui_kit::rgb(palette.muted))
                                     .child(self.count.to_string()),
@@ -341,7 +341,7 @@ impl Render for DatabaseRowDragPreview {
                         div()
                             .max_w(px(160.))
                             .text_ellipsis()
-                            .px_2()
+                            .px(SPACING.inset_compact)
                             .rounded(px(4.))
                             .bg(palette.paper_surface())
                             .border_1()
@@ -2468,14 +2468,14 @@ impl Render for DatabasePane {
                 .size_full()
                 .font_family(ui_font)
                 .bg(bg)
-                .p_6()
+                .p(SPACING.group)
                 .flex()
                 .items_center()
                 .justify_center()
                 .child(
                     div()
                         .max_w(px(520.))
-                        .p_4()
+                        .p(SPACING.inset_surface)
                         .rounded(px(10.))
                         .bg(header_surface)
                         .border_1()
@@ -2491,7 +2491,11 @@ impl Render for DatabasePane {
         let measured_pane_w = self.pane_width.get();
         let compact = measured_pane_w > 1.0 && measured_pane_w < 680.0;
         let ultra_compact = measured_pane_w > 1.0 && measured_pane_w < 430.0;
-        let h_pad = if ultra_compact { px(10.) } else { px(16.) };
+        let h_pad = if ultra_compact {
+            SPACING.inset
+        } else {
+            SPACING.inset_surface
+        };
 
         let active_view = self.document.active_view().clone();
         let hidden_count = active_view.columns.iter().filter(|c| c.hidden).count();
@@ -2521,14 +2525,14 @@ impl Render for DatabasePane {
                 div()
                     .id("save-instant-base")
                     .h(px(26.))
-                    .px(px(10.))
+                    .px(SPACING.inset)
                     .rounded(px(6.))
                     .bg(palette.paper_surface())
                     .border_1()
                     .border_color(palette.paper_border())
                     .flex()
                     .items_center()
-                    .gap(px(5.))
+                    .gap(SPACING.inline)
                     .cursor_pointer()
                     .text_size(px(db_type.meta))
                     .font_medium()
@@ -2558,20 +2562,20 @@ impl Render for DatabasePane {
             .w_full()
             .flex_shrink_0()
             .px(h_pad)
-            .pt(px(12.))
-            .pb(px(8.))
+            .pt(SPACING.stack)
+            .pb(SPACING.stack_tight)
             .bg(header_surface)
             .flex()
             .items_center()
             .justify_between()
-            .gap_3()
+            .gap(SPACING.stack)
             .child(
                 div()
                     .flex_1()
                     .min_w_0()
                     .flex()
                     .items_center()
-                    .gap(px(10.))
+                    .gap(SPACING.inline)
                     .child(
                         div()
                             .size(px(28.))
@@ -2597,7 +2601,7 @@ impl Render for DatabasePane {
                             .min_w_0()
                             .flex()
                             .items_center()
-                            .gap(px(8.))
+                            .gap(SPACING.inline)
                             .child(if is_instant {
                                 div()
                                     .min_w_0()
@@ -2618,8 +2622,8 @@ impl Render for DatabasePane {
                                             .appearance(false)
                                             .bordered(false)
                                             .w_full()
-                                            .px_0()
-                                            .py_0()
+                                            .px(SPACING.none)
+                                            .py(SPACING.none)
                                             .text_size(px(db_type.title))
                                             .font_semibold()
                                             .text_color(text_color),
@@ -2640,7 +2644,7 @@ impl Render for DatabasePane {
                     .flex_shrink_0()
                     .flex()
                     .items_center()
-                    .gap(px(6.))
+                    .gap(SPACING.inline)
                     .when_some(save_base_btn, |d, btn| d.child(btn))
                     .child(
                         crate::ui::control_sized("db-refresh", IconName::RefreshCw, 26., 13.5)
@@ -2667,11 +2671,11 @@ impl Render for DatabasePane {
                 .id(id)
                 .relative()
                 .h(px(26.))
-                .px(if compact { px(7.) } else { px(8.) })
+                .px(SPACING.inset_compact)
                 .rounded(px(6.))
                 .flex()
                 .items_center()
-                .gap(px(5.))
+                .gap(SPACING.inline)
                 .cursor_pointer()
                 .text_size(px(db_type.header))
                 .when(highlighted, |d| d.bg(palette.accent_alpha(0.11)).font_medium())
@@ -2688,7 +2692,7 @@ impl Render for DatabasePane {
                         div()
                             .h(px(15.))
                             .min_w(px(15.))
-                            .px(px(4.))
+                            .px(SPACING.inline_tight)
                             .rounded_full()
                             .bg(palette.accent_alpha(0.16))
                             .flex()
@@ -2719,20 +2723,24 @@ impl Render for DatabasePane {
             .flex()
             .items_center()
             .justify_between()
-            .gap(px(8.))
+            .gap(SPACING.inline)
             .child(
                 div()
                     .id("db-btn-new-note")
                     .relative()
                     .h(px(26.))
-                    .px(if ultra_compact { px(8.) } else { px(10.) })
+                    .px(if ultra_compact {
+                        SPACING.inset_compact
+                    } else {
+                        SPACING.inset
+                    })
                     .rounded(px(6.))
                     .bg(palette.accent_alpha(0.11))
                     .border_1()
                     .border_color(palette.accent_alpha(0.18))
                     .flex()
                     .items_center()
-                    .gap(px(5.))
+                    .gap(SPACING.inline)
                     .cursor_pointer()
                     .text_size(px(db_type.header))
                     .font_medium()
@@ -2753,18 +2761,18 @@ impl Render for DatabasePane {
                     .flex_shrink_0()
                     .flex()
                     .items_center()
-                    .gap(px(3.))
+                    .gap(SPACING.inline_tight)
                     .when(quick_filter_count > 0, |bar| {
                         bar.child(
                             div()
                                 .id("db-btn-clear-quick-filters")
                                 .h(px(24.))
-                                .px(px(7.))
+                                .px(SPACING.inset_compact)
                                 .rounded(px(6.))
                                 .bg(palette.accent_alpha(0.11))
                                 .flex()
                                 .items_center()
-                                .gap(px(4.))
+                                .gap(SPACING.inline_tight)
                                 .cursor_pointer()
                                 .text_size(px(db_type.meta))
                                 .font_medium()
@@ -2823,7 +2831,13 @@ impl Render for DatabasePane {
                         ActiveOverlay::Sort,
                         cx,
                     ))
-                    .child(div().w(px(1.)).h(px(14.)).mx(px(3.)).bg(divider))
+                    .child(
+                        div()
+                            .w(px(1.))
+                            .h(px(14.))
+                            .mx(SPACING.inline_tight)
+                            .bg(divider),
+                    )
                     .child(
                         div()
                             .id("db-btn-search")
@@ -2875,7 +2889,7 @@ impl Render for DatabasePane {
             ];
             div()
                 .absolute()
-                .bottom_4()
+                .bottom(SPACING.inset_surface)
                 .left_0()
                 .right_0()
                 .flex()
@@ -2888,15 +2902,15 @@ impl Render for DatabasePane {
                         .border_1()
                         .border_color(palette.paper_border())
                         .shadow(shadow)
-                        .px_3()
-                        .py(px(6.))
+                        .px(SPACING.inset)
+                        .py(SPACING.stack_tight)
                         .flex()
                         .items_center()
-                        .gap_2()
+                        .gap(SPACING.inline)
                         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                         .child(
                             div()
-                                .px_1()
+                                .px(SPACING.inline_tight)
                                 .text_size(px(db_type.meta))
                                 .font_medium()
                                 .text_color(text_color)
@@ -2908,7 +2922,11 @@ impl Render for DatabasePane {
                                 .id("db-batch-move")
                                 .relative()
                                 .h(px(if is_dragging_rows { 38. } else { 26. }))
-                                .px(px(if is_dragging_rows { 14. } else { 10. }))
+                                .px(if is_dragging_rows {
+                                    SPACING.inset_surface
+                                } else {
+                                    SPACING.inset
+                                })
                                 .rounded(px(if is_dragging_rows { 8. } else { 6. }))
                                 .bg(if is_dragging_rows {
                                     palette.accent_alpha(0.14)
@@ -2922,7 +2940,7 @@ impl Render for DatabasePane {
                                 })
                                 .flex()
                                 .items_center()
-                                .gap(px(5.))
+                                .gap(SPACING.inline)
                                 .cursor_pointer()
                                 .text_size(px(db_type.meta))
                                 .font_medium()
@@ -2985,13 +3003,13 @@ impl Render for DatabasePane {
                                 .id("db-batch-tags")
                                 .relative()
                                 .h(px(26.))
-                                .px(px(10.))
+                                .px(SPACING.inset)
                                 .rounded(px(6.))
                                 .border_1()
                                 .border_color(palette.paper_border())
                                 .flex()
                                 .items_center()
-                                .gap(px(5.))
+                                .gap(SPACING.inline)
                                 .cursor_pointer()
                                 .text_size(px(db_type.meta))
                                 .font_medium()
@@ -3020,11 +3038,15 @@ impl Render for DatabasePane {
                                 .id("db-batch-delete")
                                 .relative()
                                 .h(px(if is_dragging_rows { 38. } else { 26. }))
-                                .px(px(if is_dragging_rows { 14. } else { 10. }))
+                                .px(if is_dragging_rows {
+                                    SPACING.inset_surface
+                                } else {
+                                    SPACING.inset
+                                })
                                 .rounded(px(if is_dragging_rows { 8. } else { 6. }))
                                 .flex()
                                 .items_center()
-                                .gap(px(5.))
+                                .gap(SPACING.inline)
                                 .cursor_pointer()
                                 .text_size(px(db_type.meta))
                                 .font_medium()

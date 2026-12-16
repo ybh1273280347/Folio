@@ -3,6 +3,7 @@
 mod log;
 
 use crate::{build::{BuildResult, BuildStatus, compiler}, markdown::MarkdownPane, pdf::PdfPane};
+use crate::ui::SPACING;
 use gpui_kit::{
     AnyElement, App, Context, Entity, IntoElement, ParentElement,
     StatefulInteractiveElement, Styled, Window, assets::IconName, div, px,
@@ -326,11 +327,11 @@ impl Workspace {
         let preview_tab = |title: &'static str| {
             div()
                 .h(px(crate::ui::TAB_HEIGHT))
-                .px_2p5()
+                .px(SPACING.inset)
                 .rounded(px(6.))
                 .flex()
                 .items_center()
-                .gap_1p5()
+                .gap(SPACING.inline)
                 .bg(active_tab_bg)
                 .text_size(px(12.5))
                 .font_medium()
@@ -362,11 +363,11 @@ impl Workspace {
                 .child(
                     div()
                         .h(px(crate::ui::PANE_HEADER_HEIGHT))
-                        .px_2()
+                        .px(SPACING.inset_compact)
                         .flex_shrink_0()
                         .flex()
                         .items_center()
-                        .gap_1()
+                        .gap(SPACING.inline_tight)
                         .bg(gpui_kit::rgb(palette.surface))
                         .border_b_1()
                         .border_color(gpui_kit::rgb(palette.border))
@@ -393,11 +394,11 @@ impl Workspace {
             .child(
                 div()
                     .h(px(crate::ui::PANE_HEADER_HEIGHT))
-                    .px_2()
+                    .px(SPACING.inset_compact)
                     .flex_shrink_0()
                     .flex()
                     .items_center()
-                    .gap_1()
+                    .gap(SPACING.inline_tight)
                     .bg(gpui_kit::rgb(palette.surface))
                     .border_b_1()
                     .border_color(gpui_kit::rgb(palette.border))
@@ -410,7 +411,7 @@ impl Workspace {
                     .flex_col()
                     .items_center()
                     .justify_center()
-                    .gap_4()
+                    .gap(SPACING.group_tight)
                     .text_color(rgb(MUTED))
                     .child(if self.build.is_busy() {
                         crate::i18n::workspace::STATUS_COMPILING.get()

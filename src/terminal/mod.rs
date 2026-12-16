@@ -5,7 +5,7 @@ pub mod theme;
 use crate::{
     model::TerminalSettings,
     theme::Palette,
-    ui::{FolioDropdownMenuExt, FolioMenuItem},
+    ui::{FolioDropdownMenuExt, FolioMenuItem, SPACING},
 };
 use gpui_kit::{
     assets::IconName,
@@ -140,10 +140,10 @@ impl Render for PathsPreview {
         // GPUI subtracts the original grab offset. A relative translation cancels
         // it without adding layout padding, even when the first move overshoots the row.
         div().child(div().relative().left(self.offset.x + px(7.)).top(self.offset.y + px(6.))
-            .flex().flex_col().items_start().gap(px(3.))
+            .flex().flex_col().items_start().gap(SPACING.inline_tight)
             .font_family(self.font.clone()).text_size(px(f32::from(self.font_size).clamp(11., 13.)))
-            .child(div().flex().items_center().gap(px(5.)).h(px(24.))
-                .px_2().max_w(px(240.)).rounded(px(7.))
+            .child(div().flex().items_center().gap(SPACING.inline).h(px(24.))
+                .px(SPACING.inset_compact).max_w(px(240.)).rounded(px(7.))
                 .border_1().border_color(rgb(palette.border))
                 .bg(rgb(palette.surface)).text_color(rgb(palette.text))
                 .shadow(vec![
@@ -155,12 +155,12 @@ impl Render for PathsPreview {
                 .child(div().flex_shrink_0().child(icon))
                 .child(div().min_w_0().text_ellipsis().child(name))
                 .when(count > 1, |chip| chip.child(div()
-                    .flex_shrink_0().rounded(px(8.)).px_1()
+                    .flex_shrink_0().rounded(px(8.)).px(SPACING.inline_tight)
                     .bg(rgb(palette.text).opacity(0.07)).text_color(rgb(palette.muted))
                     .child(count.to_string()))))
             // Keep the filename chip the same size as the destination changes.
             .when_some(hint, |preview, hint| preview.child(div()
-                    .max_w(px(160.)).text_ellipsis().px_2().rounded(px(4.))
+                    .max_w(px(160.)).text_ellipsis().px(SPACING.inset_compact).rounded(px(4.))
                     .bg(rgb(palette.surface))
                     .text_color(rgb(if invalid { palette.danger } else { palette.muted }))
                     .child(hint))))
@@ -492,8 +492,8 @@ impl Render for TerminalPane {
                 .id(("terminal-tab", id as usize))
                 .flex()
                 .items_center()
-                .gap_1()
-                .px_2()
+                .gap(SPACING.inline_tight)
+                .px(SPACING.inset_compact)
                 .h(px(crate::ui::TAB_HEIGHT))
                 .rounded(px(6.))
                 .cursor_pointer()
@@ -586,8 +586,8 @@ impl Render for TerminalPane {
                     .items_center()
                     .h(px(crate::ui::PANE_HEADER_HEIGHT))
                     .flex_shrink_0()
-                    .px_2()
-                    .gap_1()
+                    .px(SPACING.inset_compact)
+                    .gap(SPACING.inline_tight)
                     .border_b_1()
                     .border_color(gpui_kit::rgb(palette.border))
                     .child(
@@ -604,7 +604,7 @@ impl Render for TerminalPane {
                             .flex_1()
                             .flex()
                             .items_center()
-                            .gap_1()
+                            .gap(SPACING.inline_tight)
                             .min_w_0()
                             .overflow_x_scroll()
                             .children(tabs),
@@ -631,8 +631,8 @@ impl Render for TerminalPane {
                 area.child(
                     div()
                         .flex_shrink_0()
-                        .px_2()
-                        .py_1()
+                        .px(SPACING.inset_compact)
+                        .py(SPACING.inline_tight)
                         .text_xs()
                         .text_color(gpui_kit::rgb(palette.muted))
                         .border_t_1()

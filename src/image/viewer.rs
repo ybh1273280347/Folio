@@ -19,7 +19,7 @@ use gpui_kit::{
     prelude::FluentBuilder, px, *,
 };
 
-use crate::theme::color as rgb;
+use crate::{theme::color as rgb, ui::SPACING};
 use super::viewport::{self, WHEEL_ZOOM_STEP, ZoomMode};
 
 const MUTED: u32 = 0x787774;
@@ -504,7 +504,7 @@ impl Render for ImagePane {
                     .flex()
                     .items_center()
                     .justify_center()
-                    .p_6()
+                    .p(SPACING.group)
                     .text_sm()
                     .text_color(rgb(MUTED))
                     .child(error.clone()),
@@ -557,10 +557,10 @@ impl Render for ImagePane {
             let hud = div()
                 .id("image-viewer-hud")
                 .absolute()
-                .bottom_3()
-                .right_3()
+                .bottom(SPACING.inset)
+                .right(SPACING.inset)
                 .h(px(28.))
-                .px_1p5()
+                .px(SPACING.inset_compact)
                 .rounded(px(8.))
                 .bg(gpui_kit::rgb(palette.surface))
                 .border_1()
@@ -568,7 +568,7 @@ impl Render for ImagePane {
                 .shadow_md()
                 .flex()
                 .items_center()
-                .gap_1()
+                .gap(SPACING.inline_tight)
                 .cursor_default()
                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                 .on_scroll(|_, _, cx| cx.stop_propagation())
@@ -588,7 +588,7 @@ impl Render for ImagePane {
                 .child(
                     div()
                         .id("image-zoom-fit")
-                        .px_1p5()
+                        .px(SPACING.inset_compact)
                         .h(px(22.))
                         .rounded(px(4.))
                         .flex()
@@ -623,7 +623,7 @@ impl Render for ImagePane {
                 .child(
                     div()
                         .id("image-zoom-actual")
-                        .px_1p5()
+                        .px(SPACING.inset_compact)
                         .h(px(22.))
                         .rounded(px(4.))
                         .flex()
@@ -655,15 +655,15 @@ impl Render for ImagePane {
                 let notice = div()
                     .id("image-svg-complex-notice")
                     .absolute()
-                    .top_3()
-                    .left_4()
-                    .right_4()
+                    .top(SPACING.inset)
+                    .left(SPACING.inset_surface)
+                    .right(SPACING.inset_surface)
                     .flex()
                     .items_center()
                     .justify_between()
-                    .gap_2()
-                    .px_3()
-                    .py_1p5()
+                    .gap(SPACING.inline)
+                    .px(SPACING.inset)
+                    .py(SPACING.stack_tight)
                     .rounded(px(6.))
                     .bg(rgb(0xfffbeb).opacity(0.95))
                     .border_1()

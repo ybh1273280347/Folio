@@ -1,5 +1,6 @@
 //! Unified Folio input shells wrapping `gpui-component` input/textarea kernels
 //! without leaking upstream default chrome.
+use super::SPACING;
 use gpui_kit::{
     assets::IconName,
     component::{
@@ -74,9 +75,9 @@ impl RenderOnce for TextField {
         let palette = crate::theme::palette();
         let focused = self.state.focus_handle(cx).is_focused(window);
         let (height, pad_x, radius, default_text_size) = match self.size {
-            FieldSize::Tiny => (px(22.), px(6.), px(5.), px(11.)),
-            FieldSize::Compact => (px(28.), px(8.), px(6.), px(12.)),
-            FieldSize::Regular => (px(32.), px(10.), px(8.), px(12.5)),
+            FieldSize::Tiny => (px(22.), SPACING.inset_compact, px(5.), px(11.)),
+            FieldSize::Compact => (px(28.), SPACING.inset_compact, px(6.), px(12.)),
+            FieldSize::Regular => (px(32.), SPACING.inset, px(8.), px(12.5)),
         };
         let bg = if self.surface_bg {
             gpui_kit::rgb(palette.surface)
@@ -96,8 +97,8 @@ impl RenderOnce for TextField {
             .flex_1()
             .min_w_0()
             .h_full()
-            .px_0()
-            .py_0()
+            .px(SPACING.none)
+            .py(SPACING.none)
             .text_size(text_size)
             .text_color(gpui_kit::rgb(palette.text));
         if self.mask_toggle {
@@ -160,9 +161,9 @@ impl RenderOnce for SearchField {
         let focused = self.state.focus_handle(cx).is_focused(window);
         let has_query = !self.state.read(cx).value().is_empty();
         let (height, pad_x, radius, default_text_size) = match self.size {
-            FieldSize::Tiny => (px(22.), px(6.), px(5.), px(11.)),
-            FieldSize::Compact => (px(28.), px(8.), px(6.), px(12.)),
-            FieldSize::Regular => (px(32.), px(10.), px(8.), px(12.5)),
+            FieldSize::Tiny => (px(22.), SPACING.inset_compact, px(5.), px(11.)),
+            FieldSize::Compact => (px(28.), SPACING.inset_compact, px(6.), px(12.)),
+            FieldSize::Regular => (px(32.), SPACING.inset, px(8.), px(12.5)),
         };
         let bg = if self.surface_bg {
             gpui_kit::rgb(palette.surface)
@@ -181,8 +182,8 @@ impl RenderOnce for SearchField {
             .flex_1()
             .min_w_0()
             .h_full()
-            .px_0()
-            .py_0()
+            .px(SPACING.none)
+            .py(SPACING.none)
             .text_size(default_text_size)
             .text_color(gpui_kit::rgb(palette.text));
         let clear_state = self.state.clone();
@@ -203,7 +204,7 @@ impl RenderOnce for SearchField {
                 .border_color(border)
                 .flex()
                 .items_center()
-                .gap_1p5()
+                .gap(SPACING.inline)
                 .child(
                     super::icon(IconName::Search)
                         .size(px(13.))
@@ -293,8 +294,8 @@ impl RenderOnce for TextAreaField {
             div()
                 .w_full()
                 .when_some(self.height, |d, h| d.h(h))
-                .px_2p5()
-                .py_1p5()
+                .px(SPACING.inset)
+                .py(SPACING.stack_tight)
                 .rounded(px(8.))
                 .bg(bg)
                 .border_1()
@@ -304,8 +305,8 @@ impl RenderOnce for TextAreaField {
                         .appearance(false)
                         .bordered(false)
                         .size_full()
-                        .px_0()
-                        .py_0()
+                        .px(SPACING.none)
+                        .py(SPACING.none)
                         .text_size(self.text_size)
                         .text_color(gpui_kit::rgb(palette.text)),
                 ),

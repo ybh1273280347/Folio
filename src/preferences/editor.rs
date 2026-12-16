@@ -11,6 +11,7 @@ use super::{
 use crate::i18n::preferences as p;
 use crate::model::{AppSettings, MarkdownLineHeight};
 use crate::theme::color as rgb;
+use crate::ui::SPACING;
 use gpui_kit::{base::StyledExt, prelude::FluentBuilder, *};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -110,8 +111,8 @@ impl Preferences {
             MarkdownLineHeight::Custom(current) => Some(
                 div()
                     .w_full()
-                    .px_3p5()
-                    .py_2p5()
+                    .px(SPACING.inset_surface)
+                    .py(SPACING.stack)
                     .rounded(px(8.))
                     .bg(palette.paper_header())
                     .border_1()
@@ -119,14 +120,14 @@ impl Preferences {
                     .flex()
                     .items_center()
                     .justify_between()
-                    .gap_3()
+                    .gap(SPACING.stack)
                     .child(
                         div()
                             .flex_1()
                             .min_w_0()
                             .flex()
                             .flex_col()
-                            .gap_0p5()
+                            .gap(SPACING.inline_tight)
                             .child(
                                 div()
                                     .text_size(scale.base)
@@ -145,11 +146,11 @@ impl Preferences {
                         div()
                             .flex()
                             .items_center()
-                            .gap_1p5()
+                            .gap(SPACING.inline)
                             .flex_shrink_0()
                             .child(
                                 action_btn("line-height-dec", "−", scale)
-                                    .px_2p5()
+                                    .px(SPACING.inset_compact)
                                     .on_click(cx.listener(move |panel, _, window, cx| {
                                         let next = step_line_height(current, -0.05);
                                         panel.settings.markdown_line_height =
@@ -169,7 +170,7 @@ impl Preferences {
                             )
                             .child(
                                 action_btn("line-height-inc", "+", scale)
-                                    .px_2p5()
+                                    .px(SPACING.inset_compact)
                                     .on_click(cx.listener(move |panel, _, window, cx| {
                                         let next = step_line_height(current, 0.05);
                                         panel.settings.markdown_line_height =
@@ -193,8 +194,8 @@ impl Preferences {
         let preview_size = f32::from(self.settings.markdown_font_size).clamp(13., 18.);
         let line_height_preview = div()
             .w_full()
-            .px_3p5()
-            .py_3()
+            .px(SPACING.inset_surface)
+            .py(SPACING.stack)
             .rounded(px(8.))
             .bg(palette.paper_header())
             .border_1()
@@ -251,7 +252,7 @@ impl Preferences {
                 div()
                     .flex()
                     .flex_col()
-                    .gap_2p5()
+                    .gap(SPACING.stack)
                     .when_some(custom_height_panel, |col, panel| col.child(panel))
                     .child(line_height_preview),
             )
@@ -260,7 +261,7 @@ impl Preferences {
         div()
             .flex()
             .flex_col()
-            .gap_7()
+            .gap(SPACING.section)
             .child(settings_section(
                 p::SECTION_EDITOR_BEHAVIOR.get(),
                 None,

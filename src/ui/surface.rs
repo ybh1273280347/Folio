@@ -1,4 +1,5 @@
 //! Shared surface containers, scrollbars, and compact tooltips.
+use super::SPACING;
 use gpui_kit::{
     base::{Scrollbar, ScrollbarMode},
     component::tooltip::Tooltip,
@@ -57,8 +58,8 @@ pub fn tooltip(text: impl Into<SharedString>, window: &mut Window, cx: &mut App)
     Tooltip::new(text.into())
         .text_size(px(11.5))
         .rounded(px(6.))
-        .px_2()
-        .py(px(3.))
+        .px(SPACING.inline)
+        .py(SPACING.inline_tight)
         .border_color(palette.card_border())
         .shadow(palette.popover_shadow())
         .build(window, cx)

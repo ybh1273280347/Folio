@@ -10,6 +10,7 @@ use super::{
 use crate::i18n::preferences as p;
 use crate::model::AppSettings;
 use crate::theme::{ColorRole, Palette, color as rgb};
+use crate::ui::SPACING;
 use gpui_kit::{
     assets::IconName,
     base::StyledExt,
@@ -119,13 +120,13 @@ impl Preferences {
                 .child(render_theme_wireframe(preview))
                 .child(
                     div()
-                        .px_3()
-                        .py_2()
+                        .px(SPACING.inset)
+                        .py(SPACING.stack_tight)
                         .rounded_b(px(9.))
                         .flex()
                         .items_center()
                         .justify_between()
-                        .gap_2()
+                        .gap(SPACING.inline)
                         .border_t_1()
                         .border_color(palette.divider())
                         .child(
@@ -154,7 +155,7 @@ impl Preferences {
                             div()
                                 .flex()
                                 .items_center()
-                                .gap_1()
+                                .gap(SPACING.inline_tight)
                                 .when(is_custom, |actions| {
                                     actions.child(
                                         div()
@@ -217,7 +218,7 @@ impl Preferences {
         let palette_groups = div()
             .flex()
             .flex_col()
-            .gap_4()
+            .gap(SPACING.group_tight)
             .children(PALETTE_GROUPS.iter().map(|(group_label, roles)| {
                 let items = roles.iter().filter_map(|&target_role| {
                     let (_, picker) = self
@@ -234,9 +235,9 @@ impl Preferences {
                             .flex()
                             .items_center()
                             .justify_between()
-                            .gap_2()
-                            .px_3()
-                            .py_2()
+                            .gap(SPACING.inline)
+                            .px(SPACING.inset)
+                            .py(SPACING.stack_tight)
                             .rounded(px(8.))
                             .bg(palette.paper_header())
                             .border_1()
@@ -267,7 +268,7 @@ impl Preferences {
                 div()
                     .flex()
                     .flex_col()
-                    .gap_2()
+                    .gap(SPACING.inline)
                     .child(
                         div()
                             .text_size(scale.group)
@@ -275,23 +276,23 @@ impl Preferences {
                             .text_color(rgb(palette.muted))
                             .child(group_label.get()),
                     )
-                    .child(div().flex().flex_wrap().gap_2p5().children(items))
+                    .child(div().flex().flex_wrap().gap(SPACING.stack).children(items))
             }));
 
         let theme_picker_body = div()
-            .px_4()
-            .py_4()
+            .px(SPACING.inset_surface)
+            .py(SPACING.inset_surface)
             .rounded_t(px(11.))
             .flex()
             .flex_col()
-            .gap_3()
+            .gap(SPACING.stack)
             .when(self.is_highlighted("theme-presets"), |el| {
                 el.bg(palette.accent_alpha(if palette.is_dark() { 0.16 } else { 0.09 }))
             })
-            .child(div().flex().flex_wrap().gap_3().children(theme_cards))
+            .child(div().flex().flex_wrap().gap(SPACING.stack).children(theme_cards))
             .when(unsaved_custom, |col| {
                 col.child(
-                    div().flex().items_center().gap_2().child(status_badge(
+                    div().flex().items_center().gap(SPACING.inline).child(status_badge(
                         p::THEME_UNSAVED_HINT.get(),
                         BadgeTone::Warning,
                         palette,
@@ -323,14 +324,14 @@ impl Preferences {
                     .when(self.editing_theme, |el| {
                         el.flex()
                             .flex_col()
-                            .gap_4()
-                            .pt_1()
+                            .gap(SPACING.group_tight)
+                            .pt(SPACING.inline_tight)
                             .child(palette_groups)
                             .child(
                                 div()
                                     .flex()
                                     .items_center()
-                                    .gap_2()
+                                    .gap(SPACING.inline)
                                     .child(
                                         div().flex_1().min_w_0().child(
                                             crate::ui::TextField::new(&self.theme_name)
@@ -340,7 +341,7 @@ impl Preferences {
                                     )
                                     .child(
                                         crate::ui::button_primary("save-theme", p::SAVE_THEME.get())
-                                            .px_3()
+                                            .px(SPACING.inset)
                                             .h(px(34.))
                                             .text_size(scale.base)
                                             .on_click(cx.listener(|panel, _, _, cx| {
@@ -367,7 +368,7 @@ impl Preferences {
                                                 "delete-theme",
                                                 p::DELETE_THEME.get(),
                                             )
-                                            .px_3()
+                                            .px(SPACING.inset)
                                             .h(px(34.))
                                             .text_size(scale.base)
                                             .on_click(cx.listener(|panel, _, window, cx| {
@@ -393,7 +394,7 @@ impl Preferences {
                 div()
                     .flex()
                     .items_center()
-                    .gap_2()
+                    .gap(SPACING.inline)
                     .child(
                         action_btn("choose-background-image", p::CHOOSE_IMAGE.get(), scale)
                             .on_click(cx.listener(|_, _, window, cx| {
@@ -433,19 +434,19 @@ impl Preferences {
                     })
                     .flex()
                     .flex_col()
-                    .gap_2()
+                    .gap(SPACING.inline)
                     .when_some(self.settings.background_image.as_ref(), |col, path| {
                         col.child(
                             div()
-                                .px_3()
-                                .py_2()
+                                .px(SPACING.inset)
+                                .py(SPACING.stack_tight)
                                 .rounded(px(7.))
                                 .bg(palette.paper_header())
                                 .border_1()
                                 .border_color(palette.subtle_border())
                                 .flex()
                                 .items_center()
-                                .gap_2()
+                                .gap(SPACING.inline)
                                 .child(
                                     crate::ui::icon(IconName::Image)
                                         .size(px(14.))
@@ -503,7 +504,7 @@ impl Preferences {
                             .w(px(236.))
                             .flex()
                             .items_center()
-                            .gap_3()
+                            .gap(SPACING.stack)
                             .child(value_pill(
                                 format!("{}%", self.settings.background_image_opacity),
                                 palette,
@@ -522,7 +523,7 @@ impl Preferences {
         div()
             .flex()
             .flex_col()
-            .gap_7()
+            .gap(SPACING.section)
             .child(settings_section(
                 p::SECTION_THEME_PRESETS.get(),
                 Some(p::SECTION_THEME_PRESETS_DESC.get()),
@@ -550,9 +551,9 @@ fn render_theme_wireframe(preview: Palette) -> Div {
         .w_full()
         .rounded_t(px(9.))
         .bg(gpui_kit::rgb(preview.background))
-        .p_2()
+        .p(SPACING.inset_compact)
         .flex()
-        .gap_1p5()
+        .gap(SPACING.inline)
         .child(
             div()
                 .w(px(38.))
@@ -561,10 +562,10 @@ fn render_theme_wireframe(preview: Palette) -> Div {
                 .bg(preview.settings_sidebar_bg())
                 .border_1()
                 .border_color(gpui_kit::rgb(preview.border))
-                .p_1p5()
+                .p(SPACING.inset_compact)
                 .flex()
                 .flex_col()
-                .gap_1()
+                .gap(SPACING.inline_tight)
                 .child(
                     div()
                         .h(px(4.))
@@ -597,7 +598,7 @@ fn render_theme_wireframe(preview: Palette) -> Div {
                 .bg(gpui_kit::rgb(preview.surface))
                 .border_1()
                 .border_color(gpui_kit::rgb(preview.border))
-                .p_1p5()
+                .p(SPACING.inset_compact)
                 .flex()
                 .flex_col()
                 .justify_between()
@@ -605,7 +606,7 @@ fn render_theme_wireframe(preview: Palette) -> Div {
                     div()
                         .flex()
                         .flex_col()
-                        .gap_1()
+                        .gap(SPACING.inline_tight)
                         .child(
                             div()
                                 .h(px(4.))

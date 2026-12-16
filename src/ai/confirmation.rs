@@ -1,6 +1,7 @@
 //! Inline receipts for executed tag tools and the shared surface used by AI confirmations.
 use super::*;
 use crate::tags::agent::{FileTagDelta, TagConfirmation};
+use crate::ui::SPACING;
 
 #[derive(Clone, Debug)]
 pub(super) enum ConfirmationContent {
@@ -119,7 +120,11 @@ impl ChatPane {
             crate::ui::ApprovalActionKind::Primary,
             cx.listener(move |pane, _, _, cx| pane.respond_confirm(&allow, true, false, cx)),
         );
-        div().mx_3().mb_2().child(card).into_any_element()
+        div()
+            .mx(SPACING.stack)
+            .mb(SPACING.inline)
+            .child(card)
+            .into_any_element()
     }
 
     pub(super) fn render_tag_approval(
@@ -220,7 +225,7 @@ impl ChatPane {
             let undo_ids = applied_ids;
             div()
                 .id(SharedString::from(format!("tag-group-undo-{group_key}")))
-                .px_1()
+                .px(SPACING.inline_tight)
                 .text_size(header_size)
                 .text_color(muted)
                 .flex_shrink_0()
@@ -248,19 +253,19 @@ impl ChatPane {
             .font_family(ui_font.clone())
             .flex()
             .flex_col()
-            .gap(px(2.))
+            .gap(SPACING.inline_tight)
             .child(
                 div()
                     .id(row_id.clone())
                     .group(row_id)
                     .w_full()
                     .min_h(px(24.))
-                    .px_1p5()
-                    .py_0p5()
+                    .px(SPACING.inset_compact)
+                    .py(SPACING.inline_tight)
                     .rounded(px(6.))
                     .flex()
                     .items_center()
-                    .gap_1p5()
+                    .gap(SPACING.inline)
                     .cursor_pointer()
                     .when(all_undone, |d| d.opacity(0.65))
                     .hover(move |s| s.bg(hover_bg))
@@ -295,13 +300,13 @@ impl ChatPane {
             .when(expanded, |col| {
                 col.child(crate::ui::popover_enter(
                     div()
-                        .ml(px(12.))
-                        .pl_3()
+                        .ml(SPACING.stack)
+                        .pl(SPACING.inset)
                         .border_l_1()
                         .border_color(subtle_border(palette.border))
                         .flex()
                         .flex_col()
-                        .gap(px(2.))
+                        .gap(SPACING.inline_tight)
                         .children(
                             blocks
                                 .iter()
@@ -373,7 +378,7 @@ impl ChatPane {
                 Some(
                     div()
                         .id(SharedString::from(format!("tag-undo-{id}")))
-                        .px_1()
+                        .px(SPACING.inline_tight)
                         .text_size(header_size)
                         .text_color(muted)
                         .flex_shrink_0()
@@ -411,20 +416,20 @@ impl ChatPane {
         div()
             .flex()
             .flex_col()
-            .gap(px(2.))
+            .gap(SPACING.inline_tight)
             .child(
                 div()
                     .id(row_id.clone())
                     .group(row_id)
                     .w_full()
                     .min_h(px(24.))
-                    .px_1p5()
-                    .py_0p5()
+                    .px(SPACING.inset_compact)
+                    .py(SPACING.inline_tight)
                     .rounded(px(6.))
                     .flex()
                     .items_center()
                     .min_w_0()
-                    .gap_1p5()
+                    .gap(SPACING.inline)
                     .cursor_pointer()
                     .when(state == ApprovalState::Undone, |d| d.opacity(0.65))
                     .hover(move |s| s.bg(hover_bg))
@@ -448,9 +453,9 @@ impl ChatPane {
             .when_some(details, |col, body| {
                 col.child(
                     div()
-                        .ml(px(12.))
-                        .pl_3()
-                        .pb_1()
+                        .ml(SPACING.stack)
+                        .pl(SPACING.inset)
+                        .pb(SPACING.inline_tight)
                         .border_l_1()
                         .border_color(subtle_border(palette.border))
                         .child(body),
@@ -504,7 +509,7 @@ fn review_heading(
         .flex()
         .items_center()
         .min_w_0()
-        .gap_1p5()
+        .gap(SPACING.inline)
         .child(glyph.into_any_element())
         .child(
             div()
@@ -513,7 +518,7 @@ fn review_heading(
                 .flex()
                 .flex_wrap()
                 .items_center()
-                .gap_1()
+                .gap(SPACING.inline_tight)
                 .child(
                     div()
                         .max_w_full()
@@ -541,9 +546,9 @@ fn review_heading(
                     div()
                         .flex()
                         .items_center()
-                        .gap_1()
+                        .gap(SPACING.inline_tight)
                         .flex_shrink_0()
-                        .px_1p5()
+                        .px(SPACING.inset_compact)
                         .rounded_full()
                         .bg(mix_color(palette.surface, tone, 0.10))
                         .text_size(typo.xs)
@@ -626,7 +631,7 @@ fn uniform_tag_chips(
             .flex()
             .flex_wrap()
             .items_center()
-            .gap_1()
+            .gap(SPACING.inline_tight)
             .children(delta.add.iter().flat_map(|tag| {
                 let swatch = tag_swatch(*label_colors.get(tag).unwrap_or(&0), tag, typo)
                     .into_any_element();
@@ -685,8 +690,8 @@ fn tag_preview(
         .min_w_0()
         .flex()
         .flex_col()
-        .gap_0p5()
-        .pt_0p5();
+        .gap(SPACING.inline_tight)
+        .pt(SPACING.inline_tight);
     match preview {
         TagConfirmation::Files {
             files,
@@ -699,10 +704,10 @@ fn tag_preview(
             body = body.when(!uniform && !created_tags.is_empty(), |body| {
                 body.child(
                     div()
-                        .pl_1()
+                        .pl(SPACING.inline_tight)
                         .flex()
                         .flex_wrap()
-                        .gap_1()
+                        .gap(SPACING.inline_tight)
                         .items_center()
                         .text_size(typo.xs)
                         .text_color(muted)
@@ -716,10 +721,10 @@ fn tag_preview(
                 let from = change.from?;
                 Some(
                     div()
-                        .pl_1()
+                        .pl(SPACING.inline_tight)
                         .flex()
                         .flex_wrap()
-                        .gap_1p5()
+                        .gap(SPACING.inline)
                         .items_center()
                         .text_size(typo.xs)
                         .text_color(muted)
@@ -734,8 +739,8 @@ fn tag_preview(
             if !common_dir.is_empty() {
                 body = body.child(
                     div()
-                        .px_1()
-                        .pb_0p5()
+                        .px(SPACING.inline_tight)
+                        .pb(SPACING.inline_tight)
                         .text_size(typo.xs)
                         .text_color(muted)
                         .child(crate::i18n::ai::dir_file_count(&common_dir, files.len())),
@@ -745,7 +750,7 @@ fn tag_preview(
                 .id("receipt-file-list")
                 .flex()
                 .flex_col()
-                .gap(px(1.))
+                .gap(SPACING.none)
                 .when(files.len() > 6, |l| l.max_h(px(200.)).overflow_y_scroll())
                 .children(files.iter().map(|file| {
                     let name = file
@@ -762,9 +767,9 @@ fn tag_preview(
                     div()
                         .flex()
                         .items_center()
-                        .gap_1p5()
+                        .gap(SPACING.inline)
                         .min_h(px(24.))
-                        .px_1()
+                        .px(SPACING.inline_tight)
                         .child(div().flex_shrink_0().child(crate::ui::file_icon(
                             &file.path,
                             !crate::files::is_text(Path::new(name)),
@@ -850,7 +855,7 @@ fn tag_transition(before: Div, after: Div, palette: Palette) -> Div {
         .flex()
         .flex_wrap()
         .items_center()
-        .gap_1p5()
+        .gap(SPACING.inline)
         .child(before)
         .child(
             div()
@@ -864,8 +869,8 @@ fn tag_chip(label: String, text: Rgba, background: Rgba, typo: AiTypography) -> 
     div()
         .max_w_full()
         .min_w_0()
-        .px_1p5()
-        .py(px(1.))
+        .px(SPACING.inset_compact)
+        .py(SPACING.inline_tight)
         .rounded_full()
         .text_ellipsis()
         .bg(background)

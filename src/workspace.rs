@@ -32,7 +32,7 @@ use crate::{
     model::{AppSettings, Engine, Project, TERMINAL_PANEL_WIDTH, WorkspaceLocation},
 };
 use crate::ui::{
-    FolioContextMenuExt, FolioDropdownMenuExt, FolioMenuItem, SharedSelectionIndicator,
+    FolioContextMenuExt, FolioDropdownMenuExt, FolioMenuItem, SharedSelectionIndicator, SPACING,
 };
 use gpui_kit::{
     assets::IconName,
@@ -78,7 +78,6 @@ actions!(
 const BORDER: u32 = 0xe8e7e3;
 const MUTED: u32 = 0x787774;
 pub(super) const RAIL_WIDTH: f32 = 44.0;
-const CANVAS_GUTTER: f32 = 6.0;
 pub(crate) const CANVAS_RADIUS: f32 = 10.0;
 const SIDEBAR_MIN_WIDTH: f32 = 170.0;
 const SIDEBAR_MAX_WIDTH: f32 = 520.0;
@@ -1357,7 +1356,7 @@ impl Render for Workspace {
                                     .relative()
                                     .w(px(right_anim_w))
                                     .h_full()
-                                    .when(!zen_mode, |wrap| wrap.pl(px(CANVAS_GUTTER)))
+                                    .when(!zen_mode, |wrap| wrap.pl(SPACING.inline))
                                     .when(
                                         !right_will_collapse
                                             && self.right_panel_collapse_from_w.is_none(),
@@ -1529,11 +1528,11 @@ impl Render for Workspace {
                     div()
                         .id("top-add-project")
                         .h(px(28.))
-                        .px_2p5()
+                        .px(SPACING.inset)
                         .rounded(px(6.))
                         .flex()
                         .items_center()
-                        .gap_1p5()
+                        .gap(SPACING.inline)
                         .cursor_pointer()
                         .text_size(px(12.5))
                         .text_color(pill_muted)
@@ -1567,7 +1566,7 @@ impl Render for Workspace {
                         .relative()
                         .flex()
                         .items_center()
-                        .gap(px(4.))
+                        .gap(SPACING.inline_tight)
                         .children(selection_layer)
                         .children(recent_projects.into_iter().map(|project| {
                             let id = project.id.clone();
@@ -1583,7 +1582,7 @@ impl Render for Workspace {
                                 .id(SharedString::from(format!("top-project-{id}")))
                                 .relative()
                                 .h(px(28.))
-                                .px(px(10.))
+                                .px(SPACING.inset)
                                 .max_w(px(156.))
                                 .rounded(px(6.))
                                 .flex()
@@ -1661,8 +1660,8 @@ impl Render for Workspace {
                         .h(px(crate::ui::TITLEBAR_HEIGHT))
                     .flex_shrink_0()
                     .items_center()
-                    .pl_0()
-                    .gap_2()
+                    .pl(SPACING.none)
+                    .gap(SPACING.inline)
                     .bg(shell_canvas)
                     .child(
                         div()
@@ -1703,7 +1702,7 @@ impl Render for Workspace {
                             .h_full()
                             .flex()
                             .items_center()
-                            .gap_2()
+                            .gap(SPACING.inline)
                             .text_color(rgb(MUTED))
                             .text_xs()
                             .window_control_area(WindowControlArea::Drag),
@@ -1712,7 +1711,7 @@ impl Render for Workspace {
                         header.child(
                             button("compile", label)
                                 .h(px(28.))
-                                .px_2()
+                                .px(SPACING.inset_compact)
                                 .text_size(px(12.5))
                                 .text_color(rgb(0x4b7b59))
                                 .tooltip({
@@ -1790,7 +1789,7 @@ impl Render for Workspace {
                             .flex()
                             .flex_col()
                             .flex_shrink_0()
-                            .gap_1()
+                            .gap(SPACING.inline_tight)
                             .text_xs()
                             .text_color(rgb(MUTED))
                             .when(self.build.is_running(), |status| {
@@ -1876,7 +1875,13 @@ impl Render for Workspace {
                                 cx.notify();
                             })),
                     )
-                    .child(div().w(px(1.)).h(px(14.)).mx_0p5().bg(rgb(BORDER)))
+                    .child(
+                        div()
+                            .w(px(1.))
+                            .h(px(14.))
+                            .mx(SPACING.inline_tight)
+                            .bg(rgb(BORDER)),
+                    )
                     .child(
                         titlebar_control("toggle-right-panel", IconName::PanelRightOpen, 28., 15.)
                             .when(right_panel_visible, |c| {
@@ -1991,7 +1996,7 @@ impl Render for Workspace {
                                     .h_full()
                                     .flex_shrink_0()
                                     .when(sidebar_progress < 0.999, |p| p.overflow_hidden())
-                                    .when(!zen_mode, |p| p.pb(px(CANVAS_GUTTER)))
+                                    .when(!zen_mode, |p| p.pb(SPACING.inline))
                                     .when(sidebar_opacity < 0.999, |p| p.opacity(sidebar_opacity))
                                     .child(
                                         div()
@@ -1999,7 +2004,7 @@ impl Render for Workspace {
                                             .w(px(sidebar_anim_w))
                                             .h_full()
                                             .left(px(-sidebar_anim_w * (1.0 - sidebar_progress)))
-                                            .when(!zen_mode, |inner| inner.pr(px(CANVAS_GUTTER)))
+                                            .when(!zen_mode, |inner| inner.pr(SPACING.inline))
                                             .child(canvas_card(self.render_sidebar(window, cx))),
                                     )
                                     .when(
@@ -2048,8 +2053,7 @@ impl Render for Workspace {
                                 .h_full()
                                 .min_h_0()
                                 .when(!zen_mode, |host| {
-                                    host.pr(px(CANVAS_GUTTER))
-                                        .pb(px(CANVAS_GUTTER))
+                                    host.pr(SPACING.inline).pb(SPACING.inline)
                                 })
                                 .child(main_content),
                         )
@@ -2073,10 +2077,12 @@ impl Render for Workspace {
                                     .id("sidebar-peek-overlay")
                                     .absolute()
                                     .top_0()
-                                    .bottom(px(CANVAS_GUTTER))
-                                    .left(px(RAIL_WIDTH - 6. + slide))
-                                    .w(px(sidebar_target_w + 6.))
-                                    .pl(px(6.))
+                                    .bottom(SPACING.inline)
+                                    .left(px(
+                                        RAIL_WIDTH - f32::from(SPACING.inline) + slide,
+                                    ))
+                                    .w(px(sidebar_target_w + f32::from(SPACING.inline)))
+                                    .pl(SPACING.inline)
                                     .opacity(peek_progress)
                                     .on_hover(cx.listener(|app, hovered, _, cx| {
                                         app.on_sidebar_peek_bridge_hover(*hovered, cx);
@@ -2142,15 +2148,15 @@ impl Render for Workspace {
                     div()
                         .id("notice-toast")
                         .absolute()
-                        .bottom(px(32.))
-                        .right_3()
+                        .bottom(SPACING.section)
+                        .right(SPACING.inset)
                         .max_w(px(360.))
                         .flex()
                         .items_center()
-                        .gap_2()
-                        .pl_3()
-                        .pr_1p5()
-                        .py_1p5()
+                        .gap(SPACING.inline)
+                        .pl(SPACING.inset)
+                        .pr(SPACING.inline)
+                        .py(SPACING.stack_tight)
                         .rounded(px(8.))
                         .bg(rgb(0xfffaf0))
                         .border_1()
@@ -2188,10 +2194,10 @@ impl Render for Workspace {
                         div()
                             .id("zen-exit-pill")
                             .absolute()
-                            .top_2p5()
-                            .right_3()
+                            .top(SPACING.stack)
+                            .right(SPACING.inset)
                             .h(px(26.))
-                            .px_2p5()
+                            .px(SPACING.inset)
                             .rounded_full()
                             .bg(gpui_kit::rgb(palette.surface))
                             .border_1()
@@ -2199,7 +2205,7 @@ impl Render for Workspace {
                             .shadow_sm()
                             .flex()
                             .items_center()
-                            .gap_1p5()
+                            .gap(SPACING.inline)
                             .cursor_pointer()
                             .text_xs()
                             .text_color(gpui_kit::rgb(palette.muted))

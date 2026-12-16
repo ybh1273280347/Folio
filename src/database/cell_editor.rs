@@ -34,7 +34,7 @@ use super::{
 use crate::{
     i18n::database as i18n_db,
     theme::palette as active_palette,
-    ui::{TAG_COLORS, popover_card},
+    ui::{TAG_COLORS, popover_card, SPACING},
 };
 
 fn wrap_cell_hscroll(
@@ -109,14 +109,14 @@ pub(crate) fn render_colored_pill(
     let is_tag = prefix.is_some();
     div()
         .h(px(21.))
-        .px(px(7.))
+        .px(SPACING.inset_compact)
         .map(|d| if is_tag { d.rounded_full() } else { d.rounded(px(5.)) })
         .bg(bg)
         .border_1()
         .border_color(fg.opacity(if dark { 0.22 } else { 0.14 }))
         .flex()
         .items_center()
-        .gap(px(2.))
+        .gap(SPACING.inline_tight)
         .max_w_full()
         .overflow_hidden()
         .text_size(px(font_size))
@@ -143,7 +143,12 @@ fn tag_color_swatches(
     on_select: impl Fn(&mut DatabasePane, u8, &mut Context<DatabasePane>) + Clone + 'static,
     cx: &Context<DatabasePane>,
 ) -> Div {
-    let mut swatches = div().flex().items_center().gap_1p5().px_2().pb_1();
+    let mut swatches = div()
+        .flex()
+        .items_center()
+        .gap(SPACING.inline)
+        .px(SPACING.inset_compact)
+        .pb(SPACING.inline_tight);
     for slot in 0..TAG_COLORS.len() as u8 {
         let (bg, fg) = pill_colors(slot, dark);
         let is_cur = selected == slot;
@@ -233,7 +238,7 @@ impl DatabasePane {
             .overflow_y_scroll()
             .flex()
             .flex_col()
-            .gap_0p5();
+            .gap(SPACING.none);
 
         for (ix, item) in d.items.iter().enumerate() {
             let pick = on_pick.clone();
@@ -241,12 +246,12 @@ impl DatabasePane {
                 div()
                     .id(SharedString::from(format!("db-drop-item-{ix}")))
                     .h(px(28.))
-                    .px_2()
+                    .px(SPACING.inset_compact)
                     .rounded(px(5.))
                     .flex()
                     .items_center()
                     .justify_between()
-                    .gap_2()
+                    .gap(SPACING.inline)
                     .cursor_pointer()
                     .hover(move |s| s.bg(hover_bg))
                     .on_click(cx.listener(move |this, _, window, cx| {
@@ -263,7 +268,7 @@ impl DatabasePane {
                             .min_w_0()
                             .flex()
                             .items_center()
-                            .gap_1p5()
+                            .gap(SPACING.inline)
                             .when_some(item.icon, |row, ic| {
                                 row.child(
                                     crate::ui::icon(ic)
@@ -306,7 +311,7 @@ impl DatabasePane {
 
         let card = popover_card("db-dropdown")
             .w(px(d.width))
-            .p_1()
+            .p(SPACING.inline_tight)
             .on_mouse_down_out(cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
                 if let Some(b) = anchors.borrow().get(&trigger_key)
                     && b.contains(&ev.position)
@@ -363,7 +368,7 @@ impl DatabasePane {
             return div()
                 .id(cell_id)
                 .size_full()
-                .px_2p5()
+                .px(SPACING.inset)
                 .flex()
                 .items_center()
                 .border_2()
@@ -374,8 +379,8 @@ impl DatabasePane {
                     Input::new(&self.cell_input)
                         .appearance(false)
                         .bordered(false)
-                        .px_0()
-                        .py_0()
+                        .px(SPACING.none)
+                        .py(SPACING.none)
                         .h(px(24.))
                         .text_size(px(db_type.body))
                         .text_color(text_color),
@@ -401,14 +406,14 @@ impl DatabasePane {
                     .flex()
                     .items_center()
                     .justify_between()
-                    .gap_1p5()
+                    .gap(SPACING.inline)
                     .child(
                         div()
                             .flex_1()
                             .min_w_0()
                             .flex()
                             .items_center()
-                            .gap_2()
+                            .gap(SPACING.inline)
                             .child(
                                 div()
                                     .id(SharedString::from(format!("db-row-check-{row_idx}")))
@@ -553,7 +558,7 @@ impl DatabasePane {
                 let kind_str = super::model::row_kind_display(row.kind, &row.path);
                 div()
                     .h(px(20.))
-                    .px(px(6.))
+                    .px(SPACING.inset_compact)
                     .rounded(px(4.))
                     .bg(palette.paper_header())
                     .border_1()
@@ -612,7 +617,7 @@ impl DatabasePane {
                     .when(!is_selected, |d| d.w_full().min_w_0().overflow_hidden())
                     .flex()
                     .items_center()
-                    .gap_1();
+                    .gap(SPACING.inline_tight);
                 for tag in &row.tags {
                     row_div = row_div.child(render_colored_pill(
                         tag,
@@ -705,7 +710,7 @@ impl DatabasePane {
                         .when(!is_selected, |d| d.w_full().min_w_0().overflow_hidden())
                         .flex()
                         .items_center()
-                        .gap_1();
+                        .gap(SPACING.inline_tight);
                     for item in items {
                         let color = schema.and_then(|s| s.option_color(&item)).unwrap_or(0);
                         list = list.child(render_colored_pill(
@@ -794,7 +799,7 @@ impl DatabasePane {
             .id(cell_id)
             .relative()
             .size_full()
-            .px_2p5()
+            .px(SPACING.inset)
             .flex()
             .items_center()
             .overflow_hidden()
@@ -963,7 +968,7 @@ impl DatabasePane {
                         .property_schema(&key)
                         .and_then(|s| s.option_color(&opt_name))
                         .unwrap_or(0);
-                    let mut swatches = div().flex().flex_wrap().gap_1p5();
+                    let mut swatches = div().flex().flex_wrap().gap(SPACING.inline);
                     for slot in 0..TAG_COLORS.len() as u8 {
                         let (bg_s, fg_s) = pill_colors(slot, dark);
                         let key_color = key.clone();
@@ -1006,15 +1011,15 @@ impl DatabasePane {
 
                     let card = popover_card("db-select-opt-edit")
                         .w(px(248.))
-                        .p_2p5()
+                        .p(SPACING.inset)
                         .flex()
                         .flex_col()
-                        .gap_2()
+                        .gap(SPACING.inline)
                         .child(
                             div()
                                 .flex()
                                 .items_center()
-                                .gap_1()
+                                .gap(SPACING.inline_tight)
                                 .child(
                                     crate::ui::control_sized(
                                         "db-opt-edit-back",
@@ -1066,11 +1071,11 @@ impl DatabasePane {
                             div()
                                 .id("db-opt-edit-delete")
                                 .h(px(28.))
-                                .px_2()
+                                .px(SPACING.inset_compact)
                                 .rounded(px(5.))
                                 .flex()
                                 .items_center()
-                                .gap_1p5()
+                                .gap(SPACING.inline)
                                 .cursor_pointer()
                                 .text_size(px(db_type.header))
                                 .text_color(danger)
@@ -1129,7 +1134,7 @@ impl DatabasePane {
                     .overflow_y_scroll()
                     .flex()
                     .flex_col()
-                    .gap_0p5();
+                    .gap(SPACING.none);
                 for (ix, opt) in options.iter().enumerate() {
                     if !filter_lower.is_empty()
                         && !opt.value.to_lowercase().contains(&filter_lower)
@@ -1150,12 +1155,12 @@ impl DatabasePane {
                             .id(SharedString::from(format!("db-opt-{ix}")))
                             .group(row_grp.clone())
                             .h(px(28.))
-                            .px_2()
+                            .px(SPACING.inset_compact)
                             .rounded(px(6.))
                             .flex()
                             .items_center()
                             .justify_between()
-                            .gap_1p5()
+                            .gap(SPACING.inline)
                             .cursor_pointer()
                             .hover(move |s| s.bg(hover_bg))
                             .on_click(cx.listener(move |this, _, _, cx| {
@@ -1167,7 +1172,7 @@ impl DatabasePane {
                                     .min_w_0()
                                     .flex()
                                     .items_center()
-                                    .gap_1p5()
+                                    .gap(SPACING.inline)
                                     .when(selected, |d| {
                                         d.child(
                                             crate::ui::icon(IconName::Check)
@@ -1221,10 +1226,10 @@ impl DatabasePane {
 
                 let mut card = popover_card("db-select-popover")
                     .w(px(264.))
-                    .p_2p5()
+                    .p(SPACING.inset)
                     .flex()
                     .flex_col()
-                    .gap_2()
+                    .gap(SPACING.inline)
                     .child(DropdownSearchField::new(&self.option_search_input))
                     .child(list);
 
@@ -1237,13 +1242,13 @@ impl DatabasePane {
                         div()
                             .id("db-opt-create")
                             .h(px(28.))
-                            .px_2()
+                            .px(SPACING.inset_compact)
                             .rounded(px(6.))
                             .cursor_pointer()
                             .hover(move |s| s.bg(hover_bg))
                             .flex()
                             .items_center()
-                            .gap_1p5()
+                            .gap(SPACING.inline)
                             .text_size(px(db_type.header))
                             .text_color(accent)
                             .on_click(cx.listener(move |this, _, _, cx| {
@@ -1301,7 +1306,7 @@ impl DatabasePane {
                     .overflow_y_scroll()
                     .flex()
                     .flex_col()
-                    .gap_0p5();
+                    .gap(SPACING.none);
                 for (ix, tag) in self.tags.iter().enumerate() {
                     if !filter_lower.is_empty()
                         && !tag.name.to_lowercase().contains(&filter_lower)
@@ -1321,12 +1326,12 @@ impl DatabasePane {
                         div()
                             .id(SharedString::from(format!("db-tag-opt-{ix}")))
                             .h(px(28.))
-                            .px_2()
+                            .px(SPACING.inset_compact)
                             .rounded(px(6.))
                             .flex()
                             .items_center()
                             .justify_between()
-                            .gap_1p5()
+                            .gap(SPACING.inline)
                             .cursor_pointer()
                             .hover(move |s| s.bg(hover_bg))
                             .on_click(cx.listener(move |_this, _, _, cx| {
@@ -1366,10 +1371,10 @@ impl DatabasePane {
 
                 let mut card = popover_card("db-tags-popover")
                     .w(px(264.))
-                    .p_2p5()
+                    .p(SPACING.inset)
                     .flex()
                     .flex_col()
-                    .gap_2()
+                    .gap(SPACING.inline)
                     .child(DropdownSearchField::new(&self.option_search_input));
 
                 if total > 1 {
@@ -1387,7 +1392,7 @@ impl DatabasePane {
                     let summary = div()
                         .w_full()
                         .min_h(px(30.))
-                        .p_1p5()
+                        .p(SPACING.inset_compact)
                         .rounded(px(6.))
                         .bg(gpui_kit::rgb(palette.background))
                         .border_1()
@@ -1395,7 +1400,7 @@ impl DatabasePane {
                         .flex()
                         .flex_wrap()
                         .items_center()
-                        .gap_1()
+                        .gap(SPACING.inline_tight)
                         .when(assigned_tags.is_empty(), |box_el| {
                             box_el.child(
                                 div()
@@ -1423,9 +1428,9 @@ impl DatabasePane {
                                 .id(SharedString::from(format!("db-assigned-chip-{}", tag.id)))
                                 .flex()
                                 .items_center()
-                                .gap_1()
-                                .px(px(7.))
-                                .py(px(1.5))
+                                .gap(SPACING.inline_tight)
+                                .px(SPACING.inset_compact)
+                                .py(SPACING.inline_tight)
                                 .rounded_full()
                                 .bg(pill_bg)
                                 .text_color(pill_fg)
@@ -1508,13 +1513,13 @@ impl DatabasePane {
                     let create_row = div()
                         .id("db-tag-create")
                         .h(px(28.))
-                        .px_2()
+                        .px(SPACING.inset_compact)
                         .rounded(px(6.))
                         .cursor_pointer()
                         .hover(move |s| s.bg(hover_bg))
                         .flex()
                         .items_center()
-                        .gap_1p5()
+                        .gap(SPACING.inline)
                         .text_size(px(db_type.header))
                         .text_color(accent)
                         .on_click(cx.listener(move |this, _, window, cx| {
@@ -1535,7 +1540,7 @@ impl DatabasePane {
                         div()
                             .flex()
                             .flex_col()
-                            .gap_1()
+                            .gap(SPACING.inline_tight)
                             .child(create_row)
                             .child(swatches),
                     );
@@ -1555,7 +1560,7 @@ impl DatabasePane {
                 let header = div()
                     .flex()
                     .items_center()
-                    .gap_2()
+                    .gap(SPACING.inline)
                     .child(
                         crate::ui::icon(IconName::Tag)
                             .size(px(13.))
@@ -1587,17 +1592,17 @@ impl DatabasePane {
 
                 let mut card = popover_card("db-tag-manager")
                     .w(px(300.))
-                    .p_2()
+                    .p(SPACING.inset_compact)
                     .flex()
                     .flex_col()
-                    .gap_1p5()
+                    .gap(SPACING.inline)
                     .child(header);
 
                 if self.tag_manager_creating {
                     let create_row = div()
                         .flex()
                         .items_center()
-                        .gap_1()
+                        .gap(SPACING.inline_tight)
                         .child(
                             div()
                                 .flex_1()
@@ -1646,11 +1651,11 @@ impl DatabasePane {
                         div()
                             .id("db-tag-manager-create-toggle")
                             .h(px(28.))
-                            .px_2()
+                            .px(SPACING.inset_compact)
                             .rounded(px(6.))
                             .flex()
                             .items_center()
-                            .gap_1p5()
+                            .gap(SPACING.inline)
                             .cursor_pointer()
                             .text_size(px(db_type.header))
                             .text_color(accent)
@@ -1682,13 +1687,13 @@ impl DatabasePane {
                     .overflow_y_scroll()
                     .flex()
                     .flex_col()
-                    .gap_0p5();
+                    .gap(SPACING.none);
 
                 if self.tags.is_empty() {
                     list = list.child(
                         div()
-                            .px_2()
-                            .py_3()
+                            .px(SPACING.inset_compact)
+                            .py(SPACING.stack)
                             .text_size(px(db_type.pill))
                             .text_color(muted)
                             .child(crate::i18n::tags::NO_ASSIGNED_TAGS.get()),
@@ -1708,8 +1713,8 @@ impl DatabasePane {
                                 )))
                                 .flex()
                                 .items_center()
-                                .gap_1()
-                                .px_1()
+                                .gap(SPACING.inline_tight)
+                                .px(SPACING.inline_tight)
                                 .child(
                                     div()
                                         .flex_1()
@@ -1761,11 +1766,11 @@ impl DatabasePane {
                     let row = div()
                         .id(SharedString::from(format!("db-tag-manager-tag-{ix}")))
                         .h(px(30.))
-                        .px_1()
+                        .px(SPACING.inline_tight)
                         .rounded(px(6.))
                         .flex()
                         .items_center()
-                        .gap_1()
+                        .gap(SPACING.inline_tight)
                         .child(render_colored_pill(
                             &tag_name,
                             tag_color,
@@ -1892,7 +1897,7 @@ impl DatabasePane {
                 let leading_blanks = first_of_month.weekday().num_days_from_monday() as usize;
                 let days_in_month = days_in_ym(year, month);
 
-                let mut grid = div().flex().flex_col().gap_1();
+                let mut grid = div().flex().flex_col().gap(SPACING.inline_tight);
                 let weekday_row = ["一", "二", "三", "四", "五", "六", "日"];
                 grid = grid.child(div().flex().children(weekday_row.into_iter().map(|w| {
                     div()
@@ -2003,10 +2008,10 @@ impl DatabasePane {
                 let _ = Duration::zero();
                 let card = popover_card("db-date-popover")
                     .w(px(238.))
-                    .p_2p5()
+                    .p(SPACING.inset)
                     .flex()
                     .flex_col()
-                    .gap_2()
+                    .gap(SPACING.inline)
                     .child(Input::new(&self.date_input))
                     .child(
                         div()
@@ -2056,7 +2061,7 @@ impl DatabasePane {
                     .child(grid)
                     .child(
                         div()
-                            .pt_1p5()
+                            .pt(SPACING.stack_tight)
                             .border_t_1()
                             .border_color(divider)
                             .flex()
@@ -2090,16 +2095,16 @@ impl DatabasePane {
                     let confirm_key = prop_key.clone();
                     let card = popover_card("db-col-rename-popover")
                         .w(px(232.))
-                        .p_2()
+                        .p(SPACING.inset_compact)
                         .flex()
                         .items_center()
-                        .gap_1p5()
+                        .gap(SPACING.inline)
                         .child(div().flex_1().min_w_0().child(Input::new(&self.rename_input)))
                         .child(
                             div()
                                 .id("db-col-rename-ok")
                                 .h(px(26.))
-                                .px_2p5()
+                                .px(SPACING.inset)
                                 .rounded(px(6.))
                                 .bg(accent)
                                 .flex()
@@ -2141,10 +2146,10 @@ impl DatabasePane {
 
                 let mut card = popover_card("db-col-menu-popover")
                     .w(px(208.))
-                    .p_2()
+                    .p(SPACING.inset_compact)
                     .flex()
                     .flex_col()
-                    .gap_1()
+                    .gap(SPACING.inline_tight)
                     .child(self.menu_action_row(
                         "db-col-sort-asc",
                         IconName::ArrowUp,
@@ -2197,13 +2202,13 @@ impl DatabasePane {
                     let rename_col = col_key.clone();
                     let cur_label = column_label(&col_key, self.document.property_schema(prop_key));
                     card = card
-                        .child(div().h(px(1.)).my_1().bg(divider))
+                        .child(div().h(px(1.)).my(SPACING.inline_tight).bg(divider))
                         .child(
                             div()
                                 .id("db-col-type-btn")
                                 .relative()
                                 .h(px(26.))
-                                .px_2()
+                                .px(SPACING.inset_compact)
                                 .rounded(px(5.))
                                 .flex()
                                 .items_center()
@@ -2244,7 +2249,7 @@ impl DatabasePane {
                                     div()
                                         .flex()
                                         .items_center()
-                                        .gap_2()
+                                        .gap(SPACING.inline)
                                         .child(
                                             crate::ui::icon(property_type_icon(cur_ty))
                                                 .size(px(13.))
@@ -2256,7 +2261,7 @@ impl DatabasePane {
                                     div()
                                         .flex()
                                         .items_center()
-                                        .gap_1()
+                                        .gap(SPACING.inline_tight)
                                         .text_size(px(db_type.meta))
                                         .text_color(muted)
                                         .child(i18n_db::property_type_label(cur_ty))
@@ -2267,11 +2272,11 @@ impl DatabasePane {
                             div()
                                 .id("db-col-rename")
                                 .h(px(26.))
-                                .px_2()
+                                .px(SPACING.inset_compact)
                                 .rounded(px(5.))
                                 .flex()
                                 .items_center()
-                                .gap_2()
+                                .gap(SPACING.inline)
                                 .cursor_pointer()
                                 .text_size(px(db_type.header))
                                 .text_color(text_color)
@@ -2300,7 +2305,7 @@ impl DatabasePane {
 
                 if !is_primary {
                     card = card
-                        .child(div().h(px(1.)).my_1().bg(divider))
+                        .child(div().h(px(1.)).my(SPACING.inline_tight).bg(divider))
                         .when(can_move_left, |c| {
                             c.child(self.menu_action_row(
                                 "db-col-move-left",
@@ -2364,8 +2369,8 @@ impl DatabasePane {
                         let active = is_rel == rel;
                         div()
                             .id(id)
-                            .px_1p5()
-                            .py(px(1.))
+                            .px(SPACING.inset_compact)
+                            .py(SPACING.inline_tight)
                             .rounded(px(4.))
                             .cursor_pointer()
                             .text_size(px((db_type.meta - 1.0).max(10.0)))
@@ -2395,11 +2400,11 @@ impl DatabasePane {
                             .child(label)
                     };
                     card = card
-                        .child(div().h(px(1.)).my_1().bg(divider))
+                        .child(div().h(px(1.)).my(SPACING.inline_tight).bg(divider))
                         .child(
                             div()
                                 .h(px(26.))
-                                .px_2()
+                                .px(SPACING.inset_compact)
                                 .flex()
                                 .items_center()
                                 .justify_between()
@@ -2407,7 +2412,7 @@ impl DatabasePane {
                                     div()
                                         .flex()
                                         .items_center()
-                                        .gap_2()
+                                        .gap(SPACING.inline)
                                         .child(
                                             crate::ui::icon(IconName::Clock)
                                                 .size(px(13.))
@@ -2424,7 +2429,7 @@ impl DatabasePane {
                                     div()
                                         .flex()
                                         .items_center()
-                                        .gap(px(2.))
+                                        .gap(SPACING.inline_tight)
                                         .child(fmt_btn(
                                             i18n_db::TIME_FMT_ABS.get(),
                                             false,
@@ -2442,7 +2447,7 @@ impl DatabasePane {
                 }
 
                 card = card
-                    .child(div().h(px(1.)).my_1().bg(divider))
+                    .child(div().h(px(1.)).my(SPACING.inline_tight).bg(divider))
                     .child(self.render_quick_filter_section(&col_key, db_type, window, cx));
 
                 Some(self.attach_dismiss_outside(card, cx).into_any_element())
@@ -2459,10 +2464,10 @@ impl DatabasePane {
 
                 let mut card = popover_card("db-stat-popover")
                     .w(px(180.))
-                    .p_1p5()
+                    .p(SPACING.inset_compact)
                     .flex()
                     .flex_col()
-                    .gap_0p5();
+                    .gap(SPACING.none);
 
                 for stat in ColumnStat::ALL {
                     let s = *stat;
@@ -2472,7 +2477,7 @@ impl DatabasePane {
                         div()
                             .id(SharedString::from(format!("db-stat-opt-{s:?}")))
                             .h(px(26.))
-                            .px_2()
+                            .px(SPACING.inset_compact)
                             .rounded(px(5.))
                             .flex()
                             .items_center()
@@ -2536,7 +2541,7 @@ impl DatabasePane {
                     .overflow_y_scroll()
                     .flex()
                     .flex_col()
-                    .gap_0p5();
+                    .gap(SPACING.none);
 
                 let root_label = i18n_db::QF_ROOT_FOLDER.get();
                 if query_lc.is_empty() || root_label.to_lowercase().contains(&query_lc) {
@@ -2546,12 +2551,12 @@ impl DatabasePane {
                         div()
                             .id("db-folder-opt-root")
                             .h(px(28.))
-                            .px_2()
+                            .px(SPACING.inset_compact)
                             .rounded(px(5.))
                             .flex()
                             .items_center()
                             .justify_between()
-                            .gap_2()
+                            .gap(SPACING.inline)
                             .cursor_pointer()
                             .hover(move |s| s.bg(hover_bg))
                             .on_click(cx.listener(move |this, _, window, cx| {
@@ -2569,7 +2574,7 @@ impl DatabasePane {
                                 div()
                                     .flex()
                                     .items_center()
-                                    .gap_1p5()
+                                    .gap(SPACING.inline)
                                     .text_size(px(db_type.header))
                                     .text_color(text_color)
                                     .child(
@@ -2600,12 +2605,12 @@ impl DatabasePane {
                         div()
                             .id(SharedString::from(format!("db-folder-opt-{ix}")))
                             .h(px(28.))
-                            .px_2()
+                            .px(SPACING.inset_compact)
                             .rounded(px(5.))
                             .flex()
                             .items_center()
                             .justify_between()
-                            .gap_2()
+                            .gap(SPACING.inline)
                             .cursor_pointer()
                             .hover(move |s| s.bg(hover_bg))
                             .on_click(cx.listener(move |this, _, window, cx| {
@@ -2625,7 +2630,7 @@ impl DatabasePane {
                                     .min_w_0()
                                     .flex()
                                     .items_center()
-                                    .gap_1p5()
+                                    .gap(SPACING.inline)
                                     .child(
                                         crate::ui::icon(IconName::Folder)
                                             .size(px(13.))
@@ -2657,10 +2662,10 @@ impl DatabasePane {
 
                 let mut card = popover_card("db-folder-editor")
                     .w(px(268.))
-                    .p_2()
+                    .p(SPACING.inset_compact)
                     .flex()
                     .flex_col()
-                    .gap_1p5()
+                    .gap(SPACING.inline)
                     .child(DropdownSearchField::new(&self.option_search_input))
                     .child(list);
 
@@ -2669,18 +2674,18 @@ impl DatabasePane {
                     let target = query.clone();
                     card = card.child(
                         div()
-                            .pt_1()
+                            .pt(SPACING.inline_tight)
                             .border_t_1()
                             .border_color(palette.subtle_border())
                             .child(
                                 div()
                                     .id("db-folder-create-move")
                                     .h(px(28.))
-                                    .px_2()
+                                    .px(SPACING.inset_compact)
                                     .rounded(px(5.))
                                     .flex()
                                     .items_center()
-                                    .gap_1p5()
+                                    .gap(SPACING.inline)
                                     .cursor_pointer()
                                     .text_size(px(db_type.header))
                                     .text_color(accent)
@@ -2729,10 +2734,10 @@ impl DatabasePane {
 
                 let card = popover_card("db-row-menu")
                     .w(px(192.))
-                    .p_1p5()
+                    .p(SPACING.inset_compact)
                     .flex()
                     .flex_col()
-                    .gap_0p5()
+                    .gap(SPACING.none)
                     .child(self.menu_action_row(
                         "db-row-act-open-tab",
                         IconName::ExternalLink,
@@ -2765,11 +2770,11 @@ impl DatabasePane {
                         div()
                             .id("db-row-act-tags")
                             .h(px(26.))
-                            .px_2()
+                            .px(SPACING.inset_compact)
                             .rounded(px(5.))
                             .flex()
                             .items_center()
-                            .gap_2()
+                            .gap(SPACING.inline)
                             .cursor_pointer()
                             .text_size(px(db_type.header))
                             .text_color(text_color)
@@ -2801,16 +2806,21 @@ impl DatabasePane {
                             )
                             .child(i18n_db::BTN_BATCH_TAGS.get()),
                     )
-                    .child(div().my_1().h(px(1.)).bg(palette.subtle_border()))
+                    .child(
+                        div()
+                            .my(SPACING.inline_tight)
+                            .h(px(1.))
+                            .bg(palette.subtle_border()),
+                    )
                     .child(
                         div()
                             .id("db-row-act-rename")
                             .h(px(26.))
-                            .px_2()
+                            .px(SPACING.inset_compact)
                             .rounded(px(5.))
                             .flex()
                             .items_center()
-                            .gap_2()
+                            .gap(SPACING.inline)
                             .cursor_pointer()
                             .text_size(px(db_type.header))
                             .text_color(text_color)
@@ -2836,11 +2846,11 @@ impl DatabasePane {
                         div()
                             .id("db-row-act-move")
                             .h(px(26.))
-                            .px_2()
+                            .px(SPACING.inset_compact)
                             .rounded(px(5.))
                             .flex()
                             .items_center()
-                            .gap_2()
+                            .gap(SPACING.inline)
                             .cursor_pointer()
                             .text_size(px(db_type.header))
                             .text_color(text_color)
@@ -2872,16 +2882,21 @@ impl DatabasePane {
                             )
                             .child(i18n_db::ROW_MENU_MOVE_FOLDER.get()),
                     )
-                    .child(div().my_1().h(px(1.)).bg(palette.subtle_border()))
+                    .child(
+                        div()
+                            .my(SPACING.inline_tight)
+                            .h(px(1.))
+                            .bg(palette.subtle_border()),
+                    )
                     .child(
                         div()
                             .id("db-row-act-delete")
                             .h(px(26.))
-                            .px_2()
+                            .px(SPACING.inset_compact)
                             .rounded(px(5.))
                             .flex()
                             .items_center()
-                            .gap_2()
+                            .gap(SPACING.inline)
                             .cursor_pointer()
                             .text_size(px(db_type.header))
                             .text_color(danger)
@@ -2923,11 +2938,11 @@ impl DatabasePane {
         div()
             .id(id)
             .h(px(26.))
-            .px_2()
+            .px(SPACING.inset_compact)
             .rounded(px(5.))
             .flex()
             .items_center()
-            .gap_2()
+            .gap(SPACING.inline)
             .cursor_pointer()
             .text_size(px(font_size))
             .text_color(text_color)
@@ -3089,11 +3104,11 @@ impl DatabasePane {
         let checkbox_border = muted.opacity(0.45);
         let clear_col = col_key.clone();
         let mut header_row = div()
-            .px_1p5()
-            .pb_1()
+            .px(SPACING.inset_compact)
+            .pb(SPACING.inline_tight)
             .flex()
             .items_center()
-            .gap_2()
+            .gap(SPACING.inline)
             .child(
                 div()
                     .id("db-qf-icon")
@@ -3107,8 +3122,15 @@ impl DatabasePane {
                     ),
             );
 
-        let mut left_mode_actions = div().flex().items_center().gap_1p5();
-        let mut right_actions = div().ml_auto().flex().items_center().gap_1p5();
+        let mut left_mode_actions = div()
+            .flex()
+            .items_center()
+            .gap(SPACING.inline);
+        let mut right_actions = div()
+            .ml_auto()
+            .flex()
+            .items_center()
+            .gap(SPACING.inline);
         if is_multi {
             let mode_col = col_key.clone();
             let cur_mode = match &active_filter {
@@ -3124,8 +3146,8 @@ impl DatabasePane {
                 let mc = mode_col.clone();
                 div()
                     .id(id)
-                    .px_1p5()
-                    .py(px(1.))
+                    .px(SPACING.inset_compact)
+                    .py(SPACING.inline_tight)
                     .rounded(px(4.))
                     .cursor_pointer()
                     .text_size(px((db_type.meta - 1.0).max(10.0)))
@@ -3171,7 +3193,7 @@ impl DatabasePane {
                 div()
                     .flex()
                     .items_center()
-                    .gap(px(2.))
+                    .gap(SPACING.inline_tight)
                     .child(mode_pill(
                         i18n_db::QF_ALL_MODE.get(),
                         MultiFilterMode::All,
@@ -3189,7 +3211,7 @@ impl DatabasePane {
             right_actions = right_actions.child(
                 div()
                     .id("db-qf-clear-col")
-                    .px_1()
+                    .px(SPACING.inline_tight)
                     .rounded(px(4.))
                     .cursor_pointer()
                     .text_size(px(db_type.meta))
@@ -3215,14 +3237,20 @@ impl DatabasePane {
         }
         header_row = header_row.child(left_mode_actions).child(right_actions);
 
-        let mut container = div().pt_1().px_1().flex().flex_col().gap_2().child(header_row);
+        let mut container = div()
+            .pt(SPACING.inline_tight)
+            .px(SPACING.inline_tight)
+            .flex()
+            .flex_col()
+            .gap(SPACING.inline)
+            .child(header_row);
 
         if is_multi || is_enum {
             let (candidates, has_empty) = self.collect_quick_filter_candidates(col_key);
             if candidates.len() > 8 {
                 container = container.child(
                     div()
-                        .px_1()
+                        .px(SPACING.inline_tight)
                         .child(DropdownSearchField::new(&self.quick_filter_search_input)),
                 );
             }
@@ -3233,7 +3261,7 @@ impl DatabasePane {
                 .overflow_y_scroll()
                 .flex()
                 .flex_col()
-                .gap_1();
+                    .gap(SPACING.inline_tight);
 
             let (selected_vals, include_empty, cur_mode) = match &active_filter {
                 Some(ColumnQuickFilter::Multi {
@@ -3299,12 +3327,12 @@ impl DatabasePane {
                             .id(SharedString::from(format!("db-qf-opt-{idx}")))
                             .w_full()
                             .h(px(28.))
-                            .px_2()
+                            .px(SPACING.inset_compact)
                             .rounded(px(5.))
                             .flex()
                             .items_center()
                             .justify_between()
-                            .gap_1()
+                            .gap(SPACING.inline_tight)
                             .cursor_pointer()
                             .hover(move |s| s.bg(hover_bg))
                             .on_click(cx.listener(move |this, _, _, cx| {
@@ -3343,7 +3371,7 @@ impl DatabasePane {
                                 div()
                                     .flex()
                                     .items_center()
-                                    .gap_2()
+                                    .gap(SPACING.inline)
                                     .min_w_0()
                                     .child(
                                         div()
@@ -3441,7 +3469,9 @@ impl DatabasePane {
                     );
                     if fold_progress > 0.0 && !matched_sub_exts.is_empty() {
                         let sub_count = matched_sub_exts.len();
-                        let natural_h = (sub_count as f32) * 26.0 + ((sub_count - 1) as f32) * 2.0;
+                        let natural_h = (sub_count as f32) * 26.0
+                            + ((sub_count - 1) as f32)
+                                * f32::from(SPACING.inline_tight);
                         let target_h = natural_h.min(140.0);
                         let mut sub_list = div()
                             .id("db-qf-others-sub-list")
@@ -3450,7 +3480,7 @@ impl DatabasePane {
                             .overflow_y_scroll()
                             .flex()
                             .flex_col()
-                            .gap(px(2.));
+                            .gap(SPACING.inline_tight);
                         for (sub_idx, ext) in matched_sub_exts.into_iter().enumerate() {
                             let ext_checked = selected_vals.contains("others")
                                 || selected_vals.contains(&ext);
@@ -3462,12 +3492,12 @@ impl DatabasePane {
                                     .id(SharedString::from(format!("db-qf-others-sub-{sub_idx}")))
                                     .w_full()
                                     .h(px(26.))
-                                    .pl(px(24.))
-                                    .pr_2()
+                                    .pl(SPACING.group)
+                                    .pr(SPACING.inset_compact)
                                     .rounded(px(5.))
                                     .flex()
                                     .items_center()
-                                    .gap_2()
+                                    .gap(SPACING.inline)
                                     .cursor_pointer()
                                     .hover(move |s| s.bg(hover_bg))
                                     .on_click(cx.listener(move |this, _, _, cx| {
@@ -3554,11 +3584,11 @@ impl DatabasePane {
                     div()
                         .id(SharedString::from(format!("db-qf-opt-{idx}")))
                         .h(px(28.))
-                        .px_2()
+                        .px(SPACING.inset_compact)
                         .rounded(px(5.))
                         .flex()
                         .items_center()
-                        .gap_2()
+                        .gap(SPACING.inline)
                         .cursor_pointer()
                         .hover(move |s| s.bg(hover_bg))
                         .on_click(cx.listener(move |this, _, _, cx| {
@@ -3666,11 +3696,11 @@ impl DatabasePane {
                     div()
                         .id("db-qf-opt-empty")
                         .h(px(28.))
-                        .px_2()
+                        .px(SPACING.inset_compact)
                         .rounded(px(5.))
                         .flex()
                         .items_center()
-                        .gap_2()
+                        .gap(SPACING.inline)
                         .cursor_pointer()
                         .hover(move |s| s.bg(hover_bg))
                         .on_click(cx.listener(move |this, _, _, cx| {
@@ -3790,10 +3820,10 @@ impl DatabasePane {
             };
             container = container.child(
                 div()
-                    .px_1()
+                    .px(SPACING.inline_tight)
                     .flex()
                     .items_center()
-                    .gap_1()
+                    .gap(SPACING.inline_tight)
                     .child(bool_btn(i18n_db::QF_BOOL_ALL.get(), None, "db-qf-bool-all"))
                     .child(bool_btn(
                         i18n_db::QF_BOOL_TRUE.get(),
@@ -3811,15 +3841,19 @@ impl DatabasePane {
                 Some(ColumnQuickFilter::Date(p)) => Some(p),
                 _ => None,
             };
-            let mut grid = div().px_1().flex().flex_wrap().gap_1();
+            let mut grid = div()
+                .px(SPACING.inline_tight)
+                .flex()
+                .flex_wrap()
+                .gap(SPACING.inline_tight);
             for &preset in DatePreset::ALL {
                 let selected = cur_preset == Some(preset);
                 let dc = col_key.clone();
                 grid = grid.child(
                     div()
                         .id(SharedString::from(format!("db-qf-date-{preset:?}")))
-                        .px_2()
-                        .py_1()
+                        .px(SPACING.inset_compact)
+                        .py(SPACING.inline_tight)
                         .rounded(px(5.))
                         .border_1()
                         .border_color(if selected { accent } else { subtle_border })
@@ -3849,10 +3883,10 @@ impl DatabasePane {
         } else if ty == PropertyType::Number {
             container = container.child(
                 div()
-                    .px_1()
+                    .px(SPACING.inline_tight)
                     .flex()
                     .items_center()
-                    .gap_1p5()
+                    .gap(SPACING.inline)
                     .child(div().flex_1().min_w_0().child(Input::new(&self.quick_filter_min_input)))
                     .child(div().text_size(px(db_type.meta)).text_color(muted).child("~"))
                     .child(div().flex_1().min_w_0().child(Input::new(&self.quick_filter_max_input))),
@@ -3860,7 +3894,7 @@ impl DatabasePane {
         } else {
             container = container.child(
                 div()
-                    .px_1()
+                    .px(SPACING.inline_tight)
                     .child(Input::new(&self.quick_filter_text_input)),
             );
         }

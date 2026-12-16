@@ -10,6 +10,7 @@ use super::{
 use crate::i18n::{common as common_i18n, preferences as p};
 use crate::model::{AiSettings, AppSettings, RagConfig, ToolExecutionView};
 use crate::theme::color as rgb;
+use crate::ui::SPACING;
 use gpui_kit::{assets::IconName, *};
 
 impl Preferences {
@@ -33,14 +34,14 @@ impl Preferences {
             div()
                 .id(id)
                 .h(px(34.))
-                .px_2p5()
+                .px(SPACING.inset)
                 .rounded(px(7.))
                 .border_1()
                 .border_color(palette.card_border())
                 .bg(palette.settings_card_bg())
                 .flex()
                 .items_center()
-                .gap_1p5()
+                .gap(SPACING.inline)
                 .flex_shrink_0()
                 .cursor_pointer()
                 .text_size(scale.base)
@@ -122,7 +123,7 @@ impl Preferences {
                     .w_full()
                     .flex()
                     .items_center()
-                    .gap_2()
+                    .gap(SPACING.inline)
                     .child(
                         div()
                             .flex_1()
@@ -356,12 +357,12 @@ impl Preferences {
                 div()
                     .flex()
                     .flex_col()
-                    .gap_2p5()
+                    .gap(SPACING.stack)
                     .child(
                         div()
                             .flex()
                             .items_center()
-                            .gap_2p5()
+                            .gap(SPACING.inline)
                             .child(
                                 div()
                                     .w(px(116.))
@@ -389,7 +390,7 @@ impl Preferences {
                         div()
                             .flex()
                             .items_center()
-                            .gap_2p5()
+                            .gap(SPACING.inline)
                             .child(
                                 div()
                                     .w(px(116.))
@@ -419,7 +420,7 @@ impl Preferences {
         div()
             .flex()
             .flex_col()
-            .gap_7()
+            .gap(SPACING.section)
             .child(settings_section(
                 p::AI_SERVICE_TITLE.get(),
                 Some(p::AI_SERVICE_DESC.get()),

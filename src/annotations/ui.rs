@@ -2,6 +2,7 @@
 
 use super::HIGHLIGHT_COLORS;
 use crate::theme::Palette;
+use crate::ui::SPACING;
 use gpui_kit::{
     base::{
         input::{Textarea, TextareaState},
@@ -101,7 +102,7 @@ pub fn color_dot(color_name: &str, palette: Palette) -> Div {
         0x00000018
     });
     div()
-        .mt(px(4.))
+        .mt(SPACING.inline_tight)
         .size(px(10.))
         .rounded_full()
         .flex_shrink_0()
@@ -156,7 +157,7 @@ pub fn drawer_row(
         .flex_shrink_0()
         .min_w_0()
         .overflow_hidden()
-        .gap(px(9.))
+        .gap(SPACING.inline)
         .cursor_pointer()
         .hover(move |s| s.bg(hover_bg))
 }

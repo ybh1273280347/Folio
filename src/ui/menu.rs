@@ -22,6 +22,7 @@ use gpui_kit::{
     prelude::FluentBuilder,
     *,
 };
+use super::SPACING;
 
 const CONTEXT: &str = "FolioMenu";
 
@@ -364,13 +365,13 @@ impl Render for FolioMenu {
                 FolioMenuItem::Separator => div()
                     .w_full()
                     .h(px(1.))
-                    .my(px(4.))
+                    .my(SPACING.inline_tight)
                     .bg(divider_color)
                     .into_any_element(),
                 FolioMenuItem::Label(text) => div()
-                    .px(px(8.))
-                    .pt(px(5.))
-                    .pb(px(2.))
+                    .px(SPACING.inline)
+                    .pt(SPACING.inline_tight)
+                    .pb(SPACING.inline_tight)
                     .text_size(px(10.5))
                     .font_medium()
                     .text_color(muted_color)
@@ -404,7 +405,7 @@ impl Render for FolioMenu {
                     let binding_el = if let Some(shortcut) = &entry.shortcut {
                         Some(
                             div()
-                                .ml_3()
+                                .ml(SPACING.stack)
                                 .flex_shrink_0()
                                 .text_size(px(11.))
                                 .text_color(muted_color)
@@ -421,7 +422,7 @@ impl Render for FolioMenu {
                             .or_else(|| Kbd::binding_for_action(action.as_ref(), None, window));
                         kbd.map(|kbd| {
                             div()
-                                .ml_3()
+                                .ml(SPACING.stack)
                                 .flex_shrink_0()
                                 .text_size(px(11.))
                                 .text_color(muted_color)
@@ -435,12 +436,12 @@ impl Render for FolioMenu {
                     div()
                         .id(("folio-menu-item", ix))
                         .h(px(26.))
-                        .px(px(8.))
+                        .px(SPACING.inset_compact)
                         .rounded(px(6.))
                         .flex()
                         .items_center()
                         .justify_between()
-                        .gap(px(8.))
+                        .gap(SPACING.inline)
                         .text_size(px(12.))
                         .text_color(if disabled {
                             muted_color
@@ -481,7 +482,7 @@ impl Render for FolioMenu {
                                 .min_w_0()
                                 .flex()
                                 .items_center()
-                                .gap(px(8.))
+                                .gap(SPACING.inline)
                                 .when(has_icons, |left| {
                                     left.child(
                                         div()
@@ -509,7 +510,7 @@ impl Render for FolioMenu {
                                     .flex_shrink_0()
                                     .flex()
                                     .items_center()
-                                    .gap_1()
+                                    .gap(SPACING.inline_tight)
                                     .children(binding_el)
                                     .when(checked, |right| {
                                         right.child(
@@ -526,12 +527,12 @@ impl Render for FolioMenu {
 
         let list = div()
             .id("folio-menu-items")
-            .p(px(4.))
+            .p(SPACING.inline_tight)
             .min_w(self.min_width)
             .max_w(px(340.))
             .flex()
             .flex_col()
-            .gap(px(1.))
+            .gap(SPACING.none)
             .when(scrollable, |el| {
                 el.max_h(max_h)
                     .overflow_y_scroll()

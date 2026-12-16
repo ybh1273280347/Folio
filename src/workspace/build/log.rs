@@ -1,5 +1,6 @@
 //! Read-only foreground build output with selection and clipboard copy.
 use crate::theme::color as rgb;
+use crate::ui::SPACING;
 use gpui_kit::{assets::IconName, component::text::TextView, *};
 
 pub(super) fn panel(
@@ -25,13 +26,13 @@ pub(super) fn panel(
                 .flex_shrink_0()
                 .items_center()
                 .justify_between()
-                .px_3()
-                .py_2()
+                .px(SPACING.inset)
+                .py(SPACING.stack_tight)
                 .child(crate::i18n::media::BUILD_LOG_TITLE.get())
                 .child(
                     div()
                         .flex()
-                        .gap_2()
+                        .gap(SPACING.inline)
                         .child(
                             crate::ui::button_secondary("copy-build-log", crate::i18n::media::BUILD_LOG_COPY_ALL.get()).on_click(
                                 move |_, _, cx| {
@@ -51,7 +52,7 @@ pub(super) fn panel(
                 .min_w_0()
                 .min_h_0()
                 .overflow_y_scroll()
-                .p_3()
+                .p(SPACING.inset)
                 .child(
                     TextView::markdown("build-log-text", format!("````text\n{logs}\n````"))
                         .selectable(true),

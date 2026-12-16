@@ -29,6 +29,7 @@ use sha2::{Digest, Sha256};
 
 use crate::http::{self, RequestOptions};
 use crate::theme::color as rgb;
+use crate::ui::SPACING;
 
 const MAX_HTML_BYTES: usize = 256 * 1024;
 const MAX_IMAGE_BYTES: usize = 5 * 1024 * 1024;
@@ -1496,19 +1497,19 @@ impl BookmarkRenderer {
         let left_col = div()
             .flex_1()
             .min_w_0()
-            .px(px(14.))
-            .py(px(12.))
+            .px(SPACING.inset_surface)
+            .py(SPACING.stack)
             .flex()
             .flex_col()
             .justify_between()
-            .gap(px(5.))
+            .gap(SPACING.inline)
             .child(
                 div()
                     .w_full()
                     .min_w_0()
                     .flex()
                     .flex_col()
-                    .gap(px(4.))
+                    .gap(SPACING.inline_tight)
                     .child(
                         div()
                             .w_full()
@@ -1537,7 +1538,7 @@ impl BookmarkRenderer {
                     .min_w_0()
                     .flex()
                     .items_center()
-                    .gap(px(6.))
+                    .gap(SPACING.inline)
                     .child(favicon_el)
                     .child(
                         div()
@@ -1562,7 +1563,7 @@ impl BookmarkRenderer {
             div()
                 .w(cover_w)
                 .h_full()
-                .p(px(4.))
+                .p(SPACING.inline_tight)
                 .flex_shrink_0()
                 .overflow_hidden()
                 .bg(rgb(palette.hover).opacity(0.28))
@@ -1590,9 +1591,9 @@ impl BookmarkRenderer {
                 .right(px(6.))
                 .flex()
                 .items_center()
-                .gap(px(2.))
-                .px(px(3.))
-                .py(px(2.))
+                .gap(SPACING.inline_tight)
+                .px(SPACING.inline_tight)
+                .py(SPACING.inline_tight)
                 .rounded(px(6.))
                 .bg(rgb(palette.surface).opacity(0.92))
                 .border_1()

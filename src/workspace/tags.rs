@@ -8,7 +8,10 @@ use gpui_kit::{
 };
 use std::{io, path::{Path, PathBuf}};
 use crate::tags::{self, Change, Snapshot, Store};
-use crate::ui::{FolioContextMenuExt, FolioDropdownMenuExt, FolioMenu, FolioMenuItem, TAG_COLORS as COLORS};
+use crate::ui::{
+    FolioContextMenuExt, FolioDropdownMenuExt, FolioMenu, FolioMenuItem, SPACING,
+    TAG_COLORS as COLORS,
+};
 use gpui_kit::component::tooltip::Tooltip;
 use std::collections::HashMap;
 
@@ -935,12 +938,11 @@ impl Workspace {
                 .flex()
                 .items_center()
                 .justify_between()
-                .gap_1p5()
-                .mx_2()
-                .mb_1()
-                .pl_2()
-                .pr_1()
-                .py(px(3.))
+                .gap(SPACING.inline)
+                .mx(SPACING.inline)
+                .mb(SPACING.inline_tight)
+                .px(SPACING.inset_compact)
+                .py(SPACING.inline_tight)
                 .rounded(px(6.))
                 .border_1()
                 .border_color(palette.card_border())
@@ -951,7 +953,7 @@ impl Workspace {
                         .flex()
                         .flex_wrap()
                         .items_center()
-                        .gap_1()
+                        .gap(SPACING.inline_tight)
                         .flex_1()
                         .min_w_0()
                         .child(
@@ -968,11 +970,10 @@ impl Workspace {
                                 .id(SharedString::from(format!("active-tag-filter-{}", tag.id)))
                                 .flex()
                                 .items_center()
-                                .gap_0p5()
+                                .gap(SPACING.inline_tight)
                                 .max_w(px(140.))
-                                .pl_1p5()
-                                .pr_1()
-                                .py(px(1.))
+                                .px(SPACING.inset_compact)
+                                .py(SPACING.inline_tight)
                                 .rounded_full()
                                 .bg(rgb(bg))
                                 .text_color(rgb(fg))
@@ -1042,7 +1043,7 @@ impl Workspace {
             .id(SharedString::from(format!("file-tags-{path}")))
             .flex()
             .items_center()
-            .gap_1()
+            .gap(SPACING.inline_tight)
             .flex_shrink_0()
             .text_xs();
         for tag in tags.iter().take(limit) {
@@ -1054,7 +1055,7 @@ impl Workspace {
                     .id(SharedString::from(id.clone()))
                     .cursor_pointer()
                     .max_w(px(max_chip_width))
-                    .px_1p5()
+                    .px(SPACING.inset_compact)
                     .rounded(px(8.))
                     .bg(rgb(bg))
                     .text_color(rgb(fg))
@@ -1075,7 +1076,7 @@ impl Workspace {
             chips = chips.child(
                 div()
                     .id("more-tags")
-                    .px_1()
+                    .px(SPACING.inset_compact)
                     .cursor_pointer()
                     .rounded(px(6.))
                     .bg(gpui_kit::rgb(palette.hover))
@@ -1137,10 +1138,10 @@ impl Workspace {
         let mut panel = div()
             .flex()
             .flex_col()
-            .mx_2()
-            .mb_2()
-            .p_2()
-            .gap_1p5()
+            .mx(SPACING.inline)
+            .mb(SPACING.inline)
+            .p(SPACING.inset)
+            .gap(SPACING.stack)
             .min_w_0()
             .border_1()
             .border_color(palette.card_border())
@@ -1148,10 +1149,10 @@ impl Workspace {
             .bg(palette.elevated_surface())
             .when(editing, |panel| {
                 panel
-                    .mx_0()
-                    .mb_0()
-                    .p_5()
-                    .gap_2p5()
+                    .mx(SPACING.none)
+                    .mb(SPACING.none)
+                    .p(SPACING.group)
+                    .gap(SPACING.stack)
                     .rounded(px(12.))
                     .shadow(palette.modal_shadow())
             })
@@ -1159,7 +1160,7 @@ impl Workspace {
                 div()
                     .flex()
                     .items_center()
-                    .gap_1()
+                    .gap(SPACING.inline_tight)
                     .text_xs()
                     .when(in_detail, |row| {
                         row.child(
@@ -1173,7 +1174,7 @@ impl Workspace {
                         div()
                             .flex()
                             .items_center()
-                            .gap_1p5()
+                            .gap(SPACING.inline)
                             .flex_1()
                             .min_w_0()
                             .child(
@@ -1332,7 +1333,7 @@ impl Workspace {
         let chips_box = div()
             .w_full()
             .min_h(px(36.))
-            .p_2()
+            .p(SPACING.inset_compact)
             .rounded(px(8.))
             .bg(gpui_kit::rgb(palette.background))
             .border_1()
@@ -1340,7 +1341,7 @@ impl Workspace {
             .flex()
             .flex_wrap()
             .items_center()
-            .gap_1p5()
+            .gap(SPACING.inline)
             .when(assigned_tags.is_empty(), |box_el| {
                 box_el.child(
                     div()
@@ -1363,9 +1364,9 @@ impl Workspace {
                     .id(SharedString::from(format!("assigned-chip-{}", tag.id)))
                     .flex()
                     .items_center()
-                    .gap_1()
-                    .px_2()
-                    .py(px(2.))
+                    .gap(SPACING.inline_tight)
+                    .px(SPACING.inset_compact)
+                    .py(SPACING.inline_tight)
                     .rounded_full()
                     .bg(rgb(bg))
                     .text_color(rgb(fg))
@@ -1422,12 +1423,12 @@ impl Workspace {
             .overflow_y_scroll()
             .flex()
             .flex_col()
-            .gap_0p5()
+            .gap(SPACING.inline_tight)
             .when(candidates.is_empty(), |list| {
                 list.child(
                     div()
-                        .px_2()
-                        .py_2()
+                        .px(SPACING.inset_compact)
+                        .py(SPACING.inset_compact)
                         .text_xs()
                         .text_color(gpui_kit::rgb(palette.muted))
                         .child(crate::i18n::tags::NO_MATCHING_TAGS.get()),
@@ -1439,9 +1440,9 @@ impl Workspace {
                     .id(SharedString::from(format!("tag-edit-cand-{ix}")))
                     .flex()
                     .items_center()
-                    .gap_2()
-                    .px_2()
-                    .py_1()
+                    .gap(SPACING.inline)
+                    .px(SPACING.inset_compact)
+                    .py(SPACING.inline_tight)
                     .rounded(px(6.))
                     .cursor_pointer()
                     .text_xs()
@@ -1489,8 +1490,8 @@ impl Workspace {
                         let fully_assigned = count == total;
                         row.child(
                             div()
-                                .px_2()
-                                .py(px(1.5))
+                                .px(SPACING.inset_compact)
+                                .py(SPACING.inline_tight)
                                 .rounded_full()
                                 .bg(rgb(bg))
                                 .text_color(rgb(fg))
@@ -1540,10 +1541,10 @@ impl Workspace {
         div()
             .id(id)
             .h(px(26.))
-            .px_1()
+            .px(SPACING.inline_tight)
             .flex()
             .items_center()
-            .gap_1()
+            .gap(SPACING.inline_tight)
             .child(
                 div().flex_1().min_w_0().child(
                     crate::ui::TextField::new(input)
@@ -1577,7 +1578,7 @@ impl Workspace {
             div()
                 .flex()
                 .flex_col()
-                .gap_1()
+                .gap(SPACING.inline_tight)
                 .child(Self::inline_tag_input_row(
                     "tag-creating-row".into(),
                     &self.tags.input,
@@ -1598,8 +1599,8 @@ impl Workspace {
                         },
                         cx,
                     )
-                    .px_1()
-                    .pb_0p5(),
+                    .px(SPACING.inline_tight)
+                    .pb(SPACING.inline_tight),
                 )
         });
 
@@ -1611,9 +1612,9 @@ impl Workspace {
                 .id("empty-new-tag-btn")
                 .flex()
                 .items_center()
-                .gap_1p5()
-                .px_1p5()
-                .py_1p5()
+                .gap(SPACING.inline)
+                .px(SPACING.inset_compact)
+                .py(SPACING.inset_compact)
                 .rounded(px(6.))
                 .cursor_pointer()
                 .text_xs()
@@ -1636,7 +1637,7 @@ impl Workspace {
                     .overflow_y_scroll()
                     .flex()
                     .flex_col()
-                    .gap_0p5()
+                    .gap(SPACING.inline_tight)
                     .children(
                         self.tags
                             .snapshot
@@ -1648,8 +1649,8 @@ impl Workspace {
                     .when(!self.tags.snapshot.missing.is_empty(), |list| {
                         list.child(
                             div()
-                                .px_1()
-                                .pt_2()
+                                .px(SPACING.inline_tight)
+                                .pt(SPACING.stack_tight)
                                 .text_xs()
                                 .text_color(gpui_kit::rgb(palette.muted))
                                 .child(crate::i18n::tags::PENDING_RELINK.get()),
@@ -1666,7 +1667,7 @@ impl Workspace {
                                         .id(SharedString::from(format!("missing-{id}")))
                                         .flex()
                                         .items_center()
-                                        .gap_1()
+                                        .gap(SPACING.inline_tight)
                                         .tooltip(move |window, cx| {
                                             Tooltip::new(title.clone()).build(window, cx)
                                         })
@@ -1674,7 +1675,7 @@ impl Workspace {
                                             div()
                                                 .flex_1()
                                                 .min_w_0()
-                                                .px_1()
+                                                .px(SPACING.inline_tight)
                                                 .text_ellipsis()
                                                 .text_xs()
                                                 .text_color(gpui_kit::rgb(palette.text))
@@ -1817,10 +1818,10 @@ impl Workspace {
             .group(row_group)
             .flex()
             .items_center()
-            .gap_1()
+            .gap(SPACING.inline_tight)
             .min_w_0()
             .h(px(26.))
-            .px_1()
+            .px(SPACING.inline_tight)
             .rounded(px(6.))
             .when(active_filter, |row| row.bg(gpui_kit::rgb(palette.selection)))
             .when(!active_filter, |row| {
@@ -1836,7 +1837,7 @@ impl Workspace {
                     .min_w_0()
                     .flex()
                     .items_center()
-                    .gap_1p5()
+                    .gap(SPACING.inline)
                     .cursor_pointer()
                     .tooltip(move |window, cx| Tooltip::new(title.clone()).build(window, cx))
                     .on_click(cx.listener(move |app, _, _, cx| {
@@ -1845,8 +1846,8 @@ impl Workspace {
                     .child(
                         div()
                             .max_w(px(150.))
-                            .px_2()
-                            .py(px(1.5))
+                            .px(SPACING.inset_compact)
+                            .py(SPACING.inline_tight)
                             .rounded_full()
                             .bg(rgb(bg))
                             .text_color(rgb(fg))
@@ -1891,13 +1892,13 @@ impl Workspace {
             },
             cx,
         )
-        .px_2()
-        .py_1();
+        .px(SPACING.inset_compact)
+        .py(SPACING.inline_tight);
 
         div()
             .flex()
             .flex_col()
-            .gap_0p5()
+            .gap(SPACING.inline_tight)
             .child(row)
             .child(swatches)
             .into_any_element()
@@ -1913,7 +1914,7 @@ impl Workspace {
             .flex()
             .items_center()
             .flex_shrink_0()
-            .gap_1p5()
+            .gap(SPACING.inline)
             .children(COLORS.iter().enumerate().map(|(color, &(title, swatch_bg, swatch_fg))| {
                 let on_select = on_select.clone();
                 let color = color as u8;

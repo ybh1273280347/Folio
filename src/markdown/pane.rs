@@ -14,7 +14,7 @@ use crate::annotations::{self, AnnotationItem, HIGHLIGHT_COLORS};
 use crate::files::{ProjectFile, line_byte_range, nonspace_char_count};
 use crate::model::AppSettings;
 use comrak::{Arena, Options, nodes::NodeValue, parse_document};
-use crate::ui::FolioContextMenuExt;
+use crate::ui::{FolioContextMenuExt, SPACING};
 use gpui_kit::{
     assets::IconName,
     base::{HandleEdge, Scrollbar, ScrollbarMode, StyledExt, resize_handle, text::MarkdownExtensions},
@@ -3247,10 +3247,14 @@ impl MarkdownPane {
         let width = px(320.);
         let height = if session.error.is_some() { px(142.) } else { px(124.) };
         let rel_left = (session.anchor_bounds.left() - pane_origin.x)
-            .clamp(px(12.), (pane_size.width - width - px(12.)).max(px(12.)));
-        let below_top = session.anchor_bounds.bottom() - pane_origin.y + px(8.);
-        let above_top = (session.anchor_bounds.top() - pane_origin.y - height - px(8.)).max(px(12.));
-        let rel_top = if below_top + height + px(12.) <= pane_size.height {
+            .clamp(
+                SPACING.inset,
+                (pane_size.width - width - SPACING.inset).max(SPACING.inset),
+            );
+        let below_top = session.anchor_bounds.bottom() - pane_origin.y + SPACING.inline;
+        let above_top = (session.anchor_bounds.top() - pane_origin.y - height - SPACING.inline)
+            .max(SPACING.inset);
+        let rel_top = if below_top + height + SPACING.inset <= pane_size.height {
             below_top
         } else {
             above_top
@@ -3263,7 +3267,7 @@ impl MarkdownPane {
                 .left(rel_left)
                 .top(rel_top)
                 .w(width)
-                .p(px(12.))
+                .p(SPACING.inset)
                 .rounded(px(10.))
                 .bg(rgb(palette.surface))
                 .border_1()
@@ -3271,7 +3275,7 @@ impl MarkdownPane {
                 .shadow_lg()
                 .flex()
                 .flex_col()
-                .gap(px(8.))
+                .gap(SPACING.inline)
                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                 .on_key_down(cx.listener(|pane, ev: &KeyDownEvent, window, cx| {
                     if ev.keystroke.key == "escape" {
@@ -3329,10 +3333,14 @@ impl MarkdownPane {
         let width = px(320.);
         let height = if session.error.is_some() { px(142.) } else { px(124.) };
         let rel_left = (session.anchor_bounds.left() - pane_origin.x)
-            .clamp(px(12.), (pane_size.width - width - px(12.)).max(px(12.)));
-        let below_top = session.anchor_bounds.bottom() - pane_origin.y + px(8.);
-        let above_top = (session.anchor_bounds.top() - pane_origin.y - height - px(8.)).max(px(12.));
-        let rel_top = if below_top + height + px(12.) <= pane_size.height {
+            .clamp(
+                SPACING.inset,
+                (pane_size.width - width - SPACING.inset).max(SPACING.inset),
+            );
+        let below_top = session.anchor_bounds.bottom() - pane_origin.y + SPACING.inline;
+        let above_top = (session.anchor_bounds.top() - pane_origin.y - height - SPACING.inline)
+            .max(SPACING.inset);
+        let rel_top = if below_top + height + SPACING.inset <= pane_size.height {
             below_top
         } else {
             above_top
@@ -3345,7 +3353,7 @@ impl MarkdownPane {
                 .left(rel_left)
                 .top(rel_top)
                 .w(width)
-                .p(px(12.))
+                .p(SPACING.inset)
                 .rounded(px(10.))
                 .bg(rgb(palette.surface))
                 .border_1()
@@ -3353,7 +3361,7 @@ impl MarkdownPane {
                 .shadow_lg()
                 .flex()
                 .flex_col()
-                .gap(px(8.))
+                .gap(SPACING.inline)
                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                 .on_key_down(cx.listener(|pane, ev: &KeyDownEvent, window, cx| {
                     if ev.keystroke.key == "escape" {
@@ -4760,7 +4768,13 @@ impl MarkdownPane {
         };
 
         let divider_color = palette.divider();
-        let sep = move || div().w(px(1.)).h(px(16.)).mx_0p5().bg(divider_color);
+        let sep = move || {
+            div()
+                .w(px(1.))
+                .h(px(16.))
+                .mx(SPACING.inline_tight)
+                .bg(divider_color)
+        };
 
         let active_hl_rgb = HIGHLIGHT_COLORS
             .iter()
@@ -4771,7 +4785,7 @@ impl MarkdownPane {
         let pill = div()
             .id("md-floating-toolbar")
             .h(px(38.))
-            .px_2()
+            .px(SPACING.inset_compact)
             .rounded(px(19.))
             .bg(palette.elevated_surface())
             .border_1()
@@ -4779,7 +4793,7 @@ impl MarkdownPane {
             .shadow(palette.popover_shadow())
             .flex()
             .items_center()
-            .gap_0p5()
+            .gap(SPACING.inline_tight)
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             // 1. B / S / I / U / <>
             .child(tool_btn(
@@ -5027,7 +5041,7 @@ impl MarkdownPane {
             .top(rel_y)
             .flex()
             .flex_col()
-            .gap_1p5()
+            .gap(SPACING.inline)
             .child(crate::ui::popover_enter(
                 pill,
                 ("md-floating-toolbar-enter", self.toolbar_generation),
@@ -5143,8 +5157,8 @@ impl MarkdownPane {
             stack = stack.child(crate::ui::popover_enter(
                 div()
                     .w(px(284.))
-                    .px_3()
-                    .py_2p5()
+                    .px(SPACING.inset)
+                    .py(SPACING.stack)
                     .rounded(px(10.))
                     .bg(palette.elevated_surface())
                     .border_1()
@@ -5152,7 +5166,7 @@ impl MarkdownPane {
                     .shadow(palette.popover_shadow())
                     .flex()
                     .flex_col()
-                    .gap_2()
+                    .gap(SPACING.inline)
                     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                     // Section 1: Text Foreground Color
                     .child(
@@ -5164,7 +5178,7 @@ impl MarkdownPane {
                                 div()
                                     .flex()
                                     .items_center()
-                                    .gap_1p5()
+                                    .gap(SPACING.inline)
                                     .child(
                                         div()
                                             .text_xs()
@@ -5187,13 +5201,13 @@ impl MarkdownPane {
                                 div()
                                     .flex()
                                     .items_center()
-                                    .gap_1()
+                                    .gap(SPACING.inline_tight)
                                     .when(self.color_preset_editing, |el| {
                                         el.child(
                                             div()
                                                 .id("md-tc-reset")
-                                                .px_1p5()
-                                                .py_0p5()
+                                                .px(SPACING.inset_compact)
+                                                .py(SPACING.inline_tight)
                                                 .rounded(px(4.))
                                                 .text_xs()
                                                 .text_color(rgb(0x57606a))
@@ -5209,8 +5223,8 @@ impl MarkdownPane {
                                     .child(
                                         div()
                                             .id("md-tc-edit-toggle")
-                                            .px_1p5()
-                                            .py_0p5()
+                                            .px(SPACING.inset_compact)
+                                            .py(SPACING.inline_tight)
                                             .rounded(px(4.))
                                             .text_xs()
                                             .text_color(if self.color_preset_editing {
@@ -5238,8 +5252,8 @@ impl MarkdownPane {
                                     .child(
                                         div()
                                             .id("md-tc-clear")
-                                            .px_1p5()
-                                            .py_0p5()
+                                            .px(SPACING.inset_compact)
+                                            .py(SPACING.inline_tight)
                                             .rounded(px(4.))
                                             .text_xs()
                                             .text_color(rgb(0x57606a))
@@ -5259,7 +5273,7 @@ impl MarkdownPane {
                             .flex()
                             .flex_wrap()
                             .items_center()
-                            .gap_1p5()
+                            .gap(SPACING.inline)
                             .children(text_swatches)
                             .when(!at_limit, |el| {
                                 el.child(
@@ -5303,13 +5317,13 @@ impl MarkdownPane {
                             div()
                                 .flex()
                                 .flex_col()
-                                .gap_1()
-                                .pt_1()
+                                .gap(SPACING.inline_tight)
+                                .pt(SPACING.inline_tight)
                                 .child(
                                     div()
                                         .flex()
                                         .items_center()
-                                        .gap_1p5()
+                                        .gap(SPACING.inline)
                                         .child(
                                             div()
                                                 .w(px(18.))
@@ -5402,8 +5416,8 @@ impl MarkdownPane {
                             .child(
                                 div()
                                     .id("md-hl-clear")
-                                    .px_1p5()
-                                    .py_0p5()
+                                    .px(SPACING.inset_compact)
+                                    .py(SPACING.inline_tight)
                                     .rounded(px(4.))
                                     .text_xs()
                                     .text_color(rgb(0x57606a))
@@ -5421,7 +5435,7 @@ impl MarkdownPane {
                         div()
                             .flex()
                             .items_center()
-                            .gap_1p5()
+                            .gap(SPACING.inline)
                             .children(hl_swatches),
                     ),
                 "md-color-picker-pop",
@@ -5453,9 +5467,12 @@ impl MarkdownPane {
         let is_wikilink = matches!(menu, QuickInsertMenu::WikiLink { .. });
         let menu_w = if is_wikilink { px(336.) } else { px(288.) };
         let rel_x = (caret.origin.x - pane_origin.x)
-            .max(px(16.))
-            .min((pane_size.width - menu_w - px(16.)).max(px(16.)));
-        let below_y = caret.bottom() - pane_origin.y + px(6.);
+            .max(SPACING.inset_surface)
+            .min(
+                (pane_size.width - menu_w - SPACING.inset_surface)
+                    .max(SPACING.inset_surface),
+            );
+        let below_y = caret.bottom() - pane_origin.y + SPACING.stack_tight;
 
         let (header_label, rows): (Option<String>, Vec<AnyElement>) = match menu {
             QuickInsertMenu::Slash {
@@ -5476,9 +5493,9 @@ impl MarkdownPane {
                 let mut rows: Vec<AnyElement> = Vec::with_capacity(items.len() + 6);
                 let section_label = move |label: &'static str| -> AnyElement {
                     div()
-                        .px_2p5()
-                        .pt_1()
-                        .pb_0p5()
+                        .px(SPACING.inset)
+                        .pt(SPACING.inline_tight)
+                        .pb(SPACING.inline_tight)
                         .text_size(px(11.))
                         .text_color(muted_fg)
                         .child(label)
@@ -5486,8 +5503,8 @@ impl MarkdownPane {
                 };
                 let section_divider = move || -> AnyElement {
                     div()
-                        .my_1()
-                        .mx_1p5()
+                        .my(SPACING.inline_tight)
+                        .mx(SPACING.inline)
                         .h(px(1.))
                         .bg(divider_bg)
                         .into_any_element()
@@ -5516,7 +5533,7 @@ impl MarkdownPane {
                             .flex()
                             .items_center()
                             .justify_between()
-                            .px_2p5()
+                            .px(SPACING.inset)
                             .h(px(36.))
                             .rounded(px(8.))
                             .cursor_pointer()
@@ -5531,7 +5548,7 @@ impl MarkdownPane {
                                 div()
                                     .flex()
                                     .items_center()
-                                    .gap_2p5()
+                                    .gap(SPACING.inline)
                                     .child(
                                         div()
                                             .w(px(20.))
@@ -5580,8 +5597,8 @@ impl MarkdownPane {
                                         .text_size(px(11.))
                                         .font_family("Consolas")
                                         .min_w(px(24.))
-                                        .px_2()
-                                        .py_0p5()
+                                        .px(SPACING.inset_compact)
+                                        .py(SPACING.inline_tight)
                                         .rounded_full()
                                         .flex()
                                         .items_center()
@@ -5620,8 +5637,8 @@ impl MarkdownPane {
                             .flex()
                             .items_center()
                             .justify_between()
-                            .gap_2()
-                            .px_2p5()
+                            .gap(SPACING.inline)
+                            .px(SPACING.inset)
                             .h(px(36.))
                             .rounded(px(8.))
                             .cursor_pointer()
@@ -5636,7 +5653,7 @@ impl MarkdownPane {
                                 div()
                                     .flex()
                                     .items_center()
-                                    .gap_2()
+                                    .gap(SPACING.inline)
                                     .flex_1()
                                     .min_w_0()
                                     .child(
@@ -5674,8 +5691,8 @@ impl MarkdownPane {
                                         .overflow_hidden()
                                         .text_ellipsis()
                                         .text_size(px(11.))
-                                        .px_1p5()
-                                        .py_0p5()
+                                        .px(SPACING.inset_compact)
+                                        .py(SPACING.inline_tight)
                                         .rounded(px(4.))
                                         .bg(if selected { pressed_bg } else { hover_bg })
                                         .text_color(if selected { text_fg } else { muted_fg })
@@ -5697,27 +5714,27 @@ impl MarkdownPane {
         let menu_h = px((item_count.min(8) as f32) * 38. + header_h);
         let rel_y = if below_y + menu_h > pane_size.height && caret.origin.y - pane_origin.y > menu_h
         {
-            caret.origin.y - pane_origin.y - menu_h - px(6.)
+            caret.origin.y - pane_origin.y - menu_h - SPACING.stack_tight
         } else {
             below_y
         };
 
         let slash_card = crate::ui::popover_card("md-slash-menu")
             .w(menu_w)
-            .p_1p5()
+            .p(SPACING.stack_tight)
             .rounded(px(12.))
             .flex()
             .flex_col()
-            .gap_1()
+            .gap(SPACING.inline_tight)
             .on_hover(cx.listener(|pane, hovered: &bool, _, _| {
                 pane.slash_menu_hovered = *hovered;
             }))
             .when_some(header_label, |el, label| {
                 el.child(
                     div()
-                        .px_2p5()
-                        .pt_1()
-                        .pb_1p5()
+                        .px(SPACING.inset)
+                        .pt(SPACING.inline_tight)
+                        .pb(SPACING.inline)
                         .border_b_1()
                         .border_color(divider_bg)
                         .text_size(px(11.))
@@ -5733,7 +5750,7 @@ impl MarkdownPane {
                         div()
                             .id("slash-menu-items")
                             .max_h(px(320.))
-                            .pr(px(6.))
+                            .pr(SPACING.stack_tight)
                             .overflow_y_scroll()
                             .track_scroll(&self.slash_scroll)
                             .on_scroll(cx.listener(|_, _: &ScrollEvent, _, cx| {
@@ -5741,7 +5758,7 @@ impl MarkdownPane {
                             }))
                             .flex()
                             .flex_col()
-                            .gap_0p5()
+                            .gap(SPACING.inline_tight)
                             .children(rows),
                     )
                     .child(
@@ -5902,11 +5919,11 @@ impl MarkdownPane {
             .left(rel_x)
             .top(rel_y)
             .h(px(24.))
-            .px_1()
+            .px(SPACING.inline_tight)
             .rounded(px(5.))
             .flex()
             .items_center()
-            .gap_0p5()
+            .gap(SPACING.inline_tight)
             .cursor(if is_footnote {
                 CursorStyle::PointingHand
             } else {
@@ -5952,11 +5969,11 @@ impl MarkdownPane {
             let owning_columns = editor.columns_of_block(target_id).map(|(cols, _)| cols);
             let turn_open = can_turn && self.block_menu_turn_open;
             let button_size = px(30.);
-            let card_padding = px(4.);
-            let row_gap = px(2.);
+            let card_padding = SPACING.inline_tight;
+            let row_gap = SPACING.inline_tight;
             let primary_w = button_size + card_padding * 2. + px(2.);
             let submenu_w = px(228.);
-            let gap_w = px(6.);
+            let gap_w = SPACING.inline;
             let extra_buttons = u8::from(can_turn)
                 + 2 * u8::from(is_list_item)
                 + 2 * u8::from(owning_columns.is_some());
@@ -5964,15 +5981,22 @@ impl MarkdownPane {
             let below_y = rel_y + px(26.);
             let primary_y = menu.indent_y.map_or_else(
                 || {
-                    if below_y + primary_h <= pane_size.height - px(8.) {
+                    if below_y + primary_h <= pane_size.height - SPACING.inline {
                         below_y
                     } else {
-                        (rel_y - primary_h - px(4.)).max(px(8.))
+                        (rel_y - primary_h - SPACING.inline_tight).max(SPACING.inline)
                     }
                 },
-                |y| y.min((pane_size.height - primary_h - px(8.)).max(px(8.))),
+                |y| {
+                    y.min(
+                        (pane_size.height - primary_h - SPACING.inline)
+                            .max(SPACING.inline),
+                    )
+                },
             );
-            let menu_x = rel_x.min((pane_size.width - primary_w - px(12.)).max(px(8.)));
+            let menu_x = rel_x.min(
+                (pane_size.width - primary_w - SPACING.inset).max(SPACING.inline),
+            );
 
             let mut primary_card = crate::ui::popover_card("md-block-action-menu")
                 .w(primary_w)
@@ -6320,7 +6344,7 @@ impl MarkdownPane {
                         .flex()
                         .items_center()
                         .justify_between()
-                        .px_2p5()
+                        .px(SPACING.inset)
                         .h(px(34.))
                         .rounded(px(8.))
                         .cursor_pointer()
@@ -6335,7 +6359,7 @@ impl MarkdownPane {
                             div()
                                 .flex()
                                 .items_center()
-                                .gap_2p5()
+                                .gap(SPACING.inline)
                                 .child(
                                     div()
                                         .w(px(20.))
@@ -6364,8 +6388,8 @@ impl MarkdownPane {
                                 .text_size(px(11.))
                                 .font_family("Consolas")
                                 .min_w(px(24.))
-                                .px_2()
-                                .py_0p5()
+                                    .px(SPACING.inset_compact)
+                                    .py(SPACING.inline_tight)
                                 .rounded_full()
                                 .flex()
                                 .items_center()
@@ -6389,7 +6413,7 @@ impl MarkdownPane {
                 let sub_max_h = (pane_size.height - px(48.)).clamp(px(160.), px(384.));
                 crate::ui::popover_card("md-block-turn-submenu")
                     .w(submenu_w)
-                    .p_1p5()
+                    .p(SPACING.stack_tight)
                     .rounded(px(12.))
                     .flex()
                     .flex_col()
@@ -6401,7 +6425,7 @@ impl MarkdownPane {
                             .on_scroll(|_, _, cx| cx.stop_propagation())
                             .flex()
                             .flex_col()
-                            .gap_0p5()
+                            .gap(SPACING.inline_tight)
                             .children(rows),
                     )
             });
@@ -6426,9 +6450,12 @@ impl MarkdownPane {
 
             if let Some(sub) = turn_submenu {
                 let sub_h = (pane_size.height - px(32.)).clamp(px(176.), px(398.));
-                let sub_y = primary_y.min((pane_size.height - sub_h - px(8.)).max(px(8.)));
+                let sub_y = primary_y.min(
+                    (pane_size.height - sub_h - SPACING.inline).max(SPACING.inline),
+                );
                 let fits_right =
-                    menu_x + primary_w + gap_w + submenu_w <= pane_size.width - px(8.);
+                    menu_x + primary_w + gap_w + submenu_w
+                        <= pane_size.width - SPACING.inline;
                 let (sub_left, sub_el) = if fits_right {
                     (
                         menu_x + primary_w,
@@ -6440,7 +6467,7 @@ impl MarkdownPane {
                     )
                 } else {
                     (
-                        (menu_x - gap_w - submenu_w).max(px(8.)),
+                        (menu_x - gap_w - submenu_w).max(SPACING.inline),
                         div().pr(gap_w).child(crate::ui::popover_enter(
                             sub,
                             ("md-block-turn-pop", target_id.as_u64() as usize),
@@ -6486,9 +6513,13 @@ impl MarkdownPane {
             .or_else(|| self.visual_editor.read(cx).caret_window_bounds())?;
 
         let rel_x = (anchor.origin.x - pane_origin.x)
-            .max(px(16.))
-            .min((pane_size.width - px(popover_w + 16.)).max(px(16.)));
-        let rel_y = (anchor.bottom() - pane_origin.y + px(8.)).min(pane_size.height - px(140.));
+            .max(SPACING.inset_surface)
+            .min(
+                (pane_size.width - px(popover_w + f32::from(SPACING.inset_surface)))
+                    .max(SPACING.inset_surface),
+            );
+        let rel_y = (anchor.bottom() - pane_origin.y + SPACING.inline)
+            .min(pane_size.height - px(140.));
 
         if let Some(id) = self.active_annotation_id {
             let item = self.annotations.iter().find(|a| a.id == id)?.clone();
@@ -6521,10 +6552,10 @@ impl MarkdownPane {
                 self.editing_popover_annotation || item.comment.trim().is_empty();
             let mut card = crate::ui::popover_card("md-annotation-popover")
                 .w(px(popover_w))
-                .p_3()
+                .p(SPACING.inset)
                 .flex()
                 .flex_col()
-                .gap_2()
+                .gap(SPACING.inline)
                 .child(
                     div()
                         .flex()
@@ -6534,14 +6565,14 @@ impl MarkdownPane {
                             div()
                                 .flex()
                                 .items_center()
-                                .gap_1p5()
+                                .gap(SPACING.inline)
                                 .children(swatches),
                         )
                         .child(
                             div()
                                 .flex()
                                 .items_center()
-                                .gap_0p5()
+                                .gap(SPACING.inline_tight)
                                 .child(
                                     crate::ui::control_sized(
                                         "md-ann-canvas",
@@ -6630,8 +6661,8 @@ impl MarkdownPane {
                                 .font_family(crate::ui::sans_font(&self.settings.interface_font))
                                 .text_size(px(12.))
                                 .min_h(px(26.))
-                                .px(px(10.))
-                                .py(px(3.))
+                                .px(SPACING.inset)
+                                .py(SPACING.inline_tight)
                                 .on_click(cx.listener(move |pane, _, _, cx| {
                                     let comment =
                                         pane.note_input.read(cx).value().trim().to_string();
@@ -6684,7 +6715,7 @@ impl MarkdownPane {
                     )
                     .child(
                         div()
-                            .pt_1p5()
+                            .pt(SPACING.stack_tight)
                             .border_t_1()
                             .border_color(palette.divider())
                             .flex()
@@ -6692,14 +6723,14 @@ impl MarkdownPane {
                             .justify_end()
                             .child(
                                 crate::ui::button("edit-md-annotation", "")
-                                    .gap_1()
+                                    .gap(SPACING.inline_tight)
                                     .font_family(crate::ui::sans_font(
                                         &self.settings.interface_font,
                                     ))
                                     .text_size(px(12.))
                                     .min_h(px(26.))
-                                    .px(px(8.))
-                                    .py(px(3.))
+                                    .px(SPACING.inset_compact)
+                                    .py(SPACING.inline_tight)
                                     .child(crate::ui::icon(IconName::PencilLine).size(px(13.)))
                                     .child(crate::i18n::common::EDIT.get())
                                     .on_click(cx.listener(move |pane, _, window, cx| {
@@ -6790,21 +6821,27 @@ impl MarkdownPane {
         let range_for_note = range.clone();
         let card = crate::ui::popover_card("md-highlight-popover")
             .w(px(popover_w))
-            .p_3()
+            .p(SPACING.inset)
             .flex()
             .flex_col()
-            .gap_2()
+            .gap(SPACING.inline)
             .child(
                 div()
                     .flex()
                     .items_center()
                     .justify_between()
-                    .child(div().flex().items_center().gap_1p5().children(swatches))
                     .child(
                         div()
                             .flex()
                             .items_center()
-                            .gap_0p5()
+                            .gap(SPACING.inline)
+                            .children(swatches),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(SPACING.inline_tight)
                             .child(
                                 crate::ui::control_sized(
                                     "md-hl-canvas",
@@ -6884,7 +6921,7 @@ impl MarkdownPane {
             )
             .child(
                 div()
-                    .pt_1p5()
+                    .pt(SPACING.stack_tight)
                     .border_t_1()
                     .border_color(palette.divider())
                     .flex()
@@ -6892,11 +6929,11 @@ impl MarkdownPane {
                     .justify_end()
                     .child(
                         crate::ui::button("md-hl-add-note", "")
-                            .gap_1()
+                            .gap(SPACING.inline_tight)
                             .text_size(px(12.))
                             .min_h(px(26.))
-                            .px(px(8.))
-                            .py(px(3.))
+                            .px(SPACING.inset_compact)
+                            .py(SPACING.inline_tight)
                             .child(crate::ui::icon(IconName::MessageSquarePlus).size(px(13.)))
                             .child(crate::i18n::media::PDF_ADD_NOTE.get())
                             .on_click(cx.listener(move |pane, _, window, cx| {

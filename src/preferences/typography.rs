@@ -13,6 +13,7 @@ use crate::model::{
     MATH_FONT_SCALE, monospace_family,
 };
 use crate::theme::color as rgb;
+use crate::ui::SPACING;
 use gpui_kit::*;
 
 impl Preferences {
@@ -50,7 +51,7 @@ impl Preferences {
                 div()
                     .flex()
                     .items_center()
-                    .gap_2p5()
+                    .gap(SPACING.inline)
                     .child(div().w(px(196.)).child(settings_select(&self.interface_font, palette, scale)))
                     .child(stepper(
                         "step-interface-size",
@@ -103,7 +104,7 @@ impl Preferences {
                 div()
                     .flex()
                     .items_center()
-                    .gap_2p5()
+                    .gap(SPACING.inline)
                     .child(div().w(px(196.)).child(settings_select(&self.markdown_font, palette, scale)))
                     .child(stepper(
                         "step-markdown-size",
@@ -156,7 +157,7 @@ impl Preferences {
                 div()
                     .flex()
                     .items_center()
-                    .gap_2p5()
+                    .gap(SPACING.inline)
                     .child(div().w(px(196.)).child(settings_select(&self.ai_font, palette, scale)))
                     .child(stepper(
                         "step-ai-size",
@@ -209,7 +210,7 @@ impl Preferences {
                 div()
                     .flex()
                     .items_center()
-                    .gap_2p5()
+                    .gap(SPACING.inline)
                     .child(div().w(px(196.)).child(settings_select(&self.editor_font, palette, scale)))
                     .child(stepper(
                         "step-editor-size",
@@ -239,8 +240,8 @@ impl Preferences {
             )
             .body(
                 div()
-                    .px_3p5()
-                    .py_2p5()
+                    .px(SPACING.inset_surface)
+                    .py(SPACING.stack)
                     .rounded(px(8.))
                     .bg(palette.paper_header())
                     .border_1()
@@ -276,7 +277,7 @@ impl Preferences {
                 div()
                     .flex()
                     .items_center()
-                    .gap_2p5()
+                    .gap(SPACING.inline)
                     .child(div().w(px(196.)).child(settings_select(&self.inline_code_font, palette, scale)))
                     .child(stepper(
                         "step-inline-code-scale",
@@ -332,7 +333,7 @@ impl Preferences {
                 div()
                     .flex()
                     .items_center()
-                    .gap_2p5()
+                    .gap(SPACING.inline)
                     .child(div().w(px(196.)).child(settings_select(&self.block_code_font, palette, scale)))
                     .child(stepper(
                         "step-block-code-scale",
@@ -358,8 +359,8 @@ impl Preferences {
             )
             .body(
                 div()
-                    .px_3p5()
-                    .py_3()
+                    .px(SPACING.inset_surface)
+                    .py(SPACING.stack)
                     .rounded(px(8.))
                     .bg(palette.paper_header())
                     .border_1()
@@ -398,12 +399,12 @@ impl Preferences {
                 div()
                     .flex()
                     .items_center()
-                    .gap_6()
+                    .gap(SPACING.group)
                     .child(
                         div()
                             .flex()
                             .items_center()
-                            .gap_2p5()
+                            .gap(SPACING.inline)
                             .child(
                                 div()
                                     .text_size(scale.base)
@@ -436,7 +437,7 @@ impl Preferences {
                         div()
                             .flex()
                             .items_center()
-                            .gap_2p5()
+                            .gap(SPACING.inline)
                             .child(
                                 div()
                                     .text_size(scale.base)
@@ -489,7 +490,7 @@ impl Preferences {
                 div()
                     .flex()
                     .items_center()
-                    .gap_2p5()
+                    .gap(SPACING.inline)
                     .child(div().w(px(196.)).child(settings_select(&self.cjk_fallback_font, palette, scale)))
                     .child(stepper(
                         "step-cjk-scale",
@@ -515,8 +516,8 @@ impl Preferences {
             )
             .body(
                 div()
-                    .px_3p5()
-                    .py_2p5()
+                    .px(SPACING.inset_surface)
+                    .py(SPACING.stack)
                     .rounded(px(8.))
                     .bg(palette.paper_header())
                     .border_1()
@@ -544,7 +545,7 @@ impl Preferences {
         div()
             .flex()
             .flex_col()
-            .gap_7()
+            .gap(SPACING.section)
             .child(settings_section(
                 p::SECTION_SURFACE_FONTS.get(),
                 Some(p::SECTION_SURFACE_FONTS_DESC.get()),
