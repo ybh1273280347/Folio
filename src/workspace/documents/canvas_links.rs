@@ -334,6 +334,9 @@ impl Workspace {
                 }
             },
         );
+        if self.documents.pending_canvas_insert.is_none() {
+            self.documents.canvas_picker_presence.snap(false);
+        }
         self.documents.pending_canvas_insert = Some(super::PendingCanvasInsert {
             preview,
             anchor,
@@ -341,6 +344,7 @@ impl Workspace {
             name_input,
             _submit_sub: submit_sub,
         });
+        self.documents.canvas_picker_open = true;
         cx.notify();
     }
 
@@ -414,9 +418,32 @@ impl Workspace {
     }
 
     pub(in crate::workspace) fn render_canvas_target_picker(
-        &self,
+        &mut self,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
+        let open = self.documents.canvas_picker_open;
+        if self.documents.pending_canvas_insert.is_none() {
+            return None;
+        }
+        if !self.documents.canvas_picker_presence.should_render(open) {
+            self.documents.pending_canvas_insert = None;
+            return None;
+        }
+        if cx.reduce_motion() {
+            self.documents.canvas_picker_presence.snap(open);
+        }
+        let sample = crate::ui::sample_presence(
+            &mut self.documents.canvas_picker_presence,
+            open,
+            0,
+            crate::ui::motion::MODAL,
+            window,
+        );
+        if !open && !sample.active && sample.raw <= 0.0 {
+            self.documents.pending_canvas_insert = None;
+            return None;
+        }
         let pending = self.documents.pending_canvas_insert.as_ref()?;
         let palette = crate::theme::palette();
         let source_folder = pending.source_folder.as_deref();
@@ -547,7 +574,7 @@ impl Workspace {
                     .child(
                         crate::ui::control_sized("canvas-picker-close", IconName::Close, 24., 13.)
                             .on_click(cx.listener(|app, _, _, cx| {
-                                app.documents.pending_canvas_insert = None;
+                                app.documents.canvas_picker_open = false;
                                 cx.notify();
                             })),
                     ),
@@ -584,12 +611,14 @@ impl Workspace {
             );
 
         Some(
-            crate::ui::modal_shell("canvas-target-picker-backdrop", card)
+            crate::ui::modal_presence_shell("canvas-target-picker-backdrop", card, open, sample)
                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                .on_click(cx.listener(|app, _, _, cx| {
-                    app.documents.pending_canvas_insert = None;
-                    cx.notify();
-                }))
+                .when(open, |shell| {
+                    shell.on_click(cx.listener(|app, _, _, cx| {
+                        app.documents.canvas_picker_open = false;
+                        cx.notify();
+                    }))
+                })
                 .into_any_element(),
         )
     }

@@ -837,22 +837,33 @@ impl Workspace {
         if self.tab_more_open && !self.zen_mode {
             area = area.child(self.render_editor_tab_more(cx));
         }
+        let content_active = self.documents.active.clone();
+        let content_direction = if self.documents.tab_direction < 0.0 { -1.0 } else { 1.0 };
+        let content_generation = self.documents.tab_anim_gen;
+        let mut content = div()
+            .relative()
+            .flex()
+            .flex_col()
+            .flex_1()
+            .min_h_0()
+            .min_w_0()
+            .overflow_hidden();
         if trash_open {
-            area = area.child(div().flex_1().min_h_0().child(self.render_trash(window, cx)));
+            content = content.child(div().flex_1().min_h_0().child(self.render_trash(window, cx)));
         } else if graph_open {
-            area = area.child(div().flex_1().min_h_0().min_w_0().overflow_hidden().child(self.graph.render_global()));
+            content = content.child(div().flex_1().min_h_0().min_w_0().overflow_hidden().child(self.graph.render_global()));
         } else if database_open {
             if let Some(instant) = self.database.render_instant() {
-                area = area.child(div().flex_1().min_h_0().min_w_0().overflow_hidden().child(instant));
+                content = content.child(div().flex_1().min_h_0().min_w_0().overflow_hidden().child(instant));
             }
         } else if let Some(document) = document {
             if let Some(banner) = self.render_document_status_banner(&self.documents.active, document, cx) {
-                area = area.child(banner);
+                content = content.child(banner);
             }
             if let Some(markdown) = self.documents.markdown_panes.get(&PaneKey::tab(&self.documents.active)) {
-                area = area.child(div().flex_1().min_h_0().child(markdown.clone()));
+                content = content.child(div().flex_1().min_h_0().child(markdown.clone()));
             } else if let Some(canvas) = self.documents.canvas_panes.get(&PaneKey::tab(&self.documents.active)) {
-                area = area.child(
+                content = content.child(
                     div()
                         .flex_1()
                         .min_w_0()
@@ -861,7 +872,7 @@ impl Workspace {
                         .child(canvas.clone()),
                 );
             } else if let Some(base) = self.documents.base_panes.get(&PaneKey::tab(&self.documents.active)) {
-                area = area.child(
+                content = content.child(
                     div()
                         .flex_1()
                         .min_w_0()
@@ -870,7 +881,7 @@ impl Workspace {
                         .child(base.clone()),
                 );
             } else {
-                area = area.child(self.render_code_editor_surface(
+                content = content.child(self.render_code_editor_surface(
                     SharedString::from("code-editor-surface"),
                     &document.editor,
                     document,
@@ -879,16 +890,16 @@ impl Workspace {
                 ));
             }
         } else if let Some(viewer) = self.documents.viewer(&PaneKey::tab(&self.documents.active)) {
-            area = area.child(div().flex_1().min_h_0().child(viewer));
+            content = content.child(div().flex_1().min_h_0().child(viewer));
         } else if self.documents.active.is_empty() {
-            area = area.child(
+            content = content.child(
                 div()
                     .flex_1()
                     .flex()
                     .flex_col()
                     .items_center()
                     .justify_center()
-            .gap(SPACING.stack)
+                    .gap(SPACING.stack)
                     .text_color(rgb(MUTED))
                     .child(div().text_xl().child("Folio"))
                     .when(self.projects.directory().is_none(), |area| {
@@ -898,6 +909,45 @@ impl Workspace {
                     }),
             );
         }
+        let content_wrapper = div()
+            .relative()
+            .flex()
+            .flex_col()
+            .flex_1()
+            .min_h_0()
+            .min_w_0()
+            .overflow_hidden()
+            .child(content);
+        area = if content_active.is_empty() || cx.reduce_motion() {
+            area.child(content_wrapper)
+        } else {
+            area.child(
+                div()
+                    .relative()
+                    .flex()
+                    .flex_col()
+                    .flex_1()
+                    .min_h_0()
+                    .min_w_0()
+                    .overflow_hidden()
+                    .child(content_wrapper)
+                    .with_animation(
+                        SharedString::from(format!(
+                            "doc-tab-content-{content_active}-{content_generation}-{}",
+                            if content_direction > 0.0 { 1 } else { 0 }
+                        )),
+                        Animation::new(std::time::Duration::from_millis(240)),
+                        move |el, t| {
+                            let geometry = crate::ui::motion::standard_curve(t);
+                            let opacity = crate::ui::motion::standard_curve(
+                                (t * 240.0 / 160.0).min(1.0),
+                            );
+                            el.left(px(content_direction * 8.0 * (1.0 - geometry)))
+                                .opacity(opacity)
+                        },
+                    ),
+            )
+        };
         if self.zen_mode
             && let Some(md_pane) = self
                 .documents

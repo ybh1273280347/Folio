@@ -1114,7 +1114,6 @@ impl PdfPane {
         let ann_progress = ui::sample_drawer(
             ("pdf-annotations-drawer-motion", cx.entity_id().as_u64() as usize),
             ann_open,
-            200,
             window,
             cx,
         );

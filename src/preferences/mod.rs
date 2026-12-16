@@ -49,6 +49,18 @@ pub enum PreferencesTab {
     Api,
 }
 
+fn tab_order(tab: PreferencesTab) -> usize {
+    match tab {
+        PreferencesTab::General => 0,
+        PreferencesTab::Theme => 1,
+        PreferencesTab::Fonts => 2,
+        PreferencesTab::Editor => 3,
+        PreferencesTab::Terminal => 4,
+        PreferencesTab::Shortcuts => 5,
+        PreferencesTab::Api => 6,
+    }
+}
+
 impl PreferencesTab {
     pub(super) fn label(self) -> BiText {
         match self {
@@ -169,6 +181,7 @@ pub struct Preferences {
     pub(super) settings: AppSettings,
     published_settings: AppSettings,
     tab: PreferencesTab,
+    tab_direction: f32,
     tab_selection: SharedSelectionIndicator<PreferencesTab>,
     content_scroll: ScrollHandle,
     search_input: Entity<InputState>,
@@ -722,6 +735,7 @@ impl Preferences {
             published_settings: settings.clone(),
             settings,
             tab: PreferencesTab::General,
+            tab_direction: 1.0,
             tab_selection: SharedSelectionIndicator::default(),
             content_scroll: ScrollHandle::new(),
             search_input,
@@ -779,6 +793,7 @@ impl Preferences {
 
     fn switch_tab(&mut self, tab: PreferencesTab, cx: &mut Context<Self>) {
         if self.tab != tab {
+            self.tab_direction = if tab_order(tab) >= tab_order(self.tab) { 1.0 } else { -1.0 };
             self.tab = tab;
             self.content_scroll.set_offset(point(px(0.), px(0.)));
         }
@@ -795,7 +810,10 @@ impl Preferences {
     }
 
     fn jump_to_search_entry(&mut self, entry: &'static SearchEntry, cx: &mut Context<Self>) {
-        self.tab = entry.tab;
+        if self.tab != entry.tab {
+            self.tab_direction = if tab_order(entry.tab) >= tab_order(self.tab) { 1.0 } else { -1.0 };
+            self.tab = entry.tab;
+        }
         self.recording = None;
         if let Some(fold) = entry.fold {
             match fold {
@@ -1393,12 +1411,25 @@ impl Render for Preferences {
         let animated_body = if cx.reduce_motion() {
             div().child(body).into_any_element()
         } else {
+            let direction = self.tab_direction;
             div()
+                .relative()
                 .child(body)
                 .with_animation(
-                    ("pref-tab-body", self.tab as usize),
-                    Animation::new(Duration::from_millis(140)).with_easing(ease_out_quint()),
-                    |el, t| el.opacity(t),
+                    SharedString::from(format!(
+                        "pref-tab-body-{}-{}",
+                        self.tab as usize,
+                        if direction > 0.0 { 1 } else { 0 }
+                    )),
+                    Animation::new(Duration::from_millis(240)),
+                    move |el, t| {
+                        let geometry = crate::ui::motion::standard_curve(t);
+                        let opacity = crate::ui::motion::standard_curve(
+                            (t * 240.0 / 160.0).min(1.0),
+                        );
+                        el.left(px(direction * 8.0 * (1.0 - geometry)))
+                            .opacity(opacity)
+                    },
                 )
                 .into_any_element()
         };

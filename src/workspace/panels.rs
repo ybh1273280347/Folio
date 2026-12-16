@@ -20,11 +20,24 @@ pub(super) enum RightPanelView {
     Terminal,
 }
 
+impl RightPanelView {
+    fn order(self) -> usize {
+        match self {
+            Self::Hub => 0,
+            Self::KnowledgeBase => 1,
+            Self::Graph => 2,
+            Self::Ai => 3,
+            Self::Terminal => 4,
+        }
+    }
+}
+
 pub(super) struct RightPanel {
     open: bool,
     maximized: bool,
     snap_close: bool,
     view: RightPanelView,
+    view_direction: f32,
     search: Entity<InputState>,
     selected: usize,
     kb: kb::KbPanelState,
@@ -87,7 +100,16 @@ impl RightPanel {
             },
         )
         .detach();
-        Self { open: false, maximized: false, snap_close: false, view: RightPanelView::Hub, search: right_panel_search, selected: 0, kb }
+        Self {
+            open: false,
+            maximized: false,
+            snap_close: false,
+            view: RightPanelView::Hub,
+            view_direction: 1.0,
+            search: right_panel_search,
+            selected: 0,
+            kb,
+        }
     }
 
     pub(super) fn refresh_locale(&self, window: &mut Window, cx: &mut App) {
@@ -119,6 +141,13 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.right_panel.open && self.right_panel.view != view {
+            self.right_panel.view_direction = if view.order() >= self.right_panel.view.order() {
+                1.0
+            } else {
+                -1.0
+            };
+        }
         self.right_panel.open = true;
         self.right_panel.maximized = false;
         self.right_panel.snap_close = false;
@@ -387,7 +416,9 @@ impl Workspace {
     }
 
     pub(super) fn render_right_panel(&self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
-        match self.right_panel.view {
+        let view = self.right_panel.view;
+        let direction = self.right_panel.view_direction;
+        let content = match view {
             RightPanelView::Hub => {
                 let props = self.hub_props(cx);
                 let action_app = cx.entity();
@@ -419,6 +450,31 @@ impl Workspace {
             RightPanelView::Graph => self.render_local_graph_panel(window, cx),
             RightPanelView::Ai => self.ai.clone().into_any_element(),
             RightPanelView::Terminal => self.terminal.clone().into_any_element(),
+        };
+        if cx.reduce_motion() {
+            content
+        } else {
+            div()
+                .relative()
+                .size_full()
+                .child(content)
+                .with_animation(
+                    SharedString::from(format!(
+                        "right-panel-view-{}-{}",
+                        view.order(),
+                        if direction > 0.0 { 1 } else { 0 }
+                    )),
+                    Animation::new(std::time::Duration::from_millis(240)),
+                    move |el, t| {
+                        let geometry = crate::ui::motion::standard_curve(t);
+                        let opacity = crate::ui::motion::standard_curve(
+                            (t * 240.0 / 160.0).min(1.0),
+                        );
+                        el.left(px(direction * 8.0 * (1.0 - geometry)))
+                            .opacity(opacity)
+                    },
+                )
+                .into_any_element()
         }
     }
 }

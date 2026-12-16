@@ -1361,6 +1361,7 @@ impl Workspace {
         snippet_style.font_size = px(t.body).into();
         snippet_style.color = fg_alpha(palette.text, 0.88).into();
 
+        let query_key = kb.last_query.clone();
         let cards: Vec<AnyElement> = groups
             .into_iter()
             .enumerate()
@@ -1738,7 +1739,7 @@ impl Workspace {
                 // At most 1 subtle stacked sheet when collapsed with hidden hits.
                 // Reserve the right stack inset consistently across all cards so
                 // every card and hit row occupies the exact same width regardless of fold state.
-                div()
+                let card = div()
                     .when(cols > 1, |el| el.flex_1())
                     .when(cols <= 1, |el| el.w_full())
                     .min_w_0()
@@ -1760,8 +1761,13 @@ impl Workspace {
                                 .bg(stack_bg),
                         )
                     })
-                    .child(main_card)
-                    .into_any_element()
+                    .child(main_card);
+                crate::ui::list_item_enter(
+                    card,
+                    SharedString::from(format!("kb-card-enter-{query_key}-{group_idx}")),
+                    group_idx,
+                )
+                .into_any_element()
             })
             .collect();
 

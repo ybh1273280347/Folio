@@ -168,7 +168,8 @@ impl EventEmitter<CanvasEvent> for CanvasPane {}
 
 struct ExcerptPreviewState {
     node_id: String,
-    generation: u64,
+    open: bool,
+    presence: crate::ui::MotionPresence,
     trigger_hovered: bool,
     card_hovered: bool,
     copied: bool,
@@ -1539,6 +1540,7 @@ impl CanvasPane {
         if let Some(state) = &mut self.excerpt_preview
             && state.node_id == node_id
         {
+            state.open = true;
             state.trigger_hovered = true;
             state.dismiss_task = None;
             cx.notify();
@@ -1547,7 +1549,8 @@ impl CanvasPane {
         self.motion_generation = self.motion_generation.wrapping_add(1);
         self.excerpt_preview = Some(ExcerptPreviewState {
             node_id,
-            generation: self.motion_generation,
+            open: true,
+            presence: crate::ui::MotionPresence::default(),
             trigger_hovered: true,
             card_hovered: false,
             copied: false,
@@ -1581,10 +1584,12 @@ impl CanvasPane {
         if let Some(state) = &mut self.excerpt_preview {
             state.card_hovered = hovered;
             if hovered {
+                state.open = true;
                 state.dismiss_task = None;
             } else if !state.trigger_hovered {
                 self.schedule_excerpt_preview_dismiss(cx);
             }
+            cx.notify();
         }
     }
 
@@ -1598,12 +1603,14 @@ impl CanvasPane {
                 .timer(Duration::from_millis(200))
                 .await;
             let _ = this.update(cx, |pane, cx| {
-                if let Some(state) = &pane.excerpt_preview
+                if let Some(state) = &mut pane.excerpt_preview
                     && state.node_id == node_id
+                    && state.open
                     && !state.trigger_hovered
                     && !state.card_hovered
                 {
-                    pane.excerpt_preview = None;
+                    state.open = false;
+                    state.dismiss_task = None;
                     cx.notify();
                 }
             });
@@ -1611,20 +1618,43 @@ impl CanvasPane {
     }
 
     fn dismiss_excerpt_preview(&mut self, cx: &mut Context<Self>) {
-        if self.excerpt_preview.take().is_some() {
+        if let Some(state) = &mut self.excerpt_preview
+            && state.open
+        {
+            state.open = false;
             cx.notify();
         }
     }
 
-    fn render_excerpt_preview_popover(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let (node_id, generation, copied, scroll) = {
+    fn render_excerpt_preview_popover(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        let open = self.excerpt_preview.as_ref()?.open;
+        if !self.excerpt_preview.as_ref()?.presence.should_render(open) {
+            self.excerpt_preview = None;
+            return None;
+        }
+        if cx.reduce_motion() {
+            if let Some(state) = &mut self.excerpt_preview {
+                state.presence.snap(open);
+            }
+        }
+        let sample = crate::ui::sample_presence(
+            &mut self.excerpt_preview.as_mut()?.presence,
+            open,
+            0,
+            crate::ui::motion::HOVER_CARD,
+            window,
+        );
+        if !open && !sample.active && sample.raw <= 0.0 {
+            self.excerpt_preview = None;
+            return None;
+        }
+        let (node_id, copied, scroll) = {
             let state = self.excerpt_preview.as_ref()?;
-            (
-                state.node_id.clone(),
-                state.generation,
-                state.copied,
-                state.scroll.clone(),
-            )
+            (state.node_id.clone(), state.copied, state.scroll.clone())
         };
         let node = self.document.node(&node_id)?;
         let excerpt = node.excerpt_body()?;
@@ -1643,12 +1673,16 @@ impl CanvasPane {
 
         // Prefer opening to the right of the node; fall back to left, then centered above/below.
         let gap = 10.0;
-        let pop_left = if lx + lw + gap + card_w <= vw - 12.0 {
-            lx + lw + gap
+        let (pop_left, preview_direction) = if lx + lw + gap + card_w <= vw - 12.0 {
+            (lx + lw + gap, crate::ui::PopoverDirection::Right)
         } else if lx - gap - card_w >= 12.0 {
-            lx - gap - card_w
+            (lx - gap - card_w, crate::ui::PopoverDirection::Left)
         } else {
-            ((lx + lw * 0.5) - card_w * 0.5).clamp(12.0, (vw - card_w - 12.0).max(12.0))
+            (
+                ((lx + lw * 0.5) - card_w * 0.5)
+                    .clamp(12.0, (vw - card_w - 12.0).max(12.0)),
+                crate::ui::PopoverDirection::Down,
+            )
         };
         let pop_top = ly.clamp(12.0, (vh - body_h - 42.0 - 12.0).max(12.0));
 
@@ -1959,10 +1993,11 @@ impl CanvasPane {
                 .absolute()
                 .left(px(pop_left))
                 .top(px(pop_top))
-                .child(crate::ui::popover_enter(
+                .child(crate::ui::popover_pose(
                     popover_card,
-                    ("canvas-excerpt-preview-enter", generation as usize),
-                    crate::ui::PopoverDirection::Down,
+                    preview_direction,
+                    4.0,
+                    sample,
                 ))
                 .into_any_element(),
         )
@@ -2541,7 +2576,7 @@ impl CanvasPane {
 }
 
 impl Render for CanvasPane {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let palette = active_palette();
         let bounds_cell = self.viewport_bounds.clone();
         let camera = self.camera;
@@ -3608,7 +3643,7 @@ impl Render for CanvasPane {
                 ),
         );
 
-        if let Some(popover) = self.render_excerpt_preview_popover(cx) {
+        if let Some(popover) = self.render_excerpt_preview_popover(window, cx) {
             viewport = viewport.child(popover);
         }
 

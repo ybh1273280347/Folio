@@ -259,6 +259,8 @@ struct ChatPane {
     quote_bounds: Rc<Cell<Bounds<Pixels>>>,
     pasted_images: Vec<PastedImage>,
     overlay: Option<(Arc<gpui::Image>, Option<FocusHandle>)>,
+    overlay_open: bool,
+    overlay_presence: crate::ui::MotionPresence,
     overlay_focus: FocusHandle,
     editing_entry: Option<String>,
     edit_input: Entity<TextareaState>,
@@ -586,6 +588,8 @@ impl ChatPane {
             quote_bounds: Rc::new(Cell::new(Bounds::default())),
             pasted_images: Vec::new(),
             overlay: None,
+            overlay_open: false,
+            overlay_presence: crate::ui::MotionPresence::default(),
             overlay_focus: cx.focus_handle(),
             editing_entry: None,
             edit_input,
@@ -702,6 +706,7 @@ impl ChatPane {
 
     fn open_overlay(&mut self, image: Arc<gpui::Image>, window: &mut Window, cx: &mut Context<Self>) {
         self.overlay = Some((image, window.focused(cx)));
+        self.overlay_open = true;
         window.focus(&self.overlay_focus, cx);
         cx.notify();
     }
@@ -971,9 +976,13 @@ impl ChatPane {
     }
 
     fn close_overlay(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.overlay_open {
+            return;
+        }
+        self.overlay_open = false;
         // Return to the composer or document that had focus before the modal opened.
-        if let Some((_, previous_focus)) = self.overlay.take() {
-            if let Some(previous_focus) = previous_focus {
+        if let Some((_, previous_focus)) = &mut self.overlay {
+            if let Some(previous_focus) = previous_focus.take() {
                 window.focus(&previous_focus, cx);
             } else {
                 window.blur(cx);
@@ -1694,6 +1703,32 @@ impl ChatPane {
 
 impl Render for ChatPane {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let overlay_open = self.overlay_open;
+        let overlay_visible = self.overlay.is_some()
+            && self.overlay_presence.should_render(overlay_open);
+        let overlay_sample = if overlay_visible {
+            if cx.reduce_motion() {
+                self.overlay_presence.snap(overlay_open);
+            }
+            let sample = crate::ui::sample_presence(
+                &mut self.overlay_presence,
+                overlay_open,
+                0,
+                crate::ui::motion::MODAL,
+                window,
+            );
+            if !overlay_open && !sample.active && sample.raw <= 0.0 {
+                self.overlay = None;
+                None
+            } else {
+                Some(sample)
+            }
+        } else {
+            if self.overlay.is_some() && !overlay_open {
+                self.overlay = None;
+            }
+            None
+        };
         if let Some((text, multiline)) = self.pending_ext_prefill.take() {
             if multiline {
                 self.ext_textarea.update(cx, |input, cx| {
@@ -2453,7 +2488,10 @@ impl Render for ChatPane {
             })
                 .absolute().inset_0())
             .children(self.render_quote_popover(palette, typo, cx))
-            .when_some(self.overlay.as_ref(), |root, (image, _)| {
+            .when_some(overlay_sample, |root, sample| {
+                let Some((image, _)) = self.overlay.as_ref() else {
+                    return root;
+                };
                 let viewport = window.viewport_size();
                 let card = div()
                     .relative()
@@ -2483,15 +2521,20 @@ impl Render for ChatPane {
                     );
                 root.child(
                     deferred(
-                        crate::ui::modal_shell("ai-image-preview-backdrop", card)
-                            .track_focus(&self.overlay_focus)
-                            .on_action(cx.listener(|pane, _: &Escape, window, cx| {
-                                pane.close_overlay(window, cx);
-                            }))
-                            .on_mouse_down(
-                                MouseButton::Left,
-                                cx.listener(|pane, _, window, cx| pane.close_overlay(window, cx)),
-                            ),
+                        crate::ui::modal_presence_shell(
+                            "ai-image-preview-backdrop",
+                            card,
+                            overlay_open,
+                            sample,
+                        )
+                        .track_focus(&self.overlay_focus)
+                        .on_action(cx.listener(|pane, _: &Escape, window, cx| {
+                            pane.close_overlay(window, cx);
+                        }))
+                        .on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(|pane, _, window, cx| pane.close_overlay(window, cx)),
+                        ),
                     )
                     .with_priority(10),
                 )

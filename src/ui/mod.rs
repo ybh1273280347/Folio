@@ -3,10 +3,12 @@
 mod appearance_tests;
 mod input;
 mod menu;
+pub mod motion;
 mod surface;
 
 pub use input::{SearchField, TextAreaField, TextField};
 pub use folio_ui::{SharedSelectionIndicator, SPACING};
+pub use motion::{MotionPresence, MotionSample, MotionSpec};
 pub use menu::{
     FolioContextMenuExt, FolioDropdownMenuExt, FolioMenu, FolioMenuItem,
     has_open_context_menu, populate_editor_context_menu,
@@ -675,32 +677,132 @@ pub(crate) fn control_sized_base(
 /// Direction for anchored popover entrance motion.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PopoverDirection {
-    /// Opens downward from its anchor (slides from -5px to 0).
+    /// Opens downward from its anchor.
     Down,
-    /// Opens upward from its anchor (slides from +5px to 0).
+    /// Opens upward from its anchor.
     Up,
+    /// Opens toward the right from its anchor.
+    Right,
+    /// Opens toward the left from its anchor.
+    Left,
 }
 
-/// Shared 140ms ease-out-quint entrance for anchored popovers and floating cards.
-///
-/// Apply to a non-`.absolute()` card (or wrap an inner card inside an `.absolute()`
-/// positioner) so the relative `top` offset never overwrites explicit coordinates.
+fn apply_popover_pose<E: Styled>(
+    element: E,
+    direction: PopoverDirection,
+    distance: f32,
+    geometry: f32,
+    opacity: f32,
+) -> E {
+    let remaining = distance * (1.0 - geometry);
+    let element = match direction {
+        PopoverDirection::Down => element.relative().top(px(-remaining)),
+        PopoverDirection::Up => element.relative().top(px(remaining)),
+        PopoverDirection::Right => element.relative().left(px(-remaining)),
+        PopoverDirection::Left => element.relative().left(px(remaining)),
+    };
+    element.opacity(opacity.clamp(0.0, 1.0))
+}
+
+/// Apply a sampled pose for an anchored overlay. Pair with [`sample_presence`]
+/// so opening and closing both continue from the current position.
+pub fn popover_pose<E: Styled>(
+    element: E,
+    direction: PopoverDirection,
+    distance: f32,
+    sample: MotionSample,
+) -> E {
+    apply_popover_pose(element, direction, distance, sample.geometry, sample.opacity)
+}
+
+fn popover_enter_with<E: Styled + IntoElement + 'static>(
+    element: E,
+    id: impl Into<ElementId>,
+    direction: PopoverDirection,
+    distance: f32,
+    spec: MotionSpec,
+) -> AnimationElement<E> {
+    element.relative().with_animation(
+        id,
+        Animation::new(std::time::Duration::from_millis(spec.enter_ms as u64)),
+        move |el, t| {
+            let geometry = motion::standard_curve(t);
+            let opacity = motion::standard_curve(
+                (t * spec.enter_ms as f32 / spec.opacity_ms.max(1) as f32).min(1.0),
+            );
+            apply_popover_pose(el, direction, distance, geometry, opacity)
+        },
+    )
+}
+
+/// Anchored menu / card entrance: 6px directional travel, geometry 360ms and
+/// opacity settling around 170ms. Callers that own presence state should prefer
+/// [`popover_pose`] with [`sample_presence`] so exits can reverse in place.
 pub fn popover_enter<E: Styled + IntoElement + 'static>(
     element: E,
     id: impl Into<ElementId>,
     direction: PopoverDirection,
 ) -> AnimationElement<E> {
-    let start_y = match direction {
-        PopoverDirection::Down => -5.0,
-        PopoverDirection::Up => 5.0,
-    };
+    popover_enter_with(element, id, direction, 6.0, motion::POPOVER)
+}
+
+/// Hover-triggered preview cards: 4px travel over 140ms with opacity complete
+/// by 100ms and no overshoot.
+pub fn hover_popover_enter<E: Styled + IntoElement + 'static>(
+    element: E,
+    id: impl Into<ElementId>,
+    direction: PopoverDirection,
+) -> AnimationElement<E> {
+    popover_enter_with(element, id, direction, 4.0, motion::HOVER_CARD)
+}
+
+/// Sideways flyout / submenu entrance with an 8px travel along the opening axis.
+pub fn submenu_enter<E: Styled + IntoElement + 'static>(
+    element: E,
+    id: impl Into<ElementId>,
+    direction: PopoverDirection,
+) -> AnimationElement<E> {
+    popover_enter_with(element, id, direction, 8.0, motion::SUBMENU)
+}
+
+/// Staggered entrance for cards/list rows: 8px rise, opacity done early and a
+/// capped 30ms per-item delay (first 8 items; the rest share the last delay).
+pub fn list_item_enter<E: Styled + IntoElement + 'static>(
+    element: E,
+    id: impl Into<ElementId>,
+    index: usize,
+) -> AnimationElement<E> {
+    let delay = motion::stagger_delay_ms(index) as f32;
+    let enter = motion::LIST_ITEM.enter_ms as f32;
+    let total = (delay + enter).max(1.0);
     element.relative().with_animation(
         id,
-        Animation::new(std::time::Duration::from_millis(140)).with_easing(ease_out_quint()),
+        Animation::new(std::time::Duration::from_millis(total as u64)),
         move |el, t| {
-            el.opacity(t).top(px(start_y * (1.0 - t)))
+            let local = ((t * total - delay) / enter).clamp(0.0, 1.0);
+            let geometry = motion::standard_curve(local);
+            let opacity = motion::standard_curve(
+                (local * motion::LIST_ITEM.enter_ms as f32 / motion::LIST_ITEM.opacity_ms as f32)
+                    .min(1.0),
+            );
+            el.top(px(8.0 * (1.0 - geometry))).opacity(opacity)
         },
     )
+}
+
+/// Sample a presence and request the next frame only while it is moving.
+pub fn sample_presence(
+    presence: &mut MotionPresence,
+    open: bool,
+    delay_ms: u32,
+    spec: MotionSpec,
+    window: &mut Window,
+) -> MotionSample {
+    let sample = presence.sample_delayed(open, std::time::Instant::now(), delay_ms, spec);
+    if sample.active {
+        window.request_animation_frame();
+    }
+    sample
 }
 
 /// Animated height-clip progress for collapsible tree/group sections.
@@ -715,12 +817,16 @@ impl FoldClip {
     pub fn sample(&self, now: std::time::Instant) -> (f32, bool) {
         let target = if self.opening { 1.0 } else { 0.0 };
         let distance = (target - self.from).abs();
-        let duration = if self.opening { 0.195 } else { 0.155 };
+        let duration = if self.opening {
+            motion::DISCLOSURE.enter_ms as f32 / 1000.0
+        } else {
+            motion::DISCLOSURE.exit_ms as f32 / 1000.0
+        };
         let t = (now.duration_since(self.started).as_secs_f32()
             / (duration * distance.sqrt()).max(0.06))
         .min(1.0);
         (
-            self.from + (target - self.from) * (1.0 - (1.0 - t).powi(3)),
+            self.from + (target - self.from) * motion::resize_curve(t),
             t < 1.0,
         )
     }
@@ -739,8 +845,14 @@ pub fn fold_chevron(
     let progress = gpui_kit::base::transition_with_status(
         id.into(),
         if open { 1.0_f32 } else { 0.0_f32 },
-        gpui_kit::base::Transition::new(std::time::Duration::from_millis(160))
-            .ease(ease_out_quint()),
+        gpui_kit::base::Transition::new(std::time::Duration::from_millis(
+            if open {
+                motion::DISCLOSURE.enter_ms as u64
+            } else {
+                motion::DISCLOSURE.exit_ms as u64
+            },
+        ))
+        .ease(motion::standard_curve),
         window,
         cx,
     )
@@ -765,15 +877,20 @@ pub enum DrawerSide {
 pub fn sample_drawer(
     id: impl Into<ElementId>,
     open: bool,
-    duration_ms: u64,
     window: &mut Window,
     cx: &mut App,
 ) -> f32 {
     gpui_kit::base::transition_with_status(
         id.into(),
         if open { 1.0_f32 } else { 0.0_f32 },
-        gpui_kit::base::Transition::new(std::time::Duration::from_millis(duration_ms))
-            .ease(gpui_kit::base::animation::ease_out_cubic),
+        gpui_kit::base::Transition::new(std::time::Duration::from_millis(
+            if open {
+                motion::DRAWER.enter_ms as u64
+            } else {
+                motion::DRAWER.exit_ms as u64
+            },
+        ))
+        .ease(|t| t),
         window,
         cx,
     )
@@ -793,23 +910,28 @@ pub fn horizontal_drawer(
     target_width: f32,
     panel: impl IntoElement,
 ) -> Div {
+    let progress = progress.clamp(0.0, 1.0);
+    let geometry = motion::resize_curve(progress);
+    let opacity = motion::standard_curve(
+        (progress * motion::DRAWER.enter_ms as f32 / motion::DRAWER.opacity_ms as f32).min(1.0),
+    );
     let offset = match side {
-        DrawerSide::Left => -target_width * (1.0 - progress),
-        DrawerSide::Right => target_width * (1.0 - progress),
+        DrawerSide::Left => -target_width * (1.0 - geometry),
+        DrawerSide::Right => target_width * (1.0 - geometry),
     };
     div()
         .relative()
-        .w(px(target_width * progress))
+        .w(px(target_width * geometry))
         .h_full()
         .flex_shrink_0()
-        .when(progress < 0.999, |d| d.overflow_hidden())
+        .when(geometry < 0.999, |d| d.overflow_hidden())
         .child(
             div()
                 .relative()
                 .w(px(target_width))
                 .h_full()
                 .left(px(offset))
-                .opacity(0.6 + 0.4 * progress)
+                .opacity(opacity)
                 .child(panel),
         )
         .when(!open, |d| {
@@ -827,8 +949,14 @@ pub fn sample_disclosure(
     gpui_kit::base::transition_with_status(
         id.into(),
         if open { 1.0_f32 } else { 0.0_f32 },
-        gpui_kit::base::Transition::new(std::time::Duration::from_millis(180))
-            .ease(gpui_kit::base::animation::ease_out_cubic),
+        gpui_kit::base::Transition::new(std::time::Duration::from_millis(
+            if open {
+                motion::DISCLOSURE.enter_ms as u64
+            } else {
+                motion::DISCLOSURE.exit_ms as u64
+            },
+        ))
+        .ease(|t| t),
         window,
         cx,
     )
@@ -881,10 +1009,16 @@ pub fn disclosure_body(
             .into_any_element();
     }
 
+    let progress = progress.clamp(0.0, 1.0);
+    let geometry = motion::resize_curve(progress);
+    // Content starts after ~40ms and is fully visible before the height settles.
+    // On collapse the same window makes content clear before the last height band.
+    let content = motion::standard_curve(((progress - 0.12) / 0.60).clamp(0.0, 1.0));
     let inner = div()
         .relative()
         .w_full()
-        .opacity(0.2 + 0.8 * progress)
+        .top(px(6.0 * (1.0 - content)))
+        .opacity(content)
         .child(child)
         .when(!open, |d| {
             d.child(div().absolute().inset_0().block_mouse_except_scroll())
@@ -893,7 +1027,7 @@ pub fn disclosure_body(
     if let Some(measured_h) = height_cell.get() {
         div()
             .w_full()
-            .h(measured_h * progress)
+            .h(measured_h * geometry)
             .overflow_hidden()
             .child(inner)
             .into_any_element()
@@ -903,7 +1037,7 @@ pub fn disclosure_body(
             .overflow_hidden()
             .child(gpui_kit::base::MotionReveal::new(
                 reveal_id,
-                progress,
+                geometry,
                 inner.into_any_element(),
             ))
             .into_any_element()
@@ -919,30 +1053,54 @@ pub fn modal_shell<E: Styled + IntoElement + 'static>(
     id: impl Into<ElementId>,
     card: E,
 ) -> Stateful<Div> {
+    let base_id = id.into();
+    let card_id = ElementId::NamedChild(base_id.clone().into(), "card".into());
+    let animated_card = card.relative().with_animation(
+        card_id,
+        Animation::new(std::time::Duration::from_millis(motion::MODAL.enter_ms as u64)),
+        |card, t| {
+            let geometry = motion::standard_curve(t);
+            let opacity = motion::standard_curve(
+                (t * motion::MODAL.enter_ms as f32 / motion::MODAL.opacity_ms as f32).min(1.0),
+            );
+            card.top(px(8.0 * (1.0 - geometry))).opacity(opacity)
+        },
+    );
+    modal_presence_shell(
+        base_id,
+        animated_card,
+        true,
+        MotionSample {
+            raw: 1.0,
+            geometry: 1.0,
+            opacity: 1.0,
+            active: false,
+        },
+    )
+}
+
+/// Presence-aware modal shell for callers that retain the dialog during exit.
+/// The caller keeps the dialog mounted while `should_render(open)` is true and
+/// samples its [`MotionPresence`] with [`sample_presence`].
+pub fn modal_presence_shell<E: IntoElement + 'static>(
+    id: impl Into<ElementId>,
+    card: E,
+    open: bool,
+    sample: MotionSample,
+) -> Stateful<Div> {
     let palette = crate::theme::palette();
     let base_id = id.into();
-    let scrim_id = ElementId::NamedChild(base_id.clone().into(), "scrim".into());
-    let card_id = ElementId::NamedChild(base_id.clone().into(), "card".into());
     let scrim = if palette.is_dark() {
         rgba(0x07090db8)
     } else {
         rgba(0x16161640)
     };
-    let animated_scrim = div()
-        .absolute()
-        .inset_0()
-        .bg(scrim)
-        .with_animation(
-            scrim_id,
-            Animation::new(std::time::Duration::from_millis(140)).with_easing(ease_out_quint()),
-            |el, t| el.opacity(t),
-        );
-    // Rise in from slightly below while fading in; feels anchored, not popped.
-    let animated_card = card.relative().with_animation(
-        card_id,
-        Animation::new(std::time::Duration::from_millis(180)).with_easing(ease_out_quint()),
-        |card, t| card.top(px(10. * (1. - t))).opacity(0.4 + 0.6 * t),
-    );
+    let animated_scrim = div().absolute().inset_0().bg(scrim).opacity(sample.opacity);
+    let animated_card = div()
+        .relative()
+        .top(px(8.0 * (1.0 - sample.geometry)))
+        .opacity(sample.opacity)
+        .child(card);
     div()
         .id(base_id)
         .absolute()
@@ -954,15 +1112,16 @@ pub fn modal_shell<E: Styled + IntoElement + 'static>(
         .occlude()
         .child(animated_scrim)
         .child(animated_card)
+        .when(!open, |d| d.child(div().absolute().inset_0().block_mouse_except_scroll()))
 }
 
-pub fn modal_overlay(
+fn modal_card(
     title: impl IntoElement,
     description: Option<String>,
     actions: impl IntoElement,
-) -> impl IntoElement {
+) -> Div {
     let palette = crate::theme::palette();
-    let card = div()
+    div()
         .w(px(420.))
         .p(SPACING.group)
         .rounded(px(12.))
@@ -977,8 +1136,30 @@ pub fn modal_overlay(
         .when_some(description.filter(|d| !d.is_empty()), |card, desc| {
             card.child(div().text_color(gpui_kit::rgb(palette.muted)).child(desc))
         })
-        .child(actions);
-    modal_shell("modal-backdrop", card)
+        .child(actions)
+}
+
+pub fn modal_overlay(
+    title: impl IntoElement,
+    description: Option<String>,
+    actions: impl IntoElement,
+) -> impl IntoElement {
+    modal_shell("modal-backdrop", modal_card(title, description, actions))
+}
+
+pub fn modal_overlay_pose(
+    title: impl IntoElement,
+    description: Option<String>,
+    actions: impl IntoElement,
+    open: bool,
+    sample: MotionSample,
+) -> Stateful<Div> {
+    modal_presence_shell(
+        "modal-backdrop",
+        modal_card(title, description, actions),
+        open,
+        sample,
+    )
 }
 
 fn button_base(id: impl Into<ElementId>, text: SharedString) -> Stateful<Div> {

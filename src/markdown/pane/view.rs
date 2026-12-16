@@ -1024,7 +1024,6 @@ impl Render for MarkdownPane {
             let ann_progress = crate::ui::sample_drawer(
                 ("md-annotations-drawer-motion", cx.entity_id().as_u64() as usize),
                 ann_open,
-                200,
                 window,
                 cx,
             );

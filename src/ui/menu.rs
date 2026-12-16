@@ -22,7 +22,7 @@ use gpui_kit::{
     prelude::FluentBuilder,
     *,
 };
-use super::SPACING;
+use super::{PopoverDirection, SPACING, motion, popover_pose, sample_presence};
 
 const CONTEXT: &str = "FolioMenu";
 
@@ -152,6 +152,9 @@ pub struct FolioMenu {
     trigger_focus: Option<FocusHandle>,
     previous_focus: Option<FocusHandle>,
     scroll_handle: ScrollHandle,
+    open: bool,
+    presence: crate::ui::MotionPresence,
+    direction: PopoverDirection,
 }
 
 impl FluentBuilder for FolioMenu {}
@@ -176,7 +179,29 @@ impl FolioMenu {
             trigger_focus: None,
             previous_focus: None,
             scroll_handle: ScrollHandle::new(),
+            open: true,
+            presence: crate::ui::MotionPresence::default(),
+            direction: PopoverDirection::Down,
         }
+    }
+
+    pub fn set_open(&mut self, open: bool, cx: &mut Context<Self>) {
+        if self.open == open {
+            return;
+        }
+        self.open = open;
+        if cx.reduce_motion() {
+            self.presence.snap(open);
+        }
+        cx.notify();
+    }
+
+    pub fn motion_visible(&self) -> bool {
+        self.presence.should_render(self.open)
+    }
+
+    pub fn set_motion_direction(&mut self, direction: PopoverDirection) {
+        self.direction = direction;
     }
 
     pub fn build(
@@ -239,6 +264,9 @@ impl FolioMenu {
     }
 
     fn dismiss(&mut self, _: &Dismiss, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.open {
+            return;
+        }
         if let Some(previous) = self.previous_focus.take() {
             previous.focus(window, cx);
         }
@@ -251,10 +279,16 @@ impl FolioMenu {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if !self.open {
+            return;
+        }
         self.dismiss(&Dismiss, window, cx);
     }
 
     fn select_up(&mut self, _: &SelectUp, _: &mut Window, cx: &mut Context<Self>) {
+        if !self.open {
+            return;
+        }
         cx.stop_propagation();
         let current = self.selected_index.unwrap_or(0);
         let prev = self
@@ -278,6 +312,9 @@ impl FolioMenu {
     }
 
     fn select_down(&mut self, _: &SelectDown, _: &mut Window, cx: &mut Context<Self>) {
+        if !self.open {
+            return;
+        }
         cx.stop_propagation();
         let next = match self.selected_index {
             None => self
@@ -306,6 +343,9 @@ impl FolioMenu {
     }
 
     fn confirm(&mut self, _: &Confirm, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.open {
+            return;
+        }
         cx.stop_propagation();
         if let Some(ix) = self.selected_index {
             self.activate(ix, &ClickEvent::default(), window, cx);
@@ -313,6 +353,9 @@ impl FolioMenu {
     }
 
     fn activate(&mut self, ix: usize, event: &ClickEvent, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.open {
+            return;
+        }
         let Some(FolioMenuItem::Action(entry)) = self.items.get(ix) else {
             return;
         };
@@ -572,15 +615,10 @@ impl Render for FolioMenu {
             });
 
         if cx.reduce_motion() {
-            card.into_any_element()
-        } else {
-            card.with_animation(
-                "folio-menu-enter",
-                Animation::new(std::time::Duration::from_millis(120)).with_easing(ease_out_quint()),
-                |el, t| el.opacity(t),
-            )
-            .into_any_element()
+            self.presence.snap(self.open);
         }
+        let sample = sample_presence(&mut self.presence, self.open, 0, motion::POPOVER, window);
+        popover_pose(card, self.direction, 6.0, sample).into_any_element()
     }
 }
 
@@ -786,7 +824,10 @@ impl<E: ParentElement + Styled + IntoElement + 'static> Element for FolioContext
             };
             let draws_menu = Rc::new(Cell::new(false));
             let menu_element = menu_view
-                .filter(|menu| open && !menu.read(cx).is_empty())
+                .filter(|menu| {
+                    let menu = menu.read(cx);
+                    (open && !menu.is_empty()) || menu.motion_visible()
+                })
                 .map(|menu_view| DeferredFolioMenu {
                     draws: draws_menu.clone(),
                     menu_view,
@@ -879,20 +920,34 @@ fn open_context_menu(
     if menu.read(cx).is_empty() {
         return;
     }
+    let estimated_height = px((menu.read(cx).items.len() as f32 * 26.0 + 20.0).min(420.0));
+    let direction = if position.y + estimated_height > window.viewport_size().height - px(8.0) {
+        PopoverDirection::Up
+    } else {
+        PopoverDirection::Down
+    };
     menu.update(cx, |menu, _| {
         menu.set_focus_handles(previous_focus.clone(), trigger_focus, previous_focus);
+        menu.set_motion_direction(direction);
     });
     menu.focus_handle(cx).focus(window, cx);
 
     let shared_dismiss = shared.clone();
-    let subscription = window.subscribe(&menu, cx, move |_, _: &DismissEvent, window, _| {
-        let mut state = shared_dismiss.borrow_mut();
-        if state.open {
-            state.open = false;
-            OPEN_CONTEXT_MENUS.fetch_sub(1, Ordering::Relaxed);
+    let menu_handle = menu.clone();
+    let subscription = window.subscribe(&menu, cx, move |_, _: &DismissEvent, window, cx| {
+        let was_open = {
+            let mut state = shared_dismiss.borrow_mut();
+            let was_open = state.open;
+            if was_open {
+                state.open = false;
+                OPEN_CONTEXT_MENUS.fetch_sub(1, Ordering::Relaxed);
+            }
+            state._subscription = None;
+            was_open
+        };
+        if was_open {
+            menu_handle.update(cx, |menu, cx| menu.set_open(false, cx));
         }
-        state.menu_view = None;
-        state._subscription = None;
         window.refresh();
     });
 
@@ -951,6 +1006,7 @@ pub struct FolioDropdownMenu<T: Selectable + IntoElement + 'static> {
 #[derive(Default)]
 struct DropdownState {
     menu: Option<Entity<FolioMenu>>,
+    generation: u64,
 }
 
 impl<T: Selectable + IntoElement + 'static> RenderOnce for FolioDropdownMenu<T> {
@@ -981,14 +1037,44 @@ impl<T: Selectable + IntoElement + 'static> RenderOnce for FolioDropdownMenu<T> 
                         });
                         menu.focus_handle(cx).focus(window, cx);
 
+                        let generation = menu_state.update(cx, |state, cx| {
+                            state.generation = state.generation.wrapping_add(1);
+                            state.menu = Some(menu.clone());
+                            cx.notify();
+                            state.generation
+                        });
                         let popover_state = cx.entity().downgrade();
                         let menu_state_weak = menu_state.downgrade();
+                        let closing_menu = menu.clone();
                         window
                             .subscribe(&menu, cx, move |_, _: &DismissEvent, window, cx| {
-                                if let Some(popover) = popover_state.upgrade() {
-                                    popover.update(cx, |state, cx| state.dismiss(window, cx));
-                                }
-                                let _ = menu_state_weak.update(cx, |state, _| state.menu = None);
+                                closing_menu.update(cx, |menu, cx| menu.set_open(false, cx));
+                                let popover_weak = popover_state.clone();
+                                let menu_state_weak = menu_state_weak.clone();
+                                window
+                                    .spawn(cx, async move |cx| {
+                                        cx.background_executor()
+                                            .timer(std::time::Duration::from_millis(
+                                                crate::ui::motion::POPOVER.exit_ms as u64 + 10,
+                                            ))
+                                            .await;
+                                        let _ = cx.update(|window, cx| {
+                                            let still_current = menu_state_weak
+                                                .update(cx, |state, _| state.generation)
+                                                .is_ok_and(|current| current == generation);
+                                            if !still_current {
+                                                return;
+                                            }
+                                            if let Some(popover) = popover_weak.upgrade() {
+                                                popover.update(cx, |state, cx| {
+                                                    state.dismiss(window, cx)
+                                                });
+                                            }
+                                            let _ = menu_state_weak
+                                                .update(cx, |state, _| state.menu = None);
+                                        });
+                                    })
+                                    .detach();
                             })
                             .detach();
                         menu

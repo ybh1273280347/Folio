@@ -5042,15 +5042,7 @@ impl MarkdownPane {
             .flex()
             .flex_col()
             .gap(SPACING.inline)
-            .child(crate::ui::popover_enter(
-                pill,
-                ("md-floating-toolbar-enter", self.toolbar_generation),
-                if placed_above {
-                    crate::ui::PopoverDirection::Up
-                } else {
-                    crate::ui::PopoverDirection::Down
-                },
-            ));
+            .child(pill);
 
         if self.show_color_picker {
             let current_text_hex = marks.color().map(hsla_to_hex);
@@ -6459,19 +6451,19 @@ impl MarkdownPane {
                 let (sub_left, sub_el) = if fits_right {
                     (
                         menu_x + primary_w,
-                        div().pl(gap_w).child(crate::ui::popover_enter(
+                        div().pl(gap_w).child(crate::ui::submenu_enter(
                             sub,
                             ("md-block-turn-pop", target_id.as_u64() as usize),
-                            crate::ui::PopoverDirection::Down,
+                            crate::ui::PopoverDirection::Right,
                         )),
                     )
                 } else {
                     (
                         (menu_x - gap_w - submenu_w).max(SPACING.inline),
-                        div().pr(gap_w).child(crate::ui::popover_enter(
+                        div().pr(gap_w).child(crate::ui::submenu_enter(
                             sub,
                             ("md-block-turn-pop", target_id.as_u64() as usize),
-                            crate::ui::PopoverDirection::Down,
+                            crate::ui::PopoverDirection::Left,
                         )),
                     )
                 };

@@ -27,7 +27,7 @@ struct DialogPrompt {
     title: String,
     description: String,
     buttons: DialogButtons,
-    retry: Box<dyn FnOnce(&mut Workspace, &mut Window, &mut Context<Workspace>)>,
+    retry: Option<Box<dyn FnOnce(&mut Workspace, &mut Window, &mut Context<Workspace>)>>,
 }
 
 #[derive(Default)]
@@ -35,6 +35,7 @@ pub(super) struct Dialogs {
     prompt: Option<DialogPrompt>,
     response: Option<(Dialog, rfd::MessageDialogResult)>,
     open: bool,
+    presence: crate::ui::MotionPresence,
 }
 
 impl Dialogs {
@@ -75,7 +76,7 @@ impl Workspace {
             title,
             description,
             buttons,
-            retry: Box::new(retry),
+            retry: Some(Box::new(retry)),
         });
         cx.notify();
         None
@@ -87,14 +88,46 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let prompt = self.dialogs.prompt.take().expect("visible prompt exists");
+        let (kind, retry) = {
+            let prompt = self.dialogs.prompt.as_mut().expect("visible prompt exists");
+            (
+                prompt.kind,
+                prompt.retry.take().expect("dialog action runs once"),
+            )
+        };
         self.dialogs.open = false;
-        self.dialogs.response = Some((prompt.kind, result));
-        (prompt.retry)(self, window, cx);
+        self.dialogs.response = Some((kind, result));
+        retry(self, window, cx);
         cx.notify();
     }
 
-    pub(super) fn render_dialog(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+    pub(super) fn render_dialog(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        let open = self.dialogs.open;
+        if self.dialogs.prompt.is_none() {
+            return None;
+        }
+        if !self.dialogs.presence.should_render(open) {
+            self.dialogs.prompt = None;
+            return None;
+        }
+        if cx.reduce_motion() {
+            self.dialogs.presence.snap(open);
+        }
+        let sample = crate::ui::sample_presence(
+            &mut self.dialogs.presence,
+            open,
+            0,
+            crate::ui::motion::MODAL,
+            window,
+        );
+        if !open && !sample.active && sample.raw <= 0.0 {
+            self.dialogs.prompt = None;
+            return None;
+        }
         let prompt = self.dialogs.prompt.as_ref()?;
         // Confirm dialogs are only used for destructive actions.
         let destructive = matches!(prompt.buttons, DialogButtons::Confirm(_));
@@ -153,16 +186,26 @@ impl Workspace {
                         (true, false) => crate::ui::button_primary(id, label),
                         (false, _) => crate::ui::button_secondary(id, label).px(SPACING.inset),
                     }
-                    .min_w(px(64.))
-                    .on_click(cx.listener(
-                        move |app, _, window, cx| app.answer_dialog(result.clone(), window, cx),
-                    ));
-                    button.into_any_element()
+                    .min_w(px(64.));
+                    if open {
+                        button
+                            .on_click(cx.listener(
+                                move |app, _, window, cx| app.answer_dialog(result.clone(), window, cx),
+                            ))
+                            .into_any_element()
+                    } else {
+                        button.into_any_element()
+                    }
                 });
-        Some(crate::ui::modal_overlay(
-            prompt.title.clone(),
-            Some(prompt.description.clone()),
-            div().flex().justify_end().gap(SPACING.inline).children(choices),
-        ).into_any_element())
+        Some(
+            crate::ui::modal_overlay_pose(
+                prompt.title.clone(),
+                Some(prompt.description.clone()),
+                div().flex().justify_end().gap(SPACING.inline).children(choices),
+                open,
+                sample,
+            )
+            .into_any_element(),
+        )
     }
 }

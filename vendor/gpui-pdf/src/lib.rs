@@ -37,10 +37,11 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU8, Ordering};
 
 use gpui::{
-    AnyView, App, AppContext, Bounds, BoxShadow, Context, Entity, EventEmitter, FocusHandle,
-    FontWeight, Hsla, InteractiveElement, IntoElement, KeyDownEvent, MouseButton, MouseDownEvent,
-    ParentElement, Render, RenderImage, ScrollHandle, SharedString, StatefulInteractiveElement,
-    Styled, Subscription, Window, div, hsla, img, point, prelude::FluentBuilder, px, size,
+    Animation, AnimationExt as _, AnyView, App, AppContext, Bounds, BoxShadow, Context, Entity,
+    EventEmitter, FocusHandle, FontWeight, Hsla, InteractiveElement, IntoElement, KeyDownEvent,
+    MouseButton, MouseDownEvent, ParentElement, Render, RenderImage, ScrollHandle, SharedString,
+    StatefulInteractiveElement, Styled, Subscription, Window, div, hsla, img, point,
+    prelude::FluentBuilder, px, size,
 };
 use gpui_kit::{assets::IconName, component::Icon};
 use folio_ui::SharedSelectionIndicator;
@@ -3404,6 +3405,22 @@ impl Render for PdfView {
                             );
                         }
 
+                        let animated_pill = pill.with_animation(
+                            SharedString::from(format!(
+                                "pdf-sel-pill-enter-{i}-{}-{}",
+                                f32::from(pill_left).to_bits(),
+                                f32::from(pill_top).to_bits()
+                            )),
+                            Animation::new(std::time::Duration::from_millis(160)),
+                            |el, t| {
+                                let geometry =
+                                    gpui_kit::base::animation::cubic_bezier(0.22, 1.0, 0.36, 1.0)(t);
+                                let opacity = (t * 160.0 / 140.0).clamp(0.0, 1.0);
+                                el.relative()
+                                    .top(px(-3.0 * (1.0 - geometry)))
+                                    .opacity(opacity)
+                            },
+                        );
                         let mut stack = div()
                             .absolute()
                             .left(px(pill_left))
@@ -3412,7 +3429,7 @@ impl Render for PdfView {
                             .flex_col()
                             .items_start()
                             .gap(px(6.0))
-                            .child(pill);
+                            .child(animated_pill);
 
                         if self.palette_open {
                             let erase_rects = rects.clone();
