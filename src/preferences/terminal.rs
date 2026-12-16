@@ -9,6 +9,7 @@ use super::{
 };
 use crate::i18n::preferences as p;
 use crate::model::{AppSettings, TERMINAL_FONT_SIZE, monospace_family};
+use crate::ui::SPACING;
 use gpui_kit::*;
 
 impl Preferences {
@@ -48,7 +49,7 @@ impl Preferences {
                 div()
                     .flex()
                     .items_center()
-                    .gap_2p5()
+                    .gap(SPACING.inline)
                     .child(div().w(px(196.)).child(settings_select(
                         &self.terminal_font_family,
                         palette,
@@ -85,8 +86,8 @@ impl Preferences {
             .body({
                 let term_palette = crate::terminal::theme::terminal_palette(palette);
                 div()
-                    .px_3p5()
-                    .py_2p5()
+                    .px(SPACING.inset_surface)
+                    .py(SPACING.stack)
                     .rounded(px(8.))
                     .bg(gpui_kit::rgb(term_palette.surface))
                     .border_1()
@@ -95,7 +96,7 @@ impl Preferences {
                     .text_size(px(term.font_size as f32))
                     .flex()
                     .items_center()
-                    .gap_2()
+                    .gap(SPACING.inline)
                     .child(div().text_color(gpui_kit::rgb(term_palette.accent)).child("PS"))
                     .child(div().text_color(gpui_kit::rgb(term_palette.muted)).child("D:\\workspace>"))
                     .child(div().text_color(gpui_kit::rgb(term_palette.text)).child("folio --version"))
@@ -124,7 +125,7 @@ impl Preferences {
                     .w(px(236.))
                     .flex()
                     .items_center()
-                    .gap_3()
+                    .gap(SPACING.stack)
                     .child(value_pill(format!("{:.0} px", term.panel_width), palette, scale))
                     .child(div().flex_1().min_w_0().child(settings_slider(
                         &self.terminal_panel_width,
@@ -188,7 +189,7 @@ impl Preferences {
         div()
             .flex()
             .flex_col()
-            .gap_7()
+            .gap(SPACING.section)
             .child(settings_section(
                 p::SECTION_TERMINAL_DISPLAY.get(),
                 None,

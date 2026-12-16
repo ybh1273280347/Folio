@@ -8,6 +8,7 @@ use super::{
 };
 use crate::i18n::{Locale, preferences as p};
 use crate::model::{AppSettings, InternalLinkOpenTarget};
+use crate::ui::SPACING;
 use gpui_kit::*;
 
 impl Preferences {
@@ -82,7 +83,7 @@ impl Preferences {
         div()
             .flex()
             .flex_col()
-            .gap_7()
+            .gap(SPACING.section)
             .child(settings_section(
                 p::SECTION_GENERAL_APP.get(),
                 None,

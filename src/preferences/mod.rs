@@ -21,7 +21,7 @@ use crate::{
         AppSettings, BACKDROP_OPACITY, MathFont, TERMINAL_PANEL_WIDTH, monospace_family,
     },
     theme::ColorRole,
-    ui::SharedSelectionIndicator,
+    ui::{SharedSelectionIndicator, SPACING},
 };
 use gpui_kit::{
     assets::IconName,
@@ -1199,8 +1199,8 @@ impl Render for Preferences {
                 .h(px(34.))
                 .flex()
                 .items_center()
-                .gap_2p5()
-                .px_2p5()
+                .gap(SPACING.inline)
+                .px(SPACING.inset)
                 .rounded(px(7.))
                 .cursor_pointer()
                 .text_size(scale.base)
@@ -1236,14 +1236,14 @@ impl Render for Preferences {
 
         let search_box = div()
             .h(px(34.))
-            .px_2p5()
+            .px(SPACING.inset)
             .rounded(px(8.))
             .bg(palette.settings_card_bg())
             .border_1()
             .border_color(palette.subtle_border())
             .flex()
             .items_center()
-            .gap_2()
+            .gap(SPACING.inline)
             .child(
                 crate::ui::icon(IconName::Search)
                     .size(px(14.))
@@ -1283,8 +1283,8 @@ impl Render for Preferences {
         let sidebar_body = if is_searching {
             if search_results.is_empty() {
                 div()
-                    .px_2()
-                    .py_8()
+                    .px(SPACING.inline)
+                    .py(SPACING.section)
                     .text_center()
                     .text_size(scale.sub)
                     .text_color(rgb(palette.muted))
@@ -1294,18 +1294,18 @@ impl Render for Preferences {
                 div()
                     .flex()
                     .flex_col()
-                    .gap_1()
+                    .gap(SPACING.inline_tight)
                     .children(search_results.iter().enumerate().map(|(idx, &entry)| {
                         let active = idx == self.search_active_index;
                         div()
                             .id(SharedString::from(format!("search-hit-{}", entry.id)))
-                            .px_2p5()
-                            .py_2()
+                            .px(SPACING.inset)
+                            .py(SPACING.stack_tight)
                             .rounded(px(7.))
                             .cursor_pointer()
                             .flex()
                             .items_center()
-                            .gap_2p5()
+                            .gap(SPACING.inline)
                             .when(active, |el| el.bg(rgb(palette.hover)))
                             .when(!active, |el| el.hover(|h| h.bg(rgb(palette.hover))))
                             .child(
@@ -1349,17 +1349,17 @@ impl Render for Preferences {
                 .relative()
                 .flex()
                 .flex_col()
-                .gap_4()
+                .gap(SPACING.group_tight)
                 .child(selection_layer)
                 .children(NAV_GROUPS.iter().map(|(heading, tabs)| {
                     div()
                         .flex()
                         .flex_col()
-                        .gap_0p5()
+                        .gap(SPACING.inline_tight)
                         .child(
                             div()
-                                .px_2p5()
-                                .pb_1()
+                                .px(SPACING.inset)
+                                .pb(SPACING.inline_tight)
                                 .text_size(scale.group)
                                 .font_medium()
                                 .text_color(rgb(palette.muted))
@@ -1407,19 +1407,19 @@ impl Render for Preferences {
         let top_bar = div()
             .h(px(48.))
             .flex_shrink_0()
-            .px_5()
+            .px(SPACING.group)
             .rounded_tr(px(15.))
             .border_b_1()
             .border_color(palette.divider())
             .flex()
             .items_center()
             .justify_between()
-            .gap_3()
+            .gap(SPACING.stack)
             .child(
                 div()
                     .flex()
                     .items_center()
-                    .gap_1p5()
+                    .gap(SPACING.inline)
                     .text_size(scale.base)
                     .child(
                         div()
@@ -1442,16 +1442,16 @@ impl Render for Preferences {
                 div()
                     .flex()
                     .items_center()
-                    .gap_1p5()
+                    .gap(SPACING.inline)
                     .child(
                         div()
                             .id("restore-page-defaults")
                             .h(px(30.))
-                            .px_2p5()
+                            .px(SPACING.inset)
                             .rounded(px(6.))
                             .flex()
                             .items_center()
-                            .gap_1p5()
+                            .gap(SPACING.inline)
                             .text_size(scale.base)
                             .when(can_restore, |btn| {
                                 btn.cursor_pointer()
@@ -1582,13 +1582,24 @@ impl Render for Preferences {
                     .border_color(palette.divider())
                     .flex()
                     .flex_col()
-                    .child(div().p_3().pb_2().child(search_box))
+                    .child(
+                        div()
+                            .p(SPACING.inset)
+                            .pb(SPACING.inset_compact)
+                            .child(search_box),
+                    )
                     .child(
                         div()
                             .flex_1()
                             .min_h_0()
                             .overflow_y_scrollbar()
-                            .child(div().px_2p5().pt_1().pb_4().child(sidebar_body)),
+                            .child(
+                                div()
+                                    .px(SPACING.inset)
+                                    .pt(SPACING.inline_tight)
+                                    .pb(SPACING.inset_surface)
+                                    .child(sidebar_body),
+                            ),
                     ),
             )
             .child(
@@ -1617,17 +1628,17 @@ impl Render for Preferences {
                                     .w_full()
                                     .max_w(px(700.))
                                     .mx_auto()
-                                    .px_6()
-                                    .pt_6()
-                                    .pb_12()
+                                    .px(SPACING.group)
+                                    .pt(SPACING.group)
+                                    .pb(SPACING.page)
                                     .flex()
                                     .flex_col()
-                                    .gap_4()
+                                    .gap(SPACING.group_tight)
                                     .child(animated_body)
                                     .children(self.error.iter().map(|error| {
                                         div()
-                                            .px_3p5()
-                                            .py_2p5()
+                                            .px(SPACING.inset_surface)
+                                            .py(SPACING.stack)
                                             .rounded(px(8.))
                                             .bg(palette.danger_surface())
                                             .text_size(scale.sub)

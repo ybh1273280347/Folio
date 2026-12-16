@@ -2,7 +2,7 @@
 
 use crate::i18n::preferences as p;
 use crate::theme::{Palette, color as rgb};
-use folio_ui::DropdownSearch;
+use folio_ui::{DropdownSearch, SPACING};
 use gpui_kit::{
     assets::IconName,
     base::{
@@ -59,19 +59,19 @@ pub(super) fn settings_section(
     div()
         .flex()
         .flex_col()
-        .gap_2p5()
+        .gap(SPACING.stack)
         .child(
             div()
-                .px_1()
+                .px(SPACING.inline_tight)
                 .flex()
                 .flex_col()
-                .gap_1()
+                .gap(SPACING.inline_tight)
                 .child(
                     div()
                         .flex()
                         .items_center()
                         .justify_between()
-                        .gap_3()
+                        .gap(SPACING.stack)
                         .min_h(px(26.))
                         .child(
                             div()
@@ -176,9 +176,9 @@ impl RowSpec {
         div()
             .flex()
             .flex_col()
-            .gap_3()
-            .px_4()
-            .py_3p5()
+            .gap(SPACING.stack)
+            .px(SPACING.inset_surface)
+            .py(SPACING.inset_surface)
             .when(self.highlighted, |el| {
                 el.rounded(px(10.))
                     .bg(palette.accent_alpha(if palette.is_dark() { 0.16 } else { 0.09 }))
@@ -188,19 +188,19 @@ impl RowSpec {
                     .flex()
                     .items_center()
                     .justify_between()
-                    .gap_5()
+                    .gap(SPACING.group)
                     .child(
                         div()
                             .flex_1()
                             .min_w_0()
                             .flex()
                             .flex_col()
-                            .gap_0p5()
+                            .gap(SPACING.inline_tight)
                             .child(
                                 div()
                                     .flex()
                                     .items_center()
-                                    .gap_1p5()
+                                    .gap(SPACING.inline)
                                     .min_h(px(22.))
                                     .child(
                                         div()
@@ -222,7 +222,14 @@ impl RowSpec {
                             }),
                     )
                     .when_some(self.control, |row, ctrl| {
-                        row.child(div().flex_shrink_0().flex().items_center().gap_2().child(ctrl))
+                        row.child(
+                            div()
+                                .flex_shrink_0()
+                                .flex()
+                                .items_center()
+                                .gap(SPACING.inline)
+                                .child(ctrl),
+                        )
                     }),
             )
             .when(has_body, |col| col.children(self.body))
@@ -283,11 +290,11 @@ pub(super) fn advanced_fold<V: 'static>(
             div()
                 .id(id)
                 .min_h(px(40.))
-                .px_4()
+                .px(SPACING.inset_surface)
                 .when(!expanded, |el| el.rounded_b(px(11.)))
                 .flex()
                 .items_center()
-                .gap_1p5()
+                .gap(SPACING.inline)
                 .cursor_pointer()
                 .text_size(scale.base)
                 .font_medium()
@@ -357,8 +364,8 @@ pub(super) fn segmented_control<T: Copy + PartialEq + 'static, V: 'static>(
         .h(px(34.))
         .flex()
         .items_center()
-        .gap_0p5()
-        .p(px(3.))
+        .gap(SPACING.inline_tight)
+        .p(SPACING.inline_tight)
         .rounded(px(9.))
         .bg(track_bg)
         .border_1()
@@ -368,7 +375,7 @@ pub(super) fn segmented_control<T: Copy + PartialEq + 'static, V: 'static>(
             div()
                 .id(SharedString::from(format!("{id_prefix}-{idx}")))
                 .h_full()
-                .px_3()
+                .px(SPACING.inset)
                 .rounded(px(6.))
                 .border_1()
                 .flex()
@@ -444,7 +451,7 @@ pub(super) fn stepper<V: 'static>(
             div()
                 .min_w(px(58.))
                 .h_full()
-                .px_2()
+                .px(SPACING.inset_compact)
                 .border_l_1()
                 .border_r_1()
                 .border_color(divider)
@@ -495,8 +502,8 @@ where
         .with_size(Size::Large)
         .w_full()
         .h(px(34.))
-        .px_3()
-        .py_0()
+        .px(SPACING.inset)
+        .py(SPACING.none)
         .rounded(px(8.))
         .bg(palette.settings_card_bg())
         .border_color(palette.card_border())
@@ -577,7 +584,7 @@ pub(super) fn value_pill(value: impl Into<SharedString>, palette: Palette, scale
     div()
         .min_w(px(62.))
         .h(px(30.))
-        .px_2p5()
+        .px(SPACING.inset)
         .rounded(px(7.))
         .bg(rgb(palette.selection))
         .flex()
@@ -604,8 +611,8 @@ pub(super) fn status_badge(
     };
     div()
         .flex_shrink_0()
-        .px_2p5()
-        .py(px(3.))
+        .px(SPACING.inset_compact)
+        .py(SPACING.inline_tight)
         .rounded_full()
         .bg(bg)
         .border_1()
@@ -636,8 +643,8 @@ pub(super) fn reset_icon_btn(id: impl Into<ElementId>, palette: Palette) -> Stat
 /// Modern keyboard keycap badge (e.g. `/` hint or shortcut keycap).
 pub(super) fn kbd_cap(label: impl Into<SharedString>, palette: Palette, scale: TypeScale) -> Div {
     div()
-        .px_2()
-        .py(px(2.))
+        .px(SPACING.inset_compact)
+        .py(SPACING.inline_tight)
         .min_w(px(24.))
         .rounded(px(5.))
         .border_1()
@@ -654,7 +661,7 @@ pub(super) fn kbd_cap(label: impl Into<SharedString>, palette: Palette, scale: T
 /// Secondary compact button for settings actions (Choose image, Edit colors, etc.).
 pub(super) fn action_btn(id: impl Into<ElementId>, label: &'static str, scale: TypeScale) -> Stateful<Div> {
     crate::ui::button_secondary(id, label)
-        .px_3()
+        .px(SPACING.inset)
         .h(px(34.))
         .text_size(scale.base)
 }

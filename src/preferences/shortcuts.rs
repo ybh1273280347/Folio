@@ -10,6 +10,7 @@ use super::{
 use crate::i18n::preferences as p;
 use crate::model::{AppSettings, SHORTCUT_DEFS};
 use crate::theme::color as rgb;
+use crate::ui::SPACING;
 use gpui_kit::{assets::IconName, base::StyledExt, prelude::FluentBuilder, *};
 
 impl Preferences {
@@ -19,14 +20,14 @@ impl Preferences {
 
         let filter_bar = div()
             .h(px(34.))
-            .px_3()
+            .px(SPACING.inset)
             .rounded(px(8.))
             .bg(palette.settings_card_bg())
             .border_1()
             .border_color(palette.card_border())
             .flex()
             .items_center()
-            .gap_2()
+            .gap(SPACING.inline)
             .child(
                 crate::ui::icon(IconName::Search)
                     .size(px(14.))
@@ -120,12 +121,12 @@ impl Preferences {
                         .collect();
 
                     div()
-                        .px_4()
-                        .py_2p5()
+                        .px(SPACING.inset_surface)
+                        .py(SPACING.stack)
                         .flex()
                         .items_center()
                         .justify_between()
-                        .gap_4()
+                        .gap(SPACING.group_tight)
                         .hover(|s| s.bg(palette.paper_hover()))
                         .child(
                             div()
@@ -133,7 +134,7 @@ impl Preferences {
                                 .min_w_0()
                                 .flex()
                                 .items_center()
-                                .gap_2()
+                                .gap(SPACING.inline)
                                 .child(
                                     div()
                                         .min_w_0()
@@ -172,15 +173,15 @@ impl Preferences {
                                 .id(SharedString::from(format!("record-key-{id}")))
                                 .flex_shrink_0()
                                 .min_h(px(30.))
-                                .px_2()
-                                .py_1()
+                                .px(SPACING.inset_compact)
+                                .py(SPACING.inline_tight)
                                 .rounded(px(7.))
                                 .border_1()
                                 .cursor_pointer()
                                 .flex()
                                 .items_center()
                                 .justify_center()
-                                .gap_1()
+                                .gap(SPACING.inline_tight)
                                 .when(is_recording, |badge| {
                                     badge
                                         .bg(palette.accent_alpha(if palette.is_dark() {
@@ -235,12 +236,12 @@ impl Preferences {
         div()
             .flex()
             .flex_col()
-            .gap_5()
+            .gap(SPACING.group)
             .child(filter_bar)
             .when(sections.is_empty(), |col| {
                 col.child(
                     div()
-                        .py_10()
+                        .py(SPACING.page)
                         .text_center()
                         .text_size(scale.sub)
                         .text_color(rgb(palette.muted))
