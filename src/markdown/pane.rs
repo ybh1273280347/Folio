@@ -5035,6 +5035,17 @@ impl MarkdownPane {
                 )
             });
 
+        let animated_pill = pill.with_animation(
+            ("md-floating-toolbar-enter", self.toolbar_generation),
+            Animation::new(Duration::from_millis(160)),
+            |el, t| {
+                let geometry = gpui_kit::base::animation::cubic_bezier(0.22, 1.0, 0.36, 1.0)(t);
+                let opacity = (t * 160.0 / 140.0).clamp(0.0, 1.0);
+                el.relative()
+                    .top(px(-3.0 * (1.0 - geometry)))
+                    .opacity(opacity)
+            },
+        );
         let mut stack = div()
             .absolute()
             .left(rel_x)
@@ -5042,7 +5053,7 @@ impl MarkdownPane {
             .flex()
             .flex_col()
             .gap(SPACING.inline)
-            .child(pill);
+            .child(animated_pill);
 
         if self.show_color_picker {
             let current_text_hex = marks.color().map(hsla_to_hex);
