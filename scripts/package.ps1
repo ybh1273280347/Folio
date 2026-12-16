@@ -52,14 +52,26 @@ if (-not (Test-Path -LiteralPath (Join-Path $sdkSource '.venv/Scripts/python.exe
 foreach ($hostDestination in @((Join-Path $destination 'pi-host'), (Join-Path $stableDirectory 'pi-host'))) {
     $null = New-Item -ItemType Directory -Path $hostDestination -Force
     & robocopy.exe $sdkSource $hostDestination /E /XD test __pycache__ .pytest_cache /XF *.log *.tmp /COPY:DAT /DCOPY:DAT /R:1 /W:1 /NFL /NDL /NJH /NJS /NP | Out-Null
-    if ($LASTEXITCODE -ge 8) { throw "Copying pi-host failed with robocopy exit code $LASTEXITCODE." }
+    $code = $LASTEXITCODE
+    if ($code -ge 8) {
+        Write-Output "pi-host copy FAILED: $hostDestination (robocopy exit code $code)"
+        throw "Copying pi-host failed with robocopy exit code $code."
+    }
+    $status = if ($code -band 1) { 'updated' } else { 'up-to-date' }
+    Write-Output "pi-host copy OK ($status): $hostDestination"
 }
 $drawioSource = Join-Path $projectDirectory 'resources\drawio'
 if (-not (Test-Path -LiteralPath (Join-Path $drawioSource 'index.html'))) { throw 'The offline draw.io assets are missing; run scripts/install-drawio.ps1.' }
 foreach ($drawioDestination in @((Join-Path $destination 'drawio'), (Join-Path $stableDirectory 'drawio'))) {
     $null = New-Item -ItemType Directory -Path $drawioDestination -Force
     & robocopy.exe $drawioSource $drawioDestination /E /COPY:DAT /DCOPY:DAT /R:1 /W:1 /NFL /NDL /NJH /NJS /NP | Out-Null
-    if ($LASTEXITCODE -ge 8) { throw "Copying draw.io assets failed with robocopy exit code $LASTEXITCODE." }
+    $code = $LASTEXITCODE
+    if ($code -ge 8) {
+        Write-Output "drawio copy FAILED: $drawioDestination (robocopy exit code $code)"
+        throw "Copying draw.io assets failed with robocopy exit code $code."
+    }
+    $status = if ($code -band 1) { 'updated' } else { 'up-to-date' }
+    Write-Output "drawio copy OK ($status): $drawioDestination"
 }
 $null = New-Item -ItemType Directory -Path $stableDirectory -Force
 Copy-Item -LiteralPath $executable -Destination $stableExecutable -Force
