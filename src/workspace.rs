@@ -2249,7 +2249,7 @@ impl Workspace {
         let card = div()
             .id("preferences-modal-card")
             .w(px(960.))
-            .h(px(708.))
+            .h(px(680.))
             .max_w(relative(0.86))
             .max_h(relative(0.84))
             .rounded(px(16.))
