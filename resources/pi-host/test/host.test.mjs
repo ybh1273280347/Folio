@@ -528,14 +528,15 @@ test('a process exit during an assistant stream restores its partial reply on re
   const delta = await firstClient.event(sessionId, 'message_update', 'text_delta');
   assert.match(delta.assistantMessageEvent.delta, /公式中间结果/);
   const activeSnapshot = await firstClient.request({ ...project, sessionId, type: 'snapshot' });
-  const partialPath = `${activeSnapshot.data.sessionFile}.partial.json`;
-  const partialSnapshot = JSON.parse(fs.readFileSync(partialPath, 'utf8'));
-  partialSnapshot.partial.content.find(part => part.type === 'text').text += ' 临时文件里的最后增量';
-  fs.writeFileSync(`${partialPath}.tmp`, JSON.stringify(partialSnapshot));
+  const partialPath = `${activeSnapshot.data.sessionFile}.partial.jsonl`;
+  assert.equal(fs.existsSync(partialPath), true);
+  assert.equal(fs.existsSync(`${activeSnapshot.data.sessionFile}.partial.json`), false);
   const firstExit = once(child, 'exit');
   child.kill('SIGKILL');
   await firstExit;
   await prompt;
+  // Simulate an additional appended delta followed by a half-written JSON line at crash time.
+  fs.appendFileSync(partialPath, `${JSON.stringify({ type: 'delta', index: 0, kind: 'text', delta: ' 追加日志里的最后增量' })}\n{"type":"delta","index":0`);
 
   child = launchHost();
   const restored = await driver(child).request({ ...project, sessionId, type: 'snapshot' });
@@ -543,7 +544,8 @@ test('a process exit during an assistant stream restores its partial reply on re
   const partial = restored.data.messages.at(-1);
   assert.equal(partial.role, 'assistant');
   assert.equal(partial.stopReason, 'aborted');
-  assert.match(partial.content.map(part => part.text ?? '').join(''), /公式中间结果 \$x\^2\+ 临时文件里的最后增量/);
+  assert.match(partial.content.map(part => part.text ?? '').join(''), /公式中间结果 \$x\^2\+ 追加日志里的最后增量/);
+  assert.equal(fs.existsSync(partialPath), false);
 });
 
 test('editing a conversation replaces the turn and preserves tool side effects', { timeout: 45000 }, async t => {

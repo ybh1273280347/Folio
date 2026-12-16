@@ -20,6 +20,7 @@ import { tagTools } from './tools/workspace/tag-tools.mjs';
 import { pythonTool } from './tools/local/python.mjs';
 import { WorkspaceToolBridge } from './tools/workspace/bridge.mjs';
 import { SessionRegistry } from './sessions/registry.mjs';
+import { PartialStreamLog, removePartialFiles, replaceFileSync, restoreInterruptedPartial } from './sessions/partial-log.mjs';
 
 // stdout is a protocol channel, including while third-party extensions initialize.
 console.log = (...args) => console.error(format(...args));
@@ -113,58 +114,17 @@ const sessions = new SessionRegistry(owner => {
 });
 const listedSessionFiles = new Map();
 const key = (project, id) => sessions.identity(project, id);
-const partialPath = manager => manager.getSessionFile() ? `${manager.getSessionFile()}.partial.json` : undefined;
-function readPartialSnapshot(file) {
-  if (!fs.existsSync(file)) return undefined;
-  const raw = fs.readFileSync(file, 'utf8');
-  try {
-    const snapshot = JSON.parse(raw);
-    if (typeof snapshot.parentId !== 'string' || snapshot.partial?.role !== 'assistant'
-      || !Array.isArray(snapshot.partial.content)) return undefined;
-    return snapshot;
-  } catch (error) {
-    if (error instanceof SyntaxError) return undefined;
-    throw error;
-  }
-}
-function readInterruptedPartial(manager) {
-  const file = partialPath(manager);
-  if (!file) return undefined;
-  const temporary = `${file}.tmp`;
-  const snapshot = readPartialSnapshot(temporary) ?? readPartialSnapshot(file);
-  if (!snapshot) {
-    fs.rmSync(temporary, { force: true });
-    return undefined;
-  }
-  const { parentId, partial } = snapshot;
-  const content = Array.isArray(partial.content)
-    ? partial.content.filter(part => part.type === 'text' || part.type === 'thinking')
-    : [];
-  if (manager.getLeafId() === parentId && content.some(part => part.type === 'text' && part.text.trim())) {
-    manager.appendMessage({ ...partial, content, stopReason: 'aborted' });
-  }
-  fs.rmSync(file, { force: true });
-  fs.rmSync(temporary, { force: true });
-  return undefined;
-}
-function persistInterruptedPartial(manager, partial, parentId) {
-  const file = partialPath(manager);
-  if (!file) return;
-  const temporary = `${file}.tmp`;
-  fs.writeFileSync(temporary, JSON.stringify({ parentId, partial }));
-  fs.renameSync(temporary, file);
-}
-function clearInterruptedPartial(manager) {
-  const file = partialPath(manager);
-  if (file) fs.rmSync(file, { force: true });
-}
 let settings = JSON.parse(process.env.FOLIO_AI_SETTINGS ?? '{}');
 let exiting = false;
 
 function saveMetadata(snapshot = metadata) {
-  const temporary = `${metadataPath}.tmp`;
-  fs.writeFileSync(temporary, JSON.stringify(snapshot, null, 2));
-  fs.renameSync(temporary, metadataPath);
+  const temporary = `${metadataPath}.${process.pid}.${randomUUID()}.tmp`;
+  try {
+    fs.writeFileSync(temporary, JSON.stringify(snapshot, null, 2));
+    replaceFileSync(temporary, metadataPath);
+  } finally {
+    fs.rmSync(temporary, { force: true });
+  }
 }
 
 function publish(record, event) {
@@ -266,8 +226,9 @@ async function createRecord(cwd, manager, replacement) {
   const id = manager.getSessionId();
   if (!replacement && sessions.get(project, id)) return sessions.get(project, id);
   const record = { project, id, cwd, manager, sequence: 0, running: false, failed: false,
-    pending: new Map(), editorText: '', retained: true, models: await ModelRuntime.create() };
-  record.partial = readInterruptedPartial(manager);
+    pending: new Map(), editorText: '', retained: true, models: await ModelRuntime.create(),
+    partial: undefined, partialParentId: undefined, partialLog: new PartialStreamLog() };
+  restoreInterruptedPartial(manager);
   await configureModels(record);
   const bundledSkills = ['folio-annotations', 'folio-canvas', 'folio-drawio', 'folio-graph', 'folio-intro', 'folio-markdown']
     .filter(name => !fs.existsSync(path.join(getAgentDir(), 'skills', name, 'SKILL.md')))
@@ -323,7 +284,7 @@ async function createRecord(cwd, manager, replacement) {
     if (replacement) {
       const { previous, temporary, file } = replacement;
       // Keep the replacement unbound until the previous MCP transports have closed.
-      fs.renameSync(temporary, file);
+      replaceFileSync(temporary, file);
       manager.setSessionFile(file);
       await sessions.dispose(previous, file);
       if (exiting) throw new Error('Pi host is shutting down');
@@ -336,7 +297,7 @@ async function createRecord(cwd, manager, replacement) {
     session.dispose();
     throw error;
   }
-  record.unsubscribe = session.subscribe(event => {
+  const unsubscribeSession = session.subscribe(event => {
     if (event.type === 'message_end' && event.message.role === 'user') {
       // Pi emits message_end immediately before appending the entry to its session manager.
       queueMicrotask(() => {
@@ -356,7 +317,8 @@ async function createRecord(cwd, manager, replacement) {
     if (event.type === 'message_update' && event.assistantMessageEvent?.partial) {
       const { partial, ...assistantMessageEvent } = event.assistantMessageEvent;
       record.partial = partial;
-      persistInterruptedPartial(manager, partial, manager.getLeafId());
+      record.partialParentId = manager.getLeafId();
+      record.partialLog.record(manager.getSessionFile(), record.partialParentId, assistantMessageEvent, partial);
       // Reconnects use the cumulative snapshot; the live panel needs only deltas and the active tool call.
       if (assistantMessageEvent.type.startsWith('toolcall_')) {
         assistantMessageEvent.toolCall ??= partial.content[assistantMessageEvent.contentIndex];
@@ -364,11 +326,15 @@ async function createRecord(cwd, manager, replacement) {
       event = { type: event.type, assistantMessageEvent };
     }
     if (event.type === 'message_end' && event.message.role === 'assistant') {
+      const expectedParentId = record.partialParentId;
       record.partial = undefined;
+      record.partialParentId = undefined;
       queueMicrotask(() => {
         if (manager.getLeafEntry()?.type === 'message'
           && manager.getLeafEntry().message === event.message) {
-          clearInterruptedPartial(manager);
+          record.partialLog.clear(manager.getSessionFile(), expectedParentId);
+        } else if (record.partial === undefined) {
+          record.partialLog.close();
         }
       });
     }
@@ -376,6 +342,7 @@ async function createRecord(cwd, manager, replacement) {
     if (event.type === 'agent_settled') {
       record.running = false;
       record.failed = session.messages.at(-1)?.stopReason === 'error';
+      record.partialLog.close();
     }
     publish(record, event);
     if (event.type === 'agent_settled') {
@@ -385,6 +352,10 @@ async function createRecord(cwd, manager, replacement) {
       }
     }
   });
+  record.unsubscribe = () => {
+    unsubscribeSession();
+    record.partialLog.close();
+  };
   sessions.register(record);
   record.binding = session.bindExtensions({ mode: 'rpc', uiContext: uiContext(record),
     abortHandler: () => { void session.abort(); },
@@ -660,6 +631,7 @@ async function dispatch(command) {
       const file = session.sessionFile;
       await sessions.dispose(record);
       if (file && fs.existsSync(file)) fs.unlinkSync(file);
+      removePartialFiles(file);
       delete metadata[key(record.project, record.id)];
       saveMetadata();
       return response();
