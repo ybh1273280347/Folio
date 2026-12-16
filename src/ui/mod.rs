@@ -765,50 +765,6 @@ pub fn submenu_enter<E: Styled + IntoElement + 'static>(
     popover_enter_with(element, id, direction, 8.0, motion::SUBMENU)
 }
 
-/// Selection toolbar shell: background settles from a 3px offset in 160ms
-/// while its opacity completes by 140ms.
-pub fn toolbar_shell_enter<E: Styled + IntoElement + 'static>(
-    element: E,
-    id: impl Into<ElementId>,
-    direction: PopoverDirection,
-) -> AnimationElement<E> {
-    let enter = 160.0_f32;
-    element.relative().with_animation(
-        id,
-        Animation::new(std::time::Duration::from_millis(enter as u64)),
-        move |el, t| {
-            let geometry = motion::standard_curve(t);
-            let opacity = motion::standard_curve((t * enter / 140.0).min(1.0));
-            apply_popover_pose(el, direction, 3.0, geometry, opacity)
-        },
-    )
-}
-
-/// Toolbar inner controls: 30ms after the shell, slide in from 8px left and
-/// fade from 0.72 over 280ms.
-pub fn toolbar_item_enter<E: Styled + IntoElement + 'static>(
-    element: E,
-    id: impl Into<ElementId>,
-    delay_ms: u32,
-) -> AnimationElement<E> {
-    let delay = delay_ms as f32;
-    let enter = motion::SELECTION_TOOLBAR.enter_ms as f32;
-    let total = (delay + enter).max(1.0);
-    element.relative().with_animation(
-        id,
-        Animation::new(std::time::Duration::from_millis(total as u64)),
-        move |el, t| {
-            let local = ((t * total - delay) / enter).clamp(0.0, 1.0);
-            let geometry = motion::standard_curve(local);
-            let reveal = motion::standard_curve(
-                (local * enter / motion::SELECTION_TOOLBAR.opacity_ms as f32).min(1.0),
-            );
-            el.left(px(-8.0 * (1.0 - geometry)))
-                .opacity(0.72 + 0.28 * reveal)
-        },
-    )
-}
-
 /// Staggered entrance for cards/list rows: 8px rise, opacity done early and a
 /// capped 30ms per-item delay (first 8 items; the rest share the last delay).
 pub fn list_item_enter<E: Styled + IntoElement + 'static>(

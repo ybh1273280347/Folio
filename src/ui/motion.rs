@@ -45,7 +45,6 @@ pub const DRAWER: MotionSpec = MotionSpec::new(280, 160, 140);
 pub const DISCLOSURE: MotionSpec = MotionSpec::new(280, 200, 140);
 pub const TOAST: MotionSpec = MotionSpec::new(260, 150, 130);
 pub const LIST_ITEM: MotionSpec = MotionSpec::new(240, 150, 120);
-pub const SELECTION_TOOLBAR: MotionSpec = MotionSpec::new(280, 150, 140);
 
 pub const STAGGER_STEP_MS: u32 = 30;
 pub const STAGGER_MAX_ITEMS: usize = 8;
