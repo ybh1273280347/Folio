@@ -4729,6 +4729,7 @@ impl MarkdownPane {
         } else {
             None
         };
+        let toolbar_generation = self.toolbar_generation;
 
         let tool_btn = move |id: &'static str,
                              btn_idx: usize,
@@ -4736,7 +4737,7 @@ impl MarkdownPane {
                              content: AnyElement,
                              on_click: Box<dyn Fn(&ClickEvent, &mut Window, &mut App) + 'static>| {
             let focused = nav_focus == Some(btn_idx);
-            div()
+            let button = div()
                 .id(id)
                 .w(px(28.))
                 .h(px(28.))
@@ -4764,7 +4765,12 @@ impl MarkdownPane {
                 })
                 .child(content)
                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                .on_click(on_click)
+                .on_click(on_click);
+            crate::ui::toolbar_item_enter(
+                button,
+                SharedString::from(format!("md-ft-btn-{toolbar_generation}-{btn_idx}")),
+                30,
+            )
         };
 
         let divider_color = palette.divider();
@@ -5042,7 +5048,7 @@ impl MarkdownPane {
             .flex()
             .flex_col()
             .gap(SPACING.inline)
-            .child(crate::ui::popover_enter(
+            .child(crate::ui::toolbar_shell_enter(
                 pill,
                 ("md-floating-toolbar-enter", self.toolbar_generation),
                 if placed_above {
@@ -6459,19 +6465,19 @@ impl MarkdownPane {
                 let (sub_left, sub_el) = if fits_right {
                     (
                         menu_x + primary_w,
-                        div().pl(gap_w).child(crate::ui::popover_enter(
+                        div().pl(gap_w).child(crate::ui::submenu_enter(
                             sub,
                             ("md-block-turn-pop", target_id.as_u64() as usize),
-                            crate::ui::PopoverDirection::Down,
+                            crate::ui::PopoverDirection::Right,
                         )),
                     )
                 } else {
                     (
                         (menu_x - gap_w - submenu_w).max(SPACING.inline),
-                        div().pr(gap_w).child(crate::ui::popover_enter(
+                        div().pr(gap_w).child(crate::ui::submenu_enter(
                             sub,
                             ("md-block-turn-pop", target_id.as_u64() as usize),
-                            crate::ui::PopoverDirection::Down,
+                            crate::ui::PopoverDirection::Left,
                         )),
                     )
                 };

@@ -1266,7 +1266,7 @@ impl MarkdownPane {
             .on_hover(cx.listener(|pane, hovered: &bool, _, cx| {
                 pane.set_link_bridge_hovered(*hovered, cx);
             }))
-            .child(crate::ui::popover_enter(
+            .child(crate::ui::hover_popover_enter(
                 div().child(card),
                 "md-link-hover-enter",
                 direction,
