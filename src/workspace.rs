@@ -1571,6 +1571,7 @@ impl Render for Workspace {
                         let mut layer = project_selection
                             .layer(selected, shell_active)
                             .radius(px(6.))
+                            .animated(false)
                             .scope(visible_projects);
                         if !dark {
                             layer = layer.shadow(

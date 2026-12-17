@@ -2588,6 +2588,7 @@ impl Workspace {
                 .folder_selection
                 .layer(selected, pill_color)
                 .radius(px(6.))
+                .animated(false)
                 .enabled(enabled)
         });
         let active_path = self.documents.active().to_owned();
@@ -2597,6 +2598,7 @@ impl Workspace {
                 .file_selection
                 .layer(active_path, pill_color)
                 .radius(px(6.))
+                .animated(false)
                 .enabled(enabled)
         });
         div()

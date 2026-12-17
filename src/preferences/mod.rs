@@ -1258,7 +1258,8 @@ impl Render for Preferences {
         let selection_layer = self
             .tab_selection
             .layer(self.tab, rgb(palette.selection))
-            .radius(px(7.));
+            .radius(px(7.))
+            .animated(false);
 
         let search_box = div()
             .h(px(34.))

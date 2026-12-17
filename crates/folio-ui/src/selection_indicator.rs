@@ -104,6 +104,7 @@ where
             border_color: transparent_black().into(),
             shadow: None,
             enabled: true,
+            animated: true,
             scope: Vec::new(),
             map_bounds: None,
         }
@@ -123,6 +124,7 @@ pub struct SharedSelectionIndicatorLayer<K: Clone + PartialEq + 'static> {
     border_color: Rgba,
     shadow: Option<BoxShadow>,
     enabled: bool,
+    animated: bool,
     scope: Vec<String>,
     map_bounds: Option<Rc<BoundsMapper>>,
 }
@@ -146,6 +148,11 @@ impl<K: Clone + PartialEq + 'static> SharedSelectionIndicatorLayer<K> {
 
     pub fn enabled(mut self, enabled: bool) -> Self {
         self.enabled = enabled;
+        self
+    }
+
+    pub fn animated(mut self, animated: bool) -> Self {
+        self.animated = animated;
         self
     }
 
@@ -179,6 +186,7 @@ where
             border_color,
             shadow,
             enabled,
+            animated,
             scope,
             map_bounds,
         } = self;
@@ -200,7 +208,7 @@ where
                 let now = Instant::now();
                 let mut slot = state.borrow_mut();
                 let motion = slot.as_ref().and_then(|previous| {
-                    if cx.reduce_motion() || previous.scope != scope {
+                    if !animated || cx.reduce_motion() || previous.scope != scope {
                         None
                     } else if previous.selected != selected {
                         Some((

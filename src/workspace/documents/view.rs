@@ -318,6 +318,7 @@ impl Workspace {
             tab_selection
                 .layer(selected, gpui_kit::rgb(palette.selection))
                 .radius(px(6.))
+                .animated(false)
                 .scope(visible_tabs.clone())
         });
         let tab_shell = |
