@@ -1713,7 +1713,6 @@ impl Render for ChatPane {
             let sample = crate::ui::sample_presence(
                 &mut self.overlay_presence,
                 overlay_open,
-                0,
                 crate::ui::motion::MODAL,
                 window,
             );

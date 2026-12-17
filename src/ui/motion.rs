@@ -44,15 +44,7 @@ pub const LARGE_MODAL: MotionSpec = MotionSpec::new(360, 150, 170);
 pub const DRAWER: MotionSpec = MotionSpec::new(280, 160, 140);
 pub const DISCLOSURE: MotionSpec = MotionSpec::new(280, 200, 140);
 pub const TOAST: MotionSpec = MotionSpec::new(260, 150, 130);
-pub const LIST_ITEM: MotionSpec = MotionSpec::new(240, 150, 120);
-
-pub const STAGGER_STEP_MS: u32 = 30;
-pub const STAGGER_MAX_ITEMS: usize = 8;
-
-/// Stagger delay capped so long lists do not cascade for seconds.
-pub fn stagger_delay_ms(index: usize) -> u32 {
-    (index.min(STAGGER_MAX_ITEMS - 1) as u32) * STAGGER_STEP_MS
-}
+pub const FADE: MotionSpec = MotionSpec::new(170, 150, 170);
 
 #[derive(Clone, Copy, Debug)]
 struct Segment {
@@ -110,18 +102,7 @@ impl MotionPresence {
         self.segment = None;
     }
 
-    #[cfg(test)]
     pub fn sample(&mut self, open: bool, now: Instant, spec: MotionSpec) -> MotionSample {
-        self.sample_delayed(open, now, 0, spec)
-    }
-
-    pub fn sample_delayed(
-        &mut self,
-        open: bool,
-        now: Instant,
-        enter_delay_ms: u32,
-        spec: MotionSpec,
-    ) -> MotionSample {
         self.advance(now);
         let desired = if open { 1.0 } else { 0.0 };
         if (desired - self.target).abs() > f32::EPSILON {
@@ -136,16 +117,11 @@ impl MotionPresence {
                 } else {
                     spec.exit_ms as f32
                 };
-                let delay = if desired > from && from <= 0.0 && enter_delay_ms > 0 {
-                    enter_delay_ms
-                } else {
-                    0
-                };
                 let duration_ms = (base * distance).round().max(50.0) as u64;
                 self.segment = Some(Segment {
                     from,
                     to: desired,
-                    started: now + Duration::from_millis(delay as u64),
+                    started: now,
                     duration: Duration::from_millis(duration_ms),
                 });
             }
@@ -248,28 +224,6 @@ mod tests {
         assert!(!settled.active);
         assert_eq!(settled.raw, 0.0);
         assert!(!presence.should_render(false));
-    }
-
-    #[test]
-    fn delayed_entries_hold_initial_pose_then_run() {
-        let start = Instant::now();
-        let mut presence = MotionPresence::default();
-        let held = presence.sample_delayed(true, start, 60, LIST_ITEM);
-        assert!(held.active);
-        assert_eq!(held.raw, 0.0);
-        let still = presence.sample_delayed(true, at(start, 30), 60, LIST_ITEM);
-        assert_eq!(still.raw, 0.0);
-        let moving = presence.sample_delayed(true, at(start, 90), 60, LIST_ITEM);
-        assert!(moving.raw > 0.0 && moving.raw < 1.0);
-    }
-
-    #[test]
-    fn stagger_caps_at_eight_items() {
-        assert_eq!(stagger_delay_ms(0), 0);
-        assert_eq!(stagger_delay_ms(3), 90);
-        assert_eq!(stagger_delay_ms(7), 210);
-        assert_eq!(stagger_delay_ms(8), 210);
-        assert_eq!(stagger_delay_ms(100), 210);
     }
 
     #[test]

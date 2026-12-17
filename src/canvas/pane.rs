@@ -1644,7 +1644,6 @@ impl CanvasPane {
         let sample = crate::ui::sample_presence(
             &mut self.excerpt_preview.as_mut()?.presence,
             open,
-            0,
             crate::ui::motion::HOVER_CARD,
             window,
         );

@@ -735,8 +735,7 @@ impl Workspace {
         let sample = crate::ui::sample_presence(
             &mut self.project_menu.presence,
             open,
-            0,
-            crate::ui::motion::POPOVER,
+            crate::ui::motion::FADE,
             window,
         );
         if !open && !sample.active && sample.raw <= 0.0 {
@@ -796,7 +795,7 @@ impl Workspace {
                 .flex()
                 .flex_col()
                 .gap(SPACING.inline_tight)
-                .children(filtered.into_iter().enumerate().map(|(row_idx, project)| {
+                .children(filtered.into_iter().map(|project| {
                     let id = project.id.clone();
                     let rename_id = id.clone();
                     let remove_id = id.clone();
@@ -819,7 +818,7 @@ impl Workspace {
                             .child(crate::ui::icon(icon).size(px(12.5)))
                     };
 
-                    let row = div()
+                    div()
                         .id(SharedString::from(format!("project-menu-item-{}", project.id)))
                         .h(px(row_height))
                         .px(SPACING.inset_compact)
@@ -932,12 +931,7 @@ impl Workspace {
                                         app.remove_project(&remove_id, window, cx);
                                     })),
                                 ),
-                        );
-                    crate::ui::list_item_enter(
-                        row,
-                        SharedString::from(format!("pm-row-enter-{query}-{row_idx}")),
-                        row_idx,
-                    )
+                        )
                 }))
                 .into_any_element()
         };
@@ -1020,12 +1014,7 @@ impl Workspace {
                             .absolute()
                             .top(px(crate::ui::TITLEBAR_HEIGHT + 2.))
                             .left(px(6.))
-                            .child(crate::ui::popover_pose(
-                                popover_card,
-                                crate::ui::PopoverDirection::Down,
-                                6.0,
-                                sample,
-                            )),
+                            .child(popover_card.opacity(sample.opacity)),
                     ),
             )
             .with_priority(8)

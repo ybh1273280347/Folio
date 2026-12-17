@@ -108,6 +108,7 @@ pub(super) struct KbPanelState {
     cover_loading: HashSet<String>,
     pending_search_clear: bool,
     in_flight_search_id: u64,
+    results_fade: crate::ui::MotionPresence,
 }
 
 impl KbPanelState {
@@ -164,6 +165,7 @@ impl KbPanelState {
             cover_loading: HashSet::new(),
             pending_search_clear: false,
             in_flight_search_id: 0,
+            results_fade: crate::ui::MotionPresence::default(),
         }
     }
 
@@ -194,14 +196,15 @@ impl KbPanelState {
         self.in_flight_search_id = self.in_flight_search_id.wrapping_add(1);
         self.last_query.clear();
         self.searching = false;
-        self.snapshot = KbSearchSnapshots::default();
-        self.expanded_files.clear();
         self.search_error = None;
     }
 
     fn reset_for_project(&mut self) {
         self.pending_search_clear = true;
         self.clear_search_results();
+        self.results_fade.snap(false);
+        self.snapshot = KbSearchSnapshots::default();
+        self.expanded_files.clear();
         self.filter = KbFilter::All;
         self.sync_error = None;
         self.stats = None;
@@ -712,7 +715,7 @@ impl Workspace {
     }
 
     pub(super) fn render_knowledge_base_panel(
-        &self,
+        &mut self,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
@@ -1012,15 +1015,39 @@ impl Workspace {
             .into_any_element()
     }
 
-    fn render_kb_active_body(&self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+    fn render_kb_active_body(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        let (search_active, fade_target, loading_initial_results) = {
+            let kb = &self.right_panel.kb;
+            let search_active =
+                !kb.last_query.is_empty() || kb.searching || kb.search_error.is_some();
+            let loading_initial_results = kb.searching && !kb.has_any_results();
+            (
+                search_active,
+                search_active && !loading_initial_results,
+                loading_initial_results,
+            )
+        };
+        if cx.reduce_motion() {
+            self.right_panel.kb.results_fade.snap(fade_target);
+        }
+        let results_fade = crate::ui::sample_presence(
+            &mut self.right_panel.kb.results_fade,
+            fade_target,
+            crate::ui::motion::FADE,
+            window,
+        );
+        if !search_active && results_fade.raw <= 0.0 {
+            self.right_panel.kb.snapshot = KbSearchSnapshots::default();
+            self.right_panel.kb.expanded_files.clear();
+        }
+        let show_search_results = search_active || results_fade.active || results_fade.raw > 0.0;
         let palette = self.settings.theme.palette;
         let t = KbType::from_ui_font(self.settings.interface_font_size);
         let kb = &self.right_panel.kb;
         let syncing = self.kb_syncing();
         let search_focused = kb.search.read(cx).focus_handle(cx).is_focused(window);
         let input_non_empty = !kb.search.read(cx).value().trim().is_empty();
-        let has_submitted_search =
-            !kb.last_query.is_empty() || kb.searching || kb.has_any_results() || kb.search_error.is_some();
+        let has_submitted_search = search_active;
 
         let ring_color = if search_focused {
             fg_alpha(palette.accent, 0.72)
@@ -1198,8 +1225,18 @@ impl Workspace {
             .clone()
             .or_else(|| kb.search_error.clone());
 
-        let content: AnyElement = if has_submitted_search {
-            self.render_kb_search_results(groups, window, cx)
+        let content: AnyElement = if show_search_results {
+            let opacity = if loading_initial_results {
+                1.0
+            } else {
+                results_fade.opacity
+            };
+            div()
+                .flex_1()
+                .min_h_0()
+                .opacity(opacity)
+                .child(self.render_kb_search_results(groups, window, cx))
+                .into_any_element()
         } else {
             div()
                 .flex_1()
@@ -1361,7 +1398,6 @@ impl Workspace {
         snippet_style.font_size = px(t.body).into();
         snippet_style.color = fg_alpha(palette.text, 0.88).into();
 
-        let query_key = kb.last_query.clone();
         let cards: Vec<AnyElement> = groups
             .into_iter()
             .enumerate()
@@ -1739,7 +1775,7 @@ impl Workspace {
                 // At most 1 subtle stacked sheet when collapsed with hidden hits.
                 // Reserve the right stack inset consistently across all cards so
                 // every card and hit row occupies the exact same width regardless of fold state.
-                let card = div()
+                div()
                     .when(cols > 1, |el| el.flex_1())
                     .when(cols <= 1, |el| el.w_full())
                     .min_w_0()
@@ -1761,13 +1797,8 @@ impl Workspace {
                                 .bg(stack_bg),
                         )
                     })
-                    .child(main_card);
-                crate::ui::list_item_enter(
-                    card,
-                    SharedString::from(format!("kb-card-enter-{query_key}-{group_idx}")),
-                    group_idx,
-                )
-                .into_any_element()
+                    .child(main_card)
+                    .into_any_element()
             })
             .collect();
 

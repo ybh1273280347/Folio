@@ -764,6 +764,7 @@ impl Workspace {
                         app.rag_sync.kb_search_cache = cache;
                         app.right_panel.kb.search_error = None;
                         app.right_panel.kb.prune_missing_paths(&live);
+                        app.right_panel.kb.results_fade.snap(false);
                     }
                     Err(err) => {
                         app.right_panel.kb.search_error = Some(err.message);

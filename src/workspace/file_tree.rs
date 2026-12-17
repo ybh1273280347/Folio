@@ -388,7 +388,6 @@ impl Workspace {
         let sample = crate::ui::sample_presence(
             &mut self.tree.name_dialog_presence,
             open,
-            0,
             crate::ui::motion::MODAL,
             window,
         );

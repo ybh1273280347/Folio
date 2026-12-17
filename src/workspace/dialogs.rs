@@ -120,7 +120,6 @@ impl Workspace {
         let sample = crate::ui::sample_presence(
             &mut self.dialogs.presence,
             open,
-            0,
             crate::ui::motion::MODAL,
             window,
         );

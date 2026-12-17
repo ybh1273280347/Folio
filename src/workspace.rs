@@ -2236,7 +2236,6 @@ impl Workspace {
         let sample = crate::ui::sample_presence(
             &mut self.preferences_presence,
             open,
-            0,
             crate::ui::motion::LARGE_MODAL,
             window,
         );
@@ -2296,7 +2295,6 @@ impl Workspace {
         let sample = crate::ui::sample_presence(
             &mut self.notice_presence,
             open,
-            0,
             crate::ui::motion::TOAST,
             window,
         );

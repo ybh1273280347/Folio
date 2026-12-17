@@ -415,7 +415,7 @@ impl Workspace {
         }
     }
 
-    pub(super) fn render_right_panel(&self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+    pub(super) fn render_right_panel(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let view = self.right_panel.view;
         let direction = self.right_panel.view_direction;
         let content = match view {

@@ -765,40 +765,14 @@ pub fn submenu_enter<E: Styled + IntoElement + 'static>(
     popover_enter_with(element, id, direction, 8.0, motion::SUBMENU)
 }
 
-/// Staggered entrance for cards/list rows: 8px rise, opacity done early and a
-/// capped 30ms per-item delay (first 8 items; the rest share the last delay).
-pub fn list_item_enter<E: Styled + IntoElement + 'static>(
-    element: E,
-    id: impl Into<ElementId>,
-    index: usize,
-) -> AnimationElement<E> {
-    let delay = motion::stagger_delay_ms(index) as f32;
-    let enter = motion::LIST_ITEM.enter_ms as f32;
-    let total = (delay + enter).max(1.0);
-    element.relative().with_animation(
-        id,
-        Animation::new(std::time::Duration::from_millis(total as u64)),
-        move |el, t| {
-            let local = ((t * total - delay) / enter).clamp(0.0, 1.0);
-            let geometry = motion::standard_curve(local);
-            let opacity = motion::standard_curve(
-                (local * motion::LIST_ITEM.enter_ms as f32 / motion::LIST_ITEM.opacity_ms as f32)
-                    .min(1.0),
-            );
-            el.top(px(8.0 * (1.0 - geometry))).opacity(opacity)
-        },
-    )
-}
-
 /// Sample a presence and request the next frame only while it is moving.
 pub fn sample_presence(
     presence: &mut MotionPresence,
     open: bool,
-    delay_ms: u32,
     spec: MotionSpec,
     window: &mut Window,
 ) -> MotionSample {
-    let sample = presence.sample_delayed(open, std::time::Instant::now(), delay_ms, spec);
+    let sample = presence.sample(open, std::time::Instant::now(), spec);
     if sample.active {
         window.request_animation_frame();
     }

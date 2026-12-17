@@ -617,7 +617,7 @@ impl Render for FolioMenu {
         if cx.reduce_motion() {
             self.presence.snap(self.open);
         }
-        let sample = sample_presence(&mut self.presence, self.open, 0, motion::POPOVER, window);
+        let sample = sample_presence(&mut self.presence, self.open, motion::POPOVER, window);
         popover_pose(card, self.direction, 6.0, sample).into_any_element()
     }
 }
