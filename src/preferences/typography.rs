@@ -3,7 +3,7 @@
 use super::{
     Preferences,
     components::{
-        RowSpec, TypeScale, advanced_fold, reset_icon_btn, settings_group, settings_section,
+        RowSpec, TypeScale, reset_icon_btn, settings_group, settings_section,
         settings_select, stepper,
     },
 };
@@ -20,7 +20,6 @@ impl Preferences {
     pub(super) fn render_fonts(
         &self,
         scale: TypeScale,
-        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let settings = &self.settings;
@@ -303,13 +302,6 @@ impl Preferences {
             )
             .render(palette, scale);
 
-        let md_size = px(settings.markdown_font_size as f32);
-        let preview_style = crate::ui::apply_inline_code_style(
-            gpui_kit::base::text::TextViewStyle::from_theme(&gpui_kit::base::Theme::global(cx)),
-            crate::ui::inline_code_style(settings, md_size),
-        )
-            .with_code_block(crate::ui::block_code_style(settings, md_size));
-
         let block_code_row = RowSpec::new(p::BLOCK_CODE_FONT.get())
             .desc(p::BLOCK_CODE_DESC.get())
             .highlighted(self.is_highlighted("font-code-block"))
@@ -356,21 +348,6 @@ impl Preferences {
                             panel.changed(cx);
                         },
                     )),
-            )
-            .body(
-                div()
-                    .px(SPACING.inset_surface)
-                    .py(SPACING.stack)
-                    .rounded(px(8.))
-                    .bg(palette.paper_header())
-                    .border_1()
-                    .border_color(palette.subtle_border())
-                    .font_family(crate::ui::sans_font(&settings.markdown_font))
-                    .text_size(md_size)
-                    .child(
-                        gpui_kit::base::text::markdown(p::MARKDOWN_FONT_SAMPLE.get())
-                            .style(preview_style),
-                    ),
             )
             .render(palette, scale);
 
@@ -528,20 +505,6 @@ impl Preferences {
             )
             .render(palette, scale);
 
-        let advanced_typography = advanced_fold(
-            "typography-advanced-fold",
-            self.typography_advanced_open,
-            vec![math_row, cjk_row],
-            palette,
-            scale,
-            window,
-            cx,
-            |panel, cx| {
-                panel.typography_advanced_open = !panel.typography_advanced_open;
-                cx.notify();
-            },
-        );
-
         div()
             .flex()
             .flex_col()
@@ -562,7 +525,7 @@ impl Preferences {
                 Some(p::SECTION_SHARED_TYPOGRAPHY_DESC.get()),
                 None,
                 settings_group(
-                    vec![inline_code_row, block_code_row, advanced_typography],
+                    vec![inline_code_row, block_code_row, math_row, cjk_row],
                     palette,
                 ),
                 palette,

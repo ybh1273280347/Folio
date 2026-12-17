@@ -12,7 +12,7 @@ mod typography;
 
 use self::{
     components::{TypeScale, kbd_cap},
-    search::{AdvancedFoldKind, SearchEntry, filter_entries},
+    search::{SearchEntry, filter_entries},
 };
 use crate::i18n::{BiText, preferences as p};
 use crate::theme::color as rgb;
@@ -21,7 +21,7 @@ use crate::{
         AppSettings, BACKDROP_OPACITY, MathFont, TERMINAL_PANEL_WIDTH, monospace_family,
     },
     theme::ColorRole,
-    ui::{SharedSelectionIndicator, SPACING},
+    ui::SPACING,
 };
 use gpui_kit::{
     assets::IconName,
@@ -47,18 +47,6 @@ pub enum PreferencesTab {
     Terminal,
     Shortcuts,
     Api,
-}
-
-fn tab_order(tab: PreferencesTab) -> usize {
-    match tab {
-        PreferencesTab::General => 0,
-        PreferencesTab::Theme => 1,
-        PreferencesTab::Fonts => 2,
-        PreferencesTab::Editor => 3,
-        PreferencesTab::Terminal => 4,
-        PreferencesTab::Shortcuts => 5,
-        PreferencesTab::Api => 6,
-    }
 }
 
 impl PreferencesTab {
@@ -168,11 +156,11 @@ mod tests {
     }
 
     #[test]
-    fn settings_search_matches_bilingual_queries_and_folds() {
+    fn settings_search_matches_bilingual_queries_and_items() {
         let ocr = filter_entries("paddleocr");
         assert!(ocr.iter().any(|entry| entry.tab == PreferencesTab::Api));
         let math = filter_entries("公式");
-        assert!(math.iter().any(|entry| entry.id == "font-math" && entry.fold.is_some()));
+        assert!(math.iter().any(|entry| entry.id == "font-math"));
         assert!(filter_entries("   ").is_empty());
     }
 }
@@ -181,10 +169,6 @@ pub struct Preferences {
     pub(super) settings: AppSettings,
     published_settings: AppSettings,
     tab: PreferencesTab,
-    tab_direction: f32,
-    tab_anim_pending: bool,
-    tab_anim_gen: u64,
-    tab_selection: SharedSelectionIndicator<PreferencesTab>,
     content_scroll: ScrollHandle,
     search_input: Entity<InputState>,
     search_query: String,
@@ -193,9 +177,6 @@ pub struct Preferences {
     pub(super) shortcut_filter_query: String,
     highlighted_target: Option<&'static str>,
     highlight_task: Task<()>,
-    pub(super) typography_advanced_open: bool,
-    pub(super) terminal_advanced_open: bool,
-    pub(super) rag_advanced_open: bool,
     pub(super) recording: Option<&'static str>,
     pub(super) focus: FocusHandle,
     system_fonts: Vec<String>,
@@ -737,10 +718,6 @@ impl Preferences {
             published_settings: settings.clone(),
             settings,
             tab: PreferencesTab::General,
-            tab_direction: 1.0,
-            tab_anim_pending: false,
-            tab_anim_gen: 0,
-            tab_selection: SharedSelectionIndicator::default(),
             content_scroll: ScrollHandle::new(),
             search_input,
             search_query: String::new(),
@@ -749,9 +726,6 @@ impl Preferences {
             shortcut_filter_query: String::new(),
             highlighted_target: None,
             highlight_task: Task::ready(()),
-            typography_advanced_open: false,
-            terminal_advanced_open: false,
-            rag_advanced_open: false,
             recording: None,
             focus: cx.focus_handle(),
             system_fonts,
@@ -797,10 +771,7 @@ impl Preferences {
 
     fn switch_tab(&mut self, tab: PreferencesTab, cx: &mut Context<Self>) {
         if self.tab != tab {
-            self.tab_direction = if tab_order(tab) >= tab_order(self.tab) { 1.0 } else { -1.0 };
             self.tab = tab;
-            self.tab_anim_pending = true;
-            self.tab_anim_gen = self.tab_anim_gen.wrapping_add(1);
             self.content_scroll.set_offset(point(px(0.), px(0.)));
         }
         self.recording = None;
@@ -817,19 +788,9 @@ impl Preferences {
 
     fn jump_to_search_entry(&mut self, entry: &'static SearchEntry, cx: &mut Context<Self>) {
         if self.tab != entry.tab {
-            self.tab_direction = if tab_order(entry.tab) >= tab_order(self.tab) { 1.0 } else { -1.0 };
             self.tab = entry.tab;
-            self.tab_anim_pending = true;
-            self.tab_anim_gen = self.tab_anim_gen.wrapping_add(1);
         }
         self.recording = None;
-        if let Some(fold) = entry.fold {
-            match fold {
-                AdvancedFoldKind::Typography => self.typography_advanced_open = true,
-                AdvancedFoldKind::Terminal => self.terminal_advanced_open = true,
-                AdvancedFoldKind::Rag => self.rag_advanced_open = true,
-            }
-        }
         self.content_scroll
             .set_offset(point(px(0.), px(-entry.scroll_hint_px)));
         self.highlighted_target = Some(entry.id);
@@ -1201,10 +1162,9 @@ impl Preferences {
 }
 
 impl Render for Preferences {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let palette = self.settings.theme.palette;
         let scale = TypeScale::from_ui(self.settings.interface_font_size);
-        let tab_selection = self.tab_selection.clone();
         let is_searching = !self.search_query.trim().is_empty();
         let search_results = if is_searching {
             filter_entries(&self.search_query)
@@ -1230,12 +1190,7 @@ impl Render for Preferences {
                 .rounded(px(7.))
                 .cursor_pointer()
                 .text_size(scale.base)
-                .when(active, |s| {
-                    let tab_selection = tab_selection.clone();
-                    s.font_medium()
-                        .text_color(rgb(palette.text))
-                        .child(tab_selection.marker())
-                })
+                .when(active, |s| s.font_medium().text_color(rgb(palette.text)))
                 .when(!active, |s| {
                     s.text_color(rgb(palette.muted))
                         .hover(|h| h.bg(rgb(palette.hover)).text_color(rgb(palette.text)))
@@ -1254,12 +1209,6 @@ impl Render for Preferences {
                     panel.switch_tab(tab, cx);
                 }))
         };
-
-        let selection_layer = self
-            .tab_selection
-            .layer(self.tab, rgb(palette.selection))
-            .radius(px(7.))
-            .animated(false);
 
         let search_box = div()
             .h(px(34.))
@@ -1377,7 +1326,6 @@ impl Render for Preferences {
                 .flex()
                 .flex_col()
                 .gap(SPACING.group_tight)
-                .child(selection_layer)
                 .children(NAV_GROUPS.iter().map(|(heading, tabs)| {
                     div()
                         .flex()
@@ -1411,44 +1359,20 @@ impl Render for Preferences {
         let body = match self.tab {
             PreferencesTab::General => self.render_general(scale, cx),
             PreferencesTab::Theme => self.render_theme(scale, cx),
-            PreferencesTab::Fonts => self.render_fonts(scale, window, cx),
+            PreferencesTab::Fonts => self.render_fonts(scale, cx),
             PreferencesTab::Editor => self.render_editor(scale, cx),
-            PreferencesTab::Terminal => self.render_terminal(scale, window, cx),
+            PreferencesTab::Terminal => self.render_terminal(scale, cx),
             PreferencesTab::Shortcuts => self.render_shortcuts(scale, cx),
-            PreferencesTab::Api => self.render_api(scale, window, cx),
+            PreferencesTab::Api => self.render_api(scale, cx),
         };
-        let body_wrapper = div()
+        let body = div()
             .relative()
             .w_full()
             .flex()
             .flex_col()
             .items_stretch()
-            .child(body);
-        let animated_body = if cx.reduce_motion() || !self.tab_anim_pending {
-            body_wrapper.into_any_element()
-        } else {
-            let direction = self.tab_direction;
-            let anim_gen = self.tab_anim_gen;
-            body_wrapper
-                .with_animation(
-                    SharedString::from(format!(
-                        "pref-tab-body-{}-{}-{}",
-                        self.tab as usize,
-                        if direction > 0.0 { 1 } else { 0 },
-                        anim_gen
-                    )),
-                    Animation::new(Duration::from_millis(240)),
-                    move |el, t| {
-                        let geometry = crate::ui::motion::standard_curve(t);
-                        let opacity = crate::ui::motion::standard_curve(
-                            (t * 240.0 / 160.0).min(1.0),
-                        );
-                        el.left(px(direction * 8.0 * (1.0 - geometry)))
-                            .opacity(opacity)
-                    },
-                )
-                .into_any_element()
-        };
+            .child(body)
+            .into_any_element();
 
         let can_restore = self.current_tab_has_changes();
         let top_bar = div()
@@ -1681,7 +1605,7 @@ impl Render for Preferences {
                                     .flex()
                                     .flex_col()
                                     .gap(SPACING.group_tight)
-                                    .child(animated_body)
+                                    .child(body)
                                     .children(self.error.iter().map(|error| {
                                         div()
                                             .px(SPACING.inset_surface)

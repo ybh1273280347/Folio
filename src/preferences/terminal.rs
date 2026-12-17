@@ -3,7 +3,7 @@
 use super::{
     Preferences,
     components::{
-        RowSpec, TypeScale, advanced_fold, reset_icon_btn, settings_group, settings_section,
+        RowSpec, TypeScale, reset_icon_btn, settings_group, settings_section,
         settings_select, settings_slider, stepper, value_pill,
     },
 };
@@ -16,7 +16,6 @@ impl Preferences {
     pub(super) fn render_terminal(
         &self,
         scale: TypeScale,
-        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let palette = self.settings.theme.palette;
@@ -83,24 +82,6 @@ impl Preferences {
                         },
                     )),
             )
-            .body({
-                let term_palette = crate::terminal::theme::terminal_palette(palette);
-                div()
-                    .px(SPACING.inset_surface)
-                    .py(SPACING.stack)
-                    .rounded(px(8.))
-                    .bg(gpui_kit::rgb(term_palette.surface))
-                    .border_1()
-                    .border_color(gpui_kit::rgb(term_palette.border))
-                    .font_family(monospace_family(&term.font_family).to_owned())
-                    .text_size(px(term.font_size as f32))
-                    .flex()
-                    .items_center()
-                    .gap(SPACING.inline)
-                    .child(div().text_color(gpui_kit::rgb(term_palette.accent)).child("PS"))
-                    .child(div().text_color(gpui_kit::rgb(term_palette.muted)).child("D:\\workspace>"))
-                    .child(div().text_color(gpui_kit::rgb(term_palette.text)).child("folio --version"))
-            })
             .render(palette, scale);
 
         let width_row = RowSpec::new(p::TERMINAL_PANEL_WIDTH.get())
@@ -172,20 +153,6 @@ impl Preferences {
             .body(crate::ui::TextAreaField::new(&self.terminal_args).h(px(108.)))
             .render(palette, scale);
 
-        let advanced_shell = advanced_fold(
-            "terminal-advanced-fold",
-            self.terminal_advanced_open,
-            vec![shell_row, args_row],
-            palette,
-            scale,
-            window,
-            cx,
-            |panel, cx| {
-                panel.terminal_advanced_open = !panel.terminal_advanced_open;
-                cx.notify();
-            },
-        );
-
         div()
             .flex()
             .flex_col()
@@ -194,7 +161,7 @@ impl Preferences {
                 p::SECTION_TERMINAL_DISPLAY.get(),
                 None,
                 None,
-                settings_group(vec![font_row, width_row, advanced_shell], palette),
+                settings_group(vec![font_row, width_row, shell_row, args_row], palette),
                 palette,
                 scale,
             ))

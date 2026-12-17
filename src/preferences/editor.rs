@@ -10,7 +10,6 @@ use super::{
 };
 use crate::i18n::preferences as p;
 use crate::model::{AppSettings, MarkdownLineHeight};
-use crate::theme::color as rgb;
 use crate::ui::SPACING;
 use gpui_kit::{base::StyledExt, prelude::FluentBuilder, *};
 
@@ -186,26 +185,6 @@ impl Preferences {
             _ => None,
         };
 
-        let preview_ratio = self
-            .settings
-            .markdown_line_height
-            .ratio()
-            .unwrap_or(crate::ui::MD_LINE_HEIGHT_RATIO);
-        let preview_size = f32::from(self.settings.markdown_font_size).clamp(13., 18.);
-        let line_height_preview = div()
-            .w_full()
-            .px(SPACING.inset_surface)
-            .py(SPACING.stack)
-            .rounded(px(8.))
-            .bg(palette.paper_header())
-            .border_1()
-            .border_color(palette.subtle_border())
-            .font_family(crate::ui::sans_font(&self.settings.markdown_font))
-            .text_size(px(preview_size))
-            .line_height(px(preview_size * preview_ratio))
-            .text_color(rgb(palette.text))
-            .child(p::LINE_HEIGHT_PREVIEW_TEXT.get());
-
         let line_height_row = RowSpec::new(p::LINE_HEIGHT_LABEL.get())
             .desc(p::LINE_HEIGHT_DESC.get())
             .highlighted(self.is_highlighted("line-height"))
@@ -253,8 +232,7 @@ impl Preferences {
                     .flex()
                     .flex_col()
                     .gap(SPACING.stack)
-                    .when_some(custom_height_panel, |col, panel| col.child(panel))
-                    .child(line_height_preview),
+                    .when_some(custom_height_panel, |col, panel| col.child(panel)),
             )
             .render(palette, scale);
 

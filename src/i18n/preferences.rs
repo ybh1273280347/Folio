@@ -19,7 +19,6 @@ pub const NAV_API: BiText = BiText::new("AI 与服务", "AI & Services");
 pub const SEARCH_PLACEHOLDER: BiText = BiText::new("搜索设置", "Search");
 pub const SEARCH_EMPTY: BiText = BiText::new("未找到匹配的设置项", "No settings found");
 pub const RESTORE_PAGE_DEFAULTS: BiText = BiText::new("恢复默认", "Restore defaults");
-pub const ADVANCED_SECTION: BiText = BiText::new("高级设置", "Advanced");
 
 // General section
 pub const SECTION_GENERAL_APP: BiText = BiText::new("应用与语言", "Application & Language");
@@ -96,10 +95,6 @@ pub const INLINE_CODE_FONT: BiText = BiText::new("行内代码字体", "Inline C
 pub const INLINE_CODE_DESC: BiText = BiText::new("正文与 AI 回复中反引号包裹的行内代码。", "Inline code spans inside Markdown and AI replies.");
 pub const BLOCK_CODE_FONT: BiText = BiText::new("代码块字体", "Code Block Font");
 pub const BLOCK_CODE_DESC: BiText = BiText::new("围栏代码块与语法高亮区域的等宽字体。", "Fenced code blocks and syntax-highlighted snippets.");
-pub const MARKDOWN_FONT_SAMPLE: BiText = BiText::new(
-    "调用 `merge(39, 61)` 合并两个结点。\n\n```rust\nlet root = merge(39, 61);\n```",
-    "Call `merge(39, 61)` to join two nodes.\n\n```rust\nlet root = merge(39, 61);\n```",
-);
 pub const MATH_FONT_LABEL: BiText = BiText::new("数学字体", "Math Font");
 pub const MATH_FONT_DESC: BiText = BiText::new("用于行内与块级公式排版的数学字体。", "Typeface used for inline and display equations.");
 pub const INLINE_MATH_SCALE: BiText = BiText::new("行内公式比例", "Inline Math Scale");
@@ -124,10 +119,6 @@ pub const LINE_HEIGHT_RELAXED: BiText = BiText::new("宽松", "Relaxed");
 pub const LINE_HEIGHT_CUSTOM: BiText = BiText::new("自定义", "Custom");
 pub const LINE_HEIGHT_CUSTOM_LABEL: BiText = BiText::new("自定义行高倍数", "Custom Line Height");
 pub const LINE_HEIGHT_CUSTOM_DESC: BiText = BiText::new("支持 1.0 及以上任意倍数，可微调步进。", "Custom multiplier (1.0 or higher).");
-pub const LINE_HEIGHT_PREVIEW_TEXT: BiText = BiText::new(
-    "行高决定了长文阅读的呼吸节奏。适当增加行距可以让中英文混排和行内公式在屏幕上更加舒展易读，减少连续阅读时的视觉疲劳。",
-    "Line height shapes the breathing rhythm of long-form reading. Balanced spacing keeps mixed prose and inline math crisp and effortless to scan.",
-);
 
 // Terminal section
 pub const SECTION_TERMINAL_DISPLAY: BiText = BiText::new("外观与尺寸", "Display & Layout");

@@ -1,6 +1,5 @@
 //! Reusable T3Code-inspired settings primitives with relative typography scaling and corner-safe cards.
 
-use crate::i18n::preferences as p;
 use crate::theme::{Palette, color as rgb};
 use folio_ui::{DropdownSearch, SPACING};
 use gpui_kit::{
@@ -241,77 +240,6 @@ impl RowSpec {
             .when(has_body, |col| col.children(self.body))
             .into_any_element()
     }
-}
-
-/// Collapsible "Advanced" footer inside a SettingsGroup card, matching T3Code's `AdvancedSettings`.
-pub(super) fn advanced_fold<V: 'static>(
-    id: &'static str,
-    expanded: bool,
-    rows: Vec<AnyElement>,
-    palette: Palette,
-    scale: TypeScale,
-    window: &mut Window,
-    cx: &mut Context<V>,
-    on_toggle: impl Fn(&mut V, &mut Context<V>) + 'static,
-) -> AnyElement {
-    let divider_color = palette.divider();
-    let chevron = crate::ui::fold_chevron(
-        SharedString::from(format!("{id}-chevron")),
-        expanded,
-        px(13.),
-        rgb(palette.muted),
-        window,
-        cx,
-    );
-    let progress = crate::ui::sample_disclosure(
-        SharedString::from(format!("{id}-disclosure")),
-        expanded,
-        window,
-        cx,
-    );
-    let body = (expanded || progress > 0.001).then(|| {
-        let mut stack = div().flex().flex_col();
-        for row in rows {
-            stack = stack.child(
-                div()
-                    .border_t_1()
-                    .border_color(divider_color)
-                    .child(row),
-            );
-        }
-        crate::ui::disclosure_body(
-            SharedString::from(format!("{id}-body")),
-            expanded,
-            progress,
-            stack,
-            window,
-            cx,
-        )
-    });
-
-    div()
-        .flex()
-        .flex_col()
-        .child(
-            div()
-                .id(id)
-                .min_h(px(40.))
-                .px(SPACING.inset_surface)
-                .when(!expanded, |el| el.rounded_b(px(11.)))
-                .flex()
-                .items_center()
-                .gap(SPACING.inline)
-                .cursor_pointer()
-                .text_size(scale.base)
-                .font_medium()
-                .text_color(rgb(palette.muted))
-                .hover(|s| s.text_color(rgb(palette.text)).bg(palette.paper_hover()))
-                .child(chevron)
-                .child(p::ADVANCED_SECTION.get())
-                .on_click(cx.listener(move |view, _, _, cx| on_toggle(view, cx))),
-        )
-        .children(body)
-        .into_any_element()
 }
 
 /// Compact pill switch replacing legacy text toggle buttons.

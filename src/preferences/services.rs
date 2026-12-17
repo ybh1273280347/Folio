@@ -3,7 +3,7 @@
 use super::{
     Preferences,
     components::{
-        BadgeTone, RowSpec, TypeScale, advanced_fold, reset_icon_btn, segmented_control,
+        BadgeTone, RowSpec, TypeScale, reset_icon_btn, segmented_control,
         settings_group, settings_section, status_badge, toggle_switch,
     },
 };
@@ -17,7 +17,6 @@ impl Preferences {
     pub(super) fn render_api(
         &self,
         scale: TypeScale,
-        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let palette = self.settings.theme.palette;
@@ -198,7 +197,7 @@ impl Preferences {
 
         let auto_manage_row = RowSpec::new(p::RAG_AUTO_MANAGE.get())
             .desc(p::RAG_AUTO_MANAGE_DESC.get())
-            .highlighted(self.is_highlighted("rag-advanced"))
+            .highlighted(self.is_highlighted("rag-auto-manage"))
             .reset(
                 (self.settings.rag.auto_manage_server != rag_defaults.auto_manage_server).then(
                     || {
@@ -289,26 +288,6 @@ impl Preferences {
                     .text_size(scale.base),
             )
             .render(palette, scale);
-
-        let rag_advanced = advanced_fold(
-            "rag-advanced-fold",
-            self.rag_advanced_open,
-            vec![
-                server_bin_row,
-                embed_url_row,
-                embed_gguf_row,
-                rerank_url_row,
-                rerank_gguf_row,
-            ],
-            palette,
-            scale,
-            window,
-            cx,
-            |panel, cx| {
-                panel.rag_advanced_open = !panel.rag_advanced_open;
-                cx.notify();
-            },
-        );
 
         let ocr_badge = status_badge(
             if ocr_ready {
@@ -442,7 +421,18 @@ impl Preferences {
                 p::RAG_SERVICE_TITLE.get(),
                 Some(p::RAG_SERVICE_DESC.get()),
                 Some(ocr_badge),
-                settings_group(vec![ocr_row, auto_manage_row, rag_advanced], palette),
+                settings_group(
+                    vec![
+                        ocr_row,
+                        auto_manage_row,
+                        server_bin_row,
+                        embed_url_row,
+                        embed_gguf_row,
+                        rerank_url_row,
+                        rerank_gguf_row,
+                    ],
+                    palette,
+                ),
                 palette,
                 scale,
             ))
