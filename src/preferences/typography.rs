@@ -10,7 +10,7 @@ use super::{
 use crate::i18n::preferences as p;
 use crate::model::{
     AppSettings, BODY_FONT_SIZE, CJK_FONT_SCALE, CODE_FONT_SCALE, INTERFACE_FONT_SIZE,
-    MATH_FONT_SCALE, monospace_family,
+    MATH_FONT_SCALE,
 };
 use crate::theme::color as rgb;
 use crate::ui::SPACING;
@@ -236,19 +236,6 @@ impl Preferences {
                             panel.changed(cx);
                         },
                     )),
-            )
-            .body(
-                div()
-                    .px(SPACING.inset_surface)
-                    .py(SPACING.stack)
-                    .rounded(px(8.))
-                    .bg(palette.paper_header())
-                    .border_1()
-                    .border_color(palette.subtle_border())
-                    .font_family(monospace_family(&settings.editor_font).to_owned())
-                    .text_size(px(settings.editor_font_size as f32))
-                    .text_color(rgb(palette.text))
-                    .child(p::EDITOR_FONT_SAMPLE.get()),
             )
             .render(palette, scale);
 
@@ -490,18 +477,6 @@ impl Preferences {
                             panel.changed(cx);
                         },
                     )),
-            )
-            .body(
-                div()
-                    .px(SPACING.inset_surface)
-                    .py(SPACING.stack)
-                    .rounded(px(8.))
-                    .bg(palette.paper_header())
-                    .border_1()
-                    .border_color(palette.subtle_border())
-                    .text_size(scale.base)
-                    .text_color(rgb(palette.text))
-                    .child(p::FALLBACK_FONT_SAMPLE.get()),
             )
             .render(palette, scale);
 

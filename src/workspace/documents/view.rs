@@ -839,7 +839,6 @@ impl Workspace {
             area = area.child(self.render_editor_tab_more(cx));
         }
         let content_active = self.documents.active.clone();
-        let content_direction = if self.documents.tab_direction < 0.0 { -1.0 } else { 1.0 };
         let content_generation = self.documents.tab_anim_gen;
         let mut content = div()
             .relative()
@@ -934,17 +933,14 @@ impl Workspace {
                     .child(content_wrapper)
                     .with_animation(
                         SharedString::from(format!(
-                            "doc-tab-content-{content_active}-{content_generation}-{}",
-                            if content_direction > 0.0 { 1 } else { 0 }
+                            "doc-tab-content-{content_active}-{content_generation}"
                         )),
                         Animation::new(std::time::Duration::from_millis(240)),
                         move |el, t| {
-                            let geometry = crate::ui::motion::standard_curve(t);
                             let opacity = crate::ui::motion::standard_curve(
                                 (t * 240.0 / 160.0).min(1.0),
                             );
-                            el.left(px(content_direction * 8.0 * (1.0 - geometry)))
-                                .opacity(opacity)
+                            el.opacity(opacity)
                         },
                     ),
             )

@@ -85,10 +85,6 @@ pub const FONT_EDITOR: BiText = BiText::new("源码编辑器", "Source Editor");
 pub const FONT_EDITOR_DESC: BiText = BiText::new("LaTeX、Markdown 与纯文本源码。", "LaTeX, Markdown, and plain-text source.");
 pub const FONT_TERMINAL: BiText = BiText::new("终端字体", "Terminal");
 pub const FONT_TERMINAL_DESC: BiText = BiText::new("内置终端所使用的等宽字体与字号。", "Monospace family and size for the built-in terminal.");
-pub const EDITOR_FONT_SAMPLE: BiText = BiText::new(
-    "\\section{Introduction} % 中文注释",
-    "\\section{Introduction} % Sample comment",
-);
 pub const SECTION_SHARED_TYPOGRAPHY: BiText = BiText::new("代码、公式与回退", "Code, Math & Fallback");
 pub const SECTION_SHARED_TYPOGRAPHY_DESC: BiText = BiText::new("Markdown 与 AI 面板共享的代码块、数学公式及中文字体回退策略。", "Shared code, math, and CJK fallback settings for Markdown and AI.");
 pub const INLINE_CODE_FONT: BiText = BiText::new("行内代码字体", "Inline Code Font");
@@ -101,7 +97,6 @@ pub const INLINE_MATH_SCALE: BiText = BiText::new("行内公式比例", "Inline 
 pub const BLOCK_MATH_SCALE: BiText = BiText::new("块级公式比例", "Display Math Scale");
 pub const CJK_FALLBACK_LABEL: BiText = BiText::new("中文字体回退", "CJK Fallback Font");
 pub const CJK_FALLBACK_DESC: BiText = BiText::new("西文字体缺少中文字符时回退使用的字体。", "Fallback font used when the primary family lacks CJK glyphs.");
-pub const FALLBACK_FONT_SAMPLE: BiText = BiText::new("Aa 中文字体预览", "Aa CJK & Latin Font Preview");
 
 // Editor section
 pub const SECTION_EDITOR_BEHAVIOR: BiText = BiText::new("编辑体验", "Editing Experience");
