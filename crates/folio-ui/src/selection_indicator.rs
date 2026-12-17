@@ -8,7 +8,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-pub const SELECTION_ANIMATION_DURATION: Duration = Duration::from_millis(120);
+pub const SELECTION_ANIMATION_DURATION: Duration = Duration::from_millis(150);
 
 fn smooth_selection_progress(progress: f32) -> f32 {
     let t = progress.clamp(0.0, 1.0);

@@ -2248,8 +2248,8 @@ impl Workspace {
         let palette = crate::theme::palette();
         let card = div()
             .id("preferences-modal-card")
-            .w(px(960.))
-            .h(px(680.))
+            .w(px(925.))
+            .h(px(650.))
             .max_w(relative(0.86))
             .max_h(relative(0.84))
             .rounded(px(16.))
