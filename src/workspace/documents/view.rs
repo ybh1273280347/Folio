@@ -692,6 +692,9 @@ impl Workspace {
     }
 
     fn render_editor_tab_more(&self, cx: &mut Context<Self>) -> AnyElement {
+        if !self.tab_more_open {
+            return div().into_any_element();
+        }
         let palette = crate::theme::palette();
         let active = self.documents.active.clone();
         let font_family = crate::ui::sans_font(&self.settings.interface_font);
