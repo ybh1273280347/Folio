@@ -2,10 +2,12 @@
 //!
 //! Geometry follows the fast-out `cubic-bezier(0.22, 1, 0.36, 1)` curve while
 //! opacity completes at roughly half the geometry duration, so content is fully
-//! opaque before it settles. Disclosures ease out from the first frame, while
-//! wider layout drawers use a gentler start and end. Presence is caller-owned
-//! so an exiting element can stay mounted until its reverse/exit animation
-//! finishes.
+//! opaque before it settles. Exits start from the current pose and drop
+//! linearly to zero so closing responds immediately instead of holding opacity
+//! at full and easing in reverse. Disclosures ease out from the first frame,
+//! while wider layout drawers use a gentler start and end. Presence is
+//! caller-owned so an exiting element can stay mounted until its reverse/exit
+//! animation finishes.
 
 use std::time::{Duration, Instant};
 
@@ -42,6 +44,8 @@ impl MotionSpec {
 }
 
 pub const POPOVER: MotionSpec = MotionSpec::new(360, 150, 170);
+/// Origin-revealed popups: crisper entrance to establish placement, faster exit to get out of the way.
+pub const POPOVER_REVEAL: MotionSpec = MotionSpec::new(200, 80, 100);
 pub const SUBMENU: MotionSpec = MotionSpec::new(360, 150, 170);
 pub const HOVER_CARD: MotionSpec = MotionSpec::new(140, 150, 100);
 pub const MODAL: MotionSpec = MotionSpec::new(180, 150, 80);
@@ -112,6 +116,9 @@ impl DisclosureTween {
 struct Segment {
     from: f32,
     to: f32,
+    from_geometry: f32,
+    from_opacity: f32,
+    opening: bool,
     started: Instant,
     duration: Duration,
 }
@@ -144,6 +151,8 @@ pub struct MotionSample {
 pub struct MotionPresence {
     raw: f32,
     target: f32,
+    geometry: f32,
+    opacity: f32,
     segment: Option<Segment>,
 }
 
@@ -161,20 +170,25 @@ impl MotionPresence {
         let value = if open { 1.0 } else { 0.0 };
         self.raw = value;
         self.target = value;
+        self.geometry = value;
+        self.opacity = value;
         self.segment = None;
     }
 
     pub fn sample(&mut self, open: bool, now: Instant, spec: MotionSpec) -> MotionSample {
-        self.advance(now);
+        self.advance(now, spec);
         let desired = if open { 1.0 } else { 0.0 };
         if (desired - self.target).abs() > f32::EPSILON {
             let from = self.raw;
             let distance = (desired - from).abs();
             if distance <= f32::EPSILON {
                 self.raw = desired;
+                self.geometry = desired;
+                self.opacity = desired;
                 self.segment = None;
             } else {
-                let base = if desired > from {
+                let opening = desired > from;
+                let base = if opening {
                     spec.enter_ms as f32
                 } else {
                     spec.exit_ms as f32
@@ -183,6 +197,9 @@ impl MotionPresence {
                 self.segment = Some(Segment {
                     from,
                     to: desired,
+                    from_geometry: self.geometry,
+                    from_opacity: self.opacity,
+                    opening,
                     started: now,
                     duration: Duration::from_millis(duration_ms),
                 });
@@ -190,21 +207,15 @@ impl MotionPresence {
             self.target = desired;
         }
 
-        let raw = self.raw.clamp(0.0, 1.0);
-        let opacity_raw = if spec.enter_ms == 0 {
-            raw
-        } else {
-            (raw * spec.enter_ms as f32 / spec.opacity_ms.max(1) as f32).min(1.0)
-        };
         MotionSample {
-            raw,
-            geometry: standard_curve(raw),
-            opacity: standard_curve(opacity_raw),
+            raw: self.raw.clamp(0.0, 1.0),
+            geometry: self.geometry.clamp(0.0, 1.0),
+            opacity: self.opacity.clamp(0.0, 1.0),
             active: self.segment.is_some(),
         }
     }
 
-    fn advance(&mut self, now: Instant) {
+    fn advance(&mut self, now: Instant, spec: MotionSpec) {
         let Some(segment) = self.segment else {
             return;
         };
@@ -215,8 +226,26 @@ impl MotionPresence {
         let duration = segment.duration.as_secs_f32().max(f32::EPSILON);
         let t = (elapsed / duration).clamp(0.0, 1.0);
         self.raw = segment.from + (segment.to - segment.from) * t;
+        if segment.opening {
+            let geometry = standard_curve(t);
+            let opacity_t = if spec.enter_ms == 0 {
+                t
+            } else {
+                (t * spec.enter_ms as f32 / spec.opacity_ms.max(1) as f32).min(1.0)
+            };
+            self.geometry =
+                segment.from_geometry + (1.0 - segment.from_geometry) * geometry;
+            self.opacity = segment.from_opacity
+                + (1.0 - segment.from_opacity) * standard_curve(opacity_t);
+        } else {
+            // Exit from the current pose with no slow start or held opacity.
+            self.geometry = segment.from_geometry * (1.0 - t);
+            self.opacity = segment.from_opacity * (1.0 - t);
+        }
         if t >= 1.0 {
             self.raw = segment.to;
+            self.geometry = segment.to;
+            self.opacity = segment.to;
             self.segment = None;
         }
     }
@@ -286,6 +315,39 @@ mod tests {
         assert!(!settled.active);
         assert_eq!(settled.raw, 0.0);
         assert!(!presence.should_render(false));
+    }
+
+    #[test]
+    fn exit_starts_immediately_without_holding_opacity() {
+        let start = Instant::now();
+        let mut presence = MotionPresence::default();
+        presence.sample(true, start, POPOVER_REVEAL);
+        let opened = presence.sample(
+            true,
+            at(start, POPOVER_REVEAL.enter_ms as u64),
+            POPOVER_REVEAL,
+        );
+        assert_eq!(opened.raw, 1.0);
+        assert_eq!(opened.opacity, 1.0);
+
+        let close_at = at(start, POPOVER_REVEAL.enter_ms as u64 + 100);
+        let closing = presence.sample(false, close_at, POPOVER_REVEAL);
+        assert!(closing.active);
+        assert_eq!(closing.raw, 1.0);
+
+        let early = presence.sample(false, close_at + Duration::from_millis(16), POPOVER_REVEAL);
+        assert!(early.geometry < closing.geometry);
+        assert!(early.opacity < closing.opacity);
+
+        let settled = presence.sample(
+            false,
+            close_at + Duration::from_millis(POPOVER_REVEAL.exit_ms as u64),
+            POPOVER_REVEAL,
+        );
+        assert!(!settled.active);
+        assert_eq!(settled.raw, 0.0);
+        assert_eq!(settled.geometry, 0.0);
+        assert_eq!(settled.opacity, 0.0);
     }
 
     #[test]

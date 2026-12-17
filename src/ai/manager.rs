@@ -1610,6 +1610,7 @@ impl Render for AiPane {
                         .top(px(42.))
                         .right_2()
                         .child(self.history(cx)),
+                    crate::ui::RevealAnchor::TopRight,
                     px(crate::ui::PANE_HEADER_HEIGHT),
                     cx.listener(|pane, _, _, cx| {
                         pane.drawer = false;

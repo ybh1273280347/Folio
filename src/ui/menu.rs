@@ -22,7 +22,9 @@ use gpui_kit::{
     prelude::FluentBuilder,
     *,
 };
-use super::{PopoverDirection, SPACING, motion, popover_pose, sample_presence};
+use super::{
+    RevealAnchor, RevealOrigin, SPACING, motion, origin_reveal, sample_presence,
+};
 
 const CONTEXT: &str = "FolioMenu";
 
@@ -154,7 +156,8 @@ pub struct FolioMenu {
     scroll_handle: ScrollHandle,
     open: bool,
     presence: crate::ui::MotionPresence,
-    direction: PopoverDirection,
+    motion_anchor: RevealAnchor,
+    motion_origin: Option<Point<Pixels>>,
 }
 
 impl FluentBuilder for FolioMenu {}
@@ -181,7 +184,8 @@ impl FolioMenu {
             scroll_handle: ScrollHandle::new(),
             open: true,
             presence: crate::ui::MotionPresence::default(),
-            direction: PopoverDirection::Down,
+            motion_anchor: RevealAnchor::TopLeft,
+            motion_origin: None,
         }
     }
 
@@ -200,8 +204,12 @@ impl FolioMenu {
         self.presence.should_render(self.open)
     }
 
-    pub fn set_motion_direction(&mut self, direction: PopoverDirection) {
-        self.direction = direction;
+    pub fn set_motion_origin(&mut self, origin: Point<Pixels>) {
+        self.motion_origin = Some(origin);
+    }
+
+    pub fn set_motion_anchor(&mut self, anchor: RevealAnchor) {
+        self.motion_anchor = anchor;
     }
 
     pub fn build(
@@ -617,8 +625,17 @@ impl Render for FolioMenu {
         if cx.reduce_motion() {
             self.presence.snap(self.open);
         }
-        let sample = sample_presence(&mut self.presence, self.open, motion::POPOVER, window);
-        popover_pose(card, self.direction, 6.0, sample).into_any_element()
+        let sample = sample_presence(&mut self.presence, self.open, motion::POPOVER_REVEAL, window);
+        let origin = self
+            .motion_origin
+            .map(RevealOrigin::Point)
+            .unwrap_or(RevealOrigin::Anchor(self.motion_anchor));
+        origin_reveal(
+            card.opacity(sample.opacity.clamp(0.0, 1.0)),
+            origin,
+            sample.geometry,
+        )
+        .into_any_element()
     }
 }
 
@@ -920,15 +937,9 @@ fn open_context_menu(
     if menu.read(cx).is_empty() {
         return;
     }
-    let estimated_height = px((menu.read(cx).items.len() as f32 * 26.0 + 20.0).min(420.0));
-    let direction = if position.y + estimated_height > window.viewport_size().height - px(8.0) {
-        PopoverDirection::Up
-    } else {
-        PopoverDirection::Down
-    };
     menu.update(cx, |menu, _| {
         menu.set_focus_handles(previous_focus.clone(), trigger_focus, previous_focus);
-        menu.set_motion_direction(direction);
+        menu.set_motion_origin(position);
     });
     menu.focus_handle(cx).focus(window, cx);
 
@@ -1009,9 +1020,19 @@ struct DropdownState {
     generation: u64,
 }
 
+fn reveal_anchor(anchor: Anchor) -> RevealAnchor {
+    match anchor {
+        Anchor::TopLeft | Anchor::TopCenter | Anchor::LeftCenter => RevealAnchor::TopLeft,
+        Anchor::TopRight | Anchor::RightCenter => RevealAnchor::TopRight,
+        Anchor::BottomLeft | Anchor::BottomCenter => RevealAnchor::BottomLeft,
+        Anchor::BottomRight => RevealAnchor::BottomRight,
+    }
+}
+
 impl<T: Selectable + IntoElement + 'static> RenderOnce for FolioDropdownMenu<T> {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let builder = self.builder.clone();
+        let motion_anchor = reveal_anchor(self.anchor);
         let menu_state =
             window.use_keyed_state(self.id.clone(), cx, |_, _| DropdownState::default());
 
@@ -1031,6 +1052,7 @@ impl<T: Selectable + IntoElement + 'static> RenderOnce for FolioDropdownMenu<T> 
                         });
                         menu.update(cx, |menu, _| {
                             menu.set_focus_handles(previous_focus.clone(), None, previous_focus);
+                            menu.set_motion_anchor(motion_anchor);
                         });
                         menu_state.update(cx, |state, _| {
                             state.menu = Some(menu.clone());
@@ -1055,7 +1077,8 @@ impl<T: Selectable + IntoElement + 'static> RenderOnce for FolioDropdownMenu<T> 
                                     .spawn(cx, async move |cx| {
                                         cx.background_executor()
                                             .timer(std::time::Duration::from_millis(
-                                                crate::ui::motion::POPOVER.exit_ms as u64 + 10,
+                                                crate::ui::motion::POPOVER_REVEAL.exit_ms as u64
+                                                    + 10,
                                             ))
                                             .await;
                                         let _ = cx.update(|window, cx| {

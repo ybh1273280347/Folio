@@ -786,6 +786,7 @@ impl Workspace {
             self.tab_more_open,
             &mut self.tab_more_presence,
             popover,
+            crate::ui::RevealAnchor::TopLeft,
             px(crate::ui::PANE_HEADER_HEIGHT),
             cx.listener(|app, _, _, cx| app.close_tab_more(cx)),
             cx.reduce_motion(),

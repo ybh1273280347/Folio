@@ -973,6 +973,7 @@ impl Workspace {
                 .left(px(6.))
                 .font_family(crate::ui::sans_font(&self.settings.interface_font))
                 .child(popover_card),
+            crate::ui::RevealAnchor::TopLeft,
             px(crate::ui::TITLEBAR_HEIGHT),
             cx.listener(|app, _, _, cx| {
                 cx.stop_propagation();

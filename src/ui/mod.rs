@@ -689,6 +689,129 @@ pub enum PopoverDirection {
     Left,
 }
 
+/// Corner an origin-anchored reveal grows from and collapses back to.
+#[allow(dead_code)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RevealAnchor {
+    TopLeft,
+    TopRight,
+    BottomLeft,
+    BottomRight,
+}
+
+impl RevealAnchor {
+    fn point(self, bounds: Bounds<Pixels>) -> Point<Pixels> {
+        match self {
+            Self::TopLeft => bounds.origin,
+            Self::TopRight => point(bounds.right(), bounds.top()),
+            Self::BottomLeft => point(bounds.left(), bounds.bottom()),
+            Self::BottomRight => bounds.bottom_right(),
+        }
+    }
+}
+
+/// Origin for an anchored reveal: a fixed corner or a window-space point
+/// (for example the pointer position of a context menu).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum RevealOrigin {
+    Anchor(RevealAnchor),
+    Point(Point<Pixels>),
+}
+
+fn reveal_bounds(bounds: Bounds<Pixels>, origin: RevealOrigin, progress: f32) -> Bounds<Pixels> {
+    let p = progress.clamp(0.0, 1.0);
+    let anchor = match origin {
+        RevealOrigin::Anchor(anchor) => anchor.point(bounds),
+        RevealOrigin::Point(window_point) => point(
+            window_point.x.max(bounds.left()).min(bounds.right()),
+            window_point.y.max(bounds.top()).min(bounds.bottom()),
+        ),
+    };
+    Bounds::new(
+        point(
+            anchor.x - (anchor.x - bounds.left()) * p,
+            anchor.y - (anchor.y - bounds.top()) * p,
+        ),
+        size(bounds.size.width * p, bounds.size.height * p),
+    )
+}
+
+/// Clips a child to a rectangle that expands from `origin` and reverses back
+/// to it, keeping the child's layout and crisp text untouched.
+pub struct OriginReveal {
+    child: AnyElement,
+    origin: RevealOrigin,
+    progress: f32,
+}
+
+impl Element for OriginReveal {
+    type RequestLayoutState = ();
+    type PrepaintState = Option<Bounds<Pixels>>;
+
+    fn id(&self) -> Option<ElementId> {
+        None
+    }
+
+    fn source_location(&self) -> Option<&'static std::panic::Location<'static>> {
+        None
+    }
+
+    fn request_layout(
+        &mut self,
+        _: Option<&GlobalElementId>,
+        _: Option<&InspectorElementId>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> (LayoutId, ()) {
+        (self.child.request_layout(window, cx), ())
+    }
+
+    fn prepaint(
+        &mut self,
+        _: Option<&GlobalElementId>,
+        _: Option<&InspectorElementId>,
+        bounds: Bounds<Pixels>,
+        _: &mut (),
+        window: &mut Window,
+        cx: &mut App,
+    ) -> Option<Bounds<Pixels>> {
+        let p = self.progress.clamp(0.0, 1.0);
+        let mask = (p < 0.999).then(|| reveal_bounds(bounds, self.origin, p));
+        window.with_content_mask(mask.map(|bounds| ContentMask { bounds }), |window| {
+            self.child.prepaint(window, cx);
+        });
+        mask
+    }
+
+    fn paint(
+        &mut self,
+        _: Option<&GlobalElementId>,
+        _: Option<&InspectorElementId>,
+        _: Bounds<Pixels>,
+        _: &mut (),
+        mask: &mut Option<Bounds<Pixels>>,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        window.with_content_mask((*mask).map(|bounds| ContentMask { bounds }), |window| {
+            self.child.paint(window, cx);
+        });
+    }
+}
+
+/// Wrap a popup surface so it grows out of `origin` and shrinks back to it.
+pub fn origin_reveal<E: IntoElement + 'static>(
+    child: E,
+    origin: RevealOrigin,
+    progress: f32,
+) -> OriginReveal {
+    OriginReveal {
+        child: child.into_any_element(),
+        origin,
+        progress,
+    }
+}
+
 fn apply_popover_pose<E: Styled>(
     element: E,
     direction: PopoverDirection,
@@ -786,6 +909,7 @@ pub fn popover_panel<E: Styled + IntoElement + 'static>(
     open: bool,
     presence: &std::cell::RefCell<MotionPresence>,
     card: E,
+    origin: RevealAnchor,
     dismiss_top: Pixels,
     on_close: impl Fn(&MouseDownEvent, &mut Window, &mut App) + 'static,
     reduce_motion: bool,
@@ -798,10 +922,16 @@ pub fn popover_panel<E: Styled + IntoElement + 'static>(
     if reduce_motion {
         presence.snap(open);
     }
-    let sample = sample_presence(&mut presence, open, motion::MotionSpec::new(120, 90, 120), window);
+    let sample = sample_presence(&mut presence, open, motion::POPOVER_REVEAL, window);
     if !open && !sample.active {
         return None;
     }
+    let card = origin_reveal(
+        card.opacity(sample.opacity.clamp(0.0, 1.0)),
+        RevealOrigin::Anchor(origin),
+        sample.geometry,
+    )
+    .into_any_element();
     Some(
         deferred(
             div()
@@ -812,7 +942,7 @@ pub fn popover_panel<E: Styled + IntoElement + 'static>(
                     panel.child(div().absolute().inset_0().top(dismiss_top)
                         .on_mouse_down(MouseButton::Left, on_close))
                 })
-                .child(card.opacity(sample.opacity)),
+                .child(card),
         )
         .with_priority(10)
         .into_any_element(),
