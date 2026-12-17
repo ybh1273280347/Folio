@@ -5,6 +5,7 @@ mod input;
 mod menu;
 pub mod motion;
 mod surface;
+mod confirmation;
 
 pub use input::{SearchField, TextAreaField, TextField};
 pub use folio_ui::{SharedSelectionIndicator, SPACING};
@@ -14,6 +15,7 @@ pub use menu::{
     has_open_context_menu, populate_editor_context_menu,
 };
 pub use surface::{popover_card, scrollbar_vertical, tooltip};
+pub use confirmation::confirmation_modal;
 
 use crate::{model::DEFAULT_SANS_FONT, theme::color as rgb};
 use gpui_kit::{
@@ -1171,6 +1173,7 @@ pub fn modal_overlay_pose(
         sample,
     )
 }
+
 
 fn button_base(id: impl Into<ElementId>, text: SharedString) -> Stateful<Div> {
     div()

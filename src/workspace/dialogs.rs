@@ -174,6 +174,30 @@ impl Workspace {
                 ),
             ],
         };
+        if destructive {
+            let (label, result) = match &prompt.buttons {
+                DialogButtons::Confirm(confirm) => (confirm.clone(), rfd::MessageDialogResult::Ok),
+                _ => unreachable!(),
+            };
+            return Some(
+                crate::ui::confirmation_modal(
+                    prompt.title.clone(),
+                    Some(prompt.description.clone()),
+                    crate::i18n::common::CANCEL.get(),
+                    label,
+                    "prompt-confirm",
+                    open,
+                    sample,
+                    cx.listener(|app, _, window, cx| {
+                        app.answer_dialog(rfd::MessageDialogResult::Cancel, window, cx)
+                    }),
+                    cx.listener(move |app, _, window, cx| {
+                        app.answer_dialog(result.clone(), window, cx)
+                    }),
+                )
+                .into_any_element(),
+            );
+        }
         let choices =
             choices
                 .into_iter()

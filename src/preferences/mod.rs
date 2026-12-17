@@ -212,6 +212,9 @@ pub struct Preferences {
     pub(super) copied_api_field: Option<&'static str>,
     copied_api_task: Task<()>,
     pub(super) editing_theme: bool,
+    pub(super) theme_delete_name: Option<String>,
+    pub(super) theme_delete_open: bool,
+    pub(super) theme_delete_presence: crate::ui::MotionPresence,
     pub(super) error: Option<String>,
 }
 
@@ -219,6 +222,61 @@ impl EventEmitter<SettingsChanged> for Preferences {}
 impl EventEmitter<ClosePreferences> for Preferences {}
 
 impl Preferences {
+    pub(super) fn render_theme_delete_confirmation(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        if self.theme_delete_name.is_none()
+            || !self.theme_delete_presence.should_render(self.theme_delete_open)
+        {
+            return None;
+        }
+        if cx.reduce_motion() {
+            self.theme_delete_presence.snap(self.theme_delete_open);
+        }
+        let sample = crate::ui::sample_presence(
+            &mut self.theme_delete_presence,
+            self.theme_delete_open,
+            crate::ui::motion::MODAL,
+            window,
+        );
+        if !self.theme_delete_open && !sample.active {
+            self.theme_delete_name = None;
+            return None;
+        }
+        let name = self.theme_delete_name.as_ref().expect("theme deletion is pending");
+        let title = p::DIALOG_DELETE_THEME_TITLE.get().to_owned();
+        let description = p::dialog_delete_theme_description(name);
+        Some(
+            crate::ui::confirmation_modal(
+                title,
+                Some(description),
+                crate::i18n::common::CANCEL.get(),
+                crate::i18n::common::DELETE.get(),
+                "confirm-delete-theme",
+                self.theme_delete_open,
+                sample,
+                cx.listener(|panel, _, _, cx| {
+                    panel.theme_delete_open = false;
+                    cx.notify();
+                }),
+                cx.listener(|panel, _, window, cx| {
+                    let name = panel.theme_delete_name.as_ref().expect("theme deletion is pending").clone();
+                    panel.theme_delete_open = false;
+                    let was_active = panel.settings.theme.active == name;
+                    panel.settings.theme.saved.remove(&name);
+                    if was_active {
+                        panel.select_theme("浅色", window, cx);
+                    } else {
+                        panel.changed(cx);
+                    }
+                }),
+            )
+            .into_any_element(),
+        )
+    }
+
     pub fn new(settings: AppSettings, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let search_input = cx.new(|cx| {
             InputState::new(window, cx).placeholder(p::SEARCH_PLACEHOLDER.get())
@@ -761,6 +819,9 @@ impl Preferences {
             copied_api_field: None,
             copied_api_task: Task::ready(()),
             editing_theme: false,
+            theme_delete_name: None,
+            theme_delete_open: false,
+            theme_delete_presence: crate::ui::MotionPresence::default(),
             error: None,
         }
     }
@@ -1162,7 +1223,7 @@ impl Preferences {
 }
 
 impl Render for Preferences {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let palette = self.settings.theme.palette;
         let scale = TypeScale::from_ui(self.settings.interface_font_size);
         let is_searching = !self.search_query.trim().is_empty();
@@ -1358,7 +1419,7 @@ impl Render for Preferences {
 
         let body = match self.tab {
             PreferencesTab::General => self.render_general(scale, cx),
-            PreferencesTab::Theme => self.render_theme(scale, cx),
+            PreferencesTab::Theme => self.render_theme(scale, window.bounds().size.width, cx),
             PreferencesTab::Fonts => self.render_fonts(scale, cx),
             PreferencesTab::Editor => self.render_editor(scale, cx),
             PreferencesTab::Terminal => self.render_terminal(scale, cx),
@@ -1619,6 +1680,9 @@ impl Render for Preferences {
                             ),
                     ),
             )
+            .when_some(self.render_theme_delete_confirmation(window, cx), |root, confirmation| {
+                root.child(confirmation)
+            })
     }
 }
 

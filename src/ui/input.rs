@@ -68,6 +68,7 @@ impl TextField {
         self.text_size = Some(size);
         self
     }
+
 }
 
 impl RenderOnce for TextField {

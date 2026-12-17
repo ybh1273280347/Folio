@@ -51,7 +51,18 @@ const PALETTE_GROUPS: &[(crate::i18n::BiText, &[ColorRole])] = &[
 ];
 
 impl Preferences {
-    pub(super) fn render_theme(&self, scale: TypeScale, cx: &mut Context<Self>) -> AnyElement {
+    fn request_theme_delete(&mut self, name: &str, cx: &mut Context<Self>) {
+        self.theme_delete_name = Some(name.to_owned());
+        self.theme_delete_open = true;
+        cx.notify();
+    }
+
+    pub(super) fn render_theme(
+        &self,
+        scale: TypeScale,
+        window_width: Pixels,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let palette = self.settings.theme.palette;
         let defaults = AppSettings::default();
         let active = &self.settings.theme.active;
@@ -91,14 +102,13 @@ impl Preferences {
                 ));
             }
         }
-
         let theme_cards = entries.into_iter().map(|(name, subtitle, preview, is_custom)| {
             let selected = self.settings.theme.active == name;
             let select_name = name.clone();
             let delete_name = name.clone();
             div()
                 .id(SharedString::from(format!("theme-card-{name}")))
-                .w(px(164.))
+                .w_full()
                 .flex()
                 .flex_col()
                 .rounded(px(10.))
@@ -174,16 +184,9 @@ impl Preferences {
                                                     .text_color(rgb(palette.danger))
                                             })
                                             .child(crate::ui::icon(IconName::Trash).size(px(12.)))
-                                            .on_click(cx.listener(move |panel, _, window, cx| {
+                                            .on_click(cx.listener(move |panel, _, _, cx| {
                                                 cx.stop_propagation();
-                                                let was_active =
-                                                    panel.settings.theme.active == delete_name;
-                                                panel.settings.theme.saved.remove(&delete_name);
-                                                if was_active {
-                                                    panel.select_theme("浅色", window, cx);
-                                                } else {
-                                                    panel.changed(cx);
-                                                }
+                                                panel.request_theme_delete(&delete_name, cx);
                                             })),
                                     )
                                 })
@@ -292,7 +295,15 @@ impl Preferences {
             .when(self.is_highlighted("theme-presets"), |el| {
                 el.bg(palette.accent_alpha(if palette.is_dark() { 0.16 } else { 0.09 }))
             })
-            .child(div().flex().flex_wrap().gap(SPACING.stack).children(theme_cards))
+            .child(
+                div()
+                    .w_full()
+                    .grid()
+                    .when(window_width < px(1000.), |el| el.grid_cols(2))
+                    .when(window_width >= px(1000.), |el| el.grid_cols(3))
+                    .gap(SPACING.stack)
+                    .children(theme_cards),
+            )
             .when(unsaved_custom, |col| {
                 col.child(
                     div().flex().items_center().gap(SPACING.inline).child(status_badge(
@@ -333,20 +344,23 @@ impl Preferences {
                             .child(palette_groups)
                             .child(
                                 div()
+                                    .w_full()
                                     .flex()
                                     .items_center()
                                     .gap(SPACING.inline)
                                     .child(
-                                        div().flex_1().min_w_0().child(
-                                            crate::ui::TextField::new(&self.theme_name)
-                                                .surface_bg()
-                                                .text_size(scale.base),
-                                        ),
+                                        div()
+                                            .min_w_0()
+                                            .flex_1()
+                                            .child(
+                                                crate::ui::TextField::new(&self.theme_name)
+                                                    .surface_bg()
+                                                    .text_size(scale.base),
+                                            ),
                                     )
                                     .child(
                                         crate::ui::button_primary("save-theme", p::SAVE_THEME.get())
-                                            .px(SPACING.inset)
-                                            .h(px(34.))
+                                            .h(px(32.))
                                             .text_size(scale.base)
                                             .on_click(cx.listener(|panel, _, _, cx| {
                                                 let name = panel
@@ -372,16 +386,11 @@ impl Preferences {
                                                 "delete-theme",
                                                 p::DELETE_THEME.get(),
                                             )
-                                            .px(SPACING.inset)
-                                            .h(px(34.))
+                                            .h(px(32.))
                                             .text_size(scale.base)
-                                            .on_click(cx.listener(|panel, _, window, cx| {
-                                                panel
-                                                    .settings
-                                                    .theme
-                                                    .saved
-                                                    .remove(&panel.settings.theme.active);
-                                                panel.select_theme("浅色", window, cx);
+                                            .on_click(cx.listener(|panel, _, _, cx| {
+                                                let name = panel.settings.theme.active.clone();
+                                                panel.request_theme_delete(&name, cx);
                                             })),
                                         )
                                     }),

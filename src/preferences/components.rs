@@ -421,7 +421,7 @@ pub(super) fn stepper<V: 'static>(
         .into_any_element()
 }
 
-/// Unified T3Code-style select dropdown: trigger and popup items both use `scale.base`.
+/// Unified T3Code-style select dropdown with matching trigger and popup typography.
 pub(super) fn settings_select<D>(
     state: &Entity<SelectState<D>>,
     palette: Palette,
@@ -440,7 +440,7 @@ where
         .rounded(px(8.))
         .bg(palette.settings_card_bg())
         .border_color(palette.card_border())
-        .text_size(scale.control)
+        .text_size(scale.base)
 }
 
 /// Crisp T3Code-style continuous slider: 6px track, theme accent fill, 16px outlined thumb.

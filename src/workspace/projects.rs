@@ -730,8 +730,9 @@ impl Workspace {
             return None;
         }
         let palette = self.settings.theme.palette;
-        let ui_font = f32::from(self.settings.interface_font_size);
-        let row_height = (ui_font + 18.0).max(32.0);
+        let ui_font = f32::from(self.settings.interface_font_size).clamp(12., 20.);
+        let row_font = (ui_font - 1.0).max(12.);
+        let row_height = (ui_font + 12.0).max(28.0);
         let query = self
             .project_menu
             .search
@@ -754,36 +755,34 @@ impl Workspace {
         let active_bg = gpui_kit::rgb(palette.selection);
         let muted = gpui_kit::rgb(palette.muted);
         let text = gpui_kit::rgb(palette.text);
-        let accent = gpui_kit::rgb(palette.accent);
         let danger = gpui_kit::rgb(palette.danger);
 
-        let list_body = if all_projects.is_empty() {
-            div()
-                .px(SPACING.inset)
-                .py(SPACING.inset_surface)
-                .text_size(px(ui_font))
-                .text_color(muted)
-                .child(crate::i18n::workspace::NO_PROJECTS_YET.get())
-                .into_any_element()
-        } else if filtered.is_empty() {
-            div()
-                .px(SPACING.inset)
-                .py(SPACING.inset_surface)
-                .text_size(px(ui_font))
-                .text_color(muted)
-                .child(crate::i18n::workspace::NO_MATCHING_PROJECTS.get())
-                .into_any_element()
-        } else {
-            div()
-                .id("project-menu-scroll")
-                .max_h(px(280.))
-                .overflow_y_scroll()
-                .px(SPACING.inset_compact)
-                .py(SPACING.inline_tight)
-                .flex()
-                .flex_col()
-                .gap(SPACING.inline_tight)
-                .children(filtered.into_iter().map(|project| {
+        let list_body = div()
+            .id("project-menu-scroll")
+            .max_h(px(280.))
+            .overflow_y_scroll()
+            .px(SPACING.none)
+            .py(SPACING.inline_tight)
+            .flex()
+            .flex_col()
+            .gap(SPACING.inline_tight)
+            .when(all_projects.is_empty() || filtered.is_empty(), |body| {
+                body.child(
+                    div()
+                        .h(px(row_height))
+                        .flex()
+                        .items_center()
+                        .text_size(px(row_font))
+                        .text_color(muted)
+                        .child(if all_projects.is_empty() {
+                            crate::i18n::workspace::NO_PROJECTS_YET.get()
+                        } else {
+                            crate::i18n::workspace::NO_MATCHING_PROJECTS.get()
+                        }),
+                )
+            })
+            .when(!all_projects.is_empty() && !filtered.is_empty(), |body| {
+                body.children(filtered.into_iter().map(|project| {
                     let id = project.id.clone();
                     let rename_id = id.clone();
                     let remove_id = id.clone();
@@ -795,7 +794,7 @@ impl Workspace {
                     let action_btn = |btn_id: SharedString, icon: IconName, hover_fg: Rgba| {
                         div()
                             .id(btn_id)
-                            .size(px(22.))
+                            .size(px(18.))
                             .rounded(px(4.))
                             .flex_shrink_0()
                             .flex()
@@ -803,16 +802,18 @@ impl Workspace {
                             .justify_center()
                             .text_color(muted)
                             .hover(move |s| s.bg(hover_bg).text_color(hover_fg))
-                            .child(crate::ui::icon(icon).size(px(12.5)))
+                            .child(crate::ui::icon(icon).size(px(11.5)))
                     };
 
                     div()
                         .id(SharedString::from(format!("project-menu-item-{}", project.id)))
+                        .w_full()
                         .h(px(row_height))
-                        .px(SPACING.inset_compact)
+                        .px(SPACING.inline)
                         .rounded(px(6.))
                         .flex()
                         .items_center()
+                        .justify_between()
                         .gap(SPACING.inline)
                         .cursor_pointer()
                         .when(is_active, |row| row.bg(active_bg))
@@ -824,34 +825,21 @@ impl Workspace {
                         }))
                         .child(
                             div()
-                                .w(px(14.))
-                                .flex_shrink_0()
-                                .flex()
-                                .items_center()
-                                .justify_center()
-                                .when(is_active, |slot| {
-                                    slot.child(
-                                        crate::ui::icon(IconName::Check)
-                                            .size(px(12.))
-                                            .text_color(accent),
-                                    )
-                                }),
-                        )
-                        .child(
-                            crate::ui::icon(IconName::Folder)
-                                .size(px(14.))
-                                .flex_shrink_0()
-                                .text_color(if is_active { text } else { muted }),
-                        )
-                        .child(
-                            div()
                                 .flex_1()
                                 .min_w_0()
-                                .text_size(px(ui_font))
+                                .flex()
+                                .items_center()
+                                .gap(SPACING.inline)
+                                .text_size(px(row_font))
                                 .when(is_active, |el| el.font_medium())
                                 .text_color(text)
-                                .text_ellipsis()
-                                .child(name),
+                                .child(
+                                    crate::ui::icon(IconName::Folder)
+                                        .size(px(14.))
+                                        .flex_shrink_0()
+                                        .text_color(if is_active { text } else { muted }),
+                                )
+                                .child(div().min_w_0().text_ellipsis().child(name)),
                         )
                         .child(
                             div()
@@ -921,43 +909,47 @@ impl Workspace {
                                 ),
                         )
                 }))
-                .into_any_element()
-        };
+            })
+            .into_any_element();
 
         let popover_card = crate::ui::popover_card("project-menu-popover")
-            .w(px(284.))
+            .w(px(280.))
             .max_h(px(420.))
+            .p(SPACING.none)
             .flex()
             .flex_col()
             .overflow_hidden()
             .child(
                 div()
-                    .px(SPACING.inset)
+                    .w_full()
+                    .px(SPACING.stack)
                     .py(SPACING.stack_tight)
                     .border_b_1()
                     .border_color(palette.divider())
                     .child(
                         DropdownSearchField::new(&self.project_menu.search)
-                            .text_size(px((ui_font - 0.5).max(12.0))),
+                            .text_size(px(row_font)),
                     ),
             )
-            .child(list_body)
+            .child(div().w_full().px(SPACING.stack).child(list_body))
             .child(
                 div()
                     .border_t_1()
                     .border_color(gpui_kit::rgb(palette.border))
-                    .p(SPACING.inset_compact)
+                    .px(SPACING.stack)
+                    .py(SPACING.inline_tight)
                     .child(
                         div()
                             .id("project-menu-add")
-                            .h(px((ui_font + 16.0).max(30.0)))
-                            .px(SPACING.inset_compact)
+                            .w_full()
+                            .h(px((ui_font + 12.0).max(28.0)))
+                            .px(SPACING.inline_tight)
                             .rounded(px(6.))
                             .flex()
                             .items_center()
                             .gap(SPACING.inline)
                             .cursor_pointer()
-                            .text_size(px(ui_font))
+                            .text_size(px(row_font))
                             .text_color(muted)
                             .hover(move |s| s.bg(hover_bg).text_color(text))
                             .on_click(cx.listener(|app, _, window, cx| {
@@ -979,6 +971,7 @@ impl Workspace {
                 .absolute()
                 .top(px(crate::ui::TITLEBAR_HEIGHT + 2.))
                 .left(px(6.))
+                .font_family(crate::ui::sans_font(&self.settings.interface_font))
                 .child(popover_card),
             px(crate::ui::TITLEBAR_HEIGHT),
             cx.listener(|app, _, _, cx| {

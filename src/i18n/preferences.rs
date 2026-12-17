@@ -45,6 +45,13 @@ pub const EDIT_COLORS: BiText = BiText::new("自定义配色", "Customize Colors
 pub const COLLAPSE_COLORS: BiText = BiText::new("收起配色", "Hide Colors");
 pub const SAVE_THEME: BiText = BiText::new("保存主题", "Save Theme");
 pub const DELETE_THEME: BiText = BiText::new("删除主题", "Delete Theme");
+pub const DIALOG_DELETE_THEME_TITLE: BiText = BiText::new("删除此主题？", "Delete this theme?");
+pub fn dialog_delete_theme_description(name: &str) -> String {
+    match locale() {
+        Locale::ZhCn => format!("将删除主题“{name}”，此操作无法撤销。"),
+        Locale::En => format!("“{name}” will be removed. This cannot be undone."),
+    }
+}
 pub const BACKGROUND_IMAGE: BiText = BiText::new("工作区背景图", "Workspace Background Image");
 pub const BACKGROUND_IMAGE_DESC: BiText = BiText::new("在画布底层叠加柔和的自定义图片。", "Overlay a subtle custom image behind the workspace canvas.");
 pub const CHOOSE_IMAGE: BiText = BiText::new("选择图片", "Choose Image");
