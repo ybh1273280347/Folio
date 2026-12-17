@@ -95,6 +95,7 @@ pub struct AiPane {
     rename: Entity<InputState>,
     renaming: Option<String>,
     drawer: bool,
+    history_presence: std::cell::RefCell<crate::ui::MotionPresence>,
     drawer_anim_gen: u64,
     history_expanded: bool,
     history_page_anim_gen: u64,
@@ -188,6 +189,7 @@ impl AiPane {
             rename,
             renaming: None,
             drawer: false,
+            history_presence: std::cell::RefCell::new(crate::ui::MotionPresence::default()),
             drawer_anim_gen: 0,
             history_expanded: false,
             history_page_anim_gen: 0,
@@ -1598,26 +1600,29 @@ impl Render for AiPane {
                 active.and_then(|id| self.sessions.get(&(project, id)).map(|tab| tab.view.clone())),
                 |root, view| root.child(div().flex_1().min_h_0().child(view)),
             )
-            .when(self.drawer, |root| {
-                let history = div()
-                    .absolute()
-                    .top(px(42.))
-                    .right_2()
-                    .child(self.history(cx));
-                let history = if cx.reduce_motion() {
-                    history.into_any_element()
-                } else {
-                    history
-                        .with_animation(
-                            ("ai-history-open", self.drawer_anim_gen),
-                            Animation::new(Duration::from_millis(140))
-                                .with_easing(ease_out_quint()),
-                            |el, t| el.top(px(38. + 4. * t)).opacity(t),
-                        )
-                        .into_any_element()
-                };
-                root.child(deferred(history).with_priority(5))
-            })
+            .when_some(
+                crate::ui::popover_panel(
+                    "ai-history-panel",
+                    self.drawer,
+                    &self.history_presence,
+                    div()
+                        .absolute()
+                        .top(px(42.))
+                        .right_2()
+                        .child(self.history(cx)),
+                    px(crate::ui::PANE_HEADER_HEIGHT),
+                    cx.listener(|pane, _, _, cx| {
+                        pane.drawer = false;
+                        pane.history_expanded = false;
+                        pane.history_page_direction = 0;
+                        pane.renaming = None;
+                        cx.notify();
+                    }),
+                    cx.reduce_motion(),
+                    window,
+                ),
+                |root, panel| root.child(panel),
+            )
             .when_some(self.pending_deletion.clone(), |root, (id, active_task)| {
                 let prompt = if active_task {
                     crate::i18n::ai::DELETE_ACTIVE_SESSION_MSG.get()

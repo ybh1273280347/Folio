@@ -691,10 +691,7 @@ impl Workspace {
         bar.into_any_element()
     }
 
-    fn render_editor_tab_more(&self, cx: &mut Context<Self>) -> AnyElement {
-        if !self.tab_more_open {
-            return div().into_any_element();
-        }
+    fn render_editor_tab_more(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
         let palette = crate::theme::palette();
         let active = self.documents.active.clone();
         let font_family = crate::ui::sans_font(&self.settings.interface_font);
@@ -783,37 +780,28 @@ impl Workspace {
                             .child(crate::ui::scrollbar_vertical(&self.tab_more_scroll)),
                     ),
             )
-            .with_animation(
-                ("editor-tabs-more-popover", self.tab_more_open as usize),
-                Animation::new(std::time::Duration::from_millis(160))
-                    .with_easing(gpui_kit::base::animation::ease_out_cubic),
-                |card, t| {
-                    card.top(px(
-                        crate::ui::PANE_HEADER_HEIGHT
-                            + f32::from(SPACING.inline_tight)
-                            - 8. * (1. - t),
-                    ))
-                        .opacity(0.25 + 0.75 * t)
-                },
-            );
-        deferred(
-            div()
-                .id("editor-tabs-more-backdrop")
-                .absolute()
-                .inset_0()
-                .on_mouse_down(MouseButton::Left, cx.listener(|app, _, _, cx| {
-                    app.close_tab_more(cx);
-                }))
-                .child(popover),
+            .top(px(crate::ui::PANE_HEADER_HEIGHT + f32::from(SPACING.inline_tight)));
+        crate::ui::popover_panel(
+            "editor-tabs-more-panel",
+            self.tab_more_open,
+            &mut self.tab_more_presence,
+            popover,
+            px(crate::ui::PANE_HEADER_HEIGHT),
+            cx.listener(|app, _, _, cx| app.close_tab_more(cx)),
+            cx.reduce_motion(),
+            window,
         )
-        .with_priority(10)
-        .into_any_element()
     }
 
     pub(in crate::workspace) fn render_editor(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let trash_open = self.trash.is_open();
         let graph_open = self.graph.is_open();
         let database_open = self.database.is_open();
+        let tab_more_panel = if !self.zen_mode {
+            self.render_editor_tab_more(window, cx)
+        } else {
+            None
+        };
         let document = self.documents.open.get(&self.documents.active);
         let show_background = !trash_open
             && !graph_open
@@ -838,8 +826,8 @@ impl Workspace {
         if !self.zen_mode && (!self.documents.tabs.is_empty() || trash_open || graph_open || database_open) {
             area = area.child(self.render_editor_tab_bar(show_background, window, cx));
         }
-        if self.tab_more_open && !self.zen_mode {
-            area = area.child(self.render_editor_tab_more(cx));
+        if let Some(popover) = tab_more_panel {
+            area = area.child(popover);
         }
         let content_active = self.documents.active.clone();
         let content_generation = self.documents.tab_anim_gen;

@@ -779,6 +779,44 @@ pub fn sample_presence(
     sample
 }
 
+pub fn popover_panel<E: Styled + IntoElement + 'static>(
+    id: impl Into<ElementId>,
+    open: bool,
+    presence: &std::cell::RefCell<MotionPresence>,
+    card: E,
+    dismiss_top: Pixels,
+    on_close: impl Fn(&MouseDownEvent, &mut Window, &mut App) + 'static,
+    reduce_motion: bool,
+    window: &mut Window,
+) -> Option<AnyElement> {
+    let mut presence = presence.borrow_mut();
+    if !presence.should_render(open) {
+        return None;
+    }
+    if reduce_motion {
+        presence.snap(open);
+    }
+    let sample = sample_presence(&mut presence, open, motion::MotionSpec::new(120, 90, 120), window);
+    if !open && !sample.active {
+        return None;
+    }
+    Some(
+        deferred(
+            div()
+                .id(id)
+                .absolute()
+                .inset_0()
+                .when(open, |panel| {
+                    panel.child(div().absolute().inset_0().top(dismiss_top)
+                        .on_mouse_down(MouseButton::Left, on_close))
+                })
+                .child(card.opacity(sample.opacity)),
+        )
+        .with_priority(10)
+        .into_any_element(),
+    )
+}
+
 /// Animated height-clip progress for collapsible tree/group sections.
 #[derive(Clone, Copy, Debug)]
 pub struct FoldClip {

@@ -17,7 +17,7 @@ use crate::model::{ProjectConfig, WorkspaceSession};
 
 pub(super) struct ProjectMenu {
     open: bool,
-    presence: crate::ui::MotionPresence,
+    presence: std::cell::RefCell<crate::ui::MotionPresence>,
     search: Entity<InputState>,
 }
 
@@ -59,7 +59,7 @@ impl ProjectMenu {
         .detach();
         Self {
             open: false,
-            presence: crate::ui::MotionPresence::default(),
+            presence: std::cell::RefCell::new(crate::ui::MotionPresence::default()),
             search,
         }
     }
@@ -726,19 +726,7 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
         let open = self.project_menu.open;
-        if self.zen_mode || !self.project_menu.presence.should_render(open) {
-            return None;
-        }
-        if cx.reduce_motion() {
-            self.project_menu.presence.snap(open);
-        }
-        let sample = crate::ui::sample_presence(
-            &mut self.project_menu.presence,
-            open,
-            crate::ui::motion::FADE,
-            window,
-        );
-        if !open && !sample.active && sample.raw <= 0.0 {
+        if self.zen_mode {
             return None;
         }
         let palette = self.settings.theme.palette;
@@ -983,42 +971,22 @@ impl Workspace {
                     ),
             );
 
-        Some(
-            deferred(
-                div()
-                    .id("project-menu-backdrop")
-                    .absolute()
-                    .inset_0()
-                    .when(open, |backdrop| {
-                        backdrop
-                            .on_mouse_down(
-                                MouseButton::Left,
-                                cx.listener(|app, _, _, cx| {
-                                    cx.stop_propagation();
-                                    app.close_project_menu(cx);
-                                }),
-                            )
-                            .on_mouse_down(
-                                MouseButton::Right,
-                                cx.listener(|app, _, _, cx| {
-                                    cx.stop_propagation();
-                                    app.close_project_menu(cx);
-                                }),
-                            )
-                    })
-                    .when(!open, |backdrop| {
-                        backdrop.child(div().absolute().inset_0().block_mouse_except_scroll())
-                    })
-                    .child(
-                        div()
-                            .absolute()
-                            .top(px(crate::ui::TITLEBAR_HEIGHT + 2.))
-                            .left(px(6.))
-                            .child(popover_card.opacity(sample.opacity)),
-                    ),
-            )
-            .with_priority(8)
-            .into_any_element(),
+        crate::ui::popover_panel(
+            "project-menu-panel",
+            open,
+            &self.project_menu.presence,
+            div()
+                .absolute()
+                .top(px(crate::ui::TITLEBAR_HEIGHT + 2.))
+                .left(px(6.))
+                .child(popover_card),
+            px(crate::ui::TITLEBAR_HEIGHT),
+            cx.listener(|app, _, _, cx| {
+                cx.stop_propagation();
+                app.close_project_menu(cx);
+            }),
+            cx.reduce_motion(),
+            window,
         )
     }
 }
