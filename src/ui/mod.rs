@@ -790,53 +790,28 @@ pub struct FoldClip {
 impl FoldClip {
     pub fn sample(&self, now: std::time::Instant) -> (f32, bool) {
         let target = if self.opening { 1.0 } else { 0.0 };
-        let distance = (target - self.from).abs();
-        let duration = if self.opening {
-            motion::DISCLOSURE.enter_ms as f32 / 1000.0
+        let duration_ms = if self.opening {
+            motion::DISCLOSURE.enter_ms as f32
         } else {
-            motion::DISCLOSURE.exit_ms as f32 / 1000.0
+            motion::DISCLOSURE.exit_ms as f32
         };
-        let t = (now.duration_since(self.started).as_secs_f32()
-            / (duration * distance.sqrt()).max(0.06))
-        .min(1.0);
+        let t = (now.saturating_duration_since(self.started).as_secs_f32() * 1000.0
+            / duration_ms)
+            .clamp(0.0, 1.0);
         (
-            self.from + (target - self.from) * motion::resize_curve(t),
+            self.from + (target - self.from) * motion::ease_out_cubic(t),
             t < 1.0,
         )
     }
 }
 
-/// Shared 160ms rotating `ChevronRight` (0° closed ↔ 90° open) that adopts its
-/// initial state immediately without a mount-time spin and respects `reduce_motion`.
-pub fn fold_chevron(
-    id: impl Into<ElementId>,
-    open: bool,
-    size: Pixels,
-    color: impl Into<Hsla>,
-    window: &mut Window,
-    cx: &mut App,
-) -> Icon {
-    let progress = gpui_kit::base::transition_with_status(
-        id.into(),
-        if open { 1.0_f32 } else { 0.0_f32 },
-        gpui_kit::base::Transition::new(std::time::Duration::from_millis(
-            if open {
-                motion::DISCLOSURE.enter_ms as u64
-            } else {
-                motion::DISCLOSURE.exit_ms as u64
-            },
-        ))
-        .ease(motion::standard_curve),
-        window,
-        cx,
-    )
-    .value
-    .clamp(0.0, 1.0);
+/// `ChevronRight` rotated from 0° closed to 90° open by the height tween.
+pub fn fold_chevron(progress: f32, size: Pixels, color: impl Into<Hsla>) -> Icon {
     icon(IconName::ChevronRight)
         .w(size)
         .h(size)
         .text_color(color.into())
-        .rotate(gpui::radians(progress * std::f32::consts::FRAC_PI_2))
+        .rotate(gpui::radians(progress.clamp(0.0, 1.0) * std::f32::consts::FRAC_PI_2))
 }
 
 /// Side from which a docked horizontal drawer slides in.
@@ -913,34 +888,55 @@ pub fn horizontal_drawer(
         })
 }
 
-/// Sample normalized `[0.0, 1.0]` progress for a vertical disclosure/accordion.
+/// Sample interrupted height and opacity tweens for a vertical disclosure.
 pub fn sample_disclosure(
     id: impl Into<ElementId>,
     open: bool,
     window: &mut Window,
     cx: &mut App,
-) -> f32 {
-    gpui_kit::base::transition_with_status(
-        id.into(),
-        if open { 1.0_f32 } else { 0.0_f32 },
-        gpui_kit::base::Transition::new(std::time::Duration::from_millis(
-            if open {
-                motion::DISCLOSURE.enter_ms as u64
-            } else {
-                motion::DISCLOSURE.exit_ms as u64
-            },
-        ))
-        .ease(|t| t),
-        window,
-        cx,
-    )
-    .value
-    .clamp(0.0, 1.0)
+) -> motion::DisclosureSample {
+    let state = window
+        .use_keyed_state(id.into(), cx, |_, _| {
+            std::rc::Rc::new(std::cell::Cell::new(
+                None::<motion::DisclosureTween>,
+            ))
+        })
+        .read(cx)
+        .clone();
+    let now = std::time::Instant::now();
+    if cx.reduce_motion() {
+        let tween = motion::DisclosureTween::settled(open, now);
+        let sample = tween.sample(now);
+        state.set(Some(tween));
+        return motion::DisclosureSample {
+            open: sample.open,
+            opacity: sample.opacity,
+            active: false,
+        };
+    }
+    let tween = match state.get() {
+        Some(tween) if tween.opening == open => tween,
+        Some(tween) => {
+            let next = tween.retarget(open, now);
+            state.set(Some(next));
+            next
+        }
+        None => {
+            let tween = motion::DisclosureTween::settled(open, now);
+            state.set(Some(tween));
+            tween
+        }
+    };
+    let sample = tween.sample(now);
+    if sample.active {
+        window.request_animation_frame();
+    }
+    sample
 }
 
 /// Render a vertical collapsible body with height clipping and fade.
 ///
-/// At rest (`open && progress >= 0.999`), the child renders directly at natural
+/// At rest (`open && sample.open >= 0.999`), the child renders directly at natural
 /// height while a passive `canvas` caches its measured height. Subsequent collapse
 /// and re-open transitions clip against the cached height in O(1), avoiding nested
 /// `layout_as_root` work; first-time expansion from a collapsed initial state falls
@@ -948,7 +944,7 @@ pub fn sample_disclosure(
 pub fn disclosure_body(
     id: impl Into<ElementId>,
     open: bool,
-    progress: f32,
+    sample: motion::DisclosureSample,
     child: impl IntoElement,
     window: &mut Window,
     cx: &mut App,
@@ -963,7 +959,7 @@ pub fn disclosure_body(
         .read(cx)
         .clone();
 
-    if open && progress >= 0.999 {
+    if open && sample.open >= 0.999 {
         return div()
             .relative()
             .w_full()
@@ -983,16 +979,13 @@ pub fn disclosure_body(
             .into_any_element();
     }
 
-    let progress = progress.clamp(0.0, 1.0);
-    let geometry = motion::resize_curve(progress);
-    // Content starts after ~40ms and is fully visible before the height settles.
-    // On collapse the same window makes content clear before the last height band.
-    let content = motion::standard_curve(((progress - 0.12) / 0.60).clamp(0.0, 1.0));
+    let geometry = sample.open.clamp(0.0, 1.0);
+    let opacity = sample.opacity.clamp(0.0, 1.0);
     let inner = div()
         .relative()
         .w_full()
-        .top(px(6.0 * (1.0 - content)))
-        .opacity(content)
+        .top(px(4.0 * (1.0 - opacity)))
+        .opacity(opacity)
         .child(child)
         .when(!open, |d| {
             d.child(div().absolute().inset_0().block_mouse_except_scroll())

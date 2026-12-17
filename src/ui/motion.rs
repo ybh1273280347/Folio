@@ -2,10 +2,10 @@
 //!
 //! Geometry follows the fast-out `cubic-bezier(0.22, 1, 0.36, 1)` curve while
 //! opacity completes at roughly half the geometry duration, so content is fully
-//! opaque before it settles. Layout resizing (drawers, accordions, banners) uses
-//! a gentler curve so wide panes and long documents do not jump on the first
-//! frame. Presence is caller-owned so an exiting element can stay mounted until
-//! its reverse/exit animation finishes.
+//! opaque before it settles. Disclosures ease out from the first frame, while
+//! wider layout drawers use a gentler start and end. Presence is caller-owned
+//! so an exiting element can stay mounted until its reverse/exit animation
+//! finishes.
 
 use std::time::{Duration, Instant};
 
@@ -14,9 +14,14 @@ pub fn standard_curve(t: f32) -> f32 {
     gpui_kit::base::animation::cubic_bezier(0.22, 1.0, 0.36, 1.0)(t.clamp(0.0, 1.0))
 }
 
-/// Gentle start/end curve for width/height layout motion.
+/// Gentle start/end curve for docked drawer layout motion.
 pub fn resize_curve(t: f32) -> f32 {
     gpui_kit::base::animation::cubic_bezier(0.4, 0.0, 0.2, 1.0)(t.clamp(0.0, 1.0))
+}
+
+pub fn ease_out_cubic(t: f32) -> f32 {
+    let remaining = 1.0 - t.clamp(0.0, 1.0);
+    1.0 - remaining.powi(3)
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -42,9 +47,66 @@ pub const HOVER_CARD: MotionSpec = MotionSpec::new(140, 150, 100);
 pub const MODAL: MotionSpec = MotionSpec::new(180, 150, 80);
 pub const LARGE_MODAL: MotionSpec = MotionSpec::new(360, 150, 170);
 pub const DRAWER: MotionSpec = MotionSpec::new(280, 160, 140);
-pub const DISCLOSURE: MotionSpec = MotionSpec::new(280, 200, 140);
+pub const DISCLOSURE: MotionSpec = MotionSpec::new(220, 160, 132);
 pub const TOAST: MotionSpec = MotionSpec::new(260, 150, 130);
 pub const FADE: MotionSpec = MotionSpec::new(170, 150, 170);
+
+#[derive(Clone, Copy, Debug)]
+pub struct DisclosureSample {
+    pub open: f32,
+    pub opacity: f32,
+    pub active: bool,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub(super) struct DisclosureTween {
+    pub(super) opening: bool,
+    from_open: f32,
+    from_opacity: f32,
+    started: Instant,
+}
+
+impl DisclosureTween {
+    pub(super) fn settled(open: bool, now: Instant) -> Self {
+        let value = if open { 1.0 } else { 0.0 };
+        Self {
+            opening: open,
+            from_open: value,
+            from_opacity: value,
+            started: now,
+        }
+    }
+
+    pub(super) fn retarget(self, open: bool, now: Instant) -> Self {
+        let current = self.sample(now);
+        Self {
+            opening: open,
+            from_open: current.open,
+            from_opacity: current.opacity,
+            started: now,
+        }
+    }
+
+    pub(super) fn sample(&self, now: Instant) -> DisclosureSample {
+        let duration_ms = if self.opening {
+            DISCLOSURE.enter_ms as f32
+        } else {
+            DISCLOSURE.exit_ms as f32
+        };
+        let elapsed_ms = now.saturating_duration_since(self.started).as_secs_f32() * 1000.0;
+        let target = if self.opening { 1.0 } else { 0.0 };
+        let height_t = (elapsed_ms / duration_ms).clamp(0.0, 1.0);
+        let opacity_ms = duration_ms * DISCLOSURE.opacity_ms as f32 / DISCLOSURE.enter_ms as f32;
+        let opacity_t = (elapsed_ms / opacity_ms).clamp(0.0, 1.0);
+        let open = self.from_open + (target - self.from_open) * ease_out_cubic(height_t);
+        let opacity = self.from_opacity + (target - self.from_opacity) * ease_out_cubic(opacity_t);
+        DisclosureSample {
+            open: open.clamp(0.0, 1.0),
+            opacity: opacity.clamp(0.0, 1.0),
+            active: height_t < 1.0 && (target - self.from_open).abs() > f32::EPSILON,
+        }
+    }
+}
 
 #[derive(Clone, Copy, Debug)]
 struct Segment {
@@ -231,5 +293,38 @@ mod tests {
         assert!(resize_curve(0.07) < standard_curve(0.07));
         assert_eq!(resize_curve(0.0), 0.0);
         assert_eq!(resize_curve(1.0), 1.0);
+    }
+
+    #[test]
+    fn disclosure_eases_out_immediately_in_both_directions() {
+        let start = Instant::now();
+        let opening = DisclosureTween::settled(false, start).retarget(true, start);
+        let early = opening.sample(at(start, 34));
+        assert!((early.open - 0.4).abs() < 0.02);
+        assert!(early.opacity > early.open);
+        assert!(early.active);
+
+        let closing = DisclosureTween::settled(true, start).retarget(false, start);
+        let early_close = closing.sample(at(start, 34));
+        assert!((early_close.open - 0.488).abs() < 0.02);
+        assert!(((1.0 - early_close.open) - 0.512).abs() < 0.02);
+        assert!(early_close.opacity < early_close.open);
+        assert!(early_close.active);
+    }
+
+    #[test]
+    fn disclosure_reversal_continues_from_current_values() {
+        let start = Instant::now();
+        let opening = DisclosureTween::settled(false, start).retarget(true, start);
+        let reversed_at = at(start, 70);
+        let before = opening.sample(reversed_at);
+        let closing = opening.retarget(false, reversed_at);
+        let resumed = closing.sample(reversed_at);
+        assert!((resumed.open - before.open).abs() < 1e-6);
+        assert!((resumed.opacity - before.opacity).abs() < 1e-6);
+
+        let later = closing.sample(at(start, 104));
+        assert!(later.open < resumed.open);
+        assert!(later.opacity < resumed.opacity);
     }
 }

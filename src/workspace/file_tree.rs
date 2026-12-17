@@ -2664,16 +2664,16 @@ impl Workspace {
             )
             .when(
                 {
-                    let search_progress = crate::ui::sample_disclosure(
+                    let search_sample = crate::ui::sample_disclosure(
                         "file-tree-search-fold",
                         self.tree.searching,
                         window,
                         cx,
                     );
-                    self.tree.searching || search_progress > 0.001
+                    self.tree.searching || search_sample.open > 0.001
                 },
                 |sidebar| {
-                    let search_progress = crate::ui::sample_disclosure(
+                    let search_sample = crate::ui::sample_disclosure(
                         "file-tree-search-fold",
                         self.tree.searching,
                         window,
@@ -2702,7 +2702,7 @@ impl Workspace {
                     sidebar.child(crate::ui::disclosure_body(
                         "file-tree-search-body",
                         self.tree.searching,
-                        search_progress,
+                        search_sample,
                         search_row,
                         window,
                         cx,

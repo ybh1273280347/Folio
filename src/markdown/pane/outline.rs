@@ -456,7 +456,7 @@ fn collapse_whitespace(input: &str) -> String {
 fn outline_font_family() -> &'static str {
     #[cfg(target_os = "windows")]
     {
-        "我的字体1"
+        "我的字体复古粗"
     }
     #[cfg(target_os = "macos")]
     {
@@ -723,17 +723,20 @@ fn render_nodes(
         let index = node.index;
         let has_children = !node.children.is_empty();
         let is_collapsed = has_children && collapsed.contains(&index);
-        let fold_progress = if has_children {
-            crate::ui::sample_disclosure(("md-outline-node-fold", index), !is_collapsed, window, cx)
-        } else {
-            0.0
-        };
+        let fold_sample = has_children.then(|| {
+            crate::ui::sample_disclosure(
+                ("md-outline-node-fold", index),
+                !is_collapsed,
+                window,
+                cx,
+            )
+        });
         let is_direct_active = active_heading == Some(index);
         let is_collapsed_ancestor_active =
             is_collapsed && active_heading.is_some_and(|active_ix| node.contains_index(active_ix));
         let is_active = is_direct_active || is_collapsed_ancestor_active;
 
-        let font_size = if depth == 0 { px(13.5) } else { px(13.) };
+        let font_size = if depth == 0 { px(13.) } else { px(12.5) };
         let line_height = if depth == 0 { px(18.5) } else { px(18.) };
         let row_py = if depth == 0 { px(5.) } else { px(4.) };
         let rest_color = if is_active {
@@ -745,16 +748,8 @@ fn render_nodes(
         };
         let full_title = node.title.clone();
 
-        let fold_chevron = has_children.then(|| {
-            crate::ui::fold_chevron(
-                ("md-outline-chev", index),
-                !is_collapsed,
-                px(10.),
-                colors.chevron,
-                window,
-                cx,
-            )
-        });
+        let fold_chevron =
+            fold_sample.map(|sample| crate::ui::fold_chevron(sample.open, px(10.), colors.chevron));
 
         let row = div()
             .id(("md-outline-item", index))
@@ -834,7 +829,9 @@ fn render_nodes(
 
         list = list.child(row);
 
-        if has_children && (!is_collapsed || fold_progress > 0.001) {
+        if let Some(sample) = fold_sample
+            && (!is_collapsed || sample.open > 0.001)
+        {
             let (guide_ml, guide_pl) = child_guide_insets(depth);
             let child_group = div()
                 .ml(px(guide_ml))
@@ -856,7 +853,7 @@ fn render_nodes(
             list = list.child(crate::ui::disclosure_body(
                 ("md-outline-body", index),
                 !is_collapsed,
-                fold_progress,
+                sample,
                 child_group,
                 window,
                 cx,

@@ -903,6 +903,7 @@ impl Workspace {
                 rp::KB_OPEN_PROJECT_HINT.get(),
                 None,
                 false,
+                1.0,
             )
         } else if !enabled && !syncing {
             self.render_kb_centered_state(
@@ -929,6 +930,7 @@ impl Workspace {
                         .into_any_element(),
                 ),
                 false,
+                1.0,
             )
         } else {
             self.render_kb_active_body(window, cx)
@@ -956,6 +958,7 @@ impl Workspace {
         title: &'static str,
         action: Option<AnyElement>,
         spin: bool,
+        opacity: f32,
     ) -> AnyElement {
         let palette = self.settings.theme.palette;
         let t = KbType::from_ui_font(self.settings.interface_font_size);
@@ -1012,6 +1015,7 @@ impl Workspace {
             .when_some(action, |col, btn| {
                 col.child(div().pt(SPACING.inline_tight).child(btn))
             })
+            .when(opacity < 1.0, |el| el.opacity(opacity))
             .into_any_element()
     }
 
@@ -1231,12 +1235,7 @@ impl Workspace {
             } else {
                 results_fade.opacity
             };
-            div()
-                .flex_1()
-                .min_h_0()
-                .opacity(opacity)
-                .child(self.render_kb_search_results(groups, window, cx))
-                .into_any_element()
+            self.render_kb_search_results(groups, opacity, window, cx)
         } else {
             div()
                 .flex_1()
@@ -1341,6 +1340,7 @@ impl Workspace {
     fn render_kb_search_results(
         &self,
         groups: Vec<FileHitGroup<'_>>,
+        opacity: f32,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
@@ -1352,6 +1352,7 @@ impl Workspace {
                 rp::KB_SEARCHING.get(),
                 None,
                 true,
+                opacity,
             );
         }
         if groups.is_empty() {
@@ -1360,6 +1361,7 @@ impl Workspace {
                 rp::KB_NO_RESULTS.get(),
                 None,
                 false,
+                opacity,
             );
         }
 
@@ -1408,11 +1410,10 @@ impl Workspace {
                 let base_count = total_hits.min(2);
                 let extra_count = total_hits.saturating_sub(base_count);
                 let fold_id = SharedString::from(format!("kb-book-fold-{}", group.clean_path));
-                let fold_progress = if extra_count > 0 {
+                let fold_sample = (extra_count > 0).then(|| {
                     crate::ui::sample_disclosure(fold_id.clone(), expanded, window, cx)
-                } else {
-                    0.0
-                };
+                });
+                let fold_progress = fold_sample.map_or(0.0, |sample| sample.open);
                 let show_extra = extra_count > 0 && (expanded || fold_progress > 0.001);
                 let has_stack = extra_count > 0 && !expanded && fold_progress <= 0.001;
                 let first_hit = group.hits[0];
@@ -1687,7 +1688,7 @@ impl Workspace {
                             .flex()
                             .flex_col()
                             .children(base_rows);
-                        if show_extra {
+                        if show_extra && let Some(sample) = fold_sample {
                             let extra_rows: Vec<_> = group.hits[base_count..]
                                 .iter()
                                 .enumerate()
@@ -1702,7 +1703,7 @@ impl Workspace {
                             col = col.child(crate::ui::disclosure_body(
                                 fold_id,
                                 expanded,
-                                fold_progress,
+                                sample,
                                 extra_box,
                                 window,
                                 cx,
@@ -1813,6 +1814,7 @@ impl Workspace {
             .p(SPACING.inset)
             .pb(SPACING.inset_surface)
             .child(rows)
+            .when(opacity < 1.0, |el| el.opacity(opacity))
             .into_any_element()
     }
 
@@ -2252,6 +2254,7 @@ impl Workspace {
                 },
                 None,
                 false,
+                1.0,
             )
         } else {
             let cards: Vec<AnyElement> = filtered

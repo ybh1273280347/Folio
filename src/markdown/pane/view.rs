@@ -709,13 +709,13 @@ impl Render for MarkdownPane {
                         let word_on = self.search_whole_word;
                         let replace_on = self.search_replace_open;
                         let replace_open = self.search_replace_open && !self.reading;
-                        let replace_progress = crate::ui::sample_disclosure(
+                        let replace_sample = crate::ui::sample_disclosure(
                             ("md-search-replace-fold", cx.entity_id().as_u64() as usize),
                             replace_open,
                             window,
                             cx,
                         );
-                        let replace_rendered = replace_open || replace_progress > 0.001;
+                        let replace_rendered = replace_open || replace_sample.open > 0.001;
 
                         let search_card = div()
                             .id("md-search-bar")
@@ -903,7 +903,7 @@ impl Render for MarkdownPane {
                                 col.child(crate::ui::disclosure_body(
                                     ("md-search-replace-body", cx.entity_id().as_u64() as usize),
                                     replace_open,
-                                    replace_progress,
+                                    replace_sample,
                                     replace_row,
                                     window,
                                     cx,

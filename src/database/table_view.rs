@@ -1160,12 +1160,12 @@ impl DatabasePane {
                                     cx.notify();
                                 }))
                                 .child(crate::ui::fold_chevron(
-                                    ("db-grp-chev", entry_idx),
-                                    !collapsed,
+                                    active_folds.get(key).map_or(
+                                        if collapsed { 0.0 } else { 1.0 },
+                                        |(progress, _)| *progress,
+                                    ),
                                     px(13.),
                                     muted,
-                                    window,
-                                    cx,
                                 ))
                                 .when_some(color, |d, c| {
                                     d.child(render_colored_pill(

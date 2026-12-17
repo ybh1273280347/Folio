@@ -3458,12 +3458,9 @@ impl DatabasePane {
                                         cx.notify();
                                     }))
                                     .child(crate::ui::fold_chevron(
-                                        "db-qf-others-chev",
-                                        expanded,
+                                        fold_progress,
                                         px(12.),
                                         muted,
-                                        window,
-                                        cx,
                                     )),
                             ),
                     );
