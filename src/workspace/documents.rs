@@ -1,5 +1,7 @@
 //! Live document buffers and their editor/reader projections.
 
+#[cfg(test)]
+mod base_source_tests;
 mod buffer;
 mod canvas_links;
 mod links;
@@ -34,6 +36,36 @@ use gpui_kit::component::input::{
 };
 use notify::{RecommendedWatcher, RecursiveMode, Watcher};
 use std::sync::mpsc;
+
+#[derive(Debug)]
+pub(super) enum BaseSourceError {
+    Deleted,
+    OpenDraft,
+    DiskChanged,
+    Io(io::Error),
+}
+
+fn overwrite_base_at(
+    path: &Path,
+    text: &str,
+    buffer: Option<&mut DocumentBuffer>,
+) -> Result<(), BaseSourceError> {
+    let revision = if let Some(buffer) = &buffer {
+        if buffer.is_dirty() {
+            return Err(BaseSourceError::OpenDraft);
+        }
+        buffer.replacement_revision(None).ok_or(BaseSourceError::OpenDraft)?.to_owned()
+    } else {
+        files::read_document_at(path).map_err(BaseSourceError::Io)?.revision
+    };
+    let saved = files::save_document_at(path, text, &revision)
+        .map_err(BaseSourceError::Io)?
+        .map_err(|_| BaseSourceError::DiskChanged)?;
+    if let Some(buffer) = buffer {
+        buffer.apply_save(SaveOutcome::Saved(saved));
+    }
+    Ok(())
+}
 
 /// A prepared Markdown edit uses the current draft and the revision it was based on.
 pub(super) struct MarkdownSnapshot {
@@ -121,7 +153,7 @@ pub(super) struct Documents {
     reading_editors: BTreeMap<String, (Entity<EditorState>, Subscription)>,
     markdown_panes: BTreeMap<PaneKey, Entity<MarkdownPane>>,
     canvas_panes: BTreeMap<PaneKey, Entity<CanvasPane>>,
-    pub(super) base_panes: BTreeMap<PaneKey, Entity<DatabasePane>>,
+    base_panes: BTreeMap<PaneKey, Entity<DatabasePane>>,
     pdf_panes: BTreeMap<PaneKey, Entity<PdfPane>>,
     html_panes: BTreeMap<PaneKey, Entity<HtmlPane>>,
     drawio_panes: BTreeMap<PaneKey, Entity<DrawioPane>>,
@@ -233,6 +265,16 @@ impl Documents {
         self.open.keys().map(String::as_str).find(|key| key.replace('\\', "/") == row_path)
     }
 
+    pub(super) fn has_base_panes(&self) -> bool {
+        !self.base_panes.is_empty()
+    }
+
+    pub(super) fn apply_base_schema(&self, schema: &crate::database::model::PropertySchema, cx: &mut App) {
+        for pane in self.base_panes.values() {
+            pane.update(cx, |pane, cx| pane.apply_project_schema(schema, cx));
+        }
+    }
+
     pub(super) fn active_drawio(&self) -> Option<&Entity<DrawioPane>> {
         self.drawio_panes.get(&PaneKey::tab(&self.active))
     }
@@ -257,6 +299,10 @@ impl Documents {
             let key = PaneKey::reading(path);
             self.html_panes.contains_key(&key) || self.drawio_panes.contains_key(&key)
         })
+    }
+
+    pub(super) fn is_document_deleted(&self, path: &str) -> bool {
+        self.open_buffer(path).is_some_and(DocumentBuffer::is_deleted)
     }
 
     pub(super) fn open_buffer(&self, path: &str) -> Option<&DocumentBuffer> {
@@ -419,7 +465,7 @@ impl Documents {
         })
     }
 
-    pub(super) fn open_buffer_at(&self, path: &Path) -> Option<(&str, &DocumentBuffer)> {
+    fn open_buffer_at(&self, path: &Path) -> Option<(&str, &DocumentBuffer)> {
         self.open.iter().find_map(|(key, document)| {
             (dunce::canonicalize(&document.path).ok().as_deref() == Some(path))
                 .then_some((key.as_str(), &document.buffer))
@@ -552,11 +598,37 @@ impl Workspace {
         self.sync_base_panes(path, cx);
     }
 
-    pub(super) fn replace_saved_base_document(&mut self, path: &str, saved: files::DiskDocument, cx: &mut Context<Self>) {
-        self.documents.open.get_mut(path).expect("opened .base document").buffer.replace_from_disk(saved);
-        self.documents.source_changed(path);
-        self.documents.base_changed.remove(path);
-        self.sync_base_panes(path, cx);
+    pub(super) fn publish_base_panes(&self, cx: &mut Context<Self>) {
+        for pane in self.documents.base_panes.values() {
+            self.publish_database_snapshot(pane, cx);
+        }
+    }
+
+    pub(super) fn read_base_source(&self, path: &Path) -> Result<String, BaseSourceError> {
+        if let Some((_, buffer)) = self.documents.open_buffer_at(path) {
+            if buffer.is_deleted() {
+                return Err(BaseSourceError::Deleted);
+            }
+            return Ok(buffer.text().to_owned());
+        }
+        files::read_document_at(path).map(|disk| disk.text).map_err(BaseSourceError::Io)
+    }
+
+    pub(super) fn overwrite_base_source(
+        &mut self,
+        path: &Path,
+        text: &str,
+        cx: &mut Context<Self>,
+    ) -> Result<(), BaseSourceError> {
+        let key = self.documents.open_buffer_at(path).map(|(key, _)| key.to_owned());
+        let buffer = key.as_ref().map(|key| &mut self.documents.open.get_mut(key).expect("opened .base document").buffer);
+        overwrite_base_at(path, text, buffer)?;
+        if let Some(key) = key {
+            self.documents.source_changed(&key);
+            self.documents.base_changed.remove(&key);
+            self.sync_base_panes(&key, cx);
+        }
+        Ok(())
     }
 
     fn sync_base_panes(&self, path: &str, cx: &mut Context<Self>) {

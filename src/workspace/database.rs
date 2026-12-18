@@ -69,7 +69,7 @@ impl Workspace {
     pub(super) fn schedule_database_refresh(&mut self, cx: &mut Context<Self>) {
         if self.database.refresh_pending
             || self.database.rows_current
-            || (!self.database.open && self.documents.base_panes.is_empty())
+            || (!self.database.open && !self.documents.has_base_panes())
         {
             return;
         }
@@ -79,7 +79,7 @@ impl Workspace {
             let _ = workspace.update(cx, |app, cx| {
                 app.database.refresh_pending = false;
                 if !app.database.rows_current
-                    && (app.database.open || !app.documents.base_panes.is_empty())
+                    && (app.database.open || app.documents.has_base_panes())
                 {
                     app.refresh_database_data(cx);
                 }
@@ -164,9 +164,7 @@ impl Workspace {
         if let Some(pane) = &self.database.instant {
             pane.update(cx, |pane, cx| pane.apply_project_schema(&schema, cx));
         }
-        for pane in self.documents.base_panes.values() {
-            pane.update(cx, |pane, cx| pane.apply_project_schema(&schema, cx));
-        }
+        self.documents.apply_base_schema(&schema, cx);
         self.documents.notify_markdown_panes(cx);
         cx.notify();
     }
@@ -183,11 +181,10 @@ impl Workspace {
             }
             self.database.rows_current = true;
         }
-        for pane in self.database.instant.iter().filter(|_| self.database.open)
-            .chain(self.documents.base_panes.values())
-        {
+        if let Some(pane) = self.database.instant.as_ref().filter(|_| self.database.open) {
             self.publish_database_snapshot(pane, cx);
         }
+        self.publish_base_panes(cx);
     }
 
     pub(super) fn publish_database_snapshot(&self, pane: &Entity<DatabasePane>, cx: &mut Context<Self>) {
@@ -327,7 +324,7 @@ impl Workspace {
         self.database.rows_current = false;
         self.database.schemas.clear();
         self.database.schemas_loaded = false;
-        if !self.documents.base_panes.is_empty() {
+        if self.documents.has_base_panes() {
             self.refresh_database_data(cx);
         }
     }

@@ -11,7 +11,7 @@ use gpui_kit::{Context, Window};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-use super::super::Workspace;
+use super::super::{Workspace, documents::BaseSourceError};
 use crate::{
     ai::{WorkspaceToolAction, WorkspaceToolRequest},
     database::{
@@ -41,6 +41,15 @@ impl Failure {
 
     fn result(self) -> Value {
         json!({ "status": "error", "error": { "code": self.code, "message": self.message } })
+    }
+}
+
+fn base_source_failure(error: BaseSourceError, io_code: &'static str) -> Failure {
+    match error {
+        BaseSourceError::Deleted => Failure::new("file_deleted", "数据库视图文件已被删除。"),
+        BaseSourceError::OpenDraft => Failure::new("document_conflict", "请先处理已打开 .base 文件的草稿或冲突。"),
+        BaseSourceError::DiskChanged => Failure::new("document_changed", "磁盘文件已变化，请重新读取后再试。"),
+        BaseSourceError::Io(error) => Failure::new(io_code, error.to_string()),
     }
 }
 
@@ -218,15 +227,7 @@ impl Workspace {
             let rel = normalize_base_rel_path(raw_base)?;
             let full = files::project_path(root, &rel)
                 .map_err(|e| Failure::new("not_found", e.to_string()))?;
-            let text = if let Some((_, buf)) = self.documents.open_buffer_at(&full) {
-                if buf.is_deleted() {
-                    return Err(Failure::new("file_deleted", "数据库视图文件已被删除。"));
-                }
-                buf.text().to_owned()
-            } else {
-                files::read_document_at(&full)
-                    .map_err(|e| Failure::new("read_failed", e.to_string()))?.text
-            };
+            let text = self.read_base_source(&full).map_err(|error| base_source_failure(error, "read_failed"))?;
             BaseDocument::from_json(&text)
                 .map_err(|e| Failure::new("parse_error", format!(".base 解析失败：{e}")))?
         } else {
@@ -413,7 +414,7 @@ impl Workspace {
         if !files::is_base(&full.to_string_lossy()) {
             return Err(Failure::new("invalid_path", "目标文件必须使用 .base 扩展名。"));
         }
-        if self.documents.open_buffer(&rel).is_some_and(|buffer| buffer.is_deleted()) {
+        if self.documents.is_document_deleted(&rel) {
             return Err(Failure::new("file_deleted", "数据库视图文件已被删除。"));
         }
 
@@ -433,21 +434,8 @@ impl Workspace {
             .map_err(|e| Failure::new("serialize_error", e))?;
         let write_error = |error: io::Error| Failure::new("write_failed", error.to_string());
         if overwrite && full.exists() {
-            let open = self.documents.open_buffer_at(&full);
-            let revision = if let Some((_, buffer)) = open {
-                if buffer.is_dirty() || buffer.is_deleted() || buffer.conflict().is_some() {
-                    return Err(Failure::new("document_conflict", "请先处理已打开 .base 文件的草稿或冲突。"));
-                }
-                buffer.saved().revision.clone()
-            } else {
-                files::read_document_at(&full).map_err(write_error)?.revision
-            };
-            let saved = files::save_document_at(&full, &json, &revision).map_err(write_error)?
-                .map_err(|_| Failure::new("document_changed", "磁盘文件已变化，请重新读取后再试。"))?;
-            if let Some((key, _)) = open {
-                let key = key.to_owned();
-                self.replace_saved_base_document(&key, saved, cx);
-            }
+            self.overwrite_base_source(&full, &json, cx)
+                .map_err(|error| base_source_failure(error, "write_failed"))?;
         } else {
             fs::create_dir_all(full.parent().expect(".base file has a parent")).map_err(write_error)?;
             let mut file = fs::OpenOptions::new().write(true).create_new(true).open(&full)
