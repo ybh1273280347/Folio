@@ -22,10 +22,8 @@ use gpui::{
 };
 use gpui_kit::base::ScrollbarHandle;
 
-/// Visible thumb width at rest (vertical).
+/// Visible thumb width at rest.
 const THUMB_REST: f32 = 4.0;
-/// Visible thumb thickness at rest for horizontal bars, matching their track.
-const HORIZONTAL_REST: f32 = 6.0;
 /// Visible thumb width while hovered or dragged.
 const THUMB_HOVER: f32 = 8.0;
 /// Transparent interaction zone at the viewport edge.
@@ -611,11 +609,7 @@ impl Element for Scrollbar {
             .set_target(if visible_target { 1.0 } else { 0.0 }, fade_duration, now);
         let (opacity, visibility_running) = inner.visibility.step(now);
 
-        let rest_width = if axis.is_horizontal() {
-            HORIZONTAL_REST
-        } else {
-            THUMB_REST
-        };
+        let rest_width = THUMB_REST;
         let rest_track = if axis.is_horizontal() {
             TRACK_ALPHA
         } else {
