@@ -24,11 +24,7 @@ pub fn compile_tex(
     cancelled: Arc<AtomicBool>,
     on_log: impl FnMut(&str),
 ) -> io::Result<BuildResult> {
-    if project.main_file.is_empty()
-        || Path::new(&project.main_file)
-            .extension()
-            .is_none_or(|extension| extension.to_string_lossy().to_lowercase() != "tex")
-    {
+    if project.main_file.is_empty() || !files::is_tex(Path::new(&project.main_file)) {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
             crate::i18n::media::COMPILER_MAIN_TEX_ONLY.get(),

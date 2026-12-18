@@ -129,7 +129,7 @@ pub fn add_project(config: &mut ProjectConfig, folder: &Path) -> io::Result<Proj
     let files = files::list_files(&folder)?;
     let tex_files = files
         .iter()
-        .filter(|file| file.path.to_lowercase().ends_with(".tex"));
+        .filter(|file| files::is_tex(std::path::Path::new(&file.path)));
     let main_file = tex_files
         .clone()
         .find(|file| {

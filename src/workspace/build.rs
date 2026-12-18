@@ -472,9 +472,9 @@ impl Workspace {
             .tree.selected_files()
             .iter()
             .filter(|path| {
-                let lower = path.to_lowercase();
-                lower.ends_with(".tex") || files::is_markdown(&lower)
-                    || files::document_kind(Path::new(&lower)) == Some(FileKind::Image)
+                files::is_tex(Path::new(path))
+                    || files::is_markdown(path)
+                    || files::document_kind(Path::new(path)) == Some(FileKind::Image)
             })
             .cloned()
             .collect();
@@ -526,7 +526,8 @@ impl Workspace {
         if files::is_markdown(&lower)
             || (self.documents.focused_markdown().is_none()
                 && files::document_kind(Path::new(self.documents.active())) == Some(FileKind::Image))
-            || (self.projects.active_id().is_none() && lower.ends_with(".tex"))
+            || (self.projects.active_id().is_none()
+                && files::is_tex(Path::new(self.documents.active())))
         {
             Some(focused)
         } else {

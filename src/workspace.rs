@@ -1006,7 +1006,7 @@ impl Render for Workspace {
         let main_files: Vec<_> = self
             .tree.files()
             .iter()
-            .filter(|file| file.path.to_lowercase().ends_with(".tex"))
+            .filter(|file| files::is_tex(Path::new(&file.path)))
             .map(|file| file.path.clone())
             .collect();
         if self.sidebar_drag.is_some() && !cx.has_active_drag() {
