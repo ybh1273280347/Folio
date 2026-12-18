@@ -23,12 +23,12 @@ use gpui_kit::{
 use super::{
     model::{
         BuiltInColumn, CellValue, ColumnKey, ColumnStat, DocumentRow, PropertySchema,
-        PropertyType, SelectOption, row_matches_source,
+        PropertyType, SelectOption,
     },
     pane::{ActiveOverlay, DatabaseEvent, DatabasePane, DbType, DropdownItem},
     query::{
         ColumnQuickFilter, DatePreset, MultiFilterMode, format_relative_date_str,
-        format_relative_timestamp_ms, sort_folders_by_lca,
+        format_relative_timestamp_ms, quick_filter_choices,
     },
 };
 use crate::{
@@ -2955,126 +2955,6 @@ impl DatabasePane {
             .into_any_element()
     }
 
-    fn collect_quick_filter_candidates(
-        &self,
-        col_key: &ColumnKey,
-    ) -> (Vec<(String, String, Option<u8>)>, bool) {
-        let ty = self.document.column_type(col_key);
-        let schema = match col_key {
-            ColumnKey::Property(k) => self.document.property_schema(k),
-            _ => None,
-        };
-        let mut seen = BTreeSet::new();
-        let mut out = Vec::new();
-        let mut has_empty = false;
-
-        if let Some(s) = schema {
-            for opt in &s.options {
-                let lower = opt.value.to_lowercase();
-                if seen.insert(lower) {
-                    out.push((opt.value.clone(), opt.value.clone(), Some(opt.color)));
-                }
-            }
-        }
-
-        for row in self
-            .rows
-            .iter()
-            .filter(|r| row_matches_source(r, &self.document.source))
-        {
-            match col_key {
-                ColumnKey::BuiltIn(BuiltInColumn::Tags) => {
-                    if row.tags.is_empty() {
-                        has_empty = true;
-                    }
-                    for t in &row.tags {
-                        if seen.insert(t.to_lowercase()) {
-                            out.push((t.clone(), t.clone(), Some(self.tag_color_for_name(t))));
-                        }
-                    }
-                }
-                ColumnKey::BuiltIn(BuiltInColumn::Kind) => {
-                    if row.kind == crate::files::FileKind::Text {
-                        if seen.insert("others".to_owned()) {
-                            out.push(("others".to_owned(), "OTHERS".to_owned(), None));
-                        }
-                    } else {
-                        let v = row.cell_value(col_key, Some(ty)).as_plain_text();
-                        if v.trim().is_empty() {
-                            has_empty = true;
-                        } else if seen.insert(v.to_lowercase()) {
-                            out.push((v.clone(), v.to_uppercase(), None));
-                        }
-                    }
-                }
-                ColumnKey::BuiltIn(BuiltInColumn::Folder) => {
-                    let v = row.folder.trim();
-                    if v.is_empty() {
-                        has_empty = true;
-                    } else if seen.insert(v.to_lowercase()) {
-                        out.push((v.to_owned(), v.to_owned(), None));
-                    }
-                }
-                _ => match row.cell_value(col_key, Some(ty)) {
-                    CellValue::List(items) => {
-                        if items.is_empty() {
-                            has_empty = true;
-                        }
-                        for item in items {
-                            if seen.insert(item.to_lowercase()) {
-                                let color = schema.and_then(|s| s.option_color(&item));
-                                out.push((item.clone(), item, color));
-                            }
-                        }
-                    }
-                    CellValue::Empty => has_empty = true,
-                    other => {
-                        let v = other.as_plain_text().trim().to_owned();
-                        if v.is_empty() {
-                            has_empty = true;
-                        } else if seen.insert(v.to_lowercase()) {
-                            let color = schema.and_then(|s| s.option_color(&v));
-                            out.push((v.clone(), v, color));
-                        }
-                    }
-                },
-            }
-        }
-
-        if *col_key == ColumnKey::BuiltIn(BuiltInColumn::Kind)
-            && let Some(pos) = out.iter().position(|(raw, _, _)| raw == "others")
-        {
-            let others_item = out.remove(pos);
-            out.push(others_item);
-        }
-
-        if *col_key == ColumnKey::BuiltIn(BuiltInColumn::Folder) {
-            let sorted = sort_folders_by_lca(out.into_iter().map(|(raw, _, _)| raw));
-            out = sorted
-                .into_iter()
-                .map(|p| (p.clone(), p, None))
-                .collect();
-        }
-
-        (out, has_empty)
-    }
-
-    fn collect_other_file_extensions(&self) -> Vec<String> {
-        let mut exts = BTreeSet::new();
-        for row in self
-            .rows
-            .iter()
-            .filter(|r| row_matches_source(r, &self.document.source))
-        {
-            if row.kind == crate::files::FileKind::Text
-                && let Some(ext) = super::model::file_ext_badge(&row.path)
-            {
-                exts.insert(ext);
-            }
-        }
-        exts.into_iter().collect()
-    }
-
     fn render_quick_filter_section(
         &mut self,
         col_key: &ColumnKey,
@@ -3246,7 +3126,8 @@ impl DatabasePane {
             .child(header_row);
 
         if is_multi || is_enum {
-            let (candidates, has_empty) = self.collect_quick_filter_candidates(col_key);
+            let choices = quick_filter_choices(&self.rows, &self.document, col_key, |tag| self.tag_color_for_name(tag));
+            let (candidates, has_empty) = (choices.values, choices.has_empty);
             if candidates.len() > 8 {
                 container = container.child(
                     div()
@@ -3277,11 +3158,7 @@ impl DatabasePane {
             };
 
             let is_kind_col = matches!(col_key, ColumnKey::BuiltIn(BuiltInColumn::Kind));
-            let other_exts = if is_kind_col {
-                self.collect_other_file_extensions()
-            } else {
-                Vec::new()
-            };
+            let other_exts = choices.other_extensions;
             let prefix = matches!(col_key, ColumnKey::BuiltIn(BuiltInColumn::Tags)).then_some("#");
             for (idx, (raw_val, display_label, color)) in candidates.into_iter().enumerate() {
                 let is_others_group = is_kind_col && raw_val == "others" && !other_exts.is_empty();
