@@ -362,7 +362,7 @@ impl Workspace {
         self.remember_session()?;
         let default_space = id == "__folio_default";
         let project = if default_space {
-            std::fs::create_dir_all(&self.projects.default_workspace.folder)?;
+            std::fs::create_dir_all(self.projects.default_workspace.root_path())?;
             self.projects.default_workspace.clone()
         } else {
             self.projects.config.projects.iter().find(|project| project.id == id)
@@ -580,7 +580,7 @@ impl Workspace {
                     kind: FileKind::for_open_path(&path),
                     path: relative,
                 });
-            } else if path.starts_with(&self.projects.default_workspace.folder) {
+            } else if path.starts_with(self.projects.default_workspace.root_path()) {
                 default_space_files.push(path);
             } else {
                 default_files.push(path);
@@ -602,7 +602,7 @@ impl Workspace {
                 return;
             }
             for path in default_space_files {
-                let relative = path.strip_prefix(&self.projects.default_workspace.folder).unwrap().to_string_lossy().replace('\\', "/");
+                let relative = path.strip_prefix(self.projects.default_workspace.root_path()).unwrap().to_string_lossy().replace('\\', "/");
                 let file = ProjectFile { kind: FileKind::for_open_path(&path), path: relative };
                 if let Err(error) = self.open_file(&file, window, cx) { self.report(error, cx); return; }
             }

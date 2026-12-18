@@ -2313,7 +2313,7 @@ impl Workspace {
         files::rename_file(parent, &old.file_name().unwrap().to_string_lossy(), name)?;
         let full = parent.join(name);
         let renamed = if let Some(workspace) = self.projects.directory() {
-            full.strip_prefix(&workspace.folder).expect("same workspace").to_string_lossy().replace('\\', "/")
+            full.strip_prefix(workspace.root_path()).expect("same workspace").to_string_lossy().replace('\\', "/")
         } else { full.to_string_lossy().into_owned() };
         self.relocate_file_state(key, &renamed, window, cx);
         let annotation_result = crate::annotations::relocate_annotations(&old, &full);

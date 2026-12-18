@@ -85,7 +85,7 @@ fn run_latexmk(
         ])
         .arg(format!("-outdir={}", output.display()))
         .arg(source)
-        .current_dir(&project.folder)
+        .current_dir(project.root_path())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()?;
