@@ -2553,7 +2553,22 @@ impl RenderOnce for BlockEditor {
                             .into_any_element()
                     }
                     _ => {
+                        let standalone_image = self
+                            .state
+                            .read(cx)
+                            .standalone_image_node(unit.id)
+                            .is_some();
                         let rendered = live_node.render(node_ix, flow.last(is_last_node), &node_cx, window, cx);
+                        let rendered = if standalone_image {
+                            div()
+                                .w_full()
+                                .flex()
+                                .justify_center()
+                                .child(rendered)
+                                .into_any_element()
+                        } else {
+                            rendered
+                        };
                         let caption = {
                             let state = self.state.read(cx);
                             if state.image_policy() != super::ImagePolicy::Placeholder
