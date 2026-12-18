@@ -367,6 +367,11 @@ impl BlockEditorState {
         if !matches!(edit, TableEdit::SetColumnAlign(_)) {
             self.table_menu = None;
         }
+        // Table actions keep the existing caret and menu location. The generic
+        // edit path marks the selection for reveal, which makes a row/column
+        // action pull the document viewport upward after the table reflows.
+        self.reveal.set(false);
+        self.scroll_glide.borrow_mut().cancel();
         cx.notify();
     }
 
