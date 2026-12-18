@@ -3140,7 +3140,7 @@ impl Render for DatabasePane {
         });
 
         // 5. Nested Dropdown Overlay (priority above popover)
-        let dropdown = self.render_dropdown(cx).map(|(pos, corner, seq, card)| {
+        let dropdown = self.render_dropdown(window, cx).map(|(pos, corner, seq, card)| {
             deferred(
                 anchored()
                     .position(pos)

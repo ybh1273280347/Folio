@@ -31,9 +31,10 @@ use super::{
     style::BlockEditorStyle,
 };
 use crate::support::secondary_modifier;
+use folio_ui::{Scrollbar as FolioScrollbar, StickyId, StickyViewport};
 use gpui_kit::{
     base::{
-        Scrollbar, ScrollbarMode, StyledExt as _,
+        StyledExt as _,
         text::{
             MarkdownExtensions,
             editor_host::{BlockNode, BlockState, FlowPosition, Table, collect_leaf_geometry, RenderContext},
@@ -48,31 +49,18 @@ const DRAG_SOURCE_OPACITY: f32 = 0.35;
 const DRAG_CARD_MAX_HEIGHT: f32 = 360.;
 const DRAG_CARD_MAX_BLOCKS: usize = 8;
 
-/// Renders a horizontal scrollbar synced with `gpui-kit`'s `BlockNode::Table`
-/// scroll handle (`("table-scroll", ix)`).
-fn table_horizontal_scrollbar(
+fn register_table_scroll(
+    sticky: &StickyViewport,
+    table_id: BlockId,
     ix: usize,
     window: &mut Window,
     cx: &mut App,
-) -> Option<AnyElement> {
-    if window.is_vector_capture() {
-        return None;
-    }
-    let scroll = window
+) {
+    let handle = window
         .use_keyed_state(("table-scroll", ix), cx, |_, _| ScrollHandle::default())
         .read(cx)
         .clone();
-    Some(
-        Scrollbar::horizontal(&scroll)
-            .id(("table-scrollbar", ix))
-            .mode(ScrollbarMode::Always)
-            .styles(|styles| {
-                styles
-                    .track(|track| track.width(px(12.)))
-                    .thumb(|thumb| thumb.width(px(6.)).inset(px(3.)))
-            })
-            .into_any_element(),
-    )
+    sticky.register_handle(StickyId(table_id.as_u64()), handle);
 }
 
 /// Positions a floating element at exact window coordinates and clips it only
@@ -881,10 +869,12 @@ fn register_table_surfaces(
             *extensions = std::mem::take(extensions).block_surface(
                 format!("editor-table-{}", id.as_u64()),
                 move |window, cx| {
+                    if let Some(sticky) = folio_ui::current_sticky_viewport() {
+                        register_table_scroll(&sticky, id, 0, window, cx);
+                    }
                     div()
                         .relative()
                         .children(super::table_ui::controls(&state, id, window, cx))
-                        .children(table_horizontal_scrollbar(0, window, cx))
                 },
             );
         }
@@ -1376,6 +1366,20 @@ pub(crate) fn block_role(node: &BlockNode) -> Option<(Role, Option<usize>)> {
 impl RenderOnce for BlockEditor {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let theme = gpui_kit::base::Theme::global(cx);
+        let scrollbar_theme = self.state.read(cx).scrollbar_theme();
+        let sticky = self.state.read(cx).scroll_handle().map(|scroll| {
+            let sticky = window
+                .use_keyed_state(
+                    ("editor-sticky-viewport", self.state.entity_id()),
+                    cx,
+                    |_, _| StickyViewport::new(scroll.clone()),
+                )
+                .read(cx)
+                .clone();
+            sticky.clear_handles();
+            sticky
+        });
+        let _sticky_guard = sticky.as_ref().map(|sticky| sticky.enter());
         // Links are followed by the editor itself (Cmd/Ctrl-click); the shared
         // renderer must never open a URL on its own.
         let mut render_cx = self.state.read(cx).render_context(cx);
@@ -2081,6 +2085,9 @@ impl RenderOnce for BlockEditor {
                                         }
                                         BlockNode::Table(_) => {
                                             let table = inner_node.render(c_ix, c_flow, &node_cx, window, cx);
+                                            if let Some(sticky) = sticky.as_ref() {
+                                                register_table_scroll(sticky, child_id, c_ix, window, cx);
+                                            }
                                             let viewports = table_viewports.clone();
                                             let foldable = {
                                                 let st = self.state.read(cx);
@@ -2116,7 +2123,6 @@ impl RenderOnce for BlockEditor {
                                                     .inset_0(),
                                                 )
                                                 .children(controls_overlay)
-                                                .children(table_horizontal_scrollbar(c_ix, window, cx))
                                                 .into_any_element()
                                         }
                                         _ => {
@@ -2514,6 +2520,9 @@ impl RenderOnce for BlockEditor {
                     (_, BlockNode::Table(_)) => {
                         let table = live_node.render(node_ix, flow.last(is_last_node), &node_cx, window, cx);
                         let table_id = unit.id;
+                        if let Some(sticky) = sticky.as_ref() {
+                            register_table_scroll(sticky, table_id, node_ix, window, cx);
+                        }
                         let viewports = table_viewports.clone();
                         let foldable = {
                             let st = self.state.read(cx);
@@ -2549,7 +2558,6 @@ impl RenderOnce for BlockEditor {
                                 .inset_0(),
                             )
                             .children(controls_overlay)
-                            .children(table_horizontal_scrollbar(node_ix, window, cx))
                             .into_any_element()
                     }
                     _ => {
@@ -3200,8 +3208,10 @@ impl RenderOnce for BlockEditor {
         });
         let marquee_active = self.state.read(cx).is_marquee_active();
         let column_resizing = self.state.read(cx).is_column_resizing();
+        let editor_entity_id = self.state.entity_id();
         div()
             .id("block-editor")
+            .relative()
             // D8: one multi-line text input over the document; the value is
             // built only while accessibility is active (cached per revision).
             .role(Role::MultilineTextInput)
@@ -3325,6 +3335,14 @@ impl RenderOnce for BlockEditor {
                 backgrounds: Some(backgrounds),
                 snapshot,
                 style,
+                sticky: sticky.clone(),
+            })
+            .when_some(sticky, |root, sticky| {
+                root.child(
+                    FolioScrollbar::sticky_horizontal(&sticky)
+                        .id(("editor-sticky-hscroll", editor_entity_id))
+                        .when_some(scrollbar_theme, |bar, theme| bar.theme(theme)),
+                )
             })
     }
 }
@@ -3335,6 +3353,7 @@ struct EditorRoot {
     state: Entity<BlockEditorState>,
     child: Option<AnyElement>,
     backgrounds: Option<LeafBackgrounds>,
+    sticky: Option<StickyViewport>,
     atom_bounds: AtomBounds,
     fold_bounds: AtomBounds,
     fold_body_bounds: AtomBounds,
@@ -3577,11 +3596,51 @@ impl Element for EditorRoot {
             );
             let hitbox = window.insert_hitbox(bounds, HitboxBehavior::Normal);
             let grip_hitbox = window.insert_hitbox(grip_bounds, HitboxBehavior::Normal);
+            if let Some(sticky) = self.sticky.as_ref() {
+                sticky.begin_frame();
+            }
             let (_, mut geometries) = collect_leaf_geometry(backgrounds, || {
                 window.with_element_offset(point(px(0.), anchor_shift), |window| {
                     child.prepaint(window, cx)
                 })
             });
+            if let Some(sticky) = self.sticky.as_ref() {
+                {
+                    let editor_state = self.state.read(cx);
+                    let mouse = window.mouse_position();
+                    for area in editor_state.table_add_areas_at(mouse) {
+                        sticky.exclude(area.bounds.dilate(px(super::table_ui::TABLE_ADD_HIT_DILATE)));
+                    }
+                    for (_, _, grip) in editor_state.table_grips_at(mouse) {
+                        sticky.exclude(grip.dilate(px(4.)));
+                    }
+                    if let Some((_, bounds, both, _)) = editor_state.active_image_for_grips() {
+                        for (_, grip) in BlockEditorState::image_resize_grips(bounds, both) {
+                            sticky.exclude(grip.dilate(px(6.)));
+                        }
+                    }
+                }
+                let table_viewports = self.table_viewports.clone();
+                let html_tables = self.html_tables.clone();
+                sticky.finish_frame(|id| {
+                    let raw = id.0;
+                    if let Some(bounds) = table_viewports
+                        .lock()
+                        .expect("table viewports")
+                        .iter()
+                        .find(|(bid, _)| bid.as_u64() == raw)
+                        .map(|(_, bounds)| *bounds)
+                    {
+                        return Some(bounds);
+                    }
+                    html_tables
+                        .lock()
+                        .expect("HTML table geometry")
+                        .iter()
+                        .find(|(bid, _)| bid.as_u64() == raw)
+                        .map(|(_, geometry)| geometry.viewport)
+                });
+            }
             {
                 let moving_bodies = self.fold_body_bounds.lock().expect("moving fold bounds");
                 if !moving_bodies.is_empty() {
@@ -3733,7 +3792,47 @@ impl Element for EditorRoot {
         );
         let hitbox = window.insert_hitbox(bounds, HitboxBehavior::Normal);
         let grip_hitbox = window.insert_hitbox(grip_bounds, HitboxBehavior::Normal);
+        if let Some(sticky) = self.sticky.as_ref() {
+            sticky.begin_frame();
+        }
         child.prepaint(window, cx);
+        if let Some(sticky) = self.sticky.as_ref() {
+            {
+                let editor_state = self.state.read(cx);
+                let mouse = window.mouse_position();
+                for area in editor_state.table_add_areas_at(mouse) {
+                    sticky.exclude(area.bounds.dilate(px(super::table_ui::TABLE_ADD_HIT_DILATE)));
+                }
+                for (_, _, grip) in editor_state.table_grips_at(mouse) {
+                    sticky.exclude(grip.dilate(px(4.)));
+                }
+                if let Some((_, bounds, both, _)) = editor_state.active_image_for_grips() {
+                    for (_, grip) in BlockEditorState::image_resize_grips(bounds, both) {
+                        sticky.exclude(grip.dilate(px(6.)));
+                    }
+                }
+            }
+            let table_viewports = self.table_viewports.clone();
+            let html_tables = self.html_tables.clone();
+            sticky.finish_frame(|id| {
+                let raw = id.0;
+                if let Some(bounds) = table_viewports
+                    .lock()
+                    .expect("table viewports")
+                    .iter()
+                    .find(|(bid, _)| bid.as_u64() == raw)
+                    .map(|(_, bounds)| *bounds)
+                {
+                    return Some(bounds);
+                }
+                html_tables
+                    .lock()
+                    .expect("HTML table geometry")
+                    .iter()
+                    .find(|(bid, _)| bid.as_u64() == raw)
+                    .map(|(_, geometry)| geometry.viewport)
+            });
+        }
         let mouse = window.mouse_position();
         let (image_handles, table_add_handles) = {
             let state = self.state.read(cx);

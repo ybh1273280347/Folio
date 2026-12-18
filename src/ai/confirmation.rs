@@ -64,7 +64,8 @@ impl ChatPane {
         content: &ConfirmationContent,
         palette: Palette,
         typo: AiTypography,
-        cx: &Context<Self>,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
     ) -> AnyElement {
         let (icon, body, shell, action) = match content {
             ConfirmationContent::Message(message) => (
@@ -133,7 +134,8 @@ impl ChatPane {
         palette: Palette,
         typo: AiTypography,
         ui_font: &SharedString,
-        cx: &Context<Self>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
     ) -> AnyElement {
         let approval = block
             .approval
@@ -141,7 +143,7 @@ impl ChatPane {
             .expect("approval timeline node has a receipt");
         div()
             .font_family(ui_font.clone())
-            .child(self.render_tag_review(&block.id, approval, palette, typo, cx))
+            .child(self.render_tag_review(&block.id, approval, palette, typo, window, cx))
             .into_any_element()
     }
 
@@ -151,7 +153,8 @@ impl ChatPane {
         palette: Palette,
         typo: AiTypography,
         ui_font: &SharedString,
-        cx: &Context<Self>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
     ) -> AnyElement {
         let group_key = blocks[0].id.clone();
         let expanded = self.expanded_approval_groups.contains(&group_key);
@@ -310,7 +313,7 @@ impl ChatPane {
                         .children(
                             blocks
                                 .iter()
-                                .map(|block| self.render_tag_approval(block, palette, typo, ui_font, cx)),
+                                .map(|block| self.render_tag_approval(block, palette, typo, ui_font, window, cx)),
                         ),
                     SharedString::from(format!("ai-approval-group-body-{group_key}")),
                     crate::ui::PopoverDirection::Down,
@@ -325,7 +328,8 @@ impl ChatPane {
         approval: &TagApproval,
         palette: Palette,
         typo: AiTypography,
-        cx: &Context<Self>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
     ) -> AnyElement {
         let state = approval.state;
         let muted = gpui_kit::rgb(palette.muted);
@@ -340,7 +344,7 @@ impl ChatPane {
         let expanded = self.expanded_tag_receipts.contains(id);
         let details = expanded.then(|| {
             crate::ui::popover_enter(
-                div().child(tag_preview(&approval.preview, palette, typo)),
+                div().child(tag_preview(&approval.preview, palette, typo, window, cx)),
                 SharedString::from(format!("ai-tag-receipt-body-{id}")),
                 crate::ui::PopoverDirection::Down,
             )
@@ -683,6 +687,8 @@ fn tag_preview(
     preview: &TagConfirmation,
     palette: Palette,
     typo: AiTypography,
+    window: &mut Window,
+    cx: &mut gpui_kit::App,
 ) -> Stateful<Div> {
     let muted = gpui_kit::rgb(palette.muted);
     let mut body = div()
@@ -746,13 +752,35 @@ fn tag_preview(
                         .child(crate::i18n::ai::dir_file_count(&common_dir, files.len())),
                 );
             }
+            let file_scroll = window
+                .use_keyed_state(
+                    (
+                        SharedString::from(format!(
+                            "receipt-file-scroll-{}",
+                            files.first().map(|f| f.path.as_str()).unwrap_or("")
+                        )),
+                        3usize,
+                    ),
+                    cx,
+                    |_, _| ScrollHandle::new(),
+                )
+                .read(cx)
+                .clone();
             let list = div()
-                .id("receipt-file-list")
-                .flex()
-                .flex_col()
-                .gap(SPACING.none)
-                .when(files.len() > 6, |l| l.max_h(px(200.)).overflow_y_scroll())
-                .children(files.iter().map(|file| {
+                .relative()
+                .child(
+                    div()
+                        .id("receipt-file-list")
+                        .flex()
+                        .flex_col()
+                        .gap(SPACING.none)
+                        .when(files.len() > 6, |l| {
+                            l.max_h(px(200.))
+                                .overflow_y_scroll()
+                                .track_scroll(&file_scroll)
+                                .pr(px(16.))
+                        })
+                        .children(files.iter().map(|file| {
                     let name = file
                         .path
                         .rsplit_once('/')
@@ -784,7 +812,14 @@ fn tag_preview(
                                 .text_color(muted)
                                 .child(display.to_owned()),
                         )
-                }));
+                })),
+                )
+                .child(
+                    div()
+                        .absolute()
+                        .inset_0()
+                        .child(crate::ui::scrollbar_vertical(&file_scroll)),
+                );
             body.child(list)
         }
         TagConfirmation::Rename { from, to, affected } => body

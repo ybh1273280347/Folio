@@ -10,8 +10,8 @@ use std::{
 use chrono::{Datelike, Local, NaiveDate};
 use folio_ui::DropdownSearchField;
 use gpui_kit::{
-    Anchor, Bounds, ClickEvent, MouseButton, MouseDownEvent, Pixels, Point, SharedString,
-    anchored, canvas, deferred, point,
+    Anchor, Bounds, ClickEvent, MouseButton, MouseDownEvent, Pixels, Point, ScrollHandle,
+    SharedString, anchored, canvas, deferred, point,
 };
 use markdown_editor::split_frontmatter;
 
@@ -2098,13 +2098,23 @@ pub(crate) fn render_preview(
                         .iter()
                         .any(|o| o.value.eq_ignore_ascii_case(&filter));
 
-                let mut list = div()
+                let list_scroll = window
+                    .use_keyed_state(
+                        (SharedString::from(format!("fm-select-scroll-{key}")), 5usize),
+                        cx,
+                        |_, _| ScrollHandle::new(),
+                    )
+                    .read(cx)
+                    .clone();
+                let mut inner_list = div()
                     .id("fm-select-list")
                     .max_h(px(220.))
                     .overflow_y_scroll()
+                    .track_scroll(&list_scroll)
                     .flex()
                     .flex_col()
-                    .gap(SPACING.inline_tight);
+                    .gap(SPACING.inline_tight)
+                    .pr(px(10.));
 
                 for (oix, opt) in options.iter().enumerate() {
                     if !filter_lower.is_empty()
@@ -2118,7 +2128,7 @@ pub(crate) fn render_preview(
                     let st = inline_state.clone();
                     let k = key.clone();
                     let val = opt.value.clone();
-                    list = list.child(
+                    inner_list = inner_list.child(
                         div()
                             .id(("fm-sel-opt", oix))
                             .h(px(28.))
@@ -2149,6 +2159,15 @@ pub(crate) fn render_preview(
                     );
                 }
 
+                let list = div()
+                    .relative()
+                    .child(inner_list)
+                    .child(
+                        div()
+                            .absolute()
+                            .inset_0()
+                            .child(crate::ui::scrollbar_vertical_popover(&list_scroll)),
+                    );
                 let mut card = attach_out(popover_card("fm-select-popover"))
                     .w(px(248.))
                     .p(SPACING.inset_compact)

@@ -29,7 +29,6 @@ use gpui_kit::{
     component::{
         color_picker::{ColorPickerEvent, ColorPickerState},
         input::{InputEvent, InputState, TextareaState},
-        scroll::ScrollableElement,
         select::{SearchableVec, SelectEvent, SelectState},
         slider::{SliderEvent, SliderState},
     },
@@ -1226,6 +1225,10 @@ impl Render for Preferences {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let palette = self.settings.theme.palette;
         let scale = TypeScale::from_ui(self.settings.interface_font_size);
+        let sidebar_scroll = window
+            .use_keyed_state("preferences-sidebar-scroll", cx, |_, _| ScrollHandle::new())
+            .read(cx)
+            .clone();
         let is_searching = !self.search_query.trim().is_empty();
         let search_results = if is_searching {
             filter_entries(&self.search_query)
@@ -1622,15 +1625,29 @@ impl Render for Preferences {
                     )
                     .child(
                         div()
+                            .relative()
                             .flex_1()
                             .min_h_0()
-                            .overflow_y_scrollbar()
                             .child(
                                 div()
-                                    .px(SPACING.inset)
-                                    .pt(SPACING.inline_tight)
-                                    .pb(SPACING.inset_surface)
-                                    .child(sidebar_body),
+                                    .id("preferences-sidebar-scroll")
+                                    .size_full()
+                                    .overflow_y_scroll()
+                                    .track_scroll(&sidebar_scroll)
+                                    .child(
+                                        div()
+                                            .pl(SPACING.inset)
+                                            .pr(px(16.))
+                                            .pt(SPACING.inline_tight)
+                                            .pb(SPACING.inset_surface)
+                                            .child(sidebar_body),
+                                    ),
+                            )
+                            .child(
+                                div()
+                                    .absolute()
+                                    .inset_0()
+                                    .child(crate::ui::scrollbar_vertical(&sidebar_scroll)),
                             ),
                     ),
             )
@@ -1648,35 +1665,49 @@ impl Render for Preferences {
                     .child(top_bar)
                     .child(
                         div()
-                            .id("preferences-scroll-viewport")
+                            .relative()
                             .flex_1()
                             .min_h_0()
                             .min_w_0()
                             .rounded_br(RADIUS.dialog)
-                            .track_scroll(&self.content_scroll)
-                            .overflow_y_scrollbar()
                             .child(
                                 div()
-                                    .w_full()
-                                    .max_w(px(700.))
-                                    .mx_auto()
-                                    .px(SPACING.group)
-                                    .pt(SPACING.group)
-                                    .pb(SPACING.page)
-                                    .flex()
-                                    .flex_col()
-                                    .gap(SPACING.group_tight)
-                                    .child(body)
-                                    .children(self.error.iter().map(|error| {
+                                    .id("preferences-scroll-viewport")
+                                    .size_full()
+                                    .min_h_0()
+                                    .min_w_0()
+                                    .rounded_br(RADIUS.dialog)
+                                    .track_scroll(&self.content_scroll)
+                                    .overflow_y_scroll()
+                                    .child(
                                         div()
-                                            .px(SPACING.inset_surface)
-                                            .py(SPACING.stack)
-                                            .rounded(RADIUS.card)
-                                            .bg(palette.danger_surface())
-                                            .text_size(scale.sub)
-                                            .text_color(rgb(palette.danger))
-                                            .child(error.clone())
-                                    })),
+                                            .w_full()
+                                            .max_w(px(700.))
+                                            .mx_auto()
+                                            .px(SPACING.group)
+                                            .pt(SPACING.group)
+                                            .pb(SPACING.page)
+                                            .flex()
+                                            .flex_col()
+                                            .gap(SPACING.group_tight)
+                                            .child(body)
+                                            .children(self.error.iter().map(|error| {
+                                                div()
+                                                    .px(SPACING.inset_surface)
+                                                    .py(SPACING.stack)
+                                                    .rounded(RADIUS.card)
+                                                    .bg(palette.danger_surface())
+                                                    .text_size(scale.sub)
+                                                    .text_color(rgb(palette.danger))
+                                                    .child(error.clone())
+                                            })),
+                                    ),
+                            )
+                            .child(
+                                div()
+                                    .absolute()
+                                    .inset_0()
+                                    .child(crate::ui::scrollbar_vertical(&self.content_scroll)),
                             ),
                     ),
             )

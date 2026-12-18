@@ -1184,7 +1184,7 @@ impl Render for Workspace {
                 log_open,
                 log_progress,
                 log_target_w,
-                self.render_build_log(cx),
+                self.render_build_log(window, cx),
             )
             .when(log_open && log_progress >= 0.999, |drawer| {
                 drawer.child(

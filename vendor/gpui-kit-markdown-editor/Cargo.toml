@@ -75,6 +75,9 @@ version = "1.0"
 default-features = false
 features = ["gpui-pre", "component"]
 
+[dependencies.folio-ui]
+path = "../../crates/folio-ui"
+
 [dependencies.html5ever]
 version = "0.27"
 

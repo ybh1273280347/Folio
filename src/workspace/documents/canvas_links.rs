@@ -470,17 +470,25 @@ impl Workspace {
         });
 
         let has_canvases = !canvases.is_empty();
-        let mut list = div()
+        let list_scroll = window
+            .use_keyed_state(("canvas-picker-scroll", cx.entity_id()), cx, |_, _| {
+                ScrollHandle::new()
+            })
+            .read(cx)
+            .clone();
+        let mut inner_list = div()
             .id("canvas-picker-list")
             .flex()
             .flex_col()
             .gap(SPACING.inline_tight)
             .max_h(px(220.))
-            .overflow_y_scroll();
+            .overflow_y_scroll()
+            .track_scroll(&list_scroll)
+            .pr(px(16.));
 
         for (idx, (path, is_open, _)) in canvases.into_iter().enumerate() {
             let target_path = path.clone();
-            list = list.child(
+            inner_list = inner_list.child(
                 div()
                     .id(("canvas-picker-item", idx))
                     .px(SPACING.inset)
@@ -542,6 +550,15 @@ impl Workspace {
                     }),
             );
         }
+        let list = div()
+            .relative()
+            .child(inner_list)
+            .child(
+                div()
+                    .absolute()
+                    .inset_0()
+                    .child(crate::ui::scrollbar_vertical(&list_scroll)),
+            );
 
         let card = div()
             .id("canvas-target-picker-card")

@@ -4,7 +4,7 @@ use super::{MarkdownPane, OutlineHeading};
 use crate::ui::{RADIUS, SPACING};
 use gpui_kit::{
     assets::IconName,
-    base::{Scrollbar, ScrollbarMode, StyledExt},
+    base::StyledExt,
     component::tooltip::Tooltip,
     prelude::FluentBuilder,
     *,
@@ -490,9 +490,6 @@ struct OutlineColors {
     chevron: Rgba,
     chevron_hover: Rgba,
     guide_line: Rgba,
-    scroll_thumb: Rgba,
-    scroll_thumb_hover: Rgba,
-    scroll_thumb_active: Rgba,
 }
 
 impl OutlineColors {
@@ -520,9 +517,6 @@ impl OutlineColors {
             chevron: muted.opacity(0.58),
             chevron_hover: text,
             guide_line: border,
-            scroll_thumb: palette.scroll_thumb(),
-            scroll_thumb_hover: palette.scroll_thumb_hover(),
-            scroll_thumb_active: palette.scroll_thumb_active(),
         }
     }
 }
@@ -542,7 +536,6 @@ fn render_panel_body(
         colors.item_bg_hover = colors.item_bg_hover.opacity(0.45);
         colors.item_bg_pressed = colors.item_bg_pressed.opacity(0.6);
         colors.guide_line = colors.guide_line.opacity(0.55);
-        colors.scroll_thumb = colors.scroll_thumb.opacity(0.6);
     }
     let tree = &pane.outline_tree;
     let all_parents = &pane.outline_parents;
@@ -641,40 +634,15 @@ fn render_panel_body(
                 .track_scroll(&pane.outline_scroll)
                 .on_scroll(|_, _, cx| cx.stop_propagation())
                 .pl(SPACING.inset_surface)
-                .pr(SPACING.inset)
+                .pr(px(16.))
                 .pb(SPACING.section)
                 .child(list_content),
         )
         .child(
-            div().absolute().inset_0().child(
-                Scrollbar::vertical(&pane.outline_scroll)
-                    .mode(ScrollbarMode::Hover)
-                    .styles(move |styles| {
-                        styles
-                            .thumb(move |style| {
-                                style
-                                    .bg(colors.scroll_thumb)
-                                    .width(px(4.))
-                                    .inset(px(2.))
-                                    .radius(px(999.))
-                                    .min_length(px(28.))
-                            })
-                            .thumb_hover(move |style| {
-                                style
-                                    .bg(colors.scroll_thumb_hover)
-                                    .width(px(4.))
-                                    .inset(px(2.))
-                                    .radius(px(999.))
-                            })
-                            .thumb_active(move |style| {
-                                style
-                                    .bg(colors.scroll_thumb_active)
-                                    .width(px(4.))
-                                    .inset(px(2.))
-                                    .radius(px(999.))
-                            })
-                    }),
-            ),
+            div()
+                .absolute()
+                .inset_0()
+                .child(crate::ui::scrollbar_vertical(&pane.outline_scroll)),
         );
 
     div()

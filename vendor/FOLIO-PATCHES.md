@@ -29,6 +29,7 @@
 
 ## `gpui-kit-markdown-editor`
 
+- **宽表格与公式吸底横向滚动条**：移除逐表格常显横向条，改为在 `BlockEditor` 根节点叠加共享 `folio_ui::Scrollbar::sticky_horizontal`。`StickyViewport` 在 `EditorRoot` 每帧汇总真实表格、HTML 表格与公式的横向 `ScrollHandle` 与视口内 bounds，选出可见面积最大的溢出宽块；只要宽块仍在视口内，就在视口底部向上 `2px` 处绘制横向条，悬空压住内容时切换为不透明实心滑块加 `2px` 背景色 ring，回到宽块底部或悬停/拖拽时恢复半透明样式。纵向滚动也触发显示并在 `800ms` 后 `200ms` 淡出。
 - **打字时的视口底部留白**：`BlockEditor::with_caret_bottom_margin` 提前触发向下的光标跟随滚动，Folio 的 Markdown 可视编辑器复用文末预留空间。主动导航继续按实际视口定位。
 
 - **YAML Front Matter**：导入保留 BOM、围栏、YAML 末尾换行和正文前的分隔空行。编辑器序列化复用原始边界，Folio 大纲与标签同步也使用同一分割入口。加载或重置文档时初始光标跳过开头的 Front Matter 落在正文首块，且不会将 Front Matter 转为整块选中高亮。

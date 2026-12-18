@@ -6,7 +6,13 @@ use gpui_kit::{assets::IconName, component::text::TextView, *};
 pub(super) fn panel(
     logs: String,
     close: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+    window: &mut Window,
+    cx: &mut App,
 ) -> AnyElement {
+    let scroll = window
+        .use_keyed_state("build-log-scroll", cx, |_, _| ScrollHandle::new())
+        .read(cx)
+        .clone();
     let copied = logs.clone();
     div()
         .id("build-log")
@@ -47,15 +53,28 @@ pub(super) fn panel(
         )
         .child(
             div()
-                .id("build-log-scroll")
+                .relative()
                 .flex_1()
                 .min_w_0()
                 .min_h_0()
-                .overflow_y_scroll()
-                .p(SPACING.inset)
                 .child(
-                    TextView::markdown("build-log-text", format!("````text\n{logs}\n````"))
-                        .selectable(true),
+                    div()
+                        .id("build-log-scroll")
+                        .size_full()
+                        .overflow_y_scroll()
+                        .track_scroll(&scroll)
+                        .p(SPACING.inset)
+                        .pr(px(16.))
+                        .child(
+                            TextView::markdown("build-log-text", format!("````text\n{logs}\n````"))
+                                .selectable(true),
+                        ),
+                )
+                .child(
+                    div()
+                        .absolute()
+                        .inset_0()
+                        .child(crate::ui::scrollbar_vertical(&scroll)),
                 ),
         )
         .into_any_element()

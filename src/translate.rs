@@ -212,12 +212,29 @@ impl TranslatePopover {
         font_family: Option<&str>,
         font_size: Option<u8>,
         pane_size: Option<Size<Pixels>>,
+        window: &mut Window,
         cx: &mut Context<T>,
         get_mut: fn(&mut T) -> &mut TranslatePopover,
     ) -> Option<AnyElement> {
         if !self.open {
             return None;
         }
+        let source_scroll = window
+            .use_keyed_state(
+                ("translate-source-scroll", cx.entity_id()),
+                cx,
+                |_, _| ScrollHandle::new(),
+            )
+            .read(cx)
+            .clone();
+        let body_scroll = window
+            .use_keyed_state(
+                ("translate-body-scroll", cx.entity_id()),
+                cx,
+                |_, _| ScrollHandle::new(),
+            )
+            .read(cx)
+            .clone();
 
         let explicit_font = font_family.map(crate::ui::sans_font);
         let base_size = (font_size.unwrap_or(14) as f32).clamp(12.0, 18.0);
@@ -381,30 +398,47 @@ impl TranslatePopover {
             );
 
         let source_box = div()
-            .id(SharedString::from(format!("{id_prefix}-source")))
-            .max_h(px(68.))
-            .overflow_y_scroll()
-            .px(SPACING.inset)
-            .py(SPACING.stack_tight)
-            .rounded(RADIUS.chip)
-            .bg(rgb(0xf7f7f5))
-            .border_1()
-            .border_color(rgb(0xefeeea))
-            .text_size(px(small_size))
-            .line_height(relative(1.45))
-            .text_color(rgb(0x787774))
-            .cursor(CursorStyle::IBeam)
-            .child(SelectableText::new(
-                SharedString::from(format!("{id_prefix}-source-text-{}", self.request_id)),
-                self.source_text.clone(),
-            ));
+            .relative()
+            .child(
+                div()
+                    .id(SharedString::from(format!("{id_prefix}-source")))
+                    .max_h(px(68.))
+                    .overflow_y_scroll()
+                    .track_scroll(&source_scroll)
+                    .pl(SPACING.inset)
+                    .pr(px(16.))
+                    .py(SPACING.stack_tight)
+                    .rounded(RADIUS.chip)
+                    .bg(rgb(0xf7f7f5))
+                    .border_1()
+                    .border_color(rgb(0xefeeea))
+                    .text_size(px(small_size))
+                    .line_height(relative(1.45))
+                    .text_color(rgb(0x787774))
+                    .cursor(CursorStyle::IBeam)
+                    .child(SelectableText::new(
+                        SharedString::from(format!("{id_prefix}-source-text-{}", self.request_id)),
+                        self.source_text.clone(),
+                    )),
+            )
+            .child(
+                div()
+                    .absolute()
+                    .inset_0()
+                    .child(crate::ui::scrollbar_vertical_popover(&source_scroll)),
+            );
 
         let body = div()
-            .id(SharedString::from(format!("{id_prefix}-body")))
-            .max_h(px(260.))
-            .overflow_y_scroll()
-            .flex()
-            .flex_col()
+            .relative()
+            .child(
+                div()
+                    .id(SharedString::from(format!("{id_prefix}-body")))
+                    .max_h(px(260.))
+                    .overflow_y_scroll()
+                    .track_scroll(&body_scroll)
+                    .pr(px(16.))
+                    .flex()
+                    .flex_col()
             .gap(SPACING.inline)
             .when(self.loading, |box_| {
                 box_.child(
@@ -443,8 +477,8 @@ impl TranslatePopover {
                         ),
                 )
             })
-            .when(!self.loading && self.error.is_none(), |box_| {
-                let req_id = self.request_id;
+                    .when(!self.loading && self.error.is_none(), |box_| {
+                        let req_id = self.request_id;
                 let target_lang = self.target_lang;
                 box_.child(
                     div()
@@ -497,7 +531,14 @@ impl TranslatePopover {
                         ),
                     )
                 })
-            });
+            })
+        )
+            .child(
+                div()
+                    .absolute()
+                    .inset_0()
+                    .child(crate::ui::scrollbar_vertical_popover(&body_scroll)),
+            );
 
         let card = div()
             .id(SharedString::from(format!("{id_prefix}-card")))

@@ -618,7 +618,7 @@ impl Render for FolioMenu {
                         .top(px(4.))
                         .bottom(px(4.))
                         .right(px(1.))
-                        .child(super::scrollbar_vertical(&self.scroll_handle)),
+                        .child(super::scrollbar_vertical_popover(&self.scroll_handle)),
                 )
             });
 

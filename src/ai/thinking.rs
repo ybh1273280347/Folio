@@ -85,20 +85,30 @@ impl RenderOnce for ThinkingScrollBox {
         if self.streaming {
             scroll.scroll_to_bottom();
         }
-        div().on_scroll(|_, _, cx| cx.stop_propagation()).child(
-            div()
-                .id(self.id)
-                .track_scroll(&scroll)
-                .px(SPACING.inset_compact)
-                .py(SPACING.inline_tight)
-                .max_h(px(160.))
-                .overflow_y_scroll()
-                .font_family(self.ui_font)
-                .text_size(self.ps.detail_size)
-                .line_height(relative(1.55))
-                .text_color(self.ps.fg_secondary)
-                .child(content),
-        )
+        div()
+            .relative()
+            .on_scroll(|_, _, cx| cx.stop_propagation())
+            .child(
+                div()
+                    .id(self.id)
+                    .track_scroll(&scroll)
+                    .pl(SPACING.inset_compact)
+                    .pr(px(16.))
+                    .py(SPACING.inline_tight)
+                    .max_h(px(160.))
+                    .overflow_y_scroll()
+                    .font_family(self.ui_font)
+                    .text_size(self.ps.detail_size)
+                    .line_height(relative(1.55))
+                    .text_color(self.ps.fg_secondary)
+                    .child(content),
+            )
+            .child(
+                div()
+                    .absolute()
+                    .inset_0()
+                    .child(crate::ui::scrollbar_vertical(&scroll)),
+            )
     }
 }
 

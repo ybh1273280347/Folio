@@ -1,11 +1,7 @@
 //! Shared surface containers, scrollbars, and compact tooltips.
 use super::{RADIUS, SPACING};
-use folio_ui::RADIUS_CARD_PX;
-use gpui_kit::{
-    base::{Scrollbar, ScrollbarMode},
-    component::tooltip::Tooltip,
-    *,
-};
+use folio_ui::{RADIUS_CARD_PX, Scrollbar, ScrollbarTheme};
+use gpui_kit::{component::tooltip::Tooltip, *};
 
 /// Corner radius for the shared document and panel surfaces (`RADIUS.card`).
 pub(crate) const PANEL_RADIUS: f32 = RADIUS_CARD_PX;
@@ -27,34 +23,33 @@ pub fn popover_card(id: impl Into<ElementId>) -> Stateful<Div> {
         .on_scroll(|_, _, cx| cx.stop_propagation())
 }
 
-/// Unified 5px hover-fade vertical scrollbar driven by the active `Palette`.
-pub fn scrollbar_vertical(handle: &ScrollHandle) -> Scrollbar {
+/// Shared overlay scrollbar theme projected from the active Folio palette.
+pub fn scrollbar_theme() -> ScrollbarTheme {
     let palette = crate::theme::palette();
+    ScrollbarTheme::new(
+        gpui_kit::rgb(palette.text).into(),
+        gpui_kit::rgb(palette.surface).into(),
+    )
+}
+
+/// Shared overlay vertical scrollbar driven by the active `Palette`.
+#[track_caller]
+pub fn scrollbar_vertical(handle: &ScrollHandle) -> Scrollbar {
+    Scrollbar::vertical(handle).theme(scrollbar_theme())
+}
+
+/// Vertical scrollbar for menus and popovers: 10 px inner channel, centered thumb.
+#[track_caller]
+pub fn scrollbar_vertical_popover(handle: &ScrollHandle) -> Scrollbar {
     Scrollbar::vertical(handle)
-        .mode(ScrollbarMode::Hover)
-        .styles(move |styles| {
-            styles
-                .thumb(move |s| {
-                    s.bg(palette.scroll_thumb())
-                        .width(px(5.))
-                        .inset(px(1.))
-                        // Clamped to half the 5px thumb width: a full pill.
-                        .radius(px(999.))
-                        .min_length(px(24.))
-                })
-                .thumb_hover(move |s| {
-                    s.bg(palette.scroll_thumb_hover())
-                        .width(px(5.))
-                        .inset(px(1.))
-                        .radius(px(999.))
-                })
-                .thumb_active(move |s| {
-                    s.bg(palette.scroll_thumb_active())
-                        .width(px(5.))
-                        .inset(px(1.))
-                        .radius(px(999.))
-                })
-        })
+        .theme(scrollbar_theme())
+        .popover()
+}
+
+/// Shared overlay horizontal scrollbar driven by the active `Palette`.
+#[track_caller]
+pub fn scrollbar_horizontal(handle: &ScrollHandle) -> Scrollbar {
+    Scrollbar::horizontal(handle).theme(scrollbar_theme())
 }
 
 /// Compact Folio tooltip aligned with the active palette's border and shadow tokens.
@@ -68,4 +63,23 @@ pub fn tooltip(text: impl Into<SharedString>, window: &mut Window, cx: &mut App)
         .border_color(palette.card_border())
         .shadow(palette.popover_shadow())
         .build(window, cx)
+}
+
+/// Wraps a scrollable element with the shared overlay scrollbar. The caller
+/// keeps ownership of the actual `overflow_*_scroll` + `track_scroll`.
+#[track_caller]
+pub fn scroll_with_bar(
+    content: impl IntoElement,
+    handle: &ScrollHandle,
+    popover: bool,
+) -> Div {
+    let bar = if popover {
+        scrollbar_vertical_popover(handle)
+    } else {
+        scrollbar_vertical(handle)
+    };
+    div()
+        .relative()
+        .child(content)
+        .child(div().absolute().inset_0().child(bar))
 }

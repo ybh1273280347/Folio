@@ -152,10 +152,10 @@ impl Render for MarkdownPane {
                 );
             let floating_toolbar =
                 self.render_floating_selection_toolbar(pane_origin, pane_size, cx);
-            let slash_menu = self.render_slash_menu(pane_origin, pane_size, cx);
-            let block_handle = self.render_left_block_handle(pane_origin, pane_size, cx);
+            let slash_menu = self.render_slash_menu(pane_origin, pane_size, window, cx);
+            let block_handle = self.render_left_block_handle(pane_origin, pane_size, window, cx);
             let annotation_popover =
-                self.render_active_annotation_popover(pane_origin, pane_size, cx);
+                self.render_active_annotation_popover(pane_origin, pane_size, window, cx);
             let link_hover_popover =
                 self.render_link_hover_popover(pane_origin, pane_size, cx);
             let link_edit_popover =
@@ -168,7 +168,7 @@ impl Render for MarkdownPane {
                 self.render_footnote_edit_popover(pane_origin, pane_size, cx);
             let translate_popover =
                 self.translate
-                    .render("md-translate", None, None, Some(pane_size), cx, |this| {
+                    .render("md-translate", None, None, Some(pane_size), window, cx, |this| {
                         &mut this.translate
                     });
             let note_badges: Vec<AnyElement> =
@@ -910,40 +910,12 @@ impl Render for MarkdownPane {
                                 )),
                         )
                     })
-                    .child({
-                        let dark = crate::theme::palette().is_dark();
-                        let thumb_bg = if dark { 0x45474b } else { 0xd9d9d7 };
-                        let thumb_hover = if dark { 0x5c5f66 } else { 0xbcbcb9 };
-                        let thumb_active = if dark { 0x72767f } else { 0xa8a8a5 };
-                        div().absolute().inset_0().child(
-                            Scrollbar::vertical(&self.scroll)
-                                .mode(ScrollbarMode::Hover)
-                                .styles(move |styles| {
-                                    styles
-                                        .thumb(move |style| {
-                                            style
-                                                .bg(gpui_kit::rgb(thumb_bg))
-                                                .width(px(10.))
-                                                .inset(px(2.))
-                                                .radius(px(999.))
-                                        })
-                                        .thumb_hover(move |style| {
-                                            style
-                                                .bg(gpui_kit::rgb(thumb_hover))
-                                                .width(px(10.))
-                                                .inset(px(2.))
-                                                .radius(px(999.))
-                                        })
-                                        .thumb_active(move |style| {
-                                            style
-                                                .bg(gpui_kit::rgb(thumb_active))
-                                                .width(px(10.))
-                                                .inset(px(2.))
-                                                .radius(px(999.))
-                                        })
-                                }),
-                        )
-                    }),
+                    .child(
+                        div()
+                            .absolute()
+                            .inset_0()
+                            .child(crate::ui::scrollbar_vertical(&self.scroll)),
+                    ),
             );
 
             // Observe outer pane width (for wide auto-open / narrow overlay switching)
@@ -1455,12 +1427,14 @@ impl Render for MarkdownPane {
                                     })
                                     .children(cards),
                             )
-                            .child(div().absolute().inset_0().child(
-                                Scrollbar::vertical(
-                                    &self.annotation_list_scroll,
-                                )
-                                .mode(ScrollbarMode::Hover),
-                            )),
+                            .child(
+                                div()
+                                    .absolute()
+                                    .inset_0()
+                                    .child(crate::ui::scrollbar_vertical(
+                                        &self.annotation_list_scroll,
+                                    )),
+                            ),
                     );
 
                 let drag_pane = cx.entity();

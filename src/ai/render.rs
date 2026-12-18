@@ -514,6 +514,8 @@ impl ChatPane {
         diff: &FileDiff,
         code_font: &SharedString,
         palette: Palette,
+        window: &mut Window,
+        cx: &mut Context<Self>,
     ) -> AnyElement {
         if let Some(patch) = &diff.patch {
             return DiffPatchView {
@@ -522,6 +524,10 @@ impl ChatPane {
             }
             .into_any_element();
         }
+        let scroll = window
+            .use_keyed_state((id.clone(), 1usize), cx, |_, _| ScrollHandle::new())
+            .read(cx)
+            .clone();
         let add_tint = mix_color(palette.surface, 0x22c55e, 0.14);
         let add_fg = theme_color(0x16a34a);
         let del_tint = mix_color(palette.surface, palette.danger, 0.14);
@@ -538,10 +544,15 @@ impl ChatPane {
             .on_scroll(|_, _, cx| cx.stop_propagation())
             .child(
                 div()
-                    .id(id)
-                    .max_h(px(280.))
-                    .overflow_y_scroll()
-                    .font_family(code_font.clone())
+                    .relative()
+                    .child(
+                        div()
+                            .id(id)
+                            .max_h(px(280.))
+                            .overflow_y_scroll()
+                            .track_scroll(&scroll)
+                            .pr(px(16.))
+                            .font_family(code_font.clone())
                     .text_size(typo.sm)
                     .line_height(relative(1.4))
                     .children(diff.lines.iter().take(120).map(|line| {
@@ -585,6 +596,13 @@ impl ChatPane {
                                 .child(crate::i18n::ai::PREVIEW_FIRST_120_LINES.get()),
                         )
                     }),
+                    )
+                    .child(
+                        div()
+                            .absolute()
+                            .inset_0()
+                            .child(crate::ui::scrollbar_vertical(&scroll)),
+                    ),
             )
             .into_any_element()
     }
@@ -741,6 +759,7 @@ impl ChatPane {
         ui_font: &SharedString,
         palette: Palette,
         typo: AiTypography,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let ps = ProcessStyle::from_theme(palette, typo);
@@ -926,14 +945,17 @@ impl ChatPane {
         let flush_applied = |this: &Self,
                              run: &mut Vec<&ToolBlock>,
                              out: &mut Vec<AnyElement>,
-                             cx: &Context<Self>| {
+                             window: &mut Window,
+                             cx: &mut Context<Self>| {
             if run.is_empty() {
                 return;
             }
             if run.len() == 1 {
-                out.push(this.render_tag_approval(run[0], palette, typo, ui_font, cx));
+                out.push(this.render_tag_approval(run[0], palette, typo, ui_font, window, cx));
             } else {
-                out.push(this.render_applied_approval_group(run, palette, typo, ui_font, cx));
+                out.push(this.render_applied_approval_group(
+                    run, palette, typo, ui_font, window, cx,
+                ));
             }
             run.clear();
         };
@@ -950,12 +972,13 @@ impl ChatPane {
                     applied_run.push(block);
                 }
                 TimelineNode::Approval(block) => {
-                    flush_applied(self, &mut applied_run, &mut rendered_process, cx);
-                    rendered_process
-                        .push(self.render_tag_approval(block, palette, typo, ui_font, cx));
+                    flush_applied(self, &mut applied_run, &mut rendered_process, window, cx);
+                    rendered_process.push(self.render_tag_approval(
+                        block, palette, typo, ui_font, window, cx,
+                    ));
                 }
                 TimelineNode::Group(steps) => {
-                    flush_applied(self, &mut applied_run, &mut rendered_process, cx);
+                    flush_applied(self, &mut applied_run, &mut rendered_process, window, cx);
                     rendered_process.push(self.render_process_group(
                         &steps,
                         ui_font,
@@ -963,6 +986,7 @@ impl ChatPane {
                         palette,
                         ps,
                         rose_elapsed,
+                        window,
                         cx,
                     ));
                 }
@@ -971,7 +995,7 @@ impl ChatPane {
                     part_idx,
                     text,
                 } => {
-                    flush_applied(self, &mut applied_run, &mut rendered_process, cx);
+                    flush_applied(self, &mut applied_run, &mut rendered_process, window, cx);
                     rendered_process.push(
                         div()
                             .pt(SPACING.inline_tight)
@@ -994,7 +1018,7 @@ impl ChatPane {
                 }
             }
         }
-        flush_applied(self, &mut applied_run, &mut rendered_process, cx);
+        flush_applied(self, &mut applied_run, &mut rendered_process, window, cx);
 
         let final_answer_el = final_text_pos.map(|pos| {
             let (m_idx, p_idx, part) = all_parts[pos];
@@ -1184,6 +1208,7 @@ impl ChatPane {
         palette: Palette,
         ps: ProcessStyle,
         rose_elapsed: Option<f32>,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let Some(first) = steps.first() else {
@@ -1387,7 +1412,8 @@ impl ChatPane {
                                 part_idx,
                                 block,
                             } => self.render_tool_step_detail(
-                                *msg_idx, *part_idx, block, ui_font, code_font, palette, ps, cx,
+                                *msg_idx, *part_idx, block, ui_font, code_font, palette, ps,
+                                window, cx,
                             ),
                         })),
                 )
@@ -1404,6 +1430,7 @@ impl ChatPane {
         code_font: &SharedString,
         palette: Palette,
         ps: ProcessStyle,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let is_file_edit = block.name == "edit" || block.name == "write";
@@ -1502,26 +1529,47 @@ impl ChatPane {
                                     .text_color(ps.fg_tertiary)
                                     .child(title),
                             )
-                            .child(
-                                div().on_scroll(|_, _, cx| cx.stop_propagation()).child(
-                                    div()
-                                        .id(SharedString::from(format!(
-                                            "tool-{kind}-{msg_idx}-{part_idx}"
-                                        )))
-                                        .p(SPACING.inset_compact)
-                                        .max_h(px(180.))
-                                        .overflow_y_scroll()
-                                        .rounded(RADIUS.control)
-                                        .bg(gpui_kit::rgb(palette.code_background))
-                                        .font_family(code_font.clone())
-                                        .text_size(ps.detail_size)
-                                        .text_color(color)
-                                        .map(|box_| match decode_content {
-                                            Some(styled) => box_.child(styled),
-                                            None => box_.child(text),
-                                        }),
-                                ),
-                            ),
+                            .child({
+                                let scroll = window
+                                    .use_keyed_state(
+                                        (SharedString::from(format!(
+                                            "tool-scroll-{kind}-{msg_idx}-{part_idx}"
+                                        )), 2usize),
+                                        cx,
+                                        |_, _| ScrollHandle::new(),
+                                    )
+                                    .read(cx)
+                                    .clone();
+                                div()
+                                    .relative()
+                                    .on_scroll(|_, _, cx| cx.stop_propagation())
+                                    .child(
+                                        div()
+                                            .id(SharedString::from(format!(
+                                                "tool-{kind}-{msg_idx}-{part_idx}"
+                                            )))
+                                            .p(SPACING.inset_compact)
+                                            .pr(px(16.))
+                                            .max_h(px(180.))
+                                            .overflow_y_scroll()
+                                            .track_scroll(&scroll)
+                                            .rounded(RADIUS.control)
+                                            .bg(gpui_kit::rgb(palette.code_background))
+                                            .font_family(code_font.clone())
+                                            .text_size(ps.detail_size)
+                                            .text_color(color)
+                                            .map(|box_| match decode_content {
+                                                Some(styled) => box_.child(styled),
+                                                None => box_.child(text),
+                                            }),
+                                    )
+                                    .child(
+                                        div()
+                                            .absolute()
+                                            .inset_0()
+                                            .child(crate::ui::scrollbar_vertical(&scroll)),
+                                    )
+                            }),
                     )
                 }),
             )
@@ -1582,6 +1630,8 @@ impl ChatPane {
                                     diff,
                                     code_font,
                                     palette,
+                                    window,
+                                    cx,
                                 ),
                             )
                         },
@@ -1639,6 +1689,7 @@ impl ChatPane {
         &self,
         pending: &PendingExtensionUi,
         palette: Palette,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let typo = AiTypography::from_settings(&self.settings);
@@ -1670,7 +1721,7 @@ impl ChatPane {
 
         let card = match &pending.kind {
             PendingUiKind::Confirm(content) => {
-                return self.render_confirmation(pending, content, palette, typo, cx);
+                return self.render_confirmation(pending, content, palette, typo, window, cx);
             }
             PendingUiKind::Select { options } => card().child(
                 div()
@@ -1854,6 +1905,7 @@ impl ChatPane {
         items: Vec<SlashItem>,
         palette: Palette,
         ui_font: SharedString,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let count = items.len();
@@ -1864,26 +1916,32 @@ impl ChatPane {
             palette.accent,
             if palette.is_dark() { 0.14 } else { 0.08 },
         );
+        let _ = window;
         div()
-            .id("ai-slash-popover")
-            .track_scroll(&self.slash_scroll)
+            .relative()
             .w_full()
-            .max_h(px(268.))
-            .overflow_y_scroll()
             .rounded(RADIUS.card)
             .border_1()
             .border_color(subtle_border(palette.border))
             .bg(gpui_kit::rgb(palette.surface))
             .shadow(popover_shadow(palette.is_dark()))
             .font_family(ui_font)
-            // 4px popover padding keeps inner menu rows concentric: 12 - 4 = 8.
-            .p(SPACING.inline_tight)
-            .flex()
-            .flex_col()
-            .gap(SPACING.inline_tight)
             .occlude()
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-            .children(items.into_iter().enumerate().map(|(idx, item)| {
+            .child(
+                div()
+                    .id("ai-slash-popover")
+                    .track_scroll(&self.slash_scroll)
+                    .w_full()
+                    .max_h(px(268.))
+                    .overflow_y_scroll()
+                    // 4px popover padding keeps inner menu rows concentric: 12 - 4 = 8.
+                    .p(SPACING.inline_tight)
+                    .pr(px(10.))
+                    .flex()
+                    .flex_col()
+                    .gap(SPACING.inline_tight)
+                    .children(items.into_iter().enumerate().map(|(idx, item)| {
                 let selected = idx == active_idx;
                 let item_click = item.clone();
                 let icon_box_bg = if selected {
@@ -1956,7 +2014,14 @@ impl ChatPane {
                                 )
                             }),
                     )
-            }))
+            })),
+            )
+            .child(
+                div()
+                    .absolute()
+                    .inset_0()
+                    .child(crate::ui::scrollbar_vertical_popover(&self.slash_scroll)),
+            )
             .with_animation(
                 ("ai-slash-pop", self.slash_anim_gen),
                 Animation::new(Duration::from_millis(145)).with_easing(ease_out_quint()),
@@ -1969,8 +2034,21 @@ impl ChatPane {
         &self,
         palette: Palette,
         ui_font: SharedString,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
+        let model_scroll = window
+            .use_keyed_state(("ai-model-scroll", cx.entity_id()), cx, |_, _| {
+                ScrollHandle::new()
+            })
+            .read(cx)
+            .clone();
+        let think_scroll = window
+            .use_keyed_state(("ai-think-scroll", cx.entity_id()), cx, |_, _| {
+                ScrollHandle::new()
+            })
+            .read(cx)
+            .clone();
         let typo = AiTypography::from_settings(&self.settings);
         let search_q = self
             .model_search_input
@@ -2075,15 +2153,23 @@ impl ChatPane {
                             .flex_col()
                             .child(
                                 div()
-                                    .id("ai-model-list")
+                                    .relative()
                                     .flex_1()
                                     .min_h_0()
-                                    .overflow_y_scroll()
-                                    // 4px list padding keeps inner rows concentric: 12 - 4 = 8.
-                                    .p(SPACING.inline_tight)
                                     .flex()
                                     .flex_col()
-                                    .gap(SPACING.inline_tight)
+                                    .child(
+                                        div()
+                                            .id("ai-model-list")
+                                            .size_full()
+                                            .overflow_y_scroll()
+                                            .track_scroll(&model_scroll)
+                                            // 4px list padding keeps inner rows concentric: 12 - 4 = 8.
+                                            .p(SPACING.inline_tight)
+                                            .pr(px(10.))
+                                            .flex()
+                                            .flex_col()
+                                            .gap(SPACING.inline_tight)
                                     .when(models.is_empty(), |list| {
                                         list.child(
                                             div()
@@ -2245,6 +2331,13 @@ impl ChatPane {
                                                 )
                                         },
                                     )),
+                                    )
+                                    .child(
+                                        div()
+                                            .absolute()
+                                            .inset_0()
+                                            .child(crate::ui::scrollbar_vertical_popover(&model_scroll)),
+                                    ),
                             ),
                     )
                     .child(
@@ -2256,15 +2349,23 @@ impl ChatPane {
                             .flex_col()
                             .child(
                                 div()
-                                    .id("ai-think-list")
+                                    .relative()
                                     .flex_1()
                                     .min_h_0()
-                                    .overflow_y_scroll()
-                                    // 4px list padding keeps inner rows concentric: 12 - 4 = 8.
-                                    .p(SPACING.inline_tight)
                                     .flex()
                                     .flex_col()
-                                    .gap(SPACING.inline_tight)
+                                    .child(
+                                        div()
+                                            .id("ai-think-list")
+                                            .size_full()
+                                            .overflow_y_scroll()
+                                            .track_scroll(&think_scroll)
+                                            // 4px list padding keeps inner rows concentric: 12 - 4 = 8.
+                                            .p(SPACING.inline_tight)
+                                            .pr(px(10.))
+                                            .flex()
+                                            .flex_col()
+                                            .gap(SPACING.inline_tight)
                                     .when(!supports_thinking, |col| {
                                         col.child(
                                             div()
@@ -2336,6 +2437,13 @@ impl ChatPane {
                                                 }),
                                         )
                                     }),
+                                    )
+                                    .child(
+                                        div()
+                                            .absolute()
+                                            .inset_0()
+                                            .child(crate::ui::scrollbar_vertical_popover(&think_scroll)),
+                                    ),
                             ),
                     ),
             )
@@ -2501,7 +2609,7 @@ impl ChatPane {
         palette: Palette,
         typo: AiTypography,
         ui_font: &SharedString,
-        _window: &mut Window,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let session = self.session.borrow();
@@ -2626,6 +2734,7 @@ impl ChatPane {
                                     col.child(self.render_model_popover(
                                         palette,
                                         ui_font.clone(),
+                                        window,
                                         cx,
                                     ))
                                 })
@@ -2634,6 +2743,7 @@ impl ChatPane {
                                         slash_items,
                                         palette,
                                         ui_font.clone(),
+                                        window,
                                         cx,
                                     ))
                                 }),

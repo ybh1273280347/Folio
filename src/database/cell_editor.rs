@@ -216,9 +216,16 @@ impl DatabasePane {
 
     pub(crate) fn render_dropdown(
         &self,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Option<(Point<Pixels>, Anchor, usize, AnyElement)> {
         let d = self.dropdown.as_ref()?;
+        let dropdown_scroll = window
+            .use_keyed_state(("db-dropdown-list", cx.entity_id()), cx, |_, _| {
+                ScrollHandle::new()
+            })
+            .read(cx)
+            .clone();
         let palette = active_palette();
         let dark = palette.is_dark();
         let db_type = DbType::from_cx(cx);
@@ -232,17 +239,19 @@ impl DatabasePane {
         let keep_open = d.keep_open;
         let on_pick = d.on_pick.clone();
 
-        let mut list = div()
+        let mut inner_list = div()
             .id("db-dropdown-list")
             .max_h(px(260.))
             .overflow_y_scroll()
+            .track_scroll(&dropdown_scroll)
+            .pr(px(10.))
             .flex()
             .flex_col()
             .gap(SPACING.none);
 
         for (ix, item) in d.items.iter().enumerate() {
             let pick = on_pick.clone();
-            list = list.child(
+            inner_list = inner_list.child(
                 div()
                     .id(SharedString::from(format!("db-drop-item-{ix}")))
                     .h(px(28.))
@@ -320,7 +329,7 @@ impl DatabasePane {
                 }
                 this.close_dropdown(cx);
             }))
-            .child(list);
+            .child(crate::ui::scroll_with_bar(inner_list, &dropdown_scroll, true));
 
         Some((d.pos, d.corner, d.seq, card.into_any_element()))
     }
@@ -945,6 +954,30 @@ impl DatabasePane {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
+        let select_scroll = window
+            .use_keyed_state(("db-select-scroll", cx.entity_id()), cx, |_, _| {
+                ScrollHandle::new()
+            })
+            .read(cx)
+            .clone();
+        let tags_scroll = window
+            .use_keyed_state(("db-tags-scroll", cx.entity_id()), cx, |_, _| {
+                ScrollHandle::new()
+            })
+            .read(cx)
+            .clone();
+        let tag_manager_scroll = window
+            .use_keyed_state(("db-tag-manager-scroll", cx.entity_id()), cx, |_, _| {
+                ScrollHandle::new()
+            })
+            .read(cx)
+            .clone();
+        let folder_scroll = window
+            .use_keyed_state(("db-folder-editor-scroll", cx.entity_id()), cx, |_, _| {
+                ScrollHandle::new()
+            })
+            .read(cx)
+            .clone();
         let palette = active_palette();
         let dark = palette.is_dark();
         let db_type = DbType::from_cx(cx);
@@ -1128,10 +1161,12 @@ impl DatabasePane {
                         .iter()
                         .any(|o| o.value.eq_ignore_ascii_case(&filter));
 
-                let mut list = div()
+                let mut inner_list = div()
                     .id("db-select-list")
                     .max_h(px(230.))
                     .overflow_y_scroll()
+                    .track_scroll(&select_scroll)
+                    .pr(px(10.))
                     .flex()
                     .flex_col()
                     .gap(SPACING.none);
@@ -1150,7 +1185,7 @@ impl DatabasePane {
                     let cur = current_values.clone();
                     let edit_val = opt.value.clone();
                     let row_grp = SharedString::from(format!("db-opt-grp-{ix}"));
-                    list = list.child(
+                    inner_list = inner_list.child(
                         div()
                             .id(SharedString::from(format!("db-opt-{ix}")))
                             .group(row_grp.clone())
@@ -1231,7 +1266,7 @@ impl DatabasePane {
                     .flex_col()
                     .gap(SPACING.inline)
                     .child(DropdownSearchField::new(&self.option_search_input))
-                    .child(list);
+                    .child(crate::ui::scroll_with_bar(inner_list, &select_scroll, true));
 
                 if !filter.is_empty() && !exact_exists {
                     let new_val = filter.clone();
@@ -1300,10 +1335,12 @@ impl DatabasePane {
                         .iter()
                         .any(|t| t.name.eq_ignore_ascii_case(&filter));
 
-                let mut list = div()
+                let mut inner_list = div()
                     .id("db-tags-list")
                     .max_h(px(230.))
                     .overflow_y_scroll()
+                    .track_scroll(&tags_scroll)
+                    .pr(px(10.))
                     .flex()
                     .flex_col()
                     .gap(SPACING.none);
@@ -1322,7 +1359,7 @@ impl DatabasePane {
                     let target_paths = paths.clone();
                     let tag_id = tag.id.clone();
                     let add = count < total;
-                    list = list.child(
+                    inner_list = inner_list.child(
                         div()
                             .id(SharedString::from(format!("db-tag-opt-{ix}")))
                             .h(px(28.))
@@ -1494,7 +1531,7 @@ impl DatabasePane {
                     card = card.child(summary);
                 }
 
-                card = card.child(list);
+                card = card.child(crate::ui::scroll_with_bar(inner_list, &tags_scroll, true));
 
                 if !filter.is_empty() && !exact_exists {
                     let new_tag = filter.clone();
@@ -1681,16 +1718,18 @@ impl DatabasePane {
                     );
                 }
 
-                let mut list = div()
+                let mut inner_list = div()
                     .id("db-tag-manager-list")
                     .max_h(px(260.))
                     .overflow_y_scroll()
+                    .track_scroll(&tag_manager_scroll)
+                    .pr(px(10.))
                     .flex()
                     .flex_col()
                     .gap(SPACING.none);
 
                 if self.tags.is_empty() {
-                    list = list.child(
+                    inner_list = inner_list.child(
                         div()
                             .px(SPACING.inset_compact)
                             .py(SPACING.stack)
@@ -1706,7 +1745,7 @@ impl DatabasePane {
                     let tag_color = tag.color;
 
                     if self.tag_manager_renaming.as_deref() == Some(&tag_id) {
-                        list = list.child(
+                        inner_list = inner_list.child(
                             div()
                                 .id(SharedString::from(format!(
                                     "db-tag-manager-rename-row-{ix}"
@@ -1859,11 +1898,11 @@ impl DatabasePane {
                                 cx.notify();
                             })),
                         );
-                    list = list.child(row);
+                    inner_list = inner_list.child(row);
 
                     if showing_colors {
                         let color_tag_id = tag_id.clone();
-                        list = list.child(tag_color_swatches(
+                        inner_list = inner_list.child(tag_color_swatches(
                             "db-tag-manager-row-color",
                             tag_color,
                             dark,
@@ -1880,7 +1919,11 @@ impl DatabasePane {
                     }
                 }
 
-                card = card.child(list);
+                card = card.child(crate::ui::scroll_with_bar(
+                    inner_list,
+                    &tag_manager_scroll,
+                    true,
+                ));
                 Some(self.attach_dismiss_outside(card, cx).into_any_element())
             }
             ActiveOverlay::DateEditor {
@@ -2535,10 +2578,12 @@ impl DatabasePane {
                         .iter()
                         .any(|f| f.eq_ignore_ascii_case(&query));
 
-                let mut list = div()
+                let mut inner_list = div()
                     .id("db-folder-editor-list")
                     .max_h(px(240.))
                     .overflow_y_scroll()
+                    .track_scroll(&folder_scroll)
+                    .pr(px(10.))
                     .flex()
                     .flex_col()
                     .gap(SPACING.none);
@@ -2547,7 +2592,7 @@ impl DatabasePane {
                 if query_lc.is_empty() || root_label.to_lowercase().contains(&query_lc) {
                     let is_cur = single_current_folder.as_deref() == Some("");
                     let p = paths.clone();
-                    list = list.child(
+                    inner_list = inner_list.child(
                         div()
                             .id("db-folder-opt-root")
                             .h(px(28.))
@@ -2601,7 +2646,7 @@ impl DatabasePane {
                     let is_cur = single_current_folder.as_deref() == Some(folder.as_str());
                     let p = paths.clone();
                     let target = folder.clone();
-                    list = list.child(
+                    inner_list = inner_list.child(
                         div()
                             .id(SharedString::from(format!("db-folder-opt-{ix}")))
                             .h(px(28.))
@@ -2667,7 +2712,7 @@ impl DatabasePane {
                     .flex_col()
                     .gap(SPACING.inline)
                     .child(DropdownSearchField::new(&self.option_search_input))
-                    .child(list);
+                    .child(crate::ui::scroll_with_bar(inner_list, &folder_scroll, true));
 
                 if !exact_match {
                     let p = paths.clone();
@@ -2962,6 +3007,18 @@ impl DatabasePane {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
+        let qf_enum_scroll = window
+            .use_keyed_state(("db-qf-enum-scroll", cx.entity_id()), cx, |_, _| {
+                ScrollHandle::new()
+            })
+            .read(cx)
+            .clone();
+        let qf_others_scroll = window
+            .use_keyed_state(("db-qf-others-scroll", cx.entity_id()), cx, |_, _| {
+                ScrollHandle::new()
+            })
+            .read(cx)
+            .clone();
         let palette = active_palette();
         let dark = palette.is_dark();
         let text_color = gpui_kit::rgb(palette.text);
@@ -3136,10 +3193,12 @@ impl DatabasePane {
                 );
             }
             let needle = self.quick_filter_search.trim().to_lowercase();
-            let mut list = div()
+            let mut inner_list = div()
                 .id("db-qf-enum-list")
                 .max_h(px(280.))
                 .overflow_y_scroll()
+                .track_scroll(&qf_enum_scroll)
+                .pr(px(10.))
                 .flex()
                 .flex_col()
                     .gap(SPACING.inline_tight);
@@ -3199,7 +3258,7 @@ impl DatabasePane {
                     }
                     let toggle_col = col_key.clone();
                     let all_exts_for_toggle = other_exts.clone();
-                    list = list.child(
+                    inner_list = inner_list.child(
                         div()
                             .id(SharedString::from(format!("db-qf-opt-{idx}")))
                             .w_full()
@@ -3347,11 +3406,13 @@ impl DatabasePane {
                             + ((sub_count - 1) as f32)
                                 * f32::from(SPACING.inline_tight);
                         let target_h = natural_h.min(140.0);
-                        let mut sub_list = div()
+                        let mut inner_sub_list = div()
                             .id("db-qf-others-sub-list")
                             .w_full()
                             .max_h(px(140.))
                             .overflow_y_scroll()
+                            .track_scroll(&qf_others_scroll)
+                            .pr(px(10.))
                             .flex()
                             .flex_col()
                             .gap(SPACING.inline_tight);
@@ -3361,7 +3422,7 @@ impl DatabasePane {
                             let sub_col = col_key.clone();
                             let sub_ext = ext.clone();
                             let all_exts_for_split = other_exts.clone();
-                            sub_list = sub_list.child(
+                            inner_sub_list = inner_sub_list.child(
                                 div()
                                     .id(SharedString::from(format!("db-qf-others-sub-{sub_idx}")))
                                     .w_full()
@@ -3441,12 +3502,16 @@ impl DatabasePane {
                                     ),
                             );
                         }
-                        list = list.child(
+                        inner_list = inner_list.child(
                             div()
                                 .w_full()
                                 .h(px(target_h * fold_progress))
                                 .overflow_hidden()
-                                .child(sub_list),
+                                .child(crate::ui::scroll_with_bar(
+                                    inner_sub_list,
+                                    &qf_others_scroll,
+                                    true,
+                                )),
                         );
                     }
                     continue;
@@ -3454,7 +3519,7 @@ impl DatabasePane {
                 let checked = selected_vals.contains(&raw_val);
                 let toggle_col = col_key.clone();
                 let toggle_val = raw_val.clone();
-                list = list.child(
+                inner_list = inner_list.child(
                     div()
                         .id(SharedString::from(format!("db-qf-opt-{idx}")))
                         .h(px(28.))
@@ -3566,7 +3631,7 @@ impl DatabasePane {
                     i18n_db::QF_UNSET.get()
                 };
                 let empty_col = col_key.clone();
-                list = list.child(
+                inner_list = inner_list.child(
                     div()
                         .id("db-qf-opt-empty")
                         .h(px(28.))
@@ -3649,7 +3714,11 @@ impl DatabasePane {
                 );
             }
 
-            container = container.child(list);
+            container = container.child(crate::ui::scroll_with_bar(
+                inner_list,
+                &qf_enum_scroll,
+                true,
+            ));
         } else if ty == PropertyType::Bool {
             let cur_bool = match active_filter {
                 Some(ColumnQuickFilter::Bool(b)) => Some(b),

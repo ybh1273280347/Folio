@@ -777,7 +777,7 @@ impl Workspace {
                             .right_0()
                             .top(SPACING.inline_tight)
                             .bottom(SPACING.inline_tight)
-                            .child(crate::ui::scrollbar_vertical(&self.tab_more_scroll)),
+                            .child(crate::ui::scrollbar_vertical_popover(&self.tab_more_scroll)),
                     ),
             )
             .top(px(crate::ui::PANE_HEADER_HEIGHT + f32::from(SPACING.inline_tight)));

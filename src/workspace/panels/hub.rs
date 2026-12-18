@@ -199,8 +199,8 @@ pub(crate) fn render_hub(
     props: &RightPanelHubProps,
     search_input: &Entity<InputState>,
     palette: Palette,
-    window: &Window,
-    cx: &App,
+    window: &mut Window,
+    cx: &mut App,
     on_action: impl Fn(RightPanelAction, &mut Window, &mut App) + Clone + 'static,
     on_clear: impl Fn(&mut Window, &mut App) + Clone + 'static,
 ) -> AnyElement {
@@ -541,20 +541,30 @@ pub(crate) fn render_hub(
     }
 
     let task_count = task_rows.len();
+    let hub_scroll = window
+        .use_keyed_state("right-panel-hub-scroll", cx, |_, _| ScrollHandle::new())
+        .read(cx)
+        .clone();
 
     div()
-        .id("right-panel-hub")
+        .relative()
         .size_full()
         .min_w_0()
         .min_h_0()
         .rounded(px(crate::ui::PANEL_RADIUS))
         .bg(gpui_kit::rgb(palette.surface))
-        .overflow_y_scroll()
         .child(
+            div()
+                .id("right-panel-hub")
+                .size_full()
+                .overflow_y_scroll()
+                .track_scroll(&hub_scroll)
+                .child(
             div()
                 .w_full()
                 .pt(top_pad)
                 .px(h_pad)
+                .pr(px(16.))
                 .pb(SPACING.group)
                 .flex()
                 .flex_col()
@@ -660,6 +670,13 @@ pub(crate) fn render_hub(
                             ),
                     )
                 }),
+        ),
+        )
+        .child(
+            div()
+                .absolute()
+                .inset_0()
+                .child(crate::ui::scrollbar_vertical(&hub_scroll)),
         )
         .into_any_element()
 }
