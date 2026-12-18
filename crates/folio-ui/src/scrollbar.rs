@@ -22,8 +22,10 @@ use gpui::{
 };
 use gpui_kit::base::ScrollbarHandle;
 
-/// Visible thumb width at rest.
+/// Visible thumb width at rest (vertical).
 const THUMB_REST: f32 = 4.0;
+/// Visible thumb thickness at rest for horizontal bars, matching their track.
+const HORIZONTAL_REST: f32 = 6.0;
 /// Visible thumb width while hovered or dragged.
 const THUMB_HOVER: f32 = 8.0;
 /// Transparent interaction zone at the viewport edge.
@@ -32,8 +34,6 @@ const HIT_ZONE: f32 = 16.0;
 const EDGE_INSET: f32 = 3.0;
 /// Distance between the thumb and the two ends of its track.
 const TRACK_END_INSET: f32 = 3.0;
-/// Width of the subtle track indicator shown while hovering the hit zone.
-const TRACK_HOVER_SIZE: f32 = 8.0;
 /// Minimum thumb length.
 const MIN_THUMB: f32 = 32.0;
 /// Maximum thumb length as a fraction of the track.
@@ -96,6 +96,10 @@ pub enum ScrollbarAxis {
 impl ScrollbarAxis {
     fn is_vertical(self) -> bool {
         matches!(self, Self::Vertical)
+    }
+
+    fn is_horizontal(self) -> bool {
+        matches!(self, Self::Horizontal)
     }
 }
 
@@ -428,7 +432,7 @@ impl Element for Scrollbar {
 
         let mut axis = self.axis;
         let mut handle = self.handle.clone();
-        let mut sticky_floating = false;
+        let mut sticky_block_bounds = None;
         let mut sticky_edge = None;
         let mut scroll_viewport_size = Size::default();
         let mut viewport_bounds = self.viewport_bounds;
@@ -443,7 +447,7 @@ impl Element for Scrollbar {
             axis = ScrollbarAxis::Horizontal;
             handle = Some(Rc::new(active.handle.clone()));
             viewport_bounds = Some(active.viewport_bounds);
-            sticky_floating = active.floating;
+            sticky_block_bounds = Some(active.block_bounds);
             sticky_edge = Some(active.edge_y);
             scroll_viewport_size = Size {
                 width: active.block_bounds.size.width,
@@ -481,11 +485,27 @@ impl Element for Scrollbar {
 
         let is_sticky = self.sticky.is_some();
         let track_width = self.track_width();
-        let edge_size = if is_sticky {
-            (viewport_bounds.size.width - px(HIT_ZONE)).max(px(0.))
+        let (bar_left, bar_right) = if axis.is_horizontal() && is_sticky {
+            if let Some(block) = sticky_block_bounds {
+                let left = block.left().max(viewport_bounds.left());
+                let right = block
+                    .right()
+                    .min(viewport_bounds.right() - px(HIT_ZONE))
+                    .max(left);
+                (left, right)
+            } else {
+                let left = viewport_bounds.left();
+                (
+                    left,
+                    (viewport_bounds.right() - px(HIT_ZONE)).max(left),
+                )
+            }
+        } else if axis.is_horizontal() {
+            (viewport_bounds.left(), viewport_bounds.right())
         } else {
-            viewport_bounds.size.width
+            (viewport_bounds.left(), viewport_bounds.right())
         };
+        let bar_width = (bar_right - bar_left).max(px(0.));
 
         // Geometry that does not depend on thumb length yet (needed for hover).
         let hit_zone = if axis.is_vertical() {
@@ -499,8 +519,8 @@ impl Element for Scrollbar {
         } else if is_sticky {
             let edge_y = sticky_edge.unwrap_or(viewport_bounds.bottom());
             Bounds::new(
-                point(viewport_bounds.left(), edge_y - px(HIT_ZONE)),
-                size(edge_size, px(HIT_ZONE)),
+                point(bar_left, edge_y - px(HIT_ZONE)),
+                size(bar_width, px(HIT_ZONE)),
             )
         } else {
             Bounds::new(
@@ -591,12 +611,22 @@ impl Element for Scrollbar {
             .set_target(if visible_target { 1.0 } else { 0.0 }, fade_duration, now);
         let (opacity, visibility_running) = inner.visibility.step(now);
 
+        let rest_width = if axis.is_horizontal() {
+            HORIZONTAL_REST
+        } else {
+            THUMB_REST
+        };
+        let rest_track = if axis.is_horizontal() {
+            TRACK_ALPHA
+        } else {
+            0.0
+        };
         let (target_width, target_alpha, target_track) = if dragging {
             (THUMB_HOVER, ALPHA_DRAG, TRACK_ALPHA)
         } else if hovered {
             (THUMB_HOVER, ALPHA_HOVER, TRACK_ALPHA)
         } else {
-            (THUMB_REST, ALPHA_REST, 0.0)
+            (rest_width, ALPHA_REST, rest_track)
         };
         let transitioning = opacity_now > 0.001 || visible_target || opacity > 0.001;
         if transitioning {
@@ -673,7 +703,7 @@ impl Element for Scrollbar {
         let track_origin = if axis.is_vertical() {
             f32::from(viewport_bounds.top()) + TRACK_END_INSET
         } else {
-            f32::from(viewport_bounds.left()) + TRACK_END_INSET
+            f32::from(bar_left) + TRACK_END_INSET
         };
         let travel = (track_len - thumb_len).max(0.0);
         let thumb_start = if max_scroll > 0.0 {
@@ -687,11 +717,7 @@ impl Element for Scrollbar {
         } else {
             EDGE_INSET
         };
-        let track_inset = if self.variant == ScrollbarVariant::Popover {
-            (POPOVER_CHANNEL - TRACK_HOVER_SIZE) * 0.5
-        } else {
-            EDGE_INSET
-        };
+        let track_inset = thumb_inset;
 
         let thumb_rect = if axis.is_vertical() {
             Bounds::new(
@@ -725,11 +751,11 @@ impl Element for Scrollbar {
         let track_rect = if axis.is_vertical() {
             Bounds::new(
                 point(
-                    viewport_bounds.right() - px(track_inset) - px(TRACK_HOVER_SIZE),
+                    viewport_bounds.right() - px(track_inset) - px(thumb_width),
                     viewport_bounds.top() + px(TRACK_END_INSET),
                 ),
                 size(
-                    px(TRACK_HOVER_SIZE),
+                    px(thumb_width),
                     viewport_bounds.size.height - px(TRACK_END_INSET * 2.0),
                 ),
             )
@@ -738,24 +764,24 @@ impl Element for Scrollbar {
             let track_bottom = edge_y - px(STICKY_BOTTOM_GAP);
             Bounds::new(
                 point(
-                    viewport_bounds.left() + px(TRACK_END_INSET),
-                    track_bottom - px(TRACK_HOVER_SIZE),
+                    bar_left + px(TRACK_END_INSET),
+                    track_bottom - px(thumb_width),
                 ),
                 size(
-                    edge_size - px(TRACK_END_INSET * 2.0),
-                    px(TRACK_HOVER_SIZE),
+                    bar_width - px(TRACK_END_INSET * 2.0),
+                    px(thumb_width),
                 ),
             )
         } else {
             let track_bottom = viewport_bounds.bottom() - px(track_inset);
             Bounds::new(
                 point(
-                    viewport_bounds.left() + px(TRACK_END_INSET),
-                    track_bottom - px(TRACK_HOVER_SIZE),
+                    bar_left + px(TRACK_END_INSET),
+                    track_bottom - px(thumb_width),
                 ),
                 size(
-                    viewport_bounds.size.width - px(TRACK_END_INSET * 2.0),
-                    px(TRACK_HOVER_SIZE),
+                    bar_width - px(TRACK_END_INSET * 2.0),
+                    px(thumb_width),
                 ),
             )
         };
@@ -773,7 +799,6 @@ impl Element for Scrollbar {
         inner.handle = Some(handle.clone());
         inner.theme = theme;
         inner.sticky = is_sticky;
-        inner.floating = sticky_floating;
         state.set(inner);
 
         // Schedule the idle fade exactly once per scroll burst.
@@ -818,10 +843,7 @@ impl Element for Scrollbar {
             );
         }
 
-        let use_solid = sticky_floating && !hovered && !dragging;
         let ink = theme.ink;
-        let background = theme.background;
-        let solid = theme.solid;
         Some(PrepaintState {
             state: state.clone(),
             axis,
@@ -833,9 +855,6 @@ impl Element for Scrollbar {
             thumb_alpha,
             track_alpha,
             ink,
-            background,
-            solid,
-            use_solid,
         })
     }
 
@@ -865,27 +884,13 @@ impl Element for Scrollbar {
                         .opacity(prepaint.track_alpha * prepaint.opacity),
                 );
             }
-            if prepaint.use_solid {
-                let ring = prepaint.thumb_rect.dilate(px(2.0));
-                paint_quad(
-                    window,
-                    ring,
-                    prepaint.background.opacity(prepaint.opacity),
-                );
-                paint_quad(
-                    window,
-                    prepaint.thumb_rect,
-                    prepaint.solid.opacity(prepaint.opacity),
-                );
-            } else {
-                paint_quad(
-                    window,
-                    prepaint.thumb_rect,
-                    prepaint
-                        .ink
-                        .opacity(prepaint.thumb_alpha * prepaint.opacity),
-                );
-            }
+            paint_quad(
+                window,
+                prepaint.thumb_rect,
+                prepaint
+                    .ink
+                    .opacity(prepaint.thumb_alpha * prepaint.opacity),
+            );
         }
 
         let hit_zone = prepaint.hit_zone;
@@ -1108,9 +1113,6 @@ pub struct PrepaintState {
     thumb_alpha: f32,
     track_alpha: f32,
     ink: Hsla,
-    background: Hsla,
-    solid: Hsla,
-    use_solid: bool,
 }
 
 fn paint_quad(window: &mut Window, bounds: Bounds<Pixels>, color: Hsla) {

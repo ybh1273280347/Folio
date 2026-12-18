@@ -47,14 +47,14 @@ crates/folio-ui/
 
 `folio_ui::Scrollbar` 挂在不占布局宽度的 `16px` 边缘热区上，只负责拖动、轨道点击翻页与绘制；滚轮、键盘、焦点与选区仍由 GPUI 原生滚动容器处理。
 
-- 静止：`4px` 宽，距边缘与轨道两端 `3px`，`rounded_full`，ink `35%`。
-- 悬停热区：`8px` 宽，ink `50%`，并显示 `8px` 宽、ink `6%` 的轨道。
-- 拖拽：`8px` 宽，ink `60%`；宽度/透明度过渡约 `150ms`。
-- 默认隐藏，滚动后显示并在 `800ms` 后以 `200ms` 淡出；悬停或拖拽保持可见。
+- 纵向静止：`4px` 宽，距边缘与轨道两端 `3px`，`rounded_full`，ink `35%`。
+- 横向静止：`6px` 厚，始终显示同样 `6px` 厚、ink `6%` 的浅灰轨道和 ink `35%` 的滑块，外观对齐普通横向滚动条。
+- 悬停热区：`8px` 宽/厚，ink `50%`，轨道 ink `6%`；拖拽时 ink `60%`；尺寸与透明度过渡约 `150ms`。
+- 纵向默认隐藏，滚动后显示并在 `800ms` 后以 `200ms` 淡出；悬停或拖拽保持可见。
 - 滑块长度最小 `32px`、最大轨道 `40%`，长度变化按 `1 - e^(-14 * dt)` 缓动；轨道点击平滑翻页约 `90%` 视口（`260ms`）。
 - `.popover()` 使用 `10px` 通道并把滑块居中，供菜单/弹层使用；外层内容需预留通道内边距。
-- `ScrollbarTheme` 取当前主题的 ink 与 background；宽块悬浮时使用不透明实心滑块并绘制 `2px` 背景色 ring。
-- `Scrollbar::sticky_horizontal(&StickyViewport)` 由 `StickyViewport::finish_frame` 选出当前视口中可见面积最大的横向溢出宽块；只要宽块仍在视口内就常驻叠放在视口底部（悬浮时滑块为不透明实心色 + `2px` 背景 ring），仅在无活动候选时隐藏。`StickyViewport::enter()` / `current_sticky_viewport()` 上下文让表格、HTML 表格与公式渲染器注册各自 `ScrollHandle` 与 bounds。
+- `ScrollbarTheme` 取当前主题的 ink 与 background。
+- `Scrollbar::sticky_horizontal(&StickyViewport)` 由 `StickyViewport::finish_frame` 选出当前视口中可见面积最大的横向溢出宽块；只要宽块仍在视口内就常驻叠放在视口底部向上 `2px`，并用该宽块的水平边界（对齐编辑器内容/限制行宽）作为轨道范围与热区。外观与普通横向滚动条一致，不再使用特殊实心/ring 样式。`StickyViewport::enter()` / `current_sticky_viewport()` 上下文让表格、HTML 表格与公式渲染器注册各自 `ScrollHandle` 与 bounds。
 - 仅在可见性、宽度/透明度、长度或翻页动画运行时调用 `request_animation_frame`，静止隐藏时不空转重绘。
 
 ## 共享选中指示器
