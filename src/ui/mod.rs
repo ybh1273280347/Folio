@@ -16,7 +16,7 @@ pub use menu::{
 };
 pub(crate) use surface::PANEL_RADIUS;
 pub use surface::{
-    popover_card, scroll_with_bar, scrollbar_horizontal, scrollbar_vertical,
+    popover_card, scroll_with_bar, scrollbar_horizontal, scrollbar_theme, scrollbar_vertical,
     scrollbar_vertical_popover, tooltip,
 };
 pub use confirmation::confirmation_modal;

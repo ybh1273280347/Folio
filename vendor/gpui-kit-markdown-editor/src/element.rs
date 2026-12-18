@@ -1366,6 +1366,7 @@ pub(crate) fn block_role(node: &BlockNode) -> Option<(Role, Option<usize>)> {
 impl RenderOnce for BlockEditor {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let theme = gpui_kit::base::Theme::global(cx);
+        let scrollbar_theme = self.state.read(cx).scrollbar_theme();
         let sticky = self.state.read(cx).scroll_handle().map(|scroll| {
             let sticky = window
                 .use_keyed_state(
@@ -3339,7 +3340,8 @@ impl RenderOnce for BlockEditor {
             .when_some(sticky, |root, sticky| {
                 root.child(
                     FolioScrollbar::sticky_horizontal(&sticky)
-                        .id(("editor-sticky-hscroll", editor_entity_id)),
+                        .id(("editor-sticky-hscroll", editor_entity_id))
+                        .when_some(scrollbar_theme, |bar, theme| bar.theme(theme)),
                 )
             })
     }

@@ -652,6 +652,8 @@ pub struct BlockEditorState {
     search_cache: RefCell<Option<SearchCache>>,
     /// Scroll container to keep the caret in view (see `set_scroll_handle`).
     pub(crate) scroll_handle: Option<gpui::ScrollHandle>,
+    /// Host-projected palette for the sticky horizontal scrollbar.
+    pub(crate) scrollbar_theme: Option<folio_ui::ScrollbarTheme>,
     /// Unified critically-damped viewport glide (discrete wheel notches + caret/jump reveals).
     pub(crate) scroll_glide: RefCell<crate::support::ViewportGlide>,
     /// Set when the host or wheel handler already advanced `scroll_glide` before
@@ -844,6 +846,7 @@ impl BlockEditorState {
             a11y_leaves: RefCell::default(),
             search_cache: RefCell::default(),
             scroll_handle: Some(gpui::ScrollHandle::new()),
+            scrollbar_theme: None,
             scroll_glide: RefCell::default(),
             glide_stepped_this_frame: std::cell::Cell::new(false),
             reveal: Default::default(),
@@ -3254,6 +3257,15 @@ impl BlockEditorState {
     /// outside the container's visible area are culled either way.
     pub fn set_scroll_handle(&mut self, handle: gpui::ScrollHandle) {
         self.scroll_handle = Some(handle);
+    }
+
+    /// Projects the host palette onto the sticky horizontal scrollbar.
+    pub fn set_scrollbar_theme(&mut self, theme: folio_ui::ScrollbarTheme) {
+        self.scrollbar_theme = Some(theme);
+    }
+
+    pub fn scrollbar_theme(&self) -> Option<folio_ui::ScrollbarTheme> {
+        self.scrollbar_theme
     }
 
     /// Whether edits are blocked (navigation and selection still work).

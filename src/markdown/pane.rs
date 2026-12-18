@@ -1042,6 +1042,7 @@ impl MarkdownPane {
                 },
                 cx,
             );
+            editor.set_scrollbar_theme(crate::ui::scrollbar_theme());
             editor
         });
         let weak_pane = cx.weak_entity();

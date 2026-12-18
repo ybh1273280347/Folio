@@ -599,15 +599,20 @@ impl Element for Scrollbar {
         let scroll_active = idle_elapsed.is_some_and(|elapsed| elapsed < IDLE_HOLD);
         let visible_target = hovered || dragging || page_active || scroll_active || is_sticky;
         let opacity_now = inner.visibility.current;
-        let fade_duration = if visible_target {
-            STATE_TRANSITION.as_secs_f32() * 1000.0
+        let (opacity, visibility_running) = if is_sticky {
+            inner.visibility.snap(1.0);
+            (1.0, false)
         } else {
-            FADE_OUT.as_secs_f32() * 1000.0
+            let fade_duration = if visible_target {
+                STATE_TRANSITION.as_secs_f32() * 1000.0
+            } else {
+                FADE_OUT.as_secs_f32() * 1000.0
+            };
+            inner
+                .visibility
+                .set_target(if visible_target { 1.0 } else { 0.0 }, fade_duration, now);
+            inner.visibility.step(now)
         };
-        inner
-            .visibility
-            .set_target(if visible_target { 1.0 } else { 0.0 }, fade_duration, now);
-        let (opacity, visibility_running) = inner.visibility.step(now);
 
         let rest_width = THUMB_REST;
         let rest_track = if axis.is_horizontal() {
@@ -623,7 +628,11 @@ impl Element for Scrollbar {
             (rest_width, ALPHA_REST, rest_track)
         };
         let transitioning = opacity_now > 0.001 || visible_target || opacity > 0.001;
-        if transitioning {
+        if is_sticky {
+            inner.thumb_width.snap(target_width);
+            inner.thumb_alpha.snap(target_alpha);
+            inner.track_alpha.snap(target_track);
+        } else if transitioning {
             inner
                 .thumb_width
                 .set_target(target_width, STATE_TRANSITION.as_secs_f32() * 1000.0, now);
