@@ -22,7 +22,7 @@ flowchart LR
 | 需求 | 从哪里进入 | 该模块负责什么 |
 | --- | --- | --- |
 | 项目登记、空间切换与会话恢复 | [workspace/projects.rs](src/workspace/projects.rs) | 管理项目配置、当前空间和已保存的导航会话。切换前准备新目录和监听器，切换时协调文档、文件树和构建预览。 |
-| 文件格式、打开与保存 | [files.rs](src/files.rs)、[workspace/documents.rs](src/workspace/documents.rs)、[workspace/documents/](src/workspace/documents/) | `files` 定义固定的原生格式、LaTeX / 纯文本扩展名和高亮语言。普通页签、阅读分栏、改名与会话恢复使用同一分派规则。文本窗格共享缓冲，查看器随文件路径重新挂载。页面内部链接只把受支持目标交给 Folio，其余本地文件交给系统默认关联程序。 |
+| 文件格式、打开与保存 | [files.rs](src/files.rs)、[workspace/documents.rs](src/workspace/documents.rs)、[workspace/documents/](src/workspace/documents/) | `files` 是文件格式分类的唯一来源，统一提供 PDF、Markdown、Canvas、Base、Draw.io 和 TeX 判断，以及路径边界、读写和磁盘版本校验。普通页签、阅读分栏、改名与会话恢复使用同一分派规则。`DocumentBuffer` 是打开文档草稿、已保存版本、冲突和删除状态的唯一状态来源，Workspace 只协调磁盘写入和后续索引同步。文本窗格共享缓冲，查看器随文件路径重新挂载。页面内部链接只把受支持目标交给 Folio，其余本地文件交给系统默认关联程序。 |
 | 文件分类与读写 | [files.rs](src/files.rs) | 文件发现、可打开性、UTF-8 文档读写、磁盘版本校验和项目路径搬移匹配都由此提供。工作区和图谱共用可打开性判断。 |
 | 文件树、选区、筛选和回收站 | [workspace/file_tree.rs](src/workspace/file_tree.rs) | 管理目录索引、选区、折叠、搜索、拖放和回收站视图。文件操作成功后通知文档、项目和标签模块更新各自的记录。 |
 | 窗口布局、右侧面板和弹窗 | [workspace.rs](src/workspace.rs)、[workspace/panels.rs](src/workspace/panels.rs)、[workspace/dialogs.rs](src/workspace/dialogs.rs) | Workspace 组合各视图并协调专注模式。右侧面板管理功能中心、AI 和终端的切换及搜索焦点。确认弹窗保存待恢复的动作，选择后由原动作消费结果。 |
@@ -103,6 +103,7 @@ cargo test --locked --bin folio-gpui-prototype annotations::tests
 cargo test --locked --test fold_callouts
 cargo test --locked --bin folio-gpui-prototype appearance_tests
 cargo test --locked --bin folio-gpui-prototype char_count_tests
+cargo test --locked --bin folio-gpui-prototype workspace::documents::buffer
 cargo test --locked --bin folio-gpui-prototype canvas
 node --test resources/pi-host/test/canvas-tools.test.mjs
 node --test resources/pi-host/test/database-tools.test.mjs
@@ -113,7 +114,7 @@ node --test resources/pi-host/test/drawio-plugin.test.mjs
 
 ## 核心代码维护顺序
 
-以自有应用源码 `src/` 和 `resources/pi-host/` 为治理范围。按可独立验证的行为推进，每阶段迁完所替代实现的调用方，再删除旧入口。修改共享契约和调用方的工作合在同一阶段。契约稳定后，功能模块可以在各自的路径内并行修改。
+以自有应用源码 `src/` 和 `resources/pi-host/` 为治理范围。按可独立验证的行为推进，每阶段迁完所替代实现的调用方，再删除旧入口。修改共享契约和调用方的工作合在同一阶段。契约稳定后，功能模块可以在各自的路径内并行修改。文件格式判断必须经过 `files`，文档保存状态必须经过 `DocumentBuffer::apply_save`，禁止在 Workspace 或功能面板中重新按扩展名或版本字段实现同一规则。
 
 | 待收敛的边界 | 主要改动位置 | 验收行为 |
 | --- | --- | --- |
