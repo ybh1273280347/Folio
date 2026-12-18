@@ -6,6 +6,9 @@ use gpui_kit::{
     *,
 };
 
+/// Corner radius for the shared document and panel surfaces.
+pub(crate) const PANEL_RADIUS: f32 = 10.0;
+
 /// Floating popover card matching Folio's paper-chrome aesthetic:
 /// `10px` radius, `elevated_surface`, crisp `1px card_border`, and tight dual-layer shadow.
 pub fn popover_card(id: impl Into<ElementId>) -> Stateful<Div> {

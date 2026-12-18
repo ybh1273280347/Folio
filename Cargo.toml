@@ -49,6 +49,9 @@ windows = { version = "0.62.2", features = ["Win32_Foundation", "Win32_Networkin
 webview2-com = "0.39"
 windows-core = "0.62"
 
+[dev-dependencies]
+syn = { version = "2", features = ["full", "visit"] }
+
 [profile.release]
 strip = true
 opt-level = 2

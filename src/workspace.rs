@@ -31,7 +31,7 @@ use crate::{
     model::{AppSettings, Engine, Project, TERMINAL_PANEL_WIDTH, WorkspaceLocation},
 };
 use crate::ui::{
-    FolioContextMenuExt, FolioDropdownMenuExt, FolioMenuItem, SharedSelectionIndicator, SPACING,
+    FolioContextMenuExt, FolioDropdownMenuExt, FolioMenuItem, PANEL_RADIUS, SharedSelectionIndicator, SPACING,
 };
 use gpui_kit::{
     assets::IconName,
@@ -77,7 +77,6 @@ actions!(
 const BORDER: u32 = 0xe8e7e3;
 const MUTED: u32 = 0x787774;
 pub(super) const RAIL_WIDTH: f32 = 44.0;
-pub(crate) const CANVAS_RADIUS: f32 = 10.0;
 const SIDEBAR_MIN_WIDTH: f32 = 170.0;
 const SIDEBAR_MAX_WIDTH: f32 = 520.0;
 const SIDEBAR_COLLAPSE_THRESHOLD: f32 = 110.0;
@@ -1261,7 +1260,7 @@ impl Render for Workspace {
                 .min_h_0()
                 .bg(gpui_kit::rgb(palette.surface))
                 .when(!zen_mode, |card| {
-                    card.rounded(px(CANVAS_RADIUS))
+                    card.rounded(px(PANEL_RADIUS))
                         .overflow_hidden()
                         .shadow(vec![
                             BoxShadow::new(
@@ -1278,7 +1277,7 @@ impl Render for Workspace {
                         div()
                             .absolute()
                             .inset_0()
-                            .rounded(px(CANVAS_RADIUS))
+                            .rounded(px(PANEL_RADIUS))
                             .border_1()
                             .border_color(gpui_kit::rgb(palette.border)),
                     )
@@ -2114,7 +2113,7 @@ impl Render for Workspace {
                                             .min_w_0()
                                             .min_h_0()
                                             .bg(peek_bg)
-                                            .rounded(px(CANVAS_RADIUS))
+                                            .rounded(px(PANEL_RADIUS))
                                             .border_1()
                                             .border_color(peek_border)
                                             .overflow_hidden()

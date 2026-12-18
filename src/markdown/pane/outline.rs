@@ -1053,7 +1053,7 @@ pub(super) fn render_peek(
                     .min_w_0()
                     .min_h_0()
                     .bg(peek_bg)
-                    .rounded(px(crate::workspace::CANVAS_RADIUS))
+                    .rounded(px(crate::ui::PANEL_RADIUS))
                     .border_1()
                     .border_color(peek_border)
                     .overflow_hidden()

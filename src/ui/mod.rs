@@ -14,6 +14,7 @@ pub use menu::{
     FolioContextMenuExt, FolioDropdownMenuExt, FolioMenu, FolioMenuItem,
     has_open_context_menu, populate_editor_context_menu,
 };
+pub(crate) use surface::PANEL_RADIUS;
 pub use surface::{popover_card, scrollbar_vertical, tooltip};
 pub use confirmation::confirmation_modal;
 
