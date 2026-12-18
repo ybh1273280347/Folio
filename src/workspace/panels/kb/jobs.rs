@@ -3,10 +3,10 @@
 use super::{KbPanelState, PdfOcrPhase, Workspace};
 use crate::rag::{
     DirtyDocument, RagError,
-    client::EmbeddingClient,
     collect_eligible_paths,
     ocr::{self, OcrProgressEvent},
-    pipeline::{KbSearchCache, SyncOptions, sync_project},
+    pipeline::KbSearchCache,
+    project_index::{LibrarySnapshot, ProjectIndex, ReindexOptions, search_library},
     store::{self, PdfLibraryItem, RagStore, StoreStats},
 };
 use gpui_kit::{AppContext, Context, RenderImage, Window};
@@ -28,14 +28,12 @@ enum OcrRunnerEvent {
     Progress(OcrProgressEvent),
     ItemDone {
         rel_path: String,
-        stats: Option<StoreStats>,
-        pdf_items: Option<Vec<PdfLibraryItem>>,
+        snapshot: Option<LibrarySnapshot>,
     },
     ItemFailed {
         rel_path: String,
         message: String,
-        stats: Option<StoreStats>,
-        pdf_items: Option<Vec<PdfLibraryItem>>,
+        snapshot: Option<LibrarySnapshot>,
     },
     ItemCancelled {
         rel_path: String,
@@ -257,6 +255,7 @@ impl Workspace {
 
     pub(in crate::workspace) fn reset_rag_sync_on_project_switch(&mut self, cx: &mut Context<Self>) {
         self.cancel_rag_sync();
+        self.tool_requests.cancel_rag_requests();
         self.right_panel.kb.reset_for_project();
         self.right_panel.kb.ignored_pdf_hashes.clear();
         let Some((_, root)) = self.active_rag_root() else {
@@ -323,16 +322,8 @@ impl Workspace {
             return;
         }
 
-        let root_bg = root.clone();
         let task = cx.background_spawn(async move {
-            let snapshot = RagStore::open(&db_path, &config.embed_model, config.embed_dim)
-                .and_then(|store| {
-                    let stats = store.stats()?;
-                    let mut items = store.pdf_library_items()?;
-                    ocr::hydrate_pdf_library_items(&root_bg, &mut items);
-                    Ok((stats, items))
-                })
-                .ok();
+            let snapshot = ProjectIndex::open(&root, &config).and_then(|index| index.snapshot()).ok();
             (snapshot, accurate_configured)
         });
 
@@ -433,7 +424,6 @@ impl Workspace {
         self.rag_sync.pending_deadline = None;
         self.cancel_in_flight_sync();
 
-        let db_path = RagStore::project_path(&root);
         let config = self.settings.rag.clone();
         let accurate_configured = !ocr::resolve_ocr_token(&config).is_empty();
         self.right_panel.kb.accurate_configured = accurate_configured;
@@ -446,28 +436,13 @@ impl Workspace {
         cx.notify();
 
         let task = cx.background_spawn(async move {
-            let embed_client = EmbeddingClient::from_config(&config).ok();
-            let mut store = RagStore::open(&db_path, &config.embed_model, config.embed_dim)
-                .map_err(|e| RagError::new("store_error", e))?;
-            let _report = sync_project(
-                &root,
+            let mut index = ProjectIndex::open(&root, &config)?;
+            index.reindex(
                 &eligible_paths,
-                &mut store,
-                SyncOptions {
-                    config: &config,
-                    embed_client: embed_client.as_ref(),
-                    force_rebuild,
-                    accurate_mode,
-                    accurate_paths: &accurate_paths,
-                },
+                ReindexOptions { force_rebuild, accurate_mode, accurate_paths: &accurate_paths },
                 &cancelled,
             )?;
-            let stats = store.stats().map_err(|e| RagError::new("store_error", e))?;
-            let mut items = store
-                .pdf_library_items()
-                .map_err(|e| RagError::new("store_error", e))?;
-            ocr::hydrate_pdf_library_items(&root, &mut items);
-            Ok::<_, RagError>((stats, items))
+            index.snapshot()
         });
 
         cx.spawn(async move |this, cx| {
@@ -559,7 +534,6 @@ impl Workspace {
             queue.iter().map(|(path, _, _)| (path.clone(), PdfOcrPhase::Queued)),
         );
 
-        let db_path = RagStore::project_path(&root);
         let global_cancel = Arc::new(AtomicBool::new(false));
         let global_cancel_worker = global_cancel.clone();
         let (tx, rx) = mpsc::channel();
@@ -573,8 +547,7 @@ impl Workspace {
         cx.notify();
 
         std::thread::spawn(move || {
-            let Ok(mut store) = RagStore::open(&db_path, &config.embed_model, config.embed_dim)
-            else {
+            let Ok(mut index) = ProjectIndex::open(&root, &config) else {
                 let _ = tx.send(OcrRunnerEvent::BatchFinished {
                     project_key: project_key_worker,
                 });
@@ -589,10 +562,7 @@ impl Workspace {
                     continue;
                 }
 
-                let outcome = ocr::process_single_pdf_with_progress(
-                    &root,
-                    &mut store,
-                    &config,
+                let outcome = index.upgrade_pdf(
                     &rel_path,
                     &hash,
                     fill_missing_only,
@@ -604,31 +574,19 @@ impl Workspace {
 
                 match outcome {
                     Ok(()) => {
-                        let stats = store.stats().ok();
-                        let pdf_items = store.pdf_library_items().ok().map(|mut items| {
-                            ocr::hydrate_pdf_library_items(&root, &mut items);
-                            items
-                        });
                         let _ = tx.send(OcrRunnerEvent::ItemDone {
                             rel_path,
-                            stats,
-                            pdf_items,
+                            snapshot: index.snapshot().ok(),
                         });
                     }
                     Err(err) if err.code == "cancelled" => {
                         let _ = tx.send(OcrRunnerEvent::ItemCancelled { rel_path });
                     }
                     Err(err) => {
-                        let stats = store.stats().ok();
-                        let pdf_items = store.pdf_library_items().ok().map(|mut items| {
-                            ocr::hydrate_pdf_library_items(&root, &mut items);
-                            items
-                        });
                         let _ = tx.send(OcrRunnerEvent::ItemFailed {
                             rel_path,
                             message: err.message,
-                            stats,
-                            pdf_items,
+                            snapshot: index.snapshot().ok(),
                         });
                     }
                 }
@@ -736,11 +694,7 @@ impl Workspace {
         let dirty_docs = self.dirty_rag_documents(cx);
         let mut cache = self.rag_sync.kb_search_cache.clone();
         let task = cx.background_spawn(async move {
-            let store =
-                RagStore::open_readonly_for_search(&db_path, &config.embed_model, config.embed_dim)
-                    .map_err(|e| RagError::new("store_error", e))?;
-            let buckets = cache.search(&store, query, dirty_docs)
-                .map_err(|e| RagError::new("store_error", e))?;
+            let buckets = search_library(&root, &config, &mut cache, query, dirty_docs)?;
             Ok::<_, RagError>((buckets, cache))
         });
 
@@ -837,32 +791,23 @@ impl Workspace {
                         },
                     );
                 }
-                OcrRunnerEvent::ItemDone {
-                    rel_path,
-                    stats,
-                    pdf_items,
-                } => {
+                OcrRunnerEvent::ItemDone { rel_path, snapshot } => {
                     self.right_panel.kb.ocr_progress.remove(&rel_path);
                     self.right_panel.kb.selected_pdfs.remove(&rel_path);
-                    if let (Some(stats), Some(items)) = (stats, pdf_items) {
+                    if let Some((stats, items)) = snapshot {
                         let live = self.live_project_paths();
                         self.right_panel.kb.apply_snapshot(stats, items);
                         self.right_panel.kb.prune_missing_paths(&live);
                     }
                     self.schedule_rag_sync();
                 }
-                OcrRunnerEvent::ItemFailed {
-                    rel_path,
-                    message,
-                    stats,
-                    pdf_items,
-                } => {
+                OcrRunnerEvent::ItemFailed { rel_path, message, snapshot } => {
                     self.right_panel.kb.ocr_progress.remove(&rel_path);
                     let live = self.live_project_paths();
                     if live.contains(&rel_path) {
                         self.report(message, cx);
                     }
-                    if let (Some(stats), Some(items)) = (stats, pdf_items) {
+                    if let Some((stats, items)) = snapshot {
                         self.right_panel.kb.apply_snapshot(stats, items);
                         self.right_panel.kb.prune_missing_paths(&live);
                     }

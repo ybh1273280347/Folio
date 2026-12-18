@@ -19,7 +19,7 @@ use std::{
     collections::{BTreeSet, HashMap},
     io,
     path::PathBuf,
-    sync::{Arc, atomic::AtomicBool},
+    sync::{Arc, atomic::{AtomicBool, Ordering}},
 };
 
 struct ToolProject<'a> {
@@ -72,6 +72,21 @@ pub(super) struct ToolRequests {
 }
 
 impl ToolRequests {
+    /// Keep switched-away requests registered until their originating session receives cancellation.
+    pub(super) fn cancel_rag_requests(&self) {
+        for request in self.rag_requests.values() {
+            request.store(true, Ordering::Relaxed);
+        }
+    }
+
+    fn finish_rag_request(&mut self, id: &str, token: &Arc<AtomicBool>) -> bool {
+        if !self.rag_requests.get(id).is_some_and(|active| Arc::ptr_eq(active, token)) {
+            return false;
+        }
+        self.rag_requests.remove(id);
+        true
+    }
+
     pub(super) fn clear_tag_proposals(&mut self) {
         self.tag_proposals.clear();
     }
@@ -119,7 +134,24 @@ impl Workspace {
 
 #[cfg(test)]
 mod tests {
-    use super::{Project, ToolProject, ToolProjectError};
+    use super::{Project, ToolProject, ToolProjectError, ToolRequests};
+    use std::sync::{Arc, atomic::{AtomicBool, Ordering}};
+
+    #[test]
+    fn rag_project_switch_cancels_pending_work_and_old_completions_cannot_retire_new_work() {
+        let mut requests = ToolRequests::default();
+        let former = Arc::new(AtomicBool::new(false));
+        requests.rag_requests.insert("request".into(), former.clone());
+        requests.cancel_rag_requests();
+        assert!(former.load(Ordering::Relaxed));
+        assert!(requests.finish_rag_request("request", &former));
+
+        let current = Arc::new(AtomicBool::new(false));
+        requests.rag_requests.insert("request".into(), current.clone());
+        assert!(!requests.finish_rag_request("request", &former));
+        assert!(!current.load(Ordering::Relaxed));
+        assert!(requests.finish_rag_request("request", &current));
+    }
 
     #[test]
     fn tool_context_rejects_the_session_key_after_a_project_switch() {
