@@ -134,6 +134,10 @@ pub fn is_drawio(path: &Path) -> bool {
     document_kind(path) == Some(FileKind::Drawio)
 }
 
+pub(crate) fn is_pdf(path: &Path) -> bool {
+    document_kind(path) == Some(FileKind::Pdf)
+}
+
 pub(crate) fn is_markdown(path: &str) -> bool {
     document_kind(Path::new(path)) == Some(FileKind::Markdown)
 }

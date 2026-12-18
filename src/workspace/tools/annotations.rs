@@ -181,7 +181,7 @@ impl Workspace {
         };
         let path = self.annotation_path(request, &path)?;
         let mut items = annotations::try_load_annotations(&path)?;
-        let pdf = path.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("pdf"));
+        let pdf = files::is_pdf(&path);
         let index = items.iter().position(|item| item.id == id && (!pdf || !item.comment.is_empty()))
             .ok_or_else(|| Failure::new("annotation_not_found", crate::i18n::tags::ERR_ANN_ID_NOT_FOUND.get()))?;
         let mut updated = items[index].clone();

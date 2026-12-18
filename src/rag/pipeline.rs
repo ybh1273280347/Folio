@@ -371,7 +371,7 @@ fn sync_annotations(
     let mut sidecars = BTreeSet::new();
     for path in eligible_paths {
         let dir = path.rsplit_once('/').map_or("", |(parent, _)| parent);
-        let pdf = Path::new(path).extension().is_some_and(|ext| ext.eq_ignore_ascii_case("pdf"));
+        let pdf = crate::files::is_pdf(Path::new(path));
         let sidecar = crate::annotations::annotations_store_path(&root.join(path));
         sidecars.insert((dir, sidecar, pdf));
     }
@@ -401,7 +401,7 @@ fn sync_annotations(
 
         let mut grouped: BTreeMap<String, Vec<AnnotationItem>> = BTreeMap::new();
         for item in items {
-            let item_is_pdf = Path::new(&item.file).extension().is_some_and(|ext| ext.eq_ignore_ascii_case("pdf"));
+        let item_is_pdf = crate::files::is_pdf(Path::new(&item.file));
             if item_is_pdf != pdf || pdf && item.comment.is_empty() {
                 continue;
             }

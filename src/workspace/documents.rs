@@ -1669,7 +1669,7 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) -> Result<(), Failure> {
         let mut items = annotations::try_load_annotations(path)?;
-        let pdf = path.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("pdf"));
+        let pdf = files::is_pdf(path);
         let item = if pdf {
             annotations::delete_pdf_note(&mut items, id)?;
             None
@@ -1681,7 +1681,7 @@ impl Workspace {
         };
         let mut markdown_saved = false;
         if let Some(item) = item
-            && path.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("md"))
+            && files::is_markdown(&path.to_string_lossy())
         {
             if let Some((key, _)) = self.documents.open_buffer_at(path) {
                 self.flush_markdown_pane(&key.to_owned(), cx);
