@@ -107,8 +107,8 @@ impl Workspace {
         let Some(project) = self.projects.directory() else {
             return Ok(Vec::new());
         };
-        let root = Path::new(&project.folder);
-        let mut by_key: BTreeMap<_, _> = store::load_project_schemas(root)?.into_iter()
+        let root = project.root_path();
+        let mut by_key: BTreeMap<_, _> = store::load_project_schemas(&root)?.into_iter()
             .map(|schema| (schema.key.clone(), schema)).collect();
         let mut newly_seeded = Vec::new();
         let base_files: Vec<String> = self
@@ -138,7 +138,7 @@ impl Workspace {
                 }
             }
         }
-        store::upsert_project_schemas(root, &newly_seeded)?;
+        store::upsert_project_schemas(&root, &newly_seeded)?;
         Ok(by_key.into_values().collect())
     }
 
@@ -152,7 +152,7 @@ impl Workspace {
             return;
         }
         if let Some(project) = self.projects.directory()
-            && let Err(error) = store::upsert_project_schemas(Path::new(&project.folder), std::slice::from_ref(&schema))
+            && let Err(error) = store::upsert_project_schemas(&project.root_path(), std::slice::from_ref(&schema))
         {
             self.report(error, cx);
             return;
@@ -211,10 +211,10 @@ impl Workspace {
             .collect();
         let tags = self.tags.snapshot();
         if let Some(project) = self.projects.directory() {
-            let root = Path::new(&project.folder);
+            let root = project.root_path();
             return store::scan_workspace(
-                root,
-                &storage::project_metadata_path(root),
+                &root,
+                &storage::project_metadata_path(&root),
                 self.tree.files(),
                 &live_drafts,
                 tags,
@@ -252,7 +252,7 @@ impl Workspace {
         let scope_label = crate::i18n::database::instant_folder_scope(normalized_folder.as_deref());
 
         let saved = self.projects.directory()
-            .map_or(Ok(None), |project| store::load_instant_view(Path::new(&project.folder), &scope_key));
+            .map_or(Ok(None), |project| store::load_instant_view(&project.root_path(), &scope_key));
         let doc = match saved {
             Ok(doc) => doc.unwrap_or_else(|| BaseDocument::default_for_folder(normalized_folder.as_deref())),
             Err(error) => {
@@ -369,7 +369,7 @@ impl Workspace {
             }
             DatabaseEvent::InstantDocumentChanged { scope_key, json } => {
                 if let Some(project) = self.projects.directory()
-                    && let Err(error) = store::save_instant_view(Path::new(&project.folder), scope_key, json)
+                    && let Err(error) = store::save_instant_view(&project.root_path(), scope_key, json)
                 {
                     self.report(error, cx);
                 }
@@ -751,7 +751,7 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         let db = match self.projects.directory() {
-            Some(project) => Ok(storage::project_metadata_path(Path::new(&project.folder))),
+            Some(project) => Ok(storage::project_metadata_path(&project.root_path())),
             None => storage::loose_metadata_path().map_err(|error| error.to_string()),
         };
         if let Err(error) = db.and_then(|db| store::relocate_paths(&db, moves, is_folder)) {

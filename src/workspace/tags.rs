@@ -154,7 +154,7 @@ fn tag_control(id: impl Into<ElementId>, icon: IconName, title: &'static str) ->
 impl Workspace {
     pub(super) fn tag_store(&self) -> io::Result<Store> {
         match self.projects.directory() {
-            Some(project) => Ok(Store::project(Path::new(&project.folder))),
+            Some(project) => Ok(Store::project(&project.root_path())),
             None => Store::loose(),
         }
     }

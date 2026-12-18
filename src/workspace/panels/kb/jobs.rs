@@ -91,7 +91,7 @@ impl Workspace {
 
     fn active_rag_root(&self) -> Option<(String, PathBuf)> {
         let project = self.projects.directory()?;
-        let root = dunce::canonicalize(&project.folder).ok()?;
+        let root = dunce::canonicalize(project.root_path()).ok()?;
         let key = crate::ai::canonical_project_key(&root);
         Some((key, root))
     }

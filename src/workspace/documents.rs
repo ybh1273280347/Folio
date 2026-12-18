@@ -1038,7 +1038,7 @@ impl Workspace {
         let Some(project) = self.projects.directory() else {
             return;
         };
-        let Ok(canonical_root) = dunce::canonicalize(&project.folder) else {
+        let Ok(canonical_root) = dunce::canonicalize(project.root_path()) else {
             return;
         };
         let clean = rel_path.strip_suffix("#annotations").unwrap_or(rel_path);
@@ -1315,7 +1315,7 @@ impl Workspace {
                 CanvasEvent::DropExcerpt { drag, world_pos } => {
                     let mut anchor = drag.anchor.clone();
                     let rel_path = if let Some(project) = app.projects.directory()
-                        && let Ok(root) = dunce::canonicalize(&project.folder)
+                        && let Ok(root) = dunce::canonicalize(project.root_path())
                         && let Ok(canon_src) = dunce::canonicalize(&drag.source_full_path)
                         && let Ok(rel) = canon_src.strip_prefix(&root)
                     {
@@ -1656,7 +1656,7 @@ impl Workspace {
         if let Some(key) = open_key {
             self.sync_markdown_links_from_text(key, text, cx);
         } else if let Some(project) = self.projects.directory()
-            && let Ok(canon_root) = dunce::canonicalize(&project.folder)
+            && let Ok(canon_root) = dunce::canonicalize(project.root_path())
             && let Ok(rel) = path.strip_prefix(&canon_root)
         {
             let rel_key = rel.to_string_lossy().replace('\\', "/");
@@ -1991,7 +1991,7 @@ impl Workspace {
     }
     pub(super) fn reload_disk(&mut self, path: &str, window: &mut Window, cx: &mut Context<Self>) {
         let disk = if let Some(project) = self.projects.directory() {
-            files::read_document(Path::new(&project.folder), path)
+            files::read_document(&project.root_path(), path)
         } else {
             files::read_document_at(&self.documents.open[path].path)
         };

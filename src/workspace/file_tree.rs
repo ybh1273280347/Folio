@@ -602,8 +602,8 @@ impl Workspace {
         let Some(project) = self.projects.directory() else {
             return Ok(());
         };
-        let root = Path::new(&project.folder);
-        let destination = files::project_path(root, if folder.is_empty() { "." } else { folder })?;
+        let root = project.root_path();
+        let destination = files::project_path(&root, if folder.is_empty() { "." } else { folder })?;
         let mut names = BTreeSet::new();
         let mut copies = Vec::with_capacity(paths.len());
         // Check the whole selection before copying so a name conflict rejects the batch.
@@ -1073,13 +1073,13 @@ impl Workspace {
             }
         }
         let project = self.projects.directory().expect("files have a project").clone();
-        let root = Path::new(&project.folder);
+        let root = project.root_path();
         self.cancel_in_flight_sync();
         let mut deleted = Vec::new();
         let mut failed = false;
         let batch = uuid::Uuid::new_v4().to_string();
         for path in paths {
-            let result = crate::trash::put(&project.id, root, &path, &batch, project.main_file == path);
+            let result = crate::trash::put(&project.id, &root, &path, &batch, project.main_file == path);
             let entry = match result {
                 Ok(entry) => entry,
                 Err(error) => {

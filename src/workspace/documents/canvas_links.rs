@@ -47,10 +47,10 @@ impl Workspace {
         let Some(project) = self.projects.directory() else {
             return Ok(());
         };
-        let root = Path::new(&project.folder);
-        let db_path = storage::project_metadata_path(root);
+        let root = project.root_path();
+        let db_path = storage::project_metadata_path(&root);
         for file in self.tree.files().iter().filter(|f| f.kind == FileKind::Canvas) {
-            match files::read_document(root, &file.path) {
+            match files::read_document(&root, &file.path) {
                 Ok(disk) => match CanvasDocument::from_json_str(&disk.text) {
                     Ok(doc) => canvas_index::sync_canvas_links(&db_path, &file.path, &doc)?,
                     Err(_) => canvas_index::remove_canvas_links(&db_path, &file.path)?,
@@ -251,7 +251,7 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         let rel_pdf = if let Some(project) = self.projects.directory()
-            && let Ok(root) = dunce::canonicalize(&project.folder)
+            && let Ok(root) = dunce::canonicalize(project.root_path())
             && let Ok(canon_pdf) = dunce::canonicalize(pdf_full_path)
             && let Ok(rel) = canon_pdf.strip_prefix(&root)
         {

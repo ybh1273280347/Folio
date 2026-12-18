@@ -238,7 +238,7 @@ impl Projects {
 impl Workspace {
     pub(super) fn metadata_db_path(&self) -> Option<PathBuf> {
         match self.projects.directory() {
-            Some(project) => Some(storage::project_metadata_path(Path::new(&project.folder))),
+            Some(project) => Some(storage::project_metadata_path(&project.root_path())),
             None => storage::loose_metadata_path().ok(),
         }
     }
@@ -368,11 +368,11 @@ impl Workspace {
             self.projects.config.projects.iter().find(|project| project.id == id)
                 .expect("selected project exists").clone()
         };
-        let root = Path::new(&project.folder);
+        let root = project.root_path();
         // Keep the active project's documents and watcher usable until the new root
         // has a working watcher and a complete directory listing.
-        let watcher = DocumentWatch::new(Some(root))?;
-        let (files, folders) = files::list_project(root)?;
+        let watcher = DocumentWatch::new(Some(&root))?;
+        let (files, folders) = files::list_project(&root)?;
         let previous_pdf = storage::data_directory()?
             .join("builds")
             .join(&project.id)
@@ -563,7 +563,7 @@ impl Workspace {
         let mut default_space_files = Vec::new();
         let mut default_files = Vec::new();
         let project_root = self.projects.directory()
-            .map(|project| dunce::canonicalize(&project.folder));
+            .map(|project| dunce::canonicalize(project.root_path()));
         for path in paths {
             if !files::is_relevant(&path) {
                 self.report(
