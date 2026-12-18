@@ -122,7 +122,7 @@ fn validate_relative_path(raw: &str) -> Result<PathBuf, Failure> {
             "路径必须是当前项目内的相对路径。",
         ));
     }
-    if !crate::files::is_drawio(path) {
+    if !files::is_drawio_xml(path) {
         return Err(Failure::new(
             "unsupported_format",
             "AI Draw.io 工具首期只支持 .drawio 文件。",
@@ -204,13 +204,14 @@ mod tests {
     #[test]
     fn create_read_and_update_keep_native_drawio_xml_on_disk() {
         let root = tempfile::tempdir().unwrap();
+        let name = "diagram.DRAWIO";
         let original = "<mxfile><diagram id=\"one\"/></mxfile>";
         let replacement = "<mxfile><diagram id=\"two\"/></mxfile>";
 
         assert_eq!(
             execute(
                 root.path(),
-                request(Operation::Create, "diagram.drawio", Some(original))
+                request(Operation::Create, name, Some(original))
             )
             .unwrap()["status"],
             "ok"
@@ -218,7 +219,7 @@ mod tests {
         assert_eq!(
             execute(
                 root.path(),
-                request(Operation::Read, "diagram.drawio", None)
+                request(Operation::Read, name, None)
             )
             .unwrap()["xml"],
             original
@@ -226,13 +227,13 @@ mod tests {
         assert_eq!(
             execute(
                 root.path(),
-                request(Operation::Update, "diagram.drawio", Some(replacement))
+                request(Operation::Update, name, Some(replacement))
             )
             .unwrap()["status"],
             "ok"
         );
         assert_eq!(
-            fs::read_to_string(root.path().join("diagram.drawio")).unwrap(),
+            fs::read_to_string(root.path().join(name)).unwrap(),
             replacement
         );
     }
@@ -264,7 +265,7 @@ mod tests {
     }
 
     #[test]
-    fn update_rejects_paths_outside_the_project_and_non_drawio_files() {
+    fn file_operations_reject_paths_outside_the_project_and_svg_containers() {
         let root = tempfile::tempdir().unwrap();
 
         assert_eq!(
@@ -276,14 +277,24 @@ mod tests {
             .code,
             "outside_project"
         );
+        let name = "diagram.drawio.svg";
+        let path = root.path().join(name);
         assert_eq!(
-            execute(
-                root.path(),
-                request(Operation::Create, "diagram.drawio.svg", Some("<mxfile/>"))
-            )
-            .unwrap_err()
-            .code,
+            execute(root.path(), request(Operation::Create, name, Some("<mxfile/>")))
+                .unwrap_err()
+                .code,
             "unsupported_format"
         );
+        assert!(!path.exists());
+
+        let original = "<svg xmlns=\"http://www.w3.org/2000/svg\"/>";
+        fs::write(&path, original).unwrap();
+        assert_eq!(
+            execute(root.path(), request(Operation::Update, name, Some("<mxfile/>")))
+                .unwrap_err()
+                .code,
+            "unsupported_format"
+        );
+        assert_eq!(fs::read_to_string(path).unwrap(), original);
     }
 }

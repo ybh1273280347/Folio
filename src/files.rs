@@ -57,6 +57,7 @@ const SOURCE_FORMATS: &[(&str, &[&str])] = &[
 ];
 
 const SPECIAL_TEXT_FILENAMES: &[&str] = &[".latexmkrc"];
+const DRAWIO_XML_EXTENSION: &str = "drawio";
 
 const DOCUMENT_FORMATS: &[(FileKind, &[&str])] = &[
     (FileKind::Markdown, &["md"]),
@@ -64,7 +65,7 @@ const DOCUMENT_FORMATS: &[(FileKind, &[&str])] = &[
     (FileKind::Base, &["base"]),
     (FileKind::Pdf, &["pdf"]),
     (FileKind::Html, &["html", "htm"]),
-    (FileKind::Drawio, &["drawio"]),
+    (FileKind::Drawio, &[DRAWIO_XML_EXTENSION]),
     (FileKind::Image, &["png", "jpg", "jpeg", "webp", "gif", "svg"]),
 ];
 
@@ -132,6 +133,12 @@ fn hex_digit(byte: u8) -> Option<u8> {
 
 pub fn is_drawio(path: &Path) -> bool {
     document_kind(path) == Some(FileKind::Drawio)
+}
+
+/// Native Draw.io XML files, excluding SVG containers that require a different writer.
+pub(crate) fn is_drawio_xml(path: &Path) -> bool {
+    path.extension()
+        .is_some_and(|extension| extension.eq_ignore_ascii_case(DRAWIO_XML_EXTENSION))
 }
 
 pub(crate) fn is_pdf(path: &Path) -> bool {
