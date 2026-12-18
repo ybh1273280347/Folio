@@ -958,6 +958,13 @@ mod tests {
     }
 
     #[test]
+    fn tex_classifier_matches_case_insensitive_tex_sources_only() {
+        assert!(is_tex(Path::new("chapters/Main.TEX")));
+        assert!(!is_tex(Path::new("chapters/notes.md")));
+        assert!(!is_tex(Path::new("chapters/Main.ltx")));
+    }
+
+    #[test]
     fn read_document_rejects_binary_and_oversized_files() {
         let temp = tempdir().unwrap();
         let binary = temp.path().join("fake.ts");
