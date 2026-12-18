@@ -236,6 +236,12 @@ impl Projects {
 }
 
 impl Workspace {
+    pub(in crate::workspace) fn canonical_project_root(&self) -> Option<PathBuf> {
+        self.projects
+            .directory()
+            .and_then(|project| dunce::canonicalize(project.root_path()).ok())
+    }
+
     pub(super) fn metadata_db_path(&self) -> Option<PathBuf> {
         match self.projects.directory() {
             Some(project) => Some(storage::project_metadata_path(&project.root_path())),
@@ -562,8 +568,7 @@ impl Workspace {
         let mut project_files = Vec::new();
         let mut default_space_files = Vec::new();
         let mut default_files = Vec::new();
-        let project_root = self.projects.directory()
-            .map(|project| dunce::canonicalize(project.root_path()));
+        let project_root = self.canonical_project_root();
         for path in paths {
             if !files::is_relevant(&path) {
                 self.report(
@@ -572,7 +577,7 @@ impl Workspace {
                 );
                 return;
             }
-            if let Some(Ok(root)) = &project_root
+            if let Some(root) = &project_root
                 && let Ok(relative) = path.strip_prefix(root)
             {
                 let relative = relative.to_string_lossy().replace('\\', "/");

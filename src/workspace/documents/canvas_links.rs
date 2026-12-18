@@ -250,8 +250,7 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let rel_pdf = if let Some(project) = self.projects.directory()
-            && let Ok(root) = dunce::canonicalize(project.root_path())
+        let rel_pdf = if let Some(root) = self.canonical_project_root()
             && let Ok(canon_pdf) = dunce::canonicalize(pdf_full_path)
             && let Ok(rel) = canon_pdf.strip_prefix(&root)
         {

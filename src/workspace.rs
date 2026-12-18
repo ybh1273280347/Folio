@@ -724,8 +724,7 @@ impl Workspace {
             self.open_local_externally(&resolved, None, cx);
             return;
         }
-        if let Some(project) = self.projects.directory()
-            && let Ok(canonical_root) = dunce::canonicalize(project.root_path())
+        if let Some(canonical_root) = self.canonical_project_root()
             && let Ok(relative) = resolved.strip_prefix(&canonical_root)
         {
             let key = relative.to_string_lossy().replace('\\', "/");

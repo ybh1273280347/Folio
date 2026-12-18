@@ -1035,10 +1035,7 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(project) = self.projects.directory() else {
-            return;
-        };
-        let Ok(canonical_root) = dunce::canonicalize(project.root_path()) else {
+        let Some(canonical_root) = self.canonical_project_root() else {
             return;
         };
         let clean = rel_path.strip_suffix("#annotations").unwrap_or(rel_path);
@@ -1314,8 +1311,7 @@ impl Workspace {
                 }
                 CanvasEvent::DropExcerpt { drag, world_pos } => {
                     let mut anchor = drag.anchor.clone();
-                    let rel_path = if let Some(project) = app.projects.directory()
-                        && let Ok(root) = dunce::canonicalize(project.root_path())
+                    let rel_path = if let Some(root) = app.canonical_project_root()
                         && let Ok(canon_src) = dunce::canonicalize(&drag.source_full_path)
                         && let Ok(rel) = canon_src.strip_prefix(&root)
                     {
@@ -1655,8 +1651,7 @@ impl Workspace {
         }
         if let Some(key) = open_key {
             self.sync_markdown_links_from_text(key, text, cx);
-        } else if let Some(project) = self.projects.directory()
-            && let Ok(canon_root) = dunce::canonicalize(project.root_path())
+        } else if let Some(canon_root) = self.canonical_project_root()
             && let Ok(rel) = path.strip_prefix(&canon_root)
         {
             let rel_key = rel.to_string_lossy().replace('\\', "/");
