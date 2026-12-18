@@ -643,15 +643,9 @@ pub struct MarkdownPane {
     link_preview_cache: RefCell<Option<link_popover::LinkPreviewCache>>,
     pending_visual_jump: Option<PendingVisualJump>,
     // Inline search state
-    search_open: bool,
-    search_replace_open: bool,
-    search_case_sensitive: bool,
-    search_whole_word: bool,
+    search: search::SearchState,
     search_input: Entity<InputState>,
     replace_input: Entity<InputState>,
-    search_occurrence: usize,
-    search_match_index: usize,
-    search_match_total: usize,
     // Left gutter block handle & menu
     mouse_pos: Option<Point<Pixels>>,
     hovered_block_id: Option<BlockId>,
@@ -1669,15 +1663,9 @@ impl MarkdownPane {
             link_preview_scroll: ScrollHandle::new(),
             link_preview_cache: RefCell::new(None),
             pending_visual_jump: None,
-            search_open: false,
-            search_replace_open: false,
-            search_case_sensitive: false,
-            search_whole_word: false,
+            search: search::SearchState::default(),
             search_input,
             replace_input,
-            search_occurrence: 0,
-            search_match_index: 0,
-            search_match_total: 0,
             mouse_pos: None,
             hovered_block_id: None,
             block_menu_for: None,
@@ -1999,7 +1987,7 @@ impl MarkdownPane {
     }
 
     pub fn is_search_open(&self) -> bool {
-        self.search_open && !self.source
+        self.search.is_open() && !self.source
     }
 
     pub fn outline_docked_width(&self) -> f32 {
@@ -4229,7 +4217,7 @@ impl MarkdownPane {
             return false;
         }
         self.shift_held = keystroke.modifiers.shift;
-        if self.link_edit.is_some() || self.color_hex_editing.is_some() || self.search_open {
+        if self.link_edit.is_some() || self.color_hex_editing.is_some() || self.search.is_open() {
             return false;
         }
         let key = keystroke.key.as_str();
@@ -4781,7 +4769,7 @@ impl MarkdownPane {
             .child(tool_btn(
                 "ft-search",
                 8,
-                self.search_open,
+                self.search.is_open(),
                 crate::ui::icon(IconName::Search).into_any_element(),
                 Box::new(cx.listener(|pane, _, window, cx| {
                     pane.clear_toolbar_nav();

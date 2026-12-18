@@ -1,22 +1,57 @@
 use super::MarkdownPane;
 use gpui_kit::{Context, Window};
 
+#[derive(Default)]
+pub(super) struct SearchState {
+    open: bool,
+    replace: bool,
+    case_sensitive: bool,
+    whole_word: bool,
+    matched_index: usize,
+    total: usize,
+}
+
+impl SearchState {
+    pub(super) fn is_open(&self) -> bool {
+        self.open
+    }
+    pub(super) fn replacing(&self) -> bool {
+        self.replace
+    }
+    pub(super) fn case_sensitive(&self) -> bool {
+        self.case_sensitive
+    }
+    pub(super) fn whole_word(&self) -> bool {
+        self.whole_word
+    }
+    pub(super) fn count_label(&self, query: &str) -> Option<String> {
+        (!query.is_empty()).then(|| format!("{}/{}", self.matched_index, self.total))
+    }
+    pub(super) fn dismiss(&mut self) {
+        self.open = false;
+        self.replace = false;
+    }
+    fn occurrence(&self) -> isize {
+        self.matched_index.saturating_sub(1) as isize
+    }
+    fn set_matches(&mut self, index: usize, total: usize) {
+        self.matched_index = if total == 0 { 0 } else { index };
+        self.total = total;
+    }
+}
+
 impl MarkdownPane {
     pub(super) fn run_search(&mut self, query: &str, index: isize, cx: &mut Context<Self>) {
         if query.is_empty() {
-            self.search_occurrence = 0;
-            self.search_match_index = 0;
-            self.search_match_total = 0;
+            self.search.set_matches(0, 0);
             return;
         }
-        let case_sensitive = self.search_case_sensitive;
-        let whole_word = self.search_whole_word;
+        let case_sensitive = self.search.case_sensitive;
+        let whole_word = self.search.whole_word;
         let (matched_index, total) = self.visual_editor.update(cx, |editor, cx| {
             editor.search_occurrence_with(query, index, case_sensitive, whole_word, cx)
         });
-        self.search_match_index = matched_index;
-        self.search_match_total = total;
-        self.search_occurrence = matched_index.saturating_sub(1);
+        self.search.set_matches(matched_index, total);
     }
 
     pub(super) fn step_search(&mut self, query: &str, delta: isize, cx: &mut Context<Self>) {
@@ -24,7 +59,7 @@ impl MarkdownPane {
             self.run_search(query, 0, cx);
             return;
         }
-        let next = self.search_occurrence as isize + delta;
+        let next = self.search.occurrence() + delta;
         self.run_search(query, next, cx);
     }
 
@@ -37,13 +72,8 @@ impl MarkdownPane {
             .read(cx)
             .selected_plain_text()
             .unwrap_or_default();
-        self.search_open = true;
-        if !selected.is_empty() {
-            self.run_search(&selected, 0, cx);
-        } else {
-            let existing = self.search_input.read(cx).value().to_string();
-            self.run_search(&existing, self.search_occurrence as isize, cx);
-        }
+        self.search.open = true;
+        self.search_selection_or_query(&selected, cx);
         let search_input = self.search_input.clone();
         window.defer(cx, move |window, cx| {
             search_input.update(cx, |input, cx| {
@@ -65,14 +95,9 @@ impl MarkdownPane {
             .read(cx)
             .selected_plain_text()
             .unwrap_or_default();
-        self.search_open = true;
-        self.search_replace_open = true;
-        if !selected.is_empty() {
-            self.run_search(&selected, 0, cx);
-        } else {
-            let existing = self.search_input.read(cx).value().to_string();
-            self.run_search(&existing, self.search_occurrence as isize, cx);
-        }
+        self.search.open = true;
+        self.search.replace = true;
+        self.search_selection_or_query(&selected, cx);
         let has_query = !selected.is_empty() || !self.search_input.read(cx).value().is_empty();
         let search_input = self.search_input.clone();
         let replace_input = self.replace_input.clone();
@@ -89,9 +114,34 @@ impl MarkdownPane {
         cx.notify();
     }
 
+    fn search_selection_or_query(&mut self, selection: &str, cx: &mut Context<Self>) {
+        if selection.is_empty() {
+            let existing = self.search_input.read(cx).value().to_string();
+            self.run_search(&existing, self.search.occurrence(), cx);
+        } else {
+            self.run_search(selection, 0, cx);
+        }
+    }
+
+    pub(super) fn toggle_search_case(&mut self, cx: &mut Context<Self>) {
+        self.search.case_sensitive = !self.search.case_sensitive;
+        self.restart_search(cx);
+    }
+
+    pub(super) fn toggle_search_word(&mut self, cx: &mut Context<Self>) {
+        self.search.whole_word = !self.search.whole_word;
+        self.restart_search(cx);
+    }
+
+    fn restart_search(&mut self, cx: &mut Context<Self>) {
+        let query = self.search_input.read(cx).value().to_string();
+        self.run_search(&query, 0, cx);
+        cx.notify();
+    }
+
     pub(super) fn toggle_replace(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.search_replace_open = !self.search_replace_open;
-        if self.search_replace_open {
+        self.search.replace = !self.search.replace;
+        if self.search.replace {
             let replace_input = self.replace_input.clone();
             window.defer(cx, move |window, cx| {
                 replace_input.update(cx, |input, cx| input.focus(window, cx));
@@ -106,9 +156,9 @@ impl MarkdownPane {
             return;
         }
         let replacement = self.replace_input.read(cx).value().to_string();
-        let index = self.search_occurrence as isize;
-        let case_sensitive = self.search_case_sensitive;
-        let whole_word = self.search_whole_word;
+        let index = self.search.occurrence();
+        let case_sensitive = self.search.case_sensitive;
+        let whole_word = self.search.whole_word;
         let (matched_index, total) = self.visual_editor.update(cx, |editor, cx| {
             editor.replace_search_occurrence(
                 &query,
@@ -119,9 +169,7 @@ impl MarkdownPane {
                 cx,
             )
         });
-        self.search_match_index = matched_index;
-        self.search_match_total = total;
-        self.search_occurrence = matched_index.saturating_sub(1);
+        self.search.set_matches(matched_index, total);
         cx.notify();
     }
 
@@ -131,8 +179,8 @@ impl MarkdownPane {
             return;
         }
         let replacement = self.replace_input.read(cx).value().to_string();
-        let case_sensitive = self.search_case_sensitive;
-        let whole_word = self.search_whole_word;
+        let case_sensitive = self.search.case_sensitive;
+        let whole_word = self.search.whole_word;
         self.visual_editor.update(cx, |editor, cx| {
             editor.replace_all_search_occurrences(
                 &query,
@@ -142,15 +190,12 @@ impl MarkdownPane {
                 cx,
             )
         });
-        self.search_occurrence = 0;
-        self.search_match_index = 0;
-        self.search_match_total = 0;
+        self.search.set_matches(0, 0);
         cx.notify();
     }
 
     pub(super) fn close_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.search_open = false;
-        self.search_replace_open = false;
+        self.search.dismiss();
         self.defer_focus_visual(window, cx);
         cx.notify();
     }
