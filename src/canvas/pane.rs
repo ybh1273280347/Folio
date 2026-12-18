@@ -956,39 +956,28 @@ impl CanvasPane {
     }
 
     fn delete_selection(&mut self, cx: &mut Context<Self>) {
-        if self.selection.is_empty() && self.selected_edge.is_none() {
+        let ops: Vec<_> = if self.selection.is_empty() {
+            self.selected_edge.iter()
+                .filter(|id| self.document.edge(id).is_some())
+                .map(|id| CanvasOp::DeleteEdge { id: id.clone() })
+                .collect()
+        } else {
+            self.selection.iter()
+                .filter(|id| self.document.node(id).is_some())
+                .map(|id| CanvasOp::DeleteNode { id: id.clone(), cascade: false })
+                .collect()
+        };
+        if ops.is_empty() {
             return;
         }
-        let before = self.document.clone();
-        if !self.selection.is_empty() {
-            let doomed = self.selection.clone();
-            for node in &mut self.document.nodes {
-                if node.parent_id().is_some_and(|p| doomed.contains(p)) {
-                    node.ext_mut().parent_id = None;
-                    node.compact_ext();
-                }
+        match self.apply_ops_transaction(&ops, cx) {
+            Ok((_, Some(text))) => {
+                self.notice_error = None;
+                cx.emit(CanvasEvent::Change(text));
             }
-            self.document.nodes.retain(|n| !doomed.contains(&n.id));
-            self.document
-                .edges
-                .retain(|e| !doomed.contains(&e.from_node) && !doomed.contains(&e.to_node));
-            self.selection.clear();
-        } else if let Some(edge_id) = self.selected_edge.take() {
-            if let Some(pos) = self.document.edges.iter().position(|e| e.id == edge_id) {
-                let removed = self.document.edges.remove(pos);
-                if removed.kind() == EdgeKind::Hierarchy
-                    && let Some(target) = self.document.node_mut(&removed.to_node)
-                    && target.parent_id() == Some(removed.from_node.as_str())
-                {
-                    target.ext_mut().parent_id = None;
-                    target.compact_ext();
-                }
-            }
+            Ok((_, None)) => {}
+            Err(error) => self.notice_error = Some(error),
         }
-        self.document.auto_layout_if_tree();
-        self.notice_error = None;
-        self.history.record(before);
-        self.emit_change(cx);
         cx.notify();
     }
 

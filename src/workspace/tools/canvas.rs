@@ -577,11 +577,7 @@ fn normalize_canvas_rel_path(raw: &str) -> Result<String, Failure> {
             "路径必须是当前项目内的相对路径。",
         ));
     }
-    if path
-        .extension()
-        .and_then(|e| e.to_str())
-        .is_none_or(|e| !e.eq_ignore_ascii_case("canvas"))
-    {
+    if !files::is_canvas(&path.to_string_lossy()) {
         return Err(Failure::new(
             "unsupported_format",
             "画布工具只支持 .canvas 文件。",

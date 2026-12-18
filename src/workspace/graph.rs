@@ -5,7 +5,7 @@ use super::{Workspace, panels::RightPanelView};
 use crate::files::{self, FileKind, ProjectFile};
 use crate::ui::SPACING;
 use gpui_kit::{assets::IconName, base::StyledExt, prelude::FluentBuilder, *};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use crate::graph::{GraphPane, GraphPaneEvent, model::GraphSnapshot};
 use std::rc::Rc;
 
@@ -236,7 +236,7 @@ impl Workspace {
                 let Some(project) = self.projects.directory() else {
                     return;
                 };
-                let root = PathBuf::from(&project.folder);
+                let root = project.root_path();
                 let normalized = rel_path.trim().replace('\\', "/");
                 if normalized.is_empty()
                     || Path::new(&normalized)
@@ -363,7 +363,7 @@ impl Workspace {
         let Some(project) = self.projects.directory() else {
             return;
         };
-        let root = PathBuf::from(&project.folder);
+        let root = project.root_path();
         let disk = match files::read_document(&root, source_rel) {
             Ok(doc) => doc,
             Err(error) => {

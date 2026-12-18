@@ -687,16 +687,10 @@ impl Render for MarkdownPane {
                     .children(tweet_create_popover)
                     .children(footnote_edit_popover)
                     .children(translate_popover)
-                    .when(self.search_open && !self.source, |area| {
+                    .when(self.is_search_open(), |area| {
                         let palette = crate::theme::palette();
                         let query = self.search_input.read(cx).value().to_string();
-                        let count_label = if query.is_empty() {
-                            None
-                        } else if self.search_match_total == 0 {
-                            Some("0/0".to_owned())
-                        } else {
-                            Some(format!("{}/{}", self.search_match_index, self.search_match_total))
-                        };
+                        let count_label = self.search.count_label(&query);
                         let right_offset = px(16.);
                         let active_bg = gpui_kit::rgb(palette.accent).opacity(if palette.is_dark() {
                             0.22
@@ -705,10 +699,10 @@ impl Render for MarkdownPane {
                         });
                         let active_text = gpui_kit::rgb(palette.accent);
                         let muted_text = gpui_kit::rgb(palette.muted);
-                        let case_on = self.search_case_sensitive;
-                        let word_on = self.search_whole_word;
-                        let replace_on = self.search_replace_open;
-                        let replace_open = self.search_replace_open && !self.reading;
+                        let case_on = self.search.case_sensitive();
+                        let word_on = self.search.whole_word();
+                        let replace_on = self.search.replacing();
+                        let replace_open = replace_on && !self.reading;
                         let replace_sample = crate::ui::sample_disclosure(
                             ("md-search-replace-fold", cx.entity_id().as_u64() as usize),
                             replace_open,
@@ -766,10 +760,7 @@ impl Render for MarkdownPane {
                                                         Tooltip::new(crate::i18n::markdown::FIND_CASE_SENSITIVE.get()).build(window, cx)
                                                     })
                                                     .on_click(cx.listener(|pane, _, _, cx| {
-                                                        pane.search_case_sensitive = !pane.search_case_sensitive;
-                                                        let q = pane.search_input.read(cx).value().to_string();
-                                                        pane.run_search(&q, 0, cx);
-                                                        cx.notify();
+                                                        pane.toggle_search_case(cx);
                                                     })),
                                             )
                                             .child(
@@ -781,10 +772,7 @@ impl Render for MarkdownPane {
                                                         Tooltip::new(crate::i18n::markdown::FIND_WHOLE_WORD.get()).build(window, cx)
                                                     })
                                                     .on_click(cx.listener(|pane, _, _, cx| {
-                                                        pane.search_whole_word = !pane.search_whole_word;
-                                                        let q = pane.search_input.read(cx).value().to_string();
-                                                        pane.run_search(&q, 0, cx);
-                                                        cx.notify();
+                                                        pane.toggle_search_word(cx);
                                                     })),
                                             ),
                                     )
@@ -1215,16 +1203,16 @@ impl Render for MarkdownPane {
                                                 })),
                                             )
                                             .child(
-                                                crate::ui::control_sized(
+                                                crate::ui::control_sized_with_hover(
                                                     SharedString::from(format!("del-ann-{id}")),
                                                     IconName::Trash,
                                                     22.,
                                                     12.,
+                                                    move |s| {
+                                                        s.bg(palette.danger_surface())
+                                                            .text_color(gpui_kit::rgb(palette.danger))
+                                                    },
                                                 )
-                                                .hover(move |s| {
-                                                    s.bg(palette.danger_surface())
-                                                        .text_color(gpui_kit::rgb(palette.danger))
-                                                })
                                                 .on_mouse_down(MouseButton::Left, |_, _, cx| {
                                                     cx.stop_propagation()
                                                 })
@@ -1649,10 +1637,10 @@ impl Render for MarkdownPane {
                         || pane.block_menu_for.is_some()
                         || pane.active_annotation_id.is_some()
                         || pane.active_highlight_span.is_some()
-                        || pane.search_open
+                        || pane.search.is_open()
                         || pane.translate.is_open()
                     {
-                        let was_search = pane.search_open;
+                        let was_search = pane.search.is_open();
                         let was_link_edit = pane.link_edit.is_some()
                             || pane.bookmark_create.is_some()
                             || pane.tweet_create.is_some();
@@ -1665,8 +1653,7 @@ impl Render for MarkdownPane {
                         pane.block_menu_turn_open = false;
                         pane.active_annotation_id = None;
                         pane.active_highlight_span = None;
-                        pane.search_open = false;
-                        pane.search_replace_open = false;
+                        pane.search.dismiss();
                         pane.translate.dismiss();
                         if was_search || was_link_edit {
                             pane.defer_focus_visual(window, cx);

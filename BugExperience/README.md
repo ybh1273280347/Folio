@@ -8,6 +8,7 @@
 | --- | --- |
 | [ai.md](ai.md) | AI 流式释放（`StreamPacer`）、Markdown 渐进闭合、Pi 宿主通信与中断恢复 |
 | [windows-gpui.md](windows-gpui.md) | Windows 平台窗口过程、GUI 子系统崩溃可观测性、DirectWrite / D3D11 与 GPUI Fork 边界 |
+| [documents.md](documents.md) | 文档替换写入、共享正文与磁盘版本同步 |
 
 > 后续遇到新模块（如 `markdown.md`、`math.md`、`canvas.md`、`rag.md`、`pdf.md`）的典型隐蔽故障时，按 `src/` 与 [ARCHITECTURE.md](../ARCHITECTURE.md) 的模块名新增文件并登记到上表。
 

@@ -123,8 +123,7 @@ pub fn resolve_path(root: &Path, path: &str) -> Result<std::path::PathBuf, Failu
     if !target.starts_with(&root) {
         return Err(Failure::new("outside_project", crate::i18n::tags::ERR_ANN_OUTSIDE_PROJECT.get()));
     }
-    if !target.is_file() || !target.extension().is_some_and(|e|
-        e.eq_ignore_ascii_case("md") || e.eq_ignore_ascii_case("pdf")) {
+    if !target.is_file() || (!files::is_markdown(&target.to_string_lossy()) && !files::is_pdf(&target)) {
         return Err(Failure::new("unsupported_format", crate::i18n::tags::ERR_ANN_UNSUPPORTED_FORMAT.get()));
     }
     Ok(target)
@@ -207,7 +206,7 @@ pub fn prepare_pdf(bytes: Vec<u8>, params: &Params) -> Result<Prepared, Failure>
 pub fn item_json(item: &AnnotationItem, path: &Path) -> Value {
     json!({"id":item.id, "path":path, "quote":item.quote, "comment":item.comment, "color":item.color,
         "occurrence":item.occurrence+1,
-        "page": if path.extension().is_some_and(|e| e.eq_ignore_ascii_case("pdf")) { Some(item.page+1) } else { None }})
+        "page": if files::is_pdf(path) { Some(item.page+1) } else { None }})
 }
 
 /// Remove only the inline highlight at the saved quote, keeping text and other marks.
@@ -269,6 +268,6 @@ pub fn delete_pdf_note(items: &mut Vec<AnnotationItem>, id: u64) -> Result<(), F
 
 pub fn list(path: &Path) -> Result<Value, Failure> {
     let items = try_load_annotations(path)?;
-    let pdf = path.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("pdf"));
+    let pdf = files::is_pdf(path);
     Ok(json!({"status":"ok", "annotations":items.iter().filter(|item| !pdf || !item.comment.is_empty()).map(|a| item_json(a, path)).collect::<Vec<_>>()}))
 }

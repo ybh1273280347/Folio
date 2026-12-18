@@ -737,7 +737,7 @@ fn render_nodes(
         let is_active = is_direct_active || is_collapsed_ancestor_active;
 
         let font_size = if depth == 0 { px(13.) } else { px(12.5) };
-        let line_height = if depth == 0 { px(18.5) } else { px(18.) };
+        let line_height = if depth == 0 { px(18.) } else { px(17.5) };
         let row_py = if depth == 0 { px(5.) } else { px(4.) };
         let rest_color = if is_active {
             colors.item_text_active
@@ -1053,7 +1053,7 @@ pub(super) fn render_peek(
                     .min_w_0()
                     .min_h_0()
                     .bg(peek_bg)
-                    .rounded(px(crate::workspace::CANVAS_RADIUS))
+                    .rounded(px(crate::ui::PANEL_RADIUS))
                     .border_1()
                     .border_color(peek_border)
                     .overflow_hidden()

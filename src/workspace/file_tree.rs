@@ -498,7 +498,7 @@ impl Workspace {
         if self.build.is_busy() {
             return Err(io::Error::other(crate::i18n::workspace::ERR_WAIT_BUILD_MOVE_FILE.get()));
         }
-        let root = PathBuf::from(&project.folder);
+        let root = project.root_path();
         let folder = folder.trim().trim_matches(['/', '\\']).replace('\\', "/");
         if !folder.is_empty() {
             match files::create_folder(&root, &folder) {
@@ -507,12 +507,7 @@ impl Workspace {
                 Err(error) => return Err(error),
             }
         }
-        let mut sources = Vec::with_capacity(relatives.len());
-        for relative in relatives {
-            sources.push(files::project_path(&root, relative)?);
-        }
-        let dragged = crate::terminal::DraggedPaths(sources, Some(project.id.clone()));
-        self.move_tree_files(&dragged, &folder, window, cx)
+        self.move_project_document_files(&root, relatives.iter().map(String::as_str), &folder, window, cx)
     }
 
     fn move_tree_files(&mut self, dragged: &crate::terminal::DraggedPaths, folder: &str, window: &mut Window, cx: &mut Context<Self>) -> io::Result<()> {
@@ -523,42 +518,13 @@ impl Workspace {
         if self.build.is_busy() {
             return Err(io::Error::other(crate::i18n::workspace::ERR_WAIT_BUILD_MOVE_FILE.get()));
         }
-        let root = PathBuf::from(&project.folder);
-        // The empty relative directory denotes the project root, never an absolute file key.
-        let destination = files::project_path(&root, if folder.is_empty() { "." } else { folder })?;
-        let mut moves = Vec::new();
-        let mut targets = BTreeSet::new();
-        // Preflight the whole selection before touching disk; existing targets are never replaced.
-        for source in &dragged.0 {
-            let relative = source.strip_prefix(&root).map_err(|_| io::Error::other(crate::i18n::workspace::ERR_SOURCE_NOT_IN_PROJECT.get()))?.to_string_lossy().replace('\\', "/");
-            let source = files::project_path(&root, &relative)?;
-            let target = destination.join(source.file_name().expect("dragged file has name"));
-            if source == target { continue; }
-            if target.exists() || !targets.insert(target.to_string_lossy().to_lowercase()) {
-                return Err(io::Error::other(crate::i18n::workspace::err_target_exists_unmoved(&target)));
-            }
-            let name = source.file_name().unwrap().to_string_lossy();
-            let renamed = if folder.is_empty() { name.into_owned() } else { format!("{folder}/{name}") };
-            moves.push((source, target, relative, renamed));
-        }
-        let mut result = Ok(());
-        let mut relocated = Vec::new();
-        for (source, target, relative, renamed) in moves {
-            // Match rename's no-overwrite hard-link operation. On failure, retain earlier successes.
-            result = std::fs::hard_link(&source, &target).and_then(|_| std::fs::remove_file(&source));
-            if result.is_err() { break; }
-            self.relocate_file_state(&relative, &renamed, window, cx);
-            self.expand_ancestors(&renamed);
-            relocated.push((relative, renamed));
-            result = crate::annotations::relocate_annotations(&source, &target);
-            if result.is_err() { break; }
-        }
-        (self.tree.files, self.tree.folders) = files::list_project(&root)?;
-        self.relocate_document_references(&relocated, false, window, cx);
-        self.projects.save()?;
-        self.remember_session()?;
-        cx.notify();
-        result
+        let root = project.root_path();
+        let relatives = dragged.0.iter().map(|source| {
+            source.strip_prefix(&root)
+                .map(|path| path.to_string_lossy().replace('\\', "/"))
+                .map_err(|_| io::Error::other(crate::i18n::workspace::ERR_SOURCE_NOT_IN_PROJECT.get()))
+        }).collect::<io::Result<Vec<_>>>()?;
+        self.move_project_document_files(&root, relatives.iter().map(String::as_str), folder, window, cx)
     }
 
     fn move_tree_folder(&mut self, dragged: &crate::terminal::DraggedFolder, folder: &str, window: &mut Window, cx: &mut Context<Self>) -> io::Result<()> {
@@ -569,7 +535,7 @@ impl Workspace {
         if self.build.is_busy() {
             return Err(io::Error::other(crate::i18n::workspace::ERR_WAIT_BUILD_MOVE_FOLDER.get()));
         }
-        let root = PathBuf::from(&project.folder);
+        let root = project.root_path();
         let renamed = files::move_folder_into(&root, &dragged.0, folder)?;
         if renamed == dragged.0 {
             return Ok(());
@@ -602,8 +568,8 @@ impl Workspace {
         let Some(project) = self.projects.directory() else {
             return Ok(());
         };
-        let root = Path::new(&project.folder);
-        let destination = files::project_path(root, if folder.is_empty() { "." } else { folder })?;
+        let root = project.root_path();
+        let destination = files::project_path(&root, if folder.is_empty() { "." } else { folder })?;
         let mut names = BTreeSet::new();
         let mut copies = Vec::with_capacity(paths.len());
         // Check the whole selection before copying so a name conflict rejects the batch.
@@ -740,24 +706,14 @@ impl Workspace {
     }
 
     fn relocate_folder_state(&mut self, old: &str, renamed: &str, window: &mut Window, cx: &mut Context<Self>) {
-        let old_prefix = format!("{old}/");
-        // Include open buffers even if their file was removed externally; never reload a moved draft.
-        let keys: BTreeSet<String> = self.tree.files.iter().map(|file| &file.path)
-            .chain(self.documents.tracked_paths())
-            .filter(|key| key.starts_with(&old_prefix)).cloned().collect();
-        for key in keys {
-            let new_key = format!("{renamed}/{}", key.strip_prefix(&old_prefix).expect("matched folder prefix"));
-            self.relocate_file_state(&key, &new_key, window, cx);
-        }
+        self.relocate_folder_documents(old, renamed, window, cx);
         let remap = |path: &str| {
-            if path == old { renamed.to_owned() }
-            else if let Some(suffix) = path.strip_prefix(&old_prefix) { format!("{renamed}/{suffix}") }
-            else { path.to_owned() }
+            files::remap_project_path_by(path, std::iter::once((old, renamed)), true, str::eq)
+                .unwrap_or_else(|| path.to_owned())
         };
         self.tree.collapsed_folders = self.tree.collapsed_folders.iter().map(|path| remap(path)).collect();
         self.tree.focused_folder = self.tree.focused_folder.as_deref().map(remap);
         self.tree.focused_file = self.tree.focused_file.as_deref().map(remap);
-        self.invalidate_document_tree();
     }
 
     pub(super) fn expand_ancestors(&mut self, relative: &str) {
@@ -803,7 +759,7 @@ impl Workspace {
             return Ok(());
         }
         self.trash.dismiss();
-        let root = PathBuf::from(&self.projects.directory().unwrap().folder);
+        let root = self.projects.directory().unwrap().root_path();
         let file = files::create_markdown_in(&root, None)?;
         self.tree.files = files::list_files(&root)?;
         self.mark_graph_dirty(cx);
@@ -858,7 +814,7 @@ impl Workspace {
         })? {
             return Ok(());
         }
-        let root = PathBuf::from(&self.projects.directory().unwrap().folder);
+        let root = self.projects.directory().unwrap().root_path();
         let file = match ext {
             "md" => files::create_markdown_in(&root, folder)?,
             "canvas" => files::create_canvas_in(&root, folder)?,
@@ -973,7 +929,7 @@ impl Workspace {
         let name = self.tree.name_input.read(cx).value().trim().to_owned();
         match self.tree.name_action.clone().expect("modal has action") {
             NameAction::CreateFolder => {
-                let root = PathBuf::from(&self.projects.directory().expect("folder creation has a directory").folder);
+                let root = self.projects.directory().expect("folder creation has a directory").root_path();
                 files::create_folder(&root, &name)?;
                 (self.tree.files, self.tree.folders) = files::list_project(&root)?;
                 let created = name
@@ -986,7 +942,7 @@ impl Workspace {
                 self.rename_document(&path, &name, window, cx)?;
             }
             NameAction::RenameFolder(folder_path) => {
-                let root = PathBuf::from(&self.projects.directory().expect("folder tree has a directory").folder);
+                let root = self.projects.directory().expect("folder tree has a directory").root_path();
                 let renamed = files::rename_folder(&root, &folder_path, &name)?;
                 if renamed != folder_path {
                     self.relocate_folder_state(&folder_path, &renamed, window, cx);
@@ -1073,13 +1029,13 @@ impl Workspace {
             }
         }
         let project = self.projects.directory().expect("files have a project").clone();
-        let root = Path::new(&project.folder);
+        let root = project.root_path();
         self.cancel_in_flight_sync();
         let mut deleted = Vec::new();
         let mut failed = false;
         let batch = uuid::Uuid::new_v4().to_string();
         for path in paths {
-            let result = crate::trash::put(&project.id, root, &path, &batch, project.main_file == path);
+            let result = crate::trash::put(&project.id, &root, &path, &batch, project.main_file == path);
             let entry = match result {
                 Ok(entry) => entry,
                 Err(error) => {
@@ -1176,7 +1132,7 @@ impl Workspace {
         if let Some(folder) = &self.tree.focused_folder
             && let Some(project) = self.projects.directory()
         {
-            let full = PathBuf::from(&project.folder).join(folder);
+            let full = project.root_path().join(folder);
             cx.write_to_clipboard(ClipboardItem::new_string(
                 full.to_string_lossy().into_owned(),
             ));
@@ -1252,7 +1208,7 @@ impl Workspace {
                 return;
             }
         }
-        let root = PathBuf::from(&project.folder);
+        let root = project.root_path();
         let target_dir = if folder_rel.is_empty() {
             root.clone()
         } else {
@@ -1657,7 +1613,7 @@ impl Workspace {
                     app.report(crate::i18n::workspace::ERR_SOURCE_PROJECT_CHANGED.get(), cx);
                     return;
                 }
-                let root = PathBuf::from(&project.folder);
+                let root = project.root_path();
                 let paths: Vec<String> = dragged
                     .0
                     .iter()
@@ -1998,7 +1954,7 @@ impl Workspace {
                 if *folder {
                     let toggled = path.clone();
                     let is_focused = self.tree.focused_folder.as_deref() == Some(path);
-                    let full = PathBuf::from(&self.projects.directory().expect("folder has project").folder)
+                    let full = self.projects.directory().expect("folder has project").root_path()
                         .join(path);
                     let deleted = path.clone();
                     let app = cx.entity();
@@ -2228,7 +2184,7 @@ impl Workspace {
                 let open = file.clone();
                 let rename = file.path.clone();
                 let delete = file.path.clone();
-                let full = PathBuf::from(&self.projects.directory().expect("file has project").folder)
+                let full = self.projects.directory().expect("file has project").root_path()
                     .join(&file.path);
                 let app = cx.entity();
                 let split = file.clone();
@@ -2492,7 +2448,7 @@ impl Workspace {
                                     )
                                 },
                             )
-                            .when(user_project && main.to_lowercase().ends_with(".tex"), |menu| {
+                            .when(user_project && files::is_tex(Path::new(&main)), |menu| {
                                 menu.item(
                                     FolioMenuItem::new(crate::i18n::workspace::MENU_SET_MAIN_FILE.get())
                                         .icon(IconName::Sparkles)

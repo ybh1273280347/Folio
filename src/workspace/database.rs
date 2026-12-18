@@ -69,7 +69,7 @@ impl Workspace {
     pub(super) fn schedule_database_refresh(&mut self, cx: &mut Context<Self>) {
         if self.database.refresh_pending
             || self.database.rows_current
-            || (!self.database.open && self.documents.base_panes.is_empty())
+            || (!self.database.open && !self.documents.has_base_panes())
         {
             return;
         }
@@ -79,7 +79,7 @@ impl Workspace {
             let _ = workspace.update(cx, |app, cx| {
                 app.database.refresh_pending = false;
                 if !app.database.rows_current
-                    && (app.database.open || !app.documents.base_panes.is_empty())
+                    && (app.database.open || app.documents.has_base_panes())
                 {
                     app.refresh_database_data(cx);
                 }
@@ -107,8 +107,8 @@ impl Workspace {
         let Some(project) = self.projects.directory() else {
             return Ok(Vec::new());
         };
-        let root = Path::new(&project.folder);
-        let mut by_key: BTreeMap<_, _> = store::load_project_schemas(root)?.into_iter()
+        let root = project.root_path();
+        let mut by_key: BTreeMap<_, _> = store::load_project_schemas(&root)?.into_iter()
             .map(|schema| (schema.key.clone(), schema)).collect();
         let mut newly_seeded = Vec::new();
         let base_files: Vec<String> = self
@@ -121,9 +121,8 @@ impl Workspace {
         for rel in base_files {
             let text = self
                 .documents
-                .open_buffers()
-                .find(|(p, _)| *p == rel.as_str())
-                .map(|(_, buf)| buf.text().to_owned())
+                .open_buffer(&rel)
+                .map(|buf| buf.text().to_owned())
                 .or_else(|| fs::read_to_string(root.join(&rel)).ok());
             let Some(json) = text else {
                 continue;
@@ -138,7 +137,7 @@ impl Workspace {
                 }
             }
         }
-        store::upsert_project_schemas(root, &newly_seeded)?;
+        store::upsert_project_schemas(&root, &newly_seeded)?;
         Ok(by_key.into_values().collect())
     }
 
@@ -152,7 +151,7 @@ impl Workspace {
             return;
         }
         if let Some(project) = self.projects.directory()
-            && let Err(error) = store::upsert_project_schemas(Path::new(&project.folder), std::slice::from_ref(&schema))
+            && let Err(error) = store::upsert_project_schemas(&project.root_path(), std::slice::from_ref(&schema))
         {
             self.report(error, cx);
             return;
@@ -165,9 +164,7 @@ impl Workspace {
         if let Some(pane) = &self.database.instant {
             pane.update(cx, |pane, cx| pane.apply_project_schema(&schema, cx));
         }
-        for pane in self.documents.base_panes.values() {
-            pane.update(cx, |pane, cx| pane.apply_project_schema(&schema, cx));
-        }
+        self.documents.apply_base_schema(&schema, cx);
         self.documents.notify_markdown_panes(cx);
         cx.notify();
     }
@@ -184,11 +181,10 @@ impl Workspace {
             }
             self.database.rows_current = true;
         }
-        for pane in self.database.instant.iter().filter(|_| self.database.open)
-            .chain(self.documents.base_panes.values())
-        {
+        if let Some(pane) = self.database.instant.as_ref().filter(|_| self.database.open) {
             self.publish_database_snapshot(pane, cx);
         }
+        self.publish_base_panes(cx);
     }
 
     pub(super) fn publish_database_snapshot(&self, pane: &Entity<DatabasePane>, cx: &mut Context<Self>) {
@@ -205,16 +201,16 @@ impl Workspace {
 
     pub(in crate::workspace) fn scan_database_rows(&mut self, cx: &mut Context<Self>) -> Result<Vec<DocumentRow>, String> {
         self.flush_all_markdown_panes(cx);
-        let live_drafts = self.documents.open_buffers()
-            .filter(|(path, buffer)| files::is_markdown(path) && buffer.is_dirty() && !buffer.is_deleted())
-            .map(|(path, buffer)| (path.replace('\\', "/"), buffer.text()))
+        let live_drafts = self.documents.live_drafts()
+            .filter(|(path, _)| files::is_markdown(path))
+            .map(|(path, text)| (path.replace('\\', "/"), text))
             .collect();
         let tags = self.tags.snapshot();
         if let Some(project) = self.projects.directory() {
-            let root = Path::new(&project.folder);
+            let root = project.root_path();
             return store::scan_workspace(
-                root,
-                &storage::project_metadata_path(root),
+                &root,
+                &storage::project_metadata_path(&root),
                 self.tree.files(),
                 &live_drafts,
                 tags,
@@ -252,7 +248,7 @@ impl Workspace {
         let scope_label = crate::i18n::database::instant_folder_scope(normalized_folder.as_deref());
 
         let saved = self.projects.directory()
-            .map_or(Ok(None), |project| store::load_instant_view(Path::new(&project.folder), &scope_key));
+            .map_or(Ok(None), |project| store::load_instant_view(&project.root_path(), &scope_key));
         let doc = match saved {
             Ok(doc) => doc.unwrap_or_else(|| BaseDocument::default_for_folder(normalized_folder.as_deref())),
             Err(error) => {
@@ -328,7 +324,7 @@ impl Workspace {
         self.database.rows_current = false;
         self.database.schemas.clear();
         self.database.schemas_loaded = false;
-        if !self.documents.base_panes.is_empty() {
+        if self.documents.has_base_panes() {
             self.refresh_database_data(cx);
         }
     }
@@ -369,7 +365,7 @@ impl Workspace {
             }
             DatabaseEvent::InstantDocumentChanged { scope_key, json } => {
                 if let Some(project) = self.projects.directory()
-                    && let Err(error) = store::save_instant_view(Path::new(&project.folder), scope_key, json)
+                    && let Err(error) = store::save_instant_view(&project.root_path(), scope_key, json)
                 {
                     self.report(error, cx);
                 }
@@ -527,7 +523,7 @@ impl Workspace {
                 crate::i18n::workspace::ERR_SELECT_PROJECT_FOLDER.get(),
             ));
         };
-        let root = PathBuf::from(&project.folder);
+        let root = project.root_path();
         let file = files::create_unique_base_in(&root, folder, suggested_name, json)?;
         self.tree.reload_files(&root)?;
         self.expand_ancestors(&file.path);
@@ -549,7 +545,7 @@ impl Workspace {
         let root = self
             .projects
             .directory()
-            .map(|project| PathBuf::from(&project.folder));
+            .map(crate::model::Project::root_path);
 
         if files::is_markdown(&rel_path) {
             let update = |text: &str| {
@@ -568,9 +564,8 @@ impl Workspace {
             };
             let open = self
                 .documents
-                .open_buffers()
-                .find(|(k, _)| k.replace('\\', "/") == rel_path)
-                .map(|(key, _)| key.to_owned());
+                .open_key_for_row(&rel_path)
+                .map(str::to_owned);
             if let Some(key) = open {
                 self.flush_markdown_pane(&key, cx);
                 let buffer = self.documents.open_buffer(&key).expect("open document was just selected");
@@ -583,18 +578,13 @@ impl Workspace {
                     return Ok(());
                 }
             } else {
-                let disk = if let Some(root) = &root {
-                    files::read_document(root, &rel_path)
-                } else {
-                    files::read_document_at(Path::new(&rel_path))
-                }.map_err(|e| e.to_string())?;
-                if let Some(next_text) = update(&disk.text) {
-                    let saved = if let Some(root) = &root {
-                        files::save_document(root, &rel_path, &next_text, &disk.revision)
-                    } else {
-                        files::save_document_at(Path::new(&rel_path), &next_text, &disk.revision)
-                    }
+                let disk = self
+                    .read_workspace_document(&rel_path)
                     .map_err(|e| e.to_string())?;
+                if let Some(next_text) = update(&disk.text) {
+                    let saved = self
+                        .save_workspace_document(&rel_path, &next_text, &disk.revision)
+                        .map_err(|e| e.to_string())?;
                     if saved.is_err() {
                         return Err(crate::i18n::tags::ERR_ANN_DISK_CHANGED.get().to_owned());
                     }
@@ -672,7 +662,7 @@ impl Workspace {
                 crate::i18n::workspace::ERR_SELECT_PROJECT_FOLDER.get(),
             ));
         };
-        let root = PathBuf::from(&project.folder);
+        let root = project.root_path();
         let normalized_folder = folder
             .map(|f| f.trim().trim_matches(['/', '\\']).replace('\\', "/"))
             .filter(|f| !f.is_empty());
@@ -751,7 +741,7 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         let db = match self.projects.directory() {
-            Some(project) => Ok(storage::project_metadata_path(Path::new(&project.folder))),
+            Some(project) => Ok(storage::project_metadata_path(&project.root_path())),
             None => storage::loose_metadata_path().map_err(|error| error.to_string()),
         };
         if let Err(error) = db.and_then(|db| store::relocate_paths(&db, moves, is_folder)) {

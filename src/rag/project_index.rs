@@ -1,0 +1,290 @@
+//! Operations on one project's knowledge index. Callers supply workspace inputs
+//! and own job lifetime and publication; the index owns storage and search policy.
+
+use super::{
+    AccuratePdfMode, CachedPdfInfo, DirtyDocument, RagConfig, RagError, ReindexReport,
+    SearchRequest, SearchResponse, StatusReport,
+    client::{EmbeddingClient, RerankClient},
+    ocr,
+    pipeline::{
+        KbSearchCache, KbSearchSnapshots, SearchServices, SyncOptions, search_project, sync_project,
+    },
+    store::{PdfLibraryItem, RagStore, StoreStats},
+};
+use std::{
+    collections::HashSet,
+    path::Path,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
+};
+
+pub(crate) type LibrarySnapshot = (StoreStats, Vec<PdfLibraryItem>);
+
+#[derive(Default)]
+pub(crate) struct ReindexOptions<'a> {
+    pub(crate) force_rebuild: bool,
+    pub(crate) accurate_mode: Option<AccuratePdfMode>,
+    pub(crate) accurate_paths: &'a [String],
+}
+
+pub(crate) struct ProjectIndex<'a> {
+    root: &'a Path,
+    config: &'a RagConfig,
+    store: RagStore,
+}
+
+impl<'a> ProjectIndex<'a> {
+    pub(crate) fn open(root: &'a Path, config: &'a RagConfig) -> Result<Self, RagError> {
+        let store = RagStore::open(
+            &RagStore::project_path(root),
+            &config.embed_model,
+            config.embed_dim,
+        )
+        .map_err(store_error)?;
+        Ok(Self {
+            root,
+            config,
+            store,
+        })
+    }
+
+    pub(crate) fn reindex(
+        &mut self,
+        eligible: &[String],
+        options: ReindexOptions<'_>,
+        cancelled: &AtomicBool,
+    ) -> Result<ReindexReport, RagError> {
+        let embed = EmbeddingClient::from_config(self.config).ok();
+        self.sync(eligible, options, embed.as_ref(), cancelled)
+    }
+
+    fn sync(
+        &mut self,
+        eligible: &[String],
+        options: ReindexOptions<'_>,
+        embed: Option<&EmbeddingClient>,
+        cancelled: &AtomicBool,
+    ) -> Result<ReindexReport, RagError> {
+        sync_project(
+            self.root,
+            eligible,
+            &mut self.store,
+            SyncOptions {
+                config: self.config,
+                embed_client: embed,
+                force_rebuild: options.force_rebuild,
+                accurate_mode: options.accurate_mode,
+                accurate_paths: options.accurate_paths,
+            },
+            cancelled,
+        )
+    }
+
+    pub(crate) fn search(
+        &mut self,
+        request: &SearchRequest,
+        eligible: &[String],
+        drafts: &[DirtyDocument],
+        allowed: Option<&HashSet<String>>,
+        cancelled: &AtomicBool,
+    ) -> Result<SearchResponse, RagError> {
+        if cancelled.load(Ordering::Relaxed) {
+            return Err(RagError::cancelled());
+        }
+        let embed = EmbeddingClient::from_config(self.config).ok();
+        let rerank = RerankClient::from_config(self.config).ok();
+        if !eligible.is_empty() && !self.store.has_indexed_documents().map_err(store_error)? {
+            self.sync(
+                eligible,
+                ReindexOptions::default(),
+                embed.as_ref(),
+                cancelled,
+            )?;
+        }
+        search_project(
+            &mut self.store,
+            request,
+            drafts,
+            allowed,
+            SearchServices {
+                embed_client: embed.as_ref(),
+                rerank_client: rerank.as_ref(),
+                rerank_model: &self.config.rerank_model,
+            },
+            cancelled,
+        )
+    }
+
+    pub(crate) fn upgrade_pdf(
+        &mut self,
+        path: &str,
+        hash: &str,
+        fill_missing_only: bool,
+        cancelled: &AtomicBool,
+        progress: &mut impl FnMut(ocr::OcrProgressEvent),
+    ) -> Result<(), RagError> {
+        ocr::process_single_pdf_with_progress(
+            self.root,
+            &mut self.store,
+            self.config,
+            path,
+            hash,
+            fill_missing_only,
+            cancelled,
+            progress,
+        )
+    }
+
+    pub(crate) fn snapshot(&self) -> Result<LibrarySnapshot, RagError> {
+        Ok((self.store.stats().map_err(store_error)?, self.pdf_items()?))
+    }
+
+    fn pdf_items(&self) -> Result<Vec<PdfLibraryItem>, RagError> {
+        let mut items = self.store.pdf_library_items().map_err(store_error)?;
+        ocr::hydrate_pdf_library_items(self.root, &mut items);
+        Ok(items)
+    }
+
+    pub(crate) fn status(&self) -> Result<(StatusReport, LibrarySnapshot), RagError> {
+        let embed = EmbeddingClient::from_config(self.config).ok();
+        let rerank = RerankClient::from_config(self.config).ok();
+        let embed_server_ready = embed.as_ref().is_some_and(EmbeddingClient::health_check);
+        let rerank_server_ready = rerank.as_ref().is_some_and(RerankClient::health_check);
+        let stats = self.store.stats().map_err(store_error)?;
+        let items = self.pdf_items().unwrap_or_default();
+        let (accurate_upgraded_pdfs, accurate_pending_pdfs) =
+            self.store.ocr_counts().map_err(store_error)?;
+        let cached_pdf_markdowns = self
+            .store
+            .cached_accurate_pdfs()
+            .unwrap_or_default()
+            .into_iter()
+            .filter_map(|(path, hash, parse_tier)| {
+                ocr::cache_dir(self.root, &hash)
+                    .join("full.md")
+                    .exists()
+                    .then(|| CachedPdfInfo {
+                        path,
+                        parse_tier,
+                        markdown_cache: format!(".folio/pdf-cache/{hash}/full.md"),
+                    })
+            })
+            .collect();
+        let report = StatusReport {
+            db_path: RagStore::project_path(self.root)
+                .to_string_lossy()
+                .into_owned(),
+            embed_model: self.config.embed_model.clone(),
+            embed_dim: self.config.embed_dim,
+            embed_server_ready,
+            rerank_server_ready,
+            accurate_configured: !ocr::resolve_ocr_token(self.config).is_empty(),
+            accurate_upgraded_pdfs,
+            accurate_pending_pdfs,
+            indexed_files: stats.indexed_files,
+            total_chunks: stats.total_chunks,
+            vector_chunks: stats.vector_chunks,
+            pending_vectors: stats.pending_vectors,
+            needs_ocr_files: stats.needs_ocr_files.clone(),
+            cached_pdf_markdowns,
+        };
+        Ok((report, (stats, items)))
+    }
+}
+
+/// Sidebar queries never create or rebuild an index. The cache follows the
+/// read-only snapshot and the drafts captured by the workspace.
+pub(crate) fn search_library(
+    root: &Path,
+    config: &RagConfig,
+    cache: &mut KbSearchCache,
+    query: String,
+    drafts: Vec<DirtyDocument>,
+) -> Result<Arc<KbSearchSnapshots>, RagError> {
+    let store = RagStore::open_readonly_for_search(
+        &RagStore::project_path(root),
+        &config.embed_model,
+        config.embed_dim,
+    )
+    .map_err(store_error)?;
+    cache.search(&store, query, drafts).map_err(store_error)
+}
+
+fn store_error(error: String) -> RagError {
+    RagError::new("store_error", error)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::rag::{SubSearch, SubSearchType};
+    use std::fs;
+
+    #[test]
+    fn first_search_builds_the_index_and_overlays_the_live_draft() {
+        let project = tempfile::tempdir().unwrap();
+        fs::write(project.path().join("note.md"), "# Saved\n\npermanenttext").unwrap();
+        let config = RagConfig {
+            embed_url: String::new(),
+            rerank_url: String::new(),
+            ..Default::default()
+        };
+        let mut index = ProjectIndex::open(project.path(), &config).unwrap();
+        let request = |query: &str| SearchRequest {
+            searches: vec![SubSearch {
+                kind: SubSearchType::Lex,
+                query: query.into(),
+            }],
+            intent: None,
+            rerank: Some(false),
+            extensions: vec![],
+            under_directory: None,
+            limit: 8,
+        };
+        let eligible = ["note.md".to_owned()];
+        let drafts = [DirtyDocument {
+            rel_path: "note.md".into(),
+            text: "# Working\n\ntransientdraft".into(),
+        }];
+        let running = AtomicBool::new(false);
+        let response = index
+            .search(
+                &request("transientdraft"),
+                &eligible,
+                &drafts,
+                None,
+                &running,
+            )
+            .unwrap();
+        assert_eq!(response.indexed_files, 1);
+        assert!(
+            response
+                .results
+                .iter()
+                .any(|hit| hit.path == "note.md" && hit.dirty_buffer)
+        );
+
+        let cancelled = AtomicBool::new(true);
+        let error = index
+            .reindex(
+                &eligible,
+                ReindexOptions {
+                    force_rebuild: true,
+                    ..Default::default()
+                },
+                &cancelled,
+            )
+            .unwrap_err();
+        assert_eq!(error.code, "cancelled");
+        assert_eq!(index.snapshot().unwrap().0.indexed_files, 1);
+        let response = index
+            .search(&request("transientdraft"), &eligible, &[], None, &running)
+            .unwrap();
+        assert!(
+            response.results.is_empty(),
+            "the draft must not leak into storage"
+        );
+    }
+}

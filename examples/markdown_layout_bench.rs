@@ -63,7 +63,7 @@ fn main() {
         gpui_kit::init(cx);
         markdown_editor::init(cx);
         let text = source();
-        let (window, root) = gpui_kit::open_window(
+        let opening = gpui_kit::open_window(
             WindowOptions {
                 show: false,
                 focus: false,
@@ -74,10 +74,10 @@ fn main() {
                 let editor = cx.new(|cx| BlockEditorState::new(window, cx).with_source(&text));
                 cx.new(|_| BenchView(editor))
             },
-        )
-        .expect("open benchmark window");
+        );
 
         cx.spawn(async move |cx| {
+            let (window, root) = opening.await.expect("open benchmark window");
             let editor = cx.read_entity(&root, |root, _| root.0.clone());
             for _ in 0..3 {
                 draw_frame(window, cx);

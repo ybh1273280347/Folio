@@ -3,7 +3,7 @@
 use super::{PaneKey, Workspace};
 use crate::{files::{self, FileKind, ProjectFile}, storage, theme::color as rgb, ui::SPACING};
 use gpui_kit::{assets::IconName, prelude::FluentBuilder, *};
-use std::{collections::BTreeSet, io, path::{Path, PathBuf}};
+use std::{collections::BTreeSet, io, path::Path};
 use crate::canvas::{
     CanvasBacklink, KnowledgeAnchor, index as canvas_index, model::CanvasDocument,
 };
@@ -47,10 +47,10 @@ impl Workspace {
         let Some(project) = self.projects.directory() else {
             return Ok(());
         };
-        let root = Path::new(&project.folder);
-        let db_path = storage::project_metadata_path(root);
+        let root = project.root_path();
+        let db_path = storage::project_metadata_path(&root);
         for file in self.tree.files().iter().filter(|f| f.kind == FileKind::Canvas) {
-            match files::read_document(root, &file.path) {
+            match files::read_document(&root, &file.path) {
                 Ok(disk) => match CanvasDocument::from_json_str(&disk.text) {
                     Ok(doc) => canvas_index::sync_canvas_links(&db_path, &file.path, &doc)?,
                     Err(_) => canvas_index::remove_canvas_links(&db_path, &file.path)?,
@@ -250,8 +250,7 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let rel_pdf = if let Some(project) = self.projects.directory()
-            && let Ok(root) = dunce::canonicalize(&project.folder)
+        let rel_pdf = if let Some(root) = self.canonical_project_root()
             && let Ok(canon_pdf) = dunce::canonicalize(pdf_full_path)
             && let Ok(rel) = canon_pdf.strip_prefix(&root)
         {
@@ -400,7 +399,7 @@ impl Workspace {
         let Some(project) = self.projects.directory() else {
             return;
         };
-        let root = PathBuf::from(&project.folder);
+        let root = project.root_path();
         let created = match files::create_named_canvas_in(&root, source_folder.as_deref(), &raw_name)
         {
             Ok(file) => file,
@@ -642,7 +641,7 @@ impl Workspace {
         let workspace_root = self
             .projects
             .directory()
-            .map(|project| PathBuf::from(&project.folder));
+            .map(crate::model::Project::root_path);
         let candidate = {
             let p = Path::new(raw_target);
             if p.is_absolute() {
@@ -847,7 +846,7 @@ impl Workspace {
             }
         }
         if let Some(project) = self.projects.directory() {
-            let root = PathBuf::from(&project.folder);
+            let root = project.root_path();
             let canvas_files: Vec<String> = self
                 .tree
                 .files()

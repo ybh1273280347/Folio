@@ -24,17 +24,13 @@ pub fn compile_tex(
     cancelled: Arc<AtomicBool>,
     on_log: impl FnMut(&str),
 ) -> io::Result<BuildResult> {
-    if project.main_file.is_empty()
-        || Path::new(&project.main_file)
-            .extension()
-            .is_none_or(|extension| extension.to_string_lossy().to_lowercase() != "tex")
-    {
+    if project.main_file.is_empty() || !files::is_tex(Path::new(&project.main_file)) {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
             crate::i18n::media::COMPILER_MAIN_TEX_ONLY.get(),
         ));
     }
-    let source = files::project_path(Path::new(&project.folder), &project.main_file)?;
+    let source = files::project_path(&project.root_path(), &project.main_file)?;
     run_latexmk(
         project,
         &source,
@@ -85,7 +81,7 @@ fn run_latexmk(
         ])
         .arg(format!("-outdir={}", output.display()))
         .arg(source)
-        .current_dir(&project.folder)
+        .current_dir(project.root_path())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()?;
@@ -143,7 +139,7 @@ fn run_latexmk(
     fs::copy(&pdf, destination)?;
     if let Ok(bytes) = fs::read(&pdf) {
         let _ = crate::export_provenance::record_derived_pdf(
-            Path::new(&project.folder),
+            &project.root_path(),
             &source,
             destination,
             &bytes,

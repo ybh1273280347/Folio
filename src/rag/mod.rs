@@ -8,6 +8,7 @@ pub(crate) mod cuda_engine;
 mod cuda_ptx;
 pub mod ocr;
 pub mod pipeline;
+pub(crate) mod project_index;
 pub mod store;
 
 pub use crate::model::RagConfig;

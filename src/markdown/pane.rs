@@ -41,6 +41,7 @@ use std::{cell::RefCell, cmp::Reverse, collections::BTreeSet, ops::Range, path::
 mod emoji;
 mod link_popover;
 mod outline;
+mod search;
 mod view;
 
 const PREVIEW_BYTES: usize = 8 * 1024;
@@ -642,15 +643,9 @@ pub struct MarkdownPane {
     link_preview_cache: RefCell<Option<link_popover::LinkPreviewCache>>,
     pending_visual_jump: Option<PendingVisualJump>,
     // Inline search state
-    search_open: bool,
-    search_replace_open: bool,
-    search_case_sensitive: bool,
-    search_whole_word: bool,
+    search: search::SearchState,
     search_input: Entity<InputState>,
     replace_input: Entity<InputState>,
-    search_occurrence: usize,
-    search_match_index: usize,
-    search_match_total: usize,
     // Left gutter block handle & menu
     mouse_pos: Option<Point<Pixels>>,
     hovered_block_id: Option<BlockId>,
@@ -1668,15 +1663,9 @@ impl MarkdownPane {
             link_preview_scroll: ScrollHandle::new(),
             link_preview_cache: RefCell::new(None),
             pending_visual_jump: None,
-            search_open: false,
-            search_replace_open: false,
-            search_case_sensitive: false,
-            search_whole_word: false,
+            search: search::SearchState::default(),
             search_input,
             replace_input,
-            search_occurrence: 0,
-            search_match_index: 0,
-            search_match_total: 0,
             mouse_pos: None,
             hovered_block_id: None,
             block_menu_for: None,
@@ -1998,7 +1987,7 @@ impl MarkdownPane {
     }
 
     pub fn is_search_open(&self) -> bool {
-        self.search_open && !self.source
+        self.search.is_open() && !self.source
     }
 
     pub fn outline_docked_width(&self) -> f32 {
@@ -3601,159 +3590,6 @@ impl MarkdownPane {
         }
     }
 
-    fn run_search(&mut self, query: &str, index: isize, cx: &mut Context<Self>) {
-        if query.is_empty() {
-            self.search_occurrence = 0;
-            self.search_match_index = 0;
-            self.search_match_total = 0;
-            return;
-        }
-        let case_sensitive = self.search_case_sensitive;
-        let whole_word = self.search_whole_word;
-        let (matched_index, total) = self.visual_editor.update(cx, |editor, cx| {
-            editor.search_occurrence_with(query, index, case_sensitive, whole_word, cx)
-        });
-        self.search_match_index = matched_index;
-        self.search_match_total = total;
-        self.search_occurrence = matched_index.saturating_sub(1);
-    }
-
-    fn step_search(&mut self, query: &str, delta: isize, cx: &mut Context<Self>) {
-        if query.is_empty() {
-            self.run_search(query, 0, cx);
-            return;
-        }
-        let next = self.search_occurrence as isize + delta;
-        self.run_search(query, next, cx);
-    }
-
-    fn open_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.source {
-            return;
-        }
-        let selected = self
-            .visual_editor
-            .read(cx)
-            .selected_plain_text()
-            .unwrap_or_default();
-        self.search_open = true;
-        if !selected.is_empty() {
-            self.run_search(&selected, 0, cx);
-        } else {
-            let existing = self.search_input.read(cx).value().to_string();
-            self.run_search(&existing, self.search_occurrence as isize, cx);
-        }
-        let search_input = self.search_input.clone();
-        window.defer(cx, move |window, cx| {
-            search_input.update(cx, |input, cx| {
-                if !selected.is_empty() {
-                    input.set_value(selected, window, cx);
-                }
-                input.focus(window, cx);
-            });
-        });
-        cx.notify();
-    }
-
-    fn open_replace(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.source {
-            return;
-        }
-        let selected = self
-            .visual_editor
-            .read(cx)
-            .selected_plain_text()
-            .unwrap_or_default();
-        self.search_open = true;
-        self.search_replace_open = true;
-        if !selected.is_empty() {
-            self.run_search(&selected, 0, cx);
-        } else {
-            let existing = self.search_input.read(cx).value().to_string();
-            self.run_search(&existing, self.search_occurrence as isize, cx);
-        }
-        let has_query = !selected.is_empty() || !self.search_input.read(cx).value().is_empty();
-        let search_input = self.search_input.clone();
-        let replace_input = self.replace_input.clone();
-        window.defer(cx, move |window, cx| {
-            if !selected.is_empty() {
-                search_input.update(cx, |input, cx| input.set_value(selected, window, cx));
-            }
-            if has_query {
-                replace_input.update(cx, |input, cx| input.focus(window, cx));
-            } else {
-                search_input.update(cx, |input, cx| input.focus(window, cx));
-            }
-        });
-        cx.notify();
-    }
-
-    fn toggle_replace(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.search_replace_open = !self.search_replace_open;
-        if self.search_replace_open {
-            let replace_input = self.replace_input.clone();
-            window.defer(cx, move |window, cx| {
-                replace_input.update(cx, |input, cx| input.focus(window, cx));
-            });
-        }
-        cx.notify();
-    }
-
-    fn replace_current(&mut self, cx: &mut Context<Self>) {
-        let query = self.search_input.read(cx).value().to_string();
-        if query.is_empty() {
-            return;
-        }
-        let replacement = self.replace_input.read(cx).value().to_string();
-        let index = self.search_occurrence as isize;
-        let case_sensitive = self.search_case_sensitive;
-        let whole_word = self.search_whole_word;
-        let (matched_index, total) = self.visual_editor.update(cx, |editor, cx| {
-            editor.replace_search_occurrence(
-                &query,
-                &replacement,
-                index,
-                case_sensitive,
-                whole_word,
-                cx,
-            )
-        });
-        self.search_match_index = matched_index;
-        self.search_match_total = total;
-        self.search_occurrence = matched_index.saturating_sub(1);
-        cx.notify();
-    }
-
-    fn replace_all(&mut self, cx: &mut Context<Self>) {
-        let query = self.search_input.read(cx).value().to_string();
-        if query.is_empty() {
-            return;
-        }
-        let replacement = self.replace_input.read(cx).value().to_string();
-        let case_sensitive = self.search_case_sensitive;
-        let whole_word = self.search_whole_word;
-        self.visual_editor.update(cx, |editor, cx| {
-            editor.replace_all_search_occurrences(
-                &query,
-                &replacement,
-                case_sensitive,
-                whole_word,
-                cx,
-            )
-        });
-        self.search_occurrence = 0;
-        self.search_match_index = 0;
-        self.search_match_total = 0;
-        cx.notify();
-    }
-
-    fn close_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.search_open = false;
-        self.search_replace_open = false;
-        self.defer_focus_visual(window, cx);
-        cx.notify();
-    }
-
     fn ensure_source_editor(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Entity<EditorState> {
         if let Some(source) = &self.source_state {
             return source.editor.clone();
@@ -4381,7 +4217,7 @@ impl MarkdownPane {
             return false;
         }
         self.shift_held = keystroke.modifiers.shift;
-        if self.link_edit.is_some() || self.color_hex_editing.is_some() || self.search_open {
+        if self.link_edit.is_some() || self.color_hex_editing.is_some() || self.search.is_open() {
             return false;
         }
         let key = keystroke.key.as_str();
@@ -4933,7 +4769,7 @@ impl MarkdownPane {
             .child(tool_btn(
                 "ft-search",
                 8,
-                self.search_open,
+                self.search.is_open(),
                 crate::ui::icon(IconName::Search).into_any_element(),
                 Box::new(cx.listener(|pane, _, window, cx| {
                     pane.clear_toolbar_nav();

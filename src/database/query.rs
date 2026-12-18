@@ -14,7 +14,106 @@ use super::model::{
 };
 use crate::markdown::frontmatter::FrontMatterValue;
 
+use crate::files::FileKind;
+
 pub const UNSET_GROUP_KEY: &str = "__unset__";
+
+pub(crate) struct QuickFilterChoices {
+    pub(crate) values: Vec<(String, String, Option<u8>)>,
+    pub(crate) has_empty: bool,
+    pub(crate) other_extensions: Vec<String>,
+}
+
+/// Project the choices in the view's source scope, not just the currently
+/// visible rows: an active filter must not hide the alternatives to itself.
+pub(crate) fn quick_filter_choices(
+    rows: &[DocumentRow],
+    doc: &BaseDocument,
+    column: &ColumnKey,
+    tag_color: impl Fn(&str) -> u8,
+) -> QuickFilterChoices {
+    let ty = doc.column_type(column);
+    let schema = match column {
+        ColumnKey::Property(key) => doc.property_schema(key),
+        _ => None,
+    };
+    let mut seen = BTreeSet::new();
+    let mut values = Vec::new();
+    let mut has_empty = false;
+    let mut extensions = BTreeSet::new();
+    let mut insert = |raw: String, label: String, color| {
+        if seen.insert(raw.to_lowercase()) {
+            values.push((raw, label, color));
+        }
+    };
+    if let Some(schema) = schema {
+        for option in &schema.options {
+            insert(option.value.clone(), option.value.clone(), Some(option.color));
+        }
+    }
+    for row in rows.iter().filter(|row| row_matches_source(row, &doc.source)) {
+        match column {
+            ColumnKey::BuiltIn(BuiltInColumn::Tags) => {
+                has_empty |= row.tags.is_empty();
+                for tag in &row.tags {
+                    insert(tag.clone(), tag.clone(), Some(tag_color(tag)));
+                }
+            }
+            ColumnKey::BuiltIn(BuiltInColumn::Kind) if row.kind == FileKind::Text => {
+                insert("others".into(), "OTHERS".into(), None);
+                if let Some(extension) = super::model::file_ext_badge(&row.path) {
+                    extensions.insert(extension);
+                }
+            }
+            ColumnKey::BuiltIn(BuiltInColumn::Kind) => {
+                let value = row.cell_value(column, Some(ty)).as_plain_text();
+                if value.trim().is_empty() {
+                    has_empty = true;
+                } else {
+                    insert(value.clone(), value.to_uppercase(), None);
+                }
+            }
+            ColumnKey::BuiltIn(BuiltInColumn::Folder) => {
+                let folder = row.folder.trim();
+                if folder.is_empty() {
+                    has_empty = true;
+                } else {
+                    insert(folder.to_owned(), folder.to_owned(), None);
+                }
+            }
+            _ => match row.cell_value(column, Some(ty)) {
+                CellValue::List(items) => {
+                    has_empty |= items.is_empty();
+                    for value in items {
+                        let color = schema.and_then(|schema| schema.option_color(&value));
+                        insert(value.clone(), value, color);
+                    }
+                }
+                CellValue::Empty => has_empty = true,
+                other => {
+                    let value = other.as_plain_text().trim().to_owned();
+                    if value.is_empty() {
+                        has_empty = true;
+                    } else {
+                        let color = schema.and_then(|schema| schema.option_color(&value));
+                        insert(value.clone(), value, color);
+                    }
+                }
+            },
+        }
+    }
+    if *column == ColumnKey::BuiltIn(BuiltInColumn::Kind)
+        && let Some(index) = values.iter().position(|(raw, _, _)| raw == "others")
+    {
+        let others = values.remove(index);
+        values.push(others);
+    }
+    if *column == ColumnKey::BuiltIn(BuiltInColumn::Folder) {
+        values = sort_folders_by_lca(values.into_iter().map(|(raw, _, _)| raw))
+            .into_iter().map(|path| (path.clone(), path, None)).collect();
+    }
+    QuickFilterChoices { values, has_empty, other_extensions: extensions.into_iter().collect() }
+}
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RowGroup {
@@ -872,6 +971,34 @@ mod tests {
                 properties: BTreeMap::new(),
             },
         ]
+    }
+
+    #[test]
+    fn quick_filter_choices_stay_in_scope_without_hiding_alternatives() {
+        let mut rows = sample_rows();
+        rows[0].tags.push("nlp".into());
+        let mut text = rows[0].clone();
+        text.path = "papers/references.bib".into();
+        text.kind = FileKind::Text;
+        text.tags.clear();
+        rows.insert(1, text);
+        let mut doc = BaseDocument::default_for_folder(Some("papers"));
+        doc.active_view_mut().filters.conditions.push(FilterCondition {
+            column: ColumnKey::BuiltIn(BuiltInColumn::Title),
+            op: FilterOp::Is,
+            value: FilterValue::Text("attention".into()),
+        });
+
+        let tags = quick_filter_choices(&rows, &doc, &ColumnKey::BuiltIn(BuiltInColumn::Tags), |_| 2);
+        assert!(tags.has_empty);
+        assert_eq!(tags.values, [
+            ("Transformer".into(), "Transformer".into(), Some(2)),
+            ("NLP".into(), "NLP".into(), Some(2)),
+            ("LLM".into(), "LLM".into(), Some(2)),
+        ]);
+        let kinds = quick_filter_choices(&rows, &doc, &ColumnKey::BuiltIn(BuiltInColumn::Kind), |_| 0);
+        assert_eq!(kinds.values.last().unwrap().0, "others");
+        assert_eq!(kinds.other_extensions, [".bib"]);
     }
 
     #[test]

@@ -53,21 +53,36 @@ impl CanvasHistory {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::canvas::model::CanvasNode;
+    use crate::canvas::model::CanvasOp;
 
     #[test]
-    fn undo_and_redo_roundtrip() {
+    fn undoing_a_batch_deletion_restores_the_tree_without_undoing_a_file_move() {
         let mut history = CanvasHistory::default();
-        let mut doc = CanvasDocument::default();
-        history.record(doc.clone());
-        doc.nodes.push(CanvasNode::new_text("n1", 0.0, 0.0, "One"));
-        assert!(history.can_undo());
+        let mut doc = CanvasDocument::from_json_str(r#"{
+            "nodes": [
+                {"id":"parent","type":"text","text":"Parent","x":0,"y":0,"width":240,"height":84},
+                {"id":"other","type":"text","text":"Other","x":0,"y":0,"width":240,"height":84},
+                {"id":"child","type":"file","file":"notes/a.md","x":0,"y":0,"width":240,"height":84,"folio":{"parentId":"parent"}}
+            ],
+            "edges": [{"id":"hierarchy","fromNode":"parent","toNode":"child","folio":{"kind":"hierarchy"}}]
+        }"#).unwrap();
+        let (next, report) = doc.with_ops_applied(&[
+            CanvasOp::DeleteNode { id: "parent".into(), cascade: false },
+            CanvasOp::DeleteNode { id: "other".into(), cascade: false },
+        ]).unwrap();
+        history.record(std::mem::replace(&mut doc, next));
+        assert_eq!(report.deleted_node_ids, ["parent", "other"]);
+        assert_eq!(report.deleted_edge_ids, ["hierarchy"]);
+        assert_eq!(doc.node("child").unwrap().parent_id(), None);
 
+        let moves = [("notes/a.md".into(), "archive/a.md".into())];
+        doc.relocate_paths(&moves, false);
+        history.relocate_paths(&moves, false);
         let restored = history.undo(&doc).unwrap();
-        assert!(restored.nodes.is_empty());
-        assert!(history.can_redo());
-
-        let reapplied = history.redo(&restored).unwrap();
-        assert_eq!(reapplied.nodes.len(), 1);
+        assert_eq!(restored.node("child").unwrap().parent_id(), Some("parent"));
+        assert_eq!(restored.node("child").unwrap().file.as_deref(), Some("archive/a.md"));
+        assert!(restored.edge("hierarchy").is_some());
+        assert!(!history.can_undo(), "both deletions belong to one undo step");
+        assert_eq!(history.redo(&restored).unwrap(), doc);
     }
 }

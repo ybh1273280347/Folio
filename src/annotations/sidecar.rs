@@ -13,7 +13,7 @@ struct PdfBookmarkRecord {
 }
 
 fn is_pdf_path(path: &Path) -> bool {
-    path.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("pdf"))
+    crate::files::is_pdf(path)
 }
 
 pub fn pdf_bookmarks_store_path(target_file: &Path) -> PathBuf {

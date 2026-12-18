@@ -226,7 +226,7 @@ pub fn chunk_annotations(target_rel_path: &str, items: &[AnnotationItem]) -> Ext
     let mut raw_text = String::new();
     let mut chunks = Vec::new();
     for item in items {
-        let is_pdf = target_rel_path.to_ascii_lowercase().ends_with(".pdf");
+        let is_pdf = crate::files::is_pdf(std::path::Path::new(target_rel_path));
         let page_num = is_pdf.then_some(item.page + 1);
         let heading = match page_num {
             Some(page) => format!("{target_rel_path} > 批注 p.{page}"),

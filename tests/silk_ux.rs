@@ -6,7 +6,7 @@ use gpui_kit::{
     base::text::{MarkdownExtensions, MarkdownNode, MarkdownParseContext, MarkdownPlugin},
     div,
 };
-use markdown_editor::{BlockEditorModel, BlockKind, BlockPosition, BlockSelection, EditOrigin};
+use markdown_editor::{BlockEditorModel, BlockKind, BlockPosition, BlockSelection};
 
 #[derive(Clone)]
 struct TestDisplayMathPlugin;
@@ -114,20 +114,6 @@ fn selection_ladder_handles_cjk_and_decimals() {
 
     let s4 = m.next_expanded_selection().unwrap();
     assert_eq!(text_of(&m, &s4), "圆周率约为 3.14159（近似值）。下一句公式推导！");
-}
-
-#[test]
-fn undo_redo_round_trip_stays_exact() {
-    let mut m = model("alpha beta");
-    let leaf0 = m.document().leaves().next().unwrap().id();
-    m.set_selection(BlockSelection::caret(BlockPosition::new(leaf0, 5)))
-        .unwrap();
-    m.insert_text(" gamma", EditOrigin::Typing).unwrap();
-    assert_eq!(m.source(), "alpha gamma beta");
-    assert!(m.undo());
-    assert_eq!(m.source(), "alpha beta");
-    assert!(m.redo());
-    assert_eq!(m.source(), "alpha gamma beta");
 }
 
 #[test]

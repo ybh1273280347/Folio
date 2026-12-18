@@ -3,7 +3,7 @@
 use super::{PaneKey, Workspace};
 use crate::files::{self, FileKind, ProjectFile};
 use gpui_kit::*;
-use std::{collections::{BTreeMap, BTreeSet}, io, path::{Path, PathBuf}};
+use std::{collections::{BTreeMap, BTreeSet}, io, path::Path};
 use crate::markdown::links::{self as md_links, MarkdownLinkTarget, classify_markdown_link};
 use crate::model::InternalLinkOpenTarget;
 
@@ -34,7 +34,7 @@ impl Workspace {
         let Some(db_path) = self.metadata_db_path() else {
             return;
         };
-        let root = PathBuf::from(&project.folder);
+        let root = project.root_path();
         let md_paths: Vec<String> = self
             .tree
             .files()
@@ -227,7 +227,7 @@ impl Workspace {
             self.refresh_active_markdown_backlinks(cx);
             return;
         };
-        let root = PathBuf::from(&project.folder);
+        let root = project.root_path();
         let Some(db_path) = self.metadata_db_path() else {
             return;
         };
@@ -389,7 +389,7 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         let workspace_root = self.projects.directory()
-            .map(|project| PathBuf::from(&project.folder));
+            .map(crate::model::Project::root_path);
         let target = match classify_markdown_link(source_file, workspace_root.as_deref(), raw_url) {
             MarkdownLinkTarget::External(url) => {
                 cx.open_url(&url);

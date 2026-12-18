@@ -1,4 +1,5 @@
 //! Native GPUI conversation view; the manager owns project tabs and the shared SDK host.
+mod composer;
 mod confirmation;
 mod diff;
 mod rpc;
@@ -267,8 +268,7 @@ struct ChatPane {
     next_image_id: u64,
     pending_ext_prefill: Option<(String, bool)>,
     pending_composer_text: Option<String>,
-    submitted_draft: Option<(InputContent, Vec<PastedImage>)>,
-    restore_submitted_draft: bool,
+    submitted_draft: composer::SubmittedDraft<PastedImage>,
     ext_input: Entity<InputState>,
     ext_textarea: Entity<TextareaState>,
     toast: Option<(String, bool)>,
@@ -596,8 +596,7 @@ impl ChatPane {
             next_image_id: 1,
             pending_ext_prefill: None,
             pending_composer_text: None,
-            submitted_draft: None,
-            restore_submitted_draft: false,
+            submitted_draft: composer::SubmittedDraft::Empty,
             ext_input,
             ext_textarea,
             toast: None,
@@ -686,11 +685,7 @@ impl ChatPane {
             self.pending_composer_text = Some(text);
         }
         if let Some(accepted) = changes.prompt_accepted {
-            if accepted {
-                self.submitted_draft = None;
-            } else {
-                self.restore_submitted_draft = true;
-            }
+            self.submitted_draft.acknowledge(accepted);
         }
         if changes.edit_applied {
             self.editing_entry = None;
@@ -1567,7 +1562,7 @@ impl ChatPane {
             }
         }
         // A successful write to the host pipe is not yet a durable Pi message.
-        self.submitted_draft = Some((content, std::mem::take(&mut self.pasted_images)));
+        self.submitted_draft = composer::SubmittedDraft::Pending(content, std::mem::take(&mut self.pasted_images));
         self.quote_popover = None;
         self.input.update(cx, |input, cx| {
             input.set_value(String::new(), window, cx);
@@ -1747,35 +1742,8 @@ impl Render for ChatPane {
                 input.focus(window, cx);
             });
         }
-        if std::mem::take(&mut self.restore_submitted_draft)
-            && let Some((draft, mut images)) = self.submitted_draft.take()
-        {
-            self.input.update(cx, |input, cx| {
-                let current = input.content();
-                let restored = if current.text().is_empty() {
-                    draft
-                } else if draft.text().is_empty() {
-                    current
-                } else {
-                    // Typing can continue while Pi is acknowledging an outgoing prompt.
-                    let offset = draft.text().len() + 2;
-                    let mut merged = InputContent::new(format!("{}\n\n{}", draft.text(), current.text()));
-                    for span in draft.tokens() {
-                        merged = merged.with_token(span.range(), span.token().clone())
-                            .expect("draft token ranges are unchanged");
-                    }
-                    for span in current.tokens() {
-                        let range = span.range();
-                        merged = merged.with_token(
-                            range.start + offset..range.end + offset, span.token().clone(),
-                        ).expect("new draft tokens are shifted by the restored text");
-                    }
-                    merged
-                };
-                input.set_value(restored, window, cx);
-            });
-            images.append(&mut self.pasted_images);
-            self.pasted_images = images;
+        if let Some(restored) = self.submitted_draft.restore(|| self.input.read(cx).content(), &mut self.pasted_images) {
+            self.input.update(cx, |input, cx| input.set_value(restored, window, cx));
         }
 
         let palette = active_palette();
@@ -1821,7 +1789,7 @@ impl Render for ChatPane {
             .flex_col()
             .min_w_0()
             .min_h_0()
-            .rounded(px(crate::workspace::CANVAS_RADIUS))
+            .rounded(px(crate::ui::PANEL_RADIUS))
             .bg(gpui_kit::rgb(palette.surface))
             .capture_any_mouse_down(cx.listener(move |pane, event: &MouseDownEvent, _, cx| {
                 pane.quote_drag = None;

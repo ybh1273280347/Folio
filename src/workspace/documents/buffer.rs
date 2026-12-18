@@ -12,6 +12,11 @@ pub(crate) struct DocumentBuffer {
     char_count: usize,
 }
 
+pub(super) enum SaveOutcome {
+    Saved(DiskDocument),
+    Conflict(DiskDocument),
+}
+
 impl DocumentBuffer {
     pub fn from_disk(document: DiskDocument) -> Self {
         Self {
@@ -32,6 +37,10 @@ impl DocumentBuffer {
         &self.text
     }
 
+    pub(super) fn live_draft_text(&self) -> Option<&str> {
+        (self.is_dirty() && !self.is_deleted()).then(|| self.text())
+    }
+
     pub fn saved(&self) -> &DiskDocument {
         &self.saved
     }
@@ -46,6 +55,13 @@ impl DocumentBuffer {
 
     pub fn char_count(&self) -> usize {
         self.char_count
+    }
+
+    /// Prepared replacements may include unsaved text, but never overwrite an unresolved
+    /// conflict or apply to a draft whose text changed during preparation.
+    pub(super) fn replacement_revision(&self, prepared_text: Option<&str>) -> Option<&str> {
+        (!self.deleted && self.conflict.is_none() && prepared_text.is_none_or(|text| text == self.text))
+            .then_some(self.saved.revision.as_str())
     }
 
     pub(super) fn mark_dirty_pending(&mut self) {
@@ -64,21 +80,29 @@ impl DocumentBuffer {
     }
 
     pub(super) fn replace_from_disk(&mut self, document: DiskDocument) {
-        self.char_count = nonspace_char_count(&document.text);
-        self.text = document.text.clone();
-        self.mark_saved(document);
-    }
-
-    /// Commit the file revision after writing the current draft.
-    pub(super) fn mark_saved(&mut self, document: DiskDocument) {
+        if self.text != document.text {
+            self.char_count = nonspace_char_count(&document.text);
+            self.text.clone_from(&document.text);
+        }
         self.saved = document;
         self.conflict = None;
         self.deleted = false;
         self.dirty = false;
     }
 
-    pub(super) fn mark_conflict(&mut self, disk: DiskDocument) {
-        self.conflict = Some(disk);
+    /// Apply the result of an optimistic disk write. This is the only state
+    /// transition used after a document save succeeds or loses its revision race.
+    pub(super) fn apply_save(&mut self, outcome: SaveOutcome) -> bool {
+        match outcome {
+            SaveOutcome::Saved(document) => {
+                self.replace_from_disk(document);
+                true
+            }
+            SaveOutcome::Conflict(disk) => {
+                self.conflict = Some(disk);
+                false
+            }
+        }
     }
 
     /// Apply the file watcher's observation. The editors reload only when it
@@ -92,7 +116,7 @@ impl DocumentBuffer {
             return false;
         }
         if self.is_dirty() {
-            self.mark_conflict(disk);
+            self.conflict = Some(disk);
             return false;
         }
         self.replace_from_disk(disk);
@@ -104,37 +128,4 @@ impl DocumentBuffer {
 mod char_count_tests;
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn undo_before_pending_text_is_published_clears_dirty() {
-        let mut buffer = DocumentBuffer::from_disk(DiskDocument {
-            text: "saved".to_owned(),
-            revision: "original".to_owned(),
-        });
-        buffer.mark_dirty_pending();
-        assert!(buffer.is_dirty());
-        assert!(!buffer.set_text("saved".to_owned()));
-        assert!(!buffer.is_dirty());
-    }
-
-    #[test]
-    fn external_changes_and_deletion_preserve_the_unsaved_draft() {
-        let mut buffer = DocumentBuffer::from_disk(DiskDocument {
-            text: "saved".to_owned(),
-            revision: "original".to_owned(),
-        });
-        buffer.set_text("local draft".to_owned());
-        assert!(!buffer.observe_disk(Some(DiskDocument {
-            text: "external edit".to_owned(),
-            revision: "external".to_owned(),
-        })));
-        assert_eq!(buffer.conflict().unwrap().revision, "external");
-        assert!(!buffer.observe_disk(None));
-        assert!(buffer.is_deleted());
-        assert!(buffer.is_dirty());
-        assert_eq!(buffer.saved().revision, "original");
-        assert_eq!(buffer.text(), "local draft");
-    }
-}
+mod behavior_tests;

@@ -1,5 +1,5 @@
 //! Annotation requests are prepared off-thread, then committed through the active workspace.
-use super::super::Workspace;
+use super::super::{Workspace, documents::MarkdownSnapshot};
 use super::ToolProjectError;
 use crate::{
     ai::{WorkspaceToolAction, WorkspaceToolRequest},
@@ -17,9 +17,8 @@ enum Mutation {
     Delete { path: String, id: u64 },
 }
 
-#[derive(Clone)]
 enum Snapshot {
-    Markdown { text: String, revision: String },
+    Markdown(MarkdownSnapshot),
     Pdf { length: u64, modified: std::time::SystemTime },
 }
 
@@ -64,22 +63,16 @@ impl Workspace {
             return Err(Failure::new("invalid_request", crate::i18n::tags::ERR_ANN_UNKNOWN_ACTION.get()));
         }
         annotations::validate_create(&params)?;
-        let snapshot = if path.extension().is_some_and(|e| e.eq_ignore_ascii_case("md")) {
-            self.flush_all_markdown_panes(cx);
-            if let Some((_, buffer)) = self.documents.open_buffer_at(&path) {
-                if buffer.conflict().is_some() || buffer.is_deleted() {
-                    return Err(Failure::new("document_conflict", crate::i18n::tags::ERR_ANN_DOC_CONFLICT.get()));
-                }
-                Snapshot::Markdown { text: buffer.text().to_owned(), revision: buffer.saved().revision.clone() }
-            } else {
-                let disk = files::read_document_at(&path)?;
-                Snapshot::Markdown { text: disk.text, revision: disk.revision }
-            }
+        let snapshot = if files::is_markdown(&path.to_string_lossy()) {
+            Snapshot::Markdown(self.markdown_snapshot(&path, cx)?)
         } else {
             let metadata = std::fs::metadata(&path)?;
             Snapshot::Pdf { length: metadata.len(), modified: metadata.modified()? }
         };
-        let source = snapshot.clone();
+        let source = match &snapshot {
+            Snapshot::Markdown(snapshot) => Some(snapshot.text.clone()),
+            Snapshot::Pdf { .. } => None,
+        };
         let target = path.clone();
         let options = params.clone();
         let extensions = crate::markdown::extensions::markdown_extensions(
@@ -89,8 +82,8 @@ impl Workspace {
         );
         let prepare = cx.background_executor().spawn(async move {
             match source {
-                Snapshot::Markdown { text, .. } => annotations::prepare_markdown(&text, &options, extensions),
-                Snapshot::Pdf { .. } => annotations::prepare_pdf(std::fs::read(&target)?, &options),
+                Some(text) => annotations::prepare_markdown(&text, &options, extensions),
+                None => annotations::prepare_pdf(std::fs::read(&target)?, &options),
             }
         });
         self.tool_requests.annotation_requests.insert(request.id.clone());
@@ -114,22 +107,14 @@ impl Workspace {
         if self.annotation_path(request, &params.path)? != path {
             return Err(Failure::new("document_changed", crate::i18n::tags::ERR_ANN_PATH_CHANGED.get()));
         }
-        let (open_key, expected_revision) = match snapshot {
-            Snapshot::Markdown { text, revision } => {
-                self.flush_all_markdown_panes(cx);
-                if let Some((key, buffer)) = self.documents.open_buffer_at(path) {
-                    if buffer.text() != text || buffer.conflict().is_some() || buffer.is_deleted() {
-                        return Err(Failure::new("document_changed", crate::i18n::tags::ERR_ANN_DOC_CHANGED.get()));
-                    }
-                    (Some(key.to_owned()), buffer.saved().revision.clone())
-                } else { (None, revision.clone()) }
-            }
+        let markdown_target = match snapshot {
+            Snapshot::Markdown(snapshot) => Some(self.revalidate_markdown_snapshot(path, snapshot, cx)?),
             Snapshot::Pdf { length, modified } => {
                 let metadata = std::fs::metadata(path)?;
                 if metadata.len() != *length || metadata.modified()? != *modified {
                     return Err(Failure::new("document_changed", crate::i18n::tags::ERR_ANN_PDF_CHANGED.get()));
                 }
-                (None, String::new())
+                None
             }
         };
         // This completion runs serially on GPUI. Always merge the latest per-directory store,
@@ -141,10 +126,11 @@ impl Workspace {
         } else {
             annotations::new_pdf_mark_id()
         };
-        if let Some(text) = &prepared.markdown
-            && !self.save_markdown_snapshot(path, open_key.as_deref(), text, &expected_revision, None, window, cx)?
-        {
-            return Err(Failure::new("document_changed", crate::i18n::tags::ERR_ANN_DISK_CHANGED.get()));
+        if let Some(text) = &prepared.markdown {
+            let target = markdown_target.expect("only Markdown preparation replaces the source");
+            if !self.save_markdown_snapshot(path, target, text, None, window, cx)? {
+                return Err(Failure::new("document_changed", crate::i18n::tags::ERR_ANN_DISK_CHANGED.get()));
+            }
         }
         if prepared.markdown.is_none()
             && let Some(index) = annotations::pdf_mark_index(&items, &prepared.item)
@@ -181,7 +167,7 @@ impl Workspace {
         };
         let path = self.annotation_path(request, &path)?;
         let mut items = annotations::try_load_annotations(&path)?;
-        let pdf = path.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("pdf"));
+        let pdf = files::is_pdf(&path);
         let index = items.iter().position(|item| item.id == id && (!pdf || !item.comment.is_empty()))
             .ok_or_else(|| Failure::new("annotation_not_found", crate::i18n::tags::ERR_ANN_ID_NOT_FOUND.get()))?;
         let mut updated = items[index].clone();

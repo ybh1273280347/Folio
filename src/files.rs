@@ -57,6 +57,7 @@ const SOURCE_FORMATS: &[(&str, &[&str])] = &[
 ];
 
 const SPECIAL_TEXT_FILENAMES: &[&str] = &[".latexmkrc"];
+const DRAWIO_XML_EXTENSION: &str = "drawio";
 
 const DOCUMENT_FORMATS: &[(FileKind, &[&str])] = &[
     (FileKind::Markdown, &["md"]),
@@ -64,7 +65,7 @@ const DOCUMENT_FORMATS: &[(FileKind, &[&str])] = &[
     (FileKind::Base, &["base"]),
     (FileKind::Pdf, &["pdf"]),
     (FileKind::Html, &["html", "htm"]),
-    (FileKind::Drawio, &["drawio"]),
+    (FileKind::Drawio, &[DRAWIO_XML_EXTENSION]),
     (FileKind::Image, &["png", "jpg", "jpeg", "webp", "gif", "svg"]),
 ];
 
@@ -134,6 +135,16 @@ pub fn is_drawio(path: &Path) -> bool {
     document_kind(path) == Some(FileKind::Drawio)
 }
 
+/// Native Draw.io XML files, excluding SVG containers that require a different writer.
+pub(crate) fn is_drawio_xml(path: &Path) -> bool {
+    path.extension()
+        .is_some_and(|extension| extension.eq_ignore_ascii_case(DRAWIO_XML_EXTENSION))
+}
+
+pub(crate) fn is_pdf(path: &Path) -> bool {
+    document_kind(path) == Some(FileKind::Pdf)
+}
+
 pub(crate) fn is_markdown(path: &str) -> bool {
     document_kind(Path::new(path)) == Some(FileKind::Markdown)
 }
@@ -144,6 +155,10 @@ pub(crate) fn is_canvas(path: &str) -> bool {
 
 pub(crate) fn is_base(path: &str) -> bool {
     document_kind(Path::new(path)) == Some(FileKind::Base)
+}
+
+pub(crate) fn is_tex(path: &Path) -> bool {
+    path.extension().is_some_and(|extension| extension.eq_ignore_ascii_case("tex"))
 }
 
 pub(crate) fn is_drawio_svg(path: &Path) -> bool {
@@ -609,8 +624,7 @@ pub fn rename_file(root: &Path, relative: &str, name: &str) -> io::Result<String
     }
     let source = project_path(root, relative)?;
     let destination = source.with_file_name(name);
-    fs::hard_link(&source, &destination)?;
-    fs::remove_file(source)?;
+    relocate_file_without_replacing(&source, &destination)?;
     let parent = Path::new(relative)
         .parent()
         .filter(|parent| !parent.as_os_str().is_empty());
@@ -618,6 +632,63 @@ pub fn rename_file(root: &Path, relative: &str, name: &str) -> io::Result<String
         || name.to_owned(),
         |parent| format!("{}/{}", parent.to_string_lossy().replace('\\', "/"), name),
     ))
+}
+
+fn relocate_file_without_replacing(source: &Path, destination: &Path) -> io::Result<()> {
+    fs::hard_link(source, destination)?;
+    fs::remove_file(source)
+}
+
+pub(crate) struct ProjectFileMove {
+    source: PathBuf,
+    target: PathBuf,
+    pub(crate) old_key: String,
+    pub(crate) new_key: String,
+}
+
+impl ProjectFileMove {
+    /// Execute one preflighted move; still refuse a target created after preflight.
+    pub(crate) fn apply(&self) -> io::Result<()> {
+        relocate_file_without_replacing(&self.source, &self.target)
+    }
+
+    pub(crate) fn paths(&self) -> (&Path, &Path) {
+        (&self.source, &self.target)
+    }
+}
+
+/// Validate a complete selection before publishing any file to the destination.
+pub(crate) fn plan_project_file_moves<'a>(
+    root: &Path,
+    sources: impl IntoIterator<Item = &'a str>,
+    folder: &str,
+) -> io::Result<Vec<ProjectFileMove>> {
+    let destination = project_path(root, if folder.is_empty() { "." } else { folder })?;
+    let mut moves = Vec::new();
+    let mut targets = BTreeSet::new();
+    for relative in sources {
+        let source = project_path(root, relative)?;
+        let name = source.file_name().filter(|_| source.is_file()).ok_or_else(|| io::Error::new(
+            io::ErrorKind::InvalidInput,
+            crate::i18n::workspace::ERR_SOURCE_NOT_IN_PROJECT.get(),
+        ))?;
+        let target = destination.join(name);
+        if source == target {
+            continue;
+        }
+        let occupied = match target.symlink_metadata() {
+            Ok(_) => true,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => false,
+            Err(error) => return Err(error),
+        };
+        if occupied || !targets.insert(target.to_string_lossy().to_lowercase()) {
+            return Err(io::Error::other(crate::i18n::workspace::err_target_exists_unmoved(&target)));
+        }
+        let new_key = Path::new(folder).join(name).to_string_lossy().replace('\\', "/");
+        let old_key = relative.replace('\\', "/");
+        moves.push(ProjectFileMove { source, target, old_key, new_key });
+    }
+    Ok(moves)
 }
 
 pub fn create_folder(root: &Path, relative: &str) -> io::Result<()> {
@@ -858,6 +929,36 @@ mod tests {
     }
 
     #[test]
+    fn conflicting_destination_rejects_the_whole_selection_before_moving() {
+        let temp = tempdir().unwrap();
+        let root = temp.path();
+        fs::create_dir(root.join("archive")).unwrap();
+        fs::write(root.join("first.md"), "first").unwrap();
+        fs::write(root.join("second.md"), "second").unwrap();
+        fs::write(root.join("archive/second.md"), "existing").unwrap();
+
+        assert!(plan_project_file_moves(root, ["first.md", "second.md"], "archive").is_err());
+        assert!(!root.join("archive/first.md").exists());
+        assert_eq!(fs::read_to_string(root.join("first.md")).unwrap(), "first");
+        assert_eq!(fs::read_to_string(root.join("second.md")).unwrap(), "second");
+        assert_eq!(fs::read_to_string(root.join("archive/second.md")).unwrap(), "existing");
+    }
+
+    #[test]
+    fn a_file_created_after_move_preflight_is_not_overwritten() {
+        let temp = tempdir().unwrap();
+        let root = temp.path();
+        fs::create_dir(root.join("archive")).unwrap();
+        fs::write(root.join("note.md"), "original").unwrap();
+        let plan = plan_project_file_moves(root, ["note.md"], "archive").unwrap();
+        fs::write(root.join("archive/note.md"), "new target").unwrap();
+
+        assert!(plan[0].apply().is_err());
+        assert_eq!(fs::read_to_string(root.join("note.md")).unwrap(), "original");
+        assert_eq!(fs::read_to_string(root.join("archive/note.md")).unwrap(), "new target");
+    }
+
+    #[test]
     fn percent_decode_decodes_utf8_and_preserves_plus() {
         assert_eq!(percent_decode("hello%20world+1.md"), "hello world+1.md");
         assert_eq!(percent_decode("%E7%AC%94%E8%AE%B0.md"), "笔记.md");
@@ -947,6 +1048,13 @@ mod tests {
         assert!(!is_relevant(Path::new("note.mdx")));
         assert!(!is_relevant(Path::new("shader.wgsl")));
         assert!(!supported_dialog_extensions().contains(&"wgsl".to_owned()));
+    }
+
+    #[test]
+    fn tex_classifier_matches_case_insensitive_tex_sources_only() {
+        assert!(is_tex(Path::new("chapters/Main.TEX")));
+        assert!(!is_tex(Path::new("chapters/notes.md")));
+        assert!(!is_tex(Path::new("chapters/Main.ltx")));
     }
 
     #[test]

@@ -1,15 +1,22 @@
 //! Live document buffers and their editor/reader projections.
 
+#[cfg(test)]
+mod base_source_tests;
 mod buffer;
 mod canvas_links;
 mod links;
+#[cfg(test)]
+mod relocation_tests;
+mod save_batch;
 mod view;
 
-use self::buffer::DocumentBuffer;
+pub(super) use save_batch::SaveOpenBuffersError;
+
+use self::buffer::{DocumentBuffer, SaveOutcome};
 use super::{Save, Workspace, button, dialogs::{Dialog, DialogButtons}};
 use crate::{
     files::{self, FileKind, ProjectFile},
-    model::AppSettings,
+    model::{AppSettings, Project},
 };
 use gpui_kit::{
     assets::IconName, base::StyledExt, component::{Sizable, button::{Button, ButtonVariants}},
@@ -31,6 +38,47 @@ use gpui_kit::component::input::{
 };
 use notify::{RecommendedWatcher, RecursiveMode, Watcher};
 use std::sync::mpsc;
+
+#[derive(Debug)]
+pub(super) enum BaseSourceError {
+    Deleted,
+    OpenDraft,
+    DiskChanged,
+    Io(io::Error),
+}
+
+fn overwrite_base_at(
+    path: &Path,
+    text: &str,
+    buffer: Option<&mut DocumentBuffer>,
+) -> Result<(), BaseSourceError> {
+    let revision = if let Some(buffer) = &buffer {
+        if buffer.is_dirty() {
+            return Err(BaseSourceError::OpenDraft);
+        }
+        buffer.replacement_revision(None).ok_or(BaseSourceError::OpenDraft)?.to_owned()
+    } else {
+        files::read_document_at(path).map_err(BaseSourceError::Io)?.revision
+    };
+    let saved = files::save_document_at(path, text, &revision)
+        .map_err(BaseSourceError::Io)?
+        .map_err(|_| BaseSourceError::DiskChanged)?;
+    if let Some(buffer) = buffer {
+        buffer.apply_save(SaveOutcome::Saved(saved));
+    }
+    Ok(())
+}
+
+/// A prepared Markdown edit uses the current draft and the revision it was based on.
+pub(super) struct MarkdownSnapshot {
+    pub(super) text: String,
+    target: MarkdownWriteTarget,
+}
+
+pub(super) struct MarkdownWriteTarget {
+    open_key: Option<String>,
+    revision: String,
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 enum PaneRole {
@@ -107,7 +155,7 @@ pub(super) struct Documents {
     reading_editors: BTreeMap<String, (Entity<EditorState>, Subscription)>,
     markdown_panes: BTreeMap<PaneKey, Entity<MarkdownPane>>,
     canvas_panes: BTreeMap<PaneKey, Entity<CanvasPane>>,
-    pub(super) base_panes: BTreeMap<PaneKey, Entity<DatabasePane>>,
+    base_panes: BTreeMap<PaneKey, Entity<DatabasePane>>,
     pdf_panes: BTreeMap<PaneKey, Entity<PdfPane>>,
     html_panes: BTreeMap<PaneKey, Entity<HtmlPane>>,
     drawio_panes: BTreeMap<PaneKey, Entity<DrawioPane>>,
@@ -200,8 +248,33 @@ impl Documents {
         }
     }
 
-    pub(super) fn open_buffers(&self) -> impl Iterator<Item = (&str, &DocumentBuffer)> {
+    fn open_buffers(&self) -> impl Iterator<Item = (&str, &DocumentBuffer)> {
         self.open.iter().map(|(path, doc)| (path.as_str(), &doc.buffer))
+    }
+
+    pub(super) fn has_unsaved_drafts(&self) -> bool {
+        self.open_buffers().any(|(_, buffer)| buffer.is_dirty())
+    }
+
+    /// Query overlays include unsaved edits, but cannot resurrect removed documents.
+    pub(super) fn live_drafts(&self) -> impl Iterator<Item = (&str, &str)> {
+        self.open_buffers()
+            .filter_map(|(path, buffer)| buffer.live_draft_text().map(|text| (path, text)))
+    }
+
+    /// Database rows use forward slashes, including for standalone absolute paths.
+    pub(super) fn open_key_for_row(&self, row_path: &str) -> Option<&str> {
+        self.open.keys().map(String::as_str).find(|key| key.replace('\\', "/") == row_path)
+    }
+
+    pub(super) fn has_base_panes(&self) -> bool {
+        !self.base_panes.is_empty()
+    }
+
+    pub(super) fn apply_base_schema(&self, schema: &crate::database::model::PropertySchema, cx: &mut App) {
+        for pane in self.base_panes.values() {
+            pane.update(cx, |pane, cx| pane.apply_project_schema(schema, cx));
+        }
     }
 
     pub(super) fn active_drawio(&self) -> Option<&Entity<DrawioPane>> {
@@ -228,6 +301,10 @@ impl Documents {
             let key = PaneKey::reading(path);
             self.html_panes.contains_key(&key) || self.drawio_panes.contains_key(&key)
         })
+    }
+
+    pub(super) fn is_document_deleted(&self, path: &str) -> bool {
+        self.open_buffer(path).is_some_and(DocumentBuffer::is_deleted)
     }
 
     pub(super) fn open_buffer(&self, path: &str) -> Option<&DocumentBuffer> {
@@ -380,7 +457,7 @@ impl Documents {
         }
     }
 
-    pub(super) fn tracked_paths(&self) -> impl Iterator<Item = &String> {
+    fn tracked_paths(&self) -> impl Iterator<Item = &String> {
         self.tabs.iter().chain(&self.reading_panes).chain(self.open.keys())
     }
 
@@ -390,7 +467,7 @@ impl Documents {
         })
     }
 
-    pub(super) fn open_buffer_at(&self, path: &Path) -> Option<(&str, &DocumentBuffer)> {
+    fn open_buffer_at(&self, path: &Path) -> Option<(&str, &DocumentBuffer)> {
         self.open.iter().find_map(|(key, document)| {
             (dunce::canonicalize(&document.path).ok().as_deref() == Some(path))
                 .then_some((key.as_str(), &document.buffer))
@@ -523,11 +600,37 @@ impl Workspace {
         self.sync_base_panes(path, cx);
     }
 
-    pub(super) fn replace_saved_base_document(&mut self, path: &str, saved: files::DiskDocument, cx: &mut Context<Self>) {
-        self.documents.open.get_mut(path).expect("opened .base document").buffer.replace_from_disk(saved);
-        self.documents.source_changed(path);
-        self.documents.base_changed.remove(path);
-        self.sync_base_panes(path, cx);
+    pub(super) fn publish_base_panes(&self, cx: &mut Context<Self>) {
+        for pane in self.documents.base_panes.values() {
+            self.publish_database_snapshot(pane, cx);
+        }
+    }
+
+    pub(super) fn read_base_source(&self, path: &Path) -> Result<String, BaseSourceError> {
+        if let Some((_, buffer)) = self.documents.open_buffer_at(path) {
+            if buffer.is_deleted() {
+                return Err(BaseSourceError::Deleted);
+            }
+            return Ok(buffer.text().to_owned());
+        }
+        files::read_document_at(path).map(|disk| disk.text).map_err(BaseSourceError::Io)
+    }
+
+    pub(super) fn overwrite_base_source(
+        &mut self,
+        path: &Path,
+        text: &str,
+        cx: &mut Context<Self>,
+    ) -> Result<(), BaseSourceError> {
+        let key = self.documents.open_buffer_at(path).map(|(key, _)| key.to_owned());
+        let buffer = key.as_ref().map(|key| &mut self.documents.open.get_mut(key).expect("opened .base document").buffer);
+        overwrite_base_at(path, text, buffer)?;
+        if let Some(key) = key {
+            self.documents.source_changed(&key);
+            self.documents.base_changed.remove(&key);
+            self.sync_base_panes(&key, cx);
+        }
+        Ok(())
     }
 
     fn sync_base_panes(&self, path: &str, cx: &mut Context<Self>) {
@@ -561,7 +664,7 @@ impl Workspace {
 impl Workspace {
     fn html_root_dir(&self, full: &Path) -> PathBuf {
         self.projects.directory()
-            .map(|project| PathBuf::from(&project.folder))
+            .map(Project::root_path)
             .unwrap_or_else(|| {
                 full.parent()
                     .map(Path::to_path_buf)
@@ -716,7 +819,7 @@ impl Workspace {
 
     pub(super) fn document_path(&self, key: &str) -> PathBuf {
         self.projects.directory()
-            .map(|project| PathBuf::from(&project.folder).join(key))
+            .map(|project| project.root_path().join(key))
             .unwrap_or_else(|| PathBuf::from(key))
     }
 
@@ -882,7 +985,7 @@ impl Workspace {
                 self.report(crate::i18n::workspace::ERR_SOURCE_PROJECT_CHANGED.get(), cx);
                 return Vec::new();
             }
-            let root = PathBuf::from(&project.folder);
+            let root = project.root_path();
             let mut resolved = Vec::new();
             for path in paths {
                 // Tree drags construct paths by joining the same project root to the file key.
@@ -1035,10 +1138,7 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(project) = self.projects.directory() else {
-            return;
-        };
-        let Ok(canonical_root) = dunce::canonicalize(&project.folder) else {
+        let Some(canonical_root) = self.canonical_project_root() else {
             return;
         };
         let clean = rel_path.strip_suffix("#annotations").unwrap_or(rel_path);
@@ -1182,7 +1282,7 @@ impl Workspace {
         if !self.documents.open.contains_key(path) {
             let disk = if self.projects.directory().is_some() {
                 files::read_document(
-                    Path::new(&self.projects.directory().expect("project was checked").folder),
+                    &self.projects.directory().expect("project was checked").root_path(),
                     path,
                 )?
             } else {
@@ -1314,8 +1414,7 @@ impl Workspace {
                 }
                 CanvasEvent::DropExcerpt { drag, world_pos } => {
                     let mut anchor = drag.anchor.clone();
-                    let rel_path = if let Some(project) = app.projects.directory()
-                        && let Ok(root) = dunce::canonicalize(&project.folder)
+                    let rel_path = if let Some(root) = app.canonical_project_root()
                         && let Ok(canon_src) = dunce::canonicalize(&drag.source_full_path)
                         && let Ok(rel) = canon_src.strip_prefix(&root)
                     {
@@ -1381,7 +1480,7 @@ impl Workspace {
         self.ensure_project_property_schemas_loaded(cx);
         let text = self.documents.open[path].buffer.text().to_owned();
         let full = self.documents.open[path].path.clone();
-        let project_root = self.projects.directory().map(|project| PathBuf::from(&project.folder));
+        let project_root = self.projects.directory().map(Project::root_path);
         let settings = self.settings.clone();
         let math = self.math.clone();
         let workspace = cx.weak_entity();
@@ -1568,7 +1667,7 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) -> io::Result<bool> {
         self.flush_markdown_pane(path, cx);
-        let root = self.projects.directory().map(|project| PathBuf::from(&project.folder));
+        let root = self.projects.directory().map(Project::root_path);
         let document = self.documents.open
             .get_mut(path)
             .expect("save only opened text files");
@@ -1597,7 +1696,7 @@ impl Workspace {
         match result {
             Ok(saved) => {
                 let saved_text = saved.text.clone();
-                document.buffer.mark_saved(saved);
+                document.buffer.apply_save(SaveOutcome::Saved(saved));
                 self.sync_canvas_index_from_text(path, &saved_text, cx);
                 if files::is_markdown(path) {
                     self.sync_markdown_links_from_text(path, &saved_text, cx);
@@ -1610,7 +1709,7 @@ impl Workspace {
                 Ok(true)
             }
             Err(disk) => {
-                document.buffer.mark_conflict(disk);
+                document.buffer.apply_save(SaveOutcome::Conflict(disk));
                 // A split-only document shows the conflict in its own pane.
                 if self.documents.tabs.iter().any(|tab| tab == path) {
                     self.documents.active = path.to_owned();
@@ -1622,24 +1721,116 @@ impl Workspace {
             }
         }
     }
+
+    pub(super) fn read_workspace_document(&self, path: &str) -> io::Result<files::DiskDocument> {
+        if let Some(root) = self.projects.directory().map(Project::root_path) {
+            files::read_document(&root, path)
+        } else {
+            files::read_document_at(Path::new(path))
+        }
+    }
+
+    pub(super) fn save_workspace_document(
+        &self,
+        path: &str,
+        text: &str,
+        expected_revision: &str,
+    ) -> io::Result<Result<files::DiskDocument, files::DiskDocument>> {
+        if let Some(root) = self.projects.directory().map(Project::root_path) {
+            files::save_document(&root, path, text, expected_revision)
+        } else {
+            files::save_document_at(Path::new(path), text, expected_revision)
+        }
+    }
+
+    pub(super) fn save_open_buffers(
+        &mut self,
+        cx: &mut Context<Self>,
+    ) -> Result<(), SaveOpenBuffersError> {
+        self.save_document_batch(save_batch::Policy::Preflight, cx)
+    }
+
+    fn save_document_batch(
+        &mut self,
+        policy: save_batch::Policy,
+        cx: &mut Context<Self>,
+    ) -> Result<(), SaveOpenBuffersError> {
+        self.flush_all_markdown_panes(cx);
+        save_batch::prepare(self.documents.open_buffers(), policy)?
+            .save_with(|path| self.save_file(path, false, cx))
+    }
+
+    /// Resolve a canonical file to its current open buffer after publishing pending edits.
+    fn flushed_buffer_at(
+        &mut self,
+        path: &Path,
+        cx: &mut Context<Self>,
+    ) -> Option<(String, &DocumentBuffer)> {
+        let (key, _) = self.documents.open_buffer_at(path)?;
+        let key = key.to_owned();
+        self.flush_markdown_pane(&key, cx);
+        self.documents.open_buffer(&key).map(|buffer| (key, buffer))
+    }
+
+    pub(super) fn markdown_snapshot(
+        &mut self,
+        path: &Path,
+        cx: &mut Context<Self>,
+    ) -> Result<MarkdownSnapshot, Failure> {
+        let (text, open_key, revision) = if let Some((key, buffer)) = self.flushed_buffer_at(path, cx) {
+            let revision = buffer.replacement_revision(None).ok_or_else(|| {
+                Failure::new("document_conflict", crate::i18n::tags::ERR_ANN_DOC_CONFLICT.get())
+            })?;
+            (buffer.text().to_owned(), Some(key), revision.to_owned())
+        } else {
+            let disk = files::read_document_at(path)?;
+            (disk.text, None, disk.revision)
+        };
+        Ok(MarkdownSnapshot { text, target: MarkdownWriteTarget { open_key, revision } })
+    }
+
+    /// Recheck an edit prepared off-thread against the draft that is now open.
+    pub(super) fn revalidate_markdown_snapshot(
+        &mut self,
+        path: &Path,
+        snapshot: &MarkdownSnapshot,
+        cx: &mut Context<Self>,
+    ) -> Result<MarkdownWriteTarget, Failure> {
+        if let Some((key, buffer)) = self.flushed_buffer_at(path, cx) {
+            let revision = buffer.replacement_revision(Some(&snapshot.text)).ok_or_else(|| {
+                Failure::new("document_changed", crate::i18n::tags::ERR_ANN_DOC_CHANGED.get())
+            })?;
+            Ok(MarkdownWriteTarget { open_key: Some(key), revision: revision.to_owned() })
+        } else {
+            Ok(MarkdownWriteTarget { open_key: None, revision: snapshot.target.revision.clone() })
+        }
+    }
+
     /// Publish a prepared Markdown replacement only after the disk revision matches.
     /// Update both editable views immediately without changing tabs or keyboard focus.
     pub(super) fn save_markdown_snapshot(
         &mut self,
         path: &Path,
-        open_key: Option<&str>,
+        target: MarkdownWriteTarget,
         text: &str,
-        expected_revision: &str,
         removed_annotation: Option<&AnnotationItem>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> io::Result<bool> {
-        let Ok(saved) = files::save_document_at(path, text, expected_revision)? else {
-            return Ok(false);
+        let open_key = target.open_key.as_deref();
+        let outcome = match files::save_document_at(path, text, &target.revision)? {
+            Ok(saved) => SaveOutcome::Saved(saved),
+            Err(disk) => SaveOutcome::Conflict(disk),
         };
+        let saved = matches!(&outcome, SaveOutcome::Saved(_));
         if let Some(key) = open_key {
-            self.documents.open.get_mut(key).expect("opened document").buffer.replace_from_disk(saved);
+            let document = self.documents.open.get_mut(key).expect("opened document");
+            if !document.buffer.apply_save(outcome) {
+                return Ok(false);
+            }
             self.documents.source_changed(key);
+        } else if !saved {
+            return Ok(false);
         }
         for pane in self.documents.markdown_panes.values() {
             if dunce::canonicalize(pane.read(cx).path()).ok().as_deref() == Some(path) {
@@ -1648,8 +1839,7 @@ impl Workspace {
         }
         if let Some(key) = open_key {
             self.sync_markdown_links_from_text(key, text, cx);
-        } else if let Some(project) = self.projects.directory()
-            && let Ok(canon_root) = dunce::canonicalize(&project.folder)
+        } else if let Some(canon_root) = self.canonical_project_root()
             && let Ok(rel) = path.strip_prefix(&canon_root)
         {
             let rel_key = rel.to_string_lossy().replace('\\', "/");
@@ -1669,7 +1859,7 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) -> Result<(), Failure> {
         let mut items = annotations::try_load_annotations(path)?;
-        let pdf = path.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("pdf"));
+        let pdf = files::is_pdf(path);
         let item = if pdf {
             annotations::delete_pdf_note(&mut items, id)?;
             None
@@ -1681,28 +1871,15 @@ impl Workspace {
         };
         let mut markdown_saved = false;
         if let Some(item) = item
-            && path.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("md"))
+            && files::is_markdown(&path.to_string_lossy())
         {
-            if let Some((key, _)) = self.documents.open_buffer_at(path) {
-                self.flush_markdown_pane(&key.to_owned(), cx);
-            }
-            let disk;
-            let (open_key, source, revision) = if let Some((key, buffer)) = self.documents.open_buffer_at(path) {
-                if buffer.conflict().is_some() || buffer.is_deleted() {
-                    return Err(Failure::new("document_conflict", crate::i18n::tags::ERR_ANN_DOC_CONFLICT.get()));
-                }
-                (Some(key.to_owned()), buffer.text(), buffer.saved().revision.as_str())
-            } else {
-                disk = files::read_document_at(path)?;
-                (None, disk.text.as_str(), disk.revision.as_str())
-            };
+            let snapshot = self.markdown_snapshot(path, cx)?;
             let extensions = crate::markdown::extensions::markdown_extensions(
                 &self.math, crate::math::MathDisplaySize::Markdown, cx,
             );
             // Save the inline mark removal before deleting its anchor from the sidecar.
-            if let Some(text) = annotations::remove_markdown_highlight(source, &item, extensions)? {
-                let revision = revision.to_owned();
-                if !self.save_markdown_snapshot(path, open_key.as_deref(), &text, &revision, Some(&item), window, cx)? {
+            if let Some(text) = annotations::remove_markdown_highlight(&snapshot.text, &item, extensions)? {
+                if !self.save_markdown_snapshot(path, snapshot.target, &text, Some(&item), window, cx)? {
                     return Err(Failure::new("document_changed", crate::i18n::tags::ERR_ANN_DISK_CHANGED.get()));
                 }
                 markdown_saved = true;
@@ -1759,25 +1936,14 @@ impl Workspace {
         }
     }
     pub(super) fn save_all(&mut self, cx: &mut Context<Self>) -> bool {
-        self.flush_all_markdown_panes(cx);
-        let paths: Vec<_> = self.documents.open
-            .iter()
-            .filter(|(_, document)| {
-                document.buffer.is_dirty() || document.buffer.conflict().is_some()
-            })
-            .map(|(path, _)| path.clone())
-            .collect();
-        for path in paths {
-            match self.save_file(&path, false, cx) {
-                Ok(true) => {}
-                Ok(false) => return false,
-                Err(error) => {
-                    self.report(error, cx);
-                    return false;
-                }
+        match self.save_document_batch(save_batch::Policy::InOrder, cx) {
+            Ok(()) => true,
+            Err(SaveOpenBuffersError::Failed { error, .. }) => {
+                self.report(error, cx);
+                false
             }
+            Err(SaveOpenBuffersError::Blocked(_) | SaveOpenBuffersError::Conflict(_)) => false,
         }
-        true
     }
     pub(super) fn focus_document_tab(&self, path: &str, window: &mut Window, cx: &mut Context<Self>) -> bool {
         if let Some(pane) = self.documents.markdown_panes.get(&PaneKey::tab(path)) {
@@ -1984,7 +2150,7 @@ impl Workspace {
     }
     pub(super) fn reload_disk(&mut self, path: &str, window: &mut Window, cx: &mut Context<Self>) {
         let disk = if let Some(project) = self.projects.directory() {
-            files::read_document(Path::new(&project.folder), path)
+            files::read_document(&project.root_path(), path)
         } else {
             files::read_document_at(&self.documents.open[path].path)
         };
@@ -2005,7 +2171,7 @@ impl Workspace {
         }
     }
     pub(super) fn refresh_files(&mut self, window: &mut Window, cx: &mut Context<Self>) -> io::Result<()> {
-        let root = self.projects.directory().map(|project| PathBuf::from(&project.folder));
+        let root = self.projects.directory().map(Project::root_path);
         let previous: BTreeSet<_> = self.tree.files().iter().map(|file| file.path.clone()).collect();
         let refresh_tree = self.documents.document_watch.paths.is_empty() || self.documents.document_watch.tree;
         if let Some(root) = &root {
@@ -2023,9 +2189,7 @@ impl Workspace {
         }
         let changed = std::mem::take(&mut self.documents.document_watch.paths);
         let mut changed_link_sources: BTreeSet<_> = changed.iter()
-            .filter(|path| path.extension().and_then(|ext| ext.to_str()).is_some_and(|ext| {
-                ext.eq_ignore_ascii_case("md") || ext.eq_ignore_ascii_case("canvas")
-            }))
+            .filter(|path| files::is_markdown(&path.to_string_lossy()) || files::is_canvas(&path.to_string_lossy()))
             .map(|path| {
                 if let Some(root) = &root {
                     path.strip_prefix(root)
@@ -2206,7 +2370,7 @@ impl Workspace {
                             | notify::EventKind::Remove(_)
                             | notify::EventKind::Modify(notify::event::ModifyKind::Name(_))
                     );
-                    let root = self.projects.directory().map(|project| PathBuf::from(&project.folder));
+                    let root = self.projects.directory().map(Project::root_path);
                     let paths: Vec<_> = event
                         .paths
                         .into_iter()
@@ -2308,14 +2472,14 @@ impl Workspace {
         files::rename_file(parent, &old.file_name().unwrap().to_string_lossy(), name)?;
         let full = parent.join(name);
         let renamed = if let Some(workspace) = self.projects.directory() {
-            full.strip_prefix(&workspace.folder).expect("same workspace").to_string_lossy().replace('\\', "/")
+            full.strip_prefix(workspace.root_path()).expect("same workspace").to_string_lossy().replace('\\', "/")
         } else { full.to_string_lossy().into_owned() };
         self.relocate_file_state(key, &renamed, window, cx);
         let annotation_result = crate::annotations::relocate_annotations(&old, &full);
         let relocated = [(key.to_owned(), renamed.clone())];
         self.relocate_document_references(&relocated, false, window, cx);
         if let Some(workspace) = self.projects.directory() {
-            let root = PathBuf::from(&workspace.folder);
+            let root = workspace.root_path();
             self.tree.reload_files(&root)?;
             self.projects.save()?;
         }
@@ -2335,6 +2499,39 @@ impl Workspace {
         annotation_result
     }
 
+    /// Coordinate file moves from both the tree and database without reloading live drafts.
+    pub(super) fn move_project_document_files<'a>(
+        &mut self,
+        root: &Path,
+        sources: impl IntoIterator<Item = &'a str>,
+        folder: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> io::Result<()> {
+        let plan = files::plan_project_file_moves(root, sources, folder)?;
+        let mut relocated = Vec::new();
+        // A late filesystem or sidecar error must not hide earlier successful moves.
+        let result = plan.into_iter().try_for_each(|item| {
+            item.apply()?;
+            self.relocate_file_state(&item.old_key, &item.new_key, window, cx);
+            self.expand_ancestors(&item.new_key);
+            let (source, target) = item.paths();
+            let annotation_result = annotations::relocate_annotations(source, target);
+            relocated.push((item.old_key, item.new_key));
+            annotation_result
+        });
+        let listing = files::list_project(root).map(|(files, folders)| {
+            self.tree.replace_listing(files, folders);
+        });
+        // Even a failed listing must not discard the identities already moved on disk.
+        self.relocate_document_references(&relocated, false, window, cx);
+        listing?;
+        self.projects.save()?;
+        self.remember_session()?;
+        cx.notify();
+        result
+    }
+
     /// Update feature-owned references for paths that have already moved on disk.
     pub(super) fn relocate_document_references(
         &mut self,
@@ -2350,7 +2547,22 @@ impl Workspace {
         self.relocate_database_properties(moves, is_folder, cx);
     }
 
-    pub(super) fn relocate_file_state(&mut self, key: &str, renamed: &str, window: &mut Window, cx: &mut Context<Self>) {
+    /// Re-key the open descendants, including drafts whose backing file was deleted.
+    pub(super) fn relocate_folder_documents(&mut self, old: &str, renamed: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let keys: BTreeSet<_> = self.tree.files().iter().map(|file| &file.path)
+            .chain(self.documents.tracked_paths())
+            .filter_map(|key| {
+                if key == old { return None; }
+                files::remap_project_path_by(key, std::iter::once((old, renamed)), true, str::eq)
+                    .map(|target| (key.clone(), target))
+            }).collect();
+        for (key, target) in keys {
+            self.relocate_file_state(&key, &target, window, cx);
+        }
+        self.invalidate_document_tree();
+    }
+
+    fn relocate_file_state(&mut self, key: &str, renamed: &str, window: &mut Window, cx: &mut Context<Self>) {
         self.relocate_document(key, renamed, window, cx);
         self.tree.relocate_file(key, renamed);
         self.projects.relocate_main_file(key, renamed);

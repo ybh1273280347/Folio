@@ -1,7 +1,6 @@
 //! Window composition, actions and orchestration across Workspace submodules.
 mod appearance;
 mod build;
-#[path = "database/workspace.rs"]
 mod database;
 mod dialogs;
 mod documents;
@@ -32,7 +31,7 @@ use crate::{
     model::{AppSettings, Engine, Project, TERMINAL_PANEL_WIDTH, WorkspaceLocation},
 };
 use crate::ui::{
-    FolioContextMenuExt, FolioDropdownMenuExt, FolioMenuItem, SharedSelectionIndicator, SPACING,
+    FolioContextMenuExt, FolioDropdownMenuExt, FolioMenuItem, PANEL_RADIUS, SharedSelectionIndicator, SPACING,
 };
 use gpui_kit::{
     assets::IconName,
@@ -78,7 +77,6 @@ actions!(
 const BORDER: u32 = 0xe8e7e3;
 const MUTED: u32 = 0x787774;
 pub(super) const RAIL_WIDTH: f32 = 44.0;
-pub(crate) const CANVAS_RADIUS: f32 = 10.0;
 const SIDEBAR_MIN_WIDTH: f32 = 170.0;
 const SIDEBAR_MAX_WIDTH: f32 = 520.0;
 const SIDEBAR_COLLAPSE_THRESHOLD: f32 = 110.0;
@@ -725,8 +723,7 @@ impl Workspace {
             self.open_local_externally(&resolved, None, cx);
             return;
         }
-        if let Some(project) = self.projects.directory()
-            && let Ok(canonical_root) = dunce::canonicalize(&project.folder)
+        if let Some(canonical_root) = self.canonical_project_root()
             && let Ok(relative) = resolved.strip_prefix(&canonical_root)
         {
             let key = relative.to_string_lossy().replace('\\', "/");
@@ -785,7 +782,7 @@ impl Workspace {
         retry: impl FnOnce(&mut Self, &mut Window, &mut Context<Self>) + 'static,
     ) -> bool {
         self.flush_all_markdown_panes(cx);
-        if !self.documents.open_buffers().any(|(_, buffer)| buffer.is_dirty())
+        if !self.documents.has_unsaved_drafts()
             && !self.dialogs.has_response(Dialog::Drafts)
         {
             return true;
@@ -1007,7 +1004,7 @@ impl Render for Workspace {
         let main_files: Vec<_> = self
             .tree.files()
             .iter()
-            .filter(|file| file.path.to_lowercase().ends_with(".tex"))
+            .filter(|file| files::is_tex(Path::new(&file.path)))
             .map(|file| file.path.clone())
             .collect();
         if self.sidebar_drag.is_some() && !cx.has_active_drag() {
@@ -1263,7 +1260,7 @@ impl Render for Workspace {
                 .min_h_0()
                 .bg(gpui_kit::rgb(palette.surface))
                 .when(!zen_mode, |card| {
-                    card.rounded(px(CANVAS_RADIUS))
+                    card.rounded(px(PANEL_RADIUS))
                         .overflow_hidden()
                         .shadow(vec![
                             BoxShadow::new(
@@ -1280,7 +1277,7 @@ impl Render for Workspace {
                         div()
                             .absolute()
                             .inset_0()
-                            .rounded(px(CANVAS_RADIUS))
+                            .rounded(px(PANEL_RADIUS))
                             .border_1()
                             .border_color(gpui_kit::rgb(palette.border)),
                     )
@@ -1595,7 +1592,7 @@ impl Render for Workspace {
                             let remove_id = id.clone();
                             let name = project.name.clone();
                             let rename_name = name.clone();
-                            let root = PathBuf::from(&project.folder);
+                            let root = project.root_path();
                             let app = app_entity.clone();
                             let is_active = active_project_id.as_deref() == Some(id.as_str());
                             let project_selection = project_selection.clone();
@@ -2116,7 +2113,7 @@ impl Render for Workspace {
                                             .min_w_0()
                                             .min_h_0()
                                             .bg(peek_bg)
-                                            .rounded(px(CANVAS_RADIUS))
+                                            .rounded(px(PANEL_RADIUS))
                                             .border_1()
                                             .border_color(peek_border)
                                             .overflow_hidden()

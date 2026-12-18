@@ -6,6 +6,7 @@ pub(in crate::workspace) use jobs::RagSyncState;
 
 use super::RightPanelView;
 use crate::{
+    files,
     ui::{FolioDropdownMenuExt, FolioMenuItem, SharedSelectionIndicator, SPACING},
     workspace::Workspace,
 };
@@ -376,7 +377,7 @@ fn group_hits_by_file<'a>(hits: &'a [SearchHit], filter: KbFilter) -> Vec<FileHi
     let mut by_file: BTreeMap<String, Vec<&'a SearchHit>> = BTreeMap::new();
     for hit in hits {
         let clean = hit.path.strip_suffix("#annotations").unwrap_or(&hit.path);
-        let is_pdf = clean.to_ascii_lowercase().ends_with(".pdf");
+        let is_pdf = files::is_pdf(std::path::Path::new(clean));
         let keep = match filter {
             KbFilter::All => true,
             KbFilter::Notes => !is_pdf,
@@ -398,7 +399,7 @@ fn group_hits_by_file<'a>(hits: &'a [SearchHit], filter: KbFilter) -> Vec<FileHi
             let first = file_hits[0];
             let clean_path = first.path.strip_suffix("#annotations").unwrap_or(&first.path);
             let file_name = clean_path.rsplit('/').next().unwrap_or(clean_path).to_owned();
-            let is_pdf = clean_path.to_ascii_lowercase().ends_with(".pdf");
+            let is_pdf = files::is_pdf(std::path::Path::new(clean_path));
             let is_accurate = file_hits
                 .iter()
                 .any(|h| matches!(h.parse_tier.as_str(), "accurate" | "mineru"));
@@ -746,7 +747,7 @@ impl Workspace {
             .items_center()
             .justify_between()
             .gap(SPACING.inline_tight)
-            .rounded_t(px(crate::workspace::CANVAS_RADIUS))
+            .rounded_t(px(crate::ui::PANEL_RADIUS))
             .bg(chrome_bg)
             .border_b_1()
             .border_color(gpui_kit::rgb(palette.border))
@@ -945,7 +946,7 @@ impl Workspace {
             .flex_col()
             .font_family(crate::ui::sans_font(&self.settings.interface_font))
             .text_size(px(f32::from(self.settings.interface_font_size)))
-            .rounded(px(crate::workspace::CANVAS_RADIUS))
+            .rounded(px(crate::ui::PANEL_RADIUS))
             .bg(gpui_kit::rgb(palette.surface))
             .child(header)
             .child(body)
@@ -1417,7 +1418,7 @@ impl Workspace {
                 let show_extra = extra_count > 0 && (expanded || fold_progress > 0.001);
                 let has_stack = extra_count > 0 && !expanded && fold_progress <= 0.001;
                 let first_hit = group.hits[0];
-                let is_tex = group.clean_path.to_ascii_lowercase().ends_with(".tex");
+                let is_tex = files::is_tex(std::path::Path::new(group.clean_path));
                 let file_icon = if group.is_pdf {
                     IconName::BookOpenText
                 } else if first_hit.kind == "annotation" {
@@ -1930,7 +1931,7 @@ impl Workspace {
             .items_center()
             .justify_between()
             .gap(SPACING.inline_tight)
-            .rounded_t(px(crate::workspace::CANVAS_RADIUS))
+            .rounded_t(px(crate::ui::PANEL_RADIUS))
             .bg(chrome_bg)
             .border_b_1()
             .border_color(gpui_kit::rgb(palette.border))
@@ -3075,7 +3076,7 @@ impl Workspace {
             .flex_col()
             .font_family(crate::ui::sans_font(&self.settings.interface_font))
             .text_size(px(f32::from(self.settings.interface_font_size)))
-            .rounded(px(crate::workspace::CANVAS_RADIUS))
+            .rounded(px(crate::ui::PANEL_RADIUS))
             .bg(gpui_kit::rgb(palette.surface))
             .child(header)
             .child(controls)

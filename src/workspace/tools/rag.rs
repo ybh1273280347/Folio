@@ -5,10 +5,8 @@ use crate::{
     ai::{WorkspaceToolAction, WorkspaceToolRequest},
     rag::{
         RagError, SearchRequest,
-        client::{EmbeddingClient, RerankClient},
         ocr,
-        pipeline::{SearchServices, SyncOptions, search_project, sync_project},
-        store::RagStore,
+        project_index::{ProjectIndex, ReindexOptions},
     },
     tags::Snapshot,
 };
@@ -122,16 +120,12 @@ impl Workspace {
             RagError::new(code, message)
         })?.root;
 
-        let db_path = RagStore::project_path(&root);
         let config = self.settings.rag.clone();
-        if matches!(operation, RagOperation::Search { .. }) {
-            self.flush_all_markdown_panes(cx);
-        }
         // The workspace thread only copies inputs used by this operation.
         let (eligible_paths, dirty_docs, tag_snapshot) = match &operation {
             RagOperation::Search { params } => (
                 self.rag_eligible_paths(),
-                self.dirty_rag_documents(),
+                self.dirty_rag_documents(cx),
                 (!params.tags.is_empty()).then(|| self.tags.snapshot().clone()),
             ),
             RagOperation::Reindex { .. } => (self.rag_eligible_paths(), Vec::new(), None),
@@ -141,11 +135,16 @@ impl Workspace {
         };
 
         let cancelled = Arc::new(AtomicBool::new(false));
-        self.tool_requests
-            .rag_requests
-            .insert(request.id.clone(), cancelled.clone());
+        if let Some(previous) = self.tool_requests.rag_requests.insert(request.id.clone(), cancelled.clone()) {
+            previous.store(true, Ordering::Relaxed);
+        }
+        let worker_cancelled = cancelled.clone();
 
         let task = cx.background_spawn(async move {
+            let cancelled = worker_cancelled;
+            if cancelled.load(Ordering::Relaxed) {
+                return Err(RagError::cancelled());
+            }
             if let RagOperation::ParseOcr { params } = operation {
                 return Ok((ocr::parse_document(&root, &config, &params.source, &cancelled)?, None));
             }
@@ -166,79 +165,25 @@ impl Workspace {
                 return Ok((Value::Object(map), None));
             }
 
-            let embed_client = EmbeddingClient::from_config(&config).ok();
-            let rerank_client = RerankClient::from_config(&config).ok();
-            let mut store = RagStore::open(&db_path, &config.embed_model, config.embed_dim)
-                .map_err(|e| RagError::new("store_error", e))?;
+            let mut index = ProjectIndex::open(&root, &config)?;
 
             match operation {
                 RagOperation::ReadPdf { .. } | RagOperation::ParseOcr { .. } => unreachable!(),
                 RagOperation::Status => {
-                    let embed_server_ready = embed_client
-                        .as_ref()
-                        .is_some_and(EmbeddingClient::health_check);
-                    let rerank_server_ready = rerank_client
-                        .as_ref()
-                        .is_some_and(RerankClient::health_check);
-                    let stats = store
-                        .stats()
-                        .map_err(|e| RagError::new("store_error", e))?;
-                    let items = store.pdf_library_items().unwrap_or_default();
-                    let (accurate_upgraded_pdfs, accurate_pending_pdfs) = store
-                        .ocr_counts()
-                        .map_err(|e| RagError::new("store_error", e))?;
-                    let accurate_configured = !ocr::resolve_ocr_token(&config).is_empty();
-                    let cached_pdf_markdowns = store
-                        .cached_accurate_pdfs()
-                        .unwrap_or_default()
-                        .into_iter()
-                        .filter_map(|(path, hash, parse_tier)| {
-                            ocr::cache_dir(&root, &hash)
-                                .join("full.md")
-                                .exists()
-                                .then(|| crate::rag::CachedPdfInfo {
-                                    path,
-                                    parse_tier,
-                                    markdown_cache: format!(".folio/pdf-cache/{hash}/full.md"),
-                                })
-                        })
-                        .collect();
-                    let report = crate::rag::StatusReport {
-                        db_path: db_path.to_string_lossy().into_owned(),
-                        embed_model: config.embed_model,
-                        embed_dim: config.embed_dim,
-                        embed_server_ready,
-                        rerank_server_ready,
-                        accurate_configured,
-                        accurate_upgraded_pdfs,
-                        accurate_pending_pdfs,
-                        indexed_files: stats.indexed_files,
-                        total_chunks: stats.total_chunks,
-                        vector_chunks: stats.vector_chunks,
-                        pending_vectors: stats.pending_vectors,
-                        needs_ocr_files: stats.needs_ocr_files.clone(),
-                        cached_pdf_markdowns,
-                    };
-                    Ok((json!({ "status": "ok", "report": report }), Some((stats, items))))
+                    let (report, snapshot) = index.status()?;
+                    Ok((json!({ "status": "ok", "report": report }), Some(snapshot)))
                 }
                 RagOperation::Reindex { params } => {
-                    let report = sync_project(
-                        &root,
+                    let report = index.reindex(
                         &eligible_paths,
-                        &mut store,
-                        SyncOptions {
-                            config: &config,
-                            embed_client: embed_client.as_ref(),
+                        ReindexOptions {
                             force_rebuild: params.force_rebuild,
                             accurate_mode: params.accurate,
                             accurate_paths: &params.paths,
                         },
                         &cancelled,
                     )?;
-                    let snapshot = store
-                        .stats()
-                        .ok()
-                        .zip(store.pdf_library_items().ok());
+                    let snapshot = index.snapshot().ok();
                     Ok((json!({ "status": "ok", "report": report }), snapshot))
                 }
                 RagOperation::Search { params } => {
@@ -252,24 +197,6 @@ impl Workspace {
                         None => None,
                     };
 
-                    if !eligible_paths.is_empty()
-                        && !store.has_indexed_documents().map_err(|e| RagError::new("store_error", e))?
-                    {
-                        sync_project(
-                            &root,
-                            &eligible_paths,
-                            &mut store,
-                            SyncOptions {
-                                config: &config,
-                                embed_client: embed_client.as_ref(),
-                                force_rebuild: false,
-                                accurate_mode: None,
-                                accurate_paths: &[],
-                            },
-                            &cancelled,
-                        )?;
-                    }
-
                     let search_req = SearchRequest {
                         searches: params.searches,
                         intent: params.intent,
@@ -278,22 +205,14 @@ impl Workspace {
                         under_directory: params.under_directory,
                         limit: params.limit,
                     };
-                    let response = search_project(
-                        &mut store,
+                    let response = index.search(
                         &search_req,
+                        &eligible_paths,
                         &dirty_docs,
                         allowed_paths.as_ref(),
-                        SearchServices {
-                            embed_client: embed_client.as_ref(),
-                            rerank_client: rerank_client.as_ref(),
-                            rerank_model: &config.rerank_model,
-                        },
                         &cancelled,
                     )?;
-                    let snapshot = store
-                        .stats()
-                        .ok()
-                        .zip(store.pdf_library_items().ok());
+                    let snapshot = index.snapshot().ok();
                     Ok((
                         json!({
                             "status": "ok",
@@ -313,7 +232,14 @@ impl Workspace {
         cx.spawn(async move |this, cx| {
             let outcome = task.await;
             let _ = this.update(cx, |app, cx| {
-                app.tool_requests.rag_requests.remove(&request.id);
+                if !app.tool_requests.finish_rag_request(&request.id, &cancelled) {
+                    return;
+                }
+                let outcome = if cancelled.load(Ordering::Relaxed) {
+                    Err(RagError::cancelled())
+                } else {
+                    outcome
+                };
                 let payload = match outcome {
                     Ok((payload, snapshot)) => {
                         if let Some((stats, items)) = snapshot

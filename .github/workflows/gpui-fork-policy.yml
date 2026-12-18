@@ -12,6 +12,7 @@ on:
       - 'scripts/clean-build.ps1'
       - 'vendor/**'
       - 'src/**'
+      - 'tests/**'
   push:
     branches:
       - main
@@ -26,6 +27,7 @@ on:
       - 'scripts/clean-build.ps1'
       - 'vendor/**'
       - 'src/**'
+      - 'tests/**'
 
 jobs:
   policy:
@@ -84,4 +86,8 @@ jobs:
       - name: Check the Folio binary
         shell: pwsh
         run: cargo check --locked --bin folio-gpui-prototype -j 2
+
+      - name: Verify source architecture boundaries
+        shell: pwsh
+        run: cargo test --locked --test architecture_boundaries -j 2
 

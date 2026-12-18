@@ -1,6 +1,6 @@
 //! Saves the active workspace before launching a headless TeX batch for AI.
 
-use super::super::Workspace;
+use super::super::{documents::SaveOpenBuffersError, Workspace};
 use crate::{
     ai::{WorkspaceToolAction, WorkspaceToolRequest},
     build::{
@@ -62,7 +62,20 @@ impl Workspace {
         }
 
         let targets = resolve_targets(&active.root, &operation.params)?;
-        self.save_open_buffers_silently(cx)?;
+        self.save_open_buffers(cx).map_err(|error| match error {
+            SaveOpenBuffersError::Blocked(path) => Failure::new(
+                "document_conflict",
+                format!("文档存在未解决的冲突或已被删除，无法编译：{path}"),
+            ),
+            SaveOpenBuffersError::Conflict(path) => Failure::new(
+                "document_conflict",
+                format!("文档在保存时检测到外部修改冲突：{path}"),
+            ),
+            SaveOpenBuffersError::Failed { path, error } => Failure::new(
+                "save_failed",
+                format!("保存文档 {path} 失败：{error}"),
+            ),
+        })?;
 
         let build_root = storage::data_directory()
             .map_err(|error| Failure::new("build_root_unavailable", error.to_string()))?
@@ -101,37 +114,4 @@ impl Workspace {
         Ok(())
     }
 
-    fn save_open_buffers_silently(&mut self, cx: &mut Context<Self>) -> Result<(), Failure> {
-        self.flush_all_markdown_panes(cx);
-        let mut dirty_paths = Vec::new();
-        for (path, buffer) in self.documents.open_buffers() {
-            if buffer.is_deleted() || buffer.conflict().is_some() {
-                return Err(Failure::new(
-                    "document_conflict",
-                    format!("文档存在未解决的冲突或已被删除，无法编译：{path}"),
-                ));
-            }
-            if buffer.is_dirty() {
-                dirty_paths.push(path.to_owned());
-            }
-        }
-        for path in dirty_paths {
-            match self.save_file(&path, false, cx) {
-                Ok(true) => {}
-                Ok(false) => {
-                    return Err(Failure::new(
-                        "document_conflict",
-                        format!("文档在保存时检测到外部修改冲突：{path}"),
-                    ));
-                }
-                Err(error) => {
-                    return Err(Failure::new(
-                        "save_failed",
-                        format!("保存文档 {path} 失败：{error}"),
-                    ));
-                }
-            }
-        }
-        Ok(())
-    }
 }

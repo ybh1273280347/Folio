@@ -211,7 +211,7 @@ impl Projects {
         if let Some(project) = self.active_project_mut()
             && project.main_file == old
         {
-            project.main_file = if new.to_ascii_lowercase().ends_with(".tex") { new.to_owned() } else { String::new() };
+            project.main_file = if files::is_tex(Path::new(new)) { new.to_owned() } else { String::new() };
         }
     }
 
@@ -236,9 +236,15 @@ impl Projects {
 }
 
 impl Workspace {
+    pub(in crate::workspace) fn canonical_project_root(&self) -> Option<PathBuf> {
+        self.projects
+            .directory()
+            .and_then(|project| dunce::canonicalize(project.root_path()).ok())
+    }
+
     pub(super) fn metadata_db_path(&self) -> Option<PathBuf> {
         match self.projects.directory() {
-            Some(project) => Some(storage::project_metadata_path(Path::new(&project.folder))),
+            Some(project) => Some(storage::project_metadata_path(&project.root_path())),
             None => storage::loose_metadata_path().ok(),
         }
     }
@@ -274,7 +280,7 @@ impl Workspace {
     }
 
     pub(super) fn terminal_directory(&self) -> PathBuf {
-        self.projects.directory().map(|project| PathBuf::from(&project.folder))
+        self.projects.directory().map(Project::root_path)
             .or_else(|| (!self.documents.active().is_empty()).then(|| self.document_path(self.documents.active())).and_then(|path| path.parent().map(Path::to_path_buf)))
             .unwrap_or_else(|| dirs::home_dir().expect("user home"))
     }
@@ -362,17 +368,17 @@ impl Workspace {
         self.remember_session()?;
         let default_space = id == "__folio_default";
         let project = if default_space {
-            std::fs::create_dir_all(&self.projects.default_workspace.folder)?;
+            std::fs::create_dir_all(self.projects.default_workspace.root_path())?;
             self.projects.default_workspace.clone()
         } else {
             self.projects.config.projects.iter().find(|project| project.id == id)
                 .expect("selected project exists").clone()
         };
-        let root = Path::new(&project.folder);
+        let root = project.root_path();
         // Keep the active project's documents and watcher usable until the new root
         // has a working watcher and a complete directory listing.
-        let watcher = DocumentWatch::new(Some(root))?;
-        let (files, folders) = files::list_project(root)?;
+        let watcher = DocumentWatch::new(Some(&root))?;
+        let (files, folders) = files::list_project(&root)?;
         let previous_pdf = storage::data_directory()?
             .join("builds")
             .join(&project.id)
@@ -562,8 +568,7 @@ impl Workspace {
         let mut project_files = Vec::new();
         let mut default_space_files = Vec::new();
         let mut default_files = Vec::new();
-        let project_root = self.projects.directory()
-            .map(|project| dunce::canonicalize(&project.folder));
+        let project_root = self.canonical_project_root();
         for path in paths {
             if !files::is_relevant(&path) {
                 self.report(
@@ -572,7 +577,7 @@ impl Workspace {
                 );
                 return;
             }
-            if let Some(Ok(root)) = &project_root
+            if let Some(root) = &project_root
                 && let Ok(relative) = path.strip_prefix(root)
             {
                 let relative = relative.to_string_lossy().replace('\\', "/");
@@ -580,7 +585,7 @@ impl Workspace {
                     kind: FileKind::for_open_path(&path),
                     path: relative,
                 });
-            } else if path.starts_with(&self.projects.default_workspace.folder) {
+            } else if path.starts_with(self.projects.default_workspace.root_path()) {
                 default_space_files.push(path);
             } else {
                 default_files.push(path);
@@ -602,7 +607,7 @@ impl Workspace {
                 return;
             }
             for path in default_space_files {
-                let relative = path.strip_prefix(&self.projects.default_workspace.folder).unwrap().to_string_lossy().replace('\\', "/");
+                let relative = path.strip_prefix(self.projects.default_workspace.root_path()).unwrap().to_string_lossy().replace('\\', "/");
                 let file = ProjectFile { kind: FileKind::for_open_path(&path), path: relative };
                 if let Err(error) = self.open_file(&file, window, cx) { self.report(error, cx); return; }
             }
@@ -788,7 +793,7 @@ impl Workspace {
                     let remove_id = id.clone();
                     let name = project.name.clone();
                     let rename_name = name.clone();
-                    let root = PathBuf::from(&project.folder);
+                    let root = project.root_path();
                     let is_active = active_id == Some(project.id.as_str());
 
                     let action_btn = |btn_id: SharedString, icon: IconName, hover_fg: Rgba| {

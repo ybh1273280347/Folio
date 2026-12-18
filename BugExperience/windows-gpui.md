@@ -23,3 +23,11 @@
 - **排查 Windows 闪退先查 `%APPDATA%\folio-gpui\crash-reports\panic.log`**（以及 `FOLIO_USER_DATA` 对应目录）。
 - 凡修改 `gpui_platform_windows` 窗口消息相关逻辑时，务必同时确认涉及的是平台隐藏窗口（`platform.rs`）还是可见业务窗口（`window.rs`）。
 - 编写 panic hook 时内部绝不能再发生 panic（I/O 错误必须静默忽略），否则会触发 double panic 直接 abort。
+
+## 2. 给共享按钮重复注册 hover 导致批注抽屉闪退
+
+**现象与误导点。** 批注已成功写入正文和旁车文件，但打开含批注的抽屉时，Windows 窗口直接退出。`crash-reports/panic.log` 显示 `hover style already set`；没有批注时不会渲染删除按钮，不能用空抽屉排除这个问题。
+
+**真实根因。** Markdown 和 PDF 抽屉的删除按钮从 `ui::control_sized` 取得已注册默认悬停样式的 GPUI 控件，又通过 `.hover(...)` 注册危险态样式。GPUI 在构造控件时断言每个元素只能设置一次悬停样式。
+
+**修复与通用防线。** 用 `control_sized_with_hover` 在构造时传入危险态，保留共享按压反馈。自定义共享控件的交互态之前先确认构造器已注册哪些状态；桌面用例应实际打开有数据的抽屉并操作删除按钮，不只覆盖批注写入。
