@@ -5,7 +5,7 @@ mod canvas_links;
 mod links;
 mod view;
 
-use self::buffer::DocumentBuffer;
+use self::buffer::{DocumentBuffer, SaveOutcome};
 use super::{Save, Workspace, button, dialogs::{Dialog, DialogButtons}};
 use crate::{
     files::{self, FileKind, ProjectFile},
@@ -1597,7 +1597,7 @@ impl Workspace {
         match result {
             Ok(saved) => {
                 let saved_text = saved.text.clone();
-                document.buffer.mark_saved(saved);
+                document.buffer.apply_save(SaveOutcome::Saved(saved));
                 self.sync_canvas_index_from_text(path, &saved_text, cx);
                 if files::is_markdown(path) {
                     self.sync_markdown_links_from_text(path, &saved_text, cx);
@@ -1610,7 +1610,7 @@ impl Workspace {
                 Ok(true)
             }
             Err(disk) => {
-                document.buffer.mark_conflict(disk);
+                document.buffer.apply_save(SaveOutcome::Conflict(disk));
                 // A split-only document shows the conflict in its own pane.
                 if self.documents.tabs.iter().any(|tab| tab == path) {
                     self.documents.active = path.to_owned();
@@ -1634,12 +1634,19 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> io::Result<bool> {
-        let Ok(saved) = files::save_document_at(path, text, expected_revision)? else {
-            return Ok(false);
+        let outcome = match files::save_document_at(path, text, expected_revision)? {
+            Ok(saved) => SaveOutcome::Saved(saved),
+            Err(disk) => SaveOutcome::Conflict(disk),
         };
+        let saved = matches!(&outcome, SaveOutcome::Saved(_));
         if let Some(key) = open_key {
-            self.documents.open.get_mut(key).expect("opened document").buffer.replace_from_disk(saved);
+            let document = self.documents.open.get_mut(key).expect("opened document");
+            if !document.buffer.apply_save(outcome) {
+                return Ok(false);
+            }
             self.documents.source_changed(key);
+        } else if !saved {
+            return Ok(false);
         }
         for pane in self.documents.markdown_panes.values() {
             if dunce::canonicalize(pane.read(cx).path()).ok().as_deref() == Some(path) {

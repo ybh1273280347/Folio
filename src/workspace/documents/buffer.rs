@@ -12,6 +12,11 @@ pub(crate) struct DocumentBuffer {
     char_count: usize,
 }
 
+pub(super) enum SaveOutcome {
+    Saved(DiskDocument),
+    Conflict(DiskDocument),
+}
+
 impl DocumentBuffer {
     pub fn from_disk(document: DiskDocument) -> Self {
         Self {
@@ -81,6 +86,21 @@ impl DocumentBuffer {
         self.conflict = Some(disk);
     }
 
+    /// Apply the result of an optimistic disk write. This is the only state
+    /// transition used after a document save succeeds or loses its revision race.
+    pub(super) fn apply_save(&mut self, outcome: SaveOutcome) -> bool {
+        match outcome {
+            SaveOutcome::Saved(document) => {
+                self.mark_saved(document);
+                true
+            }
+            SaveOutcome::Conflict(disk) => {
+                self.mark_conflict(disk);
+                false
+            }
+        }
+    }
+
     /// Apply the file watcher's observation. The editors reload only when it
     /// replaced the buffer's text. A missing file keeps the draft available.
     pub(super) fn observe_disk(&mut self, disk: Option<DiskDocument>) -> bool {
@@ -136,5 +156,26 @@ mod tests {
         assert!(buffer.is_dirty());
         assert_eq!(buffer.saved().revision, "original");
         assert_eq!(buffer.text(), "local draft");
+    }
+
+    #[test]
+    fn save_outcome_updates_revision_or_conflict_atomically() {
+        let mut buffer = DocumentBuffer::from_disk(DiskDocument {
+            text: "draft".to_owned(),
+            revision: "r1".to_owned(),
+        });
+        buffer.set_text("changed".to_owned());
+        assert!(!buffer.apply_save(SaveOutcome::Conflict(DiskDocument {
+            text: "external".to_owned(),
+            revision: "r2".to_owned(),
+        })));
+        assert_eq!(buffer.conflict().map(|disk| disk.revision.as_str()), Some("r2"));
+        assert!(buffer.apply_save(SaveOutcome::Saved(DiskDocument {
+            text: "changed".to_owned(),
+            revision: "r3".to_owned(),
+        })));
+        assert_eq!(buffer.saved().revision, "r3");
+        assert!(buffer.conflict().is_none());
+        assert!(!buffer.is_dirty());
     }
 }
