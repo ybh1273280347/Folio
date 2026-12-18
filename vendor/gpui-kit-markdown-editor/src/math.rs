@@ -64,6 +64,23 @@ fn formula_at(source: &str, start: usize) -> Option<(usize, String, bool)> {
     } else {
         body.to_owned()
     };
+    // The serializer escapes literal Markdown brackets as `\\[...\\]`.
+    // Treating every such pair as display math turns ordinary text such as
+    // `[!Tip]` into a formula. Inline display fences are still accepted when
+    // their body contains an unmistakable TeX/math marker.
+    if matches!(open, "\\[" | "\\\\[") {
+        let trimmed = body.trim();
+        let line_start = source[..start]
+            .rsplit_once('\n')
+            .map_or(source[..start].trim(), |(_, tail)| tail.trim())
+            .is_empty();
+        let looks_like_math = trimmed.contains('\\')
+            || trimmed.contains(['^', '_', '=', '+', '-', '*', '/', '|'])
+            || trimmed.chars().any(|ch| ch.is_ascii_digit());
+        if !line_start && !looks_like_math {
+            return None;
+        }
+    }
     Some((end + close.len(), body, display))
 }
 
