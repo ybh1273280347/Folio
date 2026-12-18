@@ -119,10 +119,7 @@ pub(crate) fn resolve_targets(root: &Path, params: &CompileParams) -> Result<Vec
                 if !target.is_file() {
                     return Err(Failure::new("file_not_found", format!("找不到文件：{raw}")));
                 }
-                if target
-                    .extension()
-                    .is_none_or(|ext| !ext.eq_ignore_ascii_case("tex"))
-                {
+                if !files::is_tex(&target) {
                     return Err(Failure::new(
                         "invalid_request",
                         format!("仅支持编译 .tex 文件：{raw}"),

@@ -2492,7 +2492,7 @@ impl Workspace {
                                     )
                                 },
                             )
-                            .when(user_project && main.to_lowercase().ends_with(".tex"), |menu| {
+                            .when(user_project && files::is_tex(Path::new(&main)), |menu| {
                                 menu.item(
                                     FolioMenuItem::new(crate::i18n::workspace::MENU_SET_MAIN_FILE.get())
                                         .icon(IconName::Sparkles)
