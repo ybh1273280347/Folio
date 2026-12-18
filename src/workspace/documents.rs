@@ -3,7 +3,10 @@
 mod buffer;
 mod canvas_links;
 mod links;
+mod save_batch;
 mod view;
+
+pub(super) use save_batch::SaveOpenBuffersError;
 
 use self::buffer::{DocumentBuffer, SaveOutcome};
 use super::{Save, Workspace, button, dialogs::{Dialog, DialogButtons}};
@@ -31,12 +34,6 @@ use gpui_kit::component::input::{
 };
 use notify::{RecommendedWatcher, RecursiveMode, Watcher};
 use std::sync::mpsc;
-
-pub(super) enum SaveOpenBuffersError {
-    Blocked(String),
-    Conflict(String),
-    Failed { path: String, error: io::Error },
-}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 enum PaneRole {
@@ -1650,24 +1647,17 @@ impl Workspace {
         &mut self,
         cx: &mut Context<Self>,
     ) -> Result<(), SaveOpenBuffersError> {
+        self.save_document_batch(save_batch::Policy::Preflight, cx)
+    }
+
+    fn save_document_batch(
+        &mut self,
+        policy: save_batch::Policy,
+        cx: &mut Context<Self>,
+    ) -> Result<(), SaveOpenBuffersError> {
         self.flush_all_markdown_panes(cx);
-        let mut dirty_paths = Vec::new();
-        for (path, buffer) in self.documents.open_buffers() {
-            if buffer.is_deleted() || buffer.conflict().is_some() {
-                return Err(SaveOpenBuffersError::Blocked(path.to_owned()));
-            }
-            if buffer.is_dirty() {
-                dirty_paths.push(path.to_owned());
-            }
-        }
-        for path in dirty_paths {
-            match self.save_file(&path, false, cx) {
-                Ok(true) => {}
-                Ok(false) => return Err(SaveOpenBuffersError::Conflict(path)),
-                Err(error) => return Err(SaveOpenBuffersError::Failed { path, error }),
-            }
-        }
-        Ok(())
+        save_batch::prepare(self.documents.open_buffers(), policy)?
+            .save_with(|path| self.save_file(path, false, cx))
     }
 
     /// Publish a prepared Markdown replacement only after the disk revision matches.
@@ -1813,25 +1803,14 @@ impl Workspace {
         }
     }
     pub(super) fn save_all(&mut self, cx: &mut Context<Self>) -> bool {
-        self.flush_all_markdown_panes(cx);
-        let paths: Vec<_> = self.documents.open
-            .iter()
-            .filter(|(_, document)| {
-                document.buffer.is_dirty() || document.buffer.conflict().is_some()
-            })
-            .map(|(path, _)| path.clone())
-            .collect();
-        for path in paths {
-            match self.save_file(&path, false, cx) {
-                Ok(true) => {}
-                Ok(false) => return false,
-                Err(error) => {
-                    self.report(error, cx);
-                    return false;
-                }
+        match self.save_document_batch(save_batch::Policy::InOrder, cx) {
+            Ok(()) => true,
+            Err(SaveOpenBuffersError::Failed { error, .. }) => {
+                self.report(error, cx);
+                false
             }
+            Err(SaveOpenBuffersError::Blocked(_) | SaveOpenBuffersError::Conflict(_)) => false,
         }
-        true
     }
     pub(super) fn focus_document_tab(&self, path: &str, window: &mut Window, cx: &mut Context<Self>) -> bool {
         if let Some(pane) = self.documents.markdown_panes.get(&PaneKey::tab(path)) {
