@@ -4136,6 +4136,11 @@ impl BlockEditorState {
             let target = if pick_head { head } else { anchor };
             return self.move_to(target, false, cx);
         }
+        if !extend
+            && let Some(target) = self.column_edge_target(head, forward)
+        {
+            return self.move_to(target, false, cx);
+        }
         let doc = &self.model.doc;
         if matches!(doc.kind(head.block), Some(super::kind::BlockKindData::HtmlTableCell(_)))
             && (if forward { doc.leaf_len(head.block) == Some(head.offset) } else { head.offset == 0 })
@@ -4176,6 +4181,12 @@ impl BlockEditorState {
         let x = laid_out.map(|caret| *self.goal_x.get_or_insert(caret.origin.x));
         let visual = x.and_then(|x| frame.vertical(head, x, down));
         let current_table = super::table::table_of(&self.model.doc, head.block);
+        if let Some(target) = self.column_vertical_target(head, down, visual, &leaves, ix)
+            && !extend
+        {
+            drop(frame);
+            return self.move_to(target, false, cx);
+        }
         if matches!(self.model.doc.kind(head.block), Some(super::kind::BlockKindData::HtmlTableCell(_)))
             && !visual.is_some_and(|position| position.block == head.block)
         {
@@ -4275,6 +4286,65 @@ impl BlockEditorState {
         let goal = self.goal_x;
         self.move_to(self.model.doc.clamp(target), extend, cx);
         self.goal_x = goal;
+    }
+
+    fn column_edge_target(&self, pos: BlockPosition, forward: bool) -> Option<BlockPosition> {
+        let (columns, column) = self.model.columns_of_block(pos.block)?;
+        let columns_children = self.model.doc.children(columns);
+        let column_index = columns_children.iter().position(|id| *id == column)?;
+        let at_edge = if forward {
+            pos.offset == self.model.doc.leaf_len(pos.block).unwrap_or(0)
+                && column_index + 1 == columns_children.len()
+        } else {
+            pos.offset == 0 && column_index == 0
+        };
+        if !at_edge {
+            return None;
+        }
+        let leaves = self.model.doc.leaves();
+        let ix = self.model.doc.order.rank(pos.block)? as usize;
+        let outside = if forward {
+            leaves[ix + 1..]
+                .iter()
+                .find(|id| self.model.columns_of_block(**id).is_none_or(|(id, _)| id != columns))
+        } else {
+            leaves[..ix]
+                .iter()
+                .rev()
+                .find(|id| self.model.columns_of_block(**id).is_none_or(|(id, _)| id != columns))
+        }?;
+        let offset = if forward {
+            0
+        } else {
+            self.model.doc.leaf_len(*outside).unwrap_or(0)
+        };
+        Some(BlockPosition::new(*outside, offset))
+    }
+
+    fn column_vertical_target(
+        &self,
+        pos: BlockPosition,
+        down: bool,
+        visual: Option<BlockPosition>,
+        leaves: &[super::projection::LeafInfo],
+        ix: usize,
+    ) -> Option<BlockPosition> {
+        let (columns, _) = self.model.columns_of_block(pos.block)?;
+        if visual.is_some_and(|target| self.model.columns_of_block(target.block).is_some_and(|(id, _)| id == columns)) {
+            return None;
+        }
+        let outside = if down {
+            leaves[ix + 1..]
+                .iter()
+                .find(|leaf| self.model.columns_of_block(leaf.block).is_none_or(|(id, _)| id != columns))
+        } else {
+            leaves[..ix]
+                .iter()
+                .rev()
+                .find(|leaf| self.model.columns_of_block(leaf.block).is_none_or(|(id, _)| id != columns))
+        }?;
+        let offset = if down { 0 } else { outside.len };
+        Some(BlockPosition::new(outside.block, offset))
     }
 
     /// Home/End: the visual (soft-wrapped) line from the last frame, else

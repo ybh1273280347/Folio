@@ -1171,6 +1171,22 @@ impl BlockEditorModel {
             })?;
             return Ok(());
         }
+        if range.is_collapsed()
+            && self.empty_paragraph_at(range.start)
+            && let Some((column, _)) = self.doc.index_in_parent(range.start.block)
+            && matches!(self.doc.kind(column), Some(BlockKindData::Column { .. }))
+            && let Some((columns, _)) = self.doc.index_in_parent(column)
+            && matches!(self.doc.kind(columns), Some(BlockKindData::Columns))
+            && let Some((root, columns_index)) = self.doc.index_in_parent(columns)
+        {
+            let leaf = range.start.block;
+            self.transact(EditOrigin::Command("exit_column"), |tx| {
+                let paragraph = tx.remove_block(leaf)?;
+                tx.insert(root, columns_index + 1, vec![paragraph])?;
+                Ok(caret(BlockPosition::new(leaf, 0)))
+            })?;
+            return Ok(());
+        }
         if range.is_collapsed() && self.exit_empty_item(range.start)? {
             return Ok(());
         }
