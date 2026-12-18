@@ -2,7 +2,7 @@
 
 use super::HIGHLIGHT_COLORS;
 use crate::theme::Palette;
-use crate::ui::SPACING;
+use crate::ui::{RADIUS, SPACING};
 use gpui_kit::{
     base::{
         input::{Textarea, TextareaState},
@@ -45,7 +45,7 @@ pub fn annotation_markdown_style(cx: &App) -> TextViewStyle {
         .with_code_block(
             StyleRefinement::default()
                 .text_size(px(11.5))
-                .rounded(px(6.))
+                .rounded(RADIUS.control)
                 .bg(code_bg),
         )
         .with_table(crate::ui::markdown_table_style())
@@ -135,7 +135,7 @@ pub fn drawer_row(
     div()
         .id(id)
         .w_full()
-        .rounded(px(8.))
+        .rounded(RADIUS.control)
         .bg(row_bg)
         .when(editing, |row| {
             // Compensate the 1px all-around border so the dot, quote, and text stay at
