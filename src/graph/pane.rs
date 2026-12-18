@@ -14,7 +14,7 @@ use crate::{
     i18n::graph as i18n_graph,
     markdown::links::format_root_link_url,
     theme::{Palette, palette as active_palette},
-    ui::{FolioContextMenuExt, FolioMenuItem, SPACING, TAG_COLORS},
+    ui::{FolioContextMenuExt, FolioMenuItem, RADIUS, SPACING, TAG_COLORS},
 };
 use gpui_kit::{
     assets::IconName,
@@ -1939,7 +1939,7 @@ impl Render for GraphPane {
                         .id("graph-search-hud")
                         .h(px(34.))
                         .px(SPACING.inset)
-                        .rounded(px(9.))
+                        .rounded(RADIUS.control)
                         .bg(hud_bg)
                         .border_1()
                         .border_color(hud_border)
@@ -1977,7 +1977,7 @@ impl Render for GraphPane {
                                     .compact()
                                     .w(px(20.))
                                     .h(px(20.))
-                                    .rounded(px(5.))
+                                    .rounded(RADIUS.chip)
                                     .icon(crate::ui::icon(IconName::Close).size(px(12.)))
                                     .on_click(cx.listener(|pane, _, window, cx| {
                                         pane.search_input.update(cx, |input, cx| {
@@ -2015,7 +2015,7 @@ impl Render for GraphPane {
                         .w(px(286.))
                         .max_h(px(240.))
                         .p(SPACING.inline_tight)
-                        .rounded(px(9.))
+                        .rounded(RADIUS.card)
                         .bg(hud_bg)
                         .border_1()
                         .border_color(hud_border)
@@ -2029,7 +2029,7 @@ impl Render for GraphPane {
                                 .id(("graph-search-hit", ni))
                                 .px(SPACING.inset_compact)
                                 .py(SPACING.inline_tight)
-                                .rounded(px(6.))
+                                .rounded(RADIUS.control)
                                 .flex()
                                 .items_center()
                                 .justify_between()
@@ -2096,7 +2096,7 @@ impl Render for GraphPane {
                         .id("graph-local-focus-pill")
                         .h(px(30.))
                         .px(SPACING.inset_compact)
-                        .rounded(px(8.))
+                        .rounded(RADIUS.control)
                         .bg(hud_bg)
                         .border_1()
                         .border_color(hud_border)
@@ -2125,7 +2125,7 @@ impl Render for GraphPane {
                                 .id("graph-focus-1hop")
                                 .h(px(20.))
                                 .px(SPACING.inset_compact)
-                                .rounded(px(5.))
+                                .rounded(RADIUS.chip)
                                 .flex()
                                 .items_center()
                                 .cursor_pointer()
@@ -2149,7 +2149,7 @@ impl Render for GraphPane {
                                 .id("graph-focus-2hop")
                                 .h(px(20.))
                                 .px(SPACING.inset_compact)
-                                .rounded(px(5.))
+                                .rounded(RADIUS.chip)
                                 .flex()
                                 .items_center()
                                 .cursor_pointer()
@@ -2174,7 +2174,7 @@ impl Render for GraphPane {
                                 .compact()
                                 .w(px(20.))
                                 .h(px(20.))
-                                .rounded(px(5.))
+                                .rounded(RADIUS.chip)
                                 .icon(crate::ui::icon(IconName::Close).size(px(11.)))
                                 .tooltip(i18n_graph::BTN_EXIT_LOCAL.get())
                                 .on_click(cx.listener(|pane, _, _, cx| {
@@ -2192,7 +2192,7 @@ impl Render for GraphPane {
                     .id(id)
                     .h(px(24.))
                     .px(SPACING.inset_compact)
-                    .rounded(px(6.))
+                    .rounded(RADIUS.chip)
                     .flex()
                     .items_center()
                     .cursor_pointer()
@@ -2224,7 +2224,7 @@ impl Render for GraphPane {
                     .right(SPACING.inset)
                     .h(px(34.))
                     .px(SPACING.inset_compact)
-                    .rounded(px(9.))
+                    .rounded(RADIUS.control)
                     .bg(hud_bg)
                     .border_1()
                     .border_color(hud_border)
@@ -2270,7 +2270,7 @@ impl Render for GraphPane {
                             .id("graph-color-mode")
                             .h(px(24.))
                             .px(SPACING.inset_compact)
-                            .rounded(px(6.))
+                            .rounded(RADIUS.chip)
                             .flex()
                             .items_center()
                             .gap(SPACING.inline_tight)
@@ -2293,7 +2293,7 @@ impl Render for GraphPane {
                             .compact()
                             .w(px(24.))
                             .h(px(24.))
-                            .rounded(px(6.))
+                            .rounded(RADIUS.chip)
                             .icon(crate::ui::icon(IconName::RotateCcw).size(px(13.)))
                             .tooltip(i18n_graph::TOOLTIP_REHEAT.get())
                             .on_click(cx.listener(|pane, _, _, cx| {
@@ -2309,7 +2309,7 @@ impl Render for GraphPane {
                             .compact()
                             .w(px(24.))
                             .h(px(24.))
-                            .rounded(px(6.))
+                            .rounded(RADIUS.chip)
                             .icon(crate::ui::icon(IconName::RefreshCw).size(px(13.)))
                             .tooltip(i18n_graph::TOOLTIP_REFRESH.get())
                             .on_click(cx.listener(|_, _, _, cx| {
@@ -2332,7 +2332,7 @@ impl Render for GraphPane {
                 .right(SPACING.inset)
                 .h(px(28.))
                 .px(SPACING.inset_compact)
-                .rounded(px(8.))
+                .rounded(RADIUS.control)
                 .bg(hud_bg)
                 .border_1()
                 .border_color(hud_border)
@@ -2360,7 +2360,7 @@ impl Render for GraphPane {
                         .id(if self.local_mode { "local-graph-zoom-fit" } else { "graph-zoom-fit" })
                         .px(SPACING.inset_compact)
                         .h(px(22.))
-                        .rounded(px(4.))
+                        .rounded(RADIUS.chip)
                         .flex()
                         .items_center()
                         .cursor_pointer()
@@ -2395,7 +2395,7 @@ impl Render for GraphPane {
                         .id(if self.local_mode { "local-graph-zoom-100" } else { "graph-zoom-100" })
                         .px(SPACING.inset_compact)
                         .h(px(22.))
-                        .rounded(px(4.))
+                        .rounded(RADIUS.chip)
                         .flex()
                         .items_center()
                         .text_xs()
