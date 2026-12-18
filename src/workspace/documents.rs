@@ -214,8 +214,23 @@ impl Documents {
         }
     }
 
-    pub(super) fn open_buffers(&self) -> impl Iterator<Item = (&str, &DocumentBuffer)> {
+    fn open_buffers(&self) -> impl Iterator<Item = (&str, &DocumentBuffer)> {
         self.open.iter().map(|(path, doc)| (path.as_str(), &doc.buffer))
+    }
+
+    pub(super) fn has_unsaved_drafts(&self) -> bool {
+        self.open_buffers().any(|(_, buffer)| buffer.is_dirty())
+    }
+
+    /// Query overlays include unsaved edits, but cannot resurrect removed documents.
+    pub(super) fn live_drafts(&self) -> impl Iterator<Item = (&str, &str)> {
+        self.open_buffers()
+            .filter_map(|(path, buffer)| buffer.live_draft_text().map(|text| (path, text)))
+    }
+
+    /// Database rows use forward slashes, including for standalone absolute paths.
+    pub(super) fn open_key_for_row(&self, row_path: &str) -> Option<&str> {
+        self.open.keys().map(String::as_str).find(|key| key.replace('\\', "/") == row_path)
     }
 
     pub(super) fn active_drawio(&self) -> Option<&Entity<DrawioPane>> {

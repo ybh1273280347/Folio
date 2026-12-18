@@ -54,6 +54,22 @@ fn save_outcome_updates_revision_or_conflict_atomically() {
 }
 
 #[test]
+fn query_overlay_uses_the_conflicted_draft_but_excludes_deleted_files() {
+    let mut buffer = DocumentBuffer::from_disk(DiskDocument {
+        text: "saved".into(),
+        revision: "base".into(),
+    });
+    assert_eq!(buffer.live_draft_text(), None);
+    buffer.set_text("draft".into());
+    assert_eq!(buffer.live_draft_text(), Some("draft"));
+    buffer.observe_disk(Some(DiskDocument { text: "external".into(), revision: "new".into() }));
+    assert_eq!(buffer.live_draft_text(), Some("draft"));
+    buffer.observe_disk(None);
+    assert_eq!(buffer.live_draft_text(), None);
+    assert!(buffer.is_dirty(), "the draft must still be offered when leaving the workspace");
+}
+
+#[test]
 fn prepared_replacement_requires_the_current_draft_without_conflict() {
     let mut buffer = DocumentBuffer::from_disk(DiskDocument {
         text: "saved".into(),

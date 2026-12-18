@@ -121,9 +121,8 @@ impl Workspace {
         for rel in base_files {
             let text = self
                 .documents
-                .open_buffers()
-                .find(|(p, _)| *p == rel.as_str())
-                .map(|(_, buf)| buf.text().to_owned())
+                .open_buffer(&rel)
+                .map(|buf| buf.text().to_owned())
                 .or_else(|| fs::read_to_string(root.join(&rel)).ok());
             let Some(json) = text else {
                 continue;
@@ -205,9 +204,9 @@ impl Workspace {
 
     pub(in crate::workspace) fn scan_database_rows(&mut self, cx: &mut Context<Self>) -> Result<Vec<DocumentRow>, String> {
         self.flush_all_markdown_panes(cx);
-        let live_drafts = self.documents.open_buffers()
-            .filter(|(path, buffer)| files::is_markdown(path) && buffer.is_dirty() && !buffer.is_deleted())
-            .map(|(path, buffer)| (path.replace('\\', "/"), buffer.text()))
+        let live_drafts = self.documents.live_drafts()
+            .filter(|(path, _)| files::is_markdown(path))
+            .map(|(path, text)| (path.replace('\\', "/"), text))
             .collect();
         let tags = self.tags.snapshot();
         if let Some(project) = self.projects.directory() {
@@ -568,9 +567,8 @@ impl Workspace {
             };
             let open = self
                 .documents
-                .open_buffers()
-                .find(|(k, _)| k.replace('\\', "/") == rel_path)
-                .map(|(key, _)| key.to_owned());
+                .open_key_for_row(&rel_path)
+                .map(str::to_owned);
             if let Some(key) = open {
                 self.flush_markdown_pane(&key, cx);
                 let buffer = self.documents.open_buffer(&key).expect("open document was just selected");

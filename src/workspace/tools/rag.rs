@@ -124,14 +124,11 @@ impl Workspace {
 
         let db_path = RagStore::project_path(&root);
         let config = self.settings.rag.clone();
-        if matches!(operation, RagOperation::Search { .. }) {
-            self.flush_all_markdown_panes(cx);
-        }
         // The workspace thread only copies inputs used by this operation.
         let (eligible_paths, dirty_docs, tag_snapshot) = match &operation {
             RagOperation::Search { params } => (
                 self.rag_eligible_paths(),
-                self.dirty_rag_documents(),
+                self.dirty_rag_documents(cx),
                 (!params.tags.is_empty()).then(|| self.tags.snapshot().clone()),
             ),
             RagOperation::Reindex { .. } => (self.rag_eligible_paths(), Vec::new(), None),

@@ -100,13 +100,13 @@ impl Workspace {
     }
 
     /// Snapshot unsaved text so the background worker can search it alongside the index.
-    pub(in crate::workspace) fn dirty_rag_documents(&self) -> Vec<DirtyDocument> {
+    pub(in crate::workspace) fn dirty_rag_documents(&mut self, cx: &mut Context<Self>) -> Vec<DirtyDocument> {
+        self.flush_all_markdown_panes(cx);
         self.documents
-            .open_buffers()
-            .filter(|(_, buffer)| buffer.is_dirty() && !buffer.is_deleted())
-            .map(|(path, buffer)| DirtyDocument {
+            .live_drafts()
+            .map(|(path, text)| DirtyDocument {
                 rel_path: path.to_owned(),
-                text: buffer.text().to_owned(),
+                text: text.to_owned(),
             })
             .collect()
     }
@@ -732,9 +732,8 @@ impl Workspace {
         self.right_panel.kb.search_error = None;
         cx.notify();
 
-        self.flush_all_markdown_panes(cx);
         let config = self.settings.rag.clone();
-        let dirty_docs = self.dirty_rag_documents();
+        let dirty_docs = self.dirty_rag_documents(cx);
         let mut cache = self.rag_sync.kb_search_cache.clone();
         let task = cx.background_spawn(async move {
             let store =

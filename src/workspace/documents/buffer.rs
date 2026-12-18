@@ -37,6 +37,10 @@ impl DocumentBuffer {
         &self.text
     }
 
+    pub(super) fn live_draft_text(&self) -> Option<&str> {
+        (self.is_dirty() && !self.is_deleted()).then(|| self.text())
+    }
+
     pub fn saved(&self) -> &DiskDocument {
         &self.saved
     }
