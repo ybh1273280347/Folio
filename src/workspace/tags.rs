@@ -1,7 +1,7 @@
 //! Tag controls and the active workspace's read-only sidebar projection.
 
 use super::{Workspace, EditTags, button, dialogs::{Dialog, DialogButtons}};
-use crate::{files, model::Project, theme::color as rgb};
+use crate::{files, theme::color as rgb};
 use gpui_kit::{
     assets::IconName, base::StyledExt,
     component::input::{InputEvent, InputState}, prelude::FluentBuilder, *,
@@ -366,10 +366,6 @@ impl Workspace {
         let before = names_for(previous);
         let after = names_for(&self.tags.snapshot);
 
-        let root = self
-            .projects
-            .directory()
-            .map(Project::root_path);
         for (path, (before, after)) in paths.into_iter().zip(before.into_iter().zip(after)) {
             if before == after {
                 continue;
@@ -383,12 +379,7 @@ impl Workspace {
                 }
                 continue;
             }
-            let disk = if let Some(root) = &root {
-                files::read_document(root, path)
-            } else {
-                files::read_document_at(Path::new(path))
-            };
-            let disk = match disk {
+            let disk = match self.read_workspace_document(path) {
                 Ok(disk) => disk,
                 Err(error) => {
                     self.report(crate::i18n::tags::err_save_tags(&format_args!("{path}: {error}")), cx);
@@ -398,11 +389,7 @@ impl Workspace {
             let Some(next_text) = update(&disk.text) else {
                 continue;
             };
-            let saved = if let Some(root) = &root {
-                files::save_document(root, path, &next_text, &disk.revision)
-            } else {
-                files::save_document_at(Path::new(path), &next_text, &disk.revision)
-            };
+            let saved = self.save_workspace_document(path, &next_text, &disk.revision);
             match saved {
                 Ok(Ok(_)) => {}
                 Ok(Err(_)) => {

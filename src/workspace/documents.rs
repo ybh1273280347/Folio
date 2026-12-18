@@ -1625,6 +1625,27 @@ impl Workspace {
         }
     }
 
+    pub(super) fn read_workspace_document(&self, path: &str) -> io::Result<files::DiskDocument> {
+        if let Some(root) = self.projects.directory().map(Project::root_path) {
+            files::read_document(&root, path)
+        } else {
+            files::read_document_at(Path::new(path))
+        }
+    }
+
+    pub(super) fn save_workspace_document(
+        &self,
+        path: &str,
+        text: &str,
+        expected_revision: &str,
+    ) -> io::Result<Result<files::DiskDocument, files::DiskDocument>> {
+        if let Some(root) = self.projects.directory().map(Project::root_path) {
+            files::save_document(&root, path, text, expected_revision)
+        } else {
+            files::save_document_at(Path::new(path), text, expected_revision)
+        }
+    }
+
     pub(super) fn save_open_buffers(
         &mut self,
         cx: &mut Context<Self>,

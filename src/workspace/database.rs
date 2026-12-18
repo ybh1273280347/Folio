@@ -583,18 +583,13 @@ impl Workspace {
                     return Ok(());
                 }
             } else {
-                let disk = if let Some(root) = &root {
-                    files::read_document(root, &rel_path)
-                } else {
-                    files::read_document_at(Path::new(&rel_path))
-                }.map_err(|e| e.to_string())?;
-                if let Some(next_text) = update(&disk.text) {
-                    let saved = if let Some(root) = &root {
-                        files::save_document(root, &rel_path, &next_text, &disk.revision)
-                    } else {
-                        files::save_document_at(Path::new(&rel_path), &next_text, &disk.revision)
-                    }
+                let disk = self
+                    .read_workspace_document(&rel_path)
                     .map_err(|e| e.to_string())?;
+                if let Some(next_text) = update(&disk.text) {
+                    let saved = self
+                        .save_workspace_document(&rel_path, &next_text, &disk.revision)
+                        .map_err(|e| e.to_string())?;
                     if saved.is_err() {
                         return Err(crate::i18n::tags::ERR_ANN_DISK_CHANGED.get().to_owned());
                     }
