@@ -5,6 +5,8 @@ mod base_source_tests;
 mod buffer;
 mod canvas_links;
 mod links;
+#[cfg(test)]
+mod relocation_tests;
 mod save_batch;
 mod view;
 
@@ -455,7 +457,7 @@ impl Documents {
         }
     }
 
-    pub(super) fn tracked_paths(&self) -> impl Iterator<Item = &String> {
+    fn tracked_paths(&self) -> impl Iterator<Item = &String> {
         self.tabs.iter().chain(&self.reading_panes).chain(self.open.keys())
     }
 
@@ -2497,6 +2499,39 @@ impl Workspace {
         annotation_result
     }
 
+    /// Coordinate file moves from both the tree and database without reloading live drafts.
+    pub(super) fn move_project_document_files<'a>(
+        &mut self,
+        root: &Path,
+        sources: impl IntoIterator<Item = &'a str>,
+        folder: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> io::Result<()> {
+        let plan = files::plan_project_file_moves(root, sources, folder)?;
+        let mut relocated = Vec::new();
+        // A late filesystem or sidecar error must not hide earlier successful moves.
+        let result = plan.into_iter().try_for_each(|item| {
+            item.apply()?;
+            self.relocate_file_state(&item.old_key, &item.new_key, window, cx);
+            self.expand_ancestors(&item.new_key);
+            let (source, target) = item.paths();
+            let annotation_result = annotations::relocate_annotations(source, target);
+            relocated.push((item.old_key, item.new_key));
+            annotation_result
+        });
+        let listing = files::list_project(root).map(|(files, folders)| {
+            self.tree.replace_listing(files, folders);
+        });
+        // Even a failed listing must not discard the identities already moved on disk.
+        self.relocate_document_references(&relocated, false, window, cx);
+        listing?;
+        self.projects.save()?;
+        self.remember_session()?;
+        cx.notify();
+        result
+    }
+
     /// Update feature-owned references for paths that have already moved on disk.
     pub(super) fn relocate_document_references(
         &mut self,
@@ -2512,7 +2547,22 @@ impl Workspace {
         self.relocate_database_properties(moves, is_folder, cx);
     }
 
-    pub(super) fn relocate_file_state(&mut self, key: &str, renamed: &str, window: &mut Window, cx: &mut Context<Self>) {
+    /// Re-key the open descendants, including drafts whose backing file was deleted.
+    pub(super) fn relocate_folder_documents(&mut self, old: &str, renamed: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let keys: BTreeSet<_> = self.tree.files().iter().map(|file| &file.path)
+            .chain(self.documents.tracked_paths())
+            .filter_map(|key| {
+                if key == old { return None; }
+                files::remap_project_path_by(key, std::iter::once((old, renamed)), true, str::eq)
+                    .map(|target| (key.clone(), target))
+            }).collect();
+        for (key, target) in keys {
+            self.relocate_file_state(&key, &target, window, cx);
+        }
+        self.invalidate_document_tree();
+    }
+
+    fn relocate_file_state(&mut self, key: &str, renamed: &str, window: &mut Window, cx: &mut Context<Self>) {
         self.relocate_document(key, renamed, window, cx);
         self.tree.relocate_file(key, renamed);
         self.projects.relocate_main_file(key, renamed);

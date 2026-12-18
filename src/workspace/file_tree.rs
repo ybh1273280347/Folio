@@ -507,12 +507,7 @@ impl Workspace {
                 Err(error) => return Err(error),
             }
         }
-        let mut sources = Vec::with_capacity(relatives.len());
-        for relative in relatives {
-            sources.push(files::project_path(&root, relative)?);
-        }
-        let dragged = crate::terminal::DraggedPaths(sources, Some(project.id.clone()));
-        self.move_tree_files(&dragged, &folder, window, cx)
+        self.move_project_document_files(&root, relatives.iter().map(String::as_str), &folder, window, cx)
     }
 
     fn move_tree_files(&mut self, dragged: &crate::terminal::DraggedPaths, folder: &str, window: &mut Window, cx: &mut Context<Self>) -> io::Result<()> {
@@ -524,41 +519,12 @@ impl Workspace {
             return Err(io::Error::other(crate::i18n::workspace::ERR_WAIT_BUILD_MOVE_FILE.get()));
         }
         let root = project.root_path();
-        // The empty relative directory denotes the project root, never an absolute file key.
-        let destination = files::project_path(&root, if folder.is_empty() { "." } else { folder })?;
-        let mut moves = Vec::new();
-        let mut targets = BTreeSet::new();
-        // Preflight the whole selection before touching disk; existing targets are never replaced.
-        for source in &dragged.0 {
-            let relative = source.strip_prefix(&root).map_err(|_| io::Error::other(crate::i18n::workspace::ERR_SOURCE_NOT_IN_PROJECT.get()))?.to_string_lossy().replace('\\', "/");
-            let source = files::project_path(&root, &relative)?;
-            let target = destination.join(source.file_name().expect("dragged file has name"));
-            if source == target { continue; }
-            if target.exists() || !targets.insert(target.to_string_lossy().to_lowercase()) {
-                return Err(io::Error::other(crate::i18n::workspace::err_target_exists_unmoved(&target)));
-            }
-            let name = source.file_name().unwrap().to_string_lossy();
-            let renamed = if folder.is_empty() { name.into_owned() } else { format!("{folder}/{name}") };
-            moves.push((source, target, relative, renamed));
-        }
-        let mut result = Ok(());
-        let mut relocated = Vec::new();
-        for (source, target, relative, renamed) in moves {
-            // Match rename's no-overwrite hard-link operation. On failure, retain earlier successes.
-            result = std::fs::hard_link(&source, &target).and_then(|_| std::fs::remove_file(&source));
-            if result.is_err() { break; }
-            self.relocate_file_state(&relative, &renamed, window, cx);
-            self.expand_ancestors(&renamed);
-            relocated.push((relative, renamed));
-            result = crate::annotations::relocate_annotations(&source, &target);
-            if result.is_err() { break; }
-        }
-        (self.tree.files, self.tree.folders) = files::list_project(&root)?;
-        self.relocate_document_references(&relocated, false, window, cx);
-        self.projects.save()?;
-        self.remember_session()?;
-        cx.notify();
-        result
+        let relatives = dragged.0.iter().map(|source| {
+            source.strip_prefix(&root)
+                .map(|path| path.to_string_lossy().replace('\\', "/"))
+                .map_err(|_| io::Error::other(crate::i18n::workspace::ERR_SOURCE_NOT_IN_PROJECT.get()))
+        }).collect::<io::Result<Vec<_>>>()?;
+        self.move_project_document_files(&root, relatives.iter().map(String::as_str), folder, window, cx)
     }
 
     fn move_tree_folder(&mut self, dragged: &crate::terminal::DraggedFolder, folder: &str, window: &mut Window, cx: &mut Context<Self>) -> io::Result<()> {
@@ -740,24 +706,14 @@ impl Workspace {
     }
 
     fn relocate_folder_state(&mut self, old: &str, renamed: &str, window: &mut Window, cx: &mut Context<Self>) {
-        let old_prefix = format!("{old}/");
-        // Include open buffers even if their file was removed externally; never reload a moved draft.
-        let keys: BTreeSet<String> = self.tree.files.iter().map(|file| &file.path)
-            .chain(self.documents.tracked_paths())
-            .filter(|key| key.starts_with(&old_prefix)).cloned().collect();
-        for key in keys {
-            let new_key = format!("{renamed}/{}", key.strip_prefix(&old_prefix).expect("matched folder prefix"));
-            self.relocate_file_state(&key, &new_key, window, cx);
-        }
+        self.relocate_folder_documents(old, renamed, window, cx);
         let remap = |path: &str| {
-            if path == old { renamed.to_owned() }
-            else if let Some(suffix) = path.strip_prefix(&old_prefix) { format!("{renamed}/{suffix}") }
-            else { path.to_owned() }
+            files::remap_project_path_by(path, std::iter::once((old, renamed)), true, str::eq)
+                .unwrap_or_else(|| path.to_owned())
         };
         self.tree.collapsed_folders = self.tree.collapsed_folders.iter().map(|path| remap(path)).collect();
         self.tree.focused_folder = self.tree.focused_folder.as_deref().map(remap);
         self.tree.focused_file = self.tree.focused_file.as_deref().map(remap);
-        self.invalidate_document_tree();
     }
 
     pub(super) fn expand_ancestors(&mut self, relative: &str) {

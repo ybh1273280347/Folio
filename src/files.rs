@@ -624,8 +624,7 @@ pub fn rename_file(root: &Path, relative: &str, name: &str) -> io::Result<String
     }
     let source = project_path(root, relative)?;
     let destination = source.with_file_name(name);
-    fs::hard_link(&source, &destination)?;
-    fs::remove_file(source)?;
+    relocate_file_without_replacing(&source, &destination)?;
     let parent = Path::new(relative)
         .parent()
         .filter(|parent| !parent.as_os_str().is_empty());
@@ -633,6 +632,63 @@ pub fn rename_file(root: &Path, relative: &str, name: &str) -> io::Result<String
         || name.to_owned(),
         |parent| format!("{}/{}", parent.to_string_lossy().replace('\\', "/"), name),
     ))
+}
+
+fn relocate_file_without_replacing(source: &Path, destination: &Path) -> io::Result<()> {
+    fs::hard_link(source, destination)?;
+    fs::remove_file(source)
+}
+
+pub(crate) struct ProjectFileMove {
+    source: PathBuf,
+    target: PathBuf,
+    pub(crate) old_key: String,
+    pub(crate) new_key: String,
+}
+
+impl ProjectFileMove {
+    /// Execute one preflighted move; still refuse a target created after preflight.
+    pub(crate) fn apply(&self) -> io::Result<()> {
+        relocate_file_without_replacing(&self.source, &self.target)
+    }
+
+    pub(crate) fn paths(&self) -> (&Path, &Path) {
+        (&self.source, &self.target)
+    }
+}
+
+/// Validate a complete selection before publishing any file to the destination.
+pub(crate) fn plan_project_file_moves<'a>(
+    root: &Path,
+    sources: impl IntoIterator<Item = &'a str>,
+    folder: &str,
+) -> io::Result<Vec<ProjectFileMove>> {
+    let destination = project_path(root, if folder.is_empty() { "." } else { folder })?;
+    let mut moves = Vec::new();
+    let mut targets = BTreeSet::new();
+    for relative in sources {
+        let source = project_path(root, relative)?;
+        let name = source.file_name().filter(|_| source.is_file()).ok_or_else(|| io::Error::new(
+            io::ErrorKind::InvalidInput,
+            crate::i18n::workspace::ERR_SOURCE_NOT_IN_PROJECT.get(),
+        ))?;
+        let target = destination.join(name);
+        if source == target {
+            continue;
+        }
+        let occupied = match target.symlink_metadata() {
+            Ok(_) => true,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => false,
+            Err(error) => return Err(error),
+        };
+        if occupied || !targets.insert(target.to_string_lossy().to_lowercase()) {
+            return Err(io::Error::other(crate::i18n::workspace::err_target_exists_unmoved(&target)));
+        }
+        let new_key = Path::new(folder).join(name).to_string_lossy().replace('\\', "/");
+        let old_key = relative.replace('\\', "/");
+        moves.push(ProjectFileMove { source, target, old_key, new_key });
+    }
+    Ok(moves)
 }
 
 pub fn create_folder(root: &Path, relative: &str) -> io::Result<()> {
@@ -870,6 +926,36 @@ mod tests {
         assert!(rename_folder(temp.path(), &renamed, "occupied").is_err());
         assert!(rename_folder(temp.path(), &renamed, "bad/name").is_err());
         assert!(rename_folder(temp.path(), &renamed, ".git").is_err());
+    }
+
+    #[test]
+    fn conflicting_destination_rejects_the_whole_selection_before_moving() {
+        let temp = tempdir().unwrap();
+        let root = temp.path();
+        fs::create_dir(root.join("archive")).unwrap();
+        fs::write(root.join("first.md"), "first").unwrap();
+        fs::write(root.join("second.md"), "second").unwrap();
+        fs::write(root.join("archive/second.md"), "existing").unwrap();
+
+        assert!(plan_project_file_moves(root, ["first.md", "second.md"], "archive").is_err());
+        assert!(!root.join("archive/first.md").exists());
+        assert_eq!(fs::read_to_string(root.join("first.md")).unwrap(), "first");
+        assert_eq!(fs::read_to_string(root.join("second.md")).unwrap(), "second");
+        assert_eq!(fs::read_to_string(root.join("archive/second.md")).unwrap(), "existing");
+    }
+
+    #[test]
+    fn a_file_created_after_move_preflight_is_not_overwritten() {
+        let temp = tempdir().unwrap();
+        let root = temp.path();
+        fs::create_dir(root.join("archive")).unwrap();
+        fs::write(root.join("note.md"), "original").unwrap();
+        let plan = plan_project_file_moves(root, ["note.md"], "archive").unwrap();
+        fs::write(root.join("archive/note.md"), "new target").unwrap();
+
+        assert!(plan[0].apply().is_err());
+        assert_eq!(fs::read_to_string(root.join("note.md")).unwrap(), "original");
+        assert_eq!(fs::read_to_string(root.join("archive/note.md")).unwrap(), "new target");
     }
 
     #[test]
