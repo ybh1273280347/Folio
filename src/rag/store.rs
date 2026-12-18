@@ -1458,7 +1458,7 @@ fn prune_orphans(tx: &Transaction<'_>) -> Result<bool, String> {
 
 pub fn is_pdf_path(rel_path: &str) -> bool {
     let base_path = rel_path.strip_suffix("#annotations").unwrap_or(rel_path);
-    base_path.to_ascii_lowercase().ends_with(".pdf")
+    crate::files::is_pdf(std::path::Path::new(base_path))
 }
 
 pub fn is_near_duplicate(candidate: &str, selected: &[String]) -> bool {

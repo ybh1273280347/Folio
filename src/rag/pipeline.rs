@@ -994,7 +994,7 @@ fn collapse_and_format(
         let is_derived_markdown = derived_markdowns.get(base_path).is_some_and(|entry| {
             entry.markdown_hash == cand.content_hash.as_deref().unwrap_or_default()
         });
-        if (source_path.to_ascii_lowercase().ends_with(".pdf") || is_derived_markdown)
+        if (crate::files::is_pdf(Path::new(source_path)) || is_derived_markdown)
             && is_near_duplicate(&cand.chunk_text, &selected_texts)
         {
             continue;
