@@ -5,7 +5,7 @@ pub mod theme;
 use crate::{
     model::TerminalSettings,
     theme::Palette,
-    ui::{FolioDropdownMenuExt, FolioMenuItem, SPACING},
+    ui::{FolioDropdownMenuExt, FolioMenuItem, RADIUS, SPACING},
 };
 use gpui_kit::{
     assets::IconName,
@@ -143,7 +143,7 @@ impl Render for PathsPreview {
             .flex().flex_col().items_start().gap(SPACING.inline_tight)
             .font_family(self.font.clone()).text_size(px(f32::from(self.font_size).clamp(11., 13.)))
             .child(div().flex().items_center().gap(SPACING.inline).h(px(24.))
-                .px(SPACING.inset_compact).max_w(px(240.)).rounded(px(7.))
+                .px(SPACING.inset_compact).max_w(px(240.)).rounded(RADIUS.control)
                 .border_1().border_color(rgb(palette.border))
                 .bg(rgb(palette.surface)).text_color(rgb(palette.text))
                 .shadow(vec![
@@ -155,12 +155,12 @@ impl Render for PathsPreview {
                 .child(div().flex_shrink_0().child(icon))
                 .child(div().min_w_0().text_ellipsis().child(name))
                 .when(count > 1, |chip| chip.child(div()
-                    .flex_shrink_0().rounded(px(8.)).px(SPACING.inline_tight)
+                    .flex_shrink_0().rounded(RADIUS.chip).px(SPACING.inline_tight)
                     .bg(rgb(palette.text).opacity(0.07)).text_color(rgb(palette.muted))
                     .child(count.to_string()))))
             // Keep the filename chip the same size as the destination changes.
             .when_some(hint, |preview, hint| preview.child(div()
-                    .max_w(px(160.)).text_ellipsis().px(SPACING.inset_compact).rounded(px(4.))
+                    .max_w(px(160.)).text_ellipsis().px(SPACING.inset_compact).rounded(RADIUS.chip)
                     .bg(rgb(palette.surface))
                     .text_color(rgb(if invalid { palette.danger } else { palette.muted }))
                     .child(hint))))
@@ -175,7 +175,7 @@ fn terminal_control(id: impl Into<ElementId>, name: IconName, palette: Palette) 
         .flex()
         .items_center()
         .justify_center()
-        .rounded(px(5.))
+        .rounded(RADIUS.chip)
         .cursor_pointer()
         .text_color(gpui_kit::rgb(palette.muted))
         .hover(move |s| {
@@ -495,7 +495,7 @@ impl Render for TerminalPane {
                 .gap(SPACING.inline_tight)
                 .px(SPACING.inset_compact)
                 .h(px(crate::ui::TAB_HEIGHT))
-                .rounded(px(6.))
+                .rounded(RADIUS.chip)
                 .cursor_pointer()
                 .text_size(px(12.5))
                 .text_color(gpui_kit::rgb(if active {
