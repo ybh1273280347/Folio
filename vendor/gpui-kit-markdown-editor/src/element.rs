@@ -3837,6 +3837,7 @@ impl Element for EditorRoot {
             }
             Some(area)
         });
+        let highlight_rects = state.highlight_rects();
 
         window.handle_input(
             &focus,
@@ -4089,6 +4090,15 @@ impl Element for EditorRoot {
                 }
             });
         });
+        for (block, rect, color) in highlight_rects {
+            let mask = frame
+                .borrow()
+                .table_viewport_for_block(block)
+                .map(|bounds| ContentMask { bounds });
+            window.with_content_mask(mask, |window| {
+                window.paint_quad(fill(rect, color));
+            });
+        }
         child.paint(window, cx);
 
         let frame = frame.borrow();

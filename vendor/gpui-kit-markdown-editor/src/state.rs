@@ -7,7 +7,7 @@ use std::{borrow::Cow, cell::RefCell, collections::HashMap, ops::Range, rc::Rc};
 
 use gpui::{
     AnyElement, App, AppContext, Bounds, ClipboardItem, Context, Entity, EntityInputHandler, EventEmitter,
-    FocusHandle, Focusable, KeyBinding, Pixels, Point, SharedString, Subscription, UTF16Selection,
+    FocusHandle, Focusable, Hsla, KeyBinding, Pixels, Point, SharedString, Subscription, UTF16Selection,
     Window, actions, point, px, size,
 };
 
@@ -1868,6 +1868,51 @@ impl BlockEditorState {
         let bounds = self.frame.borrow().caret_bounds(end, self.style.caret_width())?;
         self.model.doc.inline(end.block)?.mark_before(end.offset)?.highlight?;
         Some(bounds)
+    }
+
+    /// Full-line rectangles for inline fluorescent highlights. Native text
+    /// backgrounds use each shaped run's glyph box, which leaves a shorter
+    /// bottom edge beside taller runs such as formulas. Expand every marked
+    /// visual row to the leaf's line height before the editor paints it.
+    pub(crate) fn highlight_rects(&self) -> Vec<(BlockId, Bounds<Pixels>, Hsla)> {
+        let frame = self.frame.borrow();
+        let mut out = Vec::new();
+        for leaf in &frame.leaves {
+            let Some(inline) = self.model.doc.inline(leaf.info.block) else {
+                continue;
+            };
+            for (range, marks, _) in inline.pieces() {
+                let Some(color) = marks.highlight else {
+                    continue;
+                };
+                let line_height = leaf.line_height();
+                let y_padding = (line_height - leaf.caret_height()) / 2.;
+                for mut rect in leaf.range_rects(range) {
+                    rect.origin.y -= y_padding;
+                    rect.size.height = line_height;
+                    out.push((leaf.info.block, rect, color));
+                }
+            }
+        }
+        let mut merged: Vec<(BlockId, Bounds<Pixels>, Hsla)> = Vec::with_capacity(out.len());
+        for (block, rect, color) in out {
+            let same_row = merged.iter_mut().find(|(other_block, other_rect, other_color)| {
+                *other_block == block
+                    && *other_color == color
+                    && other_rect.top() < rect.bottom()
+                    && rect.top() < other_rect.bottom()
+            });
+            if let Some((_, other_rect, _)) = same_row {
+                let left = other_rect.left().min(rect.left());
+                let top = other_rect.top().min(rect.top());
+                let right = other_rect.right().max(rect.right());
+                let bottom = other_rect.bottom().max(rect.bottom());
+                *other_rect = Bounds::from_corners(point(left, top), point(right, bottom));
+            } else {
+                merged.push((block, rect, color));
+            }
+        }
+        merged
     }
 }
 
