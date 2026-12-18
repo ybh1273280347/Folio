@@ -21,7 +21,7 @@ flowchart LR
 
 | 需求 | 从哪里进入 | 该模块负责什么 |
 | --- | --- | --- |
-| 项目登记、空间切换与会话恢复 | [workspace/projects.rs](src/workspace/projects.rs) | 管理项目配置、当前空间和已保存的导航会话。切换前准备新目录和监听器，切换时协调文档、文件树和构建预览。 |
+| 项目登记、空间切换与会话恢复 | [workspace/projects.rs](src/workspace/projects.rs)、[model.rs](src/model.rs) | 管理项目配置、当前空间和已保存的导航会话。`Project::root_path` 是项目根路径的统一投影，调用方不直接从 `folder` 字段重新构造路径。切换前准备新目录和监听器，切换时协调文档、文件树和构建预览。 |
 | 文件格式、打开与保存 | [files.rs](src/files.rs)、[workspace/documents.rs](src/workspace/documents.rs)、[workspace/documents/](src/workspace/documents/) | `files` 是文件格式分类的唯一来源，统一提供 PDF、Markdown、Canvas、Base、Draw.io 和 TeX 判断，以及路径边界、读写和磁盘版本校验。普通页签、阅读分栏、改名与会话恢复使用同一分派规则。`DocumentBuffer` 是打开文档草稿、已保存版本、冲突和删除状态的唯一状态来源，Workspace 只协调磁盘写入和后续索引同步。文本窗格共享缓冲，查看器随文件路径重新挂载。页面内部链接只把受支持目标交给 Folio，其余本地文件交给系统默认关联程序。 |
 | 文件分类与读写 | [files.rs](src/files.rs) | 文件发现、可打开性、UTF-8 文档读写、磁盘版本校验和项目路径搬移匹配都由此提供。工作区和图谱共用可打开性判断。 |
 | 文件树、选区、筛选和回收站 | [workspace/file_tree.rs](src/workspace/file_tree.rs) | 管理目录索引、选区、折叠、搜索、拖放和回收站视图。文件操作成功后通知文档、项目和标签模块更新各自的记录。 |
