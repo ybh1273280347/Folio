@@ -3,7 +3,6 @@
 mod annotations;
 mod canvas;
 mod compile;
-#[path = "../../database/tool.rs"]
 mod database;
 mod drawio;
 mod graph;
