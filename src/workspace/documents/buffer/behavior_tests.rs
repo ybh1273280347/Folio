@@ -54,6 +54,28 @@ fn save_outcome_updates_revision_or_conflict_atomically() {
 }
 
 #[test]
+fn prepared_replacement_requires_the_current_draft_without_conflict() {
+    let mut buffer = DocumentBuffer::from_disk(DiskDocument {
+        text: "saved".into(),
+        revision: "base".into(),
+    });
+    buffer.set_text("draft".into());
+    assert_eq!(buffer.replacement_revision(Some("draft")), Some("base"));
+
+    buffer.set_text("new draft".into());
+    assert_eq!(buffer.replacement_revision(Some("draft")), None);
+    assert_eq!(buffer.replacement_revision(Some("new draft")), Some("base"));
+
+    buffer.observe_disk(Some(DiskDocument { text: "external".into(), revision: "new".into() }));
+    assert_eq!(buffer.replacement_revision(Some("new draft")), None);
+    assert_eq!(buffer.replacement_revision(None), None);
+
+    let mut deleted = DocumentBuffer::from_disk(buffer.saved().clone());
+    deleted.observe_disk(None);
+    assert_eq!(deleted.replacement_revision(None), None);
+}
+
+#[test]
 fn saved_replacement_becomes_the_shared_text_and_next_save_base() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("note.md");

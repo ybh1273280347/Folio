@@ -53,6 +53,13 @@ impl DocumentBuffer {
         self.char_count
     }
 
+    /// Prepared replacements may include unsaved text, but never overwrite an unresolved
+    /// conflict or apply to a draft whose text changed during preparation.
+    pub(super) fn replacement_revision(&self, prepared_text: Option<&str>) -> Option<&str> {
+        (!self.deleted && self.conflict.is_none() && prepared_text.is_none_or(|text| text == self.text))
+            .then_some(self.saved.revision.as_str())
+    }
+
     pub(super) fn mark_dirty_pending(&mut self) {
         self.dirty = true;
     }

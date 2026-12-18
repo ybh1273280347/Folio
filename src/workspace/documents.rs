@@ -35,6 +35,17 @@ use gpui_kit::component::input::{
 use notify::{RecommendedWatcher, RecursiveMode, Watcher};
 use std::sync::mpsc;
 
+/// A prepared Markdown edit uses the current draft and the revision it was based on.
+pub(super) struct MarkdownSnapshot {
+    pub(super) text: String,
+    target: MarkdownWriteTarget,
+}
+
+pub(super) struct MarkdownWriteTarget {
+    open_key: Option<String>,
+    revision: String,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 enum PaneRole {
     Tab,
@@ -1660,19 +1671,65 @@ impl Workspace {
             .save_with(|path| self.save_file(path, false, cx))
     }
 
+    /// Resolve a canonical file to its current open buffer after publishing pending edits.
+    fn flushed_buffer_at(
+        &mut self,
+        path: &Path,
+        cx: &mut Context<Self>,
+    ) -> Option<(String, &DocumentBuffer)> {
+        let (key, _) = self.documents.open_buffer_at(path)?;
+        let key = key.to_owned();
+        self.flush_markdown_pane(&key, cx);
+        self.documents.open_buffer(&key).map(|buffer| (key, buffer))
+    }
+
+    pub(super) fn markdown_snapshot(
+        &mut self,
+        path: &Path,
+        cx: &mut Context<Self>,
+    ) -> Result<MarkdownSnapshot, Failure> {
+        let (text, open_key, revision) = if let Some((key, buffer)) = self.flushed_buffer_at(path, cx) {
+            let revision = buffer.replacement_revision(None).ok_or_else(|| {
+                Failure::new("document_conflict", crate::i18n::tags::ERR_ANN_DOC_CONFLICT.get())
+            })?;
+            (buffer.text().to_owned(), Some(key), revision.to_owned())
+        } else {
+            let disk = files::read_document_at(path)?;
+            (disk.text, None, disk.revision)
+        };
+        Ok(MarkdownSnapshot { text, target: MarkdownWriteTarget { open_key, revision } })
+    }
+
+    /// Recheck an edit prepared off-thread against the draft that is now open.
+    pub(super) fn revalidate_markdown_snapshot(
+        &mut self,
+        path: &Path,
+        snapshot: &MarkdownSnapshot,
+        cx: &mut Context<Self>,
+    ) -> Result<MarkdownWriteTarget, Failure> {
+        if let Some((key, buffer)) = self.flushed_buffer_at(path, cx) {
+            let revision = buffer.replacement_revision(Some(&snapshot.text)).ok_or_else(|| {
+                Failure::new("document_changed", crate::i18n::tags::ERR_ANN_DOC_CHANGED.get())
+            })?;
+            Ok(MarkdownWriteTarget { open_key: Some(key), revision: revision.to_owned() })
+        } else {
+            Ok(MarkdownWriteTarget { open_key: None, revision: snapshot.target.revision.clone() })
+        }
+    }
+
     /// Publish a prepared Markdown replacement only after the disk revision matches.
     /// Update both editable views immediately without changing tabs or keyboard focus.
     pub(super) fn save_markdown_snapshot(
         &mut self,
         path: &Path,
-        open_key: Option<&str>,
+        target: MarkdownWriteTarget,
         text: &str,
-        expected_revision: &str,
         removed_annotation: Option<&AnnotationItem>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> io::Result<bool> {
-        let outcome = match files::save_document_at(path, text, expected_revision)? {
+        let open_key = target.open_key.as_deref();
+        let outcome = match files::save_document_at(path, text, &target.revision)? {
             Ok(saved) => SaveOutcome::Saved(saved),
             Err(disk) => SaveOutcome::Conflict(disk),
         };
@@ -1727,26 +1784,13 @@ impl Workspace {
         if let Some(item) = item
             && files::is_markdown(&path.to_string_lossy())
         {
-            if let Some((key, _)) = self.documents.open_buffer_at(path) {
-                self.flush_markdown_pane(&key.to_owned(), cx);
-            }
-            let disk;
-            let (open_key, source, revision) = if let Some((key, buffer)) = self.documents.open_buffer_at(path) {
-                if buffer.conflict().is_some() || buffer.is_deleted() {
-                    return Err(Failure::new("document_conflict", crate::i18n::tags::ERR_ANN_DOC_CONFLICT.get()));
-                }
-                (Some(key.to_owned()), buffer.text(), buffer.saved().revision.as_str())
-            } else {
-                disk = files::read_document_at(path)?;
-                (None, disk.text.as_str(), disk.revision.as_str())
-            };
+            let snapshot = self.markdown_snapshot(path, cx)?;
             let extensions = crate::markdown::extensions::markdown_extensions(
                 &self.math, crate::math::MathDisplaySize::Markdown, cx,
             );
             // Save the inline mark removal before deleting its anchor from the sidecar.
-            if let Some(text) = annotations::remove_markdown_highlight(source, &item, extensions)? {
-                let revision = revision.to_owned();
-                if !self.save_markdown_snapshot(path, open_key.as_deref(), &text, &revision, Some(&item), window, cx)? {
+            if let Some(text) = annotations::remove_markdown_highlight(&snapshot.text, &item, extensions)? {
+                if !self.save_markdown_snapshot(path, snapshot.target, &text, Some(&item), window, cx)? {
                     return Err(Failure::new("document_changed", crate::i18n::tags::ERR_ANN_DISK_CHANGED.get()));
                 }
                 markdown_saved = true;
