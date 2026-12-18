@@ -4,7 +4,7 @@
 
 将 Folio 收敛为按业务边界组织的深模块系统。每个业务概念拥有唯一数据来源、唯一写入入口和稳定的跨模块契约。重构以可回滚、可验证的小阶段推进，旧实现只在迁移阶段保留，完成调用方迁移后立即删除。
 
-## 当前基线（2026-12-18）
+## 重构前基线（2026-12-18）
 
 - 入口是单二进制 `src/main.rs`，声明 32 个顶层模块。
 - `src/` 有 152 个 Rust 文件。最大文件包括 `markdown/pane.rs`（7353 行）、`canvas/pane.rs`（4030 行）、`database/cell_editor.rs`（3912 行）和 `ai/mod.rs`（3743 行）。这些文件同时承载状态、业务规则和 GPUI 视图，是首批深模块化候选。
@@ -47,7 +47,7 @@
 - 迁移过程中删除重复测试，保留一条能覆盖真实回归风险的行为路径。
 - 测试名称描述业务场景和结果，例如 `moving_document_rewrites_relative_links`，避免 `test_xxx` 一类无语义名称。
 
-## 当前优先级
+## 实施顺序
 
 第一批选择文件分类与文档缓冲边界，因为它们被 Workspace、Markdown、画布、图谱和工具共同使用。先完成调用图和行为基线，再拆分最大视图文件，避免在未知契约上制造新的兼容层。
 
@@ -70,4 +70,6 @@
 - GPUI Kit Fork 恢复脚注编辑导入、HTML 前景色、CJK 标点强调和流式引用定义。颜色沿用 [Folio Markdown 技能](../resources/pi-host/skills/folio-markdown/SKILL.md) 的规范输出，如 `red` 保存为 `#ef4444`。
 - `cargo test --locked --no-fail-fast` 可在编译内存紧张时以 `CARGO_BUILD_JOBS=2` 运行。环境依赖测试共四项：真实 TeX 构建需要 TeX Live；CUDA 基准需要 NVIDIA SM≥8.0 和本地 Qwen GGUF；知识库真实端到端需要本地 llama-server 和 GGUF；PDF 精修端到端另需 PaddleOCR token。
 
-下一批优先处理文件树搬移和数据库视图中仍泄露的状态。每次拆分先迁移调用方，再删除旧实现，并补充能约束真实状态转移的行为测试。文档保存阶段的[桌面验收步骤与样例](DOCUMENT_LIFECYCLE_ACCEPTANCE.md)已准备，尚未完成手工验收。
+文件树和数据库工具现在共用文档搬移入口，搬移预检不会覆盖同名目标；`.base` 更新复核文件版本并保护打开的草稿。知识库侧栏和 AI 工具共用项目索引入口，保留侧栏查询的只读行为。AI 撰写器、画布删除事务和数据库筛选候选也已按所有权归位。源码边界检查已接入 CI；当前归属以 [架构指南](../ARCHITECTURE.md) 为准。
+
+桌面复验使用独立配置和临时项目。构建命令、样例、实测结果和未验证范围见 [桌面验收记录](DOCUMENT_LIFECYCLE_ACCEPTANCE.md)。
