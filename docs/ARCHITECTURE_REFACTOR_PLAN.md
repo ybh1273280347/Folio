@@ -54,6 +54,7 @@
 ## 已完成的阶段性收敛
 
 - 文件格式入口已统一到 `files`，PDF、Markdown、Canvas、Base、Draw.io 和 TeX 的高扇出调用方已迁移。TeX 的项目登记、主文件选择、前台编译、批量编译和工具参数校验统一调用 `files::is_tex`。
+- `files::is_tex` 增加了大小写不敏感的 TeX 源文件行为契约测试，防止编译入口重新各自解释扩展名。
 - `Project::root_path` 已替代主要调用方从 `folder` 字段构造路径。需要磁盘规范路径的 Workspace 场景统一调用 `canonical_project_root`。
 - `DocumentBuffer::apply_save` 已成为文档保存状态转移入口，行为测试覆盖草稿、撤销、外部修改、删除和原子保存结果。
 - 编译前的 Markdown 草稿刷新、冲突预检和脏文档保存已归位到 `workspace/documents.rs::save_open_buffers`，编译工具只负责协议错误映射和后台任务调度。
