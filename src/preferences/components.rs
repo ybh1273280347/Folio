@@ -1,7 +1,7 @@
 //! Reusable T3Code-inspired settings primitives with relative typography scaling and corner-safe cards.
 
 use crate::theme::{Palette, color as rgb};
-use folio_ui::{DropdownSearch, SPACING};
+use folio_ui::{DropdownSearch, RADIUS, SPACING};
 use gpui_kit::{
     assets::IconName,
     base::{
@@ -106,7 +106,8 @@ pub(super) fn settings_group(rows: Vec<AnyElement>, palette: Palette) -> AnyElem
         .w_full()
         .flex()
         .flex_col()
-        .rounded(px(12.))
+        .rounded(RADIUS.card)
+        .overflow_hidden()
         .border_1()
         .border_color(palette.card_border())
         .bg(palette.settings_card_bg());
@@ -118,8 +119,8 @@ pub(super) fn settings_group(rows: Vec<AnyElement>, palette: Palette) -> AnyElem
             div()
                 .w_full()
                 .when(!is_first, |el| el.border_t_1().border_color(divider_color))
-                .when(is_first, |el| el.rounded_t(px(11.)))
-                .when(is_last, |el| el.rounded_b(px(11.)))
+                .when(is_first, |el| el.rounded_t(RADIUS.card))
+                .when(is_last, |el| el.rounded_b(RADIUS.card))
                 .child(row),
         );
     }
@@ -185,7 +186,7 @@ impl RowSpec {
             .px(SPACING.inset_surface)
             .py(SPACING.inset_surface)
             .when(self.highlighted, |el| {
-                el.rounded(px(10.))
+                el.rounded(RADIUS.card)
                     .bg(palette.accent_alpha(if palette.is_dark() { 0.16 } else { 0.09 }))
             })
             .child(
@@ -300,7 +301,7 @@ pub(super) fn segmented_control<T: Copy + PartialEq + 'static, V: 'static>(
         .items_center()
         .gap(SPACING.inline_tight)
         .p(SPACING.inline_tight)
-        .rounded(px(9.))
+        .rounded(RADIUS.control)
         .bg(track_bg)
         .border_1()
         .border_color(palette.subtle_border())
@@ -310,7 +311,7 @@ pub(super) fn segmented_control<T: Copy + PartialEq + 'static, V: 'static>(
                 .id(SharedString::from(format!("{id_prefix}-{idx}")))
                 .h_full()
                 .px(SPACING.inset)
-                .rounded(px(6.))
+                .rounded(RADIUS.chip)
                 .border_1()
                 .flex()
                 .items_center()
@@ -354,7 +355,8 @@ pub(super) fn stepper<V: 'static>(
     let label: SharedString = value_label.into();
     div()
         .h(px(34.))
-        .rounded(px(8.))
+        .rounded(RADIUS.control)
+        .overflow_hidden()
         .border_1()
         .border_color(palette.card_border())
         .bg(palette.settings_card_bg())
@@ -365,7 +367,7 @@ pub(super) fn stepper<V: 'static>(
                 .id(SharedString::from(format!("{id_prefix}-dec")))
                 .w(px(28.))
                 .h_full()
-                .rounded_l(px(7.))
+                .rounded_l(RADIUS.control)
                 .flex()
                 .items_center()
                 .justify_center()
@@ -402,7 +404,7 @@ pub(super) fn stepper<V: 'static>(
                 .id(SharedString::from(format!("{id_prefix}-inc")))
                 .w(px(28.))
                 .h_full()
-                .rounded_r(px(7.))
+                .rounded_r(RADIUS.control)
                 .flex()
                 .items_center()
                 .justify_center()
@@ -437,7 +439,7 @@ where
         .h(px(34.))
         .px(SPACING.inset)
         .py(SPACING.none)
-        .rounded(px(8.))
+        .rounded(RADIUS.control)
         .bg(palette.settings_card_bg())
         .border_color(palette.card_border())
         .text_size(scale.base)
@@ -518,7 +520,7 @@ pub(super) fn value_pill(value: impl Into<SharedString>, palette: Palette, scale
         .min_w(px(62.))
         .h(px(30.))
         .px(SPACING.inset)
-        .rounded(px(7.))
+        .rounded(RADIUS.control)
         .bg(rgb(palette.selection))
         .flex()
         .items_center()
@@ -561,7 +563,7 @@ pub(super) fn reset_icon_btn(id: impl Into<ElementId>, palette: Palette) -> Stat
         .id(id)
         .w(px(22.))
         .h(px(22.))
-        .rounded(px(5.))
+        .rounded(RADIUS.chip)
         .flex()
         .items_center()
         .justify_center()
@@ -578,7 +580,7 @@ pub(super) fn kbd_cap(label: impl Into<SharedString>, palette: Palette, scale: T
         .px(SPACING.inset_compact)
         .py(SPACING.inline_tight)
         .min_w(px(24.))
-        .rounded(px(5.))
+        .rounded(RADIUS.chip)
         .border_1()
         .border_color(palette.card_border())
         .bg(palette.paper_header())

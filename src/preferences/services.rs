@@ -10,7 +10,7 @@ use super::{
 use crate::i18n::{common as common_i18n, preferences as p};
 use crate::model::{AiSettings, AppSettings, RagConfig, ToolExecutionView};
 use crate::theme::color as rgb;
-use crate::ui::SPACING;
+use crate::ui::{RADIUS, SPACING};
 use gpui_kit::{assets::IconName, *};
 
 impl Preferences {
@@ -34,7 +34,7 @@ impl Preferences {
                 .id(id)
                 .h(px(34.))
                 .px(SPACING.inset)
-                .rounded(px(7.))
+                .rounded(RADIUS.control)
                 .border_1()
                 .border_color(palette.card_border())
                 .bg(palette.settings_card_bg())

@@ -10,7 +10,7 @@ use super::{
 use crate::i18n::preferences as p;
 use crate::model::{AppSettings, SHORTCUT_DEFS};
 use crate::theme::color as rgb;
-use crate::ui::SPACING;
+use crate::ui::{RADIUS, SPACING};
 use gpui_kit::{assets::IconName, base::StyledExt, prelude::FluentBuilder, *};
 
 impl Preferences {
@@ -21,7 +21,7 @@ impl Preferences {
         let filter_bar = div()
             .h(px(34.))
             .px(SPACING.inset)
-            .rounded(px(8.))
+            .rounded(RADIUS.control)
             .bg(palette.settings_card_bg())
             .border_1()
             .border_color(palette.card_border())
@@ -47,7 +47,7 @@ impl Preferences {
                         .id("clear-shortcut-filter")
                         .w(px(20.))
                         .h(px(20.))
-                        .rounded(px(4.))
+                        .rounded(RADIUS.chip)
                         .flex()
                         .items_center()
                         .justify_center()
@@ -175,7 +175,7 @@ impl Preferences {
                                 .min_h(px(30.))
                                 .px(SPACING.inset_compact)
                                 .py(SPACING.inline_tight)
-                                .rounded(px(7.))
+                                .rounded(RADIUS.control)
                                 .border_1()
                                 .cursor_pointer()
                                 .flex()

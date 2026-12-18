@@ -620,8 +620,10 @@ pub fn apply_settings(settings: &crate::model::AppSettings, cx: &mut App) {
         theme.font_size = px(settings.interface_font_size as f32);
         theme.mono_font_family = tool_font;
         theme.mono_font_size = tool_size;
-        theme.radius = px(6.);
-        theme.radius_lg = px(12.);
+        // Project Folio's radius tokens onto gpui-kit components so third-party
+        // controls (inputs, selects, buttons) share the same 4 px grid.
+        theme.radius = folio_ui::RADIUS.control;
+        theme.radius_lg = folio_ui::RADIUS.card;
         theme.focus_ring = false;
     });
     // The Base projection also serves Markdown and PDF. Keep their independent

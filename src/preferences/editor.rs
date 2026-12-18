@@ -10,7 +10,7 @@ use super::{
 };
 use crate::i18n::preferences as p;
 use crate::model::{AppSettings, MarkdownLineHeight};
-use crate::ui::SPACING;
+use crate::ui::{RADIUS, SPACING};
 use gpui_kit::{base::StyledExt, prelude::FluentBuilder, *};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -112,7 +112,7 @@ impl Preferences {
                     .w_full()
                     .px(SPACING.inset_surface)
                     .py(SPACING.stack)
-                    .rounded(px(8.))
+                    .rounded(RADIUS.card)
                     .bg(palette.paper_header())
                     .border_1()
                     .border_color(palette.subtle_border())

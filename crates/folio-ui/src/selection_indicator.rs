@@ -99,7 +99,7 @@ where
             state: self.state.clone(),
             selected,
             color: color.into(),
-            radius: px(6.),
+            radius: crate::RADIUS.control,
             border: px(0.),
             border_color: transparent_black().into(),
             shadow: None,

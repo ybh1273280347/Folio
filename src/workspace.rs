@@ -31,7 +31,7 @@ use crate::{
     model::{AppSettings, Engine, Project, TERMINAL_PANEL_WIDTH, WorkspaceLocation},
 };
 use crate::ui::{
-    FolioContextMenuExt, FolioDropdownMenuExt, FolioMenuItem, PANEL_RADIUS, SharedSelectionIndicator, SPACING,
+    FolioContextMenuExt, FolioDropdownMenuExt, FolioMenuItem, PANEL_RADIUS, RADIUS, SharedSelectionIndicator, SPACING,
 };
 use gpui_kit::{
     assets::IconName,
@@ -1546,7 +1546,7 @@ impl Render for Workspace {
                         .id("top-add-project")
                         .h(px(28.))
                         .px(SPACING.inset)
-                        .rounded(px(6.))
+                        .rounded(RADIUS.chip)
                         .flex()
                         .items_center()
                         .gap(SPACING.inline)
@@ -1569,7 +1569,7 @@ impl Render for Workspace {
                         let dark = palette.is_dark();
                         let mut layer = project_selection
                             .layer(selected, shell_active)
-                            .radius(px(6.))
+                            .radius(RADIUS.chip)
                             .animated(false)
                             .scope(visible_projects);
                         if !dark {
@@ -1602,7 +1602,7 @@ impl Render for Workspace {
                                 .h(px(28.))
                                 .px(SPACING.inset)
                                 .max_w(px(156.))
-                                .rounded(px(6.))
+                                .rounded(RADIUS.chip)
                                 .flex()
                                 .items_center()
                                 .cursor_pointer()
@@ -1757,7 +1757,7 @@ impl Render for Workspace {
                                 .with_size(px(16.))
                                 .w(px(28.))
                                 .h(px(28.))
-                                .rounded(px(6.))
+                                .rounded(RADIUS.chip)
                                 .icon(crate::ui::icon(IconName::SlidersHorizontal).size(px(15.)))
                                 .tooltip(crate::i18n::workspace::TOOLTIP_BUILD_SETTINGS.get())
                                 .folio_dropdown_menu(move |menu, _, _| {
@@ -2251,7 +2251,7 @@ impl Workspace {
             .h(px(650.))
             .max_w(relative(0.86))
             .max_h(relative(0.84))
-            .rounded(px(16.))
+            .rounded(RADIUS.dialog)
             .border_1()
             .border_color(palette.card_border())
             .shadow(palette.modal_shadow())
@@ -2265,7 +2265,7 @@ impl Workspace {
                     .flex_1()
                     .min_h_0()
                     .min_w_0()
-                    .rounded(px(15.))
+                    .rounded(RADIUS.dialog)
                     .child(preferences),
             );
         let shell = crate::ui::modal_presence_shell("preferences-overlay", card, open, sample)
@@ -2314,7 +2314,7 @@ impl Workspace {
                 .pl(SPACING.inset)
                 .pr(SPACING.inline)
                 .py(SPACING.stack_tight)
-                .rounded(px(8.))
+                .rounded(RADIUS.card)
                 .bg(rgb(0xfffaf0))
                 .border_1()
                 .border_color(rgb(0xf0dec0))
