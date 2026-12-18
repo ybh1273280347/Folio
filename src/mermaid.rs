@@ -19,6 +19,7 @@ use merman::svg::SvgPipeline;
 use merman::{OperationControl, RenderOutput, RenderRequest, Renderer, SvgRequest};
 
 use crate::theme::Palette;
+use crate::ui::RADIUS;
 
 const MAX_PREVIEW_HEIGHT: f32 = 360.0;
 const MIN_PREVIEW_HEIGHT: f32 = 48.0;
@@ -311,7 +312,7 @@ impl MermaidRenderer {
             .right(px(6.))
             .h(px(24.))
             .w(px(24.))
-            .rounded(px(4.))
+            .rounded(RADIUS.chip)
             .flex()
             .items_center()
             .justify_center()
@@ -338,7 +339,7 @@ impl MermaidRenderer {
             .w_full()
             .h(px(height))
             .overflow_hidden()
-            .rounded(px(4.))
+            .rounded(RADIUS.chip)
             .bg(crate::theme::color(palette.surface))
             .when(interactive && single_click, |el| el.cursor_pointer())
             .when(interactive, |el| {
@@ -481,7 +482,7 @@ impl MarkdownPlugin for MermaidPlugin {
         div()
             .my_1()
             .p_2p5()
-            .rounded(px(8.))
+            .rounded(RADIUS.control)
             .border_1()
             .border_color(crate::theme::color(palette.border))
             .bg(crate::theme::color(palette.surface))
@@ -530,7 +531,7 @@ fn status_element(status: &Status, palette: Palette, pending_height: Option<f32>
                 .w_full()
                 .when_some(pending_height, |d, height| {
                     d.h(px(height))
-                        .rounded(px(4.))
+                        .rounded(RADIUS.chip)
                         .bg(crate::theme::color(palette.surface))
                         .flex()
                         .items_center()
