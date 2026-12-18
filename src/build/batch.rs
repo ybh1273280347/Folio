@@ -295,7 +295,9 @@ where
     }
     let mut item_project = project.clone();
     item_project.main_file = target.to_owned();
-    let hash: String = Sha256::digest(format!("{}\0{target}", project.folder).as_bytes())
+    let hash: String = Sha256::digest(
+        format!("{}\0{target}", project.root_path().display()).as_bytes(),
+    )
         .iter()
         .map(|byte| format!("{byte:02x}"))
         .collect();

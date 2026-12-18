@@ -1182,7 +1182,7 @@ impl Workspace {
         if !self.documents.open.contains_key(path) {
             let disk = if self.projects.directory().is_some() {
                 files::read_document(
-                    Path::new(&self.projects.directory().expect("project was checked").folder),
+                    &self.projects.directory().expect("project was checked").root_path(),
                     path,
                 )?
             } else {
