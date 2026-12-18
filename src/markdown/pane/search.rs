@@ -9,6 +9,7 @@ pub(super) struct SearchState {
     whole_word: bool,
     matched_index: usize,
     total: usize,
+    query: String,
 }
 
 impl SearchState {
@@ -38,14 +39,29 @@ impl SearchState {
         self.matched_index = if total == 0 { 0 } else { index };
         self.total = total;
     }
+
+    fn begin_query(&mut self, query: &str) -> isize {
+        if self.query != query {
+            self.query.clear();
+            self.query.push_str(query);
+            self.matched_index = 0;
+        }
+        self.occurrence()
+    }
 }
 
 impl MarkdownPane {
     pub(super) fn run_search(&mut self, query: &str, index: isize, cx: &mut Context<Self>) {
         if query.is_empty() {
+            self.search.query.clear();
             self.search.set_matches(0, 0);
             return;
         }
+        let index = if self.search.query == query {
+            index
+        } else {
+            self.search.begin_query(query)
+        };
         let case_sensitive = self.search.case_sensitive;
         let whole_word = self.search.whole_word;
         let (matched_index, total) = self.visual_editor.update(cx, |editor, cx| {
