@@ -35,8 +35,9 @@ use crate::ui::{
 };
 use gpui_kit::{
     assets::IconName,
-    base::{Easing, Transition, transition_with_status},
+    base::{Easing, ResizeHandleState, Transition, transition, transition_with_status},
     component::{
+        ActiveTheme as _,
         button::{Button, ButtonVariants},
         progress::Progress,
         resizable::{HandleEdge, h_resizable, resizable_panel, resize_handle},
@@ -100,14 +101,68 @@ fn card_resize_handle<T: 'static, E: 'static + Render>(
     if zen_mode {
         return resize_handle(id, axis);
     }
-    let default_appearance = gpui_kit::component::resizable::resize_handle_appearance();
-    gpui_kit::base::resize_handle(id, axis).with_appearance(Rc::new(move |handle, window, cx| {
-        if matches!(handle.state(), gpui_kit::base::ResizeHandleState::Idle) {
-            None
-        } else {
-            default_appearance(handle, window, cx)
+    // Rounded cards already carry their own hairline border, and the handle's
+    // full-height divider line would otherwise run straight past the rounded
+    // corners. Keep only the drag pill while engaged, and draw nothing at rest.
+    let appearance: gpui_kit::base::ResizeHandleRenderer = Rc::new(|handle, window, cx| {
+        let state = handle.state();
+        if matches!(state, ResizeHandleState::Idle) {
+            return Some(Empty.into_any_element());
         }
-    }))
+        let axis = handle.axis();
+        let (target_length, target_opacity) = match state {
+            ResizeHandleState::Idle => (px(0.), 0.),
+            ResizeHandleState::Hovered => (px(20.), 0.35),
+            ResizeHandleState::Pressed => (px(28.), 0.6),
+            ResizeHandleState::Dragging => (px(44.), 0.9),
+        };
+        let motion = cx.theme().motion_tokens();
+        let policy = Transition::new(motion.duration_fast).easing(motion.easing_move.clone());
+        let length = transition(
+            "resizable-handle-indicator-length",
+            target_length,
+            policy.clone(),
+            window,
+            cx,
+        );
+        let opacity = transition(
+            "resizable-handle-indicator-opacity",
+            target_opacity,
+            policy,
+            window,
+            cx,
+        )
+        .clamp(0., 1.);
+        let band = div().flex_none().flex().map(|band| match axis {
+            Axis::Horizontal => band.w(px(1.)).h_full().items_center(),
+            _ => band.h(px(1.)).w_full().items_start().justify_center(),
+        });
+        Some(
+            band.when(length > px(0.5), |band| {
+                let pill = div()
+                    .flex_none()
+                    .rounded(cx.theme().radius_full())
+                    .bg(cx.theme().muted_foreground)
+                    .opacity(opacity)
+                    .map(|pill| match axis {
+                        Axis::Horizontal => pill
+                            .w(px(3.))
+                            .h(length)
+                            .ml((px(3.) - px(1.)) * -0.5),
+                        _ => pill
+                            .h(px(3.))
+                            .w(length)
+                            .mt((px(3.) - px(1.)) * -0.5),
+                    });
+                band.child(match handle.edge() {
+                    Some(_) => deferred(pill).into_any_element(),
+                    None => pill.into_any_element(),
+                })
+            })
+            .into_any_element(),
+        )
+    });
+    gpui_kit::base::resize_handle(id, axis).with_appearance(appearance)
 }
 
 #[derive(Clone)]

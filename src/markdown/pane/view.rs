@@ -668,6 +668,12 @@ impl Render for MarkdownPane {
                                     .left_0()
                                     .right_0()
                                     .h(px(28.))
+                                    // Match the editor card's rounded bottom corners;
+                                    // otherwise this full-width fade paints a square
+                                    // rectangle across the corner arcs.
+                                    .when(!self.zen_mode, |fade| {
+                                        fade.rounded_b(px(crate::ui::PANEL_RADIUS))
+                                    })
                                     .bg(gpui::linear_gradient(
                                         0.,
                                         gpui::linear_color_stop(bg.alpha(bottom_alpha), 0.),
