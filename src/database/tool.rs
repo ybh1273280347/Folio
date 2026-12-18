@@ -583,7 +583,7 @@ fn normalize_project_rel_path(raw: &str) -> Result<String, Failure> {
 
 fn normalize_base_rel_path(raw: &str) -> Result<String, Failure> {
     let rel = normalize_project_rel_path(raw)?;
-    if !rel.to_ascii_lowercase().ends_with(".base") {
+    if !files::is_base(&rel) {
         return Err(Failure::new(
             "invalid_path",
             "数据库视图文件必须以 .base 结尾。",

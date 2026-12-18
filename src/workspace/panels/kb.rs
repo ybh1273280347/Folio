@@ -1418,7 +1418,7 @@ impl Workspace {
                 let show_extra = extra_count > 0 && (expanded || fold_progress > 0.001);
                 let has_stack = extra_count > 0 && !expanded && fold_progress <= 0.001;
                 let first_hit = group.hits[0];
-                let is_tex = group.clean_path.to_ascii_lowercase().ends_with(".tex");
+                let is_tex = files::is_tex(std::path::Path::new(group.clean_path));
                 let file_icon = if group.is_pdf {
                     IconName::BookOpenText
                 } else if first_hit.kind == "annotation" {

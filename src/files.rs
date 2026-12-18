@@ -150,6 +150,10 @@ pub(crate) fn is_base(path: &str) -> bool {
     document_kind(Path::new(path)) == Some(FileKind::Base)
 }
 
+pub(crate) fn is_tex(path: &Path) -> bool {
+    path.extension().is_some_and(|extension| extension.eq_ignore_ascii_case("tex"))
+}
+
 pub(crate) fn is_drawio_svg(path: &Path) -> bool {
     path.file_name().is_some_and(|name| name.to_string_lossy().to_ascii_lowercase().ends_with(".drawio.svg"))
 }

@@ -161,7 +161,7 @@ pub(crate) fn resolve_targets(root: &Path, params: &CompileParams) -> Result<Vec
             let dir_prefix = (!prefix.is_empty()).then(|| format!("{prefix}/"));
             let resolved_targets: Vec<_> = listed
                 .into_iter()
-                .filter(|file| file.path.to_ascii_lowercase().ends_with(".tex"))
+                .filter(|file| files::is_tex(Path::new(&file.path)))
                 .filter(|file| {
                     dir_prefix
                         .as_ref()

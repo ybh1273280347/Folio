@@ -211,7 +211,7 @@ impl Projects {
         if let Some(project) = self.active_project_mut()
             && project.main_file == old
         {
-            project.main_file = if new.to_ascii_lowercase().ends_with(".tex") { new.to_owned() } else { String::new() };
+            project.main_file = if files::is_tex(Path::new(new)) { new.to_owned() } else { String::new() };
         }
     }
 
