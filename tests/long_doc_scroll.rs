@@ -100,7 +100,7 @@ fn long_doc_direct_wheel_anchoring_and_frame_budget() {
         let scroll = ScrollHandle::new();
         let scroll_for_view = scroll.clone();
 
-        let (window, root) = gpui_kit::open_window(
+        let opening = gpui_kit::open_window(
             WindowOptions {
                 show: false,
                 focus: false,
@@ -118,11 +118,13 @@ fn long_doc_direct_wheel_anchoring_and_frame_budget() {
                     scroll: scroll_for_view,
                 })
             },
-        )
-        .expect("open headless scroll test window");
+        );
 
         cx.spawn(async move |cx| {
-            let result = (|| -> Result<(), String> {
+            let result = async {
+                let (window, root) = opening.await.map_err(|error| {
+                    format!("open headless scroll test window: {error:#}")
+                })?;
                 let editor = cx.read_entity(&root, |root, _| root.editor.clone());
                 for _ in 0..3 {
                     draw_frame(window, cx);
@@ -210,7 +212,7 @@ fn long_doc_direct_wheel_anchoring_and_frame_budget() {
                     "long_doc_scroll: max_rendered_units={max_rendered_units} down_p95={down_p95:?} up_p95={up_p95:?}"
                 );
                 Ok(())
-            })();
+            }.await;
 
             *outcome_inner.lock().unwrap() = result;
             cx.update(|cx| cx.quit());

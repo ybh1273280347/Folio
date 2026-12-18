@@ -115,7 +115,7 @@ fn main() {
 
         // ~10,000 top-level blocks (2000 sections x ~4.6 top-level blocks/section).
         let text = generate_mixed_markdown(2000);
-        let (window, root) = gpui_kit::open_window(
+        let opening = gpui_kit::open_window(
             WindowOptions {
                 show: false,
                 focus: true,
@@ -135,10 +135,10 @@ fn main() {
                 });
                 cx.new(|_| ScrollBenchView { editor, scroll })
             },
-        )
-        .expect("open benchmark window");
+        );
 
         cx.spawn(async move |cx| {
+            let (window, root) = opening.await.expect("open benchmark window");
             let (editor, scroll) = cx.read_entity(&root, |root, _| {
                 (root.editor.clone(), root.scroll.clone())
             });
