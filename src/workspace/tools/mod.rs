@@ -31,7 +31,7 @@ struct ToolProject<'a> {
 impl<'a> ToolProject<'a> {
     fn resolve(project: Option<&'a Project>, requested_key: &str) -> Result<Self, ToolProjectError> {
         let project = project.ok_or(ToolProjectError::DirectoryRequired)?;
-        let root = dunce::canonicalize(&project.folder).map_err(ToolProjectError::Unavailable)?;
+        let root = dunce::canonicalize(project.root_path()).map_err(ToolProjectError::Unavailable)?;
         if requested_key != canonical_project_key(&root) {
             return Err(ToolProjectError::Switched);
         }

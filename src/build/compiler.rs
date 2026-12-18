@@ -34,7 +34,7 @@ pub fn compile_tex(
             crate::i18n::media::COMPILER_MAIN_TEX_ONLY.get(),
         ));
     }
-    let source = files::project_path(Path::new(&project.folder), &project.main_file)?;
+    let source = files::project_path(&project.root_path(), &project.main_file)?;
     run_latexmk(
         project,
         &source,
@@ -143,7 +143,7 @@ fn run_latexmk(
     fs::copy(&pdf, destination)?;
     if let Ok(bytes) = fs::read(&pdf) {
         let _ = crate::export_provenance::record_derived_pdf(
-            Path::new(&project.folder),
+            &project.root_path(),
             &source,
             destination,
             &bytes,

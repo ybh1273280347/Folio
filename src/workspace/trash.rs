@@ -418,7 +418,7 @@ impl Workspace {
                     rfd::MessageDialogResult::Yes => {
                         if self.projects.directory().is_some_and(|project| {
                             project.id == entry.project_id
-                                && Path::new(&project.folder) == entry.project_root
+                                && project.root_path() == entry.project_root
                         }) {
                             self.delete_paths(vec![entry.relative.clone()], None, window, cx);
                             if target.exists() {
