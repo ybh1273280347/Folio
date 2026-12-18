@@ -29,7 +29,7 @@ use super::{
 use crate::{
     i18n::database as i18n_db,
     theme::palette as active_palette,
-    ui::{popover_card, popover_enter, scrollbar_vertical, SPACING},
+    ui::{RADIUS, popover_card, popover_enter, scrollbar_vertical, SPACING},
 };
 
 const ADD_PROP_W: f32 = 112.0;
@@ -562,7 +562,7 @@ impl DatabasePane {
                                     .id("db-th-select-all")
                                     .size(px(14.))
                                     .flex_shrink_0()
-                                    .rounded(px(4.))
+                                    .rounded(RADIUS.chip)
                                     .border_1()
                                     .border_color(if checked_any {
                                         accent
@@ -600,7 +600,7 @@ impl DatabasePane {
                                             div()
                                                 .w(px(7.))
                                                 .h(px(1.5))
-                                                .rounded(px(1.))
+                                                .rounded_full()
                                                 .bg(gpui_kit::rgb(palette.on_accent)),
                                         )
                                     }),
@@ -850,7 +850,7 @@ impl DatabasePane {
                     .child(
                         div()
                             .size(px(40.))
-                            .rounded(px(10.))
+                            .rounded(RADIUS.card)
                             .bg(header_bg)
                             .border_1()
                             .border_color(subtle_border)
@@ -1606,7 +1606,7 @@ impl DatabasePane {
                             .w(px(card_w))
                             .max_h(px(card_h))
                             .overflow_hidden()
-                            .rounded(px(8.))
+                            .rounded(RADIUS.card)
                             .bg(Rgba { a: 0.72, ..bg })
                             .border_1()
                             .border_color(Rgba {
@@ -1676,7 +1676,7 @@ impl DatabasePane {
                                             .left(px(3.0))
                                             .bottom_0()
                                             .w(px(2.0))
-                                            .rounded(px(1.0))
+                                            .rounded_full()
                                             .bg(accent),
                                     )
                                     .child(
