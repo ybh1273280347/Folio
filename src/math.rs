@@ -629,11 +629,20 @@ impl MarkdownPlugin for MathPlugin {
         let scale = f32::from(context.font_size()) * inline_scale / 10.;
         let plugin = self.clone();
         let fitted_content = content.clone();
+        let highlight = context.text_style().background_color;
+        let line_height = context.line_height();
         Some(
-            inline_formula_element(self, &content, scale, None)
+            inline_formula_element(self, &content, scale, None, highlight, line_height)
                 .expect("natural inline element")
                 .with_fit_to_width(move |max_width| {
-                    inline_formula_element(&plugin, &fitted_content, scale, Some(max_width))
+                    inline_formula_element(
+                        &plugin,
+                        &fitted_content,
+                        scale,
+                        Some(max_width),
+                        highlight,
+                        line_height,
+                    )
                 }),
         )
     }
@@ -686,12 +695,18 @@ fn inline_formula_element(
     content: &MathContent,
     scale: f32,
     max_width: Option<Pixels>,
+    highlight: Option<gpui::Hsla>,
+    line_height: Pixels,
 ) -> Option<InlineElement> {
     let (element, explicit_size, baseline) = plugin.formula_element(content, scale, max_width);
     if max_width.is_some() && explicit_size.is_none() {
         return None;
     }
-    let formula = plugin.editable(content, element).into_any_element();
+    let formula = plugin
+        .editable(content, element)
+        .min_h(line_height)
+        .when_some(highlight, |formula, color| formula.bg(color))
+        .into_any_element();
     let mut inline = InlineElement::new(formula).with_baseline(px(baseline));
     if let Some(size) = explicit_size.filter(|_| max_width.is_some()) {
         inline = inline.with_size(size);
