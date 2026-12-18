@@ -17,7 +17,7 @@ use comrak::{Arena, Options, nodes::NodeValue, parse_document};
 use crate::ui::{FolioContextMenuExt, RADIUS, SPACING};
 use gpui_kit::{
     assets::IconName,
-    base::{HandleEdge, Scrollbar, ScrollbarMode, StyledExt, resize_handle, text::MarkdownExtensions},
+    base::{HandleEdge, StyledExt, resize_handle, text::MarkdownExtensions},
     component::{
         Sizable,
         input::{
@@ -5289,6 +5289,7 @@ impl MarkdownPane {
         &self,
         pane_origin: Point<Pixels>,
         pane_size: Size<Pixels>,
+        _window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
         let menu = self.active_quick_insert_menu(cx)?;
@@ -5605,7 +5606,7 @@ impl MarkdownPane {
                         div()
                             .absolute()
                             .inset_0()
-                            .child(crate::ui::scrollbar_vertical(&self.slash_scroll)),
+                            .child(crate::ui::scrollbar_vertical_popover(&self.slash_scroll)),
                     ),
             );
 
@@ -5629,8 +5630,15 @@ impl MarkdownPane {
         &self,
         pane_origin: Point<Pixels>,
         pane_size: Size<Pixels>,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Vec<AnyElement> {
+        let submenu_scroll = window
+            .use_keyed_state(("md-block-turn-scroll", cx.entity_id()), cx, |_, _| {
+                ScrollHandle::new()
+            })
+            .read(cx)
+            .clone();
         let editor = self.visual_editor.read(cx);
         if self.source || editor.is_block_dragging() || editor.is_column_resizing() {
             return Vec::new();
@@ -6260,14 +6268,26 @@ impl MarkdownPane {
                     .flex_col()
                     .child(
                         div()
-                            .id("md-block-turn-submenu-items")
-                            .max_h(sub_max_h)
-                            .overflow_y_scroll()
-                            .on_scroll(|_, _, cx| cx.stop_propagation())
-                            .flex()
-                            .flex_col()
-                            .gap(SPACING.inline_tight)
-                            .children(rows),
+                            .relative()
+                            .child(
+                                div()
+                                    .id("md-block-turn-submenu-items")
+                                    .max_h(sub_max_h)
+                                    .overflow_y_scroll()
+                                    .track_scroll(&submenu_scroll)
+                                    .on_scroll(|_, _, cx| cx.stop_propagation())
+                                    .pr(px(10.))
+                                    .flex()
+                                    .flex_col()
+                                    .gap(SPACING.inline_tight)
+                                    .children(rows),
+                            )
+                            .child(
+                                div()
+                                    .absolute()
+                                    .inset_0()
+                                    .child(crate::ui::scrollbar_vertical_popover(&submenu_scroll)),
+                            ),
                     )
             });
 
@@ -6340,6 +6360,7 @@ impl MarkdownPane {
         &self,
         pane_origin: Point<Pixels>,
         pane_size: Size<Pixels>,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
         let palette = crate::theme::palette();
@@ -6525,34 +6546,58 @@ impl MarkdownPane {
             } else {
                 let comment_for_edit = item.comment.clone();
                 let comment_for_btn = item.comment.clone();
+                let pop_scroll = window
+                    .use_keyed_state(
+                        (
+                            SharedString::from(format!("md-pop-scroll-{id}")),
+                            6usize,
+                        ),
+                        cx,
+                        |_, _| ScrollHandle::new(),
+                    )
+                    .read(cx)
+                    .clone();
                 card = card
                     .child(
                         div()
-                            .id(("md-pop-md-wrap", id as usize))
+                            .relative()
                             .w_full()
-                            .max_h(px(220.))
-                            .overflow_y_scroll()
-                            .cursor_pointer()
-                            .on_click(cx.listener(move |pane, event: &ClickEvent, window, cx| {
-                                if event.click_count() >= 2 {
-                                    pane.editing_popover_annotation = true;
-                                    let note_input = pane.note_input.clone();
-                                    let comment_cl = comment_for_edit.clone();
-                                    window.defer(cx, move |window, cx| {
-                                        note_input.update(cx, |input, cx| {
-                                            input.set_value(comment_cl, window, cx);
-                                            input.focus(window, cx);
-                                        });
-                                    });
-                                    cx.notify();
-                                }
-                            }))
-                            .child(annotations::ui::render_markdown_comment(
-                                ("md-pop-md", id as usize),
-                                &item.comment,
-                                self.preview_extensions.clone(),
-                                cx,
-                            )),
+                            .child(
+                                div()
+                                    .id(("md-pop-md-wrap", id as usize))
+                                    .w_full()
+                                    .max_h(px(220.))
+                                    .overflow_y_scroll()
+                                    .track_scroll(&pop_scroll)
+                                    .pr(px(10.))
+                                    .cursor_pointer()
+                                    .on_click(cx.listener(move |pane, event: &ClickEvent, window, cx| {
+                                        if event.click_count() >= 2 {
+                                            pane.editing_popover_annotation = true;
+                                            let note_input = pane.note_input.clone();
+                                            let comment_cl = comment_for_edit.clone();
+                                            window.defer(cx, move |window, cx| {
+                                                note_input.update(cx, |input, cx| {
+                                                    input.set_value(comment_cl, window, cx);
+                                                    input.focus(window, cx);
+                                                });
+                                            });
+                                            cx.notify();
+                                        }
+                                    }))
+                                    .child(annotations::ui::render_markdown_comment(
+                                        ("md-pop-md", id as usize),
+                                        &item.comment,
+                                        self.preview_extensions.clone(),
+                                        cx,
+                                    )),
+                            )
+                            .child(
+                                div()
+                                    .absolute()
+                                    .inset_0()
+                                    .child(crate::ui::scrollbar_vertical_popover(&pop_scroll)),
+                            ),
                     )
                     .child(
                         div()

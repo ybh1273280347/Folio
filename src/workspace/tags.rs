@@ -1104,6 +1104,7 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
+        let _ = window;
         if !matches!(self.tags.mode, Mode::Edit { .. }) {
             return Empty.into_any_element();
         }
@@ -1133,7 +1134,7 @@ impl Workspace {
             .max_w_full()
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .on_click(|_, _, cx| cx.stop_propagation())
-            .children(self.render_tag_panel(cx));
+            .children(self.render_tag_panel(window, cx));
         crate::ui::modal_presence_shell("tag-editor-backdrop", card, open, sample)
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .when(open, |shell| {
@@ -1142,7 +1143,17 @@ impl Workspace {
             .into_any_element()
     }
 
-    pub(super) fn render_tag_panel(&self, cx: &Context<Self>) -> Option<AnyElement> {
+    pub(super) fn render_tag_panel(
+        &self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        let recovery_scroll = window
+            .use_keyed_state(("tag-recovery-targets", cx.entity_id()), cx, |_, _| {
+                ScrollHandle::new()
+            })
+            .read(cx)
+            .clone();
         if !self.tags.open {
             return None;
         }
@@ -1293,14 +1304,19 @@ impl Workspace {
                     })
                     .child(
                         div()
-                            .id("tag-recovery-targets")
-                            .max_h(px(185.))
-                            .overflow_y_scroll()
-                            .children(
-                                paths
-                                    .into_iter()
-                                    .filter(|path| path.to_lowercase().contains(&query))
-                                    .map(|path| {
+                            .relative()
+                            .child(
+                                div()
+                                    .id("tag-recovery-targets")
+                                    .max_h(px(185.))
+                                    .overflow_y_scroll()
+                                    .track_scroll(&recovery_scroll)
+                                    .pr(px(10.))
+                                    .children(
+                                        paths
+                                            .into_iter()
+                                            .filter(|path| path.to_lowercase().contains(&query))
+                                            .map(|path| {
                                         let id = id.clone();
                                         let target = path.clone();
                                         button(
@@ -1329,14 +1345,21 @@ impl Workspace {
                                             }),
                                         )
                                     }),
+                                    ),
+                            )
+                            .child(
+                                div()
+                                    .absolute()
+                                    .inset_0()
+                                    .child(crate::ui::scrollbar_vertical_popover(&recovery_scroll)),
                             ),
                     );
             }
             Mode::Edit { paths, .. } => {
-                panel = self.render_edit_body(panel, paths, &input, palette, cx);
+                panel = self.render_edit_body(panel, paths, &input, palette, window, cx);
             }
             Mode::Browse => {
-                panel = self.render_browse_body(panel, palette, cx);
+                panel = self.render_browse_body(panel, palette, window, cx);
             }
         }
         Some(panel.into_any_element())
@@ -1348,8 +1371,15 @@ impl Workspace {
         paths: &[String],
         input: &str,
         palette: crate::theme::Palette,
-        cx: &Context<Self>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
     ) -> Div {
+        let candidates_scroll = window
+            .use_keyed_state(("tags-edit-candidates", cx.entity_id()), cx, |_, _| {
+                ScrollHandle::new()
+            })
+            .read(cx)
+            .clone();
         let total = paths.len();
         let counts = self.tag_edit_counts(paths);
         let assigned_tags: Vec<_> = self
@@ -1450,10 +1480,12 @@ impl Workspace {
         let active_idx = (!candidates.is_empty()).then(|| self.tags.edit_index.min(candidates.len() - 1));
         let clear_on_pick = !input.is_empty();
 
-        let list = div()
+        let inner_list = div()
             .id("tags-edit-candidates")
             .max_h(px(220.))
             .overflow_y_scroll()
+            .track_scroll(&candidates_scroll)
+            .pr(px(10.))
             .flex()
             .flex_col()
             .gap(SPACING.inline_tight)
@@ -1555,6 +1587,15 @@ impl Workspace {
                 }))
             }));
 
+        let list = div()
+            .relative()
+            .child(inner_list)
+            .child(
+                div()
+                    .absolute()
+                    .inset_0()
+                    .child(crate::ui::scrollbar_vertical_popover(&candidates_scroll)),
+            );
         panel
             .children((!matches!(self.tags.mode, Mode::Edit { origin: EditOrigin::Markdown(_), .. })).then_some(chips_box))
             .child(crate::ui::TextField::new(&self.tags.input).compact())
@@ -1599,8 +1640,15 @@ impl Workspace {
         &self,
         panel: Div,
         palette: crate::theme::Palette,
-        cx: &Context<Self>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
     ) -> Div {
+        let tags_scroll = window
+            .use_keyed_state(("tags-list-scroll", cx.entity_id()), cx, |_, _| {
+                ScrollHandle::new()
+            })
+            .read(cx)
+            .clone();
         let mut counts: HashMap<&str, usize> = HashMap::new();
         for ids in self.tags.snapshot.assigned.values() {
             for id in ids {
@@ -1665,12 +1713,17 @@ impl Workspace {
             .children(create_row)
             .child(
                 div()
-                    .id("tags-list")
-                    .max_h(px(240.))
-                    .overflow_y_scroll()
-                    .flex()
-                    .flex_col()
-                    .gap(SPACING.inline_tight)
+                    .relative()
+                    .child(
+                        div()
+                            .id("tags-list")
+                            .max_h(px(240.))
+                            .overflow_y_scroll()
+                            .track_scroll(&tags_scroll)
+                            .pr(px(10.))
+                            .flex()
+                            .flex_col()
+                            .gap(SPACING.inline_tight)
                     .children(
                         self.tags
                             .snapshot
@@ -1734,6 +1787,13 @@ impl Workspace {
                                 }),
                         )
                     }),
+                    )
+                    .child(
+                        div()
+                            .absolute()
+                            .inset_0()
+                            .child(crate::ui::scrollbar_vertical_popover(&tags_scroll)),
+                    ),
             )
     }
 

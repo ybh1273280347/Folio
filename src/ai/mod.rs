@@ -35,7 +35,7 @@ use gpui::{
 use gpui_kit::{
     assets::IconName,
     base::{
-        Scrollbar, ScrollbarMode, StyledExt, TextSelection,
+        StyledExt, TextSelection,
         motion::Easing,
         text::{MarkdownExtensions, TextView, TextViewMotion, TextViewStyle},
     },
@@ -1886,9 +1886,6 @@ impl Render for ChatPane {
                 {
                     self.scroll.scroll_to_bottom();
                 }
-                let thumb_bg = if palette.is_dark() { 0x45474b } else { 0xd9d9d7 };
-                let thumb_hover = if palette.is_dark() { 0x5c5f66 } else { 0xbcbcb9 };
-                let thumb_active = if palette.is_dark() { 0x72767f } else { 0xa8a8a5 };
                 let mut navigation = Vec::new();
 
                 root.child(
@@ -2272,6 +2269,7 @@ impl Render for ChatPane {
                                         &ui_font,
                                         palette,
                                         typo,
+                                        window,
                                         cx,
                                     ));
                                     msg_idx = run_end;
@@ -2308,39 +2306,8 @@ impl Render for ChatPane {
                     .child(
                         div()
                             .absolute()
-                            .top(px(6.))
-                            .bottom(px(6.))
-                            .left_0()
-                            .right_0()
-                            .child(
-                                Scrollbar::vertical(&self.scroll)
-                                    .mode(ScrollbarMode::Hover)
-                                    .styles(move |styles| {
-                                        styles
-                                            .thumb(move |style| {
-                                                style
-                                                    .bg(gpui_kit::rgb(thumb_bg))
-                                                    .width(px(6.))
-                                                    .inset(px(1.))
-                                                    .radius(px(999.))
-                                                    .min_length(px(24.))
-                                            })
-                                            .thumb_hover(move |style| {
-                                                style
-                                                    .bg(gpui_kit::rgb(thumb_hover))
-                                                    .width(px(6.))
-                                                    .inset(px(1.))
-                                                    .radius(px(999.))
-                                            })
-                                            .thumb_active(move |style| {
-                                                style
-                                                    .bg(gpui_kit::rgb(thumb_active))
-                                                    .width(px(6.))
-                                                    .inset(px(1.))
-                                                    .radius(px(999.))
-                                            })
-                                    }),
-                            ),
+                            .inset_0()
+                            .child(crate::ui::scrollbar_vertical(&self.scroll)),
                     )
                     .when(navigation.len() >= 2, |container| {
                         container.child(self.render_turn_navigation(&navigation, palette, typo, &ui_font, window, cx))
@@ -2399,7 +2366,7 @@ impl Render for ChatPane {
                 )
             })
             .when_some(self.session.borrow().pending_ui.as_ref(), |root, pending| {
-                root.child(self.render_pending_ui(pending, palette, cx))
+                root.child(self.render_pending_ui(pending, palette, window, cx))
             })
             .when(!self.session.borrow().ext_widgets.is_empty(), |root| {
                 root.child(

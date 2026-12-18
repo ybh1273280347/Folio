@@ -3,7 +3,7 @@
 
 use super::{UndoFileDelete, Workspace, dialogs::{Dialog, DialogButtons}};
 use gpui_kit::{
-    assets::IconName, base::{Scrollbar, ScrollbarMode, StyledExt},
+    assets::IconName, base::StyledExt,
     component::{input::{Input, InputEvent, InputState}}, prelude::FluentBuilder, *,
 };
 use crate::ui::{RADIUS, SharedSelectionIndicator, SPACING};
@@ -769,35 +769,7 @@ impl Workspace {
                     .bottom(px(8.))
                     .left_0()
                     .right_0()
-                    .child(
-                        Scrollbar::vertical(&self.trash.scroll)
-                            .mode(ScrollbarMode::Hover)
-                            .styles(move |styles| {
-                                styles
-                                    .thumb(move |style| {
-                                        style
-                                            .bg(fg_alpha(palette.muted, 0.30))
-                                            .width(px(6.))
-                                            .inset(px(1.))
-                                            .radius(px(999.))
-                                            .min_length(px(24.))
-                                    })
-                                    .thumb_hover(move |style| {
-                                        style
-                                            .bg(fg_alpha(palette.muted, 0.50))
-                                            .width(px(6.))
-                                            .inset(px(1.))
-                                            .radius(px(999.))
-                                    })
-                                    .thumb_active(move |style| {
-                                        style
-                                            .bg(fg_alpha(palette.muted, 0.72))
-                                            .width(px(6.))
-                                            .inset(px(1.))
-                                            .radius(px(999.))
-                                    })
-                            }),
-                    ),
+                    .child(crate::ui::scrollbar_vertical(&self.trash.scroll)),
             );
 
         let view = div()

@@ -869,7 +869,11 @@ impl PdfPane {
         });
     }
 
-    fn render_active_annotation_popover(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+    fn render_active_annotation_popover(
+        &self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
         let (id, anchor) = self.active_annotation?;
         let item = if id == 0 {
             self.new_note.as_ref()
@@ -1035,24 +1039,48 @@ impl PdfPane {
         } else {
             let has_comment = !item.comment.trim().is_empty();
             if has_comment {
+                let pop_scroll = window
+                    .use_keyed_state(
+                        (
+                            SharedString::from(format!("pdf-pop-scroll-{id}")),
+                            7usize,
+                        ),
+                        cx,
+                        |_, _| ScrollHandle::new(),
+                    )
+                    .read(cx)
+                    .clone();
                 card = card.child(
                     div()
-                        .id(("pdf-pop-md-wrap", id as usize))
+                        .relative()
                         .w_full()
-                        .max_h(px(220.))
-                        .overflow_y_scroll()
-                        .cursor_pointer()
-                        .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
-                            if event.click_count() >= 2 {
-                                this.open_annotation_card(id, anchor, window, cx);
-                            }
-                        }))
-                        .child(annotations::ui::render_markdown_comment(
-                            ("pdf-pop-md", id as usize),
-                            &item.comment,
-                            self.md_extensions.clone(),
-                            cx,
-                        )),
+                        .child(
+                            div()
+                                .id(("pdf-pop-md-wrap", id as usize))
+                                .w_full()
+                                .max_h(px(220.))
+                                .overflow_y_scroll()
+                                .track_scroll(&pop_scroll)
+                                .pr(px(10.))
+                                .cursor_pointer()
+                                .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
+                                    if event.click_count() >= 2 {
+                                        this.open_annotation_card(id, anchor, window, cx);
+                                    }
+                                }))
+                                .child(annotations::ui::render_markdown_comment(
+                                    ("pdf-pop-md", id as usize),
+                                    &item.comment,
+                                    self.md_extensions.clone(),
+                                    cx,
+                                )),
+                        )
+                        .child(
+                            div()
+                                .absolute()
+                                .inset_0()
+                                .child(crate::ui::scrollbar_vertical_popover(&pop_scroll)),
+                        ),
                 );
             }
             card = card.child(
@@ -1581,12 +1609,13 @@ impl Render for PdfPane {
                     .min_w(px(0.))
                     .h_full()
                     .when_some(self.view.clone(), |area, view| area.child(view))
-                    .children(self.render_active_annotation_popover(cx))
+                    .children(self.render_active_annotation_popover(window, cx))
                     .children(self.translate.render(
                         "pdf-translate",
                         None,
                         None,
                         None,
+                        window,
                         cx,
                         |this| &mut this.translate,
                     )),

@@ -422,11 +422,20 @@ impl Workspace {
             .into_any_element()
     }
 
-    pub(super) fn render_build_log(&self, cx: &mut Context<Self>) -> AnyElement {
-        log::panel(self.build.logs.clone(), cx.listener(|app, _, _, cx| {
-            app.build.panels.logs = false;
-            cx.notify();
-        }))
+    pub(super) fn render_build_log(
+        &self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        log::panel(
+            self.build.logs.clone(),
+            cx.listener(|app, _, _, cx| {
+                app.build.panels.logs = false;
+                cx.notify();
+            }),
+            window,
+            cx,
+        )
     }
 
     pub(super) fn publish_build_preview(&mut self, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {

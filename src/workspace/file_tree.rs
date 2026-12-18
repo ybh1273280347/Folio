@@ -2671,10 +2671,10 @@ impl Workspace {
                 .children(folder_pill)
                 .children(file_pill)
                 .child(
-                div().id("sidebar-content-scroll").flex().flex_col().size_full().overflow_y_scroll()
+                div().id("sidebar-content-scroll").flex().flex_col().size_full().overflow_y_scroll().pr(px(16.))
                 .track_scroll(&self.tree.file_scroll)
             .children(self.render_tag_filter(cx))
-            .when(!self.tags.is_editing(), |sidebar| sidebar.children(self.render_tag_panel(cx)))
+            .when(!self.tags.is_editing(), |sidebar| sidebar.children(self.render_tag_panel(window, cx)))
             .when(!self.tree.selected_files.is_empty(), |sidebar| {
                 let sel_count = self.tree.selected_files.len();
                 let action_icon = |id, icon, color, hover, active| {

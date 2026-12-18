@@ -1805,22 +1805,47 @@ impl Workspace {
             .collect();
 
         let rows = render_grid_rows(cards, cols, SPACING.stack);
+        let results_scroll = window
+            .use_keyed_state(("kb-results-scroll", cx.entity_id()), cx, |_, _| {
+                ScrollHandle::new()
+            })
+            .read(cx)
+            .clone();
 
         div()
-            .id("kb-results-scroll")
+            .relative()
             .flex_1()
             .min_h_0()
-            .overflow_y_scroll()
-            .bg(canvas_bg)
-            .p(SPACING.inset)
-            .pb(SPACING.inset_surface)
-            .child(rows)
-            .when(opacity < 1.0, |el| el.opacity(opacity))
+            .child(
+                div()
+                    .id("kb-results-scroll")
+                    .size_full()
+                    .overflow_y_scroll()
+                    .track_scroll(&results_scroll)
+                    .bg(canvas_bg)
+                    .p(SPACING.inset)
+                    .pr(px(16.))
+                    .pb(SPACING.inset_surface)
+                    .child(rows)
+                    .when(opacity < 1.0, |el| el.opacity(opacity)),
+            )
+            .child(
+                div()
+                    .absolute()
+                    .inset_0()
+                    .child(crate::ui::scrollbar_vertical(&results_scroll)),
+            )
             .into_any_element()
     }
 
-    fn render_pdf_manager_panel(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
+    fn render_pdf_manager_panel(&self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let palette = self.settings.theme.palette;
+        let pdf_scroll = window
+            .use_keyed_state(("kb-pdf-mgr-scroll", cx.entity_id()), cx, |_, _| {
+                ScrollHandle::new()
+            })
+            .read(cx)
+            .clone();
         let t = KbType::from_ui_font(self.settings.interface_font_size);
         let panel_w = self.kb_panel_width(window);
         let use_book_tiles = panel_w >= 340.0;
@@ -2834,14 +2859,27 @@ impl Workspace {
             };
 
             div()
-                .id("kb-pdf-mgr-scroll")
+                .relative()
                 .flex_1()
                 .min_h_0()
-                .overflow_y_scroll()
-                .bg(canvas_bg)
-                .p(SPACING.inset)
-                .pb(SPACING.inset_surface)
-                .child(layout_el)
+                .child(
+                    div()
+                        .id("kb-pdf-mgr-scroll")
+                        .size_full()
+                        .overflow_y_scroll()
+                        .track_scroll(&pdf_scroll)
+                        .bg(canvas_bg)
+                        .p(SPACING.inset)
+                        .pr(px(16.))
+                        .pb(SPACING.inset_surface)
+                        .child(layout_el),
+                )
+                .child(
+                    div()
+                        .absolute()
+                        .inset_0()
+                        .child(crate::ui::scrollbar_vertical(&pdf_scroll)),
+                )
                 .into_any_element()
         };
 

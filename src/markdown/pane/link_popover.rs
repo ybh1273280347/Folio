@@ -982,7 +982,7 @@ impl MarkdownPane {
                                     .pb(SPACING.group)
                                     .child(body_el),
                             )
-                            .child(crate::ui::scrollbar_vertical(&self.link_preview_scroll))
+                            .child(crate::ui::scrollbar_vertical_popover(&self.link_preview_scroll))
                             .when(top_alpha > 0.01, |el| {
                                 el.child(
                                     div()
@@ -1193,7 +1193,7 @@ impl MarkdownPane {
                                     .pb(SPACING.stack)
                                     .child(body_el),
                             )
-                            .child(crate::ui::scrollbar_vertical(&self.link_preview_scroll)),
+                            .child(crate::ui::scrollbar_vertical_popover(&self.link_preview_scroll)),
                     )
                     .into_any_element()
             }

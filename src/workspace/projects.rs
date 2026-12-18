@@ -761,13 +761,21 @@ impl Workspace {
         let muted = gpui_kit::rgb(palette.muted);
         let text = gpui_kit::rgb(palette.text);
         let danger = gpui_kit::rgb(palette.danger);
+        let list_scroll = window
+            .use_keyed_state(("project-menu-scroll", cx.entity_id()), cx, |_, _| {
+                ScrollHandle::new()
+            })
+            .read(cx)
+            .clone();
 
-        let list_body = div()
+        let inner_list = div()
             .id("project-menu-scroll")
             .max_h(px(280.))
             .overflow_y_scroll()
+            .track_scroll(&list_scroll)
             .px(SPACING.none)
             .py(SPACING.inline_tight)
+            .pr(px(10.))
             .flex()
             .flex_col()
             .gap(SPACING.inline_tight)
@@ -914,7 +922,16 @@ impl Workspace {
                                 ),
                         )
                 }))
-            })
+            });
+        let list_body = div()
+            .relative()
+            .child(inner_list)
+            .child(
+                div()
+                    .absolute()
+                    .inset_0()
+                    .child(crate::ui::scrollbar_vertical_popover(&list_scroll)),
+            )
             .into_any_element();
 
         let popover_card = crate::ui::popover_card("project-menu-popover")

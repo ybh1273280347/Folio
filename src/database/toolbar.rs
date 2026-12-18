@@ -46,9 +46,27 @@ impl DatabasePane {
 
     pub(crate) fn render_toolbar_overlays(
         &mut self,
-        _window: &mut Window,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
+        let filter_pick_scroll = window
+            .use_keyed_state(("db-filter-pick-scroll", cx.entity_id()), cx, |_, _| {
+                ScrollHandle::new()
+            })
+            .read(cx)
+            .clone();
+        let group_scroll = window
+            .use_keyed_state(("db-group-scroll", cx.entity_id()), cx, |_, _| {
+                ScrollHandle::new()
+            })
+            .read(cx)
+            .clone();
+        let cols_scroll = window
+            .use_keyed_state(("db-cols-scroll", cx.entity_id()), cx, |_, _| {
+                ScrollHandle::new()
+            })
+            .read(cx)
+            .clone();
         let palette = active_palette();
         let dark = palette.is_dark();
         let db_type = DbType::from_cx(cx);
@@ -657,10 +675,12 @@ impl DatabasePane {
                 }
 
                 if filters.conditions.is_empty() {
-                    let mut list = div()
+                    let mut inner_list = div()
                         .id("db-filter-col-pick-list")
                         .max_h(px(300.))
                         .overflow_y_scroll()
+                        .track_scroll(&filter_pick_scroll)
+                        .pr(px(10.))
                         .flex()
                         .flex_col()
                         .gap(SPACING.none);
@@ -672,7 +692,7 @@ impl DatabasePane {
                         };
                         let label = column_label(col, schema);
                         let ck = col.clone();
-                        list = list.child(
+                        inner_list = inner_list.child(
                             div()
                                 .id(SharedString::from(format!("db-filter-pick-{ix}")))
                                 .h(px(28.))
@@ -733,7 +753,7 @@ impl DatabasePane {
                     let card = popover_card("db-filter-popover")
                         .w(px(236.))
                         .p(SPACING.inset_compact)
-                        .child(list);
+                        .child(crate::ui::scroll_with_bar(inner_list, &filter_pick_scroll, true));
                     return Some(self.attach_dismiss_outside(card, cx).into_any_element());
                 }
 
@@ -1159,10 +1179,12 @@ impl DatabasePane {
                 let current_group = self.document.active_view().group_by.clone();
                 let all_cols = self.all_available_columns();
 
-                let mut list = div()
+                let mut inner_list = div()
                     .id("db-group-list")
                     .max_h(px(260.))
                     .overflow_y_scroll()
+                    .track_scroll(&group_scroll)
+                    .pr(px(10.))
                     .flex()
                     .flex_col()
                     .gap(SPACING.none)
@@ -1206,7 +1228,7 @@ impl DatabasePane {
                     let label = column_label(&col, schema);
                     let active = current_group.as_ref() == Some(&col);
                     let ck = col.clone();
-                    list = list.child(
+                    inner_list = inner_list.child(
                         div()
                             .id(SharedString::from(format!("db-group-col-{ix}")))
                             .h(px(28.))
@@ -1254,7 +1276,7 @@ impl DatabasePane {
                     .flex()
                     .flex_col()
                     .gap(SPACING.inline_tight)
-                    .child(list);
+                    .child(crate::ui::scroll_with_bar(inner_list, &group_scroll, true));
 
                 if current_group.is_some() {
                     card = card.child(div().h(px(1.)).bg(divider)).child(
@@ -1308,10 +1330,12 @@ impl DatabasePane {
             }
             ActiveOverlay::Columns => {
                 let cols = self.document.active_view().columns.clone();
-                let mut list = div()
+                let mut inner_list = div()
                     .id("db-cols-list")
                     .max_h(px(300.))
                     .overflow_y_scroll()
+                    .track_scroll(&cols_scroll)
+                    .pr(px(10.))
                     .flex()
                     .flex_col()
                     .gap(SPACING.none);
@@ -1468,7 +1492,7 @@ impl DatabasePane {
                                     )
                                 }),
                         );
-                    list = list.child(row);
+                    inner_list = inner_list.child(row);
                 }
 
                 let card = popover_card("db-columns-popover")
@@ -1477,7 +1501,7 @@ impl DatabasePane {
                     .flex()
                     .flex_col()
                     .gap(SPACING.inline_tight)
-                    .child(list)
+                    .child(crate::ui::scroll_with_bar(inner_list, &cols_scroll, true))
                     .child(div().h(px(1.)).bg(divider))
                     .child(
                         div()

@@ -15,7 +15,10 @@ pub use menu::{
     has_open_context_menu, populate_editor_context_menu,
 };
 pub(crate) use surface::PANEL_RADIUS;
-pub use surface::{popover_card, scrollbar_vertical, tooltip};
+pub use surface::{
+    popover_card, scroll_with_bar, scrollbar_horizontal, scrollbar_theme, scrollbar_vertical,
+    scrollbar_vertical_popover, tooltip,
+};
 pub use confirmation::confirmation_modal;
 
 use crate::{model::DEFAULT_SANS_FONT, theme::color as rgb};
@@ -1624,7 +1627,21 @@ impl ApprovalCard {
 }
 
 impl RenderOnce for ApprovalCard {
-    fn render(self, _: &mut Window, _: &mut App) -> impl IntoElement {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let body_scroll = window
+            .use_keyed_state(
+                (
+                    SharedString::from(format!(
+                        "approval-body-scroll-{}-{:?}",
+                        self.title, self.id
+                    )),
+                    8usize,
+                ),
+                cx,
+                |_, _| ScrollHandle::new(),
+            )
+            .read(cx)
+            .clone();
         let p = self.palette;
         let dark = p.is_dark();
         let (badge_text, _badge_bg, badge_fg) = self.badge;
@@ -1738,10 +1755,22 @@ impl RenderOnce for ApprovalCard {
             )
             .child(
                 div()
-                    .id("approval-card-body")
-                    .max_h(px(176.))
-                    .overflow_y_scroll()
-                    .child(self.body),
+                    .relative()
+                    .child(
+                        div()
+                            .id("approval-card-body")
+                            .max_h(px(176.))
+                            .overflow_y_scroll()
+                            .track_scroll(&body_scroll)
+                            .pr(px(16.))
+                            .child(self.body),
+                    )
+                    .child(
+                        div()
+                            .absolute()
+                            .inset_0()
+                            .child(crate::ui::scrollbar_vertical(&body_scroll)),
+                    ),
             )
             .when(has_actions, |col| {
                 col.child(
