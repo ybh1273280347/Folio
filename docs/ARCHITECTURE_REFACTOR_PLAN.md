@@ -64,4 +64,10 @@
 - 标签和数据库属性更新已复用 `read_workspace_document` 与 `save_workspace_document`，不再各自复制项目相对路径与独立文件的读写分支。
 - 数据库 Workspace 生命周期协调代码已归位到 `workspace/database.rs`，数据库 Workspace 工具已归位到 `workspace/tools/database.rs`，删除了对应的 `#[path]` 隐式模块边界。
 
-下一批优先处理阻塞全量验证的 GPUI API 迁移，以及文件树搬移和数据库视图中仍泄露的状态。每次拆分先迁移调用方，再删除旧实现，并补充能约束真实状态转移的行为测试。文档保存阶段的[桌面验收步骤与样例](DOCUMENT_LIFECYCLE_ACCEPTANCE.md)已准备，尚未完成手工验收。
+## 验证基线
+
+- 窗口测试和基准等待 GPUI 的异步窗口初始化；流式基准通过现行公开接口验证渲染后的文本和源码位置，不再引用已移除的内部布局与高亮缓存接口。
+- GPUI Kit Fork 恢复脚注编辑导入、HTML 前景色、CJK 标点强调和流式引用定义。颜色沿用 [Folio Markdown 技能](../resources/pi-host/skills/folio-markdown/SKILL.md) 的规范输出，如 `red` 保存为 `#ef4444`。
+- `cargo test --locked --no-fail-fast` 可在编译内存紧张时以 `CARGO_BUILD_JOBS=2` 运行。环境依赖测试共四项：真实 TeX 构建需要 TeX Live；CUDA 基准需要 NVIDIA SM≥8.0 和本地 Qwen GGUF；知识库真实端到端需要本地 llama-server 和 GGUF；PDF 精修端到端另需 PaddleOCR token。
+
+下一批优先处理文件树搬移和数据库视图中仍泄露的状态。每次拆分先迁移调用方，再删除旧实现，并补充能约束真实状态转移的行为测试。文档保存阶段的[桌面验收步骤与样例](DOCUMENT_LIFECYCLE_ACCEPTANCE.md)已准备，尚未完成手工验收。

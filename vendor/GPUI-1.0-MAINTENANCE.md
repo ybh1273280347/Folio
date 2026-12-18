@@ -8,8 +8,8 @@ Folio 不再把所有 `vendor/` 目录当成同一种依赖维护。
 
 | 代码 | 归属 | 1.0 之后的维护方式 |
 | --- | --- | --- |
-| `gpui-kit`、`gpui-base`、`gpui-component`、assets 与宏 | 上游共享代码，Folio 只保留少量兼容补丁 | 使用 [Folio gpui-kit Fork](https://github.com/ybh1273280347/gpui-kit) 的 `folio/v1.0` 分支，当前兼容提交是 `8fbb7e85`。上游同步先更新基线，再重放 Folio 兼容提交。 |
-| `gpui` runtime | Folio 必须维护的核心 Fork | 使用 [Folio gpui Fork](https://github.com/ybh1273280347/gpui) 的 `folio/v0.3.0` 分支，当前兼容提交是 `ad28c319`。绘制捕获、矢量 SVG、字形与图片记录、外部文本拖入、Windows 文本系统和帧调度属于这个 Fork 的生命周期边界。 |
+| `gpui-kit`、`gpui-base`、`gpui-component`、assets 与宏 | 上游共享代码，Folio 只保留少量兼容补丁 | 使用 [Folio gpui-kit Fork](https://github.com/ybh1273280347/gpui-kit) 的 `folio/markdown-compatibility` 分支，当前兼容提交是 `6ef8cc13`，从 `folio/v1.0-streaming` 的 `8fbb7e85` 派生。上游同步先更新基线，再重放 Folio 兼容提交。 |
+| `gpui` runtime | Folio 必须维护的核心 Fork | 使用 [Folio gpui Fork](https://github.com/ybh1273280347/gpui) 的 `folio/v0.3.0` 分支，当前兼容提交是 `1e6f962e`。绘制捕获、矢量 SVG、字形与图片记录、外部文本拖入、Windows 文本系统和帧调度属于这个 Fork 的生命周期边界。 |
 | `gpui-pre-windows` 的 Folio 改动 | `gpui` runtime 的 Windows 平台实现 | 随 GPUI Fork 的平台代码一起提交。不要再在 Folio 主仓库保留一个独立的旧 `gpui-pre-windows` 快照。 |
 | `gpui-kit-markdown-editor` | Folio 自有编辑器 | 已从 [Folio editor Fork](https://github.com/ybh1273280347/gpui-kit-markdown-editor) 的 `folio/1.0`（收编基线提交 `d8b28b3`）收编到主仓库 `vendor/gpui-kit-markdown-editor`，以本地 `path` 依赖直接维护，避免高频深度定制反复走 GitHub I/O。它承载真实 Markdown 文档模型、编辑事务、投影、视口裁剪、表格、脚注、批注定位和 Folio 交互，只消费 `gpui-kit` 的公开 host API。 |
 | `gpui-pdf` | Folio 自有产品模块 | 选区、批注、导航、书签、页面虚拟化和 Folio 视觉语言均由 Folio 维护。稳定后并入 `src/pdf` 的渲染层。它不再跟随上游 Zorite 版本号同步。 |
@@ -69,14 +69,14 @@ upstream tag
 
 主仓库当前固定使用以下来源与 Git revision。
 
-- `gpui-kit` Fork `8fbb7e85`
-- `gpui` runtime Fork `ad28c319`
+- `gpui-kit` Fork `6ef8cc1384ebf4187f8904109817b22fa3624fed`（上一固定版本 `8fbb7e85`）
+- `gpui` runtime Fork `1e6f962e`
 - `gpui-kit-markdown-editor` 本地 vendored crate：`vendor/gpui-kit-markdown-editor`（收编自 `folio/1.0` `@ d8b28b3`）
 - xterm Fork `72e33d1`
 
 `cargo check --locked --bin folio-gpui-prototype -j 2` 已通过，验证范围覆盖 GPUI workspace、GPUI Kit 1.0、Markdown editor、xterm、PDF 和 Folio application 的编译链接。`gpui` Fork 已把矢量绘制捕获、路径边界、图片字节复制、外部文本事件、Windows OLE 文本读取和 DirectWrite 字体导出放回 runtime 生命周期。`gpui-kit` Fork 已提供 Markdown AST、编辑器 host、输入框兼容入口、内联对象兼容入口和平滑光标设置入口。
 
-桌面交互、PDF 实际导出、Windows 外部文本拖入和 DirectWrite 字体导出尚未完成运行时验收。输入框后台换行与部分流式视觉扩展目前保留 1.0 的兼容入口，仍需按 Folio 代表文档做行为确认。
+本次兼容补丁将可编辑脚注交给 host 的 AST 插件，保留只读视图的原生编号路径；同时恢复 HTML 前景色标记、CJK 标点强调，并让流式引用定义参与整篇解析。Fork 的 557 项文本测试、Folio 全量常规测试和流式行为基准通过。桌面交互、PDF 实际导出、Windows 外部文本拖入和 DirectWrite 字体导出尚未完成运行时验收。输入框后台换行与部分流式视觉扩展目前保留 1.0 的兼容入口，仍需按 Folio 代表文档做行为确认。
 
 ## 禁止回退的做法
 

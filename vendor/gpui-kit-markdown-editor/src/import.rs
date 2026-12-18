@@ -13,7 +13,7 @@ use super::{
     step::DetachedBlock,
     transaction::TransactionBuilder,
 };
-use gpui_kit::base::text::editor_host::parse_markdown;
+use gpui_kit::base::text::editor_host::parse_editable_markdown as parse_markdown;
 use gpui_kit::base::text::{
     MarkdownExtensions,
     editor_host::{BlockNode, InlineNode, LinkMark, Paragraph, TextMark, TextScript},
