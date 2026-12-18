@@ -498,7 +498,7 @@ impl Workspace {
         if self.build.is_busy() {
             return Err(io::Error::other(crate::i18n::workspace::ERR_WAIT_BUILD_MOVE_FILE.get()));
         }
-        let root = PathBuf::from(&project.folder);
+        let root = project.root_path();
         let folder = folder.trim().trim_matches(['/', '\\']).replace('\\', "/");
         if !folder.is_empty() {
             match files::create_folder(&root, &folder) {
@@ -523,7 +523,7 @@ impl Workspace {
         if self.build.is_busy() {
             return Err(io::Error::other(crate::i18n::workspace::ERR_WAIT_BUILD_MOVE_FILE.get()));
         }
-        let root = PathBuf::from(&project.folder);
+        let root = project.root_path();
         // The empty relative directory denotes the project root, never an absolute file key.
         let destination = files::project_path(&root, if folder.is_empty() { "." } else { folder })?;
         let mut moves = Vec::new();
@@ -569,7 +569,7 @@ impl Workspace {
         if self.build.is_busy() {
             return Err(io::Error::other(crate::i18n::workspace::ERR_WAIT_BUILD_MOVE_FOLDER.get()));
         }
-        let root = PathBuf::from(&project.folder);
+        let root = project.root_path();
         let renamed = files::move_folder_into(&root, &dragged.0, folder)?;
         if renamed == dragged.0 {
             return Ok(());
@@ -803,7 +803,7 @@ impl Workspace {
             return Ok(());
         }
         self.trash.dismiss();
-        let root = PathBuf::from(&self.projects.directory().unwrap().folder);
+        let root = self.projects.directory().unwrap().root_path();
         let file = files::create_markdown_in(&root, None)?;
         self.tree.files = files::list_files(&root)?;
         self.mark_graph_dirty(cx);
@@ -858,7 +858,7 @@ impl Workspace {
         })? {
             return Ok(());
         }
-        let root = PathBuf::from(&self.projects.directory().unwrap().folder);
+        let root = self.projects.directory().unwrap().root_path();
         let file = match ext {
             "md" => files::create_markdown_in(&root, folder)?,
             "canvas" => files::create_canvas_in(&root, folder)?,
@@ -1176,7 +1176,7 @@ impl Workspace {
         if let Some(folder) = &self.tree.focused_folder
             && let Some(project) = self.projects.directory()
         {
-            let full = PathBuf::from(&project.folder).join(folder);
+            let full = project.root_path().join(folder);
             cx.write_to_clipboard(ClipboardItem::new_string(
                 full.to_string_lossy().into_owned(),
             ));
@@ -1252,7 +1252,7 @@ impl Workspace {
                 return;
             }
         }
-        let root = PathBuf::from(&project.folder);
+        let root = project.root_path();
         let target_dir = if folder_rel.is_empty() {
             root.clone()
         } else {
@@ -1657,7 +1657,7 @@ impl Workspace {
                     app.report(crate::i18n::workspace::ERR_SOURCE_PROJECT_CHANGED.get(), cx);
                     return;
                 }
-                let root = PathBuf::from(&project.folder);
+                let root = project.root_path();
                 let paths: Vec<String> = dragged
                     .0
                     .iter()

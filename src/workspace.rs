@@ -1595,7 +1595,7 @@ impl Render for Workspace {
                             let remove_id = id.clone();
                             let name = project.name.clone();
                             let rename_name = name.clone();
-                            let root = PathBuf::from(&project.folder);
+                            let root = project.root_path();
                             let app = app_entity.clone();
                             let is_active = active_project_id.as_deref() == Some(id.as_str());
                             let project_selection = project_selection.clone();

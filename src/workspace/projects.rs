@@ -274,7 +274,7 @@ impl Workspace {
     }
 
     pub(super) fn terminal_directory(&self) -> PathBuf {
-        self.projects.directory().map(|project| PathBuf::from(&project.folder))
+        self.projects.directory().map(Project::root_path)
             .or_else(|| (!self.documents.active().is_empty()).then(|| self.document_path(self.documents.active())).and_then(|path| path.parent().map(Path::to_path_buf)))
             .unwrap_or_else(|| dirs::home_dir().expect("user home"))
     }
@@ -788,7 +788,7 @@ impl Workspace {
                     let remove_id = id.clone();
                     let name = project.name.clone();
                     let rename_name = name.clone();
-                    let root = PathBuf::from(&project.folder);
+                    let root = project.root_path();
                     let is_active = active_id == Some(project.id.as_str());
 
                     let action_btn = |btn_id: SharedString, icon: IconName, hover_fg: Rgba| {

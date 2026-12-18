@@ -9,7 +9,7 @@ use self::buffer::{DocumentBuffer, SaveOutcome};
 use super::{Save, Workspace, button, dialogs::{Dialog, DialogButtons}};
 use crate::{
     files::{self, FileKind, ProjectFile},
-    model::AppSettings,
+    model::{AppSettings, Project},
 };
 use gpui_kit::{
     assets::IconName, base::StyledExt, component::{Sizable, button::{Button, ButtonVariants}},
@@ -561,7 +561,7 @@ impl Workspace {
 impl Workspace {
     fn html_root_dir(&self, full: &Path) -> PathBuf {
         self.projects.directory()
-            .map(|project| PathBuf::from(&project.folder))
+            .map(Project::root_path)
             .unwrap_or_else(|| {
                 full.parent()
                     .map(Path::to_path_buf)
@@ -716,7 +716,7 @@ impl Workspace {
 
     pub(super) fn document_path(&self, key: &str) -> PathBuf {
         self.projects.directory()
-            .map(|project| PathBuf::from(&project.folder).join(key))
+            .map(|project| project.root_path().join(key))
             .unwrap_or_else(|| PathBuf::from(key))
     }
 
@@ -882,7 +882,7 @@ impl Workspace {
                 self.report(crate::i18n::workspace::ERR_SOURCE_PROJECT_CHANGED.get(), cx);
                 return Vec::new();
             }
-            let root = PathBuf::from(&project.folder);
+            let root = project.root_path();
             let mut resolved = Vec::new();
             for path in paths {
                 // Tree drags construct paths by joining the same project root to the file key.
@@ -1381,7 +1381,7 @@ impl Workspace {
         self.ensure_project_property_schemas_loaded(cx);
         let text = self.documents.open[path].buffer.text().to_owned();
         let full = self.documents.open[path].path.clone();
-        let project_root = self.projects.directory().map(|project| PathBuf::from(&project.folder));
+        let project_root = self.projects.directory().map(Project::root_path);
         let settings = self.settings.clone();
         let math = self.math.clone();
         let workspace = cx.weak_entity();
@@ -1568,7 +1568,7 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) -> io::Result<bool> {
         self.flush_markdown_pane(path, cx);
-        let root = self.projects.directory().map(|project| PathBuf::from(&project.folder));
+        let root = self.projects.directory().map(Project::root_path);
         let document = self.documents.open
             .get_mut(path)
             .expect("save only opened text files");
@@ -2012,7 +2012,7 @@ impl Workspace {
         }
     }
     pub(super) fn refresh_files(&mut self, window: &mut Window, cx: &mut Context<Self>) -> io::Result<()> {
-        let root = self.projects.directory().map(|project| PathBuf::from(&project.folder));
+        let root = self.projects.directory().map(Project::root_path);
         let previous: BTreeSet<_> = self.tree.files().iter().map(|file| file.path.clone()).collect();
         let refresh_tree = self.documents.document_watch.paths.is_empty() || self.documents.document_watch.tree;
         if let Some(root) = &root {
@@ -2211,7 +2211,7 @@ impl Workspace {
                             | notify::EventKind::Remove(_)
                             | notify::EventKind::Modify(notify::event::ModifyKind::Name(_))
                     );
-                    let root = self.projects.directory().map(|project| PathBuf::from(&project.folder));
+                    let root = self.projects.directory().map(Project::root_path);
                     let paths: Vec<_> = event
                         .paths
                         .into_iter()
@@ -2320,7 +2320,7 @@ impl Workspace {
         let relocated = [(key.to_owned(), renamed.clone())];
         self.relocate_document_references(&relocated, false, window, cx);
         if let Some(workspace) = self.projects.directory() {
-            let root = PathBuf::from(&workspace.folder);
+            let root = workspace.root_path();
             self.tree.reload_files(&root)?;
             self.projects.save()?;
         }

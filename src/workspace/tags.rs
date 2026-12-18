@@ -1,7 +1,7 @@
 //! Tag controls and the active workspace's read-only sidebar projection.
 
 use super::{Workspace, EditTags, button, dialogs::{Dialog, DialogButtons}};
-use crate::{files, theme::color as rgb};
+use crate::{files, model::Project, theme::color as rgb};
 use gpui_kit::{
     assets::IconName, base::StyledExt,
     component::input::{InputEvent, InputState}, prelude::FluentBuilder, *,
@@ -369,7 +369,7 @@ impl Workspace {
         let root = self
             .projects
             .directory()
-            .map(|project| PathBuf::from(&project.folder));
+            .map(Project::root_path);
         for (path, (before, after)) in paths.into_iter().zip(before.into_iter().zip(after)) {
             if before == after {
                 continue;

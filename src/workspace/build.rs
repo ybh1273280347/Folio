@@ -613,7 +613,7 @@ impl Workspace {
         self.build.panels.preview = true;
         self.notice = None;
         if let Some((file, pane)) = markdown.zip(capture) {
-            let root = PathBuf::from(&project.folder);
+            let root = project.root_path();
             let source = root.join(&file);
             let request = crate::markdown::pdf::ExportRequest {
                 destination: source.with_extension("pdf"),
@@ -628,7 +628,7 @@ impl Workspace {
             };
             pane.update(cx, |pane, cx| pane.export_pdf(request, cx));
         } else if is_image {
-            let root = PathBuf::from(&project.folder);
+            let root = project.root_path();
             let source = root.join(&target);
             let destination = source.with_extension("pdf");
             let preview = build_root.join(&project.id).join("preview.pdf");

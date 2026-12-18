@@ -204,6 +204,12 @@ pub struct Project {
     pub engine: Engine,
 }
 
+impl Project {
+    pub fn root_path(&self) -> std::path::PathBuf {
+        std::path::PathBuf::from(&self.folder)
+    }
+}
+
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct ProjectConfig {
