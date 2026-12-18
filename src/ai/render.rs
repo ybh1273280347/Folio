@@ -1232,7 +1232,7 @@ impl ChatPane {
                     let (visible_text, front_chars) = self
                         .stream_pacers
                         .get(&StreamPartKey::Thinking(msg_idx, part_idx))
-                        .filter(|p| !p.is_settled())
+                        .filter(|p| *streaming && !p.is_settled())
                         .map(|p| (p.visible_text().to_owned(), Some(p.front_chars())))
                         .unwrap_or_else(|| ((*text).to_owned(), None));
                     col.child(
@@ -1355,7 +1355,7 @@ impl ChatPane {
                                         let (visible_text, front_chars) = self
                                             .stream_pacers
                                             .get(&StreamPartKey::Thinking(msg_idx, part_idx))
-                                            .filter(|p| !p.is_settled())
+                                            .filter(|p| *streaming && !p.is_settled())
                                             .map(|p| {
                                                 (p.visible_text().to_owned(), Some(p.front_chars()))
                                             })
