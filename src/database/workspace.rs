@@ -527,7 +527,7 @@ impl Workspace {
                 crate::i18n::workspace::ERR_SELECT_PROJECT_FOLDER.get(),
             ));
         };
-        let root = PathBuf::from(&project.folder);
+        let root = project.root_path();
         let file = files::create_unique_base_in(&root, folder, suggested_name, json)?;
         self.tree.reload_files(&root)?;
         self.expand_ancestors(&file.path);
@@ -549,7 +549,7 @@ impl Workspace {
         let root = self
             .projects
             .directory()
-            .map(|project| PathBuf::from(&project.folder));
+            .map(crate::model::Project::root_path);
 
         if files::is_markdown(&rel_path) {
             let update = |text: &str| {
@@ -672,7 +672,7 @@ impl Workspace {
                 crate::i18n::workspace::ERR_SELECT_PROJECT_FOLDER.get(),
             ));
         };
-        let root = PathBuf::from(&project.folder);
+        let root = project.root_path();
         let normalized_folder = folder
             .map(|f| f.trim().trim_matches(['/', '\\']).replace('\\', "/"))
             .filter(|f| !f.is_empty());

@@ -973,7 +973,7 @@ impl Workspace {
         let name = self.tree.name_input.read(cx).value().trim().to_owned();
         match self.tree.name_action.clone().expect("modal has action") {
             NameAction::CreateFolder => {
-                let root = PathBuf::from(&self.projects.directory().expect("folder creation has a directory").folder);
+                let root = self.projects.directory().expect("folder creation has a directory").root_path();
                 files::create_folder(&root, &name)?;
                 (self.tree.files, self.tree.folders) = files::list_project(&root)?;
                 let created = name
@@ -986,7 +986,7 @@ impl Workspace {
                 self.rename_document(&path, &name, window, cx)?;
             }
             NameAction::RenameFolder(folder_path) => {
-                let root = PathBuf::from(&self.projects.directory().expect("folder tree has a directory").folder);
+                let root = self.projects.directory().expect("folder tree has a directory").root_path();
                 let renamed = files::rename_folder(&root, &folder_path, &name)?;
                 if renamed != folder_path {
                     self.relocate_folder_state(&folder_path, &renamed, window, cx);
@@ -1998,7 +1998,7 @@ impl Workspace {
                 if *folder {
                     let toggled = path.clone();
                     let is_focused = self.tree.focused_folder.as_deref() == Some(path);
-                    let full = PathBuf::from(&self.projects.directory().expect("folder has project").folder)
+                    let full = self.projects.directory().expect("folder has project").root_path()
                         .join(path);
                     let deleted = path.clone();
                     let app = cx.entity();
@@ -2228,7 +2228,7 @@ impl Workspace {
                 let open = file.clone();
                 let rename = file.path.clone();
                 let delete = file.path.clone();
-                let full = PathBuf::from(&self.projects.directory().expect("file has project").folder)
+                let full = self.projects.directory().expect("file has project").root_path()
                     .join(&file.path);
                 let app = cx.entity();
                 let split = file.clone();
