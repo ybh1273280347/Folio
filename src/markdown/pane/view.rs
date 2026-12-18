@@ -1,7 +1,7 @@
 //! Main Markdown pane presentation and input surface.
 
 use super::*;
-use crate::ui::SPACING;
+use crate::ui::{RADIUS, SPACING};
 
 /// Horizontal padding applied by the visual editor column.
 const VISUAL_EDITOR_PADDING_X: f32 = 36.;
@@ -420,7 +420,7 @@ impl Render for MarkdownPane {
                                         div()
                                             .size(px(15.))
                                             .flex_shrink_0()
-                                            .rounded(px(4.))
+                                            .rounded(RADIUS.chip)
                                             .border_1()
                                             .border_color(rgb(0xa8a7a2)),
                                     )
@@ -715,7 +715,7 @@ impl Render for MarkdownPane {
                             .id("md-search-bar")
                             .px(SPACING.inset_compact)
                             .py(SPACING.stack_tight)
-                            .rounded(px(10.))
+                            .rounded(RADIUS.card)
                             .bg(palette.elevated_surface())
                             .border_1()
                             .border_color(palette.card_border())
@@ -734,7 +734,7 @@ impl Render for MarkdownPane {
                                             .w(px(230.))
                                             .h(px(26.))
                                             .px(SPACING.inset_compact)
-                                            .rounded(px(6.))
+                                            .rounded(RADIUS.chip)
                                             .bg(gpui_kit::rgb(palette.background))
                                             .border_1()
                                             .border_color(gpui_kit::rgb(palette.border))
@@ -754,7 +754,7 @@ impl Render for MarkdownPane {
                                             .child(
                                                 crate::ui::control("toggle-md-case", IconName::CaseSensitive)
                                                     .size(px(20.))
-                                                    .rounded(px(4.))
+                                                    .rounded(RADIUS.chip)
                                                     .when(case_on, |s| s.bg(active_bg).text_color(active_text))
                                                     .tooltip(|window, cx| {
                                                         Tooltip::new(crate::i18n::markdown::FIND_CASE_SENSITIVE.get()).build(window, cx)
@@ -766,7 +766,7 @@ impl Render for MarkdownPane {
                                             .child(
                                                 crate::ui::control("toggle-md-word", IconName::WholeWord)
                                                     .size(px(20.))
-                                                    .rounded(px(4.))
+                                                    .rounded(RADIUS.chip)
                                                     .when(word_on, |s| s.bg(active_bg).text_color(active_text))
                                                     .tooltip(|window, cx| {
                                                         Tooltip::new(crate::i18n::markdown::FIND_WHOLE_WORD.get()).build(window, cx)
@@ -851,7 +851,7 @@ impl Render for MarkdownPane {
                                             .w(px(230.))
                                             .h(px(26.))
                                             .px(SPACING.inset_compact)
-                                            .rounded(px(6.))
+                                            .rounded(RADIUS.chip)
                                             .bg(gpui_kit::rgb(palette.background))
                                             .border_1()
                                             .border_color(gpui_kit::rgb(palette.border))
@@ -925,21 +925,21 @@ impl Render for MarkdownPane {
                                                 .bg(gpui_kit::rgb(thumb_bg))
                                                 .width(px(10.))
                                                 .inset(px(2.))
-                                                .radius(px(6.))
+                                                .radius(px(999.))
                                         })
                                         .thumb_hover(move |style| {
                                             style
                                                 .bg(gpui_kit::rgb(thumb_hover))
                                                 .width(px(10.))
                                                 .inset(px(2.))
-                                                .radius(px(6.))
+                                                .radius(px(999.))
                                         })
                                         .thumb_active(move |style| {
                                             style
                                                 .bg(gpui_kit::rgb(thumb_active))
                                                 .width(px(10.))
                                                 .inset(px(2.))
-                                                .radius(px(6.))
+                                                .radius(px(999.))
                                         })
                                 }),
                         )
@@ -1066,7 +1066,7 @@ impl Render for MarkdownPane {
                                     .id(("md-drawer-ann-color", id as usize * 10 + idx))
                                     .w(px(14.))
                                     .h(px(14.))
-                                    .rounded(px(7.))
+                                    .rounded_full()
                                     .bg(rgb(*hex))
                                     .border_1()
                                     .border_color(if active {
@@ -1930,7 +1930,7 @@ impl Render for MarkdownPane {
                                     .min_h(px(96.))
                                     .px(SPACING.inset_surface)
                                     .py(SPACING.inset_surface)
-                                    .rounded(px(8.))
+                                    .rounded(RADIUS.card)
                                     .bg(preview_bg)
                                     .border_1()
                                     .border_color(if is_stale {
