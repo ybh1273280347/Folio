@@ -6,6 +6,7 @@ pub(in crate::workspace) use jobs::RagSyncState;
 
 use super::RightPanelView;
 use crate::{
+    files,
     ui::{FolioDropdownMenuExt, FolioMenuItem, SharedSelectionIndicator, SPACING},
     workspace::Workspace,
 };
@@ -376,7 +377,7 @@ fn group_hits_by_file<'a>(hits: &'a [SearchHit], filter: KbFilter) -> Vec<FileHi
     let mut by_file: BTreeMap<String, Vec<&'a SearchHit>> = BTreeMap::new();
     for hit in hits {
         let clean = hit.path.strip_suffix("#annotations").unwrap_or(&hit.path);
-        let is_pdf = clean.to_ascii_lowercase().ends_with(".pdf");
+        let is_pdf = files::is_pdf(std::path::Path::new(clean));
         let keep = match filter {
             KbFilter::All => true,
             KbFilter::Notes => !is_pdf,
@@ -398,7 +399,7 @@ fn group_hits_by_file<'a>(hits: &'a [SearchHit], filter: KbFilter) -> Vec<FileHi
             let first = file_hits[0];
             let clean_path = first.path.strip_suffix("#annotations").unwrap_or(&first.path);
             let file_name = clean_path.rsplit('/').next().unwrap_or(clean_path).to_owned();
-            let is_pdf = clean_path.to_ascii_lowercase().ends_with(".pdf");
+            let is_pdf = files::is_pdf(std::path::Path::new(clean_path));
             let is_accurate = file_hits
                 .iter()
                 .any(|h| matches!(h.parse_tier.as_str(), "accurate" | "mineru"));
