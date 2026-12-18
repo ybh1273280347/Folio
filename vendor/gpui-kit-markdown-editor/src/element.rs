@@ -3592,6 +3592,21 @@ impl Element for EditorRoot {
                 })
             });
             if let Some(sticky) = self.sticky.as_ref() {
+                {
+                    let editor_state = self.state.read(cx);
+                    let mouse = window.mouse_position();
+                    for area in editor_state.table_add_areas_at(mouse) {
+                        sticky.exclude(area.bounds.dilate(px(super::table_ui::TABLE_ADD_HIT_DILATE)));
+                    }
+                    for (_, _, grip) in editor_state.table_grips_at(mouse) {
+                        sticky.exclude(grip.dilate(px(4.)));
+                    }
+                    if let Some((_, bounds, both, _)) = editor_state.active_image_for_grips() {
+                        for (_, grip) in BlockEditorState::image_resize_grips(bounds, both) {
+                            sticky.exclude(grip.dilate(px(6.)));
+                        }
+                    }
+                }
                 let table_viewports = self.table_viewports.clone();
                 let html_tables = self.html_tables.clone();
                 sticky.finish_frame(|id| {
@@ -3769,6 +3784,21 @@ impl Element for EditorRoot {
         }
         child.prepaint(window, cx);
         if let Some(sticky) = self.sticky.as_ref() {
+            {
+                let editor_state = self.state.read(cx);
+                let mouse = window.mouse_position();
+                for area in editor_state.table_add_areas_at(mouse) {
+                    sticky.exclude(area.bounds.dilate(px(super::table_ui::TABLE_ADD_HIT_DILATE)));
+                }
+                for (_, _, grip) in editor_state.table_grips_at(mouse) {
+                    sticky.exclude(grip.dilate(px(4.)));
+                }
+                if let Some((_, bounds, both, _)) = editor_state.active_image_for_grips() {
+                    for (_, grip) in BlockEditorState::image_resize_grips(bounds, both) {
+                        sticky.exclude(grip.dilate(px(6.)));
+                    }
+                }
+            }
             let table_viewports = self.table_viewports.clone();
             let html_tables = self.html_tables.clone();
             sticky.finish_frame(|id| {

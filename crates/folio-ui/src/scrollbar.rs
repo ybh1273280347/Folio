@@ -123,6 +123,7 @@ struct StickyState {
     viewport: ScrollHandle,
     handles: HashMap<StickyId, ScrollHandle>,
     bounds: HashMap<StickyId, Bounds<Pixels>>,
+    exclusions: Vec<Bounds<Pixels>>,
     active: Option<ActiveSticky>,
     last_viewport_offset: Point<Pixels>,
     viewport_moved: bool,
@@ -144,6 +145,7 @@ impl StickyViewport {
                 viewport,
                 handles: HashMap::new(),
                 bounds: HashMap::new(),
+                exclusions: Vec::new(),
                 active: None,
                 last_viewport_offset,
                 viewport_moved: false,
@@ -172,6 +174,22 @@ impl StickyViewport {
         let mut inner = self.inner.borrow_mut();
         inner.active = None;
         inner.bounds.clear();
+        inner.exclusions.clear();
+    }
+
+    /// Keep the sticky scrollbar from claiming pointer interaction over host
+    /// controls (for example a table's bottom `+` add-row pill or grips) that
+    /// happen to sit in the bar's transparent hit zone.
+    pub fn exclude(&self, bounds: Bounds<Pixels>) {
+        self.inner.borrow_mut().exclusions.push(bounds);
+    }
+
+    fn is_excluded(&self, point: Point<Pixels>) -> bool {
+        self.inner
+            .borrow()
+            .exclusions
+            .iter()
+            .any(|bounds| bounds.contains(&point))
     }
 
     /// Selects the visible wide block with the largest vertical intersection.
@@ -491,7 +509,11 @@ impl Element for Scrollbar {
             .as_ref()
             .is_some_and(|sticky| sticky.take_viewport_moved());
         let pointer = window.mouse_position();
-        let hovered = hit_zone.contains(&pointer);
+        let pointer_blocked = self
+            .sticky
+            .as_ref()
+            .is_some_and(|sticky| sticky.is_excluded(pointer));
+        let hovered = hit_zone.contains(&pointer) && !pointer_blocked;
 
         // Advance page animation before reading the scroll position.
         let page_running = {
@@ -876,16 +898,22 @@ impl Element for Scrollbar {
         };
         let viewport_bounds = prepaint.viewport_bounds;
 
+        let sticky_for_events = self.sticky.clone();
+
         // Hover and drag tracking. Registered even while hidden so entering the
         // 16 px zone reveals the bar without any idle repaint.
         window.on_mouse_event({
             let state = state.clone();
+            let sticky = sticky_for_events.clone();
             move |event: &MouseMoveEvent, phase, window, cx| {
                 if !phase.bubble() {
                     return;
                 }
                 let snapshot = state.get();
-                let hovered = snapshot.hit_zone.contains(&event.position);
+                let hovered = snapshot.hit_zone.contains(&event.position)
+                    && !sticky
+                        .as_ref()
+                        .is_some_and(|sticky| sticky.is_excluded(event.position));
                 let mut notify = false;
                 if snapshot.dragging {
                     if let Some(handle) = snapshot.handle.clone() {
@@ -927,12 +955,19 @@ impl Element for Scrollbar {
 
         window.on_mouse_event({
             let state = state.clone();
+            let sticky = sticky_for_events.clone();
             move |event: &MouseDownEvent, phase, _, cx| {
                 if !phase.bubble() || event.button != MouseButton::Left {
                     return;
                 }
                 let snapshot = state.get();
                 if !snapshot.hit_zone.contains(&event.position) {
+                    return;
+                }
+                if sticky
+                    .as_ref()
+                    .is_some_and(|sticky| sticky.is_excluded(event.position))
+                {
                     return;
                 }
                 if snapshot.visibility.current <= 0.01 && !snapshot.hovered {
@@ -1410,6 +1445,18 @@ mod tests {
         let (value, running) = anim.step(now + Duration::from_millis(200));
         assert!(!running);
         assert_eq!(value, 1.0);
+    }
+
+    #[test]
+    fn sticky_exclusions_block_interaction_and_reset_per_frame() {
+        let sticky = StickyViewport::new(ScrollHandle::new());
+        let control = Bounds::new(point(px(40.), px(90.)), size(px(28.), px(18.)));
+        sticky.begin_frame();
+        sticky.exclude(control);
+        assert!(sticky.is_excluded(point(px(50.), px(100.))));
+        assert!(!sticky.is_excluded(point(px(10.), px(10.))));
+        sticky.begin_frame();
+        assert!(!sticky.is_excluded(point(px(50.), px(100.))));
     }
 
     #[test]
