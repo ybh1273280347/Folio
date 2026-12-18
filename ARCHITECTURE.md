@@ -26,7 +26,7 @@ flowchart LR
 | 文件分类与读写 | [files.rs](src/files.rs) | 文件发现、可打开性、UTF-8 文档读写、磁盘版本校验和项目路径搬移匹配都由此提供。工作区和图谱共用可打开性判断。 |
 | 文件树、选区、筛选和回收站 | [workspace/file_tree.rs](src/workspace/file_tree.rs) | 管理目录索引、选区、折叠、搜索、拖放和回收站视图。文件操作成功后通知文档、项目和标签模块更新各自的记录。 |
 | 窗口布局、右侧面板和弹窗 | [workspace.rs](src/workspace.rs)、[workspace/panels.rs](src/workspace/panels.rs)、[workspace/dialogs.rs](src/workspace/dialogs.rs) | Workspace 组合各视图并协调专注模式。右侧面板管理功能中心、AI 和终端的切换及搜索焦点。确认弹窗保存待恢复的动作，选择后由原动作消费结果。 |
-| Markdown 编辑、内容扩展与导出 | [markdown/](src/markdown/) | `pane` 管编辑、选区、大纲、`[[` 快捷插链与面板交互，`links` 负责 Markdown 链接提取、相对路径自动重构与 SQLite 反链索引，`extensions` 提供编辑器、AI 和批注共用的公式与 Callout 扩展，`pdf` 消费 GPUI 文档绘制操作。通用块模型与输入行为在 [vendor/gpui-kit-markdown-editor](vendor/gpui-kit-markdown-editor/)。 |
+| Markdown 编辑、内容扩展与导出 | [markdown/](src/markdown/) | `pane` 管编辑、选区、大纲、`[[` 快捷插链与面板交互，窗格查找与替换由 [pane/search.rs](src/markdown/pane/search.rs) 管理，`links` 负责 Markdown 链接提取、相对路径自动重构与 SQLite 反链索引，`extensions` 提供编辑器、AI 和批注共用的公式与 Callout 扩展，`pdf` 消费 GPUI 文档绘制操作。通用块模型与输入行为在 [vendor/gpui-kit-markdown-editor](vendor/gpui-kit-markdown-editor/)。 |
 | 公式、Mermaid、SVG 和字体 | [math.rs](src/math.rs)、[math_layout.rs](src/math_layout.rs)、[mermaid.rs](src/mermaid.rs)、[svg/](src/svg/) | 公式排版和图表各自维护渲染生命周期。通用 SVG 字节清理、兼容预处理与 `usvg` 字体配置由 `svg` 提供，图片、Draw.io、Mermaid 与 PDF 出口按需要直接调用。 |
 | 原生知识画布 | [canvas/](src/canvas/)、[workspace/documents/canvas_links.rs](src/workspace/documents/canvas_links.rs) | `canvas` 管理 `.canvas` 模型、交互、树布局、撤销和导出。Workspace 管理共享草稿、文件移动、文档跳转和反链刷新。 |
 | 文档管理型数据库 | [database/](src/database/)、[workspace/database.rs](src/workspace/database.rs)、[workspace/tools/database.rs](src/workspace/tools/database.rs) | `database` 管理 `.base`、查询、表格、属性存储和文案。[workspace/database.rs](src/workspace/database.rs) 接入 Workspace 的文档生命周期。数据库 AI 工具属于 Workspace 工具边界，由 [workspace/tools/database.rs](src/workspace/tools/database.rs) 分派，再调用 `crate::database` 的模型和查询契约。 |
@@ -54,7 +54,7 @@ flowchart LR
 
 | 数据 | 权威来源与写入入口 |
 | --- | --- |
-| 文档与草稿 | 文档保存于原路径。[DocumentBuffer](src/workspace/documents/buffer.rs) 持有当前草稿、已保存快照和外部冲突，统一处理保存、磁盘同步和删除。[workspace/documents.rs](src/workspace/documents.rs) 的 `read_workspace_document`、`save_workspace_document` 和 `save_open_buffers` 分别负责工作区路径投影与供外部操作复用的批量保存生命周期。编辑保存与 AI 批注正文写入复用磁盘版本校验。编辑面板和阅读面板是同一文档的不同视图。 |
+| 文档与草稿 | 文档保存于原路径。[DocumentBuffer](src/workspace/documents/buffer.rs) 持有当前草稿、已保存快照和外部冲突，统一处理保存、磁盘同步和删除。[workspace/documents.rs](src/workspace/documents.rs) 统一项目文档和独立文件的版本化读写。前台与 AI 编译共用 [批量保存](src/workspace/documents/save_batch.rs)：先刷新草稿，前台按顺序保存并在首次失败时停止，AI 编译在任何写入前拒绝已知冲突或删除。Markdown 批注通过文档模块取得草稿快照并在提交时复核，保存成功同时提交共享正文和磁盘版本。数据库和知识库通过文档模块取得仍有对应文件的未保存草稿；删除后的草稿保留给编辑与退出提示，但不进入查询。 |
 | 知识画布与反链 | 打开的画布以共享文档缓冲为准，关闭的画布以磁盘上的 `.canvas` 文件为准。文件采用 JSON Canvas 格式，Folio 扩展保存 `parentId`、视图模式、自由视图坐标和文档锚点等状态。SQLite 的 `canvas_links` 与 `markdown_links` 分别从已保存的画布和 Markdown 链接派生，Workspace 在打开项目、保存、重命名/移动、监测到外部改动和删除时同步反链并自动重构 Markdown 引用路径。项目及默认空间使用 `.folio/metadata.sqlite3`，独立文件使用应用数据目录的 `loose-metadata.sqlite3`。 |
 | 空间、标签页和设置 | 默认空间 `~/.Folio`、已登记项目和独立文件分别保存导航状态。`projects.json`、`workspace-sessions.json` 与 `preferences.json` 在 Folio 数据目录，默认 `%APPDATA%\folio-gpui`，可通过 `FOLIO_USER_DATA` 指定。打开的面板和文件树可从配置与磁盘重建。 |
 | 文件标签与批注 | 标签以 SQLite 数据库为准，项目及默认空间使用 `.folio/metadata.sqlite3`，独立文件使用应用数据目录的 `loose-metadata.sqlite3`。Markdown 批注保存在文件旁的 `.folio/annotations.json`，内联高亮写入正文。PDF 的荧光与批注保存在同目录的 `.folio/pdf-marks.json`，可独立修改和删除。 |
@@ -84,7 +84,7 @@ flowchart LR
 
 - **Markdown** 从同一文档布局生成编辑视图与导出绘制操作。影响布局、字体或 Markdown 节点的改动要检查屏幕和 PDF 两条路径。更新公式或 Callout 扩展时，也检查 AI 文本和批注定位的消费者。在 [markdown/pdf.rs](src/markdown/pdf.rs) 修改分页、字形嵌入或绘制操作转换。
 - **原生知识画布** 由 [canvas/export.rs](src/canvas/export.rs) 从画布模型生成 SVG，再按目标格式输出 SVG、PNG 或 PDF。[canvas/routing.rs](src/canvas/routing.rs) 用画布坐标为屏幕绘制、命中检测和导出计算连线。改动节点可见性或连线几何时，检查这三个入口。
-- **图片与 Draw.io** 复用 [svg/](src/svg/) 的预处理和字体，各自保有导出尺寸、选区和错误策略。Draw.io 文件协议在 [drawio/file.rs](src/drawio/file.rs)，当前画布和导出在 [drawio/mod.rs](src/drawio/mod.rs)。Draw.io 的 AI 工具页面侧逻辑位于 vendored [Draw.io App.js](resources/drawio/js/diagramly/App.js) 的应用初始化和画布生命周期中。
+- **图片与 Draw.io** 复用 [svg/](src/svg/) 的预处理和字体，各自保有导出尺寸、选区和错误策略。Draw.io 文件协议在 [drawio/file.rs](src/drawio/file.rs)，当前画布和导出在 [drawio/mod.rs](src/drawio/mod.rs)。`files::is_drawio` 用于视图分类，包含 `.drawio.svg`；直接读写原生 XML 的工具用 `files::is_drawio_xml`，不把原生 XML 写进 SVG 容器。Draw.io 的 AI 工具页面侧逻辑位于 vendored [Draw.io App.js](resources/drawio/js/diagramly/App.js) 的应用初始化和画布生命周期中。
 - **维护 vendored 资源** 优先在已有生命周期或 API 边界修复，记录 Rust vendor 补丁到 [vendor/FOLIO-PATCHES.md](vendor/FOLIO-PATCHES.md)。[install-drawio.ps1](scripts/install-drawio.ps1) 会重新解包整个 Draw.io 目录。升级时把 Folio 的本地集成迁到新版源码，再验证离线打开、选区、编辑与导出。
 
 ### 新增或修改 AI 工具
@@ -111,14 +111,15 @@ cargo test --locked --bin folio-gpui-prototype annotations::tests
 cargo test --locked --test fold_callouts
 cargo test --locked --bin folio-gpui-prototype appearance_tests
 cargo test --locked --bin folio-gpui-prototype char_count_tests
-cargo test --locked --bin folio-gpui-prototype workspace::documents::buffer
+cargo test --locked --bin folio-gpui-prototype workspace::documents::
+cargo test --locked --bin folio-gpui-prototype drawio::file::tests
 cargo test --locked --bin folio-gpui-prototype canvas
 node --test resources/pi-host/test/canvas-tools.test.mjs
 node --test resources/pi-host/test/database-tools.test.mjs
 node --test resources/pi-host/test/drawio-plugin.test.mjs
 ```
 
-构建前置条件和打包命令见 [README](README.md#构建与运行)。涉及 WebView、文件选区或 PDF 的改动，自动化通过后用独立的 `FOLIO_USER_DATA` 和临时文件走一次相关桌面入口。安装包或编译缓存属于本地生成产物，源码提交只包含运行所需资源、依赖清单和可复用的验证样例。
+构建前置条件和打包命令见 [README](README.md#构建与运行)。共享文档保存、批注写回和大纲交互可用 [桌面验收步骤与样例](docs/DOCUMENT_LIFECYCLE_ACCEPTANCE.md) 复验。涉及 WebView、文件选区或 PDF 的改动，自动化通过后用独立的 `FOLIO_USER_DATA` 和临时文件走一次相关桌面入口。安装包或编译缓存属于本地生成产物，源码提交只包含运行所需资源、依赖清单和可复用的验证样例。
 
 ## 核心代码维护顺序
 

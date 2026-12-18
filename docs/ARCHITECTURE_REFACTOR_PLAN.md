@@ -57,8 +57,11 @@
 - `files::is_tex` 增加了大小写不敏感的 TeX 源文件行为契约测试，防止编译入口重新各自解释扩展名。
 - `Project::root_path` 已替代主要调用方从 `folder` 字段构造路径。需要磁盘规范路径的 Workspace 场景统一调用 `canonical_project_root`。
 - `DocumentBuffer::apply_save` 已成为文档保存状态转移入口，行为测试覆盖草稿、撤销、外部修改、删除和原子保存结果。
-- 编译前的 Markdown 草稿刷新、冲突预检和脏文档保存已归位到 `workspace/documents.rs::save_open_buffers`，编译工具只负责协议错误映射和后台任务调度。
+- 前台与编译工具共享 `workspace/documents/save_batch.rs` 的保存流程，保留顺序保存与整批预检两种业务策略，并用真实磁盘文件验证冲突不覆盖外部内容、预检不会提前写入。编译工具只负责协议错误映射和任务调度。
+- Markdown 批注创建与删除共享快照、草稿复核和正文写回入口。成功写入更新共享正文和版本；测试约束再次保存不丢失替换、旧草稿不能提交。数据库与知识库共享实时草稿投影，不把已删除文件重新带入查询。
+- Draw.io 区分视图分类与原生 XML 读写，恢复 `.drawio.svg` 不能被 XML 工具创建或覆盖的约束。
+- Markdown 查找替换实现已归入窗格子模块；移除了与编辑器模块测试重复的纯模型撤销往返用例，保留覆盖更具体编辑行为的测试。
 - 标签和数据库属性更新已复用 `read_workspace_document` 与 `save_workspace_document`，不再各自复制项目相对路径与独立文件的读写分支。
 - 数据库 Workspace 生命周期协调代码已归位到 `workspace/database.rs`，数据库 Workspace 工具已归位到 `workspace/tools/database.rs`，删除了对应的 `#[path]` 隐式模块边界。
 
-下一批继续审计最大模块内部的跨层访问，优先处理 Workspace 工具对文档保存生命周期的重复编排，以及能够抽出稳定状态契约的 Markdown、文件树和数据库视图逻辑。每次拆分先迁移调用方，再删除旧实现，并补充能约束真实状态转移的行为测试。
+下一批优先处理阻塞全量验证的 GPUI API 迁移，以及文件树搬移和数据库视图中仍泄露的状态。每次拆分先迁移调用方，再删除旧实现，并补充能约束真实状态转移的行为测试。文档保存阶段的[桌面验收步骤与样例](DOCUMENT_LIFECYCLE_ACCEPTANCE.md)已准备，尚未完成手工验收。
