@@ -31,7 +31,7 @@ use crate::markdown::{MarkdownEvent, MarkdownPane};
 use crate::pdf::{PdfPane, PdfPaneEvent};
 use crate::rag::SearchHit;
 use crate::web_view::{HtmlPane, HtmlPaneEvent};
-use crate::ui::SPACING;
+use crate::ui::{RADIUS, SPACING};
 use gpui_kit::component::input::{
     BufferPoint, EditorState, InputEvent, RangeDecoration, RangeDecorationCollection, RangeDecorationStyle,
     RopeExt,
@@ -2809,7 +2809,7 @@ impl Workspace {
                             .with_size(px(16.))
                             .w(px(26.))
                             .h(px(26.))
-                            .rounded(px(6.))
+                            .rounded(RADIUS.chip)
                             .when(outline_open, |b| b.bg(gpui_kit::rgb(palette.selection)))
                             .icon(crate::ui::icon(IconName::ListTree).size(px(15.)))
                             .tooltip(if outline_open {
@@ -2838,7 +2838,7 @@ impl Workspace {
                     .with_size(px(16.))
                     .w(px(26.))
                     .h(px(26.))
-                    .rounded(px(6.))
+                    .rounded(RADIUS.chip)
                     .when(outline_open, |b| b.bg(gpui_kit::rgb(palette.selection)))
                     .icon(crate::ui::icon(IconName::ListTree).size(px(15.)))
                     .tooltip(if outline_open {
@@ -2917,7 +2917,7 @@ impl Workspace {
             .max_w(relative(0.68))
             .min_w_0()
             .px(SPACING.inset)
-            .rounded(px(6.))
+            .rounded(RADIUS.chip)
             .flex()
             .items_center()
             .gap(SPACING.inline)

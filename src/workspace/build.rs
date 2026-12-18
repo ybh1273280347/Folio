@@ -3,7 +3,7 @@
 mod log;
 
 use crate::{build::{BuildResult, BuildStatus, compiler}, markdown::MarkdownPane, pdf::PdfPane};
-use crate::ui::SPACING;
+use crate::ui::{RADIUS, SPACING};
 use gpui_kit::{
     AnyElement, App, Context, Entity, IntoElement, ParentElement,
     StatefulInteractiveElement, Styled, Window, assets::IconName, div, px,
@@ -328,7 +328,7 @@ impl Workspace {
             div()
                 .h(px(crate::ui::TAB_HEIGHT))
                 .px(SPACING.inset)
-                .rounded(px(6.))
+                .rounded(RADIUS.chip)
                 .flex()
                 .items_center()
                 .gap(SPACING.inline)

@@ -6,7 +6,7 @@ use crate::{
     model::{Engine, Project, WorkspaceLocation},
     storage,
 };
-use folio_ui::{DropdownSearchField, SPACING};
+use folio_ui::{DropdownSearchField, RADIUS, SPACING};
 use gpui_kit::{
     assets::IconName, base::StyledExt, component::{input::{InputEvent, InputState}},
     prelude::FluentBuilder, *,
@@ -800,7 +800,7 @@ impl Workspace {
                         div()
                             .id(btn_id)
                             .size(px(18.))
-                            .rounded(px(4.))
+                            .rounded(RADIUS.chip)
                             .flex_shrink_0()
                             .flex()
                             .items_center()
@@ -815,7 +815,7 @@ impl Workspace {
                         .w_full()
                         .h(px(row_height))
                         .px(SPACING.inline)
-                        .rounded(px(6.))
+                        .rounded(RADIUS.control)
                         .flex()
                         .items_center()
                         .justify_between()
@@ -949,7 +949,7 @@ impl Workspace {
                             .w_full()
                             .h(px((ui_font + 12.0).max(28.0)))
                             .px(SPACING.inline_tight)
-                            .rounded(px(6.))
+                            .rounded(RADIUS.control)
                             .flex()
                             .items_center()
                             .gap(SPACING.inline)

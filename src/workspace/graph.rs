@@ -3,7 +3,7 @@
 
 use super::{Workspace, panels::RightPanelView};
 use crate::files::{self, FileKind, ProjectFile};
-use crate::ui::SPACING;
+use crate::ui::{RADIUS, SPACING};
 use gpui_kit::{assets::IconName, base::StyledExt, prelude::FluentBuilder, *};
 use std::path::Path;
 use crate::graph::{GraphPane, GraphPaneEvent, model::GraphSnapshot};
@@ -477,7 +477,7 @@ impl Workspace {
                                 .id("local-graph-hop-1")
                                 .h(px(22.))
                                 .px(SPACING.inset_compact)
-                                .rounded(px(5.))
+                                .rounded(RADIUS.chip)
                                 .flex()
                                 .items_center()
                                 .cursor_pointer()
@@ -501,7 +501,7 @@ impl Workspace {
                                 .id("local-graph-hop-2")
                                 .h(px(22.))
                                 .px(SPACING.inset_compact)
-                                .rounded(px(5.))
+                                .rounded(RADIUS.chip)
                                 .flex()
                                 .items_center()
                                 .cursor_pointer()
