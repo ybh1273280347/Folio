@@ -32,6 +32,12 @@ use gpui_kit::component::input::{
 use notify::{RecommendedWatcher, RecursiveMode, Watcher};
 use std::sync::mpsc;
 
+pub(super) enum SaveOpenBuffersError {
+    Blocked(String),
+    Conflict(String),
+    Failed { path: String, error: io::Error },
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 enum PaneRole {
     Tab,
@@ -1618,6 +1624,31 @@ impl Workspace {
             }
         }
     }
+
+    pub(super) fn save_open_buffers(
+        &mut self,
+        cx: &mut Context<Self>,
+    ) -> Result<(), SaveOpenBuffersError> {
+        self.flush_all_markdown_panes(cx);
+        let mut dirty_paths = Vec::new();
+        for (path, buffer) in self.documents.open_buffers() {
+            if buffer.is_deleted() || buffer.conflict().is_some() {
+                return Err(SaveOpenBuffersError::Blocked(path.to_owned()));
+            }
+            if buffer.is_dirty() {
+                dirty_paths.push(path.to_owned());
+            }
+        }
+        for path in dirty_paths {
+            match self.save_file(&path, false, cx) {
+                Ok(true) => {}
+                Ok(false) => return Err(SaveOpenBuffersError::Conflict(path)),
+                Err(error) => return Err(SaveOpenBuffersError::Failed { path, error }),
+            }
+        }
+        Ok(())
+    }
+
     /// Publish a prepared Markdown replacement only after the disk revision matches.
     /// Update both editable views immediately without changing tabs or keyboard focus.
     pub(super) fn save_markdown_snapshot(
