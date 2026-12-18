@@ -80,7 +80,14 @@ fn quoted_markdown(body: &InputContent) -> (SharedString, Arc<[String]>) {
         markdown.push_str(&body.text()[cursor..range.start]);
         let start = markdown.len();
         markdown.push('[');
+        // A citation token is one atomic composer item. Preserve its visible
+        // spaces while preventing the Markdown link label from being split
+        // across two lines by the text shaper.
         for ch in span.token().label().chars() {
+            if ch.is_whitespace() {
+                markdown.push('\u{00a0}');
+                continue;
+            }
             if ch.is_ascii_punctuation() {
                 markdown.push('\\');
             }
