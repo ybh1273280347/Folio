@@ -1304,16 +1304,16 @@ impl PdfPane {
                                                 })),
                                             )
                                             .child(
-                                                ui::control_sized(
+                                                ui::control_sized_with_hover(
                                                     ("pdf-ann-del", idx),
                                                     IconName::Trash,
                                                     22.,
                                                     12.,
+                                                    move |s| {
+                                                        s.bg(palette.danger_surface())
+                                                            .text_color(gpui_kit::rgb(palette.danger))
+                                                    },
                                                 )
-                                                .hover(move |s| {
-                                                    s.bg(palette.danger_surface())
-                                                        .text_color(gpui_kit::rgb(palette.danger))
-                                                })
                                                 .tooltip(|window, cx| {
                                                     ui::tooltip(
                                                         crate::i18n::media::PDF_DELETE_NOTE.get(),

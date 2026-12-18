@@ -1203,16 +1203,16 @@ impl Render for MarkdownPane {
                                                 })),
                                             )
                                             .child(
-                                                crate::ui::control_sized(
+                                                crate::ui::control_sized_with_hover(
                                                     SharedString::from(format!("del-ann-{id}")),
                                                     IconName::Trash,
                                                     22.,
                                                     12.,
+                                                    move |s| {
+                                                        s.bg(palette.danger_surface())
+                                                            .text_color(gpui_kit::rgb(palette.danger))
+                                                    },
                                                 )
-                                                .hover(move |s| {
-                                                    s.bg(palette.danger_surface())
-                                                        .text_color(gpui_kit::rgb(palette.danger))
-                                                })
                                                 .on_mouse_down(MouseButton::Left, |_, _, cx| {
                                                     cx.stop_propagation()
                                                 })
