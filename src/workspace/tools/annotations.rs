@@ -64,7 +64,7 @@ impl Workspace {
             return Err(Failure::new("invalid_request", crate::i18n::tags::ERR_ANN_UNKNOWN_ACTION.get()));
         }
         annotations::validate_create(&params)?;
-        let snapshot = if path.extension().is_some_and(|e| e.eq_ignore_ascii_case("md")) {
+        let snapshot = if files::is_markdown(&path.to_string_lossy()) {
             self.flush_all_markdown_panes(cx);
             if let Some((_, buffer)) = self.documents.open_buffer_at(&path) {
                 if buffer.conflict().is_some() || buffer.is_deleted() {

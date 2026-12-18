@@ -122,11 +122,7 @@ fn validate_relative_path(raw: &str) -> Result<PathBuf, Failure> {
             "路径必须是当前项目内的相对路径。",
         ));
     }
-    if path
-        .extension()
-        .and_then(|extension| extension.to_str())
-        .is_none_or(|extension| !extension.eq_ignore_ascii_case("drawio"))
-    {
+    if !crate::files::is_drawio(path) {
         return Err(Failure::new(
             "unsupported_format",
             "AI Draw.io 工具首期只支持 .drawio 文件。",

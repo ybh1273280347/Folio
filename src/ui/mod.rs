@@ -1399,10 +1399,7 @@ fn file_type_icon(filename: &str) -> Option<(&'static str, u32)> {
         return Some(("file_types/settings.svg", 0x64748b));
     }
 
-    let ext = std::path::Path::new(filename)
-        .extension()
-        .and_then(|ext| ext.to_str())?;
-    ext.eq_ignore_ascii_case("md")
+    crate::files::is_markdown(filename)
         .then_some(("file_types/book.svg", 0x4f6bed))
 }
 

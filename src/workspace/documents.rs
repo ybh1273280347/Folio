@@ -2023,9 +2023,7 @@ impl Workspace {
         }
         let changed = std::mem::take(&mut self.documents.document_watch.paths);
         let mut changed_link_sources: BTreeSet<_> = changed.iter()
-            .filter(|path| path.extension().and_then(|ext| ext.to_str()).is_some_and(|ext| {
-                ext.eq_ignore_ascii_case("md") || ext.eq_ignore_ascii_case("canvas")
-            }))
+            .filter(|path| files::is_markdown(&path.to_string_lossy()) || files::is_canvas(&path.to_string_lossy()))
             .map(|path| {
                 if let Some(root) = &root {
                     path.strip_prefix(root)
