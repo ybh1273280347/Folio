@@ -1,5 +1,5 @@
 use super::{DocumentBuffer, SaveOutcome};
-use crate::files::DiskDocument;
+use crate::files::{self, DiskDocument};
 
 #[test]
 fn undo_before_pending_text_is_published_clears_dirty() {
@@ -51,4 +51,29 @@ fn save_outcome_updates_revision_or_conflict_atomically() {
     assert_eq!(buffer.saved().revision, "r3");
     assert!(buffer.conflict().is_none());
     assert!(!buffer.is_dirty());
+}
+
+#[test]
+fn saved_replacement_becomes_the_shared_text_and_next_save_base() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("note.md");
+    std::fs::write(&path, "original").unwrap();
+    let mut buffer = DocumentBuffer::from_disk(files::read_document_at(&path).unwrap());
+    buffer.set_text("draft".into());
+
+    // An annotation can save a replacement derived from a draft rather than the draft itself.
+    let saved = files::save_document_at(&path, "draft with mark", &buffer.saved().revision)
+        .unwrap()
+        .unwrap();
+    assert!(buffer.apply_save(SaveOutcome::Saved(saved)));
+    assert_eq!(buffer.text(), "draft with mark");
+    assert_eq!(buffer.char_count(), 13);
+    assert_eq!(buffer.saved().revision, files::read_document_at(&path).unwrap().revision);
+    assert!(!buffer.is_dirty());
+
+    // Another pane saving immediately must not write the stale pre-annotation text back.
+    assert!(files::save_document_at(&path, buffer.text(), &buffer.saved().revision)
+        .unwrap()
+        .is_ok());
+    assert_eq!(std::fs::read_to_string(path).unwrap(), "draft with mark");
 }

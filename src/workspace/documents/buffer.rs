@@ -69,21 +69,14 @@ impl DocumentBuffer {
     }
 
     pub(super) fn replace_from_disk(&mut self, document: DiskDocument) {
-        self.char_count = nonspace_char_count(&document.text);
-        self.text = document.text.clone();
-        self.mark_saved(document);
-    }
-
-    /// Commit the file revision after writing the current draft.
-    pub(super) fn mark_saved(&mut self, document: DiskDocument) {
+        if self.text != document.text {
+            self.char_count = nonspace_char_count(&document.text);
+            self.text.clone_from(&document.text);
+        }
         self.saved = document;
         self.conflict = None;
         self.deleted = false;
         self.dirty = false;
-    }
-
-    pub(super) fn mark_conflict(&mut self, disk: DiskDocument) {
-        self.conflict = Some(disk);
     }
 
     /// Apply the result of an optimistic disk write. This is the only state
@@ -91,11 +84,11 @@ impl DocumentBuffer {
     pub(super) fn apply_save(&mut self, outcome: SaveOutcome) -> bool {
         match outcome {
             SaveOutcome::Saved(document) => {
-                self.mark_saved(document);
+                self.replace_from_disk(document);
                 true
             }
             SaveOutcome::Conflict(disk) => {
-                self.mark_conflict(disk);
+                self.conflict = Some(disk);
                 false
             }
         }
@@ -112,7 +105,7 @@ impl DocumentBuffer {
             return false;
         }
         if self.is_dirty() {
-            self.mark_conflict(disk);
+            self.conflict = Some(disk);
             return false;
         }
         self.replace_from_disk(disk);
