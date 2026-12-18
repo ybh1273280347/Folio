@@ -56,6 +56,7 @@
 - 文件格式入口已统一到 `files`，PDF、Markdown、Canvas、Base、Draw.io 和 TeX 的高扇出调用方已迁移。TeX 的项目登记、主文件选择、前台编译、批量编译和工具参数校验统一调用 `files::is_tex`。
 - `Project::root_path` 已替代主要调用方从 `folder` 字段构造路径。需要磁盘规范路径的 Workspace 场景统一调用 `canonical_project_root`。
 - `DocumentBuffer::apply_save` 已成为文档保存状态转移入口，行为测试覆盖草稿、撤销、外部修改、删除和原子保存结果。
+- 编译前的 Markdown 草稿刷新、冲突预检和脏文档保存已归位到 `workspace/documents.rs::save_open_buffers`，编译工具只负责协议错误映射和后台任务调度。
 - 数据库 Workspace 生命周期协调代码已归位到 `workspace/database.rs`，数据库 Workspace 工具已归位到 `workspace/tools/database.rs`，删除了对应的 `#[path]` 隐式模块边界。
 
 下一批继续审计最大模块内部的跨层访问，优先处理 Workspace 工具对文档保存生命周期的重复编排，以及能够抽出稳定状态契约的 Markdown、文件树和数据库视图逻辑。每次拆分先迁移调用方，再删除旧实现，并补充能约束真实状态转移的行为测试。
