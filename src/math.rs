@@ -4,8 +4,9 @@ use crate::{
     math_layout::MathLayout,
     model::{AppSettings, MathFont},
 };
+use folio_ui::StickyId;
 use gpui_kit::{
-    base::{ScrollableMask, Scrollbar, ScrollbarMode},
+    base::ScrollableMask,
     component::text::{
         InlineElement, InlineRenderContext, MarkdownNode, MarkdownParseContext, MarkdownPlugin,
     },
@@ -659,6 +660,28 @@ fn scrollable_display_formula(
         .use_keyed_state(scroll_key, cx, |_, _| ScrollHandle::new())
         .read(cx)
         .clone();
+    let sticky = folio_ui::current_sticky_viewport();
+    let sticky_id = StickyId((1u64 << 63) | scroll_key.1);
+    if let Some(sticky) = sticky.as_ref() {
+        sticky.register_handle(sticky_id, scroll.clone());
+    }
+    let bounds_recorder = sticky.as_ref().map(|sticky| {
+        let sticky = sticky.clone();
+        canvas(
+            move |bounds, _, _| sticky.set_bounds(sticky_id, bounds),
+            |_, _, _, _| {},
+        )
+        .absolute()
+        .inset_0()
+    });
+    let local_scrollbar = if sticky.is_some() {
+        None
+    } else {
+        Some(
+            crate::ui::scrollbar_horizontal(&scroll)
+                .id(("md-formula-scrollbar", scroll_key.1)),
+        )
+    };
     div()
         .id(container_id)
         .relative()
@@ -678,15 +701,8 @@ fn scrollable_display_formula(
         // Only horizontal gestures belong to the formula. Vertical wheel
         // events continue through to the document/conversation scroller.
         .child(ScrollableMask::new(Axis::Horizontal, &scroll))
-        .child(
-            Scrollbar::horizontal(&scroll)
-                .mode(ScrollbarMode::Always)
-                .styles(|styles| {
-                    styles
-                        .track(|track| track.width(px(8.)))
-                        .thumb(|thumb| thumb.width(px(3.)).inset(px(2.)))
-                }),
-        )
+        .children(bounds_recorder)
+        .when_some(local_scrollbar, |view, bar| view.child(bar))
         .into_any_element()
 }
 

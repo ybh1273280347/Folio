@@ -12,9 +12,10 @@ use gpui::{
     ParentElement as _, Pixels, ScrollHandle, StatefulInteractiveElement as _, Styled as _,
     TextAlign, Window, canvas, div, px, size,
 };
+use folio_ui::{Scrollbar as FolioScrollbar, ScrollbarTheme, StickyId};
 use gpui_kit::{
     base::{
-        ScrollableMask, Scrollbar, ScrollbarMode, Theme,
+        ScrollableMask, Theme,
         text::{
             MarkdownExtensions, MarkdownNode,
             editor_host::{BlockNode, FlowPosition},
@@ -294,6 +295,20 @@ pub(crate) fn render_live(
         .use_keyed_state(("html-table-scroll", key), cx, |_, _| ScrollHandle::new())
         .read(cx)
         .clone();
+    let sticky = folio_ui::current_sticky_viewport();
+    let registered_sticky = sticky.is_some() && table.table_id.is_some();
+    if let (Some(sticky), Some(id)) = (sticky.as_ref(), table.table_id) {
+        sticky.register_handle(StickyId(id.as_u64()), scroll.clone());
+    }
+    let local_scrollbar = if registered_sticky || window.is_vector_capture() {
+        None
+    } else {
+        Some(
+            FolioScrollbar::horizontal(&scroll)
+                .id(("html-table-scrollbar", key))
+                .theme(ScrollbarTheme::from_base_theme(cx)),
+        )
+    };
     let measured = table.table_id.zip(layouts.cloned());
     if let Some((id, layouts)) = &measured {
         layouts.lock().expect("HTML table geometry").insert(
@@ -366,15 +381,7 @@ pub(crate) fn render_live(
                 .child(grid),
         )
         .child(ScrollableMask::new(Axis::Horizontal, &scroll).id(("html-table-mask", key)))
-        .child(
-            Scrollbar::horizontal(&scroll)
-                .mode(ScrollbarMode::Always)
-                .styles(|styles| {
-                    styles
-                        .track(|track| track.width(px(8.)))
-                        .thumb(|thumb| thumb.width(px(3.)).inset(px(2.)))
-                }),
-        )
+        .when_some(local_scrollbar, |view, bar| view.child(bar))
 }
 
 /// The PDF layout runs before the window enters vector paint capture.

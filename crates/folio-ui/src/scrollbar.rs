@@ -125,6 +125,7 @@ struct StickyState {
     bounds: HashMap<StickyId, Bounds<Pixels>>,
     active: Option<ActiveSticky>,
     last_viewport_offset: Point<Pixels>,
+    viewport_moved: bool,
 }
 
 /// Per-frame registry shared by a vertical scroll viewport and the wide blocks
@@ -145,6 +146,7 @@ impl StickyViewport {
                 bounds: HashMap::new(),
                 active: None,
                 last_viewport_offset,
+                viewport_moved: false,
             })),
         }
     }
@@ -233,22 +235,18 @@ impl StickyViewport {
             }
         }
         inner.active = best.map(|(_, candidate)| candidate);
-        inner.last_viewport_offset = viewport_offset;
+        if viewport_offset != inner.last_viewport_offset {
+            inner.last_viewport_offset = viewport_offset;
+            inner.viewport_moved = true;
+        }
     }
 
     pub fn active(&self) -> Option<ActiveSticky> {
         self.inner.borrow().active.clone()
     }
 
-    fn viewport_offset_changed(&self) -> bool {
-        let mut inner = self.inner.borrow_mut();
-        let offset = inner.viewport.offset();
-        if offset != inner.last_viewport_offset {
-            inner.last_viewport_offset = offset;
-            true
-        } else {
-            false
-        }
+    fn take_viewport_moved(&self) -> bool {
+        std::mem::take(&mut self.inner.borrow_mut().viewport_moved)
     }
 }
 
@@ -357,11 +355,7 @@ impl Scrollbar {
     }
 
     fn track_width(&self) -> Pixels {
-        px(if self.variant == ScrollbarVariant::Popover {
-            POPOVER_CHANNEL
-        } else {
-            HIT_ZONE
-        })
+        px(HIT_ZONE)
     }
 }
 
@@ -492,11 +486,10 @@ impl Element for Scrollbar {
             )
         };
 
-        let current_offset = handle.offset();
         let viewport_activity_changed = self
             .sticky
             .as_ref()
-            .is_some_and(|sticky| sticky.viewport_offset_changed());
+            .is_some_and(|sticky| sticky.take_viewport_moved());
         let pointer = window.mouse_position();
         let hovered = hit_zone.contains(&pointer);
 
@@ -521,6 +514,7 @@ impl Element for Scrollbar {
                 false
             }
         };
+        let current_offset = handle.offset();
 
         let mut inner = state.get();
         if !inner.initialized {

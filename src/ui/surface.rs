@@ -33,11 +33,13 @@ pub fn scrollbar_theme() -> ScrollbarTheme {
 }
 
 /// Shared overlay vertical scrollbar driven by the active `Palette`.
+#[track_caller]
 pub fn scrollbar_vertical(handle: &ScrollHandle) -> Scrollbar {
     Scrollbar::vertical(handle).theme(scrollbar_theme())
 }
 
 /// Vertical scrollbar for menus and popovers: 10 px inner channel, centered thumb.
+#[track_caller]
 pub fn scrollbar_vertical_popover(handle: &ScrollHandle) -> Scrollbar {
     Scrollbar::vertical(handle)
         .theme(scrollbar_theme())
@@ -45,6 +47,7 @@ pub fn scrollbar_vertical_popover(handle: &ScrollHandle) -> Scrollbar {
 }
 
 /// Shared overlay horizontal scrollbar driven by the active `Palette`.
+#[track_caller]
 pub fn scrollbar_horizontal(handle: &ScrollHandle) -> Scrollbar {
     Scrollbar::horizontal(handle).theme(scrollbar_theme())
 }
@@ -64,6 +67,7 @@ pub fn tooltip(text: impl Into<SharedString>, window: &mut Window, cx: &mut App)
 
 /// Wraps a scrollable element with the shared overlay scrollbar. The caller
 /// keeps ownership of the actual `overflow_*_scroll` + `track_scroll`.
+#[track_caller]
 pub fn scroll_with_bar(
     content: impl IntoElement,
     handle: &ScrollHandle,

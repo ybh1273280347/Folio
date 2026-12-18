@@ -32,6 +32,7 @@ crates/folio-ui/
 └── src/
     ├── lib.rs
     ├── dropdown_search.rs
+    ├── scrollbar.rs
     └── selection_indicator.rs
 ```
 
@@ -40,6 +41,21 @@ crates/folio-ui/
 | `SharedSelectionIndicator` | `src/selection_indicator.rs` | 在多个标签、选项或行之间复用并滑动同一个选中背景 |
 | `DropdownSearch` | `src/dropdown_search.rs` | 包装 `gpui-kit::Select`，统一可搜索下拉弹层的搜索框 |
 | `DropdownSearchField` | `src/dropdown_search.rs` | 供自管筛选和结果列表的弹层复用搜索框外壳 |
+| `Scrollbar` / `StickyViewport` | `src/scrollbar.rs` | 共享叠放滚动条与宽内容吸底横向条 |
+
+## 共享叠放滚动条
+
+`folio_ui::Scrollbar` 挂在不占布局宽度的 `16px` 边缘热区上，只负责拖动、轨道点击翻页与绘制；滚轮、键盘、焦点与选区仍由 GPUI 原生滚动容器处理。
+
+- 静止：`4px` 宽，距边缘与轨道两端 `3px`，`rounded_full`，ink `35%`。
+- 悬停热区：`8px` 宽，ink `50%`，并显示 `8px` 宽、ink `6%` 的轨道。
+- 拖拽：`8px` 宽，ink `60%`；宽度/透明度过渡约 `150ms`。
+- 默认隐藏，滚动后显示并在 `800ms` 后以 `200ms` 淡出；悬停或拖拽保持可见。
+- 滑块长度最小 `32px`、最大轨道 `40%`，长度变化按 `1 - e^(-14 * dt)` 缓动；轨道点击平滑翻页约 `90%` 视口（`260ms`）。
+- `.popover()` 使用 `10px` 通道并把滑块居中，供菜单/弹层使用；外层内容需预留通道内边距。
+- `ScrollbarTheme` 取当前主题的 ink 与 background；宽块悬浮时使用不透明实心滑块并绘制 `2px` 背景色 ring。
+- `Scrollbar::sticky_horizontal(&StickyViewport)` 由 `StickyViewport::finish_frame` 选出当前视口中可见面积最大的横向溢出宽块，仅在活动候选存在时绘制一条吸底条；`StickyViewport::enter()` / `current_sticky_viewport()` 上下文让表格、HTML 表格与公式渲染器注册各自 `ScrollHandle` 与 bounds。
+- 仅在可见性、宽度/透明度、长度或翻页动画运行时调用 `request_animation_frame`，静止隐藏时不空转重绘。
 
 ## 共享选中指示器
 
@@ -137,7 +153,7 @@ DropdownSearchField::new(&self.option_search_input)
 
 - `folio-ui` 可以依赖 `gpui` 与 `gpui-kit`，但不得反向依赖主应用模块、Workspace 或具体文档视图。
 - `vendor/gpui-pdf` 通过相对路径依赖 `folio-ui`，因此这里不能引入会依赖 `gpui-pdf` 的循环依赖。
-- `vendor/gpui-kit-markdown-editor` 保持仅依赖 `gpui-kit` 公开宿主层，不反向依赖 `folio-ui`。代码块语言选择器直接消费同一个 `gpui_kit::component::select::dropdown_search_input_style`，避免视觉规格分叉。
+- `vendor/gpui-kit-markdown-editor` 保持仅依赖 `gpui-kit` 公开宿主层与 `folio-ui` 共享控件（不反向依赖主应用模块/Workspace）。代码块语言选择器直接消费同一个 `gpui_kit::component::select::dropdown_search_input_style`，宽表格横向条复用 `folio_ui::Scrollbar` / `StickyViewport`。
 - 主应用已有统一出口 `src/ui/mod.rs`；文档或面板需要复用共享控件时，优先通过该出口或直接使用 `folio_ui` 的公开类型。
 
 ## 扩展新组件
