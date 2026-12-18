@@ -1,6 +1,6 @@
 //! Project-scoped tab ownership. Conversation entities stay alive while their tasks run off screen.
 use super::*;
-use crate::ui::SPACING;
+use crate::ui::{RADIUS, SPACING};
 use folio_ui::DropdownSearchField;
 use gpui_kit::base::Selectable;
 use gpui_kit::component::Sizable;
@@ -875,7 +875,7 @@ impl AiPane {
             .h(px(34.))
             .flex_shrink_0()
             .px(SPACING.inset)
-            .rounded(px(7.))
+            .rounded(RADIUS.control)
             .flex()
             .items_center()
             .gap(SPACING.inline)
@@ -943,7 +943,7 @@ impl AiPane {
                             div()
                                 .id(SharedString::from(format!("pin-{id}")))
                                 .size(px(22.))
-                                .rounded(px(5.))
+                                .rounded(RADIUS.chip)
                                 .flex()
                                 .items_center()
                                 .justify_center()
@@ -972,7 +972,7 @@ impl AiPane {
                             div()
                                 .id(SharedString::from(format!("rename-{id}")))
                                 .size(px(22.))
-                                .rounded(px(5.))
+                                .rounded(RADIUS.chip)
                                 .flex()
                                 .items_center()
                                 .justify_center()
@@ -998,7 +998,7 @@ impl AiPane {
                             div()
                                 .id(SharedString::from(format!("delete-{id}")))
                                 .size(px(22.))
-                                .rounded(px(5.))
+                                .rounded(RADIUS.chip)
                                 .flex()
                                 .items_center()
                                 .justify_center()
@@ -1028,7 +1028,8 @@ impl AiPane {
         const RECENT_LIMIT: usize = 5;
         const ROW_H: f32 = 34.;
         let row_gap = f32::from(SPACING.inline_tight);
-        let list_pad = 2.0 * f32::from(SPACING.inset_compact);
+        // 4px list padding keeps inner rows concentric with the 12px popover: 12 - 4 = 8.
+        let list_pad = 2.0 * f32::from(SPACING.inline_tight);
 
         let palette = active_palette();
         let ui_font = crate::ui::sans_font(&self.settings.ai_font);
@@ -1117,7 +1118,7 @@ impl AiPane {
 
         let page_content: AnyElement = if !self.history_expanded {
             div()
-                .p(SPACING.inset_compact)
+                .p(SPACING.inline_tight)
                 .flex()
                 .flex_col()
                 .gap(SPACING.inline_tight)
@@ -1139,7 +1140,7 @@ impl AiPane {
                                     .id("ai-history-more")
                                     .h(px(ROW_H))
                                     .px(SPACING.inset)
-                                    .rounded(px(7.))
+                                    .rounded(RADIUS.control)
                                     .flex()
                                     .items_center()
                                     .gap(SPACING.inline)
@@ -1208,7 +1209,7 @@ impl AiPane {
                                 .flex_1()
                                 .h(px(30.))
                                 .px(SPACING.inset_compact)
-                                .rounded(px(6.))
+                                .rounded(RADIUS.control)
                                 .flex()
                                 .items_center()
                                 .gap(SPACING.inline)

@@ -19,7 +19,7 @@ use gpui_kit::{
     prelude::FluentBuilder, px, *,
 };
 
-use crate::{theme::color as rgb, ui::SPACING};
+use crate::{theme::color as rgb, ui::{RADIUS, SPACING}};
 use super::viewport::{self, WHEEL_ZOOM_STEP, ZoomMode};
 
 const MUTED: u32 = 0x787774;
@@ -561,7 +561,7 @@ impl Render for ImagePane {
                 .right(SPACING.inset)
                 .h(px(28.))
                 .px(SPACING.inset_compact)
-                .rounded(px(8.))
+                .rounded(RADIUS.control)
                 .bg(gpui_kit::rgb(palette.surface))
                 .border_1()
                 .border_color(gpui_kit::rgb(palette.border))
@@ -579,6 +579,7 @@ impl Render for ImagePane {
                         .with_size(px(14.))
                         .h(px(22.))
                         .w(px(22.))
+                        .rounded(RADIUS.chip)
                         .icon(crate::ui::icon(IconName::Minus))
                         .tooltip(crate::i18n::media::IMG_TOOLTIP_ZOOM_OUT)
                         .on_click(cx.listener(|pane, _, _, cx| {
@@ -590,7 +591,7 @@ impl Render for ImagePane {
                         .id("image-zoom-fit")
                         .px(SPACING.inset_compact)
                         .h(px(22.))
-                        .rounded(px(4.))
+                        .rounded(RADIUS.chip)
                         .flex()
                         .items_center()
                         .cursor_pointer()
@@ -613,6 +614,7 @@ impl Render for ImagePane {
                         .with_size(px(14.))
                         .h(px(22.))
                         .w(px(22.))
+                        .rounded(RADIUS.chip)
                         .icon(crate::ui::icon(IconName::Plus))
                         .tooltip(crate::i18n::media::IMG_TOOLTIP_ZOOM_IN)
                         .on_click(cx.listener(|pane, _, _, cx| {
@@ -625,7 +627,7 @@ impl Render for ImagePane {
                         .id("image-zoom-actual")
                         .px(SPACING.inset_compact)
                         .h(px(22.))
-                        .rounded(px(4.))
+                        .rounded(RADIUS.chip)
                         .flex()
                         .items_center()
                         .text_xs()
@@ -664,7 +666,7 @@ impl Render for ImagePane {
                     .gap(SPACING.inline)
                     .px(SPACING.inset)
                     .py(SPACING.stack_tight)
-                    .rounded(px(6.))
+                    .rounded(RADIUS.card)
                     .bg(rgb(0xfffbeb).opacity(0.95))
                     .border_1()
                     .border_color(rgb(0xfde68a))

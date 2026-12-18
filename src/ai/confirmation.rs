@@ -1,7 +1,7 @@
 //! Inline receipts for executed tag tools and the shared surface used by AI confirmations.
 use super::*;
 use crate::tags::agent::{FileTagDelta, TagConfirmation};
-use crate::ui::SPACING;
+use crate::ui::{RADIUS, SPACING};
 
 #[derive(Clone, Debug)]
 pub(super) enum ConfirmationContent {
@@ -49,7 +49,7 @@ impl TagApproval {
 
 pub(super) fn conversation_surface(palette: Palette) -> Div {
     div()
-        .rounded(px(16.))
+        .rounded(RADIUS.card)
         .border_1()
         .border_color(subtle_border(palette.border))
         .bg(gpui_kit::rgb(palette.surface))
@@ -262,7 +262,7 @@ impl ChatPane {
                     .min_h(px(24.))
                     .px(SPACING.inset_compact)
                     .py(SPACING.inline_tight)
-                    .rounded(px(6.))
+                    .rounded(RADIUS.chip)
                     .flex()
                     .items_center()
                     .gap(SPACING.inline)
@@ -425,7 +425,7 @@ impl ChatPane {
                     .min_h(px(24.))
                     .px(SPACING.inset_compact)
                     .py(SPACING.inline_tight)
-                    .rounded(px(6.))
+                    .rounded(RADIUS.chip)
                     .flex()
                     .items_center()
                     .min_w_0()

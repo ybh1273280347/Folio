@@ -1,7 +1,7 @@
 //! Feature hub actions, filtering and rendering.
 use crate::i18n::right_panel as rp;
 use crate::theme::Palette;
-use crate::ui::SPACING;
+use crate::ui::{RADIUS, SPACING};
 use gpui_kit::{
     assets::IconName,
     base::StyledExt,
@@ -306,7 +306,7 @@ pub(crate) fn render_hub(
                 .min_w_0()
                 .h(px(92.))
                 .p(SPACING.inset_surface)
-                .rounded(px(12.))
+                .rounded(RADIUS.card)
                 .bg(card_bg)
                 .border_1()
                 .border_color(card_border)
@@ -446,7 +446,7 @@ pub(crate) fn render_hub(
                     .id(SharedString::from(format!("right-hub-item-{idx}")))
                     .h(px(34.))
                     .px(SPACING.inset)
-                    .rounded(px(8.))
+                    .rounded(RADIUS.control)
                     .flex()
                     .items_center()
                     .justify_between()
@@ -604,7 +604,7 @@ pub(crate) fn render_hub(
                                                 .id(id)
                                                 .h(px(32.))
                                                 .px(SPACING.inset)
-                                                .rounded(px(8.))
+                                                .rounded(RADIUS.control)
                                                 .flex()
                                                 .items_center()
                                                 .justify_between()

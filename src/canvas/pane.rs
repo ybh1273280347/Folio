@@ -22,7 +22,7 @@ use crate::{
     i18n::canvas as i18n_canvas,
     math::{MathDisplaySize, MathReady, MathRenderer},
     theme::palette as active_palette,
-    ui::{FolioDropdownMenuExt, FolioMenuItem, SPACING},
+    ui::{FolioDropdownMenuExt, FolioMenuItem, RADIUS, SPACING},
 };
 use gpui::{
     ClipboardItem, CursorStyle, EventEmitter, FocusHandle, Focusable, KeyBinding, KeyDownEvent,
@@ -115,7 +115,7 @@ impl Render for CanvasExcerptDragView {
             .w(px(230.))
             .px(SPACING.inset)
             .py(SPACING.stack_tight)
-            .rounded(px(10.))
+            .rounded(RADIUS.card)
             .bg(palette.elevated_surface())
             .border_1()
             .border_color(accent)
@@ -1778,7 +1778,7 @@ impl CanvasPane {
                 .flex()
                 .items_center()
                 .justify_center()
-                .rounded(px(6.))
+                .rounded(RADIUS.chip)
                 .cursor_pointer()
                 .text_color(color)
                 .hover(move |s| {
@@ -1825,7 +1825,7 @@ impl CanvasPane {
             .border_color(hairline_border)
             .shadow(ambient_shadow)
             .text_color(gpui_kit::rgb(palette.text))
-            .rounded(px(14.))
+            .rounded(RADIUS.card)
             .overflow_hidden()
             .flex()
             .flex_col()
@@ -2512,7 +2512,7 @@ impl CanvasPane {
                     .bottom(px(-3.0))
                     .w(px(9.0))
                     .h(px(9.0))
-                    .rounded(px(2.0))
+                    .rounded(RADIUS.chip)
                     .bg(gpui_kit::rgb(if selected {
                         palette.accent
                     } else {
@@ -2928,7 +2928,7 @@ impl Render for CanvasPane {
                     .left(SPACING.inset)
                     .px(SPACING.inset)
                     .py(SPACING.stack_tight)
-                    .rounded(px(6.))
+                    .rounded(RADIUS.card)
                     .bg(gpui_kit::rgb(0xfff1f0))
                     .border_1()
                     .border_color(gpui_kit::rgb(palette.danger))
@@ -2945,7 +2945,7 @@ impl Render for CanvasPane {
                     .left(SPACING.inset)
                     .px(SPACING.inset)
                     .py(SPACING.inline_tight)
-                    .rounded(px(6.))
+                    .rounded(RADIUS.card)
                     .bg(gpui_kit::rgb(0xfff1f0))
                     .border_1()
                     .border_color(gpui_kit::rgb(palette.danger))
@@ -3015,9 +3015,10 @@ impl Render for CanvasPane {
                 div()
                     .flex()
                     .items_center()
-                    .gap(px(2.))
-                    .p(px(2.))
-                    .rounded(px(6.))
+                    .gap(SPACING.inline_tight)
+                    // 4px track padding keeps inner options concentric: 8 - 4 = 4.
+                    .p(SPACING.inline_tight)
+                    .rounded(RADIUS.control)
                     .bg(gpui_kit::rgb(palette.surface))
                     .border_1()
                     .border_color(gpui_kit::rgb(palette.border))
@@ -3026,7 +3027,7 @@ impl Render for CanvasPane {
                             .id("canvas-mode-freeform")
                             .h(px(21.))
                             .px(SPACING.inset_compact)
-                            .rounded(px(4.))
+                            .rounded(RADIUS.chip)
                             .flex()
                             .items_center()
                             .gap(SPACING.inline_tight)
@@ -3054,7 +3055,7 @@ impl Render for CanvasPane {
                             .id("canvas-mode-tree-h")
                             .h(px(21.))
                             .px(SPACING.inset_compact)
-                            .rounded(px(4.))
+                            .rounded(RADIUS.chip)
                             .flex()
                             .items_center()
                             .gap(SPACING.inline_tight)
@@ -3083,7 +3084,7 @@ impl Render for CanvasPane {
                             .id("canvas-mode-tree-v")
                             .h(px(21.))
                             .px(SPACING.inset_compact)
-                            .rounded(px(4.))
+                            .rounded(RADIUS.chip)
                             .flex()
                             .items_center()
                             .gap(SPACING.inline_tight)
@@ -3384,7 +3385,7 @@ impl Render for CanvasPane {
                 .id("canvas-color-popover")
                 .h(px(32.))
                 .px(SPACING.inset_compact)
-                .rounded(px(8.))
+                .rounded(RADIUS.control)
                 .bg(gpui_kit::rgb(palette.surface))
                 .border_1()
                 .border_color(gpui_kit::rgb(palette.border))
@@ -3399,6 +3400,7 @@ impl Render for CanvasPane {
                         .compact()
                         .h(px(20.))
                         .px(SPACING.inset_compact)
+                        .rounded(RADIUS.chip)
                         .label(i18n_canvas::COLOR_CLEAR.get())
                         .on_click(cx.listener(|pane, _, _, cx| {
                             pane.set_selection_color(None, cx);
@@ -3450,7 +3452,7 @@ impl Render for CanvasPane {
                 .id("canvas-edge-toolbar")
                 .h(px(28.))
                 .px(SPACING.inset_compact)
-                .rounded(px(7.))
+                .rounded(RADIUS.control)
                 .bg(gpui_kit::rgb(palette.surface))
                 .border_1()
                 .border_color(gpui_kit::rgb(palette.accent))
@@ -3465,6 +3467,7 @@ impl Render for CanvasPane {
                         .compact()
                         .h(px(20.))
                         .px(SPACING.inset_compact)
+                        .rounded(RADIUS.chip)
                         .icon(crate::ui::icon(IconName::Link))
                         .label(if is_ref {
                             i18n_canvas::EDGE_TO_SOLID.get()
@@ -3487,6 +3490,7 @@ impl Render for CanvasPane {
                         .compact()
                         .h(px(20.))
                         .w(px(22.))
+                        .rounded(RADIUS.chip)
                         .icon(crate::ui::icon(IconName::Replace))
                         .tooltip(i18n_canvas::TOOLTIP_EDGE_REVERSE)
                         .on_click(cx.listener(|pane, _, _, cx| {
@@ -3499,6 +3503,7 @@ impl Render for CanvasPane {
                         .compact()
                         .h(px(20.))
                         .w(px(22.))
+                        .rounded(RADIUS.chip)
                         .when(self.color_picker_open, |b| b.bg(gpui_kit::rgb(palette.selection)))
                         .icon(crate::ui::icon(IconName::Palette))
                         .tooltip(i18n_canvas::TOOLTIP_COLOR_PICKER)
@@ -3513,6 +3518,7 @@ impl Render for CanvasPane {
                         .compact()
                         .h(px(20.))
                         .w(px(22.))
+                        .rounded(RADIUS.chip)
                         .icon(crate::ui::icon(IconName::Trash))
                         .tooltip(i18n_canvas::TOOLTIP_EDGE_DELETE)
                         .on_click(cx.listener(|pane, _, _, cx| {
@@ -3541,7 +3547,7 @@ impl Render for CanvasPane {
                 .right(SPACING.inset)
                 .h(px(28.))
                 .px(SPACING.inset_compact)
-                .rounded(px(8.))
+                .rounded(RADIUS.control)
                 .bg(gpui_kit::rgb(palette.surface))
                 .border_1()
                 .border_color(gpui_kit::rgb(palette.border))
@@ -3557,6 +3563,7 @@ impl Render for CanvasPane {
                         .with_size(px(14.))
                         .h(px(22.))
                         .w(px(22.))
+                        .rounded(RADIUS.chip)
                         .icon(crate::ui::icon(IconName::Minus))
                         .tooltip(i18n_canvas::TOOLTIP_ZOOM_OUT)
                         .on_click(cx.listener(|pane, _, _, cx| {
@@ -3571,7 +3578,7 @@ impl Render for CanvasPane {
                         .id("canvas-zoom-fit")
                         .px(SPACING.inset_compact)
                         .h(px(22.))
-                        .rounded(px(4.))
+                        .rounded(RADIUS.chip)
                         .flex()
                         .items_center()
                         .cursor_pointer()
@@ -3593,6 +3600,7 @@ impl Render for CanvasPane {
                         .with_size(px(14.))
                         .h(px(22.))
                         .w(px(22.))
+                        .rounded(RADIUS.chip)
                         .icon(crate::ui::icon(IconName::Plus))
                         .tooltip(i18n_canvas::TOOLTIP_ZOOM_IN)
                         .on_click(cx.listener(|pane, _, _, cx| {
@@ -3607,7 +3615,7 @@ impl Render for CanvasPane {
                         .id("canvas-zoom-100")
                         .px(SPACING.inset_compact)
                         .h(px(22.))
-                        .rounded(px(4.))
+                        .rounded(RADIUS.chip)
                         .flex()
                         .items_center()
                         .text_xs()
@@ -3668,7 +3676,7 @@ fn canvas_excerpt_markdown_style(
         .with_code_block(
             StyleRefinement::default()
                 .text_size(px((body_f * 0.9).max(8.0)))
-                .rounded(px(6.))
+                .rounded(RADIUS.control)
                 .bg(code_bg),
         )
         .with_table(crate::ui::markdown_table_style())

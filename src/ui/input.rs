@@ -1,6 +1,6 @@
 //! Unified Folio input shells wrapping `gpui-component` input/textarea kernels
 //! without leaking upstream default chrome.
-use super::SPACING;
+use super::{RADIUS, SPACING};
 use gpui_kit::{
     assets::IconName,
     component::{
@@ -13,11 +13,11 @@ use gpui_kit::{
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum FieldSize {
-    /// `22px` height, `5px` radius, `11px` text — for inline row renaming.
+    /// `22px` height, `4px` (`RADIUS.chip`) radius, `11px` text — for inline row renaming.
     Tiny,
-    /// `28px` height, `6px` radius, `12px` text — for popovers and sidebars.
+    /// `28px` height, `4px` (`RADIUS.chip`) radius, `12px` text — for popovers and sidebars.
     Compact,
-    /// `32px` height, `8px` radius, `12.5px` text — for modals and preferences.
+    /// `32px` height, `8px` (`RADIUS.control`) radius, `12.5px` text — for modals and preferences.
     Regular,
 }
 
@@ -76,9 +76,9 @@ impl RenderOnce for TextField {
         let palette = crate::theme::palette();
         let focused = self.state.focus_handle(cx).is_focused(window);
         let (height, pad_x, radius, default_text_size) = match self.size {
-            FieldSize::Tiny => (px(22.), SPACING.inset_compact, px(5.), px(11.)),
-            FieldSize::Compact => (px(28.), SPACING.inset_compact, px(6.), px(12.)),
-            FieldSize::Regular => (px(32.), SPACING.inset, px(8.), px(12.5)),
+            FieldSize::Tiny => (px(22.), SPACING.inset_compact, RADIUS.chip, px(11.)),
+            FieldSize::Compact => (px(28.), SPACING.inset_compact, RADIUS.chip, px(12.)),
+            FieldSize::Regular => (px(32.), SPACING.inset, RADIUS.control, px(12.5)),
         };
         let bg = if self.surface_bg {
             gpui_kit::rgb(palette.surface)
@@ -162,9 +162,9 @@ impl RenderOnce for SearchField {
         let focused = self.state.focus_handle(cx).is_focused(window);
         let has_query = !self.state.read(cx).value().is_empty();
         let (height, pad_x, radius, default_text_size) = match self.size {
-            FieldSize::Tiny => (px(22.), SPACING.inset_compact, px(5.), px(11.)),
-            FieldSize::Compact => (px(28.), SPACING.inset_compact, px(6.), px(12.)),
-            FieldSize::Regular => (px(32.), SPACING.inset, px(8.), px(12.5)),
+            FieldSize::Tiny => (px(22.), SPACING.inset_compact, RADIUS.chip, px(11.)),
+            FieldSize::Compact => (px(28.), SPACING.inset_compact, RADIUS.chip, px(12.)),
+            FieldSize::Regular => (px(32.), SPACING.inset, RADIUS.control, px(12.5)),
         };
         let bg = if self.surface_bg {
             gpui_kit::rgb(palette.surface)
@@ -291,13 +291,13 @@ impl RenderOnce for TextAreaField {
         super::focus_halo_shell(
             focused,
             palette.accent_alpha(0.16),
-            px(10.),
+            RADIUS.control + px(2.),
             div()
                 .w_full()
                 .when_some(self.height, |d, h| d.h(h))
                 .px(SPACING.inset)
                 .py(SPACING.stack_tight)
-                .rounded(px(8.))
+                .rounded(RADIUS.control)
                 .bg(bg)
                 .border_1()
                 .border_color(border)

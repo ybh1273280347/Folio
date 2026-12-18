@@ -25,7 +25,7 @@ use crate::mermaid::{MermaidEvent, MermaidRenderer};
 use crate::model::{AppSettings, ToolExecutionView};
 use crate::terminal::{DraggedFolder, DraggedPaths};
 use crate::theme::{Palette, color as theme_color, palette as active_palette};
-use crate::ui::SPACING;
+use crate::ui::{RADIUS, SPACING};
 use confirmation::{ApprovalState, ConfirmationContent, TagApproval};
 use diff::{DiffLine, EditPatch, FileDiff};
 use gpui::{
@@ -1927,7 +1927,7 @@ impl Render for ChatPane {
                                     stream.child(
                                         div()
                                             .p(SPACING.inset)
-                                            .rounded(px(10.))
+                                            .rounded(RADIUS.card)
                                             .bg(gpui_kit::rgb(palette.surface))
                                             .border_1()
                                             .border_color(gpui_kit::rgb(palette.danger))
@@ -1997,7 +1997,7 @@ impl Render for ChatPane {
                                         .overflow_hidden()
                                         .px(SPACING.inset_surface)
                                         .py(SPACING.stack_tight)
-                                        .rounded(px(14.))
+                                        .rounded(RADIUS.card)
                                         .bg(user_bubble_bg)
                                         .border_1()
                                         .border_color(user_bubble_border)
@@ -2023,7 +2023,7 @@ impl Render for ChatPane {
                                                                 img(im.clone())
                                                                     .w(px(72.))
                                                                     .h(px(72.))
-                                                                    .rounded(px(8.))
+                                                                    .rounded(RADIUS.control)
                                                                     .object_fit(ObjectFit::Cover),
                                                             )
                                                     })),
@@ -2048,7 +2048,7 @@ impl Render for ChatPane {
                                                                     .overflow_hidden()
                                                                     .px(SPACING.inset_compact)
                                                                     .py(SPACING.inline_tight)
-                                                                    .rounded(px(5.))
+                                                                    .rounded(RADIUS.chip)
                                                                     .bg(gpui_kit::rgb(
                                                                         palette.surface,
                                                                     ))
@@ -2091,7 +2091,7 @@ impl Render for ChatPane {
                                                                 div()
                                                                     .px(SPACING.inset_compact)
                                                                     .py(SPACING.inline_tight)
-                                                                    .rounded(px(5.))
+                                                                    .rounded(RADIUS.chip)
                                                                     .bg(gpui_kit::rgb(
                                                                         palette.surface,
                                                                     ))
@@ -2126,7 +2126,7 @@ impl Render for ChatPane {
                                                 div()
                                                     .px(SPACING.inset_compact)
                                                     .py(SPACING.inline_tight)
-                                                    .rounded(px(6.))
+                                                    .rounded(RADIUS.chip)
                                                     .bg(gpui_kit::rgb(palette.surface))
                                                     .border_l_2()
                                                     .border_color(gpui_kit::rgb(palette.accent))
@@ -2281,7 +2281,7 @@ impl Render for ChatPane {
                                         div()
                                             .px(SPACING.inset)
                                             .py(SPACING.inline)
-                                            .rounded(px(9.))
+                                            .rounded(RADIUS.card)
                                             .bg(gpui_kit::rgb(palette.surface))
                                             .border_1()
                                             .border_color(if *is_error {
@@ -2322,7 +2322,7 @@ impl Render for ChatPane {
                                                     .bg(gpui_kit::rgb(thumb_bg))
                                                     .width(px(6.))
                                                     .inset(px(1.))
-                                                    .radius(px(4.))
+                                                    .radius(px(999.))
                                                     .min_length(px(24.))
                                             })
                                             .thumb_hover(move |style| {
@@ -2330,14 +2330,14 @@ impl Render for ChatPane {
                                                     .bg(gpui_kit::rgb(thumb_hover))
                                                     .width(px(6.))
                                                     .inset(px(1.))
-                                                    .radius(px(4.))
+                                                    .radius(px(999.))
                                             })
                                             .thumb_active(move |style| {
                                                 style
                                                     .bg(gpui_kit::rgb(thumb_active))
                                                     .width(px(6.))
                                                     .inset(px(1.))
-                                                    .radius(px(4.))
+                                                    .radius(px(999.))
                                             })
                                     }),
                             ),
@@ -2407,7 +2407,7 @@ impl Render for ChatPane {
                         .mx(SPACING.stack)
                         .mb(SPACING.inline_tight)
                         .p(SPACING.inset_compact)
-                        .rounded(px(9.))
+                        .rounded(RADIUS.card)
                         .bg(gpui_kit::rgb(palette.surface))
                         .border_1()
                         .border_color(subtle_border(palette.border))
@@ -2462,7 +2462,7 @@ impl Render for ChatPane {
                 let viewport = window.viewport_size();
                 let card = div()
                     .relative()
-                    .rounded(px(12.))
+                    .rounded(RADIUS.card)
                     .overflow_hidden()
                     .border_1()
                     .border_color(palette.card_border())
@@ -2773,7 +2773,7 @@ fn render_process_header(
         .px(SPACING.inset_compact)
         .py(SPACING.inline_tight)
         .min_h(px(24.))
-        .rounded(px(6.))
+        .rounded(RADIUS.chip)
         .flex()
         .items_center()
         .gap(SPACING.inline)
@@ -2847,7 +2847,7 @@ fn render_command_detail_row(
         .px(SPACING.inset_compact)
         .py(SPACING.inline_tight)
         .min_h(px(24.))
-        .rounded(px(6.))
+        .rounded(RADIUS.chip)
         .flex()
         .items_center()
         .justify_between()
@@ -2925,7 +2925,7 @@ fn render_file_edit_row(
         .px(SPACING.inset_compact)
         .py(SPACING.inline_tight)
         .min_h(px(24.))
-        .rounded(px(6.))
+        .rounded(RADIUS.chip)
         .flex()
         .items_center()
         .justify_between()
@@ -3037,7 +3037,7 @@ impl RenderOnce for DiffPatchView {
         div()
             .id(self.id)
             .min_w_0()
-            .rounded(px(6.))
+            .rounded(RADIUS.control)
             .overflow_hidden()
             .when(height > px(280.), |el| el.on_scroll(|_, _, cx| cx.stop_propagation()))
             .child(

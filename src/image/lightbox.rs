@@ -27,7 +27,7 @@ use super::{
     viewer::decode_static_raster_bgra,
     viewport::{self, WHEEL_ZOOM_STEP, ZoomMode},
 };
-use crate::ui::SPACING;
+use crate::ui::{RADIUS, SPACING};
 
 const ZOOM_STEP: f32 = 1.25;
 const FIT_PADDING: f32 = 96.0;
@@ -605,7 +605,7 @@ impl Render for ImageLightbox {
                             div()
                                 .px(SPACING.inset_surface)
                                 .py(SPACING.stack_tight)
-                                .rounded(px(8.))
+                                .rounded(RADIUS.card)
                                 .bg(crate::theme::color(palette.surface))
                                 .border_1()
                                 .border_color(crate::theme::color(palette.border))
@@ -629,7 +629,7 @@ impl Render for ImageLightbox {
                                 .max_w(px(480.))
                                 .px(SPACING.inset_surface)
                                 .py(SPACING.stack)
-                                .rounded(px(8.))
+                                .rounded(RADIUS.card)
                                 .bg(crate::theme::color(palette.surface))
                                 .border_1()
                                 .border_color(crate::theme::color(palette.border))
@@ -674,7 +674,7 @@ impl Render for ImageLightbox {
                     .w(px(card_w))
                     .h(px(card_h))
                     .p(px(pad))
-                    .rounded(px(10.))
+                    .rounded(RADIUS.card)
                     .bg(card_bg)
                     .border_1()
                     .border_color(crate::theme::color(palette.border))
@@ -712,7 +712,7 @@ impl Render for ImageLightbox {
                     .top(px(top))
                     .w(px(drawn_w))
                     .h(px(drawn_h))
-                    .rounded(px(6.))
+                    .rounded(RADIUS.chip)
                     .overflow_hidden()
                     .bg(crate::theme::color(0xffffff))
                     .shadow(palette.modal_shadow())
@@ -738,7 +738,7 @@ impl Render for ImageLightbox {
                 .absolute()
                 .top(SPACING.inset_surface)
                 .right(SPACING.inset_surface)
-                .rounded(px(8.))
+                .rounded(RADIUS.control)
                 .bg(crate::theme::color(palette.surface))
                 .border_1()
                 .border_color(crate::theme::color(palette.border))
@@ -769,7 +769,7 @@ impl Render for ImageLightbox {
                 .right(SPACING.inset_surface)
                 .h(px(30.))
                 .px(SPACING.inset_compact)
-                .rounded(px(8.))
+                .rounded(RADIUS.control)
                 .bg(crate::theme::color(palette.surface))
                 .border_1()
                 .border_color(crate::theme::color(palette.border))
@@ -788,6 +788,7 @@ impl Render for ImageLightbox {
                         .with_size(px(14.))
                         .h(px(22.))
                         .w(px(22.))
+                        .rounded(RADIUS.chip)
                         .icon(crate::ui::icon(IconName::Minus))
                         .tooltip(crate::i18n::media::IMG_TOOLTIP_ZOOM_OUT)
                         .on_click(cx.listener(|view, _, _, cx| {
@@ -799,7 +800,7 @@ impl Render for ImageLightbox {
                         .id("lightbox-zoom-fit")
                         .px(SPACING.inset_compact)
                         .h(px(22.))
-                        .rounded(px(4.))
+                        .rounded(RADIUS.chip)
                         .flex()
                         .items_center()
                         .cursor_pointer()
@@ -822,6 +823,7 @@ impl Render for ImageLightbox {
                         .with_size(px(14.))
                         .h(px(22.))
                         .w(px(22.))
+                        .rounded(RADIUS.chip)
                         .icon(crate::ui::icon(IconName::Plus))
                         .tooltip(crate::i18n::media::IMG_TOOLTIP_ZOOM_IN)
                         .on_click(cx.listener(|view, _, _, cx| {
@@ -839,7 +841,7 @@ impl Render for ImageLightbox {
                         .id("lightbox-zoom-actual")
                         .px(SPACING.inset_compact)
                         .h(px(22.))
-                        .rounded(px(4.))
+                        .rounded(RADIUS.chip)
                         .flex()
                         .items_center()
                         .text_xs()

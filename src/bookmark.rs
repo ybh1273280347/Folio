@@ -29,7 +29,7 @@ use sha2::{Digest, Sha256};
 
 use crate::http::{self, RequestOptions};
 use crate::theme::color as rgb;
-use crate::ui::SPACING;
+use crate::ui::{RADIUS, SPACING};
 
 const MAX_HTML_BYTES: usize = 256 * 1024;
 const MAX_IMAGE_BYTES: usize = 5 * 1024 * 1024;
@@ -1474,7 +1474,7 @@ impl BookmarkRenderer {
             img(path)
                 .w(px(16.))
                 .h(px(16.))
-                .rounded(px(3.))
+                .rounded(RADIUS.chip)
                 .object_fit(ObjectFit::Contain)
                 .flex_shrink_0()
                 .into_any_element()
@@ -1576,7 +1576,7 @@ impl BookmarkRenderer {
                     img(path)
                         .w_full()
                         .h_full()
-                        .rounded(px(4.))
+                        .rounded(RADIUS.chip)
                         .object_fit(ObjectFit::Contain),
                 )
         });
@@ -1594,7 +1594,7 @@ impl BookmarkRenderer {
                 .gap(SPACING.inline_tight)
                 .px(SPACING.inline_tight)
                 .py(SPACING.inline_tight)
-                .rounded(px(6.))
+                .rounded(RADIUS.chip)
                 .bg(rgb(palette.surface).opacity(0.92))
                 .border_1()
                 .border_color(palette.card_border())
@@ -1653,7 +1653,7 @@ impl BookmarkRenderer {
             .w_full()
             .min_h(card_height)
             .max_h(px(124.))
-            .rounded(px(8.))
+            .rounded(RADIUS.card)
             .border_1()
             .border_color(palette.card_border())
             .bg(rgb(palette.surface))

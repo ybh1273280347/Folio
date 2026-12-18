@@ -1,6 +1,6 @@
 use super::*;
 use crate::markdown::links::{MarkdownLinkTarget, classify_markdown_link};
-use crate::ui::SPACING;
+use crate::ui::{RADIUS, SPACING};
 use gpui_kit::base::text::TextView;
 use std::time::{Duration, SystemTime};
 
@@ -723,7 +723,7 @@ impl MarkdownPane {
                 .flex()
                 .items_center()
                 .justify_center()
-                .rounded(px(6.))
+                .rounded(RADIUS.chip)
                 .cursor_pointer()
                 .text_color(color)
                 .hover(move |s| {
@@ -905,7 +905,7 @@ impl MarkdownPane {
                         pane.set_link_card_hovered(*hovered, cx);
                     }))
                     .w(card_w)
-                    .rounded(px(14.))
+                    .rounded(RADIUS.card)
                     .overflow_hidden()
                     .flex()
                     .flex_col()
@@ -1101,7 +1101,7 @@ impl MarkdownPane {
                         pane.set_link_card_hovered(*hovered, cx);
                     }))
                     .w(card_w)
-                    .rounded(px(10.))
+                    .rounded(RADIUS.card)
                     .overflow_hidden()
                     .flex()
                     .flex_col()
@@ -1357,7 +1357,7 @@ impl MarkdownPane {
                             .id("md-link-edit-remove")
                             .px(SPACING.inset_compact)
                             .py(SPACING.inline_tight)
-                            .rounded(px(6.))
+                            .rounded(RADIUS.chip)
                             .cursor_pointer()
                             .text_xs()
                             .text_color(gpui_kit::rgb(palette.muted))

@@ -42,7 +42,7 @@ use crate::{
     markdown::frontmatter::FrontMatterValue,
     tags::Tag,
     theme::palette as active_palette,
-    ui::{popover_enter, SPACING},
+    ui::{RADIUS, popover_enter, SPACING},
 };
 
 #[derive(Clone, Copy, Debug)]
@@ -294,7 +294,7 @@ impl Render for DatabaseRowDragPreview {
                         .h(px(24.))
                         .px(SPACING.inset_compact)
                         .max_w(px(240.))
-                        .rounded(px(7.))
+                        .rounded(RADIUS.control)
                         .border_1()
                         .border_color(palette.paper_border())
                         .bg(palette.paper_surface())
@@ -328,7 +328,7 @@ impl Render for DatabaseRowDragPreview {
                             chip.child(
                                 div()
                                     .flex_shrink_0()
-                                    .rounded(px(8.))
+                                    .rounded(RADIUS.chip)
                                     .px(SPACING.inline_tight)
                                     .bg(gpui_kit::rgb(palette.text).opacity(0.07))
                                     .text_color(gpui_kit::rgb(palette.muted))
@@ -342,7 +342,7 @@ impl Render for DatabaseRowDragPreview {
                             .max_w(px(160.))
                             .text_ellipsis()
                             .px(SPACING.inset_compact)
-                            .rounded(px(4.))
+                            .rounded(RADIUS.chip)
                             .bg(palette.paper_surface())
                             .border_1()
                             .border_color(if is_danger {
@@ -2476,7 +2476,7 @@ impl Render for DatabasePane {
                     div()
                         .max_w(px(520.))
                         .p(SPACING.inset_surface)
-                        .rounded(px(10.))
+                        .rounded(RADIUS.card)
                         .bg(header_surface)
                         .border_1()
                         .border_color(palette.card_border())
@@ -2526,7 +2526,7 @@ impl Render for DatabasePane {
                     .id("save-instant-base")
                     .h(px(26.))
                     .px(SPACING.inset)
-                    .rounded(px(6.))
+                    .rounded(RADIUS.control)
                     .bg(palette.paper_surface())
                     .border_1()
                     .border_color(palette.paper_border())
@@ -2580,7 +2580,7 @@ impl Render for DatabasePane {
                         div()
                             .size(px(28.))
                             .flex_shrink_0()
-                            .rounded(px(7.))
+                            .rounded(RADIUS.chip)
                             .bg(palette.accent_alpha(0.11))
                             .flex()
                             .items_center()
@@ -2672,7 +2672,7 @@ impl Render for DatabasePane {
                 .relative()
                 .h(px(26.))
                 .px(SPACING.inset_compact)
-                .rounded(px(6.))
+                .rounded(RADIUS.control)
                 .flex()
                 .items_center()
                 .gap(SPACING.inline)
@@ -2734,7 +2734,7 @@ impl Render for DatabasePane {
                     } else {
                         SPACING.inset
                     })
-                    .rounded(px(6.))
+                    .rounded(RADIUS.control)
                     .bg(palette.accent_alpha(0.11))
                     .border_1()
                     .border_color(palette.accent_alpha(0.18))
@@ -2768,7 +2768,7 @@ impl Render for DatabasePane {
                                 .id("db-btn-clear-quick-filters")
                                 .h(px(24.))
                                 .px(SPACING.inset_compact)
-                                .rounded(px(6.))
+                                .rounded(RADIUS.chip)
                                 .bg(palette.accent_alpha(0.11))
                                 .flex()
                                 .items_center()
@@ -2842,7 +2842,7 @@ impl Render for DatabasePane {
                         div()
                             .id("db-btn-search")
                             .size(px(26.))
-                            .rounded(px(6.))
+                            .rounded(RADIUS.chip)
                             .flex()
                             .items_center()
                             .justify_center()
@@ -2897,7 +2897,7 @@ impl Render for DatabasePane {
                 .child(
                     div()
                         .id("db-batch-bar")
-                        .rounded(px(10.))
+                        .rounded(RADIUS.card)
                         .bg(palette.paper_surface())
                         .border_1()
                         .border_color(palette.paper_border())
@@ -2927,7 +2927,7 @@ impl Render for DatabasePane {
                                 } else {
                                     SPACING.inset
                                 })
-                                .rounded(px(if is_dragging_rows { 8. } else { 6. }))
+                                .rounded(RADIUS.chip)
                                 .bg(if is_dragging_rows {
                                     palette.accent_alpha(0.14)
                                 } else {
@@ -3004,7 +3004,7 @@ impl Render for DatabasePane {
                                 .relative()
                                 .h(px(26.))
                                 .px(SPACING.inset)
-                                .rounded(px(6.))
+                                .rounded(RADIUS.chip)
                                 .border_1()
                                 .border_color(palette.paper_border())
                                 .flex()
@@ -3043,7 +3043,7 @@ impl Render for DatabasePane {
                                 } else {
                                     SPACING.inset
                                 })
-                                .rounded(px(if is_dragging_rows { 8. } else { 6. }))
+                                .rounded(RADIUS.chip)
                                 .flex()
                                 .items_center()
                                 .gap(SPACING.inline)
@@ -3099,7 +3099,7 @@ impl Render for DatabasePane {
                             div()
                                 .id("db-batch-clear")
                                 .size(px(24.))
-                                .rounded(px(6.))
+                                .rounded(RADIUS.chip)
                                 .flex()
                                 .items_center()
                                 .justify_center()

@@ -888,7 +888,7 @@ impl PdfPane {
             div()
                 .id(("pdf-mark-color", index))
                 .size(px(16.))
-                .rounded(px(8.))
+                .rounded_full()
                 .bg(gpui_kit::rgb(*hex))
                 .border_2()
                 .border_color(if selected {
@@ -1188,7 +1188,7 @@ impl PdfPane {
                                 .id(("pdf-drawer-ann-color", id as usize * 10 + sidx))
                                 .w(px(14.))
                                 .h(px(14.))
-                                .rounded(px(7.))
+                                .rounded_full()
                                 .bg(gpui_kit::rgb(*hex))
                                 .border_1()
                                 .border_color(if active {

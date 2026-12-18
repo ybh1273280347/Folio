@@ -4,6 +4,28 @@ use crate::{model::AppSettings, theme::{ColorRole, Palette}, ui};
 use gpui_kit::px;
 
 #[test]
+fn corner_radii_stay_on_the_4px_grid_and_follow_concentric_nesting() {
+    let radius = folio_ui::RADIUS;
+    let px_of = |value: gpui_kit::Pixels| f32::from(value);
+    assert_eq!(px_of(radius.chip), 4.0);
+    assert_eq!(px_of(radius.control), 8.0);
+    assert_eq!(px_of(radius.card), 12.0);
+    assert_eq!(px_of(radius.dialog), 20.0);
+    for token in [radius.chip, radius.control, radius.card, radius.dialog] {
+        let value = px_of(token);
+        assert!(value >= 4.0, "{value}px must not drop below the 4px floor");
+        assert_eq!(value % 4.0, 0.0, "{value}px must sit on the 4px grid");
+    }
+    // r = R - p for the shared concentric pairs used by Folio's chrome.
+    assert_eq!(px_of(radius.card) - 4.0, px_of(radius.control)); // menu list padding 4
+    assert_eq!(px_of(radius.card) - 8.0, px_of(radius.chip)); // card padding 8
+    assert_eq!(px_of(radius.dialog) - 12.0, px_of(radius.control)); // dialog inset 12
+    assert_eq!(px_of(radius.control) - 4.0, px_of(radius.chip)); // segmented track padding 4
+    assert_eq!(ui::MD_BLOCK_RADIUS, radius.control);
+    assert_eq!(ui::PANEL_RADIUS, px_of(radius.card));
+}
+
+#[test]
 fn existing_preferences_keep_the_light_theme_and_their_typography() {
     let settings: AppSettings = serde_json::from_str(
         r#"{"markdownFontSize":22,"blockCodeFont":"Consolas","inlineCodeScale":0.8}"#,

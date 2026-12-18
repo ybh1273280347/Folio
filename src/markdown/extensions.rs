@@ -3,6 +3,7 @@
 use std::sync::Arc;
 
 use crate::math::{MathDisplaySize, MathRenderer};
+use crate::ui::RADIUS;
 use gpui_kit::{
     base::{
         Theme,
@@ -82,7 +83,7 @@ fn fold_surface_renderers() -> FoldSurfaceRenderers {
             let container = div()
                 .relative()
                 .overflow_hidden()
-                .rounded(px(8.))
+                .rounded(RADIUS.control)
                 .border_1()
                 .border_color(border)
                 .bg(card_bg)

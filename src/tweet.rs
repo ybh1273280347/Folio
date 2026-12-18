@@ -25,7 +25,7 @@ use sha2::{Digest, Sha256};
 
 use crate::http::{self, RequestOptions};
 use crate::theme::color as rgb;
-use crate::ui::SPACING;
+use crate::ui::{RADIUS, SPACING};
 
 const MAX_JSON_BYTES: usize = 256 * 1024;
 const MAX_IMAGE_BYTES: usize = 6 * 1024 * 1024;
@@ -1075,7 +1075,7 @@ impl TweetRenderer {
             div()
                 .w_full()
                 .max_h(px(280.))
-                .rounded(px(10.))
+                .rounded(RADIUS.card)
                 .overflow_hidden()
                 .border_1()
                 .border_color(palette.card_border())
@@ -1166,7 +1166,7 @@ impl TweetRenderer {
                                 .gap(SPACING.inline_tight)
                                 .px(SPACING.inset_compact)
                                 .py(SPACING.inline_tight)
-                                .rounded(px(5.))
+                                .rounded(RADIUS.chip)
                                 .cursor_pointer()
                                 .hover(|s| s.bg(rgb(palette.hover)))
                                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
@@ -1204,7 +1204,7 @@ impl TweetRenderer {
                 .gap(SPACING.inline_tight)
                 .px(SPACING.inline_tight)
                 .py(SPACING.inline_tight)
-                .rounded(px(6.))
+                .rounded(RADIUS.chip)
                 .bg(rgb(palette.surface).opacity(0.92))
                 .border_1()
                 .border_color(palette.card_border())
@@ -1256,7 +1256,7 @@ impl TweetRenderer {
                     .w_full()
                     .max_w(px(520.))
                     .p(SPACING.inset_surface)
-                    .rounded(px(12.))
+                    .rounded(RADIUS.card)
                     .border_1()
                     .border_color(palette.card_border())
                     .bg(rgb(palette.surface))

@@ -3,7 +3,7 @@
 use super::{OpenDocument, PaneKey, Workspace};
 use crate::{
     files, markdown::MarkdownPane, model::AppSettings, pdf::PdfPane, theme::color as rgb,
-    ui::{FolioContextMenuExt, FolioDropdownMenuExt, FolioMenuItem, SPACING},
+    ui::{FolioContextMenuExt, FolioDropdownMenuExt, FolioMenuItem, RADIUS, SPACING},
 };
 use crate::workspace::{MUTED, button, panels::RightPanelView};
 use gpui_kit::{
@@ -79,7 +79,7 @@ pub(super) fn markdown_toolbar_actions(
                 .with_size(px(16.))
                 .w(px(26.))
                 .h(px(26.))
-                .rounded(px(6.))
+                .rounded(RADIUS.chip)
                 .when(is_source, |b| b.bg(gpui_kit::rgb(palette.selection)))
                 .icon(crate::ui::icon(IconName::CodeXml).size(px(15.)))
                 .tooltip(if is_source {
@@ -148,7 +148,7 @@ pub(super) fn pdf_toolbar_actions(
             .with_size(px(16.))
             .w(px(26.))
             .h(px(26.))
-            .rounded(px(6.))
+            .rounded(RADIUS.chip)
             .when(ann_open, |b| b.bg(gpui_kit::rgb(palette.selection)))
             .icon(crate::ui::icon(IconName::MessageSquareText).size(px(15.)))
             .tooltip("PDF 批注")
@@ -166,7 +166,7 @@ pub(super) fn pdf_toolbar_actions(
             .with_size(px(16.))
             .w(px(26.))
             .h(px(26.))
-            .rounded(px(6.))
+            .rounded(RADIUS.chip)
             .when(search_open, |b| b.bg(gpui_kit::rgb(palette.selection)))
             .icon(crate::ui::icon(IconName::Search).size(px(15.)))
             .tooltip("查找 (Ctrl+F)")
@@ -234,7 +234,7 @@ impl Workspace {
                             .with_size(px(16.))
                             .w(px(26.))
                             .h(px(26.))
-                            .rounded(px(6.))
+                            .rounded(RADIUS.chip)
                             .when(outline_open, |b| b.bg(gpui_kit::rgb(palette.selection)))
                             .icon(crate::ui::icon(IconName::ListTree).size(px(15.)))
                             .tooltip(if outline_open {
@@ -265,7 +265,7 @@ impl Workspace {
                     .with_size(px(16.))
                     .w(px(26.))
                     .h(px(26.))
-                    .rounded(px(6.))
+                    .rounded(RADIUS.chip)
                     .when(outline_open, |b| b.bg(gpui_kit::rgb(palette.selection)))
                     .icon(crate::ui::icon(IconName::ListTree).size(px(15.)))
                     .tooltip(if outline_open {
@@ -288,7 +288,7 @@ impl Workspace {
                     .with_size(px(16.))
                     .w(px(26.))
                     .h(px(26.))
-                    .rounded(px(6.))
+                    .rounded(RADIUS.chip)
                     .when(self.tab_more_open, |button| {
                         button.bg(gpui_kit::rgb(palette.selection))
                     })
@@ -317,7 +317,7 @@ impl Workspace {
         let selection_layer = indicator_path.clone().map(|selected| {
             tab_selection
                 .layer(selected, gpui_kit::rgb(palette.selection))
-                .radius(px(6.))
+                .radius(RADIUS.chip)
                 .animated(false)
                 .scope(visible_tabs.clone())
         });
@@ -338,7 +338,7 @@ impl Workspace {
                 .when(current, |tab| tab.flex_shrink_0().max_w(relative(0.65)))
                 .h(px(crate::ui::TAB_HEIGHT))
                 .px(SPACING.inset)
-                .rounded(px(6.))
+                .rounded(RADIUS.chip)
                 .flex()
                 .overflow_hidden()
                 .items_center()
@@ -548,7 +548,7 @@ impl Workspace {
                     .with_size(px(14.))
                     .h(px(24.))
                     .px(SPACING.inset_compact)
-                    .rounded(px(6.))
+                    .rounded_full()
                     .text_size(px(12.))
                     .icon(crate::ui::icon(pill_icon).size(px(14.)))
                     .label(format!("{total_backlinks}"))
@@ -631,7 +631,7 @@ impl Workspace {
                     .with_size(px(15.))
                     .w(px(26.))
                     .h(px(24.))
-                    .rounded(px(6.))
+                    .rounded(RADIUS.chip)
                     .when(local_open, |b| b.bg(gpui_kit::rgb(palette.selection)))
                     .icon(crate::ui::icon(IconName::ChartNetwork).size(px(14.)))
                     .tooltip(crate::i18n::graph::TOOLTIP_OPEN_LOCAL_GRAPH.get())
@@ -715,7 +715,7 @@ impl Workspace {
                 .id(SharedString::from(format!("editor-tabs-more-{path}")))
                 .h(px(32.))
                 .px(SPACING.inset)
-                .rounded(px(6.))
+                .rounded(RADIUS.chip)
                 .flex()
                 .items_center()
                 .gap(SPACING.inline)
@@ -969,7 +969,7 @@ impl Workspace {
                             .with_size(px(16.))
                             .w(px(26.))
                             .h(px(26.))
-                            .rounded(px(6.))
+                            .rounded(RADIUS.chip)
                             .bg(gpui_kit::rgb(palette.surface))
                             .border_1()
                             .border_color(gpui_kit::rgb(palette.border))

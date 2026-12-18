@@ -1,7 +1,7 @@
 //! Shared Markdown outline panel: heading sanitization, collapsible tree,
 //! active-section tracking, and smooth left-side docked / narrow-overlay layout.
 use super::{MarkdownPane, OutlineHeading};
-use crate::ui::SPACING;
+use crate::ui::{RADIUS, SPACING};
 use gpui_kit::{
     assets::IconName,
     base::{Scrollbar, ScrollbarMode, StyledExt},
@@ -569,7 +569,7 @@ fn render_panel_body(
                 .gap(SPACING.inline_tight)
                 .py(SPACING.inline_tight)
                 .px(SPACING.inline_tight)
-                .rounded(px(4.))
+                .rounded(RADIUS.chip)
                 .text_size(px(12.))
                 .font_medium()
                 .text_color(colors.header_text)
@@ -656,7 +656,7 @@ fn render_panel_body(
                                     .bg(colors.scroll_thumb)
                                     .width(px(4.))
                                     .inset(px(2.))
-                                    .radius(px(2.))
+                                    .radius(px(999.))
                                     .min_length(px(28.))
                             })
                             .thumb_hover(move |style| {
@@ -664,14 +664,14 @@ fn render_panel_body(
                                     .bg(colors.scroll_thumb_hover)
                                     .width(px(4.))
                                     .inset(px(2.))
-                                    .radius(px(2.))
+                                    .radius(px(999.))
                             })
                             .thumb_active(move |style| {
                                 style
                                     .bg(colors.scroll_thumb_active)
                                     .width(px(4.))
                                     .inset(px(2.))
-                                    .radius(px(2.))
+                                    .radius(px(999.))
                             })
                     }),
             ),
@@ -761,7 +761,7 @@ fn render_nodes(
             .min_w_0()
             .px(px(ROW_PX))
             .py(row_py)
-            .rounded(px(6.))
+            .rounded(RADIUS.chip)
             .cursor_pointer()
             .text_size(font_size)
             .line_height(line_height)
@@ -796,7 +796,7 @@ fn render_nodes(
                             .flex()
                             .items_center()
                             .justify_center()
-                            .rounded(px(4.))
+                            .rounded(RADIUS.chip)
                             .text_color(colors.chevron)
                             .hover(move |s| s.text_color(colors.chevron_hover))
                             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())

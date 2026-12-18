@@ -7,7 +7,7 @@ pub(in crate::workspace) use jobs::RagSyncState;
 use super::RightPanelView;
 use crate::{
     files,
-    ui::{FolioDropdownMenuExt, FolioMenuItem, SharedSelectionIndicator, SPACING},
+    ui::{FolioDropdownMenuExt, FolioMenuItem, RADIUS, SharedSelectionIndicator, SPACING},
     workspace::Workspace,
 };
 use gpui_kit::{
@@ -535,7 +535,7 @@ fn filter_chip(
         .relative()
         .h(px(22.))
         .px(SPACING.inset_compact)
-        .rounded(px(5.))
+        .rounded(RADIUS.chip)
         .flex()
         .items_center()
         .gap(SPACING.inline_tight)
@@ -640,7 +640,7 @@ fn render_pdf_cover_thumb(
         .overflow_hidden()
         .flex_shrink_0()
         .when(framed, |el| {
-            el.rounded(px(3.5))
+            el.rounded(RADIUS.chip)
                 .border_1()
                 .border_color(paper_border)
                 .shadow(vec![
@@ -1087,12 +1087,12 @@ impl Workspace {
         let search_bar = crate::ui::focus_halo_shell(
             search_focused,
             outer_halo,
-            px(10.),
+            RADIUS.control + px(2.),
             div()
                     .w_full()
                     .h(px(32.))
                     .px(SPACING.inset)
-                    .rounded(px(8.))
+                    .rounded(RADIUS.control)
                     .bg(gpui_kit::rgb(palette.surface))
                     .border_1()
                     .border_color(ring_color)
@@ -1141,7 +1141,7 @@ impl Workspace {
         let filter_selection = kb.filter_selection.clone();
         let selection_layer = filter_selection
             .layer(kb.filter, fg_alpha(palette.accent, 0.13))
-            .radius(px(5.));
+            .radius(RADIUS.chip);
 
         let chip = |id: &'static str, filter_val: KbFilter, icon: Option<IconName>, label: &'static str| {
             let active = kb.filter == filter_val;
@@ -1183,8 +1183,8 @@ impl Workspace {
                     .relative()
                     .flex()
                     .items_center()
-                    .p(px(2.))
-                    .rounded(px(7.))
+                    .p(SPACING.inline_tight)
+                    .rounded(RADIUS.control)
                     .bg(seg_bg)
                     .gap(SPACING.inline_tight)
                     .child(selection_layer)
@@ -1269,7 +1269,7 @@ impl Workspace {
                             div()
                                 .px(SPACING.inset)
                                 .py(SPACING.stack_tight)
-                                .rounded(px(6.))
+                                .rounded(RADIUS.card)
                                 .bg(mix_color(palette.surface, palette.danger, 0.1))
                                 .border_1()
                                 .border_color(mix_color(palette.border, palette.danger, 0.35))
@@ -1310,7 +1310,7 @@ impl Workspace {
                                                     .id("kb-err-settings")
                                                     .px(SPACING.inset_compact)
                                                     .py(SPACING.inline_tight)
-                                                    .rounded(px(4.))
+                                                    .rounded(RADIUS.chip)
                                                     .text_size(px(t.meta))
                                                     .font_medium()
                                                     .text_color(gpui_kit::rgb(palette.accent))
@@ -1537,8 +1537,8 @@ impl Workspace {
                                                     .px(px(5.))
                                                     .pt(px(3.5))
                                                     .pb(px(2.))
-                                                    .rounded_t(px(0.))
-                                                    .rounded_b(px(2.5))
+                                                    .rounded_none()
+                                                    .rounded_b(RADIUS.chip)
                                                     .bg(ribbon_bg)
                                                     .border_x_1()
                                                     .border_b_1()
@@ -1640,7 +1640,7 @@ impl Workspace {
                                                     r.child(
                                                         div()
                                                             .px(SPACING.inline_tight)
-                                                            .rounded(px(3.))
+                                                            .rounded(RADIUS.chip)
                                                             .bg(badge_bg)
                                                             .text_size(px(t.micro))
                                                             .text_color(gpui_kit::rgb(palette.muted))
@@ -1757,14 +1757,14 @@ impl Workspace {
                     );
                 }
 
-                // Clean modern book-inspired card: 3px solid spine, asymmetric radii (2px spine, 6px fore-edge)
+                // Book-inspired card: 3px solid spine, asymmetric radii (4px spine, 12px fore-edge)
                 let main_card = div()
                     .id(SharedString::from(format!("kb-book-{group_idx}")))
                     .w_full()
                     .when(cols > 1, |el| el.min_h(px(288.)))
                     .when(cols > 1 && !expanded && fold_progress <= 0.001, |el| el.h(px(288.)))
-                    .rounded_l(px(2.))
-                    .rounded_r(px(6.))
+                    .rounded_l(RADIUS.chip)
+                    .rounded_r(RADIUS.card)
                     .border_1()
                     .border_color(paper_border)
                     .bg(paper_bg)
@@ -1792,8 +1792,8 @@ impl Workspace {
                                 .left(px(2.5))
                                 .right(px(0.))
                                 .bottom(px(0.))
-                                .rounded_l(px(2.))
-                                .rounded_r(px(6.))
+                                .rounded_l(RADIUS.chip)
+                                .rounded_r(RADIUS.card)
                                 .border_1()
                                 .border_color(paper_border)
                                 .bg(stack_bg),
@@ -1999,7 +1999,7 @@ impl Workspace {
         let pdf_filter_selection = kb.pdf_filter_selection.clone();
         let pdf_selection_layer = pdf_filter_selection
             .layer(kb.pdf_filter, fg_alpha(palette.accent, 0.13))
-            .radius(px(5.));
+            .radius(RADIUS.chip);
 
         let pdf_filter_chip = |id: &'static str,
                            val: PdfManagerFilter,
@@ -2047,8 +2047,8 @@ impl Workspace {
             .child(
                 div()
                     .relative()
-                    .p(px(2.))
-                    .rounded(px(7.))
+                    .p(SPACING.inline_tight)
+                    .rounded(RADIUS.control)
                     .bg(seg_bg)
                     .flex()
                     .items_center()
@@ -2145,7 +2145,7 @@ impl Workspace {
                             .child(
                                 div()
                                     .size(px(14.))
-                                    .rounded(px(3.5))
+                                    .rounded(RADIUS.chip)
                                     .border_1()
                                     .border_color(gpui_kit::rgb(if all_visible_selected {
                                         palette.accent
@@ -2179,7 +2179,7 @@ impl Workspace {
                     div()
                         .px(SPACING.inset)
                         .py(SPACING.stack_tight)
-                        .rounded(px(6.))
+                        .rounded(RADIUS.card)
                         .bg(mix_color(palette.surface, palette.danger, 0.1))
                         .border_1()
                         .border_color(mix_color(palette.border, palette.danger, 0.35))
@@ -2221,7 +2221,7 @@ impl Workspace {
                                             .id("pdf-mgr-open-settings")
                                             .px(SPACING.inset_compact)
                                             .py(SPACING.inline_tight)
-                                            .rounded(px(4.))
+                                            .rounded(RADIUS.chip)
                                             .text_size(px(t.meta))
                                             .font_medium()
                                             .text_color(gpui_kit::rgb(palette.accent))
@@ -2331,7 +2331,7 @@ impl Workspace {
                     let checkbox_el = div()
                         .id(SharedString::from(format!("pdf-row-check-{idx}")))
                         .size(px(14.))
-                        .rounded(px(3.5))
+                        .rounded(RADIUS.chip)
                         .border_1()
                         .border_color(gpui_kit::rgb(if checked {
                             palette.accent
@@ -2430,7 +2430,7 @@ impl Workspace {
                             div()
                                 .id(SharedString::from(format!("pdf-row-cancel-{idx}")))
                                 .size(px(22.))
-                                .rounded(px(5.))
+                                .rounded(RADIUS.chip)
                                 .flex()
                                 .items_center()
                                 .justify_center()
@@ -2467,7 +2467,7 @@ impl Workspace {
                             div()
                                 .id(SharedString::from(format!("pdf-row-act-{idx}")))
                                 .size(px(22.))
-                                .rounded(px(5.))
+                                .rounded(RADIUS.chip)
                                 .flex()
                                 .items_center()
                                 .justify_center()
@@ -2492,7 +2492,7 @@ impl Workspace {
                             div()
                                 .id(SharedString::from(format!("pdf-row-export-{idx}")))
                                 .size(px(22.))
-                                .rounded(px(5.))
+                                .rounded(RADIUS.chip)
                                 .flex()
                                 .items_center()
                                 .justify_center()
@@ -2522,7 +2522,7 @@ impl Workspace {
                     if !use_book_tiles {
                         div()
                             .id(SharedString::from(format!("pdf-mgr-row-{idx}")))
-                            .rounded(px(8.))
+                            .rounded(RADIUS.card)
                             .border_1()
                             .border_color(row_border)
                             .bg(row_bg)
@@ -2649,7 +2649,7 @@ impl Workspace {
                             .id(SharedString::from(format!("pdf-mgr-row-{idx}")))
                             .w(px(card_w))
                             .flex_shrink_0()
-                            .rounded(px(7.))
+                            .rounded(RADIUS.card)
                             .border_1()
                             .border_color(row_border)
                             .bg(row_bg)
@@ -2706,7 +2706,7 @@ impl Workspace {
                                             .absolute()
                                     .top(SPACING.inline)
                                     .left(SPACING.inline)
-                                            .rounded(px(4.))
+                                            .rounded(RADIUS.chip)
                                             .bg(fg_alpha(palette.surface, 0.85))
                                             .p(px(1.5))
                                             .child(checkbox_el),
@@ -2721,7 +2721,7 @@ impl Workspace {
                                             .right(SPACING.inline)
                                             .px(SPACING.inset_compact)
                                             .py(SPACING.inline_tight)
-                                            .rounded(px(4.))
+                                            .rounded(RADIUS.chip)
                                             .bg(fg_alpha(palette.surface, 0.90))
                                             .border_1()
                                             .border_color(fg_alpha(palette.border, 0.8))
@@ -2745,7 +2745,7 @@ impl Workspace {
                                                 .absolute()
                                                 .bottom(SPACING.inline)
                                                 .right(SPACING.inline)
-                                                .rounded(px(5.))
+                                                .rounded(RADIUS.chip)
                                                 .bg(fg_alpha(palette.surface, 0.92))
                                                 .border_1()
                                                 .border_color(fg_alpha(palette.border, 0.8))
@@ -2929,7 +2929,7 @@ impl Workspace {
                                 .id("pdf-mgr-run-only-ocr")
                                 .h(px(26.))
                                 .px(SPACING.inset)
-                                .rounded(px(6.))
+                                .rounded(RADIUS.chip)
                                 .flex()
                                 .items_center()
                                 .gap(SPACING.inline_tight)
@@ -2972,7 +2972,7 @@ impl Workspace {
                                 .id("pdf-mgr-run-selected")
                                 .h(px(26.))
                                 .px(SPACING.inset_compact)
-                                .rounded(px(6.))
+                                .rounded(RADIUS.chip)
                                 .border_1()
                                 .border_color(gpui_kit::rgb(palette.border))
                                 .bg(gpui_kit::rgb(palette.surface))
@@ -3007,7 +3007,7 @@ impl Workspace {
                                 .id("pdf-mgr-export-selected")
                                 .h(px(26.))
                                 .px(SPACING.inset_compact)
-                                .rounded(px(6.))
+                                .rounded(RADIUS.chip)
                                 .border_1()
                                 .border_color(gpui_kit::rgb(palette.border))
                                 .bg(gpui_kit::rgb(palette.surface))
@@ -3046,7 +3046,7 @@ impl Workspace {
                                 .id("pdf-mgr-cancel-all")
                                 .h(px(26.))
                                 .px(SPACING.inset_compact)
-                                .rounded(px(6.))
+                                .rounded(RADIUS.chip)
                                 .border_1()
                                 .border_color(mix_color(palette.border, palette.danger, 0.35))
                                 .bg(mix_color(palette.surface, palette.danger, 0.08))

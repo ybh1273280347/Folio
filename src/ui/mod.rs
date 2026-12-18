@@ -8,7 +8,7 @@ mod surface;
 mod confirmation;
 
 pub use input::{SearchField, TextAreaField, TextField};
-pub use folio_ui::{SharedSelectionIndicator, SPACING};
+pub use folio_ui::{RADIUS, SharedSelectionIndicator, SPACING};
 pub use motion::{MotionPresence, MotionSample, MotionSpec};
 pub use menu::{
     FolioContextMenuExt, FolioDropdownMenuExt, FolioMenu, FolioMenuItem,
@@ -66,7 +66,7 @@ impl RenderOnce for CopyDocumentButton {
         });
         let copied = feedback.read(cx).copied;
         Button::new(self.id).ghost().compact().w(px(26.)).h(px(26.))
-            .rounded(px(6.))
+            .rounded(RADIUS.chip)
             .icon(icon(if copied { IconName::Check } else { IconName::Copy }).size(px(15.)))
             .tooltip(if copied {
                 crate::i18n::common::COPIED_FULL_TEXT.get()
@@ -123,7 +123,7 @@ pub fn apply_inline_code_style(
 
 /// Shared corner radius for Markdown block containers (code blocks, tables),
 /// aligned with the WYSIWYG Markdown editor (`gpui-kit-markdown-editor`).
-pub const MD_BLOCK_RADIUS: Pixels = px(8.);
+pub const MD_BLOCK_RADIUS: Pixels = RADIUS.control;
 
 pub fn block_code_style(settings: &crate::model::AppSettings, body_size: Pixels) -> StyleRefinement {
     let mut style = StyleRefinement::default()
@@ -595,7 +595,7 @@ pub(crate) fn panel_toolbar_button(
         .with_size(px(16.))
         .w(px(26.))
         .h(px(26.))
-        .rounded(px(6.))
+        .rounded(RADIUS.chip)
 }
 
 // ---------------------------------------------------------------------------
@@ -671,7 +671,7 @@ pub(crate) fn control_sized_base(
         .flex()
         .items_center()
         .justify_center()
-        .rounded(px(6.))
+        .rounded(RADIUS.chip)
         .cursor_pointer()
         .text_color(gpui_kit::rgb(crate::theme::palette().muted))
         .child(icon(name).size(px(icon_size)))
@@ -1264,10 +1264,12 @@ fn modal_card(
     actions: impl IntoElement,
 ) -> Div {
     let palette = crate::theme::palette();
+    // Dialog radius 20 with `SPACING.inset` (12) padding keeps the concentric
+    // rule for inner controls: 20 - 12 = 8 (`RADIUS.control`).
     div()
         .w(px(420.))
-        .p(SPACING.group)
-        .rounded(px(12.))
+        .p(SPACING.inset)
+        .rounded(RADIUS.dialog)
         .border_1()
         .border_color(palette.card_border())
         .bg(palette.elevated_surface())
@@ -1316,7 +1318,7 @@ fn button_base(id: impl Into<ElementId>, text: SharedString) -> Stateful<Div> {
         .min_h(px(27.))
         .px(SPACING.inset_compact)
         .py(SPACING.inline_tight)
-        .rounded(px(6.))
+        .rounded(RADIUS.control)
         .cursor_pointer()
         // Pass "" to build a custom body (icon + text) with `.child(...)`.
         .when(!text.is_empty(), |el| el.child(label(text)))
@@ -1635,7 +1637,7 @@ impl RenderOnce for ApprovalCard {
                     button_base(act.id, act.label)
                         .min_h(px(26.))
                         .px(SPACING.inset_compact)
-                        .rounded(px(6.))
+                        .rounded(RADIUS.chip)
                         .text_size(px(12.))
                         .text_color(gpui_kit::rgb(p.muted))
                         .hover(move |s| {
@@ -1647,7 +1649,7 @@ impl RenderOnce for ApprovalCard {
                 ApprovalActionKind::Secondary => button_base(act.id, act.label)
                     .min_h(px(26.))
                     .px(SPACING.inset_compact)
-                    .rounded(px(6.))
+                    .rounded(RADIUS.chip)
                     .text_size(px(12.))
                     .text_color(gpui_kit::rgb(p.text))
                     .bg(gpui_kit::rgb(p.hover))
@@ -1659,7 +1661,7 @@ impl RenderOnce for ApprovalCard {
                 ApprovalActionKind::Primary => button_base(act.id, act.label)
                     .min_h(px(26.))
                     .px(SPACING.inset)
-                    .rounded(px(6.))
+                    .rounded(RADIUS.chip)
                     .text_size(px(12.))
                     .font_medium()
                     .text_color(gpui_kit::rgb(p.on_accent))
@@ -1674,7 +1676,7 @@ impl RenderOnce for ApprovalCard {
         div()
             .id(self.id)
             .font_family(DEFAULT_SANS_FONT)
-            .rounded(px(12.))
+            .rounded(RADIUS.card)
             .border_1()
             .border_color(gpui_kit::rgb(p.border))
             .bg(gpui_kit::rgb(p.surface))
@@ -1722,7 +1724,7 @@ impl RenderOnce for ApprovalCard {
                                 div()
                                     .w(px(6.))
                                     .h(px(6.))
-                                    .rounded(px(3.))
+                                    .rounded_full()
                                     .bg(gpui_kit::rgb(self.accent_bar)),
                             )
                             .child(
@@ -1765,7 +1767,7 @@ pub fn approval_command_body(
         .w_full()
         .px(SPACING.inset)
         .py(SPACING.stack_tight)
-        .rounded(px(8.))
+        .rounded(RADIUS.chip)
         .bg(gpui_kit::rgb(palette.code_background))
         .font_family(font)
         .text_size(size)

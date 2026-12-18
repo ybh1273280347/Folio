@@ -1,7 +1,7 @@
 //! Bidirectional navigation, backlink indexing, and path relocation for `.canvas` files.
 
 use super::{PaneKey, Workspace};
-use crate::{files::{self, FileKind, ProjectFile}, storage, theme::color as rgb, ui::SPACING};
+use crate::{files::{self, FileKind, ProjectFile}, storage, theme::color as rgb, ui::{RADIUS, SPACING}};
 use gpui_kit::{assets::IconName, prelude::FluentBuilder, *};
 use std::{collections::BTreeSet, io, path::Path};
 use crate::canvas::{
@@ -485,7 +485,7 @@ impl Workspace {
                     .id(("canvas-picker-item", idx))
                     .px(SPACING.inset)
                     .py(SPACING.stack_tight)
-                    .rounded(px(6.))
+                    .rounded(RADIUS.control)
                     .flex()
                     .items_center()
                     .justify_between()
@@ -533,7 +533,7 @@ impl Workspace {
                             div()
                                 .px(SPACING.inset_compact)
                                 .py(SPACING.inline_tight)
-                                .rounded(px(4.))
+                                .rounded(RADIUS.chip)
                                 .bg(rgb(palette.selection))
                                 .text_xs()
                                 .text_color(rgb(palette.accent))
@@ -546,8 +546,9 @@ impl Workspace {
         let card = div()
             .id("canvas-target-picker-card")
             .w(px(420.))
-            .p(SPACING.group)
-            .rounded(px(12.))
+            // Dialog radius 20 with 12px padding keeps inner rows at 8 (20 - 12 = 8).
+            .p(SPACING.inset)
+            .rounded(RADIUS.dialog)
             .bg(palette.elevated_surface())
             .border_1()
             .border_color(palette.card_border())

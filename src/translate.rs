@@ -2,7 +2,7 @@
 use crate::{
     model::TranslateSettings,
     theme::color as rgb,
-    ui::SPACING,
+    ui::{RADIUS, SPACING},
 };
 use gpui_kit::{
     assets::IconName,
@@ -247,7 +247,7 @@ impl TranslatePopover {
                     .id(SharedString::from(format!("{id_prefix}-tl-{code}")))
                     .px(SPACING.inset_compact)
                     .h(px(20.))
-                    .rounded(px(4.))
+                    .rounded(RADIUS.chip)
                     .flex()
                     .items_center()
                     .justify_center()
@@ -293,7 +293,7 @@ impl TranslatePopover {
                         div()
                             .px(SPACING.inset_compact)
                             .py(SPACING.inline_tight)
-                            .rounded(px(4.))
+                            .rounded(RADIUS.chip)
                             .bg(rgb(0xf7f7f5))
                             .border_1()
                             .border_color(rgb(0xe8e7e3))
@@ -322,7 +322,7 @@ impl TranslatePopover {
                             .id(SharedString::from(format!("{id_prefix}-copy")))
                             .w(px(24.))
                             .h(px(24.))
-                            .rounded(px(5.))
+                            .rounded(RADIUS.chip)
                             .flex()
                             .items_center()
                             .justify_center()
@@ -363,7 +363,7 @@ impl TranslatePopover {
                             .id(SharedString::from(format!("{id_prefix}-close")))
                             .w(px(24.))
                             .h(px(24.))
-                            .rounded(px(5.))
+                            .rounded(RADIUS.chip)
                             .flex()
                             .items_center()
                             .justify_center()
@@ -386,7 +386,7 @@ impl TranslatePopover {
             .overflow_y_scroll()
             .px(SPACING.inset)
             .py(SPACING.stack_tight)
-            .rounded(px(6.))
+            .rounded(RADIUS.chip)
             .bg(rgb(0xf7f7f5))
             .border_1()
             .border_color(rgb(0xefeeea))
@@ -473,7 +473,7 @@ impl TranslatePopover {
                                         row.child(
                                             div()
                                                 .px(SPACING.inline_tight)
-                                                .rounded(px(3.))
+                                                .rounded(RADIUS.chip)
                                                 .bg(rgb(0xf2f3f5))
                                                 .text_color(rgb(0x5b5b58))
                                                 .flex_shrink_0()
@@ -504,7 +504,7 @@ impl TranslatePopover {
             .w(px(POPOVER_WIDTH))
             .max_h(px(420.))
             .p(SPACING.inset)
-            .rounded(px(10.))
+            .rounded(RADIUS.card)
             .bg(rgb(0xffffff))
             .border_1()
             .border_color(rgb(0xe2e4e8))

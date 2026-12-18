@@ -10,7 +10,7 @@ use crate::{
     model::AppSettings,
     theme::color as rgb,
     ui::{
-        FolioContextMenuExt, FolioDropdownMenuExt, FolioMenuItem, SharedSelectionIndicator,
+        FolioContextMenuExt, FolioDropdownMenuExt, FolioMenuItem, RADIUS, SharedSelectionIndicator,
         SPACING,
     },
 };
@@ -405,8 +405,9 @@ impl Workspace {
         let palette = crate::theme::palette();
         let card = div()
             .w(px(420.))
-            .p(SPACING.group)
-            .rounded(px(12.))
+            // Dialog radius 20 with 12px padding keeps inner controls at 8 (20 - 12 = 8).
+            .p(SPACING.inset)
+            .rounded(RADIUS.dialog)
             .border_1()
             .border_color(palette.card_border())
             .shadow(palette.modal_shadow())
@@ -879,7 +880,7 @@ impl Workspace {
         div()
             .flex()
             .items_center()
-            .rounded(px(5.))
+            .rounded(RADIUS.control)
             .child(
                 button("new-markdown", "")
                     .rounded_r_none()
@@ -1331,7 +1332,7 @@ impl Workspace {
                 .id(id)
                 .relative()
                 .size(px(32.))
-                .rounded(px(7.))
+                .rounded(RADIUS.chip)
                 .flex()
                 .items_center()
                 .justify_center()
@@ -1556,7 +1557,7 @@ impl Workspace {
             .relative()
             .w(px(32.))
             .h(px(if dragging_tree_item { 72. } else { 32. }))
-            .rounded(px(7.))
+            .rounded(RADIUS.chip)
             .flex()
             .items_center()
             .justify_center()
@@ -1867,7 +1868,7 @@ impl Workspace {
                         .h(px(PROJECT_ROW_HEIGHT))
                         .mx(SPACING.inline)
                         .px(SPACING.inset_compact)
-                        .rounded(px(6.))
+                        .rounded(RADIUS.chip)
                         .gap(SPACING.inline)
                         .cursor_pointer()
                         .when(active, |row| row.bg(gpui_kit::rgb(drag_palette.selection)).font_medium())
@@ -1986,7 +1987,7 @@ impl Workspace {
                         .flex()
                         .h(px(PROJECT_ROW_HEIGHT))
                         .mx(SPACING.inline)
-                        .rounded(px(6.))
+                        .rounded(RADIUS.chip)
                         .items_center()
                         .gap(SPACING.inline)
                         .pl(px(6. + depth as f32 * 15.))
@@ -2242,7 +2243,7 @@ impl Workspace {
                     .items_center()
                     .h(px(PROJECT_ROW_HEIGHT))
                     .mx(SPACING.inline)
-                    .rounded(px(6.))
+                    .rounded(RADIUS.chip)
                     .pl(px(8. + depth as f32 * 15.))
                     .pr(SPACING.inline)
                     .gap(SPACING.inline)
@@ -2260,7 +2261,7 @@ impl Workspace {
                             .id(SharedString::from(format!("select-{path}")))
                             .w(px(14.))
                             .h(px(14.))
-                            .rounded(px(4.))
+                            .rounded(RADIUS.chip)
                             .flex_shrink_0()
                             .flex()
                             .items_center()
@@ -2542,7 +2543,7 @@ impl Workspace {
             self.tree
                 .folder_selection
                 .layer(selected, pill_color)
-                .radius(px(6.))
+                .radius(RADIUS.chip)
                 .animated(false)
                 .enabled(enabled)
         });
@@ -2552,7 +2553,7 @@ impl Workspace {
             self.tree
                 .file_selection
                 .layer(active_path, pill_color)
-                .radius(px(6.))
+                .radius(RADIUS.chip)
                 .animated(false)
                 .enabled(enabled)
         });
@@ -2689,7 +2690,7 @@ impl Workspace {
                         .mb(SPACING.inline)
                         .px(SPACING.inset_compact)
                         .py(SPACING.inline)
-                        .rounded(px(6.))
+                        .rounded(RADIUS.card)
                         .bg(rgb(0xf7f6f3))
                         .border_1()
                         .border_color(rgb(0xe8e7e3))

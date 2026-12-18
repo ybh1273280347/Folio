@@ -10,7 +10,7 @@ use super::{
 use crate::i18n::preferences as p;
 use crate::model::AppSettings;
 use crate::theme::{ColorRole, Palette, color as rgb};
-use crate::ui::SPACING;
+use crate::ui::{RADIUS, SPACING};
 use gpui_kit::{
     assets::IconName,
     base::StyledExt,
@@ -111,7 +111,8 @@ impl Preferences {
                 .w_full()
                 .flex()
                 .flex_col()
-                .rounded(px(10.))
+                .rounded(RADIUS.card)
+                .overflow_hidden()
                 .border_1()
                 .border_color(if selected {
                     rgb(palette.accent)
@@ -132,7 +133,7 @@ impl Preferences {
                     div()
                         .px(SPACING.inset)
                         .py(SPACING.stack_tight)
-                        .rounded_b(px(9.))
+                        .rounded_b(RADIUS.card)
                         .flex()
                         .items_center()
                         .justify_between()
@@ -174,7 +175,7 @@ impl Preferences {
                                             )))
                                             .w(px(22.))
                                             .h(px(22.))
-                                            .rounded(px(5.))
+                                            .rounded(RADIUS.chip)
                                             .flex()
                                             .items_center()
                                             .justify_center()
@@ -243,7 +244,7 @@ impl Preferences {
                             .gap(SPACING.inline)
                             .px(SPACING.inset)
                             .py(SPACING.stack_tight)
-                            .rounded(px(8.))
+                            .rounded(RADIUS.control)
                             .bg(palette.paper_header())
                             .border_1()
                             .border_color(palette.subtle_border())
@@ -288,7 +289,7 @@ impl Preferences {
         let theme_picker_body = div()
             .px(SPACING.inset_surface)
             .py(SPACING.inset_surface)
-            .rounded_t(px(11.))
+            .rounded_t(RADIUS.card)
             .flex()
             .flex_col()
             .gap(SPACING.stack)
@@ -453,7 +454,7 @@ impl Preferences {
                             div()
                                 .px(SPACING.inset)
                                 .py(SPACING.stack_tight)
-                                .rounded(px(7.))
+                                .rounded(RADIUS.control)
                                 .bg(palette.paper_header())
                                 .border_1()
                                 .border_color(palette.subtle_border())
@@ -563,7 +564,7 @@ fn render_theme_wireframe(preview: Palette) -> Div {
     div()
         .h(px(68.))
         .w_full()
-        .rounded_t(px(9.))
+        .rounded_t(RADIUS.card)
         .bg(gpui_kit::rgb(preview.background))
         .p(SPACING.inset_compact)
         .flex()
@@ -572,7 +573,7 @@ fn render_theme_wireframe(preview: Palette) -> Div {
             div()
                 .w(px(38.))
                 .h_full()
-                .rounded(px(5.))
+                .rounded(RADIUS.chip)
                 .bg(preview.settings_sidebar_bg())
                 .border_1()
                 .border_color(gpui_kit::rgb(preview.border))
@@ -608,7 +609,7 @@ fn render_theme_wireframe(preview: Palette) -> Div {
             div()
                 .flex_1()
                 .h_full()
-                .rounded(px(5.))
+                .rounded(RADIUS.chip)
                 .bg(gpui_kit::rgb(preview.surface))
                 .border_1()
                 .border_color(gpui_kit::rgb(preview.border))
@@ -647,14 +648,14 @@ fn render_theme_wireframe(preview: Palette) -> Div {
                             div()
                                 .h(px(11.))
                                 .w(px(52.))
-                                .rounded(px(3.))
+                                .rounded(RADIUS.chip)
                                 .bg(gpui_kit::rgb(preview.code_background)),
                         )
                         .child(
                             div()
                                 .h(px(11.))
                                 .w(px(22.))
-                                .rounded(px(3.))
+                                .rounded(RADIUS.chip)
                                 .bg(gpui_kit::rgb(preview.accent)),
                         ),
                 ),
