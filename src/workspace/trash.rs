@@ -6,7 +6,7 @@ use gpui_kit::{
     assets::IconName, base::{Scrollbar, ScrollbarMode, StyledExt},
     component::{input::{Input, InputEvent, InputState}}, prelude::FluentBuilder, *,
 };
-use crate::ui::{SharedSelectionIndicator, SPACING};
+use crate::ui::{RADIUS, SharedSelectionIndicator, SPACING};
 use std::{
     collections::{BTreeMap, BTreeSet},
     path::Path,
@@ -657,7 +657,7 @@ impl Workspace {
                             .id("trash-clear-filter")
                             .h(px(28.))
                             .px(SPACING.inset)
-                            .rounded(px(7.))
+                            .rounded(RADIUS.control)
                             .bg(palette.paper_surface())
                             .border_1()
                             .border_color(palette.paper_border())
@@ -691,7 +691,7 @@ impl Workspace {
                             .id("trash-view-all-projects")
                             .h(px(28.))
                             .px(SPACING.inset)
-                            .rounded(px(7.))
+                            .rounded(RADIUS.control)
                             .bg(gpui_kit::rgb(palette.accent))
                             .flex()
                             .items_center()
@@ -779,7 +779,7 @@ impl Workspace {
                                             .bg(fg_alpha(palette.muted, 0.30))
                                             .width(px(6.))
                                             .inset(px(1.))
-                                            .radius(px(4.))
+                                            .radius(px(999.))
                                             .min_length(px(24.))
                                     })
                                     .thumb_hover(move |style| {
@@ -787,14 +787,14 @@ impl Workspace {
                                             .bg(fg_alpha(palette.muted, 0.50))
                                             .width(px(6.))
                                             .inset(px(1.))
-                                            .radius(px(4.))
+                                            .radius(px(999.))
                                     })
                                     .thumb_active(move |style| {
                                         style
                                             .bg(fg_alpha(palette.muted, 0.72))
                                             .width(px(6.))
                                             .inset(px(1.))
-                                            .radius(px(4.))
+                                            .radius(px(999.))
                                     })
                             }),
                     ),
@@ -875,7 +875,7 @@ impl Workspace {
                 .relative()
                 .h(px(26.))
                 .px(SPACING.inset)
-                .rounded(px(6.))
+                .rounded(RADIUS.chip)
                 .flex()
                 .items_center()
                 .gap(SPACING.inline)
@@ -905,7 +905,7 @@ impl Workspace {
                     div()
                         .px(SPACING.inset_compact)
                         .py(SPACING.inline_tight)
-                        .rounded(px(4.))
+                        .rounded(RADIUS.chip)
                         .bg(if active {
                             fg_alpha(palette.accent, 0.12)
                         } else {
@@ -924,18 +924,18 @@ impl Workspace {
             .trash
             .scope_selection
             .layer(effective_scope, palette.paper_surface())
-            .radius(px(6.))
+            .radius(RADIUS.chip)
             .border(px(1.), palette.paper_border());
 
         let search_box = crate::ui::focus_halo_shell(
             search_focused,
             outer_halo,
-            px(10.),
+            RADIUS.control + px(2.),
             div()
                     .w_full()
                     .h(px(30.))
                     .px(SPACING.inset)
-                    .rounded(px(8.))
+                    .rounded(RADIUS.control)
                     .bg(gpui_kit::rgb(palette.surface))
                     .border_1()
                     .border_color(ring_color)
@@ -1018,7 +1018,7 @@ impl Workspace {
                             .id("trash-clear-scope")
                             .h(px(28.))
                             .px(SPACING.inset)
-                            .rounded(px(7.))
+                            .rounded(RADIUS.control)
                             .flex()
                             .items_center()
                             .gap(SPACING.inline)
@@ -1060,7 +1060,7 @@ impl Workspace {
                             .flex()
                             .items_center()
                             .p(SPACING.inline_tight)
-                            .rounded(px(8.))
+                            .rounded(RADIUS.control)
                             .bg(seg_bg)
                             .gap(SPACING.inline_tight)
                             .child(scope_selection_layer)
@@ -1188,7 +1188,7 @@ impl Workspace {
         let group_checkbox = div()
             .id(SharedString::from(format!("trash-group-check-{}", group.key)))
             .size(px(15.))
-            .rounded(px(4.))
+            .rounded(RADIUS.chip)
             .flex_shrink_0()
             .flex()
             .items_center()
@@ -1310,7 +1310,7 @@ impl Workspace {
                     div()
                         .px(SPACING.inset_compact)
                         .py(SPACING.inline_tight)
-                        .rounded(px(4.))
+                        .rounded(RADIUS.chip)
                         .bg(fg_alpha(palette.text, 0.06))
                         .text_size(px(t.micro))
                         .text_color(gpui_kit::rgb(palette.muted))
@@ -1323,7 +1323,7 @@ impl Workspace {
                     div()
                         .px(SPACING.inset_compact)
                         .py(SPACING.inline_tight)
-                        .rounded(px(4.))
+                        .rounded(RADIUS.chip)
                         .bg(gpui_kit::rgb(warn_bg))
                         .text_size(px(t.micro))
                         .text_color(gpui_kit::rgb(warn_fg))
@@ -1336,7 +1336,7 @@ impl Workspace {
             .id(SharedString::from(format!("trash-group-restore-{}", group.key)))
             .h(px(24.))
             .px(SPACING.inset_compact)
-            .rounded(px(6.))
+            .rounded(RADIUS.chip)
             .flex()
             .items_center()
             .gap(SPACING.inline)
@@ -1403,7 +1403,7 @@ impl Workspace {
                                 )))
                                 .h(px(24.))
                                 .px(SPACING.inset_compact)
-                                .rounded(px(6.))
+                                .rounded(RADIUS.chip)
                                 .flex()
                                 .items_center()
                                 .gap(SPACING.inline_tight)
@@ -1484,7 +1484,7 @@ impl Workspace {
 
         div()
             .w_full()
-            .rounded(px(10.))
+            .rounded(RADIUS.card)
             .bg(palette.paper_surface())
             .border_1()
             .border_color(palette.paper_border())
@@ -1532,7 +1532,7 @@ impl Workspace {
 
         let row_checkbox = div()
             .size(px(15.))
-            .rounded(px(4.))
+            .rounded(RADIUS.chip)
             .flex_shrink_0()
             .flex()
             .items_center()
@@ -1560,7 +1560,7 @@ impl Workspace {
             .id(SharedString::from(format!("trash-time-{}", entry.id)))
             .px(SPACING.inset_compact)
             .py(SPACING.inline_tight)
-            .rounded(px(5.))
+            .rounded(RADIUS.chip)
             .flex()
             .items_center()
             .gap(SPACING.inline_tight)
@@ -1580,7 +1580,7 @@ impl Workspace {
         let restore_btn = div()
             .id(SharedString::from(format!("trash-restore-{}", entry.id)))
             .size(px(26.))
-            .rounded(px(6.))
+            .rounded(RADIUS.chip)
             .flex()
             .items_center()
             .justify_center()
@@ -1614,7 +1614,7 @@ impl Workspace {
         let purge_btn = div()
             .id(SharedString::from(format!("trash-purge-{}", entry.id)))
             .size(px(26.))
-            .rounded(px(6.))
+            .rounded(RADIUS.chip)
             .flex()
             .items_center()
             .justify_center()
@@ -1700,7 +1700,7 @@ impl Workspace {
                                     div()
                                         .px(SPACING.inset_compact)
                                         .py(SPACING.inline_tight)
-                                        .rounded(px(4.))
+                                        .rounded(RADIUS.chip)
                                         .bg(fg_alpha(palette.accent, 0.12))
                                         .text_size(px(t.micro))
                                         .font_medium()
@@ -1765,7 +1765,7 @@ impl Workspace {
 
         let bar = div()
             .id("trash-batch-bar")
-            .rounded(px(10.))
+            .rounded(RADIUS.card)
             .bg(palette.paper_surface())
             .border_1()
             .border_color(palette.paper_border())
@@ -1790,7 +1790,7 @@ impl Workspace {
                     .id("trash-batch-restore")
                     .h(px(26.))
                     .px(SPACING.inset)
-                    .rounded(px(6.))
+                    .rounded(RADIUS.chip)
                     .flex()
                     .items_center()
                     .gap(SPACING.inline)
@@ -1822,7 +1822,7 @@ impl Workspace {
                     .id("trash-batch-purge")
                     .h(px(26.))
                     .px(SPACING.inset)
-                    .rounded(px(6.))
+                    .rounded(RADIUS.chip)
                     .flex()
                     .items_center()
                     .gap(SPACING.inline)
@@ -1842,7 +1842,7 @@ impl Workspace {
                 div()
                     .id("trash-batch-clear-sel")
                     .size(px(24.))
-                    .rounded(px(6.))
+                    .rounded(RADIUS.chip)
                     .flex()
                     .items_center()
                     .justify_center()

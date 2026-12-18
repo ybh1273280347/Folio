@@ -9,7 +9,7 @@ use gpui_kit::{
 use std::{io, path::{Path, PathBuf}};
 use crate::tags::{self, Change, Snapshot, Store};
 use crate::ui::{
-    FolioContextMenuExt, FolioDropdownMenuExt, FolioMenu, FolioMenuItem, SPACING,
+    FolioContextMenuExt, FolioDropdownMenuExt, FolioMenu, FolioMenuItem, RADIUS, SPACING,
     TAG_COLORS as COLORS,
 };
 use gpui_kit::component::tooltip::Tooltip;
@@ -949,7 +949,7 @@ impl Workspace {
                 .mb(SPACING.inline_tight)
                 .px(SPACING.inset_compact)
                 .py(SPACING.inline_tight)
-                .rounded(px(6.))
+                .rounded(RADIUS.control)
                 .border_1()
                 .border_color(palette.card_border())
                 .bg(gpui_kit::rgb(palette.surface))
@@ -1062,7 +1062,7 @@ impl Workspace {
                     .cursor_pointer()
                     .max_w(px(max_chip_width))
                     .px(SPACING.inset_compact)
-                    .rounded(px(8.))
+                    .rounded(RADIUS.chip)
                     .bg(rgb(bg))
                     .text_color(rgb(fg))
                     .whitespace_nowrap()
@@ -1084,7 +1084,7 @@ impl Workspace {
                     .id("more-tags")
                     .px(SPACING.inset_compact)
                     .cursor_pointer()
-                    .rounded(px(6.))
+                    .rounded(RADIUS.chip)
                     .bg(gpui_kit::rgb(palette.hover))
                     .text_color(gpui_kit::rgb(palette.muted))
                     .whitespace_nowrap()
@@ -1178,7 +1178,7 @@ impl Workspace {
             .min_w_0()
             .border_1()
             .border_color(palette.card_border())
-            .rounded(px(8.))
+            .rounded(RADIUS.card)
             .bg(palette.elevated_surface())
             .when(editing, |panel| {
                 panel
@@ -1186,7 +1186,7 @@ impl Workspace {
                     .mb(SPACING.none)
                     .p(SPACING.group)
                     .gap(SPACING.stack)
-                    .rounded(px(12.))
+                    .rounded(RADIUS.card)
                     .shadow(palette.modal_shadow())
             })
             .child(
@@ -1367,7 +1367,7 @@ impl Workspace {
             .w_full()
             .min_h(px(36.))
             .p(SPACING.inset_compact)
-            .rounded(px(8.))
+            .rounded(RADIUS.control)
             .bg(gpui_kit::rgb(palette.background))
             .border_1()
             .border_color(palette.card_border())
@@ -1476,7 +1476,7 @@ impl Workspace {
                     .gap(SPACING.inline)
                     .px(SPACING.inset_compact)
                     .py(SPACING.inline_tight)
-                    .rounded(px(6.))
+                    .rounded(RADIUS.chip)
                     .cursor_pointer()
                     .text_xs()
                     .when(highlighted, |row| row.bg(gpui_kit::rgb(palette.selection)))
@@ -1648,7 +1648,7 @@ impl Workspace {
                 .gap(SPACING.inline)
                 .px(SPACING.inset_compact)
                 .py(SPACING.inset_compact)
-                .rounded(px(6.))
+                .rounded(RADIUS.chip)
                 .cursor_pointer()
                 .text_xs()
                 .text_color(gpui_kit::rgb(palette.muted))
@@ -1833,7 +1833,7 @@ impl Workspace {
                 )
                 .w(px(22.))
                 .h(px(22.))
-                .rounded(px(5.))
+                .rounded(RADIUS.chip)
                 .icon(crate::ui::icon(IconName::Ellipsis).size(px(13.)))
                 .tooltip(crate::i18n::tags::MORE_TAG_ACTIONS.get())
                 .folio_dropdown_menu_with_anchor(Anchor::TopRight, move |menu, _, _| {
@@ -1855,7 +1855,7 @@ impl Workspace {
             .min_w_0()
             .h(px(26.))
             .px(SPACING.inline_tight)
-            .rounded(px(6.))
+            .rounded(RADIUS.chip)
             .when(active_filter, |row| row.bg(gpui_kit::rgb(palette.selection)))
             .when(!active_filter, |row| {
                 row.hover(move |s| s.bg(gpui_kit::rgb(palette.hover)))
