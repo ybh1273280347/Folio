@@ -54,7 +54,7 @@ crates/folio-ui/
 - 滑块长度最小 `32px`、最大轨道 `40%`，长度变化按 `1 - e^(-14 * dt)` 缓动；轨道点击平滑翻页约 `90%` 视口（`260ms`）。
 - `.popover()` 使用 `10px` 通道并把滑块居中，供菜单/弹层使用；外层内容需预留通道内边距。
 - `ScrollbarTheme` 取当前主题的 ink 与 background；宽块悬浮时使用不透明实心滑块并绘制 `2px` 背景色 ring。
-- `Scrollbar::sticky_horizontal(&StickyViewport)` 由 `StickyViewport::finish_frame` 选出当前视口中可见面积最大的横向溢出宽块，仅在活动候选存在时绘制一条吸底条；`StickyViewport::enter()` / `current_sticky_viewport()` 上下文让表格、HTML 表格与公式渲染器注册各自 `ScrollHandle` 与 bounds。
+- `Scrollbar::sticky_horizontal(&StickyViewport)` 由 `StickyViewport::finish_frame` 选出当前视口中可见面积最大的横向溢出宽块；只要宽块仍在视口内就常驻叠放在视口底部（悬浮时滑块为不透明实心色 + `2px` 背景 ring），仅在无活动候选时隐藏。`StickyViewport::enter()` / `current_sticky_viewport()` 上下文让表格、HTML 表格与公式渲染器注册各自 `ScrollHandle` 与 bounds。
 - 仅在可见性、宽度/透明度、长度或翻页动画运行时调用 `request_animation_frame`，静止隐藏时不空转重绘。
 
 ## 共享选中指示器

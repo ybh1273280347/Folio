@@ -166,6 +166,12 @@ impl StickyViewport {
         self.inner.borrow_mut().handles.insert(id, handle);
     }
 
+    /// Clears the candidates registered by the previous rendered frame before
+    /// the editor registers the visible wide blocks again.
+    pub fn clear_handles(&self) {
+        self.inner.borrow_mut().handles.clear();
+    }
+
     pub fn set_bounds(&self, id: StickyId, bounds: Bounds<Pixels>) {
         self.inner.borrow_mut().bounds.insert(id, bounds);
     }
@@ -173,7 +179,6 @@ impl StickyViewport {
     pub fn begin_frame(&self) {
         let mut inner = self.inner.borrow_mut();
         inner.active = None;
-        inner.bounds.clear();
         inner.exclusions.clear();
     }
 
@@ -574,7 +579,7 @@ impl Element for Scrollbar {
             .last_scroll_time
             .map(|time| now.saturating_duration_since(time));
         let scroll_active = idle_elapsed.is_some_and(|elapsed| elapsed < IDLE_HOLD);
-        let visible_target = hovered || dragging || page_active || scroll_active;
+        let visible_target = hovered || dragging || page_active || scroll_active || is_sticky;
         let opacity_now = inner.visibility.current;
         let fade_duration = if visible_target {
             STATE_TRANSITION.as_secs_f32() * 1000.0
@@ -773,6 +778,7 @@ impl Element for Scrollbar {
 
         // Schedule the idle fade exactly once per scroll burst.
         if scroll_active
+            && !is_sticky
             && !hovered
             && !dragging
             && !page_active

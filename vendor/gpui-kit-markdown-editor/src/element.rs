@@ -1366,7 +1366,18 @@ pub(crate) fn block_role(node: &BlockNode) -> Option<(Role, Option<usize>)> {
 impl RenderOnce for BlockEditor {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let theme = gpui_kit::base::Theme::global(cx);
-        let sticky = self.state.read(cx).scroll_handle().map(StickyViewport::new);
+        let sticky = self.state.read(cx).scroll_handle().map(|scroll| {
+            let sticky = window
+                .use_keyed_state(
+                    ("editor-sticky-viewport", self.state.entity_id()),
+                    cx,
+                    |_, _| StickyViewport::new(scroll.clone()),
+                )
+                .read(cx)
+                .clone();
+            sticky.clear_handles();
+            sticky
+        });
         let _sticky_guard = sticky.as_ref().map(|sticky| sticky.enter());
         // Links are followed by the editor itself (Cmd/Ctrl-click); the shared
         // renderer must never open a URL on its own.
