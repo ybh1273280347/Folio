@@ -798,7 +798,7 @@ impl Render for ImageLightbox {
                     div()
                         .w(px(1.))
                         .h(px(14.))
-                        .bg(crate::theme::color(palette.border)),
+                        .bg(gpui_kit::rgb(palette.divider)),
                 )
                 .child(
                     div()

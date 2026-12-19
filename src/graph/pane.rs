@@ -2264,7 +2264,7 @@ impl Render for GraphPane {
                                 pane.apply_filter_change(true, cx);
                             })),
                     )
-                    .child(div().w(px(1.)).h(px(14.)).bg(gpui_kit::rgb(palette.border)))
+                    .child(div().w(px(1.)).h(px(14.)).bg(gpui_kit::rgb(palette.divider)))
                     .child(
                         div()
                             .id("graph-color-mode")
@@ -2389,7 +2389,7 @@ impl Render for GraphPane {
                             pane.zoom_around(center, ZOOM_STEP, cx);
                         })),
                 )
-                .child(div().w(px(1.)).h(px(14.)).bg(gpui_kit::rgb(palette.border)))
+                .child(div().w(px(1.)).h(px(14.)).bg(gpui_kit::rgb(palette.divider)))
                 .child(
                     div()
                         .id(if self.local_mode { "local-graph-zoom-100" } else { "graph-zoom-100" })

@@ -1711,7 +1711,7 @@ impl CanvasPane {
         } else {
             gpui::rgba(0x00000012).into()
         };
-        let divider_color: Hsla = Hsla::from(gpui_kit::rgb(palette.border)).alpha(0.48);
+        let divider_color: Hsla = Hsla::from(gpui_kit::rgb(palette.divider)).alpha(0.48);
         let ambient_shadow = if palette.is_dark() {
             vec![
                 gpui::BoxShadow {
@@ -2199,7 +2199,7 @@ impl CanvasPane {
             let est_h = estimate_excerpt_content_height(excerpt, user_note, node.width);
             let overflows = est_h > node.height - 6.0;
             let excerpt_font = (13.0 * zoom).clamp(6.0, 28.0);
-            let divider_color: Hsla = Hsla::from(gpui_kit::rgb(palette.border)).alpha(0.5);
+            let divider_color: Hsla = Hsla::from(gpui_kit::rgb(palette.divider)).alpha(0.5);
             let card_bg_hsla: Hsla = card_bg.into();
 
             let body_content: AnyElement = if zoom < 0.45 {
@@ -3114,7 +3114,7 @@ impl Render for CanvasPane {
                     .w(px(1.))
                     .h(px(14.))
                     .mx(SPACING.inline_tight)
-                    .bg(gpui_kit::rgb(palette.border)),
+                    .bg(gpui_kit::rgb(palette.divider)),
             )
             .child(
                 Button::new("canvas-bar-add-node")
@@ -3146,7 +3146,7 @@ impl Render for CanvasPane {
                     .w(px(1.))
                     .h(px(14.))
                     .mx(SPACING.inline_tight)
-                    .bg(gpui_kit::rgb(palette.border)),
+                    .bg(gpui_kit::rgb(palette.divider)),
             )
             .child(
                 Button::new("canvas-bar-undo")
@@ -3191,7 +3191,7 @@ impl Render for CanvasPane {
                     .w(px(1.))
                     .h(px(14.))
                     .mx(SPACING.inline_tight)
-                    .bg(gpui_kit::rgb(palette.border)),
+                    .bg(gpui_kit::rgb(palette.divider)),
             )
             .child(
                 Button::new("canvas-bar-edge-kind")
@@ -3220,7 +3220,7 @@ impl Render for CanvasPane {
                     .w(px(1.))
                     .h(px(14.))
                     .mx(SPACING.inline_tight)
-                    .bg(gpui_kit::rgb(palette.border)),
+                    .bg(gpui_kit::rgb(palette.divider)),
             )
             .child(
                 Button::new("canvas-bar-export")
@@ -3609,7 +3609,7 @@ impl Render for CanvasPane {
                             cx.notify();
                         })),
                 )
-                .child(div().w(px(1.)).h(px(14.)).bg(gpui_kit::rgb(palette.border)))
+                .child(div().w(px(1.)).h(px(14.)).bg(gpui_kit::rgb(palette.divider)))
                 .child(
                     div()
                         .id("canvas-zoom-100")
@@ -3654,6 +3654,7 @@ fn canvas_excerpt_markdown_style(
 ) -> TextViewStyle {
     let palette = active_palette();
     let base = TextViewStyle::from_theme(&gpui_kit::base::Theme::global(cx));
+    let base = markdown_editor::markdown_table_style(base, cx);
     let selection = Hsla::from(gpui_kit::rgb(palette.accent)).alpha(if palette.is_dark() {
         0.28
     } else {
@@ -3676,10 +3677,10 @@ fn canvas_excerpt_markdown_style(
         .with_code_block(
             StyleRefinement::default()
                 .text_size(px((body_f * 0.9).max(8.0)))
+                .border_color(gpui_kit::rgb(palette.border))
                 .rounded(RADIUS.control)
                 .bg(code_bg),
         )
-        .with_table(crate::ui::markdown_table_style())
         .with_selection(selection)
 }
 

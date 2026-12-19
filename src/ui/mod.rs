@@ -125,24 +125,19 @@ pub fn apply_inline_code_style(
     base.with_inline_code_style(inline_style)
 }
 
-/// Shared corner radius for Markdown block containers (code blocks, tables),
+/// Shared corner radius for Markdown code blocks,
 /// aligned with the WYSIWYG Markdown editor (`gpui-kit-markdown-editor`).
 pub const MD_BLOCK_RADIUS: Pixels = RADIUS.control;
 
 pub fn block_code_style(settings: &crate::model::AppSettings, body_size: Pixels) -> StyleRefinement {
     let mut style = StyleRefinement::default()
         .text_size(body_size * settings.block_code_scale)
+        .border_color(gpui_kit::rgb(settings.theme.palette.border))
         .rounded(MD_BLOCK_RADIUS)
         .bg(gpui_kit::rgb(settings.theme.palette.code_background));
     if !settings.block_code_font.is_empty() {
         style = style.font_family(settings.block_code_font.clone());
     }
-    style
-}
-
-pub fn markdown_table_style() -> StyleRefinement {
-    let mut style = StyleRefinement::default().rounded(MD_BLOCK_RADIUS);
-    style.overflow.x = Some(gpui_kit::Overflow::Scroll);
     style
 }
 

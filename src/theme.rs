@@ -16,6 +16,7 @@ pub struct Palette {
     pub text: u32,
     pub muted: u32,
     pub border: u32,
+    pub divider: u32,
     pub hover: u32,
     pub pressed: u32,
     pub accent: u32,
@@ -40,6 +41,7 @@ impl Palette {
         text: 0x37352f,
         muted: 0x787774,
         border: 0xe8e7e3,
+        divider: 0xe8e7e3,
         hover: 0xefefed,
         pressed: 0xe4e3df,
         accent: 0x52769a,
@@ -57,6 +59,7 @@ impl Palette {
         text: 0xfaf9f5,
         muted: 0xb0aea5,
         border: 0x3d3c38,
+        divider: 0x3d3c38,
         hover: 0x2d2c29,
         pressed: 0x383732,
         accent: 0xd97757,
@@ -75,6 +78,7 @@ impl Palette {
             text: 0x161616,
             muted: 0x70696b,
             border: 0xe9e9e9,
+            divider: 0xe9e9e9,
             hover: 0xf2f2f1,
             pressed: 0xe6e6e5,
             accent: 0xd97757,
@@ -94,6 +98,7 @@ impl Palette {
             text: 0xf4f9ff,
             muted: 0x88929f,
             border: 0x23262e,
+            divider: 0x23262e,
             hover: 0x22252d,
             pressed: 0x2c313d,
             accent: 0x4d6bfe,
@@ -124,6 +129,7 @@ impl Palette {
             ColorRole::Text => &self.text,
             ColorRole::Muted => &self.muted,
             ColorRole::Border => &self.border,
+            ColorRole::Divider => &self.divider,
             ColorRole::Hover => &self.hover,
             ColorRole::Pressed => &self.pressed,
             ColorRole::Accent => &self.accent,
@@ -142,6 +148,7 @@ impl Palette {
             ColorRole::Text => &mut self.text,
             ColorRole::Muted => &mut self.muted,
             ColorRole::Border => &mut self.border,
+            ColorRole::Divider => &mut self.divider,
             ColorRole::Hover => &mut self.hover,
             ColorRole::Pressed => &mut self.pressed,
             ColorRole::Accent => &mut self.accent,
@@ -190,7 +197,7 @@ impl Palette {
         rgb(self.get(role))
     }
 
-    /// Subtle hairline border with soft alpha for floating cards and dividers.
+    /// Subtle hairline border with soft alpha for floating cards.
     pub fn subtle_border(self) -> Rgba {
         let mut c = rgb(self.border);
         c.a = if self.is_dark() { 0.82 } else { 0.78 };
@@ -199,7 +206,7 @@ impl Palette {
 
     /// Subtle divider line inside menus, popovers and cards.
     pub fn divider(self) -> Rgba {
-        let mut c = rgb(self.border);
+        let mut c = rgb(self.divider);
         c.a = if self.is_dark() { 0.72 } else { 0.78 };
         c
     }
@@ -362,7 +369,7 @@ impl Palette {
 
     /// Subtle interior rule / divider line between excerpts.
     pub fn paper_divider(self) -> Rgba {
-        let mut c = rgb(self.border);
+        let mut c = rgb(self.divider);
         c.a = if self.is_dark() { 0.62 } else { 0.68 };
         c
     }
@@ -471,6 +478,7 @@ pub enum ColorRole {
     Text,
     Muted,
     Border,
+    Divider,
     Hover,
     Pressed,
     Accent,
@@ -482,12 +490,13 @@ pub enum ColorRole {
 }
 
 impl ColorRole {
-    pub const ALL: [(Self, crate::i18n::BiText); 13] = [
+    pub const ALL: [(Self, crate::i18n::BiText); 14] = [
         (Self::Background, crate::i18n::preferences::COLOR_BACKGROUND),
         (Self::Surface, crate::i18n::preferences::COLOR_SURFACE),
         (Self::Text, crate::i18n::preferences::COLOR_TEXT),
         (Self::Muted, crate::i18n::preferences::COLOR_MUTED),
         (Self::Border, crate::i18n::preferences::COLOR_BORDER),
+        (Self::Divider, crate::i18n::preferences::COLOR_DIVIDER),
         (Self::Hover, crate::i18n::preferences::COLOR_HOVER),
         (Self::Pressed, crate::i18n::preferences::COLOR_PRESSED),
         (Self::Accent, crate::i18n::preferences::COLOR_ACCENT),
@@ -714,13 +723,13 @@ fn apply(palette: Palette, cx: &mut App) {
         c.table_head = rgb(palette.code_background).into();
         c.table_head_foreground = rgb(palette.text).into();
         c.table_hover = rgb(palette.hover).into();
-        c.table_row_border = rgb(palette.border).into();
+        c.table_row_border = rgb(palette.divider).into();
         c.table_even = rgb(palette.surface).into();
         c.sidebar = rgb(palette.background).into();
         c.sidebar_foreground = rgb(palette.text).into();
-        c.sidebar_border = rgb(palette.border).into();
+        c.sidebar_border = rgb(palette.divider).into();
         c.title_bar = rgb(palette.background).into();
-        c.title_bar_border = rgb(palette.border).into();
+        c.title_bar_border = rgb(palette.divider).into();
         let syntax = &mut std::sync::Arc::make_mut(&mut theme.highlight_theme).style;
         syntax.editor_background = Some(rgb(palette.code_background).into());
         syntax.editor_foreground = Some(rgb(palette.text).into());

@@ -800,7 +800,7 @@ impl Render for MarkdownPane {
                                             .w(px(1.))
                                             .h(px(14.))
                                             .mx(SPACING.inline_tight)
-                                            .bg(gpui_kit::rgb(palette.border)),
+                                            .bg(gpui_kit::rgb(palette.divider)),
                                     )
                                     .child(
                                         crate::ui::control("prev-md-search", IconName::ChevronLeft)

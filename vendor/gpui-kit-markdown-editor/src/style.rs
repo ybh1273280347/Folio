@@ -1,11 +1,28 @@
 use gpui::{Div, FontWeight, Hsla, ParentElement as _, Pixels, SharedString, Styled as _, div, px};
 
-use gpui_kit::base::{SemanticThemeTokens, Theme, text::editor_host::RenderContext};
+use gpui_kit::base::{SemanticThemeTokens, Theme, text::{TextViewStyle, editor_host::RenderContext}};
+
+/// Shared table presentation for the editor and read-only Markdown views.
+pub fn markdown_table_style(style: TextViewStyle, cx: &gpui::App) -> TextViewStyle {
+    let divider = gpui::component::Theme::global(cx).table_row_border;
+    let mut table = gpui::StyleRefinement::default().border_0().bg(gpui::transparent_black());
+    table.overflow.x = Some(gpui::Overflow::Scroll);
+    let head = style.table_head().clone().bg(gpui::transparent_black()).border_color(divider);
+    let cell = style.table_cell().clone().border_color(gpui::transparent_black());
+    // Base uses the default rule color for body rows and horizontal rules.
+    let quote = style.blockquote_style().clone().border_color(style.border());
+    style.with_blockquote_style(quote)
+        .with_border(divider.opacity(0.5))
+        .with_table(table)
+        .with_table_head(head)
+        .with_table_cell(cell)
+}
 
 pub(crate) fn markdown_render_context(cx: &gpui::App) -> RenderContext {
     let context = RenderContext::from_app(cx);
     let accent = Theme::global(cx).tokens.colors.primary;
-    let style = context.style().clone().with_link(accent).with_link_hover(accent);
+    let style = markdown_table_style(context.style().clone(), cx)
+        .with_link(accent).with_link_hover(accent);
     context.with_style(style)
 }
 
