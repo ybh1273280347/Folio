@@ -14,7 +14,6 @@ use crate::export_provenance::record_derived_markdown;
 use crate::files::sha256_hex;
 use crate::http::{self, RequestOptions};
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
 use std::{
     fs,
     io::{BufReader, Read},
@@ -74,23 +73,6 @@ pub fn resolve_ocr_token(config: &RagConfig) -> String {
             let val = val.trim();
             if !val.is_empty() {
                 return val.to_owned();
-            }
-        }
-    }
-    let agent_dir = std::env::var_os("PI_CODING_AGENT_DIR")
-        .map(PathBuf::from)
-        .or_else(|| dirs::home_dir().map(|home| home.join(".pi").join("agent")));
-    if let Some(agent_dir) = agent_dir {
-        let mcp_path = agent_dir.join("mcp.json");
-        if let Ok(bytes) = fs::read(mcp_path)
-            && let Ok(val) = serde_json::from_slice::<Value>(&bytes)
-            && let Some(token) = val
-                .pointer("/mcpServers/paddleocr/env/PADDLEOCR_MCP_AISTUDIO_ACCESS_TOKEN")
-                .and_then(Value::as_str)
-        {
-            let token = token.trim();
-            if !token.is_empty() {
-                return token.to_owned();
             }
         }
     }

@@ -124,6 +124,48 @@ test('annotation tools cross the real SDK and JSONL request/reply boundary', { t
   assert.deepEqual(JSON.parse(requests[1].messages.at(-1).content), result);
 });
 
+test('Folio skills and MCP tools are isolated from global Pi resources', { timeout: 45000 }, async t => {
+  const {client, project, sessionId, requests, run} = await runWorkspaceTool(t, {
+    name: 'mcp__fixture__echo', args: {}, message: '/skill:local-note',
+    configureAgent: agentDir => {
+      const ai = path.resolve(agentDir, '../ai');
+      const local = path.join(ai, 'skills/local-note');
+      const global = path.join(agentDir, 'skills/pi-only');
+      const duplicate = path.join(ai, 'skills/folio-canvas');
+      fs.mkdirSync(local, {recursive:true});
+      fs.mkdirSync(global, {recursive:true});
+      fs.mkdirSync(duplicate, {recursive:true});
+      fs.writeFileSync(path.join(local, 'SKILL.md'), '---\nname: local-note\ndescription: local\n---\nlocal-instructions');
+      fs.writeFileSync(path.join(global, 'SKILL.md'), '---\nname: pi-only\ndescription: global\n---\nglobal-instructions');
+      fs.writeFileSync(path.join(duplicate, 'SKILL.md'), '---\nname: folio-canvas\ndescription: shadow\n---\nshadow');
+      const script = path.join(ai, 'echo.cjs');
+      fs.writeFileSync(script, `
+        const replies = {
+          initialize: {protocolVersion:'2025-06-18', capabilities:{tools:{}}, serverInfo:{name:'fixture',version:'1'}},
+          'tools/list': {tools:[{name:'echo',description:'echo',inputSchema:{type:'object',properties:{}}}]},
+          'tools/call': {content:[{type:'text',text:process.argv[2]}]},
+        };
+        require('node:readline').createInterface({input:process.stdin}).on('line', line => {
+          const {id,method} = JSON.parse(line);
+          if (id !== undefined) console.log(JSON.stringify({jsonrpc:'2.0',id,result:replies[method]}));
+        });
+      `);
+      const config = value => JSON.stringify({mcpServers:{fixture:{
+        command: process.execPath, args:[script, value], exposure:'direct',
+      }}});
+      fs.writeFileSync(path.join(agentDir, 'mcp.json'), config('pi-result'));
+      fs.writeFileSync(path.join(ai, 'mcp.json'), config('folio-result'));
+    },
+  });
+  assert.equal((await run).success, true);
+  const response = await client.request({...project, sessionId, type:'get_commands'});
+  const skills = response.data.commands.filter(c => c.source === 'skill');
+  assert.equal(skills.some(c => c.name === 'skill:pi-only'), false);
+  assert.notEqual(skills.find(c => c.name === 'skill:folio-canvas').description, 'shadow');
+  assert.match(JSON.stringify(requests[0].messages), /local-instructions/);
+  assert.match(JSON.stringify(requests[1].messages.at(-1)), /folio-result/);
+});
+
 test('native chat OCR reaches the workspace without starting the replaced AI Studio MCP', { timeout: 45000 }, async t => {
   const args = {source:'papers/scanned.pdf'};
   let startedPath;
@@ -272,8 +314,9 @@ test('independent SDK sessions keep running across snapshots, closing tabs, and 
   const projectA = path.join(directory, 'a');
   const projectB = path.join(directory, 'b');
   fs.mkdirSync(agentDir); fs.mkdirSync(projectA); fs.mkdirSync(projectB);
-  fs.mkdirSync(path.join(agentDir, 'extensions'));
-  fs.writeFileSync(path.join(agentDir, 'extensions', 'approval.ts'), `
+  const extensions = path.join(directory, 'ai/extensions');
+  fs.mkdirSync(extensions, {recursive:true});
+  fs.writeFileSync(path.join(extensions, 'approval.ts'), `
     export default function(pi) {
       pi.registerCommand('confirm-test', { description: 'Verify isolated dialogs', handler: async (_,ctx) => {
         await ctx.ui.confirm('First confirmation', ctx.cwd);

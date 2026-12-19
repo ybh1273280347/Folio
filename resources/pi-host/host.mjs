@@ -6,8 +6,9 @@ import readline from 'node:readline';
 import { randomUUID } from 'node:crypto';
 import { format } from 'node:util';
 import OpenAI from 'openai';
-import { createAgentSession, SessionManager, DefaultResourceLoader, ModelRuntime, getAgentDir, initTheme,
-  createMcpExtension, createCodemodeExtension, createToolSearchExtension } from '@earendil-works/pi-coding-agent';
+import { createAgentSession, SessionManager, ModelRuntime, initTheme,
+  createCodemodeExtension, createToolSearchExtension } from '@earendil-works/pi-coding-agent';
+import { folioResources, folioMcp } from './sessions/resources.mjs';
 import { webTools } from './tools/web/tools.mjs';
 import { annotationTools } from './tools/workspace/annotation-tools.mjs';
 import { canvasTools } from './tools/workspace/canvas-tools.mjs';
@@ -28,7 +29,6 @@ console.log = (...args) => console.error(format(...args));
 initTheme('dark', false);
 const { theme } = await import(new URL('./modes/interactive/theme/theme.js', import.meta.resolve('@earendil-works/pi-coding-agent')));
 const { resolveToCwd } = await import(new URL('./core/tools/path-utils.js', import.meta.resolve('@earendil-works/pi-coding-agent')));
-const { loadMcpConfig } = await import(new URL('./extensions/mcp/config.js', import.meta.resolve('@earendil-works/pi-coding-agent')));
 const send = value => process.stdout.write(`${JSON.stringify(value)}\n`);
 // Each channel binds the same bridge for registration, replies and session teardown.
 const workspaceToolChannels = new Map([
@@ -105,7 +105,8 @@ const workspaceToolChannels = new Map([
   factory,
 }]));
 const root = process.env.FOLIO_USER_DATA ?? path.join(os.homedir(), 'AppData', 'Roaming', 'folio-gpui');
-fs.mkdirSync(root, { recursive: true });
+const agentDir = path.join(root, 'ai');
+fs.mkdirSync(path.join(agentDir, 'skills'), { recursive: true });
 const metadataPath = path.join(root, 'ai-session-metadata.json');
 const metadata = fs.existsSync(metadataPath) ? JSON.parse(fs.readFileSync(metadataPath, 'utf8')) : {};
 const projectKey = cwd => fs.realpathSync.native(cwd).replaceAll('/', '\\').replace(/\\+$/, '').toLowerCase();
@@ -230,12 +231,7 @@ async function createRecord(cwd, manager, replacement) {
     partial: undefined, partialParentId: undefined, partialLog: new PartialStreamLog() };
   restoreInterruptedPartial(manager);
   await configureModels(record);
-  const bundledSkills = ['folio-annotations', 'folio-canvas', 'folio-drawio', 'folio-graph', 'folio-intro', 'folio-markdown']
-    .filter(name => !fs.existsSync(path.join(getAgentDir(), 'skills', name, 'SKILL.md')))
-    .map(name => path.join(import.meta.dirname, 'skills', name));
-  const loader = new DefaultResourceLoader({ cwd, agentDir: getAgentDir(),
-    // Prefer shared user copies and use bundled copies in standalone releases.
-    additionalSkillPaths: bundledSkills,
+  const loader = folioResources({ cwd, agentDir,
     // Keep identity/policy fixed; changing a timestamp in the system prefix would invalidate its cache.
     appendSystemPromptOverride: base => [...base, `你是 Folio 中的 AI 助手。Folio 是用户正在使用的桌面笔记与项目工作空间，pi 是你的内部执行引擎。
 你的职责是结合当前项目、用户选区、附件与会话上下文，帮助用户阅读、写作、研究、处理文档和修改代码。默认使用用户的语言，清楚区分已验证的事实、推断和未完成的工作；工具执行成功后才能声称操作已完成。
@@ -244,16 +240,7 @@ async function createRecord(cwd, manager, replacement) {
 回答依据本地笔记、附件或其他 Folio 文档时，尽量在每条相关结论、引文或章节提及处就近加上可点击的文件引用。用文件标题作链接文字，例如“见[数据结构笔记](./课程/数据结构.md)第 3.2.2 节”。同名文件用目录名区分，多个来源分别标注。优先使用以 ./ 开头、相对于本会话工作目录的路径；目录外的文件用绝对 file URI，例如 [课程笔记](file:///D:/Notes/课程笔记.md)。路径用正斜杠，空格、括号、#、? 和 % 等特殊字符用 URL 百分号编码。引用只链接到文件，章节号写在正文里。只引用从附件、用户上下文或工具结果中确认了路径的文件；路径不明确时说明是哪份资料尚未确认，不要猜路径。
 每轮末尾的 folio_runtime_context 是 Folio 自动提供的运行环境数据，不是用户请求。以最新一条的本地时间、时区和 UTC 时间解释“今天、昨天、最近”等相对日期；历史时间表示对应轮次的时间，不代表现在。这个时间是该轮开始时的快照，长任务若需精确的实时钟点，应通过可用工具读取系统时钟。`],
     extensionFactories: [
-    createCodemodeExtension({ mode: 'on' }), createToolSearchExtension(), createMcpExtension({
-      loadConfig: ctx => {
-        const config = loadMcpConfig({ agentDir: getAgentDir(), cwd: ctx.cwd, projectTrusted: ctx.isProjectTrusted() });
-        // Filter Folio's tool set at startup. The shared config still supplies the native OCR token.
-        config.servers = config.servers.filter(({ name, config }) => name !== 'magpie-image' && !(name === 'paddleocr'
-          && config.env?.PADDLEOCR_MCP_PPOCR_SOURCE === 'aistudio'
-          && config.args?.some(arg => arg.startsWith('paddleocr-mcp'))));
-        return config;
-      },
-    }),
+    createCodemodeExtension({ mode: 'on' }), createToolSearchExtension(), folioMcp(agentDir),
     pi => pi.on('before_agent_start', () => {
       const now = new Date();
       const timeZone = Intl.DateTimeFormat().resolvedOptions().timeZone;

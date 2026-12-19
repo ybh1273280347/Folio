@@ -1996,7 +1996,7 @@ mod tests {
         let paddleocr_token = ocr::resolve_ocr_token(&RagConfig::default());
         assert!(
             !paddleocr_token.is_empty(),
-            "set PADDLEOCR_ACCESS_TOKEN or configure ~/.pi/agent/mcp.json"
+            "set PADDLEOCR_ACCESS_TOKEN or PADDLEOCR_MCP_AISTUDIO_ACCESS_TOKEN"
         );
 
         let dir = tempdir().unwrap();
