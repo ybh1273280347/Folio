@@ -279,12 +279,23 @@ fn noop_surface() -> BlockNode {
 pub(crate) fn content_fold_button(
     state: &Entity<BlockEditorState>, block: BlockId, label: &'static str, cx: &App,
 ) -> Button {
+    content_fold_button_sized(state, block, label, cx, px(28.), px(14.))
+}
+
+pub(crate) fn content_fold_button_sized(
+    state: &Entity<BlockEditorState>,
+    block: BlockId,
+    label: &'static str,
+    cx: &App,
+    size: Pixels,
+    icon_size: Pixels,
+) -> Button {
     let open = state.read(cx).is_fold_open(block);
     let state = state.clone();
     Button::new(("content-fold", block.as_u64() as usize))
-        .ghost().compact().w(px(28.)).h(px(28.))
+        .ghost().compact().w(size).h(size)
         .icon(Icon::new(if open { IconName::ChevronDown } else { IconName::ChevronRight })
-            .w(px(14.)).h(px(14.)))
+            .w(icon_size).h(icon_size))
         .tooltip(format!("{}{label}", if open { "折叠" } else { "展开" }))
         .on_click(move |_, _, cx| {
             state.update(cx, |state, cx| state.toggle_content_fold(block, cx));

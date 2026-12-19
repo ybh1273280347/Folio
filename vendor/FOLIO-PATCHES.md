@@ -54,6 +54,7 @@
 - **公式预解析跳过与引用块嵌套兼容**：公式规范化遇到没有 TeX 起始定界符的文本时跳过预解析，减少 AI 流式渲染和 Markdown 导入的重复解析；规范化块级公式（`$$...$$`、`\[...\]`）时保留外层引用/Callout（`>`）与列表缩进前缀，并剥离公式体续行对应的 `>` 标记，避免公式及后续段落脱离 Callout。
 - **Markdown 与 HTML 表格**：
   - 交互式渲染视图为 Markdown 和 HTML 表格提供横向滚动，并在 `FrameLayout` / `EditorRoot` / `table_ui` 中将编辑装饰约束到表格可见视口内。
+  - 表格右上角工具条精简为「复制 Markdown」与「折叠/展开」两项：移除 TSV 复制按钮及 `table_tsv`，复制按钮仅输出 Markdown 表格源码并改为无文字纯图标；复制与表格折叠按钮统一收紧为 `18×18`（图标 `12×12`），降低工具条整体体积。
   - HTML 表格按跨度分配固有尺寸并裁剪各单元格；完整文档在布局阶段使用页宽，保留跨行区域的分页边界，并在超宽时局部缩放矢量绘制。
   - HTML 表格单元格使用主文档的选区、输入和撤销事务；行列手柄按逻辑网格增删，保留仍占用其他格的跨格单元格及其标识；写回继续使用原生 HTML，保留外层标签、行组、标签属性和单元格内的原始 HTML 片段。
 - **顶层块拖拽与空白区框选**：
@@ -102,7 +103,7 @@
   - 在 `frame.rs`/`state.rs`/`command.rs` 实现 2D 分栏命中测试与 `↑/↓` 栏内保持移动、四向拖拽落点（`ColumnGap` / `BesideBlock` 左右纵向蓝线与空心圆点+预落点底色 / `ColumnSplit` 栏缝与边缘加栏）、栏内子块 `DragSettleShift` 190ms 归位滑入与 250ms 柔和落地微光、栏内块手柄定位、空栏 `Backspace` 回收拆包及块菜单「移出分栏 / 取消分栏」。
 - **顶层块拖拽浮卡、悬停遮挡隔离与右边缘分栏抛光**：
   - 将 `element.rs` 拖拽浮卡从 `anchored().snap_to_window_with_margin` 改为直接按窗口坐标定位并仅按窗口视口裁剪（`WindowPositioned`），保留原块完整宽度，拖拽至屏幕右边缘外时不顶死、超出部分自然裁切；同时保持 `column_drop_target_at` 左右边缘容错、`drop_preview_zone` 虚线分栏提示与 `drop_indicator_overlay` 水平外扩裁剪。
-- **表格复制工具条悬停保活**：在 `table_ui::TableCopyTools` 中通过 `.on_hover` 追踪工具条自身的悬停状态并参与 `show_copy` 判定，避免鼠标移入带 `.occlude()` 的浮动复制栏时触发编辑器底层 `clear_hover` 导致 `MD`/`TSV` 按钮立即消失。
+- **表格复制工具条悬停保活**：在 `table_ui::TableCopyTools` 中通过 `.on_hover` 追踪工具条自身的悬停状态并参与 `show_copy` 判定，避免鼠标移入带 `.occlude()` 的浮动复制栏时触发编辑器底层 `clear_hover` 导致复制按钮立即消失。
   - 在 `EditorRoot::paint` 的 `MouseMoveEvent` 分发前检查 `hitbox.is_hovered(window)` 与 `grip_hitbox.is_hovered(window)`，遮挡或移出时调用 `clear_hover` / `clear_inline_hover` 清除悬停状态并收回 `LinkHovered`（同步在 `MarkdownPane::set_visible(false)` 收起链接预览），防止设置弹窗等 `.occlude()` 遮罩上方误触底层 Markdown 链接预览。
 
 - **PDF 导出块边界定位修复**：在 `BlockEditor::document` 中为分页标记 `canvas` 补齐 `.top_0().left_0()`，避免绝对定位未锚定原点时按文档流静态位置向下偏移自身高度而破坏 `VectorPaint::Block` 分页边界。

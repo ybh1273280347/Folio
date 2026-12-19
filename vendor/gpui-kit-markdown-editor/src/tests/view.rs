@@ -5180,16 +5180,16 @@ fn table_copy_controls_stay_clickable_when_hovered(cx: &mut TestAppContext) {
     draw(cx);
 
     let grid = editor.read_with(cx, |e, _| e.frame.borrow().grids[0].bounds);
-    // Foldable controls sit above the table (`pb(14px)`), with the fold button at
-    // the right edge and the TSV copy button immediately to its left.
-    let tsv_button = gpui::point(grid.right() - px(46.), grid.top() - px(26.));
-    cx.simulate_mouse_move(tsv_button, None, Modifiers::none());
+    // Foldable controls sit above the table (`pb(14px)`), with the compact fold
+    // button at the right edge and the icon-only copy button immediately to its left.
+    let md_button = gpui::point(grid.right() - px(32.), grid.top() - px(25.));
+    cx.simulate_mouse_move(md_button, None, Modifiers::none());
     draw(cx);
 
-    cx.simulate_mouse_down(tsv_button, MouseButton::Left, Modifiers::none());
-    cx.simulate_mouse_up(tsv_button, MouseButton::Left, Modifiers::none());
+    cx.simulate_mouse_down(md_button, MouseButton::Left, Modifiers::none());
+    cx.simulate_mouse_up(md_button, MouseButton::Left, Modifiers::none());
     draw(cx);
 
     let copied = cx.read_from_clipboard().and_then(|c| c.text());
-    assert_eq!(copied.as_deref(), Some("x\ty\n1\t2"));
+    assert_eq!(copied.as_deref(), Some("| x | y |\n| --- | --- |\n| 1 | 2 |"));
 }

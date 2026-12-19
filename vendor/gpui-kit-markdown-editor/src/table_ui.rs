@@ -1171,15 +1171,9 @@ pub(crate) fn render_overlays(
     out
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum TableCopyFormat {
-    Markdown,
-    Tsv,
-}
-
 struct TableCopyTools {
     hovered: bool,
-    copied: Option<TableCopyFormat>,
+    copied: bool,
     reset_copy: Task<()>,
 }
 
@@ -1187,7 +1181,7 @@ impl TableCopyTools {
     fn new() -> Self {
         Self {
             hovered: false,
-            copied: None,
+            copied: false,
             reset_copy: Task::ready(()),
         }
     }
@@ -1199,15 +1193,15 @@ impl TableCopyTools {
         }
     }
 
-    fn copied(&mut self, format: TableCopyFormat, cx: &mut Context<Self>) {
-        self.copied = Some(format);
+    fn copied(&mut self, cx: &mut Context<Self>) {
+        self.copied = true;
         cx.notify();
         self.reset_copy = cx.spawn(async move |this, cx| {
             cx.background_executor()
                 .timer(Duration::from_millis(1500))
                 .await;
             let _ = this.update(cx, |this, cx| {
-                this.copied = None;
+                this.copied = false;
                 cx.notify();
             });
         });
@@ -1216,28 +1210,6 @@ impl TableCopyTools {
 
 pub(crate) fn table_markdown(doc: &EditorDocument, table: BlockId) -> String {
     super::serialize::join_blocks(doc, &[table])
-}
-
-pub(crate) fn table_tsv(doc: &EditorDocument, table: BlockId) -> String {
-    super::table::grid(doc, table)
-        .into_iter()
-        .map(|row| {
-            row.into_iter()
-                .map(|cell| {
-                    let raw = match doc.inline(cell) {
-                        Some(inline) if !inline.text().contains('\u{fffc}') => {
-                            inline.text().to_owned()
-                        }
-                        Some(inline) => super::serialize::inline_markdown(inline),
-                        None => doc.leaf_text(cell).unwrap_or("").to_owned(),
-                    };
-                    raw.replace(['\t', '\r', '\n'], " ")
-                })
-                .collect::<Vec<_>>()
-                .join("\t")
-        })
-        .collect::<Vec<_>>()
-        .join("\n")
 }
 
 /// Foldable tables keep the toggle outside the header cells. Copy controls
@@ -1257,49 +1229,43 @@ pub(crate) fn controls(
     let editor = state.read(cx);
     let foldable = editor.content_folding && editor.model.doc.children(table).len() > 1;
     let show_copy =
-        editor.is_table_active_for_controls(table) || controls_hovered || copied.is_some();
+        editor.is_table_active_for_controls(table) || controls_hovered || copied;
     if !foldable && !show_copy {
         return None;
     }
 
     let theme = cx.theme();
     let table_key = table.as_u64() as usize;
-    let copy_button = |id_prefix: &'static str,
-                       label: &'static str,
-                       tip: &'static str,
-                       copied_tip: &'static str,
-                       format: TableCopyFormat| {
-        let is_copied = copied == Some(format);
+    let copy_button = {
         let editor = state.clone();
         let tools = tools.clone();
-        Button::new((id_prefix, table_key))
+        Button::new(("copy-table-md", table_key))
             .ghost()
             .compact()
             .small()
-            .text_xs()
+            .w(px(18.))
             .h(px(18.))
-            .px(px(5.))
             .icon(
-                Icon::new(if is_copied {
+                Icon::new(if copied {
                     IconName::Check
                 } else {
                     IconName::Copy
                 })
-                .w(px(10.))
-                .h(px(10.)),
+                .w(px(12.))
+                .h(px(12.)),
             )
-            .label(label)
-            .tooltip(if is_copied { copied_tip } else { tip })
+            .tooltip(if copied {
+                "已复制 Markdown"
+            } else {
+                "复制为 Markdown 表格"
+            })
             .on_click(move |_, _, cx| {
                 let text = {
                     let doc = &editor.read(cx).model.doc;
-                    match format {
-                        TableCopyFormat::Markdown => table_markdown(doc, table),
-                        TableCopyFormat::Tsv => table_tsv(doc, table),
-                    }
+                    table_markdown(doc, table)
                 };
                 cx.write_to_clipboard(ClipboardItem::new_string(text));
-                tools.update(cx, |tools, cx| tools.copied(format, cx));
+                tools.update(cx, |tools, cx| tools.copied(cx));
             })
     };
 
@@ -1320,28 +1286,20 @@ pub(crate) fn controls(
         .border_1()
         .border_color(theme.border.opacity(0.65))
         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-        .when(show_copy, |row| {
-            row.child(copy_button(
-                "copy-table-md",
-                "MD",
-                "复制为 Markdown 表格",
-                "已复制 Markdown",
-                TableCopyFormat::Markdown,
-            ))
-            .child(copy_button(
-                "copy-table-tsv",
-                "TSV",
-                "复制为表格文本（可粘贴到 Excel）",
-                "已复制 TSV",
-                TableCopyFormat::Tsv,
-            ))
-        });
+        .when(show_copy, |row| row.child(copy_button));
     Some(if foldable {
         div()
             .flex()
             .justify_end()
             .pb(px(14.))
-            .child(controls.child(super::element::content_fold_button(state, table, "表格", cx)))
+            .child(controls.child(super::element::content_fold_button_sized(
+                state,
+                table,
+                "表格",
+                cx,
+                px(18.),
+                px(12.),
+            )))
             .into_any_element()
     } else {
         controls
