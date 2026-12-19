@@ -2745,7 +2745,7 @@ fn render_process_header(
             .text_color(fg)
             .with_animation(
                 (id.clone(), 91usize),
-                Animation::new(Duration::from_millis(1200)).repeat(),
+                crate::ui::loading::pulse(),
                 |el, t| {
                     let a = 0.55 + 0.45 * (0.5 - 0.5 * (t * std::f32::consts::TAU).cos());
                     el.opacity(a)
@@ -2815,17 +2815,16 @@ fn render_command_detail_row(
         ps.fg_tertiary
     };
     let icon_el = if !done {
-        crate::ui::icon(IconName::RefreshCw)
-            .w(ps.icon_size)
-            .h(ps.icon_size)
-            .flex_shrink_0()
-            .text_color(fg)
-            .with_animation(
-                (id.clone(), 1usize),
-                Animation::new(Duration::from_millis(900)).repeat(),
-                |svg, t| svg.rotate(gpui::radians(t * std::f32::consts::TAU)),
-            )
-            .into_any_element()
+        crate::ui::loading::spinner(
+            crate::ui::icon(IconName::RefreshCw)
+                .w(ps.icon_size)
+                .h(ps.icon_size)
+                .flex_shrink_0()
+                .text_color(fg),
+            (id.clone(), 1usize),
+            Duration::from_millis(900),
+        )
+        .into_any_element()
     } else {
         crate::ui::icon(if is_error { IconName::ShieldAlert } else { icon })
             .w(ps.icon_size)
