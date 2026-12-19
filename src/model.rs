@@ -13,7 +13,7 @@ pub(crate) const INTERFACE_FONT_SIZE: RangeInclusive<u8> = 11..=20;
 pub(crate) const BODY_FONT_SIZE: RangeInclusive<u8> = 11..=26;
 pub(crate) const TERMINAL_FONT_SIZE: RangeInclusive<u8> = 10..=32;
 pub(crate) const TERMINAL_PANEL_WIDTH: RangeInclusive<f32> = 280. ..=1600.;
-pub(crate) const CJK_FONT_SCALE: RangeInclusive<f32> = 0.8..=1.4;
+pub(crate) const LATIN_FONT_SCALE: RangeInclusive<f32> = 0.8..=1.4;
 pub(crate) const CODE_FONT_SCALE: RangeInclusive<f32> = 0.5..=1.5;
 pub(crate) const MARKDOWN_LINE_HEIGHT_MIN: f32 = 1.0;
 pub(crate) const MARKDOWN_LINE_HEIGHT_MAX: f32 = 5.0;
@@ -491,8 +491,8 @@ pub struct AppSettings {
     pub ai_font: String,
     /// Shared glyph fallback. Empty lets the platform choose fallback faces.
     pub cjk_fallback_font: String,
-    /// Scale factor applied to CJK characters relative to Latin text.
-    pub cjk_font_scale: f32,
+    /// Scale Latin text relative to the base size. Retired cjkFontScale values do not carry over.
+    pub latin_font_scale: f32,
     /// Empty selects the renderer's default monospace family.
     pub inline_code_font: String,
     /// Empty keeps the renderer's default monospace family for fenced code blocks.
@@ -540,7 +540,7 @@ impl AppSettings {
         }
         self.terminal.font_size = self.terminal.font_size.clamp(*TERMINAL_FONT_SIZE.start(), *TERMINAL_FONT_SIZE.end());
         self.terminal.panel_width = self.terminal.panel_width.clamp(*TERMINAL_PANEL_WIDTH.start(), *TERMINAL_PANEL_WIDTH.end());
-        self.cjk_font_scale = self.cjk_font_scale.clamp(*CJK_FONT_SCALE.start(), *CJK_FONT_SCALE.end());
+        self.latin_font_scale = self.latin_font_scale.clamp(*LATIN_FONT_SCALE.start(), *LATIN_FONT_SCALE.end());
         self.inline_code_scale = self.inline_code_scale.clamp(*CODE_FONT_SCALE.start(), *CODE_FONT_SCALE.end());
         self.block_code_scale = self.block_code_scale.clamp(*CODE_FONT_SCALE.start(), *CODE_FONT_SCALE.end());
         self.math_scale = self.math_scale.clamp(*MATH_FONT_SCALE.start(), *MATH_FONT_SCALE.end());
@@ -609,7 +609,7 @@ impl Default for AppSettings {
             markdown_font: String::new(),
             ai_font: String::new(),
             cjk_fallback_font: String::new(),
-            cjk_font_scale: 1.0,
+            latin_font_scale: 1.0,
             inline_code_font: String::new(),
             block_code_font: String::new(),
             inline_code_scale: 0.875,

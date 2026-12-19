@@ -102,8 +102,8 @@ pub const MATH_FONT_LABEL: BiText = BiText::new("数学字体", "Math Font");
 pub const MATH_FONT_DESC: BiText = BiText::new("用于行内与块级公式排版的数学字体。", "Typeface used for inline and display equations.");
 pub const INLINE_MATH_SCALE: BiText = BiText::new("行内公式比例", "Inline Math Scale");
 pub const BLOCK_MATH_SCALE: BiText = BiText::new("块级公式比例", "Display Math Scale");
-pub const CJK_FALLBACK_LABEL: BiText = BiText::new("中文字体回退", "CJK Fallback Font");
-pub const CJK_FALLBACK_DESC: BiText = BiText::new("西文字体缺少中文字符时回退使用的字体。", "Fallback font used when the primary family lacks CJK glyphs.");
+pub const CJK_FALLBACK_LABEL: BiText = BiText::new("中文字体回退与西文比例", "CJK Fallback and Latin Scale");
+pub const CJK_FALLBACK_DESC: BiText = BiText::new("中文保持原字号，百分比调整西文字母、数字、半角标点和空格。", "Keeps CJK at the base size and scales Latin letters, digits, ASCII punctuation and spaces.");
 
 // Editor section
 pub const SECTION_EDITOR_BEHAVIOR: BiText = BiText::new("编辑体验", "Editing Experience");

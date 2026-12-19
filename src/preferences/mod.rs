@@ -116,7 +116,7 @@ impl SettingsChanged {
         }
         merge!(
             locale, theme, background_image, background_image_opacity,
-            interface_font, editor_font, markdown_font, ai_font, cjk_fallback_font, cjk_font_scale,
+            interface_font, editor_font, markdown_font, ai_font, cjk_fallback_font, latin_font_scale,
             inline_code_font, block_code_font, inline_code_scale, block_code_scale,
             interface_font_size, editor_font_size, markdown_font_size, ai_font_size,
             math_scale, inline_math_scale, math_font, line_width_limited, markdown_line_height,
@@ -1142,7 +1142,7 @@ impl Preferences {
                     || s.markdown_font != d.markdown_font
                     || s.ai_font != d.ai_font
                     || s.cjk_fallback_font != d.cjk_fallback_font
-                    || (s.cjk_font_scale - d.cjk_font_scale).abs() > 1e-4
+                    || (s.latin_font_scale - d.latin_font_scale).abs() > 1e-4
                     || s.inline_code_font != d.inline_code_font
                     || s.block_code_font != d.block_code_font
                     || s.math_font != d.math_font
@@ -1185,7 +1185,7 @@ impl Preferences {
                 self.settings.markdown_font = d.markdown_font;
                 self.settings.ai_font = d.ai_font;
                 self.settings.cjk_fallback_font = d.cjk_fallback_font;
-                self.settings.cjk_font_scale = d.cjk_font_scale;
+                self.settings.latin_font_scale = d.latin_font_scale;
                 self.settings.inline_code_font = d.inline_code_font;
                 self.settings.block_code_font = d.block_code_font;
                 self.settings.math_font = d.math_font;

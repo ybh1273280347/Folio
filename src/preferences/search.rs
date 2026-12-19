@@ -98,7 +98,7 @@ pub(super) const SEARCH_ENTRIES: &[SearchEntry] = &[
         tab: PreferencesTab::Fonts,
         scroll_hint_px: 780.,
         title: p::CJK_FALLBACK_LABEL,
-        keywords: "cjk fallback chinese scale 回退 中文字体 比例",
+        keywords: "cjk fallback chinese latin scale 回退 中文字体 中英文比例 中西文比例 西文比例",
     },
     // Editor
     SearchEntry {

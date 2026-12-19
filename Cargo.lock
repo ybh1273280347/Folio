@@ -3116,7 +3116,7 @@ dependencies = [
 [[package]]
 name = "gpui"
 version = "0.3.0"
-source = "git+https://github.com/ybh1273280347/gpui.git?rev=5cd2ec2e#5cd2ec2e2ddc0f5ccd84840ba96a3bd72f719713"
+source = "git+https://github.com/ybh1273280347/gpui.git?rev=cc3aac0e#cc3aac0e9ebe6b00a374acbfc18db4fcbb286bd4"
 dependencies = [
  "accesskit 0.24.1",
  "anyhow",
@@ -3721,7 +3721,7 @@ dependencies = [
 [[package]]
 name = "gpui-macros"
 version = "0.3.0"
-source = "git+https://github.com/ybh1273280347/gpui.git?rev=5cd2ec2e#5cd2ec2e2ddc0f5ccd84840ba96a3bd72f719713"
+source = "git+https://github.com/ybh1273280347/gpui.git?rev=cc3aac0e#cc3aac0e9ebe6b00a374acbfc18db4fcbb286bd4"
 dependencies = [
  "heck 0.5.0",
  "proc-macro2",
@@ -3778,7 +3778,7 @@ dependencies = [
 [[package]]
 name = "gpui_derive_refineable"
 version = "0.3.0"
-source = "git+https://github.com/ybh1273280347/gpui.git?rev=5cd2ec2e#5cd2ec2e2ddc0f5ccd84840ba96a3bd72f719713"
+source = "git+https://github.com/ybh1273280347/gpui.git?rev=cc3aac0e#cc3aac0e9ebe6b00a374acbfc18db4fcbb286bd4"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -3788,7 +3788,7 @@ dependencies = [
 [[package]]
 name = "gpui_http_client"
 version = "0.3.0"
-source = "git+https://github.com/ybh1273280347/gpui.git?rev=5cd2ec2e#5cd2ec2e2ddc0f5ccd84840ba96a3bd72f719713"
+source = "git+https://github.com/ybh1273280347/gpui.git?rev=cc3aac0e#cc3aac0e9ebe6b00a374acbfc18db4fcbb286bd4"
 dependencies = [
  "anyhow",
  "bytes",
@@ -3805,7 +3805,7 @@ dependencies = [
 [[package]]
 name = "gpui_platform"
 version = "0.3.0"
-source = "git+https://github.com/ybh1273280347/gpui.git?rev=5cd2ec2e#5cd2ec2e2ddc0f5ccd84840ba96a3bd72f719713"
+source = "git+https://github.com/ybh1273280347/gpui.git?rev=cc3aac0e#cc3aac0e9ebe6b00a374acbfc18db4fcbb286bd4"
 dependencies = [
  "anyhow",
  "console_error_panic_hook",
@@ -3820,7 +3820,7 @@ dependencies = [
 [[package]]
 name = "gpui_platform_apple"
 version = "0.3.0"
-source = "git+https://github.com/ybh1273280347/gpui.git?rev=5cd2ec2e#5cd2ec2e2ddc0f5ccd84840ba96a3bd72f719713"
+source = "git+https://github.com/ybh1273280347/gpui.git?rev=cc3aac0e#cc3aac0e9ebe6b00a374acbfc18db4fcbb286bd4"
 dependencies = [
  "anyhow",
  "async-task",
@@ -3859,7 +3859,7 @@ dependencies = [
 [[package]]
 name = "gpui_platform_ios"
 version = "0.3.0"
-source = "git+https://github.com/ybh1273280347/gpui.git?rev=5cd2ec2e#5cd2ec2e2ddc0f5ccd84840ba96a3bd72f719713"
+source = "git+https://github.com/ybh1273280347/gpui.git?rev=cc3aac0e#cc3aac0e9ebe6b00a374acbfc18db4fcbb286bd4"
 dependencies = [
  "anyhow",
  "block2 0.6.2",
@@ -3880,7 +3880,7 @@ dependencies = [
 [[package]]
 name = "gpui_platform_linux"
 version = "0.3.0"
-source = "git+https://github.com/ybh1273280347/gpui.git?rev=5cd2ec2e#5cd2ec2e2ddc0f5ccd84840ba96a3bd72f719713"
+source = "git+https://github.com/ybh1273280347/gpui.git?rev=cc3aac0e#cc3aac0e9ebe6b00a374acbfc18db4fcbb286bd4"
 dependencies = [
  "accesskit 0.24.1",
  "accesskit_unix 0.22.1",
@@ -3923,7 +3923,7 @@ dependencies = [
 [[package]]
 name = "gpui_platform_macos"
 version = "0.3.0"
-source = "git+https://github.com/ybh1273280347/gpui.git?rev=5cd2ec2e#5cd2ec2e2ddc0f5ccd84840ba96a3bd72f719713"
+source = "git+https://github.com/ybh1273280347/gpui.git?rev=cc3aac0e#cc3aac0e9ebe6b00a374acbfc18db4fcbb286bd4"
 dependencies = [
  "accesskit 0.24.1",
  "accesskit_macos 0.26.3",
@@ -3962,7 +3962,7 @@ dependencies = [
 [[package]]
 name = "gpui_platform_web"
 version = "0.3.0"
-source = "git+https://github.com/ybh1273280347/gpui.git?rev=5cd2ec2e#5cd2ec2e2ddc0f5ccd84840ba96a3bd72f719713"
+source = "git+https://github.com/ybh1273280347/gpui.git?rev=cc3aac0e#cc3aac0e9ebe6b00a374acbfc18db4fcbb286bd4"
 dependencies = [
  "anyhow",
  "async-channel",
@@ -3991,7 +3991,7 @@ dependencies = [
 [[package]]
 name = "gpui_platform_windows"
 version = "0.3.0"
-source = "git+https://github.com/ybh1273280347/gpui.git?rev=5cd2ec2e#5cd2ec2e2ddc0f5ccd84840ba96a3bd72f719713"
+source = "git+https://github.com/ybh1273280347/gpui.git?rev=cc3aac0e#cc3aac0e9ebe6b00a374acbfc18db4fcbb286bd4"
 dependencies = [
  "accesskit 0.24.1",
  "accesskit_windows 0.34.0",
@@ -4010,6 +4010,8 @@ dependencies = [
  "rand 0.9.5",
  "raw-window-handle",
  "smallvec",
+ "unicode-script",
+ "unicode-segmentation",
  "uuid",
  "windows 0.62.2",
  "windows-core 0.62.2",
@@ -4020,7 +4022,7 @@ dependencies = [
 [[package]]
 name = "gpui_refineable"
 version = "0.3.0"
-source = "git+https://github.com/ybh1273280347/gpui.git?rev=5cd2ec2e#5cd2ec2e2ddc0f5ccd84840ba96a3bd72f719713"
+source = "git+https://github.com/ybh1273280347/gpui.git?rev=cc3aac0e#cc3aac0e9ebe6b00a374acbfc18db4fcbb286bd4"
 dependencies = [
  "gpui_derive_refineable",
 ]
@@ -4028,7 +4030,7 @@ dependencies = [
 [[package]]
 name = "gpui_renderer_d3d11"
 version = "0.3.0"
-source = "git+https://github.com/ybh1273280347/gpui.git?rev=5cd2ec2e#5cd2ec2e2ddc0f5ccd84840ba96a3bd72f719713"
+source = "git+https://github.com/ybh1273280347/gpui.git?rev=cc3aac0e#cc3aac0e9ebe6b00a374acbfc18db4fcbb286bd4"
 dependencies = [
  "anyhow",
  "etagere 0.2.15",
@@ -4044,7 +4046,7 @@ dependencies = [
 [[package]]
 name = "gpui_renderer_wgpu"
 version = "0.3.0"
-source = "git+https://github.com/ybh1273280347/gpui.git?rev=5cd2ec2e#5cd2ec2e2ddc0f5ccd84840ba96a3bd72f719713"
+source = "git+https://github.com/ybh1273280347/gpui.git?rev=cc3aac0e#cc3aac0e9ebe6b00a374acbfc18db4fcbb286bd4"
 dependencies = [
  "anyhow",
  "bytemuck",
@@ -4071,7 +4073,7 @@ dependencies = [
 [[package]]
 name = "gpui_scheduler"
 version = "0.3.0"
-source = "git+https://github.com/ybh1273280347/gpui.git?rev=5cd2ec2e#5cd2ec2e2ddc0f5ccd84840ba96a3bd72f719713"
+source = "git+https://github.com/ybh1273280347/gpui.git?rev=cc3aac0e#cc3aac0e9ebe6b00a374acbfc18db4fcbb286bd4"
 dependencies = [
  "async-task",
  "backtrace",
@@ -4085,7 +4087,7 @@ dependencies = [
 [[package]]
 name = "gpui_shared_string"
 version = "0.3.0"
-source = "git+https://github.com/ybh1273280347/gpui.git?rev=5cd2ec2e#5cd2ec2e2ddc0f5ccd84840ba96a3bd72f719713"
+source = "git+https://github.com/ybh1273280347/gpui.git?rev=cc3aac0e#cc3aac0e9ebe6b00a374acbfc18db4fcbb286bd4"
 dependencies = [
  "schemars",
  "serde",
@@ -4095,7 +4097,7 @@ dependencies = [
 [[package]]
 name = "gpui_sum_tree"
 version = "0.3.0"
-source = "git+https://github.com/ybh1273280347/gpui.git?rev=5cd2ec2e#5cd2ec2e2ddc0f5ccd84840ba96a3bd72f719713"
+source = "git+https://github.com/ybh1273280347/gpui.git?rev=cc3aac0e#cc3aac0e9ebe6b00a374acbfc18db4fcbb286bd4"
 dependencies = [
  "heapless",
  "rayon",
@@ -4104,7 +4106,7 @@ dependencies = [
 [[package]]
 name = "gpui_util"
 version = "0.3.0"
-source = "git+https://github.com/ybh1273280347/gpui.git?rev=5cd2ec2e#5cd2ec2e2ddc0f5ccd84840ba96a3bd72f719713"
+source = "git+https://github.com/ybh1273280347/gpui.git?rev=cc3aac0e#cc3aac0e9ebe6b00a374acbfc18db4fcbb286bd4"
 dependencies = [
  "anyhow",
  "log",
