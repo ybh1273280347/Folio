@@ -8,8 +8,8 @@ Folio 不再把所有 `vendor/` 目录当成同一种依赖维护。
 
 | 代码 | 归属 | 1.0 之后的维护方式 |
 | --- | --- | --- |
-| `gpui-kit`、`gpui-base`、`gpui-component`、assets 与宏 | 上游共享代码，Folio 只保留少量兼容补丁 | 使用 [Folio gpui-kit Fork](https://github.com/ybh1273280347/gpui-kit) 的 `folio/markdown-compatibility` 分支，当前兼容提交是 `6ef8cc13`，从 `folio/v1.0-streaming` 的 `8fbb7e85` 派生。上游同步先更新基线，再重放 Folio 兼容提交。 |
-| `gpui` runtime | Folio 必须维护的核心 Fork | 使用 [Folio gpui Fork](https://github.com/ybh1273280347/gpui) 的 `folio/v0.3.0` 分支，当前兼容提交是 `1e6f962e`。绘制捕获、矢量 SVG、字形与图片记录、外部文本拖入、Windows 文本系统和帧调度属于这个 Fork 的生命周期边界。 |
+| `gpui-kit`、`gpui-base`、`gpui-component`、assets 与宏 | 上游共享代码，Folio 只保留少量兼容补丁 | 使用 [Folio gpui-kit Fork](https://github.com/ybh1273280347/gpui-kit)。上游同步先更新基线，再重放 Folio 兼容提交。 |
+| `gpui` runtime | Folio 必须维护的核心 Fork | 定制提交统一合入 [Folio gpui Fork 的 folio/v0.3.0 分支](https://github.com/ybh1273280347/gpui/tree/folio/v0.3.0)。绘制捕获、矢量 SVG、字形与图片记录、外部文本拖入、Windows 文本系统和帧调度属于这个 Fork 的生命周期边界。 |
 | `gpui-pre-windows` 的 Folio 改动 | `gpui` runtime 的 Windows 平台实现 | 随 GPUI Fork 的平台代码一起提交。不要再在 Folio 主仓库保留一个独立的旧 `gpui-pre-windows` 快照。 |
 | `gpui-kit-markdown-editor` | Folio 自有编辑器 | 已从 [Folio editor Fork](https://github.com/ybh1273280347/gpui-kit-markdown-editor) 的 `folio/1.0`（收编基线提交 `d8b28b3`）收编到主仓库 `vendor/gpui-kit-markdown-editor`，以本地 `path` 依赖直接维护，避免高频深度定制反复走 GitHub I/O。它承载真实 Markdown 文档模型、编辑事务、投影、视口裁剪、表格、脚注、批注定位和 Folio 交互，只消费 `gpui-kit` 的公开 host API。 |
 | `gpui-pdf` | Folio 自有产品模块 | 选区、批注、导航、书签、页面虚拟化和 Folio 视觉语言均由 Folio 维护。稳定后并入 `src/pdf` 的渲染层。它不再跟随上游 Zorite 版本号同步。 |
@@ -69,8 +69,8 @@ upstream tag
 
 主仓库当前固定使用以下来源与 Git revision。
 
-- `gpui-kit` Fork `6ef8cc1384ebf4187f8904109817b22fa3624fed`（上一固定版本 `8fbb7e85`）
-- `gpui` runtime Fork `1e6f962e`
+- `gpui-kit` Fork `2447cd92`
+- `gpui` runtime Fork `5cd2ec2e`
 - `gpui-kit-markdown-editor` 本地 vendored crate：`vendor/gpui-kit-markdown-editor`（收编自 `folio/1.0` `@ d8b28b3`）
 - xterm Fork `72e33d1`
 
