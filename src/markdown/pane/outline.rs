@@ -452,7 +452,7 @@ fn collapse_whitespace(input: &str) -> String {
 fn outline_font_family() -> &'static str {
     #[cfg(target_os = "windows")]
     {
-        "我的字体复古粗"
+        "我的字体Inter2"
     }
     #[cfg(target_os = "macos")]
     {
