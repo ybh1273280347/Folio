@@ -4,6 +4,7 @@ mod appearance_tests;
 mod input;
 mod menu;
 pub mod motion;
+pub(crate) mod loading;
 mod surface;
 mod confirmation;
 
