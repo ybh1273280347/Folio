@@ -70,7 +70,7 @@ upstream tag
 主仓库当前固定使用以下来源与 Git revision。
 
 - `gpui-kit` Fork `2447cd92`
-- `gpui` runtime Fork `5cd2ec2e`
+- `gpui` runtime Fork `cc3aac0e`
 - `gpui-kit-markdown-editor` 本地 vendored crate：`vendor/gpui-kit-markdown-editor`（收编自 `folio/1.0` `@ d8b28b3`）
 - xterm Fork `72e33d1`
 

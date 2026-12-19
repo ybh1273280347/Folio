@@ -167,12 +167,16 @@ mod tests {
 
     #[test]
     fn legacy_preferences_keep_explicit_font_choices_and_round_trip_normalized_values() {
-        let settings = decode_settings(serde_json::from_str(r##"{
+        let mut settings = decode_settings(serde_json::from_str(r##"{
+            "cjkFontScale": 1.3, "cjkFallbackFont": "SimSun",
             "interfaceFont": " Georgia ", "interfaceFontSize": 25,
             "markdownFont": "", "backgroundImageOpacity": 180, "inlineMathScale": 0.1,
             "textColorPresets": ["#ABC", "aabbcc", "invalid"]
         }"##).unwrap()).unwrap();
         assert_eq!(settings.interface_font, "Georgia");
+        assert_eq!(settings.cjk_fallback_font, "SimSun");
+        assert_eq!(settings.latin_font_scale, 1.0);
+        settings.latin_font_scale = 1.2;
         assert_eq!(settings.interface_font_size, 20);
         assert_eq!(settings.markdown_font, "");
         assert_eq!(settings.ai_font, "Georgia");

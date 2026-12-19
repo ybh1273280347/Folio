@@ -9,7 +9,7 @@ use super::{
 };
 use crate::i18n::preferences as p;
 use crate::model::{
-    AppSettings, BODY_FONT_SIZE, CJK_FONT_SCALE, CODE_FONT_SCALE, INTERFACE_FONT_SIZE,
+    AppSettings, BODY_FONT_SIZE, LATIN_FONT_SCALE, CODE_FONT_SCALE, INTERFACE_FONT_SIZE,
     MATH_FONT_SCALE,
 };
 use crate::theme::color as rgb;
@@ -434,7 +434,7 @@ impl Preferences {
             .render(palette, scale);
 
         let cjk_modified = settings.cjk_fallback_font != defaults.cjk_fallback_font
-            || (settings.cjk_font_scale - defaults.cjk_font_scale).abs() > 1e-4;
+            || (settings.latin_font_scale - defaults.latin_font_scale).abs() > 1e-4;
         let cjk_row = RowSpec::new(p::CJK_FALLBACK_LABEL.get())
             .desc(p::CJK_FALLBACK_DESC.get())
             .highlighted(self.is_highlighted("font-cjk-fallback"))
@@ -443,7 +443,7 @@ impl Preferences {
                     .on_click(cx.listener(|panel, _, window, cx| {
                         let def = AppSettings::default();
                         panel.settings.cjk_fallback_font = def.cjk_fallback_font;
-                        panel.settings.cjk_font_scale = def.cjk_font_scale;
+                        panel.settings.latin_font_scale = def.latin_font_scale;
                         panel.changed(cx);
                         let next = panel.settings.clone();
                         panel.sync(&next, window, cx);
@@ -458,22 +458,22 @@ impl Preferences {
                     .child(div().w(px(196.)).child(settings_select(&self.cjk_fallback_font, palette, scale)))
                     .child(stepper(
                         "step-cjk-scale",
-                        format!("{:.0}%", settings.cjk_font_scale * 100.),
-                        settings.cjk_font_scale > *CJK_FONT_SCALE.start() + 1e-4,
-                        settings.cjk_font_scale < *CJK_FONT_SCALE.end() - 1e-4,
+                        format!("{:.0}%", settings.latin_font_scale * 100.),
+                        settings.latin_font_scale > *LATIN_FONT_SCALE.start() + 1e-4,
+                        settings.latin_font_scale < *LATIN_FONT_SCALE.end() - 1e-4,
                         palette,
                         scale,
                         cx,
                         |panel, _, cx| {
-                            let next = ((panel.settings.cjk_font_scale - 0.02) * 50.).round() / 50.;
-                            panel.settings.cjk_font_scale =
-                                next.clamp(*CJK_FONT_SCALE.start(), *CJK_FONT_SCALE.end());
+                            let next = ((panel.settings.latin_font_scale - 0.02) * 50.).round() / 50.;
+                            panel.settings.latin_font_scale =
+                                next.clamp(*LATIN_FONT_SCALE.start(), *LATIN_FONT_SCALE.end());
                             panel.changed(cx);
                         },
                         |panel, _, cx| {
-                            let next = ((panel.settings.cjk_font_scale + 0.02) * 50.).round() / 50.;
-                            panel.settings.cjk_font_scale =
-                                next.clamp(*CJK_FONT_SCALE.start(), *CJK_FONT_SCALE.end());
+                            let next = ((panel.settings.latin_font_scale + 0.02) * 50.).round() / 50.;
+                            panel.settings.latin_font_scale =
+                                next.clamp(*LATIN_FONT_SCALE.start(), *LATIN_FONT_SCALE.end());
                             panel.changed(cx);
                         },
                     )),
