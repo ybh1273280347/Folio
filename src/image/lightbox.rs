@@ -871,6 +871,66 @@ impl Render for ImageLightbox {
     }
 }
 
+struct RemoteImage;
+
+impl Asset for RemoteImage {
+    type Source = String;
+    type Output = Result<Arc<RenderImage>, ImageCacheError>;
+
+    fn load(uri: String, cx: &mut App) -> impl Future<Output = Self::Output> + Send + 'static {
+        let renderer = cx.svg_renderer();
+        async move {
+            match load_remote_image(&uri, renderer).map_err(std::io::Error::other)? {
+                DecodedLightboxImage::Raster { image, .. } => Ok(image),
+                DecodedLightboxImage::Svg(tree) => {
+                    let density = crate::svg::bounded_raster_density(&tree, 1.);
+                    crate::svg::rasterize_tree(&tree, density)
+                        .ok_or_else(|| std::io::Error::other("SVG rasterization failed").into())
+                }
+            }
+        }
+    }
+}
+
+pub(super) fn remote_image_source(uri: &SharedUri) -> Option<ImageSource> {
+    let raw = uri.as_ref().trim();
+    if !raw.starts_with("http://") && !raw.starts_with("https://") {
+        return None;
+    }
+    let url = raw.to_owned();
+    Some(ImageSource::from(move |window: &mut Window, cx: &mut App| {
+        window.use_asset::<RemoteImage>(&url, cx)
+    }))
+}
+
+fn load_remote_image(uri: &str, renderer: SvgRenderer) -> Result<DecodedLightboxImage, String> {
+    use std::io::Write;
+
+    let root = crate::storage::data_directory()
+        .map_err(|e| e.to_string())?
+        .join("cache")
+        .join("markdown-images");
+    let path = root.join(crate::files::sha256_hex(uri.as_bytes()));
+    if let Ok(bytes) = fs::read(&path)
+        && let Ok(decoded) = decode_lightbox_bytes(&bytes, false, renderer.clone())
+    {
+        return Ok(decoded);
+    }
+    let bytes = fetch_remote_image_bytes(uri)?;
+    let decoded = decode_lightbox_bytes(&bytes, false, renderer)?;
+    let save = || -> std::io::Result<()> {
+        fs::create_dir_all(&root)?;
+        let mut file = tempfile::NamedTempFile::new_in(&root)?;
+        file.write_all(&bytes)?;
+        file.persist(path)?;
+        Ok(())
+    };
+    if let Err(error) = save() {
+        eprintln!("Failed to cache Markdown image: {error}");
+    }
+    Ok(decoded)
+}
+
 fn load_markdown_image(
     doc_dir: &Path,
     uri: &str,
@@ -880,7 +940,8 @@ fn load_markdown_image(
     let (bytes, is_svg_hint) = if raw.starts_with("data:") {
         decode_data_uri(raw).map_err(|err| crate::i18n::media::img_load_failed(&err))?
     } else if raw.starts_with("http://") || raw.starts_with("https://") {
-        fetch_remote_image_bytes(raw).map_err(|err| crate::i18n::media::img_load_failed(&err))?
+        return load_remote_image(raw, svg_renderer)
+            .map_err(|err| crate::i18n::media::img_load_failed(&err));
     } else {
         let path = resolve_markdown_image_path(doc_dir, raw)
             .ok_or_else(|| crate::i18n::media::img_load_failed(&"Invalid image path"))?;
@@ -892,7 +953,7 @@ fn load_markdown_image(
         (bytes, is_svg)
     };
 
-    decode_lightbox_bytes(bytes, is_svg_hint, svg_renderer)
+    decode_lightbox_bytes(&bytes, is_svg_hint, svg_renderer)
         .map_err(|err| crate::i18n::media::img_load_failed(&err))
 }
 
@@ -921,7 +982,7 @@ fn decode_data_uri(uri: &str) -> Result<(Vec<u8>, bool), String> {
     Ok((bytes, is_svg))
 }
 
-fn fetch_remote_image_bytes(uri: &str) -> Result<(Vec<u8>, bool), String> {
+fn fetch_remote_image_bytes(uri: &str) -> Result<Vec<u8>, String> {
     let parsed = url::Url::parse(uri).map_err(|err| format!("Invalid image URL: {err}"))?;
     let https = match parsed.scheme() {
         "https" => true,
@@ -942,7 +1003,6 @@ fn fetch_remote_image_bytes(uri: &str) -> Result<(Vec<u8>, bool), String> {
         path.push('?');
         path.push_str(query);
     }
-    let is_svg_hint = parsed.path().to_ascii_lowercase().ends_with(".svg");
     let resp = crate::http::send(crate::http::RequestOptions {
         https,
         host,
@@ -956,29 +1016,29 @@ fn fetch_remote_image_bytes(uri: &str) -> Result<(Vec<u8>, bool), String> {
         use_system_proxy: true,
         use_env_proxy: true,
         max_response_bytes: MAX_REMOTE_IMAGE_BYTES,
-        label: "image-lightbox",
+        label: "markdown-image",
     })?;
     if !(200..300).contains(&resp.status) {
         return Err(format!("HTTP {}", resp.status));
     }
-    Ok((resp.body, is_svg_hint))
+    Ok(resp.body)
 }
 
 fn decode_lightbox_bytes(
-    bytes: Vec<u8>,
+    bytes: &[u8],
     is_svg_hint: bool,
     svg_renderer: SvgRenderer,
 ) -> Result<DecodedLightboxImage, String> {
-    let guessed = image::guess_format(&bytes).ok();
+    let guessed = image::guess_format(bytes).ok();
     let treat_as_svg = is_svg_hint
         || (guessed.is_none()
-            && std::str::from_utf8(&bytes)
+            && std::str::from_utf8(bytes)
                 .ok()
                 .and_then(extract_svg_text)
                 .is_some());
 
     if treat_as_svg {
-        let preprocessed = crate::svg::preprocess_svg_bytes(&bytes);
+        let preprocessed = crate::svg::preprocess_svg_bytes(bytes);
         let options = crate::svg::usvg_options();
         let tree = usvg::Tree::from_data(&preprocessed.bytes, &options)
             .map_err(|err| err.to_string())?;
@@ -990,7 +1050,7 @@ fn decode_lightbox_bytes(
         Some(image::ImageFormat::WebP) => Some(ImageFormat::Webp),
         _ => None,
     } {
-        let image = Image::from_bytes(format, bytes)
+        let image = Image::from_bytes(format, bytes.to_vec())
             .to_image_data(svg_renderer)
             .map_err(|err| err.to_string())?;
         let size = image.size(0);
@@ -1000,7 +1060,7 @@ fn decode_lightbox_bytes(
         });
     }
 
-    let buffer = decode_static_raster_bgra(&bytes)?;
+    let buffer = decode_static_raster_bgra(bytes)?;
     let (w, h) = buffer.dimensions();
     let image = Arc::new(RenderImage::new(vec![image::Frame::new(buffer)]));
     Ok(DecodedLightboxImage::Raster {

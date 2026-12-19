@@ -272,6 +272,9 @@ pub fn resolve_markdown_image_source_cached(
     uri: &SharedUri,
     cache: &MarkdownImageCache,
 ) -> ImageSource {
+    if let Some(source) = super::lightbox::remote_image_source(uri) {
+        return source;
+    }
     let Some(path) = resolve_markdown_image_path(doc_dir, uri.as_ref()) else {
         return uri.clone().into();
     };
