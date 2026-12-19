@@ -95,7 +95,10 @@ foreach ($packageName in $runtimePackages) {
 Assert-Condition (Test-Path -LiteralPath (Join-Path $projectRoot 'vendor\gpui-kit-markdown-editor\Cargo.toml')) 'The vendored Markdown editor crate must exist under vendor/gpui-kit-markdown-editor.'
 Assert-Condition (-not (Test-Path -LiteralPath (Join-Path $projectRoot 'vendor\gpui-xterm'))) 'The xterm local snapshot must stay deleted.'
 Assert-Condition ($manifest -notmatch 'path\s*=\s*["'']vendor[\\/]gpui-xterm') 'Cargo.toml must not restore a local xterm path dependency.'
-Assert-Condition ($manifest -notmatch 'path\s*=\s*["'']vendor[\\/]gpui-(pre|pre-windows|base)') 'Cargo.toml must not patch old GPUI snapshots.'
+Assert-Condition ($manifest -notmatch 'path\s*=\s*["'']vendor[\\/]gpui-(pre|pre-windows|base|component)') 'Cargo.toml must not patch old GPUI snapshots.'
+foreach ($snapshot in 'gpui-pre', 'gpui-pre-windows', 'gpui-base', 'gpui-component') {
+    Assert-Condition (-not (Test-Path -LiteralPath (Join-Path $projectRoot "vendor\$snapshot"))) "Retired snapshot vendor/$snapshot must stay deleted."
+}
 Assert-Condition (-not $lock.Contains('source = "git+https://github.com/ybh1273280347/gpui-kit-markdown-editor.git')) 'Cargo.lock must lock gpui-kit-markdown-editor as a local path dependency.'
 Assert-Condition ($maintenance.Contains('vendor/gpui-kit-markdown-editor')) 'GPUI-1.0-MAINTENANCE.md must record vendor/gpui-kit-markdown-editor as locally vendored.'
 
@@ -114,11 +117,11 @@ Assert-Condition ($runtimeRevisions.Count -eq 1) 'All GPUI runtime workspace ent
 Assert-Condition ($maintenance.Contains($runtimeRevisions[0])) "GPUI-1.0-MAINTENANCE.md does not record runtime revision $($runtimeRevisions[0])."
 
 if ($BaseRef) {
-    $changedFiles = @(git -C $projectRoot diff --name-only "$BaseRef...HEAD")
+    $changedFiles = @(git -C $projectRoot diff --name-only --diff-filter=d "$BaseRef...HEAD")
     if ($LASTEXITCODE -ne 0) {
         throw "Unable to inspect changed files against base $BaseRef."
     }
-    $forbiddenChanges = @($changedFiles | Where-Object { $_ -match '^(vendor/gpui-pre|vendor/gpui-pre-windows)/' })
+    $forbiddenChanges = @($changedFiles | Where-Object { $_ -match '^vendor/gpui-(pre|pre-windows|base|component)/' })
     Assert-Condition ($forbiddenChanges.Count -eq 0) "A change touches the retired GPUI snapshot: $($forbiddenChanges -join ', ')"
 }
 

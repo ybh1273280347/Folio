@@ -20,7 +20,7 @@ Folio 的一等文档视图（Markdown、PDF、知识画布、图片、Draw.io �
    - 尽量不引入「选择 / 抓手 / 框选」模式切换按钮，全应用沿用同一套鼠标语义：
      - **左键落点在内容/文字上拖拽**：光标选取，松手按需弹出悬浮操作胶囊（高亮、批注、复制、翻译、问 AI、发送到画布等）；
      - **左键落点在空白处拖拽**：直接矩形框选区域（`Alt + 左键拖拽` 可在文字上强制框选）；
-     - **右键拖拽**：抓手平移画布或页面（需同时处理窗外释放与 Windows 拖拽期间即时刷新光标）。[PDF 交互](vendor/gpui-pdf/src/lib.rs) · [Windows 拖拽光标](vendor/gpui-pre-windows/src/events.rs)
+     - **右键拖拽**：抓手平移画布或页面（需同时处理窗外释放与 Windows 拖拽期间即时刷新光标）。[PDF 交互](vendor/gpui-pdf/src/lib.rs) · [Windows 拖拽光标](https://github.com/ybh1273280347/gpui/blob/folio/v0.3.0/crates/gpui_platform_windows/src/events.rs)
 6. **右侧共享批注抽屉与原地无框编辑**
    - 支持批注的文档统一在右侧展开可拖拽调宽抽屉，复用共享批注卡片样式、Markdown+公式评论渲染、按页/按序分组以及双击原地无框编辑，不各写一套重边框彩色卡片。[共享批注组件](src/annotations/ui.rs) · [PDF 批注抽屉](src/pdf.rs) · [Markdown 批注抽屉](src/markdown/pane/view.rs)
 

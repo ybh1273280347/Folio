@@ -1,6 +1,6 @@
 # Folio Vendored Patches 清单
 
-> 这份文件保留 0.12 时代的历史补丁说明。1.0 之后的维护归属、Fork revision 和同步流程以 [GPUI-1.0-MAINTENANCE.md](GPUI-1.0-MAINTENANCE.md) 为准。`gpui-base` 的本地快照已移除，新的共享层兼容补丁提交在 Folio 的 `gpui-kit` Fork 中维护。
+> 这份文件保留 0.12 时代的历史补丁说明。`gpui-base`、`gpui-component`、`gpui-pre` 和 `gpui-pre-windows` 的本地快照已移除。1.0 之后的维护归属、Fork revision 和同步流程以 [GPUI-1.0-MAINTENANCE.md](GPUI-1.0-MAINTENANCE.md) 为准。
 
 按 patch 目标 crate 分组记录对 `vendor/` 下本地维护依赖的改动，便于升级对齐与审计。
 
