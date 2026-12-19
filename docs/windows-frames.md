@@ -22,3 +22,7 @@ cargo build --locked --profile test --example windows_frames --features frame-be
 初测阶段 1 时，未改动的旋转与全速滚动也都只有 120 次 draw，符合后台 30 FPS 限制，无法归因给呼吸限帧。弃用初测对比。正式基准仅对测试窗口设 inactive_frame_interval=None，记录采样开始的 active，并将聚焦移到 caret 场景，隔离输入延迟和光标动画。生产设置不变。
 
 本机空闲约 165 Hz。静止 30 秒收到 4926 次帧回调，实际绘制 0 次。10 Hz 场景 658 次回调、41 次提交、0 次 draw。最小化 662 次 paint，未进入 GPUI 帧回调。连续呼吸和旋转分别触发 571、508 次 draw。输入 P95 13.88 ms。mixed 样本同步次数偏低，不能直接拿它的 CPU 时间计算收益。caret 观察聚焦后的更新，不能仅凭 draw 次数判断闪烁视觉效果。
+
+## 阶段 1 · [文字呼吸上限 24 FPS](windows-frames-1.csv)
+
+保留 1200 ms 周期和原透明度曲线。pulse 从 571 次 draw 降到 76 次，CPU 4015.62 → 406.25 ms。定时器加下一次绘制的实际速率约 19 FPS，P95 间隔 61.61 ms，24 FPS 是上限。此时仍有 660 次帧回调。mixed 的不限帧旋转继续触发 661 次 draw，单独限制呼吸对混合场景无效。
