@@ -108,6 +108,8 @@ fn main() {
         assert!(!cx.reduce_motion(), "Enable animations to benchmark");
         let opening = gpui_kit::open_window(
             WindowOptions {
+                // Windows can change foreground ownership during a run.
+                inactive_frame_interval: None,
                 window_bounds: Some(WindowBounds::Windowed(Bounds::new(
                     point(px(40.), px(40.)),
                     size(px(960.), px(640.)),
@@ -137,7 +139,7 @@ fn main() {
             let editor = cx.read_entity(&root, |view, _| view.editor.clone());
             let counters = [&VSYNC, &REDRAW, &PAINT, &REQUEST, &DRAW];
             println!(
-                "case,elapsed_ms,vsync,redraw,paint,request,draw,present,cpu_ms,gap95_ms,gap99_ms,edit95_ms"
+                "case,elapsed_ms,vsync,redraw,paint,request,draw,present,cpu_ms,gap95_ms,gap99_ms,edit95_ms,active"
             );
             for case in [
                 "idle",
@@ -154,7 +156,7 @@ fn main() {
                 let before = DRAW.load(Ordering::Relaxed);
                 window
                     .update(cx, |_, window, cx| {
-                        if case == "typing" {
+                        if case == "caret" {
                             editor.read(cx).focus_handle(cx).focus(window, cx);
                         }
                         if case == "minimized" {
@@ -177,6 +179,7 @@ fn main() {
                 if case != "minimized" {
                     assert!(DRAW.load(Ordering::Relaxed) > before, "no draw for {case}");
                 }
+                let active = window.update(cx, |_, window, _| window.is_window_active()).unwrap();
                 let base = counters.map(|c| c.load(Ordering::Relaxed));
                 PRESENTS.lock().unwrap().clear();
                 let cpu = cpu_ticks();
@@ -214,7 +217,7 @@ fn main() {
                 gaps.sort_by(f64::total_cmp);
                 let gap = |p: usize| gaps.get(gaps.len() * p / 100).copied().unwrap_or(0.);
                 println!(
-                    "{case},{elapsed},{vs},{rd},{paint},{req},{draw},{},{cpu:.2},{:.2},{:.2},{edit95:.2}",
+                    "{case},{elapsed},{vs},{rd},{paint},{req},{draw},{},{cpu:.2},{:.2},{:.2},{edit95:.2},{active}",
                     times.len(),
                     gap(95),
                     gap(99)
