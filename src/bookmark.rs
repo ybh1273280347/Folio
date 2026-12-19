@@ -1444,6 +1444,7 @@ impl BookmarkRenderer {
     pub fn render_block(
         renderer: &Entity<Self>,
         editor: &Entity<BlockEditorState>,
+        body_size: gpui_kit::Pixels,
         block: BlockId,
         code: &CodeBlock,
         interactive: bool,
@@ -1536,9 +1537,9 @@ impl BookmarkRenderer {
 
         let effective_image = (!narrow_container).then_some(image_path).flatten();
         let card_height = if effective_image.is_none() && (degraded || description_text.is_none()) {
-            px(76.)
+            px(34.) + body_size * 3.
         } else {
-            px(108.)
+            px(38.) + body_size * 5.
         };
 
         let left_col = div()
@@ -1561,7 +1562,8 @@ impl BookmarkRenderer {
                         div()
                             .w_full()
                             .truncate()
-                            .text_size(px(14.))
+                            .text_size(body_size * 0.9)
+                            .line_height(relative(1.4))
                             .font_weight(FontWeight::MEDIUM)
                             .text_color(rgb(palette.text))
                             .child(title_text),
@@ -1570,9 +1572,9 @@ impl BookmarkRenderer {
                         el.child(
                             div()
                                 .w_full()
-                                .max_h(px(36.))
-                                .overflow_hidden()
-                                .text_size(px(12.))
+                                .text_ellipsis()
+                                .line_clamp(2)
+                                .text_size(body_size * 0.8)
                                 .line_height(relative(1.45))
                                 .text_color(rgb(palette.muted))
                                 .child(desc),
@@ -1592,7 +1594,8 @@ impl BookmarkRenderer {
                             .flex_1()
                             .min_w_0()
                             .truncate()
-                            .text_size(px(11.5))
+                            .text_size(body_size * 0.75)
+                            .line_height(relative(1.4))
                             .text_color(rgb(palette.muted))
                             .child(url_display),
                     ),
@@ -1699,7 +1702,7 @@ impl BookmarkRenderer {
             .relative()
             .w_full()
             .min_h(card_height)
-            .max_h(px(124.))
+            .max_h(px(40.) + body_size * 6.)
             .rounded(RADIUS.card)
             .border_1()
             .border_color(palette.card_border())

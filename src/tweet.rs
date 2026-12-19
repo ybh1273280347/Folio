@@ -919,6 +919,7 @@ impl TweetRenderer {
     pub fn render_block(
         renderer: &Entity<Self>,
         editor: &Entity<BlockEditorState>,
+        body_size: gpui_kit::Pixels,
         block: BlockId,
         code: &CodeBlock,
         interactive: bool,
@@ -1032,7 +1033,7 @@ impl TweetRenderer {
                                     .child(
                                         div()
                                             .truncate()
-                                            .text_size(px(14.5))
+                                            .text_size(body_size * 0.9)
                                             .font_weight(FontWeight::BOLD)
                                             .text_color(rgb(palette.text))
                                             .child(author_name),
@@ -1051,7 +1052,7 @@ impl TweetRenderer {
                             .child(
                                 div()
                                     .truncate()
-                                    .text_size(px(12.5))
+                                    .text_size(body_size * 0.75)
                                     .text_color(rgb(palette.muted))
                                     .child(handle_label),
                             ),
@@ -1068,7 +1069,7 @@ impl TweetRenderer {
 
         let body_el: AnyElement = if loading {
             div()
-                .text_size(px(13.5))
+                .text_size(body_size * 0.8)
                 .text_color(rgb(palette.muted))
                 .child("正在通过官方 oEmbed 获取 X 推文内容…")
                 .into_any_element()
@@ -1079,40 +1080,27 @@ impl TweetRenderer {
                 .gap(SPACING.inline_tight)
                 .child(
                     div()
-                        .text_size(px(13.))
+                        .text_size(body_size * 0.8)
                         .text_color(rgb(palette.muted))
                         .child("未能获取推文正文，请检查网络或代理后点击右上角刷新重试。"),
                 )
                 .child(
                     div()
                         .truncate()
-                        .text_size(px(12.))
+                        .text_size(body_size * 0.75)
                         .text_color(rgb(palette.muted))
                         .child(display.url.clone()),
                 )
                 .into_any_element()
         } else {
-            let text = display.text.as_deref().unwrap_or("");
-            let paragraphs: Vec<AnyElement> = text
-                .split("\n\n")
-                .map(|p| p.trim())
-                .filter(|p| !p.is_empty())
-                .map(|p| {
-                    div()
-                        .w_full()
-                        .text_size(px(14.5))
-                        .line_height(relative(1.5))
-                        .text_color(rgb(palette.text))
-                        .child(p.to_owned())
-                        .into_any_element()
-                })
-                .collect();
             div()
                 .w_full()
-                .flex()
-                .flex_col()
-                .gap(SPACING.stack)
-                .children(paragraphs)
+                .text_size(body_size * 0.9)
+                .line_height(relative(1.5))
+                .text_color(rgb(palette.text))
+                .text_ellipsis()
+                .line_clamp(4)
+                .child(sanitize_line(display.text.as_deref().unwrap_or_default()))
                 .into_any_element()
         };
 
@@ -1138,7 +1126,7 @@ impl TweetRenderer {
 
         let date_el = display.date.clone().map(|d| {
             div()
-                .text_size(px(12.5))
+                .text_size(body_size * 0.75)
                 .text_color(rgb(palette.muted))
                 .child(d)
         });
@@ -1173,7 +1161,7 @@ impl TweetRenderer {
                                 )
                                 .child(
                                     div()
-                                        .text_size(px(12.5))
+                                        .text_size(body_size * 0.75)
                                         .font_weight(FontWeight::MEDIUM)
                                         .text_color(rgb(palette.muted))
                                         .child(format_count(likes)),
@@ -1195,7 +1183,7 @@ impl TweetRenderer {
                                 )
                                 .child(
                                     div()
-                                        .text_size(px(12.5))
+                                        .text_size(body_size * 0.75)
                                         .font_weight(FontWeight::MEDIUM)
                                         .text_color(rgb(palette.muted))
                                         .child(format_count(replies)),
@@ -1228,7 +1216,7 @@ impl TweetRenderer {
                                 )
                                 .child(
                                     div()
-                                        .text_size(px(12.5))
+                                        .text_size(body_size * 0.75)
                                         .text_color(rgb(palette.muted))
                                         .child("复制链接"),
                                 ),

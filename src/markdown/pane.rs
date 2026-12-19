@@ -978,13 +978,14 @@ impl MarkdownPane {
             editor.add_chromeless_code_preview(
                 "bookmark",
                 "Bookmark",
-                move |id, _revision, code, interactive, _window, cx| {
+                move |id, _revision, code, interactive, window, cx| {
                     let editor_entity = editor_for_bookmark
                         .upgrade()
                         .expect("editor lives with pane");
                     BookmarkRenderer::render_block(
                         &bookmark_renderer,
                         &editor_entity,
+                        window.text_style().font_size.to_pixels(window.rem_size()),
                         id,
                         code,
                         interactive,
@@ -998,13 +999,14 @@ impl MarkdownPane {
             editor.add_chromeless_code_preview(
                 "tweet",
                 "X Post",
-                move |id, _revision, code, interactive, _window, cx| {
+                move |id, _revision, code, interactive, window, cx| {
                     let editor_entity = editor_for_tweet
                         .upgrade()
                         .expect("editor lives with pane");
                     TweetRenderer::render_block(
                         &tweet_renderer,
                         &editor_entity,
+                        window.text_style().font_size.to_pixels(window.rem_size()),
                         id,
                         code,
                         interactive,
