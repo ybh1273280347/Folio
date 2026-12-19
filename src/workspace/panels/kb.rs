@@ -1456,6 +1456,10 @@ impl Workspace {
                             .flex_shrink_0()
                             .cursor_pointer()
                             .bg(head_bg)
+                            // Match the card's rounded top-right corner; GPUI's
+                            // overflow_hidden clips to a rectangle, so a full-width
+                            // background would paint square over the corner arc.
+                            .rounded_tr(RADIUS.card)
                             .border_b_1()
                             .border_color(paper_border)
                             .px(SPACING.inset)
@@ -1595,6 +1599,11 @@ impl Workspace {
                                 .pb(SPACING.stack_tight)
                                 .when(hit_idx > 0, |row| {
                                     row.border_t_1().border_color(divider_color)
+                                })
+                                // Without a footer this row is the card's bottom
+                                // edge; its hover fill must follow the rounded corner.
+                                .when(extra_count == 0 && hit_idx + 1 == total_hits, |row| {
+                                    row.rounded_br(RADIUS.card)
                                 })
                                 .cursor_pointer()
                                 .hover(move |s| s.bg(card_hover))
@@ -1737,6 +1746,9 @@ impl Workspace {
                             .border_t_1()
                             .border_color(divider_color)
                             .bg(head_bg)
+                            // Match the card's rounded bottom-right corner so the
+                            // footer fill does not paint square across the arc.
+                            .rounded_br(RADIUS.card)
                             .flex()
                             .items_center()
                             .justify_center()
