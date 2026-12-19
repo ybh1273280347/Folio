@@ -1,6 +1,6 @@
 //! Shared motion primitives for overlay, disclosure and list transitions.
 //!
-//! Geometry follows the fast-out `cubic-bezier(0.22, 1, 0.36, 1)` curve while
+//! Geometry defaults to the fast-out `cubic-bezier(0.22, 1, 0.36, 1)` curve while
 //! opacity completes at roughly half the geometry duration, so content is fully
 //! opaque before it settles. Exits start from the current pose and drop
 //! linearly to zero so closing responds immediately instead of holding opacity
@@ -27,10 +27,17 @@ pub fn ease_out_cubic(t: f32) -> f32 {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum EnterCurve {
+    Standard,
+    Reveal,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct MotionSpec {
     pub enter_ms: u32,
     pub exit_ms: u32,
     pub opacity_ms: u32,
+    enter_curve: EnterCurve,
 }
 
 impl MotionSpec {
@@ -39,13 +46,19 @@ impl MotionSpec {
             enter_ms,
             exit_ms,
             opacity_ms,
+            enter_curve: EnterCurve::Standard,
         }
     }
 }
 
 pub const POPOVER: MotionSpec = MotionSpec::new(360, 150, 170);
 /// Origin-revealed popups: crisper entrance to establish placement, faster exit to get out of the way.
-pub const POPOVER_REVEAL: MotionSpec = MotionSpec::new(200, 80, 100);
+pub const POPOVER_REVEAL: MotionSpec = MotionSpec {
+    enter_ms: 140,
+    exit_ms: 80,
+    opacity_ms: 70,
+    enter_curve: EnterCurve::Reveal,
+};
 pub const SUBMENU: MotionSpec = MotionSpec::new(360, 150, 170);
 pub const HOVER_CARD: MotionSpec = MotionSpec::new(140, 150, 100);
 pub const MODAL: MotionSpec = MotionSpec::new(180, 150, 80);
@@ -227,7 +240,11 @@ impl MotionPresence {
         let t = (elapsed / duration).clamp(0.0, 1.0);
         self.raw = segment.from + (segment.to - segment.from) * t;
         if segment.opening {
-            let geometry = standard_curve(t);
+            let curve = |t| match spec.enter_curve {
+                EnterCurve::Standard => standard_curve(t),
+                EnterCurve::Reveal => gpui_kit::base::animation::cubic_bezier(0.18, 0.85, 0.3, 1.0)(t),
+            };
+            let geometry = curve(t);
             let opacity_t = if spec.enter_ms == 0 {
                 t
             } else {
@@ -236,7 +253,7 @@ impl MotionPresence {
             self.geometry =
                 segment.from_geometry + (1.0 - segment.from_geometry) * geometry;
             self.opacity = segment.from_opacity
-                + (1.0 - segment.from_opacity) * standard_curve(opacity_t);
+                + (1.0 - segment.from_opacity) * curve(opacity_t);
         } else {
             // Exit from the current pose with no slow start or held opacity.
             self.geometry = segment.from_geometry * (1.0 - t);
