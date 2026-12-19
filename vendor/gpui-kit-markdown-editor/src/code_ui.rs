@@ -211,13 +211,13 @@ fn header(
         actions = actions.child(super::element::content_fold_button(state, block, "代码块", cx));
     }
     let language_select = folio_ui::DropdownSearch::new(&selector)
+        .appearance(false)
         .with_size(Size::Medium)
         .size_full()
         .px_2()
         .py_0()
-        .rounded(px(6.))
-        .bg(theme.transparent)
-        .border_color(theme.foreground.opacity(0.12))
+        .border_0()
+        .text_color(theme.foreground)
         .text_size(px(12.))
         .menu_width(px(220.))
         .search_placeholder("搜索语言…")
@@ -225,9 +225,10 @@ fn header(
     let mut trigger = div()
         .w(px(176.))
         .h(px(28.))
-        .rounded(px(6.))
-        .bg(theme.foreground.opacity(0.025));
-    if !readonly {
+        .rounded(px(6.));
+    if readonly {
+        trigger = trigger.opacity(0.5);
+    } else {
         trigger = trigger.hover(|style| style.bg(theme.foreground.opacity(0.07)));
     }
     let header = div()

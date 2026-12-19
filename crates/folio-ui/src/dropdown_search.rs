@@ -37,6 +37,7 @@ where
 {
     state: Entity<SelectState<D>>,
     style: StyleRefinement,
+    appearance: bool,
     size: Option<Size>,
     placeholder: Option<SharedString>,
     search_placeholder: Option<SharedString>,
@@ -55,6 +56,7 @@ where
         Self {
             state: state.clone(),
             style: StyleRefinement::default(),
+            appearance: true,
             size: None,
             placeholder: None,
             search_placeholder: None,
@@ -87,6 +89,12 @@ where
 
     pub fn highlight_matches(mut self, highlight: bool) -> Self {
         self.highlight_matches = Some(highlight);
+        self
+    }
+
+    /// Controls the trigger's built-in decoration independently of the popup.
+    pub fn appearance(mut self, appearance: bool) -> Self {
+        self.appearance = appearance;
         self
     }
 
@@ -123,8 +131,9 @@ where
     <D::Item as SelectItem>::Value: PartialEq + Clone,
 {
     fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
-        let mut select =
-            Select::new(&self.state).search_input_style(dropdown_search_input_style(cx));
+        let mut select = Select::new(&self.state)
+            .appearance(self.appearance)
+            .search_input_style(dropdown_search_input_style(cx));
         if let Some(size) = self.size {
             select = select.with_size(size);
         }
