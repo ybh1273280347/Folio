@@ -1191,7 +1191,12 @@ impl Render for Workspace {
             - right_now_w
             - sidebar_now_w
             - log_w
-            - if self.zen_mode { 0. } else { 18. })
+            // Three shell gutters: sidebar trailing, right panel leading, and outer right.
+            - if self.zen_mode {
+                0.
+            } else {
+                f32::from(SPACING.inline_tight) * 3.
+            })
             .max(200.0);
         let mut work_area = h_resizable("work-area")
             .on_resize(move |state, _, cx| {
@@ -1428,7 +1433,7 @@ impl Render for Workspace {
                                     .relative()
                                     .w(px(right_anim_w))
                                     .h_full()
-                                    .when(!zen_mode, |wrap| wrap.pl(SPACING.inline))
+                                    .when(!zen_mode, |wrap| wrap.pl(SPACING.inline_tight))
                                     .when(
                                         !right_will_collapse
                                             && self.right_panel_collapse_from_w.is_none(),
@@ -2069,7 +2074,7 @@ impl Render for Workspace {
                                     .h_full()
                                     .flex_shrink_0()
                                     .when(sidebar_progress < 0.999, |p| p.overflow_hidden())
-                                    .when(!zen_mode, |p| p.pb(SPACING.inline))
+                                    .when(!zen_mode, |p| p.pb(SPACING.inline_tight))
                                     .when(sidebar_opacity < 0.999, |p| p.opacity(sidebar_opacity))
                                     .child(
                                         div()
@@ -2077,7 +2082,7 @@ impl Render for Workspace {
                                             .w(px(sidebar_anim_w))
                                             .h_full()
                                             .left(px(-sidebar_anim_w * (1.0 - sidebar_progress)))
-                                            .when(!zen_mode, |inner| inner.pr(SPACING.inline))
+                                            .when(!zen_mode, |inner| inner.pr(SPACING.inline_tight))
                                             .child(canvas_card(self.render_sidebar(window, cx))),
                                     )
                                     .when(
@@ -2126,7 +2131,7 @@ impl Render for Workspace {
                                 .h_full()
                                 .min_h_0()
                                 .when(!zen_mode, |host| {
-                                    host.pr(SPACING.inline).pb(SPACING.inline)
+                                    host.pr(SPACING.inline_tight).pb(SPACING.inline_tight)
                                 })
                                 .child(main_content),
                         )
@@ -2150,12 +2155,12 @@ impl Render for Workspace {
                                     .id("sidebar-peek-overlay")
                                     .absolute()
                                     .top_0()
-                                    .bottom(SPACING.inline)
+                                    .bottom(SPACING.inline_tight)
                                     .left(px(
-                                        RAIL_WIDTH - f32::from(SPACING.inline) + slide,
+                                        RAIL_WIDTH - f32::from(SPACING.inline_tight) + slide,
                                     ))
-                                    .w(px(sidebar_target_w + f32::from(SPACING.inline)))
-                                    .pl(SPACING.inline)
+                                    .w(px(sidebar_target_w + f32::from(SPACING.inline_tight)))
+                                    .pl(SPACING.inline_tight)
                                     .opacity(peek_progress)
                                     .on_hover(cx.listener(|app, hovered, _, cx| {
                                         app.on_sidebar_peek_bridge_hover(*hovered, cx);
