@@ -1,12 +1,12 @@
 //! Code controls belong to the rendered block, independently of hover and caret state.
-use std::time::Duration;
+use std::{cell::Cell, rc::Rc, time::Duration};
 use gpui::{
     AnyElement, App, AppContext, ClipboardItem, Context, Entity, InteractiveElement, IntoElement,
     MouseButton, ParentElement, SharedString, Styled, Subscription, Task, Window, div, px,
 };
 use gpui_kit::{
     assets::IconName,
-    base::text::editor_host::RenderContext,
+    base::{ElementExt as _, text::editor_host::RenderContext},
     component::{
         ActiveTheme as _, Icon, Sizable, Size,
         button::{Button, ButtonVariants},
@@ -115,7 +115,52 @@ pub(crate) fn container(context: &RenderContext) -> gpui::Div {
         .rounded(px(8.))
 }
 
-pub(crate) fn header(
+pub(crate) fn source_container(
+    context: &RenderContext, state: &Entity<BlockEditorState>, block: BlockId,
+    window: &mut Window, cx: &mut App,
+) -> gpui::Div {
+    const COLLAPSE_THRESHOLD: usize = 18;
+    let panel = container(context).child(header(state, block, window, cx));
+    let editor = state.read(cx);
+    if !editor.content_folding || !editor.is_fold_open(block)
+        || editor.model().document().block(block).unwrap().text().unwrap()
+            .lines().nth(COLLAPSE_THRESHOLD).is_none()
+    {
+        return panel;
+    }
+
+    // The surface renderer appends the body after these children.
+    let top = Rc::new(Cell::new(px(0.)));
+    let measured_top = top.clone();
+    let state = state.clone();
+    panel.pb(px(28.))
+        .on_prepaint(move |bounds, _, _| measured_top.set(bounds.top()))
+        .child(
+            div().absolute().bottom(px(3.)).right(px(10.))
+                .block_mouse_except_scroll()
+                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                .child(
+                    Button::new(("collapse-code", block.as_u64() as usize))
+                        .ghost().compact().h(px(22.)).label("↑ 收起")
+                        .text_size(px(12.)).text_color(cx.theme().muted_foreground)
+                        .on_click(move |_, _, cx| {
+                            state.update(cx, |editor, cx| {
+                                editor.toggle_content_fold(block, cx);
+                                if let Some(scroll) = editor.scroll_handle() {
+                                    editor.scroll_glide.borrow_mut().cancel();
+                                    editor.reveal.set(false);
+                                    editor.navigation_jump.set(None);
+                                    let mut offset = scroll.offset();
+                                    offset.y += scroll.bounds().top() - top.get();
+                                    scroll.set_offset(offset);
+                                }
+                            });
+                        }),
+                ),
+        )
+}
+
+fn header(
     state: &Entity<BlockEditorState>, block: BlockId,
     window: &mut Window, cx: &mut App,
 ) -> AnyElement {

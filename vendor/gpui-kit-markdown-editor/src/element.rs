@@ -846,8 +846,7 @@ fn register_code_surfaces(
             *extensions = std::mem::take(extensions).block_surface(
                 format!("editor-code-source-{}", id.as_u64()),
                 move |window, cx| {
-                    super::code_ui::container(&context)
-                        .child(super::code_ui::header(&editor, id, window, cx))
+                    super::code_ui::source_container(&context, &editor, id, window, cx)
                 },
             );
         }
@@ -2084,13 +2083,9 @@ impl RenderOnce for BlockEditor {
                                     |window| match inner_node {
                                         BlockNode::CodeBlock(_) => {
                                             let code = inner_node.render(c_ix, c_flow, &node_cx, window, cx);
-                                            super::code_ui::container(&render_cx)
-                                                .child(super::code_ui::header(
-                                                    &self.state,
-                                                    child_id,
-                                                    window,
-                                                    cx,
-                                                ))
+                                            super::code_ui::source_container(
+                                                &render_cx, &self.state, child_id, window, cx,
+                                            )
                                                 .child(code)
                                                 .into_any_element()
                                         }
@@ -2523,8 +2518,7 @@ impl RenderOnce for BlockEditor {
                     }
                     (_, BlockNode::CodeBlock(_)) => {
                         let code = node.render(node_ix, flow.last(is_last_node), &node_cx, window, cx);
-                        super::code_ui::container(&render_cx)
-                            .child(super::code_ui::header(&self.state, unit.id, window, cx))
+                        super::code_ui::source_container(&render_cx, &self.state, unit.id, window, cx)
                             .child(code)
                             .into_any_element()
                     }
