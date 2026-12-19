@@ -148,7 +148,9 @@ pub(crate) fn source_container(
                         .on_click(move |_, _, cx| {
                             state.update(cx, |editor, cx| {
                                 editor.toggle_content_fold(block, cx);
-                                if let Some(scroll) = editor.scroll_handle() {
+                                if let Some(scroll) = editor.scroll_handle()
+                                    && top.get() < scroll.bounds().top()
+                                {
                                     editor.scroll_glide.borrow_mut().cancel();
                                     editor.reveal.set(false);
                                     editor.navigation_jump.set(None);
