@@ -28,6 +28,7 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 use crate::http::{self, RequestOptions};
+use crate::tweet::{TweetData, parse_tweet_url};
 use crate::theme::color as rgb;
 use crate::ui::{RADIUS, SPACING};
 
@@ -138,7 +139,9 @@ impl BookmarkData {
     }
 
     pub fn needs_hydration(&self) -> bool {
-        !self.url.trim().is_empty() && self.is_degraded()
+        !self.url.trim().is_empty() && (self.is_degraded()
+            || ((self.favicon.is_none() || self.title.as_deref().is_none_or(|t| matches!(t, "X" | "Twitter")))
+                && parse_tweet_url(&self.url).is_some()))
     }
 
     pub fn merge_missing_from(&self, fallback: &Self) -> Self {
@@ -408,13 +411,32 @@ pub struct FetchedBookmark {
 }
 
 fn fetch_bookmark_blocking(url: &str) -> FetchedBookmark {
-    let mut best = fetch_via_http(url).unwrap_or_else(|| BookmarkData {
+    let tweet = parse_tweet_url(url);
+    let mut best = if let Some((canonical, id, _)) = &tweet {
+        let metadata = crate::tweet::fetch_tweet_metadata(canonical, id)
+            .or_else(|| crate::tweet::fetch_via_official_oembed(canonical));
+        metadata.map(|post| {
+            let title = match (post.author, post.handle) {
+                (Some(name), Some(handle)) => Some(format!("{name} (@{handle})")),
+                (name, handle) => name.or(handle),
+            };
+            BookmarkData {
+                url: url.to_owned(),
+                title,
+                description: post.text.map(|s| sanitize_single_line(&s)),
+                favicon: post.avatar,
+                image: post.media,
+            }
+        })
+    } else {
+        fetch_via_http(url)
+    }.unwrap_or_else(|| BookmarkData {
         url: url.to_owned(),
         ..Default::default()
     });
 
-    if looks_incomplete_or_blocked(&best)
-        && let Some(cdp_data) = fetch_via_chrome_cdp(url)
+    if tweet.is_none() && looks_incomplete_or_blocked(&best)
+        && let Some(Preview::Bookmark(cdp_data)) = fetch_via_chrome_cdp(url)
     {
         best = cdp_data.merge_missing_from(&best);
     }
@@ -807,7 +829,12 @@ fn resolve_chrome_cdp_ws_url() -> Option<(String, Duration)> {
     Some((ws_url, Duration::from_secs(15)))
 }
 
-fn fetch_via_chrome_cdp(target_url: &str) -> Option<BookmarkData> {
+pub(crate) enum Preview {
+    Bookmark(BookmarkData),
+    Tweet(TweetData),
+}
+
+pub(crate) fn fetch_via_chrome_cdp(target_url: &str) -> Option<Preview> {
     let (ws_url, handshake_timeout) = resolve_chrome_cdp_ws_url()?;
     let mut slot = CDP_SESSION
         .get_or_init(|| Mutex::new(None))
@@ -844,7 +871,7 @@ fn fetch_via_chrome_cdp(target_url: &str) -> Option<BookmarkData> {
 fn fetch_bookmark_with_session(
     session: &mut CdpSession,
     target_url: &str,
-) -> Result<Option<BookmarkData>, String> {
+) -> Result<Option<Preview>, String> {
     let created = session.ws.cdp_call(
         &mut session.next_id,
         None,
@@ -887,6 +914,18 @@ fn fetch_bookmark_with_session(
         return Ok(None);
     };
 
+    let tweet = parse_tweet_url(target_url);
+    if tweet.is_some() {
+        // X defers off-screen media in background tabs.
+        guard.ws.cdp_call(
+            guard.next_id, Some(&session_id), "Emulation.setFocusEmulationEnabled",
+            serde_json::json!({"enabled": true}),
+        )?;
+        guard.ws.cdp_call(
+            guard.next_id, Some(&session_id), "Emulation.setDeviceMetricsOverride",
+            serde_json::json!({"width": 1280, "height": 2400, "deviceScaleFactor": 1, "mobile": false}),
+        )?;
+    }
     let _ = guard
         .ws
         .cdp_call(guard.next_id, Some(&session_id), "Page.enable", serde_json::json!({}));
@@ -911,6 +950,20 @@ fn fetch_bookmark_with_session(
             Ok(None) => {}
             Err(_) => break,
         }
+    }
+
+    if let Some((url, id, _)) = tweet {
+        let js = crate::tweet::TWEET_DOM.replace("$STATUS_ID", &id);
+        let eval = guard.ws.cdp_call(
+            guard.next_id, Some(&session_id), "Runtime.evaluate",
+            serde_json::json!({"expression": js, "returnByValue": true, "awaitPromise": true}),
+        )?;
+        let Some(value) = eval.pointer("/result/value").filter(|v| !v.is_null()) else {
+            return Ok(None);
+        };
+        let mut post: TweetData = serde_json::from_value(value.clone()).map_err(|e| e.to_string())?;
+        post.url = url;
+        return Ok(Some(Preview::Tweet(post)));
     }
 
     let js = r#"(() => {
@@ -990,7 +1043,7 @@ fn fetch_bookmark_with_session(
         }
     }
 
-    Ok(best)
+    Ok(best.map(Preview::Bookmark))
 }
 
 /// Minimal RFC 6455 text WebSocket client restricted to local `ws://127.0.0.1` CDP sockets.
@@ -1262,19 +1315,9 @@ impl BookmarkRenderer {
         }
         // Check disk cache first for instant hydration without hitting the network.
         if let Some(cached) = load_cached_metadata(&normalized)
-            && !cached.is_degraded()
+            && !cached.needs_hydration()
         {
-            let favicon_path = cached.favicon.as_deref().and_then(existing_cached_image);
-            let image_path = cached.image.as_deref().and_then(existing_cached_image);
-            self.entries.insert(
-                normalized,
-                CacheEntry {
-                    data: cached,
-                    favicon_path,
-                    image_path,
-                    loading: false,
-                },
-            );
+            self.ensure_images_cached(&cached, cx);
             cx.emit(BookmarkEvent::Updated);
             return;
         }
@@ -1424,7 +1467,11 @@ impl BookmarkRenderer {
         let (display, favicon_path, image_path, loading, degraded) = {
             let state = renderer.read(cx);
             if let Some(entry) = normalized.as_deref().and_then(|u| state.entries.get(u)) {
-                let merged = parsed.merge_missing_from(&entry.data);
+                let merged = if parsed.needs_hydration() && !parsed.is_degraded() && !entry.data.is_degraded() {
+                    entry.data.merge_missing_from(&parsed)
+                } else {
+                    parsed.merge_missing_from(&entry.data)
+                };
                 let is_degraded = !entry.loading && merged.is_degraded();
                 (
                     merged,

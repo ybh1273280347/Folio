@@ -177,11 +177,12 @@ impl TweetData {
     }
 
     pub fn is_degraded(&self) -> bool {
-        self.text.as_deref().is_none_or(|t| t.trim().is_empty())
+        self.media.is_none() && self.text.as_deref().is_none_or(|t| t.trim().is_empty())
     }
 
     pub fn needs_hydration(&self) -> bool {
-        !self.url.trim().is_empty() && self.is_degraded()
+        !self.url.trim().is_empty() && (self.is_degraded() || self.avatar.is_none()
+            || (self.media.is_none() && self.text.as_deref().is_some_and(|s| s.contains("pic.twitter.com/"))))
     }
 
     pub fn merge_missing_from(&self, fallback: &Self) -> Self {
@@ -429,6 +430,56 @@ pub fn syndication_token(tweet_id: &str) -> String {
     }
 }
 
+// Read the permalink article only. X inserts the image URL before the image decodes.
+pub(crate) const TWEET_DOM: &str = r#"new Promise(resolve => {
+    const read = () => {
+        const article = Array.from(document.querySelectorAll('article[data-testid="tweet"]'))
+            .find(a => Array.from(a.querySelectorAll('a[href]')).some(link =>
+                link.querySelector('time') && link.pathname.replace(/\/history$/, '').endsWith('/status/$STATUS_ID')));
+        if (!article) return null;
+        const user = article.querySelector('[data-testid="User-Name"]');
+        const text = article.querySelector('[data-testid="tweetText"]')?.textContent.trim();
+        const photo = article.querySelector('[data-testid="tweetPhoto"] img[src*="pbs.twimg.com/media/"]');
+        const media = photo?.src || article.querySelector('video[poster]')?.poster
+            || article.querySelector('img[src*="pbs.twimg.com/card_img/"]')?.src;
+        if (!user || (!text && !media)) return null;
+        const lines = user.innerText.split('\n');
+        return {
+            url: location.href, author: lines[0], handle: lines.find(s => s.startsWith('@'))?.slice(1),
+            verified: !!user.querySelector('[data-testid="icon-verified"]'),
+            avatar: article.querySelector('[data-testid="Tweet-User-Avatar"] img[src*="pbs.twimg.com/"]')?.src,
+            text, media, date: article.querySelector('time')?.dateTime
+        };
+    };
+    const finish = post => {
+        observer.disconnect();
+        clearTimeout(timer);
+        resolve(post);
+    };
+    const check = () => {
+        const post = read();
+        if (post?.avatar && post.media) finish(post);
+    };
+    const observer = new MutationObserver(check);
+    const timer = setTimeout(() => finish(read()), 3500);
+    observer.observe(document, {childList: true, subtree: true, attributes: true, attributeFilter: ['src','poster']});
+    check();
+})"#;
+
+pub(crate) fn fetch_tweet_metadata(canonical: &str, tweet_id: &str) -> Option<TweetData> {
+    let synd = fetch_via_syndication(canonical, tweet_id);
+    if synd.as_ref().is_none_or(|post| post.avatar.is_none() || post.media.is_none())
+        && let Some(crate::bookmark::Preview::Tweet(mut post)) = crate::bookmark::fetch_via_chrome_cdp(canonical)
+    {
+        post.date = post.date.as_deref().map(format_iso_tweet_date);
+        return Some(match synd {
+            Some(data) => data.merge_missing_from(&post),
+            None => post,
+        });
+    }
+    synd
+}
+
 fn fetch_via_syndication(canonical_url: &str, tweet_id: &str) -> Option<TweetData> {
     let token = syndication_token(tweet_id);
     let api_url = format!(
@@ -492,7 +543,7 @@ fn fetch_via_syndication(canonical_url: &str, tweet_id: &str) -> Option<TweetDat
     })
 }
 
-fn fetch_via_official_oembed(canonical_url: &str) -> Option<TweetData> {
+pub(crate) fn fetch_via_official_oembed(canonical_url: &str) -> Option<TweetData> {
     let encoded: String = url::form_urlencoded::byte_serialize(canonical_url.as_bytes()).collect();
     let api_url = format!("https://publish.twitter.com/oembed?url={encoded}&omit_script=true");
     let (status, body) = http_get(&api_url, MAX_JSON_BYTES, 8000).ok()?;
@@ -626,7 +677,7 @@ fn fetch_tweet_blocking(url: &str) -> FetchedTweet {
         };
     };
 
-    let synd = fetch_via_syndication(&canonical, &tweet_id);
+    let synd = fetch_tweet_metadata(&canonical, &tweet_id);
     let oembed = if synd.as_ref().is_none_or(|d| d.is_degraded() || d.date.is_none()) {
         fetch_via_official_oembed(&canonical)
     } else {
@@ -738,19 +789,9 @@ impl TweetRenderer {
             return;
         }
         if let Some(cached) = load_cached_tweet(&canonical)
-            && !cached.is_degraded()
+            && !cached.needs_hydration()
         {
-            let avatar_path = cached.avatar.as_deref().and_then(existing_cached_image);
-            let media_path = cached.media.as_deref().and_then(existing_cached_image);
-            self.entries.insert(
-                canonical,
-                TweetCacheEntry {
-                    data: cached,
-                    avatar_path,
-                    media_path,
-                    loading: false,
-                },
-            );
+            self.ensure_images_cached(&cached, cx);
             cx.emit(TweetEvent::Updated);
             return;
         }
@@ -900,7 +941,11 @@ impl TweetRenderer {
         let (display, avatar_path, media_path, loading, degraded) = {
             let state = renderer.read(cx);
             if let Some(entry) = canonical.as_deref().and_then(|u| state.entries.get(u)) {
-                let merged = parsed.merge_missing_from(&entry.data);
+                let merged = if parsed.needs_hydration() && entry.data.avatar.is_some() {
+                    entry.data.merge_missing_from(&parsed)
+                } else {
+                    parsed.merge_missing_from(&entry.data)
+                };
                 let is_degraded = !entry.loading && merged.is_degraded();
                 (
                     merged,
