@@ -504,8 +504,10 @@ pub struct PdfStyle {
     pub bg: Hsla,
     /// Reading-stage pasteboard background behind PDF pages.
     pub canvas_bg: Hsla,
-    /// Page-slot subtle hairline and panel dividers.
+    /// Page and control outlines.
     pub border: Hsla,
+    /// Panel separators, toolbar rules and outline guides.
+    pub divider: Hsla,
     /// Background of an unrendered page slot (placeholder).
     pub placeholder_bg: Hsla,
     /// "Page N" / "Loading…" placeholder text.
@@ -534,6 +536,7 @@ impl Default for PdfStyle {
             bg: hsla(0.0, 0.0, 0.12, 1.0),
             canvas_bg: hsla(0.0, 0.0, 0.09, 1.0),
             border: hsla(0.0, 0.0, 1.0, 0.10),
+            divider: hsla(0.0, 0.0, 1.0, 0.10),
             placeholder_bg: hsla(0.0, 0.0, 1.0, 0.04),
             placeholder_fg: hsla(0.0, 0.0, 1.0, 0.40),
             header_fg: hsla(0.0, 0.0, 1.0, 0.70),
@@ -2329,7 +2332,7 @@ impl PdfView {
                         .ml(px(ml))
                         .pl(px(pl))
                         .border_l_1()
-                        .border_color(style.border)
+                        .border_color(style.divider)
                         .flex()
                         .flex_col()
                         .gap(px(1.0))
@@ -3289,7 +3292,7 @@ impl Render for PdfView {
                                     cx.notify();
                                 })),
                             )
-                            .child(div().w(px(1.0)).h(px(16.0)).mx(px(2.0)).bg(style.border))
+                            .child(div().w(px(1.0)).h(px(16.0)).mx(px(2.0)).bg(style.divider))
                             .child(
                                 pill_btn(SharedString::from(format!("pdf-sel-comment-{i}")), false)
                                     .child(Icon::new(IconName::MessageSquarePlus).size(px(14.0)))
@@ -3660,7 +3663,7 @@ impl Render for PdfView {
         let editing = self.page_input.is_some();
         let zoom_percent = (self.zoom * 100.0).round() as i32;
         let is_actual_100 = zoom_percent == 100 && self.fit.is_none();
-        let capsule_sep = || div().w(px(1.0)).h(px(14.0)).mx(px(2.0)).bg(style.border);
+        let capsule_sep = || div().w(px(1.0)).h(px(14.0)).mx(px(2.0)).bg(style.divider);
 
         let bottom_right_capsule = div()
             .id("pdf-bottom-right-controls")
@@ -4147,7 +4150,7 @@ impl Render for PdfView {
                             .text_color(style.header_muted)
                             .child(count),
                     )
-                    .child(div().w(px(1.0)).h(px(14.0)).bg(style.border))
+                    .child(div().w(px(1.0)).h(px(14.0)).bg(style.divider))
                     .child(
                         self.icon_control("pdf-find-prev", IconName::ChevronLeft, false)
                             .size(px(22.0))
@@ -4549,7 +4552,7 @@ impl Render for PdfView {
                         .flex()
                         .items_center()
                         .border_b_1()
-                        .border_color(style.border)
+                        .border_color(style.divider)
                         .child(make_tab(
                             "pdf-outline-view-thumbs",
                             IconName::LayoutGrid,
@@ -4585,7 +4588,7 @@ impl Render for PdfView {
                 .flex_col()
                 .bg(style.bg)
                 .border_r_1()
-                .border_color(style.border)
+                .border_color(style.divider)
                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                 .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
                 .child(header)

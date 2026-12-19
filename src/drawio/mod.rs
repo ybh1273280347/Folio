@@ -29,7 +29,6 @@ use std::{
     sync::mpsc,
 };
 
-const BORDER: u32 = 0xe8e7e3;
 const MUTED: u32 = 0x787774;
 const DRAWIO_HOST: &str = "folio-drawio.localhost";
 
@@ -747,7 +746,7 @@ impl Render for DrawioPane {
             .px(ui::SPACING.inset_compact)
             .bg(if self.is_reading { rgb(0xffffff) } else { rgb(0xfafaf9) })
             .border_b_1()
-            .border_color(rgb(BORDER))
+            .border_color(gpui_kit::rgb(crate::theme::palette().divider))
             .child(
                 div()
                     .flex_1()

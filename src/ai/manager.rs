@@ -1477,7 +1477,7 @@ impl Render for AiPane {
                     .rounded_t(px(crate::ui::PANEL_RADIUS))
                     .bg(gpui_kit::rgb(header_bg))
                     .border_b_1()
-                    .border_color(gpui_kit::rgb(palette.border))
+                    .border_color(gpui_kit::rgb(palette.divider))
                     .child(
                         crate::ui::panel_toolbar_button("ai-back-to-hub", palette, cx)
                             .icon(crate::ui::icon(IconName::ChevronLeft).size(px(15.)))

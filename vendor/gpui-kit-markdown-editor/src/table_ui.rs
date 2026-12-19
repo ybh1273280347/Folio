@@ -987,6 +987,7 @@ pub(crate) fn render_menu(
         colors.primary,
         colors.destructive,
     );
+    let divider = theme.divider;
 
     let mut children: Vec<AnyElement> = Vec::new();
     match menu.line {
@@ -1027,7 +1028,7 @@ pub(crate) fn render_menu(
                         .w(px(1.))
                         .h(px(14.))
                         .mx_0p5()
-                        .bg(border)
+                        .bg(divider)
                         .into_any_element(),
                 );
             }

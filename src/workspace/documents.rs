@@ -2788,7 +2788,7 @@ impl Workspace {
             .gap(SPACING.inline_tight)
             .when(!show_background, |bar| bar.bg(gpui_kit::rgb(palette.surface)))
             .border_b_1()
-            .border_color(gpui_kit::rgb(palette.border));
+            .border_color(gpui_kit::rgb(palette.divider));
 
         if let Some(md_pane) = markdown {
             let outline_open = md_pane.read(cx).is_outline_open();

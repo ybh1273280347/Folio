@@ -1149,7 +1149,7 @@ impl MarkdownPane {
                             .px(SPACING.inset_compact)
                             .py(SPACING.inline_tight)
                             .border_b_1()
-                            .border_color(Hsla::from(gpui_kit::rgb(palette.border)).alpha(0.48))
+                            .border_color(Hsla::from(gpui_kit::rgb(palette.divider)).alpha(0.48))
                             .flex()
                             .items_center()
                             .justify_between()
@@ -1723,7 +1723,7 @@ fn link_preview_markdown_style(
 ) -> gpui_kit::base::text::TextViewStyle {
     let palette = crate::theme::palette();
     let base = gpui_kit::base::text::TextViewStyle::from_theme(&gpui_kit::base::Theme::global(cx));
-    let base = markdown_editor::markdown_table_style(base, cx);
+    let base = markdown_editor::markdown_table_style(base);
     let selection = Hsla::from(gpui_kit::rgb(palette.accent)).alpha(if palette.is_dark() {
         0.28
     } else {

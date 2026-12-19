@@ -15,7 +15,6 @@ use std::{
     sync::mpsc,
 };
 
-const BORDER: u32 = 0xe8e7e3;
 const MUTED: u32 = 0x787774;
 
 pub enum HtmlPaneEvent {
@@ -359,7 +358,7 @@ impl Render for HtmlPane {
                 .px(ui::SPACING.inset_compact)
                 .bg(rgb(0xfafaf9))
                 .border_b_1()
-                .border_color(rgb(BORDER))
+                .border_color(gpui_kit::rgb(crate::theme::palette().divider))
                 .child(
                     ui::control("html-back", IconName::ChevronLeft)
                         .tooltip(|window, cx| {

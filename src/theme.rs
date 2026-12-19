@@ -204,6 +204,13 @@ impl Palette {
         c
     }
 
+    /// Match the opacity of subtle card outlines on interior rules.
+    pub fn subtle_divider(self) -> Rgba {
+        let mut c = rgb(self.divider);
+        c.a = if self.is_dark() { 0.82 } else { 0.78 };
+        c
+    }
+
     /// Subtle divider line inside menus, popovers and cards.
     pub fn divider(self) -> Rgba {
         let mut c = rgb(self.divider);
@@ -685,6 +692,8 @@ fn apply(palette: Palette, cx: &mut App) {
         c.background = rgb(palette.surface).into();
         c.foreground = rgb(palette.text).into();
         c.border = rgb(palette.border).into();
+        c.divider = rgb(palette.divider).into();
+        c.status_bar_border = c.divider;
         c.input = card_border;
         c.muted = rgb(palette.code_background).into();
         c.muted_foreground = rgb(palette.muted).into();
@@ -723,13 +732,13 @@ fn apply(palette: Palette, cx: &mut App) {
         c.table_head = rgb(palette.code_background).into();
         c.table_head_foreground = rgb(palette.text).into();
         c.table_hover = rgb(palette.hover).into();
-        c.table_row_border = rgb(palette.divider).into();
+        c.table_row_border = c.divider;
         c.table_even = rgb(palette.surface).into();
         c.sidebar = rgb(palette.background).into();
         c.sidebar_foreground = rgb(palette.text).into();
-        c.sidebar_border = rgb(palette.divider).into();
+        c.sidebar_border = c.divider;
         c.title_bar = rgb(palette.background).into();
-        c.title_bar_border = rgb(palette.divider).into();
+        c.title_bar_border = c.divider;
         let syntax = &mut std::sync::Arc::make_mut(&mut theme.highlight_theme).style;
         syntax.editor_background = Some(rgb(palette.code_background).into());
         syntax.editor_foreground = Some(rgb(palette.text).into());

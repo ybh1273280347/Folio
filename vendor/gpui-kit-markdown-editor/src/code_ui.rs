@@ -102,7 +102,7 @@ impl CodeTools {
 }
 
 // One surface owns the header and body background and outline.
-pub(crate) fn container(context: &RenderContext, cx: &App) -> gpui::Div {
+pub(crate) fn container(context: &RenderContext) -> gpui::Div {
     let style = context.style();
     div()
         .relative()
@@ -111,7 +111,7 @@ pub(crate) fn container(context: &RenderContext, cx: &App) -> gpui::Div {
         .bg(style.code_block().background.clone()
             .unwrap_or_else(|| style.code_background().into()))
         .border_1()
-        .border_color(cx.theme().border)
+        .border_color(style.border())
         .rounded(px(8.))
 }
 
@@ -120,7 +120,7 @@ pub(crate) fn source_container(
     window: &mut Window, cx: &mut App,
 ) -> gpui::Div {
     const COLLAPSE_THRESHOLD: usize = 18;
-    let panel = container(context, cx).child(header(state, block, window, cx));
+    let panel = container(context).child(header(state, block, window, cx));
     let editor = state.read(cx);
     if !editor.content_folding || !editor.is_fold_open(block)
         || editor.model().document().block(block).unwrap().text().unwrap()
@@ -244,7 +244,7 @@ fn header(
         .items_center()
         .justify_between()
         .font_family(theme.font_family.clone())
-        .border_color(theme.border.opacity(0.45));
+        .border_color(theme.divider.opacity(0.45));
     let header = if state.read(cx).is_fold_open(block) { header.border_b_1() } else { header };
     header
         .block_mouse_except_scroll()
@@ -270,7 +270,7 @@ pub(crate) fn frontmatter_header(
         .items_center()
         .justify_between()
         .border_b_1()
-        .border_color(theme.border.opacity(0.45))
+        .border_color(theme.divider.opacity(0.45))
         .block_mouse_except_scroll()
         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
         .child(

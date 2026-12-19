@@ -1343,7 +1343,7 @@ impl Workspace {
             .px(SPACING.inset_surface)
             .bg(palette.paper_header())
             .when(show_drawer, |h| {
-                h.border_b_1().border_color(palette.paper_border())
+                h.border_b_1().border_color(gpui_kit::rgb(palette.divider))
             })
             .flex()
             .items_center()
@@ -1756,7 +1756,7 @@ impl Workspace {
                     .text_color(gpui_kit::rgb(palette.text))
                     .child(text::selected_count(count)),
             )
-            .child(div().w(px(1.)).h(px(16.)).bg(palette.paper_border()))
+            .child(div().w(px(1.)).h(px(16.)).bg(gpui_kit::rgb(palette.divider)))
             .child(
                 div()
                     .id("trash-batch-restore")

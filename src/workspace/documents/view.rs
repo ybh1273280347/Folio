@@ -211,7 +211,7 @@ impl Workspace {
                 })
             })
             .border_b_1()
-            .border_color(gpui_kit::rgb(palette.border));
+            .border_color(gpui_kit::rgb(palette.divider));
 
         if !special_open
             && let Some(md_pane) = self.documents.markdown_panes.get(&PaneKey::tab(&self.documents.active))

@@ -1136,7 +1136,7 @@ impl TweetRenderer {
             .w_full()
             .pt(SPACING.stack)
             .border_t_1()
-            .border_color(palette.card_border())
+                .border_color(gpui_kit::rgb(palette.divider))
             .flex()
             .items_center()
             .justify_between()

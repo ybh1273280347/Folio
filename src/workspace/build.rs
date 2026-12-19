@@ -370,7 +370,7 @@ impl Workspace {
                         .gap(SPACING.inline_tight)
                         .bg(gpui_kit::rgb(palette.surface))
                         .border_b_1()
-                        .border_color(gpui_kit::rgb(palette.border))
+                        .border_color(gpui_kit::rgb(palette.divider))
                         .child(preview_tab(crate::i18n::workspace::COMPILE_PREVIEW_TITLE.get()))
                         .child(div().flex_1())
                         .child(
@@ -401,7 +401,7 @@ impl Workspace {
                     .gap(SPACING.inline_tight)
                     .bg(gpui_kit::rgb(palette.surface))
                     .border_b_1()
-                    .border_color(gpui_kit::rgb(palette.border))
+                    .border_color(gpui_kit::rgb(palette.divider))
                     .child(preview_tab(crate::i18n::workspace::PREVIEW_TITLE.get())),
             )
             .child(

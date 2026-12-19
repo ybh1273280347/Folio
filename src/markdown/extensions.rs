@@ -108,14 +108,14 @@ fn fold_surface_renderers() -> FoldSurfaceRenderers {
                         .pb(px(6.))
                         .mb(px(6.))
                         .border_b_1()
-                        .border_color(border.opacity(0.55))
+                        .border_color(colors.divider.opacity(0.55))
                         .font_weight(FontWeight::MEDIUM)
                         .child(crate::i18n::markdown::SLASH_DETAILS.get()),
                 )
             }
         }),
         details_header: Arc::new(|has_body, _, cx| {
-            let border = Theme::global(cx).tokens.colors.border;
+            let divider = Theme::global(cx).tokens.colors.divider;
             div()
                 .flex()
                 .flex_row()
@@ -125,7 +125,7 @@ fn fold_surface_renderers() -> FoldSurfaceRenderers {
                     header
                         .pb(px(6.))
                         .border_b_1()
-                        .border_color(border.opacity(0.55))
+                        .border_color(divider.opacity(0.55))
                 })
         }),
     }

@@ -296,7 +296,7 @@ impl DatabasePane {
         let divider = palette.divider();
         let col_line = Rgba {
             a: if dark { 0.32 } else { 0.48 },
-            ..subtle_border
+            ..divider
         };
         let row_hover_bg = palette.paper_hover();
         let hover_bg = gpui_kit::rgb(palette.hover);
@@ -1411,7 +1411,7 @@ impl DatabasePane {
                 .flex_shrink_0()
                 .bg(header_bg)
                 .border_t_1()
-                .border_color(subtle_border)
+                .border_color(palette.subtle_divider())
                 .flex()
                 .items_center()
                 .when(freeze_first, |row| {

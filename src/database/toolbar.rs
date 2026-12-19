@@ -1910,7 +1910,7 @@ impl DatabasePane {
                         div()
                             .pt(SPACING.inline_tight)
                             .border_t_1()
-                            .border_color(subtle_border)
+                            .border_color(palette.subtle_divider())
                             .flex()
                             .items_center()
                             .justify_between()

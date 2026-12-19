@@ -315,6 +315,7 @@ impl PdfPane {
                 bg: gpui_kit::rgb(p.background).into(),
                 canvas_bg: p.island_canvas().into(),
                 border: p.subtle_border().into(),
+                divider: p.subtle_divider().into(),
                 placeholder_bg: gpui_kit::rgb(p.surface).into(),
                 placeholder_fg: gpui_kit::rgb(p.muted).into(),
                 header_fg: gpui_kit::rgb(p.text).into(),
@@ -1384,7 +1385,7 @@ impl PdfPane {
                                             div()
                                                 .pt(ui::SPACING.stack_tight)
                                                 .border_t_1()
-                                                .border_color(palette.subtle_border())
+                                                .border_color(palette.subtle_divider())
                                                 .flex()
                                                 .items_center()
                                                 .justify_between()
@@ -1509,7 +1510,7 @@ impl PdfPane {
             .flex_shrink_0()
             .bg(gpui_kit::rgb(palette.background))
             .border_l_1()
-            .border_color(palette.subtle_border())
+            .border_color(palette.subtle_divider())
             .on_mouse_down(MouseButton::Left, |_, _, cx| {
                 cx.stop_propagation();
             })
@@ -1519,7 +1520,7 @@ impl PdfPane {
                     .flex_shrink_0()
                     .px(ui::SPACING.inset)
                     .border_b_1()
-                    .border_color(palette.subtle_border())
+                    .border_color(palette.subtle_divider())
                     .flex()
                     .items_center()
                     .justify_between()

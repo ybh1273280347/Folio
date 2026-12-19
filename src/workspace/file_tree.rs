@@ -1,7 +1,7 @@
 //! File tree actions, selection and rendering.
 
 use super::{
-    BORDER, MUTED, Workspace, FindFile, CopyFilePath, PasteToFileTree,
+    MUTED, Workspace, FindFile, CopyFilePath, PasteToFileTree,
     DeleteFileTreeItem, button,
     dialogs::{Dialog, DialogButtons},
 };
@@ -902,7 +902,7 @@ impl Workspace {
                         });
                     }),
             )
-            .child(div().w(px(1.)).h(px(14.)).bg(rgb(0xe2e1dc)))
+            .child(div().w(px(1.)).h(px(14.)).bg(gpui_kit::rgb(crate::theme::palette().divider)))
             .child(
                 Button::new("new-file-menu")
                     .ghost()
@@ -1669,7 +1669,7 @@ impl Workspace {
                     .child(loose_files_btn)
                     .child(graph_btn)
                     .child(database_btn)
-                    .child(div().w(px(20.)).h(px(1.)).my(SPACING.inline).bg(rgb(BORDER)))
+                    .child(div().w(px(20.)).h(px(1.)).my(SPACING.inline).bg(gpui_kit::rgb(palette.divider)))
                     .child(open_file_btn)
                     .child(zen_btn),
             )

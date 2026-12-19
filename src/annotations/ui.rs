@@ -28,7 +28,7 @@ const ANNOTATION_BODY_SIZE: f32 = 12.5;
 pub fn annotation_markdown_style(cx: &App) -> TextViewStyle {
     let palette = crate::theme::palette();
     let base = TextViewStyle::from_theme(&gpui_kit::base::Theme::global(cx));
-    let base = markdown_editor::markdown_table_style(base, cx);
+    let base = markdown_editor::markdown_table_style(base);
     let soft_selection = base.selection().alpha(0.3);
     let code_bg = gpui_kit::rgb(palette.code_background);
     crate::ui::apply_inline_code_style(
@@ -46,7 +46,6 @@ pub fn annotation_markdown_style(cx: &App) -> TextViewStyle {
         .with_code_block(
             StyleRefinement::default()
                 .text_size(px(11.5))
-                .border_color(gpui_kit::rgb(palette.border))
                 .rounded(RADIUS.control)
                 .bg(code_bg),
         )
@@ -150,7 +149,7 @@ pub fn drawer_row(
             row.px(px(10.))
                 .py(px(9.))
                 .border_b_1()
-                .border_color(palette.subtle_border())
+                .border_color(palette.subtle_divider())
         })
         .flex()
         .flex_row()

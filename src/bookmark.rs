@@ -1618,7 +1618,7 @@ impl BookmarkRenderer {
                 .overflow_hidden()
                 .bg(rgb(palette.hover).opacity(0.28))
                 .border_l_1()
-                .border_color(palette.card_border())
+                .border_color(gpui_kit::rgb(palette.divider))
                 .flex()
                 .items_center()
                 .justify_center()

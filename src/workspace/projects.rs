@@ -955,7 +955,7 @@ impl Workspace {
             .child(
                 div()
                     .border_t_1()
-                    .border_color(gpui_kit::rgb(palette.border))
+                    .border_color(gpui_kit::rgb(palette.divider))
                     .px(SPACING.stack)
                     .py(SPACING.inline_tight)
                     .child(
