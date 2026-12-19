@@ -306,7 +306,7 @@ impl ChatPane {
                         .ml(SPACING.stack)
                         .pl(SPACING.inset)
                         .border_l_1()
-                        .border_color(subtle_border(palette.border))
+                        .border_color(subtle_border(palette.divider))
                         .flex()
                         .flex_col()
                         .gap(SPACING.inline_tight)
@@ -461,7 +461,7 @@ impl ChatPane {
                         .pl(SPACING.inset)
                         .pb(SPACING.inline_tight)
                         .border_l_1()
-                        .border_color(subtle_border(palette.border))
+                        .border_color(subtle_border(palette.divider))
                         .child(body),
                 )
             })

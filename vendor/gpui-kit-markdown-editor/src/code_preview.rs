@@ -148,7 +148,7 @@ fn render(data: &Data, window: &mut Window, cx: &mut App) -> AnyElement {
             .id(("editor-code-preview-inline", data.block.as_u64() as usize))
             .w_full()
             .border_t_1()
-            .border_color(cx.theme().border.opacity(0.5))
+            .border_color(cx.theme().divider.opacity(0.5))
             .p_2()
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .child(chart)

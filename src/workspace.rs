@@ -75,7 +75,6 @@ actions!(
         Dismiss
     ]
 );
-const BORDER: u32 = 0xe8e7e3;
 const MUTED: u32 = 0x787774;
 pub(super) const RAIL_WIDTH: f32 = 40.0;
 const SIDEBAR_MIN_WIDTH: f32 = 170.0;
@@ -1961,7 +1960,7 @@ impl Render for Workspace {
                             .w(px(1.))
                             .h(px(14.))
                             .mx(SPACING.inline_tight)
-                            .bg(rgb(BORDER)),
+                            .bg(gpui_kit::rgb(palette.divider)),
                     )
                     .child(
                         titlebar_control("toggle-right-panel", IconName::PanelRightOpen, 28., 15.)

@@ -82,7 +82,7 @@ impl RenderOnce for BlockEditor {
                 div()
                     .px(rems(INPUT_PADDING_X / 2.))
                     .border_b_1()
-                    .border_color(cx.theme().border)
+                    .border_color(cx.theme().divider)
                     .child(crate::EditorToolbar::new(&self.state)),
             )
             .child(viewport)

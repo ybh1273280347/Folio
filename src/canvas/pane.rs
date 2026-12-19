@@ -3362,7 +3362,7 @@ impl Render for CanvasPane {
             .px(SPACING.inset)
             .bg(gpui_kit::rgb(header_bg))
             .border_b_1()
-            .border_color(gpui_kit::rgb(palette.border))
+            .border_color(gpui_kit::rgb(palette.divider))
             .flex()
             .items_center()
             .justify_between()
@@ -3654,7 +3654,7 @@ fn canvas_excerpt_markdown_style(
 ) -> TextViewStyle {
     let palette = active_palette();
     let base = TextViewStyle::from_theme(&gpui_kit::base::Theme::global(cx));
-    let base = markdown_editor::markdown_table_style(base, cx);
+    let base = markdown_editor::markdown_table_style(base);
     let selection = Hsla::from(gpui_kit::rgb(palette.accent)).alpha(if palette.is_dark() {
         0.28
     } else {
@@ -3677,7 +3677,6 @@ fn canvas_excerpt_markdown_style(
         .with_code_block(
             StyleRefinement::default()
                 .text_size(px((body_f * 0.9).max(8.0)))
-                .border_color(gpui_kit::rgb(palette.border))
                 .rounded(RADIUS.control)
                 .bg(code_bg),
         )

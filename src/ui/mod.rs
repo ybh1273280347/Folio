@@ -132,7 +132,6 @@ pub const MD_BLOCK_RADIUS: Pixels = RADIUS.control;
 pub fn block_code_style(settings: &crate::model::AppSettings, body_size: Pixels) -> StyleRefinement {
     let mut style = StyleRefinement::default()
         .text_size(body_size * settings.block_code_scale)
-        .border_color(gpui_kit::rgb(settings.theme.palette.border))
         .rounded(MD_BLOCK_RADIUS)
         .bg(gpui_kit::rgb(settings.theme.palette.code_background));
     if !settings.block_code_font.is_empty() {

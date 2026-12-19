@@ -499,7 +499,7 @@ impl ChatPane {
         let base = TextViewStyle::from_theme(&gpui_kit::base::Theme::global(cx));
         let soft_selection = base.selection().alpha(0.3);
         crate::ui::apply_inline_code_style(
-            markdown_editor::markdown_table_style(base, cx),
+            markdown_editor::markdown_table_style(base),
             crate::ui::inline_code_style(&self.settings, body_size),
         )
             .with_code_block(crate::ui::block_code_style(&self.settings, body_size))
@@ -562,7 +562,7 @@ impl ChatPane {
                             DiffLine::Ellipsis => {
                                 return div()
                                     .h(px(3.))
-                                    .bg(gpui_kit::rgb(palette.border))
+                                    .bg(gpui_kit::rgb(palette.divider))
                                     .into_any_element();
                             }
                         };
@@ -2105,13 +2105,13 @@ impl ChatPane {
                     .flex_shrink_0()
                     .flex()
                     .border_b_1()
-                    .border_color(subtle_border(palette.border))
+                    .border_color(subtle_border(palette.divider))
                     .child(
                         div()
                             .flex_1()
                             .min_w_0()
                             .border_r_1()
-                            .border_color(subtle_border(palette.border))
+                            .border_color(subtle_border(palette.divider))
                             .p(SPACING.inset_compact)
                             .child(
                                 DropdownSearchField::new(&self.model_search_input)
@@ -2147,7 +2147,7 @@ impl ChatPane {
                             .min_w_0()
                             .min_h_0()
                             .border_r_1()
-                            .border_color(subtle_border(palette.border))
+                            .border_color(subtle_border(palette.divider))
                             .flex()
                             .flex_col()
                             .child(

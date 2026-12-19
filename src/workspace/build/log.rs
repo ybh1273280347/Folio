@@ -22,7 +22,7 @@ pub(super) fn panel(
         .flex_col()
         .bg(rgb(0xffffff))
         .border_l_1()
-        .border_color(rgb(0xe8e7e3))
+        .border_color(gpui_kit::rgb(crate::theme::palette().divider))
         .overflow_hidden()
         .font_family("Consolas")
         .text_xs()

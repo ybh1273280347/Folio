@@ -2562,7 +2562,7 @@ impl ProcessStyle {
             fg_secondary: fg_alpha(palette.text, 0.60),
             fg_tertiary: fg_alpha(palette.text, 0.42),
             hover_bg: fg_alpha(palette.text, 0.06),
-            guide_line: fg_alpha(palette.text, 0.10),
+            guide_line: fg_alpha(palette.divider, 0.10),
             diff_add: mix_color(palette.muted, 0x16a34a, if dark { 0.50 } else { 0.58 }),
             diff_del: mix_color(palette.muted, palette.danger, if dark { 0.50 } else { 0.58 }),
             error_fg: mix_color(palette.text, palette.danger, 0.80),
@@ -2883,7 +2883,7 @@ fn render_file_edit_row(
     is_error: bool,
     unviewed: bool,
     code_font: &SharedString,
-    _palette: Palette,
+    palette: Palette,
     ps: ProcessStyle,
     on_open_file: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
     on_toggle_diff: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
@@ -2951,7 +2951,7 @@ fn render_file_edit_row(
                         .cursor_pointer()
                         .border_b_1()
                         .border_dashed()
-                        .border_color(ps.guide_line)
+                        .border_color(fg_alpha(palette.text, 0.10))
                         .text_size(ps.detail_size)
                         .text_color(name_fg)
                         .whitespace_nowrap()

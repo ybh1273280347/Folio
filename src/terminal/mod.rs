@@ -589,7 +589,7 @@ impl Render for TerminalPane {
                     .px(SPACING.inset_compact)
                     .gap(SPACING.inline_tight)
                     .border_b_1()
-                    .border_color(gpui_kit::rgb(palette.border))
+                    .border_color(gpui_kit::rgb(palette.divider))
                     .child(
                         crate::ui::panel_toolbar_button("terminal-back-to-hub", palette, cx)
                             .icon(crate::ui::icon(IconName::ChevronLeft).size(px(15.)))
@@ -636,7 +636,7 @@ impl Render for TerminalPane {
                         .text_xs()
                         .text_color(gpui_kit::rgb(palette.muted))
                         .border_t_1()
-                        .border_color(gpui_kit::rgb(palette.border))
+                        .border_color(gpui_kit::rgb(palette.divider))
                         .child(div().text_ellipsis().child(tab.cwd.display().to_string()))
                         .when(!tab.status.is_empty(), |row| row.child(tab.status.clone())),
                 )

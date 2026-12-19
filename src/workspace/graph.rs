@@ -432,7 +432,7 @@ impl Workspace {
             .gap(SPACING.inline_tight)
             .bg(chrome_bg)
             .border_b_1()
-            .border_color(gpui_kit::rgb(palette.border))
+            .border_color(gpui_kit::rgb(palette.divider))
             .child(
                 div()
                     .flex()

@@ -412,7 +412,7 @@ fn render_grid(
     window: &mut Window,
     cx: &mut App,
 ) -> Div {
-    let divider = gpui_kit::component::Theme::global(cx).table_row_border;
+    let divider = gpui_kit::base::Theme::global(cx).tokens.colors.divider;
     let render_context = crate::style::markdown_render_context(cx)
         .with_markdown_extensions(table.extensions.clone())
         .with_body_font_size(window.text_style().font_size.to_pixels(window.rem_size()));

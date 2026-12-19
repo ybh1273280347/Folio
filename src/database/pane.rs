@@ -2456,7 +2456,6 @@ impl Render for DatabasePane {
         let ui_font = ComponentTheme::global(cx).font_family.clone();
         let bg = gpui_kit::rgb(palette.surface);
         let header_surface = palette.paper_header();
-        let subtle_border = palette.subtle_border();
         let divider = palette.divider();
         let text_color = gpui_kit::rgb(palette.text);
         let muted = gpui_kit::rgb(palette.muted);
@@ -2719,7 +2718,7 @@ impl Render for DatabasePane {
             .px(h_pad)
             .bg(header_surface)
             .border_b_1()
-            .border_color(subtle_border)
+            .border_color(palette.subtle_divider())
             .flex()
             .items_center()
             .justify_between()
@@ -2916,7 +2915,7 @@ impl Render for DatabasePane {
                                 .text_color(text_color)
                                 .child(i18n_db::selected_count(count)),
                         )
-                        .child(div().w(px(1.)).h(px(16.)).bg(palette.paper_border()))
+                        .child(div().w(px(1.)).h(px(16.)).bg(gpui_kit::rgb(palette.divider)))
                         .child(
                             div()
                                 .id("db-batch-move")
@@ -3094,7 +3093,7 @@ impl Render for DatabasePane {
                                 )
                                 .child(i18n_db::BTN_BATCH_DELETE.get()),
                         )
-                        .child(div().w(px(1.)).h(px(16.)).bg(palette.paper_border()))
+                        .child(div().w(px(1.)).h(px(16.)).bg(gpui_kit::rgb(palette.divider)))
                         .child(
                             div()
                                 .id("db-batch-clear")

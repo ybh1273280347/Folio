@@ -481,10 +481,10 @@ impl OutlineColors {
         let muted = gpui_kit::rgb(palette.muted);
         let hover = gpui_kit::rgb(palette.hover);
         let pressed = gpui_kit::rgb(palette.pressed);
-        let border = gpui_kit::rgb(palette.border);
+        let divider = gpui_kit::rgb(palette.divider);
         Self {
             panel_bg: palette.elevated_surface(),
-            panel_border: border,
+            panel_border: divider,
             header_text: muted.opacity(0.85),
             header_hover_text: text,
             item_text_root: text.opacity(if dark { 0.80 } else { 0.78 }),
@@ -497,7 +497,7 @@ impl OutlineColors {
             accent_bar: gpui_kit::rgb(palette.accent),
             chevron: muted.opacity(0.58),
             chevron_hover: text,
-            guide_line: border,
+            guide_line: divider,
         }
     }
 }
@@ -1058,7 +1058,7 @@ pub(super) fn render_resize_handle(
         .flex_shrink_0()
         .h_full()
         .when(source_border, |el| {
-            el.border_l_1().border_color(crate::theme::color(0xe8e7e3))
+            el.border_l_1().border_color(gpui_kit::rgb(crate::theme::palette().divider))
         })
         .cursor_col_resize()
         .hover(move |s| s.bg(hover_bg))

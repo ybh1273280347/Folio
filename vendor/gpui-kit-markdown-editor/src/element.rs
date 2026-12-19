@@ -556,6 +556,7 @@ fn register_fold_surfaces(
 ) {
     let accent = theme.tokens.colors.primary;
     let border = theme.tokens.colors.border;
+    let divider = theme.tokens.colors.divider;
     let muted = theme.tokens.colors.muted;
     let is_dark = theme.tokens.colors.background.l < 0.5;
 
@@ -714,7 +715,7 @@ fn register_fold_surfaces(
                                         header.style().border_widths.bottom = Some(px(body_fraction).into());
                                         header
                                     })
-                                    .border_color(border.opacity(0.55 * body_fraction))
+                                    .border_color(divider.opacity(0.55 * body_fraction))
                             })
                             .child(toggle)
                     })
@@ -838,7 +839,7 @@ fn register_code_surfaces(
             *extensions = std::mem::take(extensions).block_surface(
                 format!("editor-frontmatter-source-{}", id.as_u64()),
                 move |_, cx| {
-                    super::code_ui::container(&context, cx)
+                    super::code_ui::container(&context)
                         .child(super::code_ui::frontmatter_header(&editor, id, cx))
                 },
             );
@@ -2651,7 +2652,7 @@ impl RenderOnce for BlockEditor {
                         .mt(px(22.))
                         .pt(px(14.))
                         .border_t_1()
-                        .border_color(footnote_colors.muted_foreground.opacity(0.32))
+                        .border_color(footnote_colors.divider.opacity(0.32))
                         .child(element)
                         .into_any_element()
                 } else {
@@ -2785,7 +2786,7 @@ impl RenderOnce for BlockEditor {
                     false,
                 );
                 let rendered = match pnode {
-                    BlockNode::CodeBlock(_) => super::code_ui::container(&render_cx, cx)
+                    BlockNode::CodeBlock(_) => super::code_ui::container(&render_cx)
                         .child(pnode.render(ix, flow.last(is_last), &node_cx, window, cx))
                         .into_any_element(),
                     _ => pnode.render(ix, flow.last(is_last), &node_cx, window, cx),
@@ -2927,7 +2928,7 @@ impl RenderOnce for BlockEditor {
                                 .flex()
                                 .items_center()
                                 .overflow_hidden()
-                                .when(ix > 0, |d| d.border_l_1().border_color(colors.border.opacity(0.45)))
+                                .when(ix > 0, |d| d.border_l_1().border_color(colors.divider.opacity(0.45)))
                                 .when(card.is_header, |d| d.font_weight(FontWeight::SEMIBOLD))
                                 .child(div().min_w_0().w_full().child(cell_el)),
                         );
@@ -2949,7 +2950,7 @@ impl RenderOnce for BlockEditor {
                                     d.bg(colors.surface_foreground.opacity(0.04))
                                         .font_weight(FontWeight::SEMIBOLD)
                                 })
-                                .when(ix > 0, |d| d.border_t_1().border_color(colors.border.opacity(0.45)))
+                                .when(ix > 0, |d| d.border_t_1().border_color(colors.divider.opacity(0.45)))
                                 .child(div().min_w_0().w_full().child(cell_el)),
                         );
                     }

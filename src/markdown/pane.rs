@@ -5241,7 +5241,7 @@ impl MarkdownPane {
                                 }),
                         )
                     })
-                    .child(div().h(px(1.)).bg(rgb(0xeeeeec)))
+                    .child(div().h(px(1.)).bg(gpui_kit::rgb(crate::theme::palette().divider)))
                     // Section 2: Highlight Background
                     .child(
                         div()

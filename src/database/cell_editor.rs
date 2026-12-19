@@ -2721,7 +2721,7 @@ impl DatabasePane {
                         div()
                             .pt(SPACING.inline_tight)
                             .border_t_1()
-                            .border_color(palette.subtle_border())
+                            .border_color(palette.subtle_divider())
                             .child(
                                 div()
                                     .id("db-folder-create-move")
@@ -2855,7 +2855,7 @@ impl DatabasePane {
                         div()
                             .my(SPACING.inline_tight)
                             .h(px(1.))
-                            .bg(palette.subtle_border()),
+                            .bg(palette.subtle_divider()),
                     )
                     .child(
                         div()
@@ -2931,7 +2931,7 @@ impl DatabasePane {
                         div()
                             .my(SPACING.inline_tight)
                             .h(px(1.))
-                            .bg(palette.subtle_border()),
+                            .bg(palette.subtle_divider()),
                     )
                     .child(
                         div()

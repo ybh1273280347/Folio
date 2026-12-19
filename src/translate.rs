@@ -332,7 +332,7 @@ impl TranslatePopover {
                             .w(px(1.))
                             .h(px(14.))
                             .mx(SPACING.inline_tight)
-                            .bg(rgb(0xe8e7e3)),
+                            .bg(gpui_kit::rgb(crate::theme::palette().divider)),
                     )
                     .child(
                         div()
@@ -494,7 +494,7 @@ impl TranslatePopover {
                         )),
                 )
                 .when(!self.dict.is_empty(), |box_| {
-                    box_.child(div().h(px(1.)).bg(rgb(0xf1f0eb))).child(
+                    box_.child(div().h(px(1.)).bg(gpui_kit::rgb(crate::theme::palette().divider))).child(
                         div().flex().flex_col().gap(SPACING.inline_tight).children(
                             self.dict.iter().enumerate().map(|(idx, entry)| {
                                 div()
