@@ -695,8 +695,8 @@ fn render_nodes(
             is_collapsed && active_heading.is_some_and(|active_ix| node.contains_index(active_ix));
         let is_active = is_direct_active || is_collapsed_ancestor_active;
 
-        let font_size = if depth == 0 { px(12.) } else { px(11.5) };
-        let line_height = if depth == 0 { px(15.5) } else { px(15.) };
+        let font_size = if depth == 0 { px(13.) } else { px(12.5) };
+        let line_height = if depth == 0 { px(17.) } else { px(16.5) };
         let row_py = if depth == 0 { px(3.5) } else { px(2.5) };
         let rest_color = if is_active {
             colors.item_text_active
