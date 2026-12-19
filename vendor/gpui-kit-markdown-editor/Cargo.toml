@@ -45,8 +45,7 @@ license = "Apache-2.0"
 repository = "https://github.com/wabzqem/gpui-kit-markdown-editor"
 
 [features]
-default = ["syntect"]
-syntect = ["gpui-kit/syntect"]
+default = ["tree-sitter"]
 tree-sitter = [
     "gpui-kit/tree-sitter",
     "gpui-kit/tree-sitter-languages",
