@@ -17,8 +17,7 @@ pub(crate) fn bounded_raster_density(tree: &usvg::Tree, density: f32) -> f32 {
     density.min(MAX_RASTER_DIMENSION / size.width().max(size.height()))
 }
 
-/// Rasterize a parsed tree into GPUI's premultiplied BGRA image format.
-pub(crate) fn rasterize_tree(tree: &usvg::Tree, density: f32) -> Option<Arc<RenderImage>> {
+pub(crate) fn rasterize_pixmap(tree: &usvg::Tree, density: f32) -> Option<resvg::tiny_skia::Pixmap> {
     let size = tree.size();
     let width = (size.width() * density).ceil().clamp(1.0, MAX_RASTER_DIMENSION) as u32;
     let height = (size.height() * density).ceil().clamp(1.0, MAX_RASTER_DIMENSION) as u32;
@@ -28,6 +27,13 @@ pub(crate) fn rasterize_tree(tree: &usvg::Tree, density: f32) -> Option<Arc<Rend
         resvg::tiny_skia::Transform::from_scale(density, density),
         &mut pixmap.as_mut(),
     );
+    Some(pixmap)
+}
+
+/// Rasterize a parsed tree into GPUI's premultiplied BGRA image format.
+pub(crate) fn rasterize_tree(tree: &usvg::Tree, density: f32) -> Option<Arc<RenderImage>> {
+    let pixmap = rasterize_pixmap(tree, density)?;
+    let (width, height) = (pixmap.width(), pixmap.height());
     let mut bytes = pixmap.take();
     for pixel in bytes.chunks_exact_mut(4) {
         pixel.swap(0, 2);

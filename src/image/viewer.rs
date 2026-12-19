@@ -19,7 +19,7 @@ use gpui_kit::{
     prelude::FluentBuilder, px, *,
 };
 
-use crate::{theme::color as rgb, ui::{RADIUS, SPACING}};
+use crate::{theme::color as rgb, ui::{FolioContextMenuExt, RADIUS, SPACING}};
 use super::viewport::{self, WHEEL_ZOOM_STEP, ZoomMode};
 
 const MUTED: u32 = 0x787774;
@@ -691,7 +691,12 @@ impl Render for ImagePane {
             }
         }
 
-        stage.into_any_element()
+        let path = self.path.clone();
+        stage
+            .folio_context_menu(move |menu, _, _| {
+                menu.item(super::clipboard::CopyImage::File(path.clone()).menu_item())
+            })
+            .into_any_element()
     }
 }
 

@@ -7,7 +7,120 @@ use std::{
 };
 
 use chrono::Local;
-use gpui_kit::{ClipboardEntry, ClipboardItem, Image, ImageFormat, ImageSource, SharedUri};
+use gpui_kit::{
+    ClipboardEntry, ClipboardItem, Image, ImageFormat, ImageSource, PromptLevel, RenderImage,
+    SharedUri, SvgRenderer, assets::IconName,
+};
+use super::lightbox::{DecodedLightboxImage, decode_lightbox_bytes, load_markdown_image};
+
+#[derive(Clone)]
+pub(crate) enum CopyImage {
+    File(PathBuf),
+    Markdown(PathBuf, String),
+    Raster(Arc<RenderImage>),
+    Svg(Arc<usvg::Tree>),
+}
+
+impl CopyImage {
+    pub(crate) fn menu_item(self) -> crate::ui::FolioMenuItem {
+        crate::ui::FolioMenuItem::new(crate::i18n::media::COPY_IMAGE.get())
+            .icon(IconName::Copy)
+            .on_click(move |_, window, cx| {
+                let source = self.clone();
+                let renderer = cx.svg_renderer();
+                window.spawn(cx, async move |cx| {
+                    let result = cx
+                        .background_executor()
+                        .spawn(async move { source.copy(renderer) })
+                        .await;
+                    let _ = cx.update(|window, cx| match result {
+                        Ok(Some(item)) => cx.write_to_clipboard(item),
+                        Ok(None) => {}
+                        Err(error) => {
+                            drop(window.prompt(
+                                PromptLevel::Critical,
+                                crate::i18n::media::COPY_IMAGE_FAILED.get(),
+                                Some(&error),
+                                &[crate::i18n::common::CLOSE.get()],
+                                cx,
+                            ));
+                        }
+                    });
+                })
+                .detach();
+            })
+    }
+
+    // Windows raster copies publish both PNG and CF_DIBV5 directly. Other
+    // formats return a GPUI item for the window thread to publish.
+    fn copy(self, renderer: SvgRenderer) -> Result<Option<ClipboardItem>, String> {
+        let decoded = match self {
+            Self::File(path) => {
+                let bytes = fs::read(&path).map_err(|e| e.to_string())?;
+                let svg = path
+                    .extension()
+                    .is_some_and(|ext| ext.eq_ignore_ascii_case("svg"));
+                decode_lightbox_bytes(&bytes, svg, renderer)?
+            }
+            Self::Markdown(dir, uri) => load_markdown_image(&dir, &uri, renderer)?,
+            Self::Raster(image) => return copy_raster(&image),
+            Self::Svg(tree) => DecodedLightboxImage::Svg(tree),
+        };
+        match decoded {
+            DecodedLightboxImage::Raster { image, .. } => copy_raster(&image),
+            DecodedLightboxImage::Svg(tree) => {
+                let density = crate::svg::bounded_raster_density(&tree, 1.);
+                let pixels = crate::svg::rasterize_pixmap(&tree, density)
+                    .ok_or("Failed to allocate SVG bitmap")?;
+                let png = pixels.encode_png().map_err(|e| e.to_string())?;
+                let svg = tree.to_string(&usvg::WriteOptions::default()).into_bytes();
+                Ok(Some(ClipboardItem {
+                    entries: vec![
+                        ClipboardEntry::Image(Image::from_bytes(ImageFormat::Svg, svg)),
+                        ClipboardEntry::Image(Image::from_bytes(ImageFormat::Png, png)),
+                    ],
+                }))
+            }
+        }
+    }
+}
+
+fn copy_raster(image: &RenderImage) -> Result<Option<ClipboardItem>, String> {
+    let size = image.size(0);
+    let mut rgba = image.copy_bytes(0).ok_or("Image pixels unavailable")?;
+    for pixel in rgba.chunks_exact_mut(4) {
+        pixel.swap(0, 2);
+    }
+    #[cfg(windows)]
+    {
+        arboard::Clipboard::new()
+            .and_then(|mut clipboard| {
+                clipboard.set_image(arboard::ImageData {
+                    width: size.width.0 as usize,
+                    height: size.height.0 as usize,
+                    bytes: rgba.into(),
+                })
+            })
+            .map_err(|e| e.to_string())?;
+        Ok(None)
+    }
+    #[cfg(not(windows))]
+    {
+        use image::ImageEncoder;
+        let mut png = Vec::new();
+        image::codecs::png::PngEncoder::new(&mut png)
+            .write_image(
+                &rgba,
+                size.width.0 as u32,
+                size.height.0 as u32,
+                image::ExtendedColorType::Rgba8,
+            )
+            .map_err(|e| e.to_string())?;
+        Ok(Some(ClipboardItem::new_image(&Image::from_bytes(
+            ImageFormat::Png, png,
+        ))))
+    }
+}
 
 const SUPPORTED_IMAGE_EXTENSIONS: &[&str] = &["png", "jpg", "jpeg", "webp", "gif", "svg"];
 

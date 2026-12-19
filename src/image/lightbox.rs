@@ -27,7 +27,8 @@ use super::{
     viewer::decode_static_raster_bgra,
     viewport::{self, WHEEL_ZOOM_STEP, ZoomMode},
 };
-use crate::ui::{RADIUS, SPACING};
+use crate::ui::{FolioContextMenuExt, RADIUS, SPACING};
+use super::clipboard::CopyImage;
 
 const ZOOM_STEP: f32 = 1.25;
 const FIT_PADDING: f32 = 96.0;
@@ -64,7 +65,7 @@ enum LightboxContent {
     },
 }
 
-enum DecodedLightboxImage {
+pub(super) enum DecodedLightboxImage {
     Svg(Arc<usvg::Tree>),
     Raster {
         image: Arc<RenderImage>,
@@ -77,7 +78,7 @@ pub struct ImageLightbox {
     zoom_mode: ZoomMode,
     pan: Point<Pixels>,
     viewport_bounds: Rc<Cell<Bounds<Pixels>>>,
-    drag_state: Option<(MouseButton, Point<Pixels>, Point<Pixels>)>,
+    drag_state: Option<(Point<Pixels>, Point<Pixels>)>,
     focus_handle: FocusHandle,
     previous_focus: Option<WeakFocusHandle>,
 }
@@ -422,30 +423,15 @@ impl ImageLightbox {
             }
             return;
         }
-        self.drag_state = Some((MouseButton::Left, event.position, self.pan));
-        cx.notify();
-    }
-
-    fn handle_right_mouse_down(
-        &mut self,
-        event: &MouseDownEvent,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        cx.stop_propagation();
-        self.focus_handle.focus(window, cx);
-        if self.natural_size().is_none() {
-            return;
-        }
-        self.drag_state = Some((MouseButton::Right, event.position, self.pan));
+        self.drag_state = Some((event.position, self.pan));
         cx.notify();
     }
 
     fn handle_mouse_move(&mut self, event: &MouseMoveEvent, cx: &mut Context<Self>) {
-        let Some((button, start_pos, start_pan)) = self.drag_state else {
+        let Some((start_pos, start_pan)) = self.drag_state else {
             return;
         };
-        if event.pressed_button != Some(button) {
+        if event.pressed_button != Some(MouseButton::Left) {
             self.drag_state = None;
             cx.notify();
             return;
@@ -459,12 +445,8 @@ impl ImageLightbox {
         cx.notify();
     }
 
-    fn handle_mouse_up(&mut self, button: MouseButton, cx: &mut Context<Self>) {
-        if self
-            .drag_state
-            .is_some_and(|(active, _, _)| active == button)
-        {
-            self.drag_state = None;
+    fn handle_mouse_up(&mut self, cx: &mut Context<Self>) {
+        if self.drag_state.take().is_some() {
             cx.notify();
         }
     }
@@ -542,37 +524,19 @@ impl Render for ImageLightbox {
                     view.handle_left_mouse_down(event, window, cx);
                 }),
             )
-            .on_mouse_down(
-                MouseButton::Right,
-                cx.listener(|view, event: &MouseDownEvent, window, cx| {
-                    view.handle_right_mouse_down(event, window, cx);
-                }),
-            )
             .on_mouse_move(cx.listener(|view, event: &MouseMoveEvent, _, cx| {
                 view.handle_mouse_move(event, cx);
             }))
             .on_mouse_up(
                 MouseButton::Left,
                 cx.listener(|view, _, _, cx| {
-                    view.handle_mouse_up(MouseButton::Left, cx);
+                    view.handle_mouse_up(cx);
                 }),
             )
             .on_mouse_up_out(
                 MouseButton::Left,
                 cx.listener(|view, _, _, cx| {
-                    view.handle_mouse_up(MouseButton::Left, cx);
-                }),
-            )
-            .on_mouse_up(
-                MouseButton::Right,
-                cx.listener(|view, _, _, cx| {
-                    view.handle_mouse_up(MouseButton::Right, cx);
-                }),
-            )
-            .on_mouse_up_out(
-                MouseButton::Right,
-                cx.listener(|view, _, _, cx| {
-                    view.handle_mouse_up(MouseButton::Right, cx);
+                    view.handle_mouse_up(cx);
                 }),
             )
             .on_key_down(cx.listener(|view, event: &KeyDownEvent, _, cx| {
@@ -867,7 +831,14 @@ impl Render for ImageLightbox {
             stage = stage.child(hud);
         }
 
-        stage.into_any_element()
+        let source = match &self.content {
+            LightboxContent::Raster { image, .. } => CopyImage::Raster(image.clone()),
+            LightboxContent::Svg { tree, .. } => CopyImage::Svg(tree.clone()),
+            _ => return stage.into_any_element(),
+        };
+        stage
+            .folio_context_menu(move |menu, _, _| menu.item(source.clone().menu_item()))
+            .into_any_element()
     }
 }
 
@@ -931,7 +902,7 @@ fn load_remote_image(uri: &str, renderer: SvgRenderer) -> Result<DecodedLightbox
     Ok(decoded)
 }
 
-fn load_markdown_image(
+pub(super) fn load_markdown_image(
     doc_dir: &Path,
     uri: &str,
     svg_renderer: SvgRenderer,
@@ -1024,7 +995,7 @@ fn fetch_remote_image_bytes(uri: &str) -> Result<Vec<u8>, String> {
     Ok(resp.body)
 }
 
-fn decode_lightbox_bytes(
+pub(super) fn decode_lightbox_bytes(
     bytes: &[u8],
     is_svg_hint: bool,
     svg_renderer: SvgRenderer,

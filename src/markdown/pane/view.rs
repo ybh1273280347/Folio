@@ -1509,6 +1509,9 @@ impl Render for MarkdownPane {
         }
 
         let visual_editor = self.visual_editor.clone();
+        let image_dir = (!self.source).then(|| {
+            self.path.parent().expect("Markdown file has parent").to_owned()
+        });
         div()
             .relative()
             .size_full()
@@ -1724,7 +1727,15 @@ impl Render for MarkdownPane {
             .on_action(cx.listener(|pane, _: &InsertTable, _, cx| {
                 pane.run_command(EditorCommand::InsertTable { rows: 3, cols: 3 }, cx)
             }))
-            .folio_context_menu(move |menu, _, cx| {
+            .folio_context_menu(move |menu, window, cx| {
+                let menu = if let Some(dir) = &image_dir
+                    && let Some(uri) = visual_editor.read(cx).image_url_at(window.mouse_position())
+                {
+                    let image = crate::image::clipboard::CopyImage::Markdown(dir.clone(), uri);
+                    menu.item(image.menu_item()).separator()
+                } else {
+                    menu
+                };
                 let has_selection = !visual_editor.read(cx).selection().is_collapsed();
                 let cut_editor = visual_editor.clone();
                 let copy_editor = visual_editor.clone();
