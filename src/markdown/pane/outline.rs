@@ -3,11 +3,7 @@
 use super::{MarkdownPane, OutlineHeading};
 use crate::ui::{RADIUS, SPACING};
 use gpui_kit::{
-    assets::IconName,
-    base::StyledExt,
-    component::tooltip::Tooltip,
-    prelude::FluentBuilder,
-    *,
+    assets::IconName, base::StyledExt, component::tooltip::Tooltip, prelude::FluentBuilder, *,
 };
 use std::collections::BTreeSet;
 use std::time::Duration;
@@ -692,21 +688,16 @@ fn render_nodes(
         let has_children = !node.children.is_empty();
         let is_collapsed = has_children && collapsed.contains(&index);
         let fold_sample = has_children.then(|| {
-            crate::ui::sample_disclosure(
-                ("md-outline-node-fold", index),
-                !is_collapsed,
-                window,
-                cx,
-            )
+            crate::ui::sample_disclosure(("md-outline-node-fold", index), !is_collapsed, window, cx)
         });
         let is_direct_active = active_heading == Some(index);
         let is_collapsed_ancestor_active =
             is_collapsed && active_heading.is_some_and(|active_ix| node.contains_index(active_ix));
         let is_active = is_direct_active || is_collapsed_ancestor_active;
 
-        let font_size = if depth == 0 { px(13.) } else { px(12.5) };
-        let line_height = if depth == 0 { px(18.) } else { px(17.5) };
-        let row_py = if depth == 0 { px(5.) } else { px(4.) };
+        let font_size = if depth == 0 { px(12.) } else { px(11.5) };
+        let line_height = if depth == 0 { px(15.5) } else { px(15.) };
+        let row_py = if depth == 0 { px(3.5) } else { px(2.5) };
         let rest_color = if is_active {
             colors.item_text_active
         } else if depth == 0 {
@@ -1042,23 +1033,13 @@ pub(super) fn render_peek(
                         BoxShadow::new(
                             px(0.),
                             px(8.),
-                            hsla(
-                                0.,
-                                0.,
-                                0.,
-                                if palette.is_dark() { 0.30 } else { 0.09 },
-                            ),
+                            hsla(0., 0., 0., if palette.is_dark() { 0.30 } else { 0.09 }),
                         )
                         .blur_radius(px(20.)),
                         BoxShadow::new(
                             px(0.),
                             px(2.),
-                            hsla(
-                                0.,
-                                0.,
-                                0.,
-                                if palette.is_dark() { 0.16 } else { 0.04 },
-                            ),
+                            hsla(0., 0., 0., if palette.is_dark() { 0.16 } else { 0.04 }),
                         )
                         .blur_radius(px(6.)),
                     ])
@@ -1099,8 +1080,7 @@ pub(super) fn render_resize_handle(
         .on_mouse_down(
             MouseButton::Left,
             cx.listener(|pane, ev: &MouseDownEvent, _, cx| {
-                pane.outline_drag =
-                    Some((f32::from(ev.position.x), pane.outline_panel_width()));
+                pane.outline_drag = Some((f32::from(ev.position.x), pane.outline_panel_width()));
                 cx.stop_propagation();
             }),
         )
