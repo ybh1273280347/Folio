@@ -22,6 +22,13 @@
 ### 通用防线
 - **排查 Windows 闪退先查 `%APPDATA%\folio-gpui\crash-reports\panic.log`**（以及 `FOLIO_USER_DATA` 对应目录）。
 - 凡修改 `gpui_platform_windows` 窗口消息相关逻辑时，务必同时确认涉及的是平台隐藏窗口（`platform.rs`）还是可见业务窗口（`window.rs`）。
+
+## 所有面板的 CJK 设置同时失效
+
+- **现象**　切换回退字体和中西文比例后，面板文字、字宽都没有变化。
+- **根因**　Folio 的 `theme::apply_settings` 已传入两项设置，但 Cargo 锁定的 GPUI 提交 `1e6f962e` 中，两个 setter 都是空实现。仓库里的 `vendor/gpui-pre` 有同名实现，却没有参与本次构建。
+- **修复**　在 GPUI 字体解析时应用默认回退列表。DirectWrite 以缩放后的字号排版，字形保留该字号供绘制使用。设置变化时更新字体缓存版本。
+- **验证**　从 `Cargo.lock` 确认实际源码版本。在安装宋体和微软雅黑的 Windows 上，在 GPUI 仓库运行 `cargo test -p gpui_platform_windows --lib cjk_settings_relayout -- --ignored`，验证同一窗口的实际字体、字号与行宽。
 - 编写 panic hook 时内部绝不能再发生 panic（I/O 错误必须静默忽略），否则会触发 double panic 直接 abort。
 
 ## 2. 给共享按钮重复注册 hover 导致批注抽屉闪退
