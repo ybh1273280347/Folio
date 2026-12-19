@@ -157,7 +157,7 @@ impl Render for MarkdownPane {
             let annotation_popover =
                 self.render_active_annotation_popover(pane_origin, pane_size, window, cx);
             let link_hover_popover =
-                self.render_link_hover_popover(pane_origin, pane_size, cx);
+                self.render_link_hover_popover(pane_origin, pane_size, window, cx);
             let link_edit_popover =
                 self.render_link_edit_popover(pane_origin, pane_size, cx);
             let bookmark_create_popover =
