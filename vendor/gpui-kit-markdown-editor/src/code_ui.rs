@@ -165,6 +165,26 @@ pub(crate) fn header(
     if state.read(cx).content_folding {
         actions = actions.child(super::element::content_fold_button(state, block, "代码块", cx));
     }
+    let language_select = folio_ui::DropdownSearch::new(&selector)
+        .with_size(Size::Medium)
+        .size_full()
+        .px_2()
+        .py_0()
+        .rounded(px(6.))
+        .bg(theme.transparent)
+        .border_color(theme.foreground.opacity(0.12))
+        .text_size(px(12.))
+        .menu_width(px(220.))
+        .search_placeholder("搜索语言…")
+        .disabled(readonly);
+    let mut trigger = div()
+        .w(px(176.))
+        .h(px(28.))
+        .rounded(px(6.))
+        .bg(theme.foreground.opacity(0.025));
+    if !readonly {
+        trigger = trigger.hover(|style| style.bg(theme.foreground.opacity(0.07)));
+    }
     let header = div()
         .id(("code-tools", block.as_u64() as usize))
         .w_full()
@@ -179,21 +199,7 @@ pub(crate) fn header(
     header
         .block_mouse_except_scroll()
         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-        .child(
-            folio_ui::DropdownSearch::new(&selector)
-                .with_size(Size::Medium)
-                .w(px(176.))
-                .h(px(28.))
-                .px_2()
-                .py_0()
-                .rounded(px(6.))
-                .bg(theme.background)
-                .border_color(theme.input)
-                .text_size(px(12.))
-                .menu_width(px(220.))
-                .search_placeholder("搜索语言…")
-                .disabled(readonly),
-        )
+        .child(trigger.child(language_select))
         .child(actions)
         .into_any_element()
 }
