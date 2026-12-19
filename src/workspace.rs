@@ -444,6 +444,9 @@ impl Workspace {
                 let key = event.keystroke.key.as_str();
                 if matches!(key, "escape" | "up" | "down") {
                     let _ = this.update(cx, |app, cx| {
+                        if app.image_lightbox.is_some() && crate::ui::has_open_context_menu() {
+                            return;
+                        }
                         if key == "escape" && app.image_lightbox.is_some() {
                             app.close_image_lightbox(window, cx);
                             cx.stop_propagation();

@@ -5059,6 +5059,15 @@ impl BlockEditorState {
         None
     }
 
+    /// Image under a context-menu pointer, without changing the selection.
+    pub fn image_url_at(&self, at: Point<Pixels>) -> Option<String> {
+        if self.image_policy == super::ImagePolicy::Placeholder {
+            return None;
+        }
+        let (_, image) = self.exact_image_at(at)?;
+        Some(image.url.to_string()).filter(|url| !url.trim().is_empty())
+    }
+
     pub(crate) fn activate_image_at(&mut self, at: Point<Pixels>, cx: &mut Context<Self>) -> bool {
         if self.image_policy == super::ImagePolicy::Placeholder {
             return false;

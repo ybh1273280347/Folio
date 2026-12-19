@@ -27,7 +27,8 @@ use super::{
     viewer::decode_static_raster_bgra,
     viewport::{self, WHEEL_ZOOM_STEP, ZoomMode},
 };
-use crate::ui::{RADIUS, SPACING};
+use crate::ui::{FolioContextMenuExt, RADIUS, SPACING};
+use super::clipboard::CopyImage;
 
 const ZOOM_STEP: f32 = 1.25;
 const FIT_PADDING: f32 = 96.0;
@@ -64,7 +65,7 @@ enum LightboxContent {
     },
 }
 
-enum DecodedLightboxImage {
+pub(super) enum DecodedLightboxImage {
     Svg(Arc<usvg::Tree>),
     Raster {
         image: Arc<RenderImage>,
@@ -77,7 +78,7 @@ pub struct ImageLightbox {
     zoom_mode: ZoomMode,
     pan: Point<Pixels>,
     viewport_bounds: Rc<Cell<Bounds<Pixels>>>,
-    drag_state: Option<(MouseButton, Point<Pixels>, Point<Pixels>)>,
+    drag_state: Option<(Point<Pixels>, Point<Pixels>)>,
     focus_handle: FocusHandle,
     previous_focus: Option<WeakFocusHandle>,
 }
@@ -422,30 +423,15 @@ impl ImageLightbox {
             }
             return;
         }
-        self.drag_state = Some((MouseButton::Left, event.position, self.pan));
-        cx.notify();
-    }
-
-    fn handle_right_mouse_down(
-        &mut self,
-        event: &MouseDownEvent,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        cx.stop_propagation();
-        self.focus_handle.focus(window, cx);
-        if self.natural_size().is_none() {
-            return;
-        }
-        self.drag_state = Some((MouseButton::Right, event.position, self.pan));
+        self.drag_state = Some((event.position, self.pan));
         cx.notify();
     }
 
     fn handle_mouse_move(&mut self, event: &MouseMoveEvent, cx: &mut Context<Self>) {
-        let Some((button, start_pos, start_pan)) = self.drag_state else {
+        let Some((start_pos, start_pan)) = self.drag_state else {
             return;
         };
-        if event.pressed_button != Some(button) {
+        if event.pressed_button != Some(MouseButton::Left) {
             self.drag_state = None;
             cx.notify();
             return;
@@ -459,12 +445,8 @@ impl ImageLightbox {
         cx.notify();
     }
 
-    fn handle_mouse_up(&mut self, button: MouseButton, cx: &mut Context<Self>) {
-        if self
-            .drag_state
-            .is_some_and(|(active, _, _)| active == button)
-        {
-            self.drag_state = None;
+    fn handle_mouse_up(&mut self, cx: &mut Context<Self>) {
+        if self.drag_state.take().is_some() {
             cx.notify();
         }
     }
@@ -542,37 +524,19 @@ impl Render for ImageLightbox {
                     view.handle_left_mouse_down(event, window, cx);
                 }),
             )
-            .on_mouse_down(
-                MouseButton::Right,
-                cx.listener(|view, event: &MouseDownEvent, window, cx| {
-                    view.handle_right_mouse_down(event, window, cx);
-                }),
-            )
             .on_mouse_move(cx.listener(|view, event: &MouseMoveEvent, _, cx| {
                 view.handle_mouse_move(event, cx);
             }))
             .on_mouse_up(
                 MouseButton::Left,
                 cx.listener(|view, _, _, cx| {
-                    view.handle_mouse_up(MouseButton::Left, cx);
+                    view.handle_mouse_up(cx);
                 }),
             )
             .on_mouse_up_out(
                 MouseButton::Left,
                 cx.listener(|view, _, _, cx| {
-                    view.handle_mouse_up(MouseButton::Left, cx);
-                }),
-            )
-            .on_mouse_up(
-                MouseButton::Right,
-                cx.listener(|view, _, _, cx| {
-                    view.handle_mouse_up(MouseButton::Right, cx);
-                }),
-            )
-            .on_mouse_up_out(
-                MouseButton::Right,
-                cx.listener(|view, _, _, cx| {
-                    view.handle_mouse_up(MouseButton::Right, cx);
+                    view.handle_mouse_up(cx);
                 }),
             )
             .on_key_down(cx.listener(|view, event: &KeyDownEvent, _, cx| {
@@ -867,11 +831,78 @@ impl Render for ImageLightbox {
             stage = stage.child(hud);
         }
 
-        stage.into_any_element()
+        let source = match &self.content {
+            LightboxContent::Raster { image, .. } => CopyImage::Raster(image.clone()),
+            LightboxContent::Svg { tree, .. } => CopyImage::Svg(tree.clone()),
+            _ => return stage.into_any_element(),
+        };
+        stage
+            .folio_context_menu(move |menu, _, _| menu.item(source.clone().menu_item()))
+            .into_any_element()
     }
 }
 
-fn load_markdown_image(
+struct RemoteImage;
+
+impl Asset for RemoteImage {
+    type Source = String;
+    type Output = Result<Arc<RenderImage>, ImageCacheError>;
+
+    fn load(uri: String, cx: &mut App) -> impl Future<Output = Self::Output> + Send + 'static {
+        let renderer = cx.svg_renderer();
+        async move {
+            match load_remote_image(&uri, renderer).map_err(std::io::Error::other)? {
+                DecodedLightboxImage::Raster { image, .. } => Ok(image),
+                DecodedLightboxImage::Svg(tree) => {
+                    let density = crate::svg::bounded_raster_density(&tree, 1.);
+                    crate::svg::rasterize_tree(&tree, density)
+                        .ok_or_else(|| std::io::Error::other("SVG rasterization failed").into())
+                }
+            }
+        }
+    }
+}
+
+pub(super) fn remote_image_source(uri: &SharedUri) -> Option<ImageSource> {
+    let raw = uri.as_ref().trim();
+    if !raw.starts_with("http://") && !raw.starts_with("https://") {
+        return None;
+    }
+    let url = raw.to_owned();
+    Some(ImageSource::from(move |window: &mut Window, cx: &mut App| {
+        window.use_asset::<RemoteImage>(&url, cx)
+    }))
+}
+
+fn load_remote_image(uri: &str, renderer: SvgRenderer) -> Result<DecodedLightboxImage, String> {
+    use std::io::Write;
+
+    let root = crate::storage::data_directory()
+        .map_err(|e| e.to_string())?
+        .join("cache")
+        .join("markdown-images");
+    let path = root.join(crate::files::sha256_hex(uri.as_bytes()));
+    if let Ok(bytes) = fs::read(&path)
+        && let Ok(decoded) = decode_lightbox_bytes(&bytes, false, renderer.clone())
+    {
+        return Ok(decoded);
+    }
+    let bytes = fetch_remote_image_bytes(uri)?;
+    let decoded = decode_lightbox_bytes(&bytes, false, renderer)?;
+    let save = || -> std::io::Result<()> {
+        fs::create_dir_all(&root)?;
+        let mut file = tempfile::NamedTempFile::new_in(&root)?;
+        file.write_all(&bytes)?;
+        file.persist(path)?;
+        Ok(())
+    };
+    if let Err(error) = save() {
+        eprintln!("Failed to cache Markdown image: {error}");
+    }
+    Ok(decoded)
+}
+
+pub(super) fn load_markdown_image(
     doc_dir: &Path,
     uri: &str,
     svg_renderer: SvgRenderer,
@@ -880,7 +911,8 @@ fn load_markdown_image(
     let (bytes, is_svg_hint) = if raw.starts_with("data:") {
         decode_data_uri(raw).map_err(|err| crate::i18n::media::img_load_failed(&err))?
     } else if raw.starts_with("http://") || raw.starts_with("https://") {
-        fetch_remote_image_bytes(raw).map_err(|err| crate::i18n::media::img_load_failed(&err))?
+        return load_remote_image(raw, svg_renderer)
+            .map_err(|err| crate::i18n::media::img_load_failed(&err));
     } else {
         let path = resolve_markdown_image_path(doc_dir, raw)
             .ok_or_else(|| crate::i18n::media::img_load_failed(&"Invalid image path"))?;
@@ -892,7 +924,7 @@ fn load_markdown_image(
         (bytes, is_svg)
     };
 
-    decode_lightbox_bytes(bytes, is_svg_hint, svg_renderer)
+    decode_lightbox_bytes(&bytes, is_svg_hint, svg_renderer)
         .map_err(|err| crate::i18n::media::img_load_failed(&err))
 }
 
@@ -921,7 +953,7 @@ fn decode_data_uri(uri: &str) -> Result<(Vec<u8>, bool), String> {
     Ok((bytes, is_svg))
 }
 
-fn fetch_remote_image_bytes(uri: &str) -> Result<(Vec<u8>, bool), String> {
+fn fetch_remote_image_bytes(uri: &str) -> Result<Vec<u8>, String> {
     let parsed = url::Url::parse(uri).map_err(|err| format!("Invalid image URL: {err}"))?;
     let https = match parsed.scheme() {
         "https" => true,
@@ -942,7 +974,6 @@ fn fetch_remote_image_bytes(uri: &str) -> Result<(Vec<u8>, bool), String> {
         path.push('?');
         path.push_str(query);
     }
-    let is_svg_hint = parsed.path().to_ascii_lowercase().ends_with(".svg");
     let resp = crate::http::send(crate::http::RequestOptions {
         https,
         host,
@@ -956,29 +987,29 @@ fn fetch_remote_image_bytes(uri: &str) -> Result<(Vec<u8>, bool), String> {
         use_system_proxy: true,
         use_env_proxy: true,
         max_response_bytes: MAX_REMOTE_IMAGE_BYTES,
-        label: "image-lightbox",
+        label: "markdown-image",
     })?;
     if !(200..300).contains(&resp.status) {
         return Err(format!("HTTP {}", resp.status));
     }
-    Ok((resp.body, is_svg_hint))
+    Ok(resp.body)
 }
 
-fn decode_lightbox_bytes(
-    bytes: Vec<u8>,
+pub(super) fn decode_lightbox_bytes(
+    bytes: &[u8],
     is_svg_hint: bool,
     svg_renderer: SvgRenderer,
 ) -> Result<DecodedLightboxImage, String> {
-    let guessed = image::guess_format(&bytes).ok();
+    let guessed = image::guess_format(bytes).ok();
     let treat_as_svg = is_svg_hint
         || (guessed.is_none()
-            && std::str::from_utf8(&bytes)
+            && std::str::from_utf8(bytes)
                 .ok()
                 .and_then(extract_svg_text)
                 .is_some());
 
     if treat_as_svg {
-        let preprocessed = crate::svg::preprocess_svg_bytes(&bytes);
+        let preprocessed = crate::svg::preprocess_svg_bytes(bytes);
         let options = crate::svg::usvg_options();
         let tree = usvg::Tree::from_data(&preprocessed.bytes, &options)
             .map_err(|err| err.to_string())?;
@@ -990,7 +1021,7 @@ fn decode_lightbox_bytes(
         Some(image::ImageFormat::WebP) => Some(ImageFormat::Webp),
         _ => None,
     } {
-        let image = Image::from_bytes(format, bytes)
+        let image = Image::from_bytes(format, bytes.to_vec())
             .to_image_data(svg_renderer)
             .map_err(|err| err.to_string())?;
         let size = image.size(0);
@@ -1000,7 +1031,7 @@ fn decode_lightbox_bytes(
         });
     }
 
-    let buffer = decode_static_raster_bgra(&bytes)?;
+    let buffer = decode_static_raster_bgra(bytes)?;
     let (w, h) = buffer.dimensions();
     let image = Arc::new(RenderImage::new(vec![image::Frame::new(buffer)]));
     Ok(DecodedLightboxImage::Raster {

@@ -244,6 +244,8 @@ pub const MERMAID_NO_SVG: BiText = BiText::new("未生成 SVG 输出", "No SVG o
 pub const MERMAID_BITMAP_ALLOC: BiText = BiText::new("无法分配图表位图", "Failed to allocate diagram bitmap");
 pub const MERMAID_VIEW_FULLSIZE: BiText = BiText::new("查看大图", "View full size");
 pub const LIGHTBOX_CLOSE: BiText = BiText::new("关闭 (Esc)", "Close (Esc)");
+pub const COPY_IMAGE: BiText = BiText::new("复制图像", "Copy Image");
+pub const COPY_IMAGE_FAILED: BiText = BiText::new("复制图像失败", "Failed to copy image");
 
 pub fn mermaid_render_failed(err: &dyn std::fmt::Display) -> String {
     match locale() {

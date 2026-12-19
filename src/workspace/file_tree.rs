@@ -1930,6 +1930,9 @@ impl Workspace {
                                             cx.write_to_clipboard(ClipboardItem::new_string(copy.to_string_lossy().into_owned()));
                                         }),
                                 )
+                                .when(files::document_kind(&content_path) == Some(files::FileKind::Image), |menu| {
+                                    menu.item(crate::image::clipboard::CopyImage::File(content_path.clone()).menu_item())
+                                })
                                 .when(files::is_text(&content_path), |menu| {
                                     menu.item(copy_file_contents_item(app.clone(), content_path))
                                 })
@@ -2404,6 +2407,9 @@ impl Workspace {
                                         cx.write_to_clipboard(ClipboardItem::new_string(copied.clone()))
                                     }),
                             )
+                            .when(file.kind == files::FileKind::Image, |menu| {
+                                menu.item(crate::image::clipboard::CopyImage::File(full.clone()).menu_item())
+                            })
                             .when(file.kind.is_text(), |menu| {
                                 menu.item(copy_file_contents_item(app.clone(), full.clone()))
                             })
