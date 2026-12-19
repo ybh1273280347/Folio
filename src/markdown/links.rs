@@ -150,7 +150,7 @@ struct LocatedLink {
     kind: MarkdownLinkKind,
 }
 
-fn markdown_parse_options() -> markdown::ParseOptions {
+pub(super) fn markdown_parse_options() -> markdown::ParseOptions {
     let mut opts = markdown::ParseOptions::gfm();
     opts.constructs.math_text = true;
     opts.constructs.math_flow = true;

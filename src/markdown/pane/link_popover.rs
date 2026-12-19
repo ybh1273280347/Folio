@@ -38,6 +38,7 @@ pub(super) enum LinkHoverTarget {
         title: String,
         path: PathBuf,
         body: String,
+        images: Vec<PreviewImage>,
         truncated: bool,
     },
     Footnote {
@@ -48,6 +49,13 @@ pub(super) enum LinkHoverTarget {
         exists: bool,
     },
     SameDocAnchor,
+}
+
+#[derive(Clone, Debug)]
+pub(super) struct PreviewImage {
+    span: Range<usize>,
+    url: String,
+    path: Option<PathBuf>,
 }
 
 #[derive(Clone, Debug)]
@@ -251,10 +259,13 @@ impl MarkdownPane {
                         .map(|a| crate::files::percent_decode(&a));
                     let (body, truncated) =
                         self.load_markdown_preview_body(&resolved, decoded_anchor.as_deref());
+                    let body = markdown_editor::normalize_math(&body);
+                    let images = preview_images(&body, resolved.parent().unwrap());
                     LinkHoverTarget::InternalMarkdown {
                         title,
                         path: resolved,
                         body,
+                        images,
                         truncated,
                     }
                 } else {
@@ -658,6 +669,7 @@ impl MarkdownPane {
         &self,
         pane_origin: Point<Pixels>,
         pane_size: Size<Pixels>,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
         if self.source || self.link_edit.is_some() || self.footnote_edit.is_some() {
@@ -673,7 +685,7 @@ impl MarkdownPane {
         let card_w = if is_footnote {
             px(300.)
         } else if is_preview {
-            px(444.)
+            px(460.)
         } else {
             px(420.)
         };
@@ -777,6 +789,7 @@ impl MarkdownPane {
                 title,
                 path,
                 body,
+                images,
                 truncated,
             } => {
                 let open_url_title = state.info.url.to_string();
@@ -794,7 +807,27 @@ impl MarkdownPane {
                         .into_any_element()
                 } else {
                     let preview_path = path.clone();
-                    let normalized = markdown_editor::normalize_math(body);
+                    // Keep the path visible until GPUI has actually decoded the image.
+                    let mut normalized = body.clone();
+                    let mut loaded = std::collections::HashMap::new();
+                    for image in images.iter().rev() {
+                        if let Some(path) = &image.path
+                            && let Some(Ok(data)) = window.use_asset::<gpui::ImgResourceLoader>(
+                                &gpui::Resource::Path(path.clone().into()),
+                                cx,
+                            )
+                        {
+                            loaded.insert(image.url.clone(), data);
+                        } else {
+                            let label = if image.url.starts_with("data:") {
+                                "data:…"
+                            } else {
+                                &image.url
+                            };
+                            let fence = "`".repeat(label.matches('`').count() + 1);
+                            normalized.replace_range(image.span.clone(), &format!("{fence} {label} {fence}"));
+                        }
+                    }
                     let style = link_preview_markdown_style(&self.settings, body_size, cx);
                     div()
                         .w_full()
@@ -806,6 +839,12 @@ impl MarkdownPane {
                         .child({
                             let pane = cx.entity().downgrade();
                             TextView::markdown("md-link-preview-md", normalized)
+                                .image_source(move |uri| {
+                                    loaded.get(uri.as_ref()).cloned().map_or_else(
+                                        || uri.clone().into(),
+                                        gpui::ImageSource::Render,
+                                    )
+                                })
                                 .selectable(true)
                                 .markdown_extensions(self.preview_extensions.clone())
                                 .on_link_click(move |url, event, window, cx| {
@@ -1564,6 +1603,43 @@ pub(super) fn replace_footnote_source(source: &str, old: &str, new: &str, body: 
     lines.splice(start..end, replacement);
     let source = lines.join("\n");
     source.replace(&format!("[^{old}]"), &format!("[^{new}]"))
+}
+
+fn preview_images(body: &str, dir: &std::path::Path) -> Vec<PreviewImage> {
+    use markdown::mdast::Node;
+
+    if !body.contains("![") {
+        return Vec::new();
+    }
+    let options = crate::markdown::links::markdown_parse_options();
+    let root = gpui_kit::base::text::editor_host::parse_mdast(body, &options)
+        .expect("GFM preview parsing does not enable MDX");
+    let mut definitions = std::collections::HashMap::new();
+    let mut images = Vec::new();
+    let mut stack = vec![&root];
+    while let Some(node) = stack.pop() {
+        match node {
+            Node::Definition(def) => {
+                definitions.entry(&def.identifier).or_insert(&def.url);
+            }
+            Node::Image(_) | Node::ImageReference(_) => images.push(node),
+            _ => stack.extend(node.children().into_iter().flatten().rev()),
+        }
+    }
+    images.into_iter().map(|node| {
+        let url = match node {
+            Node::Image(image) => &image.url,
+            Node::ImageReference(image) => definitions[&image.identifier],
+            _ => unreachable!(),
+        };
+        let position = node.position().unwrap();
+        PreviewImage {
+            span: position.start.offset..position.end.offset,
+            url: url.clone(),
+            path: crate::image::clipboard::resolve_markdown_image_path(dir, url)
+                .filter(|path| crate::image::clipboard::is_supported_image_path(path)),
+        }
+    }).collect()
 }
 
 fn truncate_preview_markdown(text: &str, max_bytes: usize) -> (String, bool) {
