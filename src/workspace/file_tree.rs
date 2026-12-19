@@ -1352,7 +1352,7 @@ impl Workspace {
                     btn.child(
                         div()
                             .absolute()
-                            .left(px(-6.))
+                            .left(px(-4.))
                             .top(px(7.))
                             .bottom(px(7.))
                             .w(px(2.5))

@@ -35,7 +35,7 @@ pub fn init(cx: &mut App) {
     menu::init(cx);
 }
 
-pub const TITLEBAR_HEIGHT: f32 = 40.0;
+pub const TITLEBAR_HEIGHT: f32 = 36.0;
 pub const PANE_HEADER_HEIGHT: f32 = 36.0;
 pub const TAB_HEIGHT: f32 = 27.0;
 

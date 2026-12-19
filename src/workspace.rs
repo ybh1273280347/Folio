@@ -77,7 +77,7 @@ actions!(
 );
 const BORDER: u32 = 0xe8e7e3;
 const MUTED: u32 = 0x787774;
-pub(super) const RAIL_WIDTH: f32 = 44.0;
+pub(super) const RAIL_WIDTH: f32 = 40.0;
 const SIDEBAR_MIN_WIDTH: f32 = 170.0;
 const SIDEBAR_MAX_WIDTH: f32 = 520.0;
 const SIDEBAR_COLLAPSE_THRESHOLD: f32 = 110.0;
@@ -1988,22 +1988,22 @@ impl Render for Workspace {
                             .h_full()
                             .flex_shrink_0()
                             .child(
-                                titlebar_control("minimize", IconName::Minus, 44., 14.)
-                                    .w(px(44.))
+                                titlebar_control("minimize", IconName::Minus, 40., 14.)
+                                    .w(px(40.))
                                     .h_full()
                                     .rounded_none()
                                     .window_control_area(WindowControlArea::Min),
                             )
                             .child(
-                                titlebar_control("maximize", IconName::Maximize2, 44., 14.)
-                                    .w(px(44.))
+                                titlebar_control("maximize", IconName::Maximize2, 40., 14.)
+                                    .w(px(40.))
                                     .h_full()
                                     .rounded_none()
                                     .window_control_area(WindowControlArea::Max),
                             )
                             .child(
-                                crate::ui::control_sized_base("close-window", IconName::Close, 44., 14.)
-                                    .w(px(44.))
+                                crate::ui::control_sized_base("close-window", IconName::Close, 40., 14.)
+                                    .w(px(40.))
                                     .h_full()
                                     .rounded_none()
                                     .hover(|s| s.bg(rgb(0xdf5151)).text_color(crate::theme::on_accent()))
