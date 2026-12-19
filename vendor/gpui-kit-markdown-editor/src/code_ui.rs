@@ -141,8 +141,10 @@ pub(crate) fn source_container(
                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                 .child(
                     Button::new(("collapse-code", block.as_u64() as usize))
-                        .ghost().compact().h(px(22.)).label("↑ 收起")
-                        .text_size(px(12.)).text_color(cx.theme().muted_foreground)
+                        .ghost().compact().w(px(48.)).h(px(22.))
+                        .icon(Icon::new(IconName::ArrowUp).w(px(14.)).h(px(14.))
+                            .text_color(cx.theme().muted_foreground))
+                        .tooltip("折叠代码块")
                         .on_click(move |_, _, cx| {
                             state.update(cx, |editor, cx| {
                                 editor.toggle_content_fold(block, cx);
