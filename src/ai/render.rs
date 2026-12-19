@@ -2630,8 +2630,13 @@ impl ChatPane {
         let slash_items = self.current_slash_items(cx);
         let has_slash_items = !slash_items.is_empty();
         let input_empty = self.input.read(cx).value().is_empty();
+        let folded = match &self.prompt_display {
+            composer::PromptDisplay::Folded(content) => Some(content.text().trim()),
+            _ => None,
+        };
         let can_send = !self.session.borrow().is_rewinding
             && (!self.input.read(cx).value().trim().is_empty()
+                || folded.is_some_and(|text| !text.is_empty())
                 || !self.pasted_images.is_empty());
         let pane_paste = cx.entity();
 
@@ -2760,6 +2765,57 @@ impl ChatPane {
                     .flex()
                     .flex_col()
                     .gap(SPACING.inline_tight)
+                    .when_some(folded, |card, text| {
+                        let preview = text.lines().next().unwrap_or_default();
+                        let mut title: String = preview.chars().take(24).collect();
+                        if title.is_empty() {
+                            title = crate::i18n::ai::PASTED_TEXT.get().to_string();
+                        } else if title.len() < text.len() {
+                            title.push('…');
+                        }
+                        card.child(
+                            div()
+                                .id("ai-folded-prompt")
+                                .tooltip(|window, cx| Tooltip::new(crate::i18n::ai::PASTED_TEXT.get()).build(window, cx))
+                                .w_full()
+                                .max_w(px(240.))
+                                .flex()
+                                .items_center()
+                                .gap(SPACING.inline)
+                                .p(SPACING.inline)
+                                .rounded(px(10.))
+                                .border_1()
+                                .border_color(subtle_border(palette.border))
+                                .cursor_pointer()
+                                .on_click(cx.listener(|pane, _, window, cx| {
+                                    let full = pane.prompt_display.content(pane.input.read(cx).content());
+                                    pane.prompt_display = composer::PromptDisplay::Expanded;
+                                    pane.input.update(cx, |input, cx| {
+                                        input.set_value(full, window, cx);
+                                        input.focus(window, cx);
+                                    });
+                                    cx.notify();
+                                }))
+                                .child(
+                                    div().flex().items_center().justify_center()
+                                        .size(px(36.)).flex_shrink_0().rounded(px(8.))
+                                        .bg(fg_alpha(palette.text, 0.05))
+                                        .text_color(gpui_kit::rgb(palette.muted))
+                                        .child(crate::ui::icon(IconName::FileText).size(px(18.))),
+                                )
+                                .child(
+                                    div().flex().flex_col().min_w_0().text_size(typo.sm)
+                                        .text_color(gpui_kit::rgb(palette.text))
+                                        .child(div().text_ellipsis().child(title))
+                                        .child(
+                                            div().flex().items_center().gap(SPACING.inline_tight)
+                                                .text_color(gpui_kit::rgb(palette.muted))
+                                                .child(div().underline().child(crate::i18n::ai::SHOW_IN_INPUT.get()))
+                                                .child(crate::ui::icon(IconName::ChevronRight).size(px(12.))),
+                                        ),
+                                ),
+                        )
+                    })
                     .when(has_chips, |card| {
                         card.child(
                             div()

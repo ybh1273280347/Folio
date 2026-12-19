@@ -2,6 +2,8 @@ use super::{BiText, Locale, locale};
 
 // Main AI panel (src/ai/mod.rs)
 pub const INPUT_PLACEHOLDER: BiText = BiText::new("随心输入，/ 呼出命令…", "Ask anything, or type / for commands…");
+pub const PASTED_TEXT: BiText = BiText::new("粘贴的文本", "Pasted text");
+pub const SHOW_IN_INPUT: BiText = BiText::new("在文本框中显示", "Show in text box");
 pub const EXT_INPUT_PLACEHOLDER: BiText = BiText::new("输入内容…", "Enter text…");
 pub const EXT_TEXTAREA_PLACEHOLDER: BiText = BiText::new("编辑文本…", "Edit text…");
 pub const MODEL_SEARCH_PLACEHOLDER: BiText = BiText::new("搜索模型…", "Search models...");

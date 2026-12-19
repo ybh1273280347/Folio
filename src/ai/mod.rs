@@ -287,6 +287,7 @@ struct ChatPane {
     slash_index: usize,
     slash_scroll: ScrollHandle,
     last_input_text: String,
+    prompt_display: composer::PromptDisplay,
     dismissed_slash_text: Option<String>,
     collapsed_tool_groups: HashSet<(usize, usize)>,
     expanded_thinking: HashSet<(usize, usize)>,
@@ -534,6 +535,16 @@ impl ChatPane {
             window,
             |pane, state, event: &InputEvent, window, cx| match event {
                 InputEvent::Change => {
+                    let input = state.read(cx);
+                    if !input.is_composing() {
+                        if input.value().is_empty() && matches!(pane.prompt_display, composer::PromptDisplay::Expanded) {
+                            pane.prompt_display = composer::PromptDisplay::Auto;
+                        } else if pane.prompt_display.should_fold(&input.value()) {
+                            let full = pane.prompt_display.content(input.content());
+                            pane.prompt_display = composer::PromptDisplay::Folded(full);
+                            state.update(cx, |input, cx| input.set_value("", window, cx));
+                        }
+                    }
                     let val = state.read(cx).value().to_string();
                     if val != pane.last_input_text {
                         pane.last_input_text = val.clone();
@@ -615,6 +626,7 @@ impl ChatPane {
             slash_index: 0,
             slash_scroll: ScrollHandle::new(),
             last_input_text: String::new(),
+            prompt_display: composer::PromptDisplay::Auto,
             dismissed_slash_text: None,
             collapsed_tool_groups: HashSet::new(),
             expanded_thinking: HashSet::new(),
@@ -1487,13 +1499,25 @@ impl ChatPane {
         cx.notify();
     }
 
+    fn replace_prompt(&mut self, content: InputContent, window: &mut Window, cx: &mut Context<Self>) {
+        self.prompt_display = composer::PromptDisplay::Auto;
+        self.input.update(cx, |input, cx| {
+            if self.prompt_display.should_fold(content.text()) {
+                self.prompt_display = composer::PromptDisplay::Folded(content);
+                input.set_value("", window, cx);
+            } else {
+                input.set_value(content, window, cx);
+            }
+        });
+    }
+
     fn send_prompt(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let session = self.session.borrow();
         if session.is_streaming || session.is_rewinding {
             return;
         }
         drop(session);
-        let content = self.input.read(cx).content();
+        let content = self.prompt_display.content(self.input.read(cx).content());
         let raw_text = content.text().as_ref();
         let trimmed = raw_text.trim();
         if trimmed.is_empty() && self.pasted_images.is_empty() {
@@ -1501,6 +1525,7 @@ impl ChatPane {
         }
 
         if trimmed == "/compact" && self.pasted_images.is_empty() {
+            self.prompt_display = composer::PromptDisplay::Auto;
             self.input.update(cx, |i, cx| i.set_value(String::new(), window, cx));
             self.compact_context(cx);
             return;
@@ -1563,6 +1588,7 @@ impl ChatPane {
         }
         // A successful write to the host pipe is not yet a durable Pi message.
         self.submitted_draft = composer::SubmittedDraft::Pending(content, std::mem::take(&mut self.pasted_images));
+        self.prompt_display = composer::PromptDisplay::Auto;
         self.quote_popover = None;
         self.input.update(cx, |input, cx| {
             input.set_value(String::new(), window, cx);
@@ -1737,13 +1763,14 @@ impl Render for ChatPane {
             }
         }
         if let Some(text) = self.pending_composer_text.take() {
-            self.input.update(cx, |input, cx| {
-                input.set_value(text, window, cx);
-                input.focus(window, cx);
-            });
+            self.replace_prompt(InputContent::new(text), window, cx);
+            self.input.update(cx, |input, cx| input.focus(window, cx));
         }
-        if let Some(restored) = self.submitted_draft.restore(|| self.input.read(cx).content(), &mut self.pasted_images) {
-            self.input.update(cx, |input, cx| input.set_value(restored, window, cx));
+        if let Some(restored) = self.submitted_draft.restore(
+            || self.prompt_display.content(self.input.read(cx).content()),
+            &mut self.pasted_images,
+        ) {
+            self.replace_prompt(restored, window, cx);
         }
 
         let palette = active_palette();

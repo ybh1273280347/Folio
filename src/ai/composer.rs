@@ -3,6 +3,28 @@
 
 use super::InputContent;
 
+#[derive(Default)]
+pub(super) enum PromptDisplay {
+    #[default]
+    Auto,
+    Folded(InputContent),
+    Expanded,
+}
+
+impl PromptDisplay {
+    pub(super) fn should_fold(&self, text: &str) -> bool {
+        !matches!(self, Self::Expanded)
+            && (text.chars().nth(999).is_some() || text.lines().nth(19).is_some())
+    }
+
+    pub(super) fn content(&self, input: InputContent) -> InputContent {
+        match self {
+            Self::Folded(prefix) => join_drafts(prefix.clone(), "", input),
+            _ => input,
+        }
+    }
+}
+
 pub(super) enum SubmittedDraft<T> {
     Empty,
     Pending(InputContent, Vec<T>),
@@ -35,19 +57,19 @@ impl<T> SubmittedDraft<T> {
         };
         submitted_images.append(images);
         *images = submitted_images;
-        Some(prepend_draft(draft, current()))
+        Some(join_drafts(draft, "\n\n", current()))
     }
 }
 
-fn prepend_draft(draft: InputContent, current: InputContent) -> InputContent {
+fn join_drafts(draft: InputContent, separator: &str, current: InputContent) -> InputContent {
     if current.text().is_empty() {
         return draft;
     }
     if draft.text().is_empty() {
         return current;
     }
-    let offset = draft.text().len() + 2;
-    let mut merged = InputContent::new(format!("{}\n\n{}", draft.text(), current.text()));
+    let offset = draft.text().len() + separator.len();
+    let mut merged = InputContent::new(format!("{}{separator}{}", draft.text(), current.text()));
     for span in draft.tokens() {
         merged = merged
             .with_token(span.range(), span.token().clone())
@@ -69,6 +91,21 @@ fn prepend_draft(draft: InputContent, current: InputContent) -> InputContent {
 mod tests {
     use super::*;
     use crate::ai::InlineToken;
+
+    #[test]
+    fn folded_prompt_preserves_whitespace_and_skill_after_utf8_prefix() {
+        let prefix = "  中文🙂\n".repeat(20);
+        let display = PromptDisplay::Folded(InputContent::new(prefix.clone()));
+        let suffix = InputContent::new("/skill:read  ")
+            .with_token(0..11, InlineToken::new("skill:read", "/skill:read").with_label("read"))
+            .unwrap();
+        let full = display.content(suffix);
+        assert_eq!(full.text().as_ref(), format!("{prefix}/skill:read  "));
+        assert_eq!(
+            crate::ai::encode_prompt_body(&full),
+            (format!("{}read", prefix.trim_start()), vec!["skill:read".into()])
+        );
+    }
 
     #[test]
     fn rejected_prompt_restores_images_and_keeps_new_utf8_token_ranges() {
