@@ -1243,8 +1243,6 @@ impl AiPane {
                         .px(SPACING.inset_compact)
                         .flex()
                         .items_center()
-                        .border_b_1()
-                        .border_color(palette.divider())
                         .child(
                             div().w_full().child(
                                 DropdownSearchField::new(&self.search)

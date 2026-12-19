@@ -11,7 +11,7 @@ use gpui_kit::{
         ActiveTheme as _, Icon, Sizable, Size,
         button::{Button, ButtonVariants},
         select::{
-            SearchableVec, Select, SelectEvent, SelectItem, SelectState, dropdown_search_input_style,
+            SearchableVec, SelectEvent, SelectItem, SelectState,
         },
     },
 };
@@ -180,8 +180,7 @@ pub(crate) fn header(
         .block_mouse_except_scroll()
         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
         .child(
-            Select::new(&selector)
-                .search_input_style(dropdown_search_input_style(theme))
+            folio_ui::DropdownSearch::new(&selector)
                 .with_size(Size::Medium)
                 .w(px(176.))
                 .h(px(28.))

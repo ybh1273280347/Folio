@@ -1,6 +1,6 @@
 use crate::SPACING;
 use gpui::{
-    App, Entity, Focusable, IntoElement, Length, ParentElement, Pixels, RenderOnce, SharedString,
+    App, Entity, FontWeight, IntoElement, Length, ParentElement, Pixels, RenderOnce, SharedString,
     StyleRefinement, Styled, Window, div, px,
 };
 use gpui_kit::{
@@ -9,10 +9,23 @@ use gpui_kit::{
     component::{
         ActiveTheme as _, Icon, Sizable, Size,
         input::{Input, InputState},
-        select::{Select, SelectDelegate, SelectItem, SelectState, dropdown_search_input_style},
+        select::{Select, SelectDelegate, SelectItem, SelectState},
     },
-    prelude::FluentBuilder,
 };
+
+fn dropdown_search_input_style(cx: &App) -> StyleRefinement {
+    let theme = cx.theme();
+    StyleRefinement::default()
+        .w_full()
+        .h(px(28.))
+        .flex()
+        .items_center()
+        .gap(SPACING.inline)
+        .font_family(theme.font_family.clone())
+        .font_weight(FontWeight::NORMAL)
+        .border_b_1()
+        .border_color(theme.ring)
+}
 
 /// Searchable Folio select. The popup search input uses the shared dropdown
 /// search visual contract, while the trigger keeps `gpui-kit::Select` styling.
@@ -111,7 +124,7 @@ where
 {
     fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
         let mut select =
-            Select::new(&self.state).search_input_style(dropdown_search_input_style(cx.theme()));
+            Select::new(&self.state).search_input_style(dropdown_search_input_style(cx));
         if let Some(size) = self.size {
             select = select.with_size(size);
         }
@@ -171,9 +184,8 @@ impl DropdownSearchField {
 }
 
 impl RenderOnce for DropdownSearchField {
-    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+    fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
         let theme = cx.theme();
-        let focused = self.state.focus_handle(cx).is_focused(window);
         let mut input = Input::new(&self.state)
             .xsmall()
             .appearance(false)
@@ -187,10 +199,7 @@ impl RenderOnce for DropdownSearchField {
             input = input.font_family(family);
         }
         div()
-            .refine_style(&dropdown_search_input_style(theme))
-            .px(SPACING.inset_compact)
-            .gap(SPACING.inline)
-            .when(focused, |this| this.border_color(theme.ring))
+            .refine_style(&dropdown_search_input_style(cx))
             .child(
                 Icon::new(IconName::Search)
                     .w(px(13.))

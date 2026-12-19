@@ -92,13 +92,13 @@ fn render_tab(&self, tab: Tab) -> impl IntoElement {
 
 ## 下拉搜索框
 
-下拉、弹出选择器和可搜索选择菜单顶部的搜索输入统一使用 `DropdownSearch` 或 `DropdownSearchField`。二者共用 `gpui_kit::component::select::dropdown_search_input_style` 的视觉契约：
+下拉、弹出选择器和可搜索选择菜单顶部的搜索输入统一使用 `DropdownSearch` 或 `DropdownSearchField`。二者共用本模块的 `dropdown_search_input_style`。
 
-- 高度 `28px`，默认字号 `12px`，圆角 `6px`，水平内边距 `8px`。
+- 高度 `28px`，默认字号 `12px`，水平留白由弹层提供。
 - 左侧 `13px` 搜索图标，图标与文字间距 `8px`，输入非空时显示清除按钮。
-- 边框、圆角、内边距、背景和垂直居中由外层搜索壳统一持有；图标与无边框 `Input` 作为同一行居中排列，避免文字、图标和边框分属两层时产生偏移。
+- 搜索区与列表共用弹层背景和圆角，图标与无边框 `Input` 在同一行居中排列。
 - 共享壳显式使用主题界面字体和常规字重，避免从设置页、编辑器或其他弹层父级继承不同字体度量后产生基线偏移。
-- 背景、边框、文字和焦点状态沿用当前 `gpui-kit` 主题令牌，聚焦时外壳边框切换到主题焦点色。
+- 搜索区底部始终使用主题强调色 `ring`，调用方无需再绘制分割线。
 - 聚焦与清除行为由 `InputState` 驱动，组件不持有业务查询状态。
 
 ### `DropdownSearch`
@@ -153,7 +153,7 @@ DropdownSearchField::new(&self.option_search_input)
 
 - `folio-ui` 可以依赖 `gpui` 与 `gpui-kit`，但不得反向依赖主应用模块、Workspace 或具体文档视图。
 - `vendor/gpui-pdf` 通过相对路径依赖 `folio-ui`，因此这里不能引入会依赖 `gpui-pdf` 的循环依赖。
-- `vendor/gpui-kit-markdown-editor` 保持仅依赖 `gpui-kit` 公开宿主层与 `folio-ui` 共享控件（不反向依赖主应用模块/Workspace）。代码块语言选择器直接消费同一个 `gpui_kit::component::select::dropdown_search_input_style`，宽表格横向条复用 `folio_ui::Scrollbar` / `StickyViewport`。
+- `vendor/gpui-kit-markdown-editor` 保持仅依赖 `gpui-kit` 公开宿主层与 `folio-ui` 共享控件（不反向依赖主应用模块/Workspace）。代码块语言选择器复用 `folio_ui::DropdownSearch`，宽表格横向条复用 `folio_ui::Scrollbar` / `StickyViewport`。
 - 主应用已有统一出口 `src/ui/mod.rs`；文档或面板需要复用共享控件时，优先通过该出口或直接使用 `folio_ui` 的公开类型。
 
 ## 扩展新组件

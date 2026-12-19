@@ -946,8 +946,6 @@ impl Workspace {
                     .w_full()
                     .px(SPACING.stack)
                     .py(SPACING.stack_tight)
-                    .border_b_1()
-                    .border_color(palette.divider())
                     .child(
                         DropdownSearchField::new(&self.project_menu.search)
                             .text_size(px(row_font)),
