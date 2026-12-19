@@ -25,7 +25,6 @@ use gpui_kit::base::Disableable;
 use gpui_kit::component::button::ButtonCustomVariant;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
-use std::time::Duration;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 enum KbFilter {
@@ -793,13 +792,7 @@ impl Workspace {
                             crate::ui::icon(IconName::LoaderCircle)
                                 .size(px(15.))
                                 .text_color(gpui_kit::rgb(palette.accent))
-                                .with_animation(
-                                    "kb-header-sync-spin",
-                                    Animation::new(Duration::from_millis(900)).repeat(),
-                                    |icon, t| {
-                                        icon.rotate(gpui::radians(t * std::f32::consts::TAU))
-                                    },
-                                )
+                                .with_timed_transformation(crate::ui::loading::spinner(900))
                                 .into_any_element()
                         } else {
                             crate::ui::icon(IconName::FolderSync).size(px(15.)).into_any_element()
@@ -808,13 +801,7 @@ impl Workspace {
                             crate::ui::icon(IconName::LoaderCircle)
                                 .size(px(15.))
                                 .text_color(gpui_kit::rgb(palette.accent))
-                                .with_animation(
-                                    "kb-header-ocr-spin",
-                                    Animation::new(Duration::from_millis(900)).repeat(),
-                                    |icon, t| {
-                                        icon.rotate(gpui::radians(t * std::f32::consts::TAU))
-                                    },
-                                )
+                                .with_timed_transformation(crate::ui::loading::spinner(900))
                                 .into_any_element()
                         } else {
                             crate::ui::icon(IconName::BookOpenText).size(px(15.)).into_any_element()
@@ -969,11 +956,7 @@ impl Workspace {
                 .w(px(18.))
                 .h(px(18.))
                 .text_color(gpui_kit::rgb(palette.accent))
-                .with_animation(
-                    "kb-center-spin",
-                    Animation::new(Duration::from_millis(900)).repeat(),
-                    |el, t| el.rotate(gpui::radians(t * std::f32::consts::TAU)),
-                )
+                .with_timed_transformation(crate::ui::loading::spinner(900))
                 .into_any_element()
         } else {
             crate::ui::icon(icon)
@@ -1069,11 +1052,7 @@ impl Workspace {
                 .h(px(14.))
                 .flex_shrink_0()
                 .text_color(gpui_kit::rgb(palette.accent))
-                .with_animation(
-                    "kb-search-spin",
-                    Animation::new(Duration::from_millis(850)).repeat(),
-                    |el, t| el.rotate(gpui::radians(t * std::f32::consts::TAU)),
-                )
+                .with_timed_transformation(crate::ui::loading::spinner(850))
                 .into_any_element()
         } else {
             crate::ui::icon(IconName::Search)
@@ -1949,11 +1928,7 @@ impl Workspace {
             crate::ui::icon(IconName::LoaderCircle)
                 .size(px(15.))
                 .text_color(gpui_kit::rgb(palette.accent))
-                .with_animation(
-                    "kb-pdf-mgr-sync-spin",
-                    Animation::new(Duration::from_millis(900)).repeat(),
-                    |icon, t| icon.rotate(gpui::radians(t * std::f32::consts::TAU)),
-                )
+                .with_timed_transformation(crate::ui::loading::spinner(900))
                 .into_any_element()
         } else {
             crate::ui::icon(IconName::FolderSync).size(px(15.)).into_any_element()
@@ -2918,11 +2893,7 @@ impl Workspace {
                         .w(px(12.))
                         .h(px(12.))
                         .text_color(gpui_kit::rgb(palette.accent))
-                        .with_animation(
-                            "pdf-footer-spin",
-                            Animation::new(Duration::from_millis(850)).repeat(),
-                            |el, t| el.rotate(gpui::radians(t * std::f32::consts::TAU)),
-                        ),
+                        .with_timed_transformation(crate::ui::loading::spinner(850)),
                 )
                 .child(
                     div()

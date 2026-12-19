@@ -2815,16 +2815,13 @@ fn render_command_detail_row(
         ps.fg_tertiary
     };
     let icon_el = if !done {
-        crate::ui::loading::spinner(
-            crate::ui::icon(IconName::RefreshCw)
-                .w(ps.icon_size)
-                .h(ps.icon_size)
-                .flex_shrink_0()
-                .text_color(fg),
-            (id.clone(), 1usize),
-            Duration::from_millis(900),
-        )
-        .into_any_element()
+        crate::ui::icon(IconName::RefreshCw)
+            .w(ps.icon_size)
+            .h(ps.icon_size)
+            .flex_shrink_0()
+            .text_color(fg)
+            .with_timed_transformation(crate::ui::loading::spinner(900))
+            .into_any_element()
     } else {
         crate::ui::icon(if is_error { IconName::ShieldAlert } else { icon })
             .w(ps.icon_size)

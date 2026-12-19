@@ -26,3 +26,9 @@ cargo build --locked --profile test --example windows_frames --features frame-be
 ## 阶段 1 · [文字呼吸上限 24 FPS](windows-frames-1.csv)
 
 保留 1200 ms 周期和原透明度曲线。pulse 从 571 次 draw 降到 76 次，CPU 4015.62 → 406.25 ms。定时器加下一次绘制的实际速率约 19 FPS，P95 间隔 61.61 ms，24 FPS 是上限。此时仍有 660 次帧回调。mixed 的不限帧旋转继续触发 661 次 draw，单独限制呼吸对混合场景无效。
+
+## 阶段 2 · [SVG 场景旋转](windows-frames-2.csv)
+
+gpui-kit `9cc70cfd` 在 Icon 转为 Svg 时传递 TimedTransformation。AI 和知识库共七处，保留 850/900 ms 周期，使用共享时钟和 30 FPS 上限。图标重新挂载时跟随当前相位。测试图标改用同一入口，采样和负载不变。
+
+相对阶段 1，spin 的 draw 661 → 4，present 661 → 122，CPU 2875 → 78.12 ms。mixed 的 draw 661 → 80，present 159 次，文字变化也会提交画面。spin 的 request 仍有 661 次，空闲仍有 4909 次。typing 和 caret 开始时窗口失焦，不能用这轮判断光标是否正常。滚动 P95 从 7.87 升至 8.74 ms，没有证据表明场景动画加快了滚动。

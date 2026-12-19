@@ -52,13 +52,12 @@ fn main() {
                 .bg(rgb(0xffffff))
                 .child(self.case);
             if matches!(self.case, "spin" | "scroll" | "mixed") {
-                panel = panel.child(loading::spinner(
+                panel = panel.child(
                     Icon::new(IconName::LoaderCircle)
                         .size(px(15.))
-                        .text_color(rgb(0x3366cc)),
-                    "spin",
-                    Duration::from_millis(900),
-                ));
+                        .text_color(rgb(0x3366cc))
+                        .with_timed_transformation(loading::spinner(900)),
+                );
             }
             if matches!(self.case, "pulse" | "mixed") {
                 panel = panel.child(div().child("Running").with_animation(
