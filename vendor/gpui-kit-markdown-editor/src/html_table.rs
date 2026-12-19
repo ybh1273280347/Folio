@@ -15,7 +15,7 @@ use gpui::{
 use folio_ui::{Scrollbar as FolioScrollbar, ScrollbarTheme, StickyId};
 use gpui_kit::{
     base::{
-        ScrollableMask, Theme,
+        ScrollableMask,
         text::{
             MarkdownExtensions, MarkdownNode,
             editor_host::{BlockNode, FlowPosition},
@@ -412,7 +412,7 @@ fn render_grid(
     window: &mut Window,
     cx: &mut App,
 ) -> Div {
-    let border = Theme::global(cx).tokens.colors.border;
+    let divider = gpui_kit::component::Theme::global(cx).table_row_border;
     let render_context = crate::style::markdown_render_context(cx)
         .with_markdown_extensions(table.extensions.clone())
         .with_body_font_size(window.text_style().font_size.to_pixels(window.rem_size()));
@@ -423,9 +423,6 @@ fn render_grid(
         .grid_cols_min_content(table.columns)
         .grid_rows_min_content(table.rows)
         .when(!document, |this| this.min_w_full())
-        .border_t_1()
-        .border_l_1()
-        .border_color(border)
         .children(table.cells.iter().enumerate().map(|(index, cell)| {
             let id = ("html-cell", cell.id.map_or(index as u64, BlockId::as_u64));
             div()
@@ -442,9 +439,13 @@ fn render_grid(
                 .overflow_hidden()
                 .px(px(12.))
                 .py(px(7.))
-                .border_b_1()
-                .border_r_1()
-                .border_color(border)
+                .when(cell.rows.end <= table.rows as i16, |this| {
+                    this.border_b_1().border_color(if cell.header {
+                        divider
+                    } else {
+                        divider.opacity(0.5)
+                    })
+                })
                 .whitespace_normal()
                 .text_align(cell.align)
                 .when(cell.header, |this| this.font_weight(FontWeight::SEMIBOLD))

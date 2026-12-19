@@ -36,6 +36,7 @@ const PALETTE_GROUPS: &[(crate::i18n::BiText, &[ColorRole])] = &[
             ColorRole::Text,
             ColorRole::Muted,
             ColorRole::Border,
+            ColorRole::Divider,
             ColorRole::Danger,
         ],
     ),

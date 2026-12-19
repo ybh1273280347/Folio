@@ -94,6 +94,22 @@ pub fn load_settings() -> io::Result<AppSettings> {
 }
 
 fn decode_settings(mut values: serde_json::Map<String, serde_json::Value>) -> io::Result<AppSettings> {
+    // Split the old shared color once, including inactive saved palettes.
+    if let Some(theme) = values.get_mut("theme").and_then(serde_json::Value::as_object_mut) {
+        let split_color = |palette: &mut serde_json::Value| {
+            if let Some(palette) = palette.as_object_mut()
+                && let Some(border) = palette.get("border").cloned()
+            {
+                palette.entry("divider").or_insert(border);
+            }
+        };
+        if let Some(active) = theme.get_mut("palette") {
+            split_color(active);
+        }
+        if let Some(saved) = theme.get_mut("saved").and_then(serde_json::Value::as_object_mut) {
+            saved.values_mut().for_each(split_color);
+        }
+    }
     // Older files shared the interface family with both panels and its size with AI.
     // An explicit empty family already means that the panel uses the system font.
     if let Some(family) = values.get("interfaceFont").cloned() {
@@ -164,6 +180,20 @@ mod tests {
     use tempfile::tempdir;
 
     use super::*;
+
+    #[test]
+    fn legacy_theme_colors_split_once_for_active_and_saved_palettes() {
+        let mut settings = decode_settings(serde_json::from_str(r#"{
+            "theme": {"palette": {"border": 123}, "saved": {"custom": {"border": 456}}}
+        }"#).unwrap()).unwrap();
+        assert_eq!(settings.theme.palette.divider, 123);
+        assert_eq!(settings.theme.saved["custom"].divider, 456);
+        settings.theme.palette.set(crate::theme::ColorRole::Border, 789);
+        settings.theme.palette.set(crate::theme::ColorRole::Divider, 321);
+        let restored = decode_settings(serde_json::from_slice(&serde_json::to_vec(&settings).unwrap()).unwrap()).unwrap();
+        assert_eq!(restored.theme.palette.border, 789);
+        assert_eq!(restored.theme.palette.divider, 321);
+    }
 
     #[test]
     fn legacy_preferences_keep_explicit_font_choices_and_round_trip_normalized_values() {

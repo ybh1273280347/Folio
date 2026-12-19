@@ -499,12 +499,11 @@ impl ChatPane {
         let base = TextViewStyle::from_theme(&gpui_kit::base::Theme::global(cx));
         let soft_selection = base.selection().alpha(0.3);
         crate::ui::apply_inline_code_style(
-            base,
+            markdown_editor::markdown_table_style(base, cx),
             crate::ui::inline_code_style(&self.settings, body_size),
         )
             .with_code_block(crate::ui::block_code_style(&self.settings, body_size))
             .with_heading(move |level| crate::ui::markdown_heading_style(body_size, level))
-            .with_table(crate::ui::markdown_table_style())
             .with_selection(soft_selection)
     }
 

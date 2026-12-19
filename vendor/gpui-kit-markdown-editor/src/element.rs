@@ -16,7 +16,7 @@ use gpui::{
     AnyElement, App, Bounds, ContentMask, CursorStyle, DefiniteLength, DispatchPhase, Edges,
     Element, ElementId, ElementInputHandler, Entity, FontWeight, GlobalElementId, Hitbox,
     HitboxBehavior, Hsla, InspectorElementId, InteractiveElement, IntoElement, LayoutId,
-    MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Overflow, ParentElement, Pixels,
+    MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement, Pixels,
     Refineable, Rems, RenderOnce, Role, ScrollHandle, SharedString, StatefulInteractiveElement, Style, StyleRefinement,
     Styled, TextStyle, Window, anchored, canvas, deferred, div, fill, point, px, size,
 };
@@ -838,7 +838,7 @@ fn register_code_surfaces(
             *extensions = std::mem::take(extensions).block_surface(
                 format!("editor-frontmatter-source-{}", id.as_u64()),
                 move |_, cx| {
-                    super::code_ui::container(&context)
+                    super::code_ui::container(&context, cx)
                         .child(super::code_ui::frontmatter_header(&editor, id, cx))
                 },
             );
@@ -1420,10 +1420,6 @@ impl RenderOnce for BlockEditor {
                 .with_table_head(head.bg(fade_fill(head_fill)));
             render_cx = render_cx.with_style(style);
         }
-        let mut table_style = render_cx.style().table().clone();
-        table_style.overflow.x = Some(Overflow::Scroll);
-        let updated_style = render_cx.style().clone().with_table(table_style);
-        render_cx = render_cx.with_style(updated_style);
         let text_style = render_cx.style().clone();
         let mut style = self.state.read(cx).style.resolved(&theme.tokens);
         if style.selection_is_default() {
@@ -2789,7 +2785,7 @@ impl RenderOnce for BlockEditor {
                     false,
                 );
                 let rendered = match pnode {
-                    BlockNode::CodeBlock(_) => super::code_ui::container(&render_cx)
+                    BlockNode::CodeBlock(_) => super::code_ui::container(&render_cx, cx)
                         .child(pnode.render(ix, flow.last(is_last), &node_cx, window, cx))
                         .into_any_element(),
                     _ => pnode.render(ix, flow.last(is_last), &node_cx, window, cx),

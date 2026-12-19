@@ -621,7 +621,7 @@ impl Render for ImagePane {
                             pane.zoom_by(ZOOM_STEP, None, cx);
                         })),
                 )
-                .child(div().w(px(1.)).h(px(14.)).bg(gpui_kit::rgb(palette.border)))
+                .child(div().w(px(1.)).h(px(14.)).bg(gpui_kit::rgb(palette.divider)))
                 .child(
                     div()
                         .id("image-zoom-actual")

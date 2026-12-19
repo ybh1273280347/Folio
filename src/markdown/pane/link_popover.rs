@@ -882,7 +882,7 @@ impl MarkdownPane {
                 } else {
                     gpui::rgba(0x00000012).into()
                 };
-                let divider_color: Hsla = Hsla::from(gpui_kit::rgb(palette.border)).alpha(0.48);
+                let divider_color: Hsla = Hsla::from(gpui_kit::rgb(palette.divider)).alpha(0.48);
                 let ambient_shadow = if palette.is_dark() {
                     vec![
                         gpui::BoxShadow {
@@ -1723,6 +1723,7 @@ fn link_preview_markdown_style(
 ) -> gpui_kit::base::text::TextViewStyle {
     let palette = crate::theme::palette();
     let base = gpui_kit::base::text::TextViewStyle::from_theme(&gpui_kit::base::Theme::global(cx));
+    let base = markdown_editor::markdown_table_style(base, cx);
     let selection = Hsla::from(gpui_kit::rgb(palette.accent)).alpha(if palette.is_dark() {
         0.28
     } else {
@@ -1739,7 +1740,6 @@ fn link_preview_markdown_style(
         crate::ui::inline_code_style(settings, body_size),
     )
         .with_code_block(crate::ui::block_code_style(settings, body_size))
-        .with_table(crate::ui::markdown_table_style())
         .with_selection(selection)
 }
 

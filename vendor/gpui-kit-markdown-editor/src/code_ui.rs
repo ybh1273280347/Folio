@@ -102,7 +102,7 @@ impl CodeTools {
 }
 
 // One surface owns the header and body background and outline.
-pub(crate) fn container(context: &RenderContext) -> gpui::Div {
+pub(crate) fn container(context: &RenderContext, cx: &App) -> gpui::Div {
     let style = context.style();
     div()
         .relative()
@@ -111,7 +111,7 @@ pub(crate) fn container(context: &RenderContext) -> gpui::Div {
         .bg(style.code_block().background.clone()
             .unwrap_or_else(|| style.code_background().into()))
         .border_1()
-        .border_color(style.border())
+        .border_color(cx.theme().border)
         .rounded(px(8.))
 }
 
@@ -120,7 +120,7 @@ pub(crate) fn source_container(
     window: &mut Window, cx: &mut App,
 ) -> gpui::Div {
     const COLLAPSE_THRESHOLD: usize = 18;
-    let panel = container(context).child(header(state, block, window, cx));
+    let panel = container(context, cx).child(header(state, block, window, cx));
     let editor = state.read(cx);
     if !editor.content_folding || !editor.is_fold_open(block)
         || editor.model().document().block(block).unwrap().text().unwrap()
