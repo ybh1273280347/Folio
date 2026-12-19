@@ -449,21 +449,6 @@ fn collapse_whitespace(input: &str) -> String {
     out
 }
 
-fn outline_font_family() -> &'static str {
-    #[cfg(target_os = "windows")]
-    {
-        "我的字体Inter2"
-    }
-    #[cfg(target_os = "macos")]
-    {
-        "PingFang SC"
-    }
-    #[cfg(not(any(target_os = "windows", target_os = "macos")))]
-    {
-        "sans-serif"
-    }
-}
-
 fn ease_out_cubic(t: f32) -> f32 {
     let inv = 1.0 - t.clamp(0.0, 1.0);
     1.0 - inv * inv * inv
@@ -658,7 +643,7 @@ fn render_panel_body(
                 .occlude()
                 .on_scroll(|_, _, cx| cx.stop_propagation())
         })
-        .font_family(outline_font_family())
+        .font_family(crate::ui::sans_font(&pane.settings.interface_font))
         .flex()
         .flex_col()
         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
