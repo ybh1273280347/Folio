@@ -604,7 +604,7 @@ pub(crate) struct FoldMotion {
 
 impl FoldMotion {
     pub(crate) const DURATION: Duration = Duration::from_millis(160);
-    pub(crate) const SCROLL_ANCHOR_DURATION: Duration = Duration::from_millis(200);
+    pub(crate) const SCROLL_ANCHOR_DURATION: Duration = Self::DURATION;
 
     /// `None` means layout should use the natural open or closed height.
     pub(crate) fn progress(&self, open: bool, now: Instant) -> Option<f32> {

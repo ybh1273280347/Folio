@@ -158,18 +158,18 @@ pub(crate) fn source_container(
             div().absolute().bottom(px(3.)).right(px(10.))
                 .opacity(body_fraction)
                 .block_mouse_except_scroll()
-                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                .on_mouse_down(MouseButton::Left, move |_, _, cx| {
+                    cx.stop_propagation();
+                    state.update(cx, |editor, cx| {
+                        editor.collapse_code_from_bottom(block, top.get(), cx);
+                    });
+                })
                 .child(
                     Button::new(("collapse-code", block.as_u64() as usize))
                         .ghost().compact().w(px(48.)).h(px(22.))
                         .icon(Icon::new(IconName::ArrowUp).w(px(14.)).h(px(14.))
                             .text_color(cx.theme().muted_foreground))
-                        .tooltip("折叠代码块")
-                        .on_click(move |_, _, cx| {
-                            state.update(cx, |editor, cx| {
-                                editor.collapse_code_from_bottom(block, top.get(), cx);
-                            });
-                        }),
+                        .tooltip("折叠代码块"),
                 ),
         )
 }

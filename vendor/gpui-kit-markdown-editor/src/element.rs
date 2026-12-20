@@ -474,7 +474,7 @@ pub(crate) fn content_fold_button(
     label: &'static str,
     window: &mut Window,
     cx: &mut App,
-) -> Button {
+) -> AnyElement {
     content_fold_button_sized(state, block, label, window, cx, px(28.), px(14.))
 }
 
@@ -486,24 +486,29 @@ pub(crate) fn content_fold_button_sized(
     cx: &mut App,
     size: Pixels,
     icon_size: Pixels,
-) -> Button {
+) -> AnyElement {
     let open = state.read(cx).is_fold_open(block);
     let state = state.clone();
-    Button::new(("content-fold", block.as_u64() as usize))
-        .ghost().compact().w(size).h(size)
-        .icon(fold_chevron_icon(
-            ElementId::from(("editor-content-fold-chevron", block.as_u64() as usize)),
-            open,
-            icon_size,
-            None,
-            true,
-            window,
-            cx,
-        ))
-        .tooltip(format!("{}{label}", if open { "折叠" } else { "展开" }))
-        .on_click(move |_, _, cx| {
+    div()
+        .on_mouse_down(MouseButton::Left, move |_, _, cx| {
+            cx.stop_propagation();
             state.update(cx, |state, cx| state.toggle_content_fold(block, cx));
         })
+        .child(
+            Button::new(("content-fold", block.as_u64() as usize))
+                .ghost().compact().w(size).h(size)
+                .icon(fold_chevron_icon(
+                    ElementId::from(("editor-content-fold-chevron", block.as_u64() as usize)),
+                    open,
+                    icon_size,
+                    None,
+                    true,
+                    window,
+                    cx,
+                ))
+                .tooltip(format!("{}{label}", if open { "折叠" } else { "展开" })),
+        )
+        .into_any_element()
 }
 
 fn capitalize_alert_name(name: &str) -> SharedString {
