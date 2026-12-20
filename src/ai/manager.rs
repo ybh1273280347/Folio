@@ -1435,11 +1435,7 @@ impl Render for AiPane {
         };
         drop(active_session);
 
-        let header_bg = if palette.is_dark() {
-            palette.background
-        } else {
-            palette.hover
-        };
+        let header_bg = palette.surface;
         div()
             .id("ai-manager")
             .relative()

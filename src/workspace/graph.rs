@@ -389,25 +389,7 @@ impl Workspace {
 
     pub(super) fn render_local_graph_panel(&self, _window: &Window, cx: &mut Context<Self>) -> AnyElement {
         let palette = self.settings.theme.palette;
-        let chrome_bg = if palette.is_dark() {
-            let b = gpui_kit::rgb(palette.background);
-            let s = gpui_kit::rgb(palette.surface);
-            Rgba {
-                r: b.r + (s.r - b.r) * 0.35,
-                g: b.g + (s.g - b.g) * 0.35,
-                b: b.b + (s.b - b.b) * 0.35,
-                a: 1.0,
-            }
-        } else {
-            let s = gpui_kit::rgb(palette.surface);
-            let h = gpui_kit::rgb(palette.hover);
-            Rgba {
-                r: s.r + (h.r - s.r) * 0.55,
-                g: s.g + (h.g - s.g) * 0.55,
-                b: s.b + (h.b - s.b) * 0.55,
-                a: 1.0,
-            }
-        };
+        let chrome_bg = gpui_kit::rgb(palette.surface);
         let title_size = (f32::from(self.settings.interface_font_size) - 1.0).max(11.0);
         let active = self.documents.active();
         let header_title = if active.is_empty() {

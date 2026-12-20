@@ -724,11 +724,7 @@ impl Workspace {
         }
         let palette = self.settings.theme.palette;
         let t = KbType::from_ui_font(self.settings.interface_font_size);
-        let chrome_bg = if palette.is_dark() {
-            mix_color(palette.background, palette.surface, 0.35)
-        } else {
-            mix_color(palette.surface, palette.hover, 0.55)
-        };
+        let chrome_bg = gpui_kit::rgb(palette.surface);
         let is_project = self.projects.directory().is_some();
         let enabled = self.kb_enabled();
         let syncing = self.kb_syncing();
@@ -1848,11 +1844,7 @@ impl Workspace {
             132.0_f32
         };
         let thumb_h = (card_w * 1.28).round();
-        let chrome_bg = if palette.is_dark() {
-            mix_color(palette.background, palette.surface, 0.35)
-        } else {
-            mix_color(palette.surface, palette.hover, 0.55)
-        };
+        let chrome_bg = gpui_kit::rgb(palette.surface);
         let canvas_bg = kb_desk_bg(palette);
         let hover_bg = gpui_kit::rgb(palette.hover);
         let row_hover = mix_color(palette.surface, palette.hover, 0.55);
