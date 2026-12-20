@@ -36,6 +36,23 @@ struct Language {
 impl SelectItem for Language {
     type Value = String;
     fn title(&self) -> SharedString { self.label.clone() }
+    fn display_title(&self) -> Option<AnyElement> {
+        Some(
+            div()
+                .flex()
+                .items_center()
+                .gap(px(8.))
+                .min_w_0()
+                .child(
+                    Icon::new(IconName::CodeXml)
+                        .w(px(14.))
+                        .h(px(14.))
+                        .flex_shrink_0(),
+                )
+                .child(div().min_w_0().truncate().child(self.label.clone()))
+                .into_any_element(),
+        )
+    }
     fn value(&self) -> &String { &self.token }
     fn matches(&self, query: &str) -> bool {
         let query = query.trim().to_lowercase();
@@ -217,12 +234,14 @@ fn header(
     let language_select = folio_ui::DropdownSearch::new(&selector)
         .appearance(false)
         .with_size(Size::Medium)
-        .size_full()
+        .w_full()
+        .h(px(28.))
         .px_2()
         .py_0()
         .border_0()
+        .icon(Icon::empty())
         .text_color(theme.foreground)
-        .text_size(px(12.))
+        .text_size(px(14.))
         .menu_width(px(220.))
         .search_placeholder("搜索语言…")
         .disabled(readonly);

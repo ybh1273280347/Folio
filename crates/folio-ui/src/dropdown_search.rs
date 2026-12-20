@@ -45,6 +45,7 @@ where
     menu_max_h: Option<Length>,
     highlight_matches: Option<bool>,
     disabled: Option<bool>,
+    icon: Option<Icon>,
 }
 
 impl<D> DropdownSearch<D>
@@ -64,6 +65,7 @@ where
             menu_max_h: None,
             highlight_matches: None,
             disabled: None,
+            icon: None,
         }
     }
 
@@ -100,6 +102,12 @@ where
 
     pub fn disabled(mut self, disabled: bool) -> Self {
         self.disabled = Some(disabled);
+        self
+    }
+
+    /// Overrides the trailing trigger icon (e.g. `Icon::empty()` to hide the caret).
+    pub fn icon(mut self, icon: impl Into<Icon>) -> Self {
+        self.icon = Some(icon.into());
         self
     }
 }
@@ -154,6 +162,9 @@ where
         }
         if let Some(disabled) = self.disabled {
             select = select.disabled(disabled);
+        }
+        if let Some(icon) = self.icon {
+            select = select.icon(icon);
         }
         select
             .font_family(cx.theme().font_family.clone())
