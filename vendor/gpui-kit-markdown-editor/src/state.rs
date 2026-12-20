@@ -423,6 +423,8 @@ pub(crate) struct BlockDrag {
     pub(crate) blocks: Vec<BlockId>,
     pub(crate) start: Point<Pixels>,
     pub(crate) current: Point<Pixels>,
+    /// Human-hand smoothed pointer position driving the floating card.
+    pub(crate) follower: folio_ui::PointerFollower,
     /// Pointer offset from the dragged group's top-left corner when armed.
     pub(crate) grab_offset: Point<Pixels>,
     /// Measured content width of the dragged group (fallback to editor content width).
@@ -437,12 +439,19 @@ const DRAG_CARD_EDGE_OUTER_SLACK: Pixels = px(40.);
 const DRAG_VIEWPORT_H_SLACK: Pixels = px(24.);
 
 /// The content origin used by both the floating preview and its drop animation.
+/// Shifts sideways and lifts smoothly so the ~90% preview clears the drop gap.
 pub(crate) fn block_drag_card_origin(
     pointer: Point<Pixels>,
     grab_offset: Point<Pixels>,
     lift: f32,
 ) -> Point<Pixels> {
-    pointer - grab_offset - point(px(0.), px(3. * lift))
+    let scale = 1.0 - (1.0 - folio_ui::VERTICAL_LIFT_SCALE) * lift.clamp(0.0, 1.0);
+    pointer
+        - grab_offset * scale
+        + point(
+            px(folio_ui::VERTICAL_LIFT_SIDE_OFFSET_PX * lift),
+            px(-3. * lift),
+        )
 }
 
 /// Post-release glide-in and subtle landing flash for dropped or cancelled block drags.
@@ -685,6 +694,12 @@ pub struct BlockEditorState {
     pub(crate) external_text_drop_target: Option<ExternalTextDropTarget>,
     /// Smooth settle glide-in / landing flash after a block drag ends.
     pub(crate) block_drop_settle: Option<BlockDropSettle>,
+    /// Staggered ripple-avoidance offsets for blocks adjacent to the drop gap.
+    pub(crate) block_ripple: RefCell<folio_ui::RippleField<BlockId>>,
+    /// Center-expanding, smoothly gliding insertion line for block drags.
+    pub(crate) block_drop_indicator: RefCell<folio_ui::DropIndicatorMotion>,
+    /// Center-expanding, smoothly gliding insertion line for table line drags.
+    pub(crate) table_drop_indicator: RefCell<folio_ui::DropIndicatorMotion>,
     /// A press in blank space that becomes a block marquee once dragged past threshold.
     pub(crate) marquee: Option<MarqueeSelection>,
     image_resize: Option<ImageResize>,
@@ -863,6 +878,9 @@ impl BlockEditorState {
             external_block_drag_over: false,
             external_text_drop_target: None,
             block_drop_settle: None,
+            block_ripple: RefCell::new(folio_ui::RippleField::new(folio_ui::RipplePreset::Card)),
+            block_drop_indicator: RefCell::new(folio_ui::DropIndicatorMotion::new()),
+            table_drop_indicator: RefCell::new(folio_ui::DropIndicatorMotion::new()),
             marquee: None,
             image_resize: None,
             column_resize: None,
@@ -6037,6 +6055,7 @@ impl BlockEditorState {
             blocks,
             start: at,
             current: at,
+            follower: folio_ui::PointerFollower::new(at, std::time::Instant::now()),
             grab_offset,
             width,
             started_at: None,
@@ -6412,18 +6431,109 @@ impl BlockEditorState {
         self.block_drag.as_ref().is_some_and(|drag| drag.active)
     }
 
-    /// Current lift-in progress (0..=1) for an active block drag.
+    /// Current lift-in progress for an active block drag (light snappy pop curve).
     pub(crate) fn block_drag_lift(&self, reduce_motion: bool) -> (f32, bool) {
-        const LIFT_MS: f32 = 130.;
         let Some(started) = self.block_drag.as_ref().filter(|d| d.active).and_then(|d| d.started_at) else {
             return (1., false);
         };
         if reduce_motion {
             return (1., false);
         }
-        let t = (started.elapsed().as_secs_f32() * 1000. / LIFT_MS).clamp(0., 1.);
-        let eased = 1. - (1. - t).powi(3);
-        (eased, t < 1.)
+        folio_ui::lift_pop_curve(started.elapsed().as_secs_f32())
+    }
+
+    /// Steps the human-hand smoothed pointer follower for an active block drag.
+    pub(crate) fn step_block_drag_follower(
+        &mut self,
+        now: std::time::Instant,
+        reduce_motion: bool,
+    ) -> Option<(Point<Pixels>, bool)> {
+        let drag = self.block_drag.as_mut().filter(|d| d.active)?;
+        Some(drag.follower.step(now, reduce_motion))
+    }
+
+    /// Updates and advances staggered ripple avoidance around the active block drop gap.
+    pub(crate) fn step_block_ripple(
+        &self,
+        now: std::time::Instant,
+        reduce_motion: bool,
+    ) -> bool {
+        let mut ripple = self.block_ripple.borrow_mut();
+        let active_target = self
+            .block_drag
+            .as_ref()
+            .filter(|d| d.active)
+            .and_then(|drag| {
+                // Hide ripple when hovering original slot or outside valid drop targets.
+                self.drop_indicator()?;
+                self.drop_target_at(drag.current, &drag.blocks)
+                    .map(|target| (drag, target))
+            });
+
+        match active_target {
+            Some((drag, BlockDropTarget::TopGap(to))) => {
+                let doc = &self.model.doc;
+                let children = doc.children(doc.root);
+                let mut before = Vec::new();
+                let mut after = Vec::new();
+                for (ix, &id) in children.iter().enumerate() {
+                    if drag.blocks.contains(&id)
+                        || matches!(
+                            doc.kind(id),
+                            Some(
+                                BlockKindData::FrontMatter { .. }
+                                    | BlockKindData::FootnoteSection
+                            )
+                        )
+                    {
+                        continue;
+                    }
+                    if ix < to {
+                        before.push(id);
+                    } else {
+                        after.push(id);
+                    }
+                }
+                let mut neighbors = Vec::with_capacity(14);
+                for (n, &id) in before.iter().rev().take(7).enumerate() {
+                    neighbors.push((id, -1.0_f32, n));
+                }
+                for (n, &id) in after.iter().take(7).enumerate() {
+                    neighbors.push((id, 1.0_f32, n));
+                }
+                let gap_id = (1u64 << 60) ^ (to as u64);
+                ripple.set_gap(gap_id, neighbors, now);
+            }
+            Some((drag, BlockDropTarget::ColumnGap { column, index })) => {
+                let doc = &self.model.doc;
+                let children = doc.children(column);
+                let mut before = Vec::new();
+                let mut after = Vec::new();
+                for (ix, &id) in children.iter().enumerate() {
+                    if drag.blocks.contains(&id) {
+                        continue;
+                    }
+                    if ix < index {
+                        before.push(id);
+                    } else {
+                        after.push(id);
+                    }
+                }
+                let mut neighbors = Vec::with_capacity(14);
+                for (n, &id) in before.iter().rev().take(7).enumerate() {
+                    neighbors.push((id, -1.0_f32, n));
+                }
+                for (n, &id) in after.iter().take(7).enumerate() {
+                    neighbors.push((id, 1.0_f32, n));
+                }
+                let gap_id = (2u64 << 60) ^ (column.as_u64().rotate_left(16)) ^ (index as u64);
+                ripple.set_gap(gap_id, neighbors, now);
+            }
+            _ => {
+                ripple.clear_gap(now);
+            }
+        }
+        ripple.advance(now, reduce_motion)
     }
 
     /// Cancel an active block drag (e.g. Escape) and smoothly snap back to original place.
@@ -6431,20 +6541,19 @@ impl BlockEditorState {
         let Some(drag) = self.block_drag.take() else {
             return false;
         };
+        let now = std::time::Instant::now();
+        self.block_ripple.borrow_mut().clear_gap(now);
         if drag.active {
             let lift = drag
                 .started_at
-                .map(|t0| {
-                    let t = (t0.elapsed().as_secs_f32() * 1000. / 130.).clamp(0., 1.);
-                    1. - (1. - t).powi(3)
-                })
+                .map(|t0| folio_ui::lift_pop_curve(t0.elapsed().as_secs_f32()).0)
                 .unwrap_or(1.);
-            let card_origin = block_drag_card_origin(drag.current, drag.grab_offset, lift);
+            let card_origin = block_drag_card_origin(drag.follower.current(), drag.grab_offset, lift);
             self.block_drop_settle = Some(BlockDropSettle {
                 blocks: drag.blocks,
                 card_origin,
                 moved: false,
-                started_at: std::time::Instant::now(),
+                started_at: now,
             });
             cx.emit(BlockEditorEvent::BlockDragEnded);
             cx.notify();
@@ -6460,14 +6569,17 @@ impl BlockEditorState {
         let Some(mut drag) = self.block_drag.clone() else {
             return false;
         };
+        let now = std::time::Instant::now();
         if !drag.active {
             let d = at - drag.start;
             if d.x.abs().max(d.y.abs()) < px(6.) {
                 return false;
             }
             drag.active = true;
-            drag.started_at = Some(std::time::Instant::now());
+            drag.started_at = Some(now);
+            drag.follower = folio_ui::PointerFollower::new(at, now);
             self.block_drop_settle = None;
+            self.block_drop_indicator.borrow_mut().reset();
             self.dragging = false;
             self.marquee = None;
             self.end_composition();
@@ -6477,6 +6589,7 @@ impl BlockEditorState {
             }
         }
         drag.current = at;
+        drag.follower.set_target(at);
         self.block_drag = Some(drag);
         cx.notify();
         true
@@ -6487,15 +6600,14 @@ impl BlockEditorState {
         let Some(drag) = self.block_drag.take() else {
             return;
         };
+        let now = std::time::Instant::now();
+        self.block_ripple.borrow_mut().clear_gap(now);
         if drag.active {
             let lift = drag
                 .started_at
-                .map(|t0| {
-                    let t = (t0.elapsed().as_secs_f32() * 1000. / 130.).clamp(0., 1.);
-                    1. - (1. - t).powi(3)
-                })
+                .map(|t0| folio_ui::lift_pop_curve(t0.elapsed().as_secs_f32()).0)
                 .unwrap_or(1.);
-            let card_origin = block_drag_card_origin(at, drag.grab_offset, lift);
+            let card_origin = block_drag_card_origin(drag.follower.current(), drag.grab_offset, lift);
             let mut moved = false;
             // Resolve against the current layout and release position, including any scroll.
             if let Some(target) = self.drop_target_at(at, &drag.blocks) {
@@ -6524,7 +6636,7 @@ impl BlockEditorState {
                 blocks: drag.blocks,
                 card_origin,
                 moved,
-                started_at: std::time::Instant::now(),
+                started_at: now,
             });
             cx.emit(BlockEditorEvent::BlockDragEnded);
             cx.notify();

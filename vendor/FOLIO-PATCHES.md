@@ -114,6 +114,7 @@
   - 在 `support.rs` 将 `ViewportGlide::wheel` 升级为解析临界阻尼弹簧（$\omega = 28\text{ rad/s}$、单调初速 $\alpha = 0.5$、首帧 8ms 提前量，连滚速度连续继承且数学保证零过冲，反向立即清旧惯性，触控板直通，锚定平移 `shift` 同步联动），并在 `state.rs` 保留 `instant_wheel_scroll` 供 `reduce_motion` 场景使用；优化 `visible_highlight_end_bounds` 跳过无高亮段落的临时 `Vec` 分配。
 - **图片双击预览事件**：在 `BlockEditorEvent` 新增 `ImageActivated { url, alt, title }`，于 `EditorRoot` 左键双击（`click_count == 2` 且非 `Shift`/修饰键跳链/缩放手柄）精确命中 `InlineAtom::Image` 渲染边界（含表格视口裁剪校验）时选中该图片原子并派发事件，供宿主打开可缩放平移的图片灯箱预览。
 - **荧光高亮覆盖行内代码**：在 `BlockEditorState::render_context` 移除向 `inline_code_style.background` 强制回填默认底色的旧逻辑，改为把调用方 `inline_code_style.background` 的纯色填充提升至 `TextViewStyle::code_background` 与 `inline_code.background_color`（保持 `inline_code_style.background` 为 `None`），使 `gpui-base` 的 `code_background` 绘制路径在存在 `<mark>` 荧光标记时优先使用荧光色覆盖行内代码胶囊底色。
+- **拖拽排序质感接入 `folio_ui::reorder_motion`**：为 `BlockDrag` 与 `TableLineDrag` 接入共享拖拽排序原语：悬停手柄统一为 `PointingHand`、拖动中为 `ClosedHand`；浮卡改用 `PointerFollower` 平滑跟手与 `lift_pop_curve` 轻快弹出（纵向块与表格行侧移并缩至 ~90%，横向表格列浮于表头上方）；插入线切换为 `DropIndicatorMotion` + `paint_drop_indicator`（主题强调色细线，中心展开并平滑滑动，原位/出界隐藏，保留多栏并排分栏虚线热区）；顶层块与栏内子块通过 `RippleField<BlockId>` + 零重排 `RippleOffsetShift`（`window.with_element_offset`）实现 $8\text{px} \times 0.7^n$、$24\text{ms} \times n$ 涟漪避让；落位与取消（含 `Esc` 及表格出界松手取消）统一改用 `spring_settle_progress`（~0.25s 微过冲弹簧）。
 
 ## `gpui-pre 0.3.15`
 
