@@ -319,6 +319,8 @@ pub struct Workspace {
     tab_more_scroll: ScrollHandle,
     project_menu: ProjectMenu,
     settings: AppSettings,
+    saved_settings: AppSettings,
+    settings_modified: Option<std::time::SystemTime>,
     backdrop: appearance::Backdrop,
     preferences: Option<Entity<Preferences>>,
     preferences_sub: Option<Subscription>,
@@ -480,6 +482,8 @@ impl Workspace {
             tab_more_presence: std::cell::RefCell::new(crate::ui::MotionPresence::default()),
             tab_more_scroll: ScrollHandle::new(),
             project_menu,
+            saved_settings: settings.clone(),
+            settings_modified: None,
             settings,
             backdrop: appearance::Backdrop::default(),
             preferences: None,
@@ -899,6 +903,9 @@ impl Workspace {
     }
 
     fn poll(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Err(error) = self.sync_preferences(window, cx) {
+            self.report(error, cx);
+        }
         if self.last_network_reap.elapsed() >= NETWORK_REAP_INTERVAL {
             self.last_network_reap = Instant::now();
             cx.background_spawn(async {

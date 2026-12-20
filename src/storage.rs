@@ -80,16 +80,25 @@ fn update_workspace_json<T: serde::de::DeserializeOwned + Default + serde::Seria
     name: &str,
     update: impl FnOnce(&mut T),
 ) -> io::Result<()> {
-    use std::io::Write;
     let dir = data_directory()?;
+    let _lock = lock_workspace(&dir)?;
+    let path = dir.join(name);
+    let mut value = read_json(&path)?;
+    update(&mut value);
+    publish_json(&path, &value)
+}
+
+fn lock_workspace(dir: &Path) -> io::Result<fs::File> {
     fs::create_dir_all(&dir)?;
     let lock = fs::File::options().create(true).truncate(false).read(true).write(true)
         .open(dir.join("workspace.lock"))?;
     lock.lock()?;
-    let path = dir.join(name);
-    let mut value = read_json(&path)?;
-    update(&mut value);
-    let mut file = tempfile::NamedTempFile::new_in(dir)?;
+    Ok(lock)
+}
+
+fn publish_json(path: &Path, value: &impl serde::Serialize) -> io::Result<()> {
+    use std::io::Write;
+    let mut file = tempfile::NamedTempFile::new_in(path.parent().expect("workspace data directory"))?;
     file.write_all(&serde_json::to_vec_pretty(&value).map_err(io::Error::other)?)?;
     file.persist(path)?;
     Ok(())
@@ -178,8 +187,25 @@ fn decode_settings(mut values: serde_json::Map<String, serde_json::Value>) -> io
     Ok(settings)
 }
 
-pub fn save_settings(settings: &AppSettings) -> io::Result<()> {
-    write_json(&data_directory()?.join("preferences.json"), settings)
+pub fn settings_modified() -> io::Result<Option<std::time::SystemTime>> {
+    match fs::metadata(data_directory()?.join("preferences.json")) {
+        Ok(metadata) => metadata.modified().map(Some),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(error),
+    }
+}
+
+pub fn save_settings(previous: &AppSettings, next: &AppSettings) -> io::Result<()> {
+    let dir = data_directory()?;
+    let _lock = lock_workspace(&dir)?;
+    let mut disk = load_settings()?;
+    disk.apply_preferences(previous, next);
+    // Layout is restored on startup only. A font edit must not republish stale geometry.
+    if previous.sidebar_open != next.sidebar_open { disk.sidebar_open = next.sidebar_open; }
+    if previous.sidebar_width != next.sidebar_width { disk.sidebar_width = next.sidebar_width; }
+    if previous.editor_ratio != next.editor_ratio { disk.editor_ratio = next.editor_ratio; }
+    if previous.log_width != next.log_width { disk.log_width = next.log_width; }
+    publish_json(&dir.join("preferences.json"), &disk)
 }
 
 pub fn add_project(config: &mut ProjectConfig, folder: &Path) -> io::Result<Project> {
