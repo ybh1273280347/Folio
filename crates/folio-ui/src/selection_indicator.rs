@@ -11,8 +11,8 @@ use std::{
 pub const SELECTION_ANIMATION_DURATION: Duration = Duration::from_millis(150);
 
 fn smooth_selection_progress(progress: f32) -> f32 {
-    let t = progress.clamp(0.0, 1.0);
-    t * t * t * (t * (t * 6.0 - 15.0) + 10.0)
+    let inv = 1.0 - progress.clamp(0.0, 1.0);
+    1.0 - inv * inv * inv
 }
 
 fn selection_bounds_at(
@@ -251,5 +251,22 @@ where
         )
         .absolute()
         .inset_0()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::smooth_selection_progress;
+
+    #[test]
+    fn ease_out_curve_starts_crisp_and_clamps() {
+        assert_eq!(smooth_selection_progress(-0.5), 0.0);
+        assert_eq!(smooth_selection_progress(0.0), 0.0);
+        assert_eq!(smooth_selection_progress(1.0), 1.0);
+        assert_eq!(smooth_selection_progress(1.5), 1.0);
+
+        // First 60Hz frame (~16.7ms / 150ms) should already cover ~30% of travel.
+        let first_frame = smooth_selection_progress(1.0 / 9.0);
+        assert!(first_frame > 0.25 && first_frame < 0.35, "got {first_frame}");
     }
 }
