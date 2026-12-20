@@ -2764,7 +2764,13 @@ impl Workspace {
                     .on_action(cx.listener(Self::delete_file_tree_item))
                     .on_action(cx.listener(Self::undo_file_delete))
                     .on_mouse_down(MouseButton::Left, cx.listener(|app, event: &MouseDownEvent, _, cx| {
-                        if app.projects.directory().is_none() || app.tree.tree_row_bounds.lock().expect("tree bounds").values().any(|(_, bounds)| bounds.contains(&event.position)) {
+                        if app.projects.directory().is_none()
+                            || app.tree.tree_row_bounds
+                                .lock()
+                                .expect("tree bounds")
+                                .iter()
+                                .any(|(path, (_, bounds))| !path.is_empty() && bounds.contains(&event.position))
+                        {
                             return;
                         }
                         app.tree.tree_drag = Some(TreeSelectionDrag {
@@ -2796,7 +2802,11 @@ impl Workspace {
                     }))
                     .on_mouse_up(MouseButton::Left, cx.listener(|app, _, _, cx| {
                         if let Some(drag) = app.tree.tree_drag.take() {
-                            if !drag.moved { app.tree.selected_files = drag.original; }
+                            if !drag.moved {
+                                app.tree.selected_files = drag.original;
+                                app.tree.focused_folder = None;
+                                app.tree.focused_file = None;
+                            }
                             cx.notify();
                         }
                     }))
@@ -2867,22 +2877,16 @@ impl Workspace {
                         }).absolute().inset_0())
                     })
                     .when(self.projects.directory().is_some(), |tree| {
-                        let bounds = self.tree.tree_row_bounds.clone();
                         let root_menu_app = cx.entity();
                         // Empty space belongs to the root; folder rows retain their own drop targets.
                         let root_target = self.tree_drop_target(div().id("project-root-drop"), "", false, drag_palette, cx);
                         tree.child(root_target.relative()
                             .flex_grow(1.).h(px(48.)).flex_shrink_0()
-                            .child(canvas(move |area, _, _| {
-                                bounds.lock().expect("tree bounds").insert(String::new(), (false, area));
-                            }, |_, _, _, _| {}).absolute().top_0().left_0().size_full())
                             .on_click(cx.listener(|app, _, window, cx| {
+                                // Selection updates (including preserving marquee drags and Ctrl+clicks)
+                                // are finalized by file-tree-scroll's mouse_up handler.
                                 cx.stop_propagation();
-                                app.tree.selected_files.clear();
-                                app.tree.focused_folder = None;
-                                app.tree.focused_file = None;
                                 app.tree.file_tree_focus.focus(window, cx);
-                                cx.notify();
                             }))
                             .folio_context_menu(move |menu, _, _| {
                                 let paste_app = root_menu_app.clone();
@@ -2912,7 +2916,14 @@ impl Workspace {
                     .when(self.projects.directory().is_none(), |tree| tree.child(div().h(px(48.)).flex_shrink_0())))
                     .when_some(self.tree.tree_drag.as_ref().filter(|drag| drag.moved).map(TreeSelectionDrag::bounds), |area, selection| {
                         area.child(canvas(|_, _, _| (), move |_, _, window, _| {
-                            window.paint_quad(fill(selection, rgb(0x165dff).opacity(0.18)));
+                            window.paint_quad(quad(
+                                selection,
+                                px(3.),
+                                accent.opacity(0.12),
+                                px(1.),
+                                accent.opacity(0.55),
+                                BorderStyle::default(),
+                            ));
                         }).absolute().top_0().left_0().size_full())
                     }),
             ))
