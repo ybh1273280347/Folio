@@ -564,7 +564,7 @@ impl DropIndicatorMotion {
                     );
                 }
 
-                if !self.initialized || orientation_changed || self.expand.value < 0.04 {
+                if !self.initialized || orientation_changed {
                     // Fresh appearance: anchor directly on the target gap and expand from center.
                     self.center_x.snap(cx);
                     self.center_y.snap(cy);
@@ -764,6 +764,40 @@ mod tests {
         assert!(active);
         let y = f32::from(gliding.unwrap().bounds.center().y);
         assert!(y > 51.0 && y < 119.0, "expected smooth vertical glide, got y={y}");
+    }
+
+    #[test]
+    fn drop_indicator_expands_at_high_refresh_and_short_redraw_intervals() {
+        for frame_ms in [4u64, 8u64] {
+            let t0 = Instant::now();
+            let mut indicator = DropIndicatorMotion::new();
+            let gap = Bounds::new(point(px(100.), px(50.)), size(px(200.), px(2.)));
+
+            let (first, active) = indicator.sample(Some(gap), t0, false);
+            assert!(active);
+            assert!(first.is_none());
+
+            let mut last_alpha = 0.0_f32;
+            let mut saw_visible = false;
+            for step in 1..=60 {
+                let (sampled, _) =
+                    indicator.sample(Some(gap), t0 + Duration::from_millis(step * frame_ms), false);
+                if let Some(s) = sampled {
+                    saw_visible = true;
+                    assert!(
+                        s.alpha_scale >= last_alpha - 0.001,
+                        "alpha regressed at frame_ms={frame_ms}, step={step}: {last_alpha} -> {}",
+                        s.alpha_scale
+                    );
+                    last_alpha = s.alpha_scale;
+                }
+            }
+            assert!(saw_visible, "indicator stayed hidden at frame_ms={frame_ms}");
+            assert!(
+                last_alpha > 0.95,
+                "indicator did not finish expanding at frame_ms={frame_ms}: {last_alpha}"
+            );
+        }
     }
 
     #[test]
