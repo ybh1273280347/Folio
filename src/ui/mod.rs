@@ -169,7 +169,7 @@ pub fn markdown_heading_style(body_size: Pixels, level: u8) -> StyleRefinement {
     let heading_size = body_size * markdown_heading_scale(level);
     StyleRefinement::default()
         .text_size(heading_size)
-        .font_weight(FontWeight(650.0))
+        .font_weight(FontWeight::NORMAL)
         .pb(heading_size * 0.6)
 }
 
