@@ -30,6 +30,7 @@ pub fn ease_out_cubic(t: f32) -> f32 {
 enum EnterCurve {
     Standard,
     Reveal,
+    EaseOutCubic,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -58,6 +59,13 @@ pub const POPOVER_REVEAL: MotionSpec = MotionSpec {
     exit_ms: 80,
     opacity_ms: 70,
     enter_curve: EnterCurve::Reveal,
+};
+/// Dropdown menu popovers (Winc-aligned): 150ms cubic ease-out float-in with instant 0ms dismiss.
+pub const POPOVER_MENU: MotionSpec = MotionSpec {
+    enter_ms: 150,
+    exit_ms: 0,
+    opacity_ms: 150,
+    enter_curve: EnterCurve::EaseOutCubic,
 };
 pub const SUBMENU: MotionSpec = MotionSpec::new(360, 150, 170);
 pub const HOVER_CARD: MotionSpec = MotionSpec::new(140, 150, 100);
@@ -206,16 +214,23 @@ impl MotionPresence {
                 } else {
                     spec.exit_ms as f32
                 };
-                let duration_ms = (base * distance).round().max(50.0) as u64;
-                self.segment = Some(Segment {
-                    from,
-                    to: desired,
-                    from_geometry: self.geometry,
-                    from_opacity: self.opacity,
-                    opening,
-                    started: now,
-                    duration: Duration::from_millis(duration_ms),
-                });
+                if base <= 0.0 {
+                    self.raw = desired;
+                    self.geometry = desired;
+                    self.opacity = desired;
+                    self.segment = None;
+                } else {
+                    let duration_ms = (base * distance).round().max(50.0) as u64;
+                    self.segment = Some(Segment {
+                        from,
+                        to: desired,
+                        from_geometry: self.geometry,
+                        from_opacity: self.opacity,
+                        opening,
+                        started: now,
+                        duration: Duration::from_millis(duration_ms),
+                    });
+                }
             }
             self.target = desired;
         }
@@ -243,6 +258,7 @@ impl MotionPresence {
             let curve = |t| match spec.enter_curve {
                 EnterCurve::Standard => standard_curve(t),
                 EnterCurve::Reveal => gpui_kit::base::animation::cubic_bezier(0.18, 0.85, 0.3, 1.0)(t),
+                EnterCurve::EaseOutCubic => ease_out_cubic(t),
             };
             let geometry = curve(t);
             let opacity_t = if spec.enter_ms == 0 {
@@ -405,5 +421,28 @@ mod tests {
         let later = closing.sample(at(start, 104));
         assert!(later.open < resumed.open);
         assert!(later.opacity < resumed.opacity);
+    }
+
+    #[test]
+    fn popover_menu_enters_with_cubic_ease_out_and_exits_immediately() {
+        let start = Instant::now();
+        let mut presence = MotionPresence::default();
+        presence.sample(true, start, POPOVER_MENU);
+        let mid = presence.sample(true, at(start, 75), POPOVER_MENU);
+        assert!(mid.active);
+        assert!((mid.geometry - ease_out_cubic(0.5)).abs() < 1e-4);
+        assert!((mid.opacity - ease_out_cubic(0.5)).abs() < 1e-4);
+
+        let done = presence.sample(true, at(start, POPOVER_MENU.enter_ms as u64), POPOVER_MENU);
+        assert!(!done.active);
+        assert_eq!(done.geometry, 1.0);
+        assert_eq!(done.opacity, 1.0);
+
+        let closed = presence.sample(false, at(start, 200), POPOVER_MENU);
+        assert!(!closed.active);
+        assert_eq!(closed.raw, 0.0);
+        assert_eq!(closed.geometry, 0.0);
+        assert_eq!(closed.opacity, 0.0);
+        assert!(!presence.should_render(false));
     }
 }

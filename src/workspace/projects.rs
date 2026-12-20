@@ -830,15 +830,15 @@ impl Workspace {
             let monogram = project_monogram(&project.name);
             (
                 div()
-                    .size(px(18.))
-                    .rounded(RADIUS.chip)
+                    .size(px(20.))
+                    .rounded(px(6.))
                     .flex_shrink_0()
                     .bg(accent)
                     .text_color(on_accent)
                     .flex()
                     .items_center()
                     .justify_center()
-                    .text_size(px(9.5))
+                    .text_size(px(10.))
                     .font_semibold()
                     .line_height(relative(1.))
                     .child(monogram)
@@ -848,48 +848,49 @@ impl Workspace {
         } else if self.projects.is_default() {
             (
                 div()
-                    .size(px(18.))
-                    .rounded(RADIUS.chip)
+                    .size(px(20.))
+                    .rounded(px(6.))
                     .flex_shrink_0()
                     .bg(palette.accent_alpha(0.14))
                     .text_color(accent)
                     .flex()
                     .items_center()
                     .justify_center()
-                    .child(crate::ui::icon(IconName::NotebookPen).size(px(11.5)))
+                    .child(crate::ui::icon(IconName::NotebookPen).size(px(12.)))
                     .into_any_element(),
                 crate::i18n::workspace::DEFAULT_SPACE.get().into(),
             )
         } else {
             (
                 div()
-                    .size(px(18.))
-                    .rounded(RADIUS.chip)
+                    .size(px(20.))
+                    .rounded(px(6.))
                     .flex_shrink_0()
                     .bg(gpui_kit::rgb(palette.selection))
                     .text_color(text)
                     .flex()
                     .items_center()
                     .justify_center()
-                    .child(crate::ui::icon(IconName::Files).size(px(11.5)))
+                    .child(crate::ui::icon(IconName::Files).size(px(12.)))
                     .into_any_element(),
                 crate::i18n::workspace::LOOSE_FILES.get().into(),
             )
         };
 
+        let trigger_font = (f32::from(self.settings.interface_font_size) - 1.5).clamp(11.5, 14.5);
         let trigger = div()
             .id(id)
-            .h(px(26.))
-            .px(SPACING.inline_tight)
+            .h(px(28.))
+            .px(px(5.))
             .pr(SPACING.inline)
-            .rounded(RADIUS.chip)
+            .rounded(px(6.))
             .min_w_0()
             .flex_1()
             .flex()
             .items_center()
-            .gap(SPACING.inline)
+            .gap(px(7.))
             .cursor_pointer()
-            .text_size(px(12.5))
+            .text_size(px(trigger_font))
             .font_medium()
             .text_color(text)
             .when(menu_open, |el| el.bg(active_bg))
@@ -1001,8 +1002,11 @@ impl Workspace {
         }
         let palette = self.settings.theme.palette;
         let ui_font = f32::from(self.settings.interface_font_size).clamp(12., 20.);
-        let row_font = (ui_font - 1.0).max(12.);
-        let row_height = (ui_font + 12.0).max(28.0);
+        let row_font = (ui_font - 1.5).clamp(11.5, 14.5);
+        let shortcut_font = (row_font - 1.5).max(10.5);
+        let row_height = (row_font + 13.5).max(26.0);
+        let row_radius = px(6.);
+        let divider_color = palette.divider();
         let query = self
             .project_menu
             .search
@@ -1045,15 +1049,15 @@ impl Workspace {
 
         let inner_list = div()
             .id("project-menu-scroll")
-            .max_h(px(240.))
+            .max_h(px(230.))
             .overflow_y_scroll()
             .track_scroll(&list_scroll)
-            .px(SPACING.none)
-            .py(SPACING.inline_tight)
+            .px(px(6.))
+            .py(px(2.))
             .pr(px(10.))
             .flex()
             .flex_col()
-            .gap(SPACING.inline_tight)
+            .gap(px(2.))
             .when(all_projects.is_empty() || filtered.is_empty(), |body| {
                 body.child(
                     div()
@@ -1080,6 +1084,7 @@ impl Workspace {
                     let monogram = project_monogram(&name);
                     let root = project.root_path();
                     let is_active = active_id == Some(project.id.as_str());
+                    let row_group = SharedString::from(format!("pm-row-{}", project.id));
 
                     let action_btn = |btn_id: SharedString, icon: IconName, hover_fg: Rgba| {
                         div()
@@ -1097,14 +1102,15 @@ impl Workspace {
 
                     div()
                         .id(SharedString::from(format!("project-menu-item-{}", project.id)))
+                        .group(row_group.clone())
                         .w_full()
                         .h(px(row_height))
                         .px(SPACING.inline)
-                        .rounded(RADIUS.control)
+                        .rounded(row_radius)
                         .flex()
                         .items_center()
                         .justify_between()
-                        .gap(SPACING.inline)
+                        .gap(SPACING.inline_tight)
                         .cursor_pointer()
                         .when(is_active, |row| row.bg(active_bg))
                         .hover(move |s| s.bg(hover_bg))
@@ -1125,8 +1131,8 @@ impl Workspace {
                                 .text_color(text)
                                 .child(
                                     div()
-                                        .size(px(16.))
-                                        .rounded(RADIUS.chip)
+                                        .size(px(17.))
+                                        .rounded(px(5.))
                                         .flex_shrink_0()
                                         .bg(if is_active {
                                             accent
@@ -1148,8 +1154,10 @@ impl Workspace {
                             div()
                                 .flex()
                                 .items_center()
-                                .gap(SPACING.inline_tight)
+                                .gap(px(2.))
                                 .flex_shrink_0()
+                                .opacity(0.)
+                                .group_hover(row_group, |s| s.opacity(1.))
                                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                                 .child(
                                     action_btn(
@@ -1235,7 +1243,7 @@ impl Workspace {
                 .w_full()
                 .h(px(row_height))
                 .px(SPACING.inline)
-                .rounded(RADIUS.control)
+                .rounded(row_radius)
                 .flex()
                 .items_center()
                 .justify_between()
@@ -1250,18 +1258,21 @@ impl Workspace {
                         .items_center()
                         .gap(SPACING.inline)
                         .min_w_0()
-                        .child(crate::ui::icon(icon).size(px(13.5)).text_color(muted))
+                        .child(crate::ui::icon(icon).size(px(13.)).text_color(muted))
                         .child(label),
                 )
                 .when_some(shortcut.filter(|s| !s.is_empty()), |row, key| {
                     row.child(
                         div()
-                            .text_size(px((row_font - 1.5).max(10.5)))
+                            .flex_shrink_0()
+                            .text_size(px(shortcut_font))
                             .text_color(muted)
                             .child(key),
                     )
                 })
         };
+
+        let inset_divider = || div().mx(px(10.)).my(px(4.)).h(px(1.)).bg(divider_color);
 
         let built_in_spaces = query.is_empty().then(|| {
             let loose_badge = if loose_count > 9 {
@@ -1271,121 +1282,127 @@ impl Workspace {
             };
             div()
                 .w_full()
-                .px(SPACING.stack)
-                .pb(SPACING.inline_tight)
-                .border_b_1()
-                .border_color(gpui_kit::rgb(palette.divider))
                 .flex()
                 .flex_col()
-                .gap(SPACING.inline_tight)
                 .child(
                     div()
-                        .id("project-menu-default-space")
                         .w_full()
-                        .h(px(row_height))
-                        .px(SPACING.inline)
-                        .rounded(RADIUS.control)
+                        .px(px(6.))
                         .flex()
-                        .items_center()
-                        .gap(SPACING.inline)
-                        .cursor_pointer()
-                        .text_size(px(row_font))
-                        .text_color(text)
-                        .when(is_default, |row| row.bg(active_bg).font_medium())
-                        .hover(move |s| s.bg(hover_bg))
-                        .on_click(cx.listener(|app, _, window, cx| {
-                            app.close_project_menu(cx);
-                            app.trash.dismiss();
-                            app.switch_to_default(window, cx);
-                            cx.notify();
-                        }))
-                        .child(
-                            crate::ui::icon(IconName::NotebookPen)
-                                .size(px(14.))
-                                .text_color(if is_default { accent } else { muted }),
-                        )
-                        .child(crate::i18n::workspace::DEFAULT_SPACE.get()),
-                )
-                .child(
-                    div()
-                        .id("project-menu-loose-files")
-                        .w_full()
-                        .h(px(row_height))
-                        .px(SPACING.inline)
-                        .rounded(RADIUS.control)
-                        .flex()
-                        .items_center()
-                        .justify_between()
-                        .gap(SPACING.inline)
-                        .cursor_pointer()
-                        .text_size(px(row_font))
-                        .text_color(text)
-                        .when(is_loose, |row| row.bg(active_bg).font_medium())
-                        .hover(move |s| s.bg(hover_bg))
-                        .on_click(cx.listener(|app, _, window, cx| {
-                            app.close_project_menu(cx);
-                            app.switch_to_loose_files(window, cx);
-                        }))
+                        .flex_col()
+                        .gap(px(2.))
                         .child(
                             div()
+                                .id("project-menu-default-space")
+                                .w_full()
+                                .h(px(row_height))
+                                .px(SPACING.inline)
+                                .rounded(row_radius)
                                 .flex()
                                 .items_center()
                                 .gap(SPACING.inline)
+                                .cursor_pointer()
+                                .text_size(px(row_font))
+                                .text_color(text)
+                                .when(is_default, |row| row.bg(active_bg).font_medium())
+                                .hover(move |s| s.bg(hover_bg))
+                                .on_click(cx.listener(|app, _, window, cx| {
+                                    app.close_project_menu(cx);
+                                    app.trash.dismiss();
+                                    app.switch_to_default(window, cx);
+                                    cx.notify();
+                                }))
                                 .child(
-                                    crate::ui::icon(IconName::Files)
-                                        .size(px(14.))
-                                        .text_color(if is_loose { text } else { muted }),
+                                    crate::ui::icon(IconName::NotebookPen)
+                                        .size(px(13.5))
+                                        .text_color(if is_default { accent } else { muted }),
                                 )
-                                .child(crate::i18n::workspace::LOOSE_FILES.get()),
+                                .child(crate::i18n::workspace::DEFAULT_SPACE.get()),
                         )
-                        .when(loose_count > 0, |row| {
-                            row.child(
-                                div()
-                                    .min_w(px(16.))
-                                    .h(px(16.))
-                                    .px(SPACING.inline_tight)
-                                    .rounded_full()
-                                    .bg(if is_loose { accent } else { gpui_kit::rgb(palette.border) })
-                                    .flex()
-                                    .items_center()
-                                    .justify_center()
-                                    .text_size(px(10.))
-                                    .line_height(relative(1.))
-                                    .text_color(if is_loose { on_accent } else { text })
-                                    .child(loose_badge),
-                            )
-                        }),
+                        .child(
+                            div()
+                                .id("project-menu-loose-files")
+                                .w_full()
+                                .h(px(row_height))
+                                .px(SPACING.inline)
+                                .rounded(row_radius)
+                                .flex()
+                                .items_center()
+                                .justify_between()
+                                .gap(SPACING.inline)
+                                .cursor_pointer()
+                                .text_size(px(row_font))
+                                .text_color(text)
+                                .when(is_loose, |row| row.bg(active_bg).font_medium())
+                                .hover(move |s| s.bg(hover_bg))
+                                .on_click(cx.listener(|app, _, window, cx| {
+                                    app.close_project_menu(cx);
+                                    app.switch_to_loose_files(window, cx);
+                                }))
+                                .child(
+                                    div()
+                                        .flex()
+                                        .items_center()
+                                        .gap(SPACING.inline)
+                                        .child(
+                                            crate::ui::icon(IconName::Files)
+                                                .size(px(13.5))
+                                                .text_color(if is_loose { text } else { muted }),
+                                        )
+                                        .child(crate::i18n::workspace::LOOSE_FILES.get()),
+                                )
+                                .when(loose_count > 0, |row| {
+                                    row.child(
+                                        div()
+                                            .min_w(px(16.))
+                                            .h(px(16.))
+                                            .px(SPACING.inline_tight)
+                                            .rounded_full()
+                                            .bg(if is_loose {
+                                                accent
+                                            } else {
+                                                gpui_kit::rgb(palette.border)
+                                            })
+                                            .flex()
+                                            .items_center()
+                                            .justify_center()
+                                            .text_size(px(10.))
+                                            .line_height(relative(1.))
+                                            .text_color(if is_loose { on_accent } else { text })
+                                            .child(loose_badge),
+                                    )
+                                }),
+                        ),
                 )
+                .child(inset_divider())
         });
 
         let popover_card = crate::ui::popover_card("project-menu-popover")
-            .w(px(280.))
-            .max_h(px(460.))
-            .p(SPACING.none)
+            .w(px(232.))
+            .max_h(px(440.))
+            .py(px(4.))
             .flex()
             .flex_col()
             .overflow_hidden()
             .child(
                 div()
                     .w_full()
-                    .px(SPACING.stack)
-                    .py(SPACING.stack_tight)
+                    .px(px(10.))
+                    .pb(px(4.))
                     .child(
                         DropdownSearchField::new(&self.project_menu.search)
                             .text_size(px(row_font)),
                     ),
             )
             .children(built_in_spaces)
-            .child(div().w_full().px(SPACING.stack).child(list_body))
+            .child(div().w_full().child(list_body))
+            .child(inset_divider())
             .child(
                 div()
-                    .border_t_1()
-                    .border_color(gpui_kit::rgb(palette.divider))
-                    .px(SPACING.stack)
-                    .py(SPACING.inline_tight)
+                    .px(px(6.))
                     .flex()
                     .flex_col()
-                    .gap(SPACING.inline_tight)
+                    .gap(px(2.))
                     .child(
                         action_row(
                             "project-menu-new-window",

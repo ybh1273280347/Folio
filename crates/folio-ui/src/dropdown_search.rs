@@ -1,7 +1,7 @@
 use crate::SPACING;
 use gpui::{
-    App, Entity, FontWeight, IntoElement, Length, ParentElement, Pixels, RenderOnce, SharedString,
-    StyleRefinement, Styled, Window, div, px,
+    App, Entity, Focusable as _, FontWeight, IntoElement, Length, ParentElement, Pixels,
+    RenderOnce, SharedString, StyleRefinement, Styled, Window, div, px,
 };
 use gpui_kit::{
     assets::IconName,
@@ -204,7 +204,8 @@ impl DropdownSearchField {
 }
 
 impl RenderOnce for DropdownSearchField {
-    fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let focused = self.state.read(cx).focus_handle(cx).is_focused(window);
         let theme = cx.theme();
         let mut input = Input::new(&self.state)
             .xsmall()
@@ -220,6 +221,7 @@ impl RenderOnce for DropdownSearchField {
         }
         div()
             .refine_style(&dropdown_search_input_style(cx))
+            .border_color(if focused { theme.ring } else { theme.border })
             .child(
                 Icon::new(IconName::Search)
                     .w(px(13.))

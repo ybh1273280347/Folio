@@ -7,12 +7,12 @@ use gpui_kit::{component::tooltip::Tooltip, *};
 pub(crate) const PANEL_RADIUS: f32 = RADIUS_CARD_PX;
 
 /// Floating popover card matching Folio's paper-chrome aesthetic:
-/// `12px` (`RADIUS.card`) radius, `elevated_surface`, crisp `1px card_border`, and tight dual-layer shadow.
+/// `10px` radius, `elevated_surface`, crisp `1px card_border`, and tight dual-layer shadow.
 pub fn popover_card(id: impl Into<ElementId>) -> Stateful<Div> {
     let palette = crate::theme::palette();
     div()
         .id(id)
-        .rounded(RADIUS.card)
+        .rounded(px(10.))
         .bg(palette.elevated_surface())
         .border_1()
         .border_color(palette.card_border())

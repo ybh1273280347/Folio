@@ -921,16 +921,22 @@ pub fn popover_panel<E: Styled + IntoElement + 'static>(
     if reduce_motion {
         presence.snap(open);
     }
-    let sample = sample_presence(&mut presence, open, motion::POPOVER_REVEAL, window);
+    let sample = sample_presence(&mut presence, open, motion::POPOVER_MENU, window);
     if !open && !sample.active {
         return None;
     }
-    let card = origin_reveal(
-        card.opacity(sample.opacity.clamp(0.0, 1.0)),
-        RevealOrigin::Anchor(origin),
-        sample.geometry,
-    )
-    .into_any_element();
+    let travel = 5.0 * (1.0 - sample.geometry);
+    let offset_y = match origin {
+        RevealAnchor::TopLeft | RevealAnchor::TopRight => -travel,
+        RevealAnchor::BottomLeft | RevealAnchor::BottomRight => travel,
+    };
+    let card = div()
+        .absolute()
+        .inset_0()
+        .top(px(offset_y))
+        .opacity(sample.opacity.clamp(0.0, 1.0))
+        .child(card)
+        .into_any_element();
     Some(
         deferred(
             div()

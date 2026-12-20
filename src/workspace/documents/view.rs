@@ -693,7 +693,8 @@ impl Workspace {
         let palette = crate::theme::palette();
         let active = self.documents.active.clone();
         let font_family = crate::ui::sans_font(&self.settings.interface_font);
-        let font_size = px((self.settings.interface_font_size as f32 - 2.0).clamp(11.5, 13.5));
+        let font_size = px((self.settings.interface_font_size as f32 - 1.5).clamp(11.5, 14.5));
+        let row_height = (f32::from(font_size) + 13.5).max(26.0);
         let text = gpui_kit::rgb(palette.text);
         let muted = gpui_kit::rgb(palette.muted);
         let hover = gpui_kit::rgb(palette.hover);
@@ -711,9 +712,10 @@ impl Workspace {
             let current = active == *path;
             div()
                 .id(SharedString::from(format!("editor-tabs-more-{path}")))
-                .h(px(32.))
-                .px(SPACING.inset)
-                .rounded(RADIUS.chip)
+                .w_full()
+                .h(px(row_height))
+                .px(SPACING.inline)
+                .rounded(px(6.))
                 .flex()
                 .items_center()
                 .gap(SPACING.inline)
@@ -745,26 +747,26 @@ impl Workspace {
                 crate::ui::PANE_HEADER_HEIGHT + f32::from(SPACING.inline_tight),
             ))
             .left(SPACING.inline)
-            .w(px(280.))
-            .max_h(px(340.))
+            .min_w(px(188.))
+            .max_w(px(256.))
             .font_family(font_family)
             .text_size(font_size)
+            .overflow_hidden()
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .child(
                 div()
                     .id("editor-tabs-more-list")
                     .relative()
-                    .h(px(320.))
                     .min_h_0()
                     .overflow_hidden()
                     .child(
                         div()
                             .id("editor-tabs-more-scroll")
-                            .size_full()
-                            .p(SPACING.stack_tight)
+                            .max_h(px(320.))
+                            .p(px(6.))
                             .flex()
                             .flex_col()
-                            .gap(SPACING.inline_tight)
+                            .gap(px(2.))
                             .overflow_y_scroll()
                             .track_scroll(&self.tab_more_scroll)
                             .children(rows),
@@ -777,8 +779,7 @@ impl Workspace {
                             .bottom(SPACING.inline_tight)
                             .child(crate::ui::scrollbar_vertical_popover(&self.tab_more_scroll)),
                     ),
-            )
-            .top(px(crate::ui::PANE_HEADER_HEIGHT + f32::from(SPACING.inline_tight)));
+            );
         crate::ui::popover_panel(
             "editor-tabs-more-panel",
             self.tab_more_open,

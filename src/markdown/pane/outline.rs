@@ -681,7 +681,7 @@ fn render_nodes(
         let is_active = is_direct_active || is_collapsed_ancestor_active;
 
         let font_size = if depth == 0 { px(13.) } else { px(12.5) };
-        let line_height = if depth == 0 { px(17.) } else { px(16.5) };
+        let line_height = if depth == 0 { px(18.) } else { px(17.5) };
         let row_py = if depth == 0 { px(3.5) } else { px(2.5) };
         let rest_color = if is_active {
             colors.item_text_active
@@ -1058,7 +1058,8 @@ pub(super) fn render_resize_handle(
         .flex_shrink_0()
         .h_full()
         .when(source_border, |el| {
-            el.border_l_1().border_color(gpui_kit::rgb(crate::theme::palette().divider))
+            el.border_l_1()
+                .border_color(gpui_kit::rgb(crate::theme::palette().divider))
         })
         .cursor_col_resize()
         .hover(move |s| s.bg(hover_bg))
