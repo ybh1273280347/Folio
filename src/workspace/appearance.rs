@@ -128,10 +128,16 @@ impl Workspace {
         if let Some(snapshot) = &self.zen_snapshot {
             settings.sidebar_open = snapshot.sidebar_open;
         }
-        let error = storage::save_settings(&settings).err().map(|error| error.to_string());
-        if let Some(error) = &error {
-            self.report(error, cx);
-        }
+        let error = match storage::save_settings(&self.saved_settings, &settings) {
+            Ok(()) => {
+                self.saved_settings = settings;
+                None
+            }
+            Err(error) => {
+                self.report(&error, cx);
+                Some(error.to_string())
+            }
+        };
         if let Some(preferences) = &self.preferences {
             preferences.update(cx, |panel, cx| panel.set_save_error(error, cx));
         }
@@ -186,11 +192,38 @@ impl Workspace {
         // Workspace::render drops it once the backdrop is gone.
     }
 
+    pub(super) fn sync_preferences(&mut self, window: &mut Window, cx: &mut Context<Self>) -> std::io::Result<()> {
+        let modified = storage::settings_modified()?;
+        if self.settings_modified == modified {
+            return Ok(());
+        }
+        self.settings_modified = modified;
+        let disk = storage::load_settings()?;
+        let mut next = self.settings.clone();
+        next.apply_preferences(&self.saved_settings, &disk);
+        self.saved_settings.apply_preferences(&self.settings, &disk);
+        if next != self.settings {
+            self.update_settings(next, window, cx);
+            if let Some(preferences) = &self.preferences {
+                preferences.update(cx, |panel, cx| {
+                    panel.sync(&self.settings, window, cx);
+                    cx.notify();
+                });
+            }
+        }
+        Ok(())
+    }
+
     pub(super) fn apply_settings(&mut self, mut next: AppSettings, window: &mut Window, cx: &mut Context<Self>) {
         next.normalize_display();
         if self.settings == next {
             return;
         }
+        self.update_settings(next, window, cx);
+        self.persist_settings(cx);
+    }
+
+    fn update_settings(&mut self, next: AppSettings, window: &mut Window, cx: &mut Context<Self>) {
         let previous = std::mem::replace(&mut self.settings, next);
         let settings = &self.settings;
         let palette_changed = previous.theme.palette != settings.theme.palette;
@@ -279,7 +312,6 @@ impl Workspace {
         if previous.rag != self.settings.rag {
             self.refresh_kb_snapshot(cx);
         }
-        self.persist_settings(cx);
         cx.notify();
     }
 }

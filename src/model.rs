@@ -530,6 +530,27 @@ pub struct AppSettings {
 }
 
 impl AppSettings {
+    /// Apply only edited preferences, leaving window layout and unrelated edits intact.
+    pub(crate) fn apply_preferences(&mut self, previous: &Self, next: &Self) {
+        macro_rules! merge {
+            ($($($field:ident).+),+ $(,)?) => {
+                $(if previous.$($field).+ != next.$($field).+ {
+                    self.$($field).+.clone_from(&next.$($field).+);
+                })+
+            };
+        }
+        merge!(
+            locale, theme, background_image, background_image_opacity,
+            interface_font, editor_font, markdown_font, ai_font, cjk_fallback_font, latin_font_scale,
+            inline_code_font, block_code_font, inline_code_scale, block_code_scale,
+            interface_font_size, editor_font_size, markdown_font_size, ai_font_size,
+            math_scale, inline_math_scale, math_font, line_width_limited, markdown_line_height,
+            internal_link_open_target, tool_execution_view, show_line_numbers, smooth_caret,
+            terminal.shell, terminal.args, terminal.font_family, terminal.font_size, terminal.panel_width,
+            translate, ai, rag, keybindings, text_color_presets,
+        );
+    }
+
     /// Keep persisted display values and live edits inside the same control ranges.
     /// Keep fractional values between steps, including the default fenced-code ratio.
     pub(crate) fn normalize_display(&mut self) {
