@@ -536,6 +536,13 @@ impl Workspace {
             app.report(error, cx);
         }
         let arguments: Vec<_> = std::env::args_os().skip(1).map(PathBuf::from).collect();
+        // Windows launches a fresh process for the first GPUI Jump List task.
+        #[cfg(windows)]
+        let arguments = if arguments == [Path::new("--dock-action"), Path::new("0")] {
+            Vec::new()
+        } else {
+            arguments
+        };
         if !arguments.is_empty() {
             app.open_paths(arguments, window, cx);
         }

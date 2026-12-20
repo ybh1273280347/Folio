@@ -248,6 +248,8 @@ impl Workspace {
         }
         if locale_changed {
             crate::i18n::apply_settings(settings);
+            #[cfg(windows)]
+            crate::set_taskbar_menu(cx);
             self.right_panel.refresh_locale(window, cx);
             self.project_menu.refresh_locale(window, cx);
             self.tags.refresh_locale(window, cx);

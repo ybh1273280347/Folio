@@ -329,6 +329,8 @@ pub const MENU_NEW_TEX: BiText = BiText::new("新建 .tex", "New .tex");
 pub const MENU_NEW_DRAWIO: BiText = BiText::new("新建 .drawio", "New .drawio");
 pub const MENU_NEW_BIB: BiText = BiText::new("新建 .bib", "New .bib");
 pub const MENU_NEW_TXT: BiText = BiText::new("新建 .txt", "New .txt");
+#[cfg(windows)]
+pub const MENU_NEW_WINDOW: BiText = BiText::new("新建窗口", "New Window");
 pub const MENU_NEW_FOLDER: BiText = BiText::new("新建文件夹…", "New Folder…");
 pub const TOOLTIP_NEW_FILE_MENU: BiText = BiText::new("新建", "New");
 pub const TOOLTIP_BATCH_COMPILE: BiText = BiText::new("编译所选文件", "Compile selected");

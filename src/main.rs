@@ -37,6 +37,17 @@ mod workspace;
 use gpui_kit::*;
 use workspace::Workspace;
 
+#[cfg(windows)]
+actions!(folio, [NewWindow]);
+
+#[cfg(windows)]
+fn set_taskbar_menu(cx: &App) {
+    cx.set_dock_menu(vec![gpui_kit::MenuItem::action(
+        i18n::workspace::MENU_NEW_WINDOW.get(),
+        NewWindow,
+    )]);
+}
+
 fn install_panic_hook() {
     let previous = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |info| {
@@ -94,6 +105,8 @@ fn main() {
         let initial_settings = storage::load_settings().expect(i18n::workspace::ERR_LOAD_SETTINGS.get());
         math_layout::register_font(initial_settings.math_font, cx);
         i18n::apply_settings(&initial_settings);
+        #[cfg(windows)]
+        set_taskbar_menu(cx);
         cx.set_global(initial_settings.translate.clone());
         theme::apply_settings(&initial_settings, cx);
         workspace::bind_shortcuts(&initial_settings, cx);

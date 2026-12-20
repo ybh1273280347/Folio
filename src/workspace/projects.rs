@@ -78,6 +78,7 @@ impl ProjectMenu {
 /// Project registration and saved navigation. The session key is set only after
 /// selection preflight succeeds, so startup never saves an empty window into a session.
 pub(super) struct Projects {
+    saved_projects: Vec<Project>,
     default_workspace: Project,
     config: ProjectConfig,
     workspace_sessions: BTreeMap<String, WorkspaceSession>,
@@ -117,7 +118,7 @@ impl Projects {
             main_file: String::new(),
             engine: Engine::Xelatex,
         };
-        (Self { default_workspace, config, workspace_sessions, active_session: None }, initial_location)
+        (Self { default_workspace, saved_projects: config.projects.clone(), config, workspace_sessions, active_session: None }, initial_location)
     }
 
     pub(super) fn directory(&self) -> Option<&Project> {
@@ -184,8 +185,10 @@ impl Projects {
         self.workspace_sessions.get("loose").map_or(0, |session| session.tabs.len())
     }
 
-    pub(super) fn save(&self) -> io::Result<()> {
-        storage::save_projects(&self.config)
+    pub(super) fn save(&mut self) -> io::Result<()> {
+        storage::save_projects(&self.config, &self.saved_projects)?;
+        self.saved_projects.clone_from(&self.config.projects);
+        Ok(())
     }
 
     fn active_project_mut(&mut self) -> Option<&mut Project> {
@@ -290,16 +293,15 @@ impl Workspace {
         let Some(key) = self.projects.active_session.clone() else {
             return Ok(());
         };
-        self.projects.workspace_sessions.insert(
-            key,
-            WorkspaceSession {
-                tabs: self.documents.tabs().to_vec(),
-                active: self.documents.active().to_owned(),
-                reading_panes: self.documents.reading_panes().to_vec(),
-                collapsed_folders: Some(self.tree.collapsed_folders().clone()),
-            },
-        );
-        storage::save_workspace_sessions(&self.projects.workspace_sessions)
+        let session = WorkspaceSession {
+            tabs: self.documents.tabs().to_vec(),
+            active: self.documents.active().to_owned(),
+            reading_panes: self.documents.reading_panes().to_vec(),
+            collapsed_folders: Some(self.tree.collapsed_folders().clone()),
+        };
+        storage::save_workspace_session(&key, Some(&session))?;
+        self.projects.workspace_sessions.insert(key, session);
+        Ok(())
     }
 
     pub(super) fn select_loose_files(
@@ -676,6 +678,9 @@ impl Workspace {
         self.projects.config.projects.retain(|project| project.id != id);
         self.projects.config.recent_project_ids.retain(|recent_id| recent_id != id);
         self.projects.workspace_sessions.remove(id);
+        if let Err(error) = storage::save_workspace_session(id, None) {
+            self.report(error, cx);
+        }
         if self.projects.config.active_id.as_deref() == Some(id) {
             self.projects.config.active_id = None;
             self.projects.active_session = None;
@@ -1024,6 +1029,7 @@ mod tests {
     fn sample_projects(ids: &[&str], recent: &[&str]) -> Projects {
         Projects {
             default_workspace: sample_project("__folio_default"),
+            saved_projects: ids.iter().map(|id| sample_project(id)).collect(),
             config: ProjectConfig {
                 projects: ids.iter().map(|id| sample_project(id)).collect(),
                 active_id: ids.first().map(|id| (*id).to_owned()),
