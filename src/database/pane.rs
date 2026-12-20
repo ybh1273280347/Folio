@@ -218,11 +218,13 @@ pub(crate) struct ColumnDragState {
     pub from_visible_idx: usize,
     pub start_x: f32,
     pub current_x: f32,
+    pub follower: folio_ui::PointerFollower,
     pub grab_offset_x: f32,
     pub col_width: f32,
     pub header_top: f32,
     pub started_at: Option<std::time::Instant>,
     pub active: bool,
+    pub outside: bool,
     pub target_slot: usize,
 }
 
@@ -435,6 +437,9 @@ pub struct DatabasePane {
     pub(crate) col_resize_hover: Option<ColumnKey>,
     pub(crate) col_drag: Option<ColumnDragState>,
     pub(crate) col_drop_settle: Option<ColumnDropSettle>,
+    pub(crate) col_ripple: RefCell<folio_ui::RippleField<ColumnKey>>,
+    pub(crate) col_drop_indicator: RefCell<folio_ui::DropIndicatorMotion>,
+    pub(crate) table_bounds: Rc<Cell<Bounds<Pixels>>>,
     pub(crate) suppress_next_th_click: bool,
     pub(crate) col_insert_hover: Option<usize>,
     pub(crate) hscroll_drag: Option<(f32, f32, f32, f32)>,
@@ -956,6 +961,9 @@ impl DatabasePane {
             col_resize_hover: None,
             col_drag: None,
             col_drop_settle: None,
+            col_ripple: RefCell::new(folio_ui::RippleField::new(folio_ui::RipplePreset::Card)),
+            col_drop_indicator: RefCell::new(folio_ui::DropIndicatorMotion::new()),
+            table_bounds: Rc::new(Cell::new(Bounds::default())),
             suppress_next_th_click: false,
             col_insert_hover: None,
             hscroll_drag: None,
@@ -2219,6 +2227,10 @@ impl DatabasePane {
         }
 
         if key == "escape" {
+            if self.cancel_column_drag(cx) {
+                cx.stop_propagation();
+                return;
+            }
             if self.editing_cell.is_some() {
                 self.editing_cell = None;
                 self.focus_handle.focus(window, cx);

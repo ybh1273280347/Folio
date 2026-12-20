@@ -88,8 +88,10 @@ pub(crate) struct TableLineDrag {
     pub(crate) grip: Bounds<Pixels>,
     pub(crate) start: Point<Pixels>,
     pub(crate) current: Point<Pixels>,
+    pub(crate) follower: folio_ui::PointerFollower,
     pub(crate) started_at: Option<std::time::Instant>,
     pub(crate) active: bool,
+    pub(crate) outside: bool,
     /// Insertion boundary index (`0..=rows` or `0..=cols`).
     pub(crate) slot: usize,
 }
@@ -563,14 +565,17 @@ impl BlockEditorState {
             TableLine::Row(r) => r,
             TableLine::Column(c) => c,
         };
+        let now = std::time::Instant::now();
         self.table_line_drag = Some(TableLineDrag {
             table,
             line,
             grip,
             start: at,
             current: at,
+            follower: folio_ui::PointerFollower::new(at, now),
             started_at: None,
             active: false,
+            outside: false,
             slot,
         });
         cx.notify();
@@ -590,6 +595,7 @@ impl BlockEditorState {
         let Some(drag) = self.table_line_drag.as_mut() else {
             return false;
         };
+        let now = std::time::Instant::now();
         if !drag.active {
             let dx = (at.x - drag.start.x).abs();
             let dy = (at.y - drag.start.y).abs();
@@ -597,35 +603,60 @@ impl BlockEditorState {
                 return true;
             }
             drag.active = true;
-            drag.started_at = Some(std::time::Instant::now());
+            drag.started_at = Some(now);
+            drag.follower = folio_ui::PointerFollower::new(at, now);
             self.table_line_drop_settle = None;
+            self.table_drop_indicator.borrow_mut().reset();
         }
         let drag = self.table_line_drag.as_mut().expect("table_line_drag active");
         drag.current = at;
+        drag.follower.set_target(at);
         let table = drag.table;
         let line = drag.line;
-        let slot = self
+        let (outside, slot) = self
             .frame
             .borrow()
             .grids
             .iter()
             .find(|g| g.table == table)
-            .map(|g| match line {
-                TableLine::Row(_) => g
-                    .rows
-                    .iter()
-                    .filter(|(t, bt)| (*t + *bt) / 2. < at.y)
-                    .count(),
-                TableLine::Column(_) => g
-                    .cols
-                    .iter()
-                    .filter(|(l, r)| (*l + *r) / 2. < at.x)
-                    .count(),
+            .map(|g| {
+                let out = folio_ui::is_outside_cancel_bounds(
+                    at,
+                    g.bounds,
+                    px(folio_ui::CANCEL_OUTSIDE_MARGIN_PX),
+                );
+                let next_slot = if out {
+                    drag.slot
+                } else {
+                    match line {
+                        TableLine::Row(_) => g
+                            .rows
+                            .iter()
+                            .filter(|(t, bt)| (*t + *bt) / 2. < at.y)
+                            .count(),
+                        TableLine::Column(_) => g
+                            .cols
+                            .iter()
+                            .filter(|(l, r)| (*l + *r) / 2. < at.x)
+                            .count(),
+                    }
+                };
+                (out, next_slot)
             })
-            .unwrap_or(drag.slot);
+            .unwrap_or((false, drag.slot));
+        drag.outside = outside;
         drag.slot = slot;
         cx.notify();
         true
+    }
+
+    pub(crate) fn step_table_line_drag_follower(
+        &mut self,
+        now: std::time::Instant,
+        reduce_motion: bool,
+    ) -> Option<(Point<Pixels>, bool)> {
+        let drag = self.table_line_drag.as_mut().filter(|d| d.active)?;
+        Some(drag.follower.step(now, reduce_motion))
     }
 
     pub(crate) fn finish_table_line_drag(&mut self, cx: &mut Context<Self>) -> bool {
@@ -639,6 +670,18 @@ impl BlockEditorState {
         let release_bounds = self
             .table_line_drag_card_for(&drag, false)
             .map(|c| Bounds::new(c.origin, c.size));
+        if drag.outside {
+            if let Some(release_bounds) = release_bounds {
+                self.table_line_drop_settle = Some(TableLineDropSettle {
+                    table: drag.table,
+                    line: drag.line,
+                    release_bounds,
+                    started_at: std::time::Instant::now(),
+                });
+            }
+            cx.notify();
+            return true;
+        }
         let before_rev = self.model.structure_revision();
         let landed_line = match drag.line {
             TableLine::Row(from) => {
@@ -703,7 +746,6 @@ impl BlockEditorState {
     }
 
     pub(crate) fn table_line_drag_lift(&self, reduce_motion: bool) -> (f32, bool) {
-        const LIFT_MS: f32 = 130.;
         let Some(started) = self
             .table_line_drag
             .as_ref()
@@ -715,8 +757,7 @@ impl BlockEditorState {
         if reduce_motion {
             return (1., false);
         }
-        let t = (started.elapsed().as_secs_f32() * 1000. / LIFT_MS).clamp(0., 1.);
-        (1. - (1. - t).powi(3), t < 1.)
+        folio_ui::lift_pop_curve(started.elapsed().as_secs_f32())
     }
 
     pub(crate) fn table_line_drag_card(&self, reduce_motion: bool) -> Option<TableLineDragCard> {
@@ -736,28 +777,28 @@ impl BlockEditorState {
             1.
         } else {
             drag.started_at
-                .map(|t0| {
-                    let t = (t0.elapsed().as_secs_f32() * 1000. / 130.).clamp(0., 1.);
-                    1. - (1. - t).powi(3)
-                })
+                .map(|t0| folio_ui::lift_pop_curve(t0.elapsed().as_secs_f32()).0)
                 .unwrap_or(1.)
         };
+        let pointer = drag.follower.current();
         match drag.line {
             TableLine::Row(from) => {
                 let (t, bt) = *g.rows.get(from)?;
                 let h = (bt - t).max(px(28.));
+                let scale = 1.0 - (1.0 - folio_ui::VERTICAL_LIFT_SCALE) * lift.clamp(0.0, 1.0);
                 let grab_y = (drag.start.y - t).clamp(px(0.), h);
-                let y = drag.current.y - grab_y - px(2.5 * lift);
+                let y = pointer.y - grab_y * scale;
+                let x = b.left() + px(folio_ui::VERTICAL_LIFT_SIDE_OFFSET_PX * lift);
                 let cells = g
                     .cols
                     .iter()
                     .enumerate()
-                    .map(|(c, (l, r))| ((*r - *l).max(px(24.)), from, c))
+                    .map(|(c, (l, r))| (((*r - *l).max(px(24.))) * scale, from, c))
                     .collect();
                 Some(TableLineDragCard {
                     table: drag.table,
-                    origin: point(b.left(), y),
-                    size: size(b.size.width.max(px(64.)), h),
+                    origin: point(x, y),
+                    size: size((b.size.width.max(px(64.))) * scale, h * scale),
                     is_row: true,
                     is_header: from == 0,
                     cells,
@@ -768,7 +809,7 @@ impl BlockEditorState {
                 let (l, r) = *g.cols.get(from)?;
                 let w = (r - l).max(px(48.));
                 let grab_x = (drag.start.x - l).clamp(px(0.), w);
-                let x = drag.current.x - grab_x;
+                let x = pointer.x - grab_x;
                 let h = b.size.height.min(px(360.)).max(px(32.));
                 let mut acc_h = px(0.);
                 let mut cells = Vec::new();
@@ -782,7 +823,7 @@ impl BlockEditorState {
                 }
                 Some(TableLineDragCard {
                     table: drag.table,
-                    origin: point(x, b.top() - px(2.5 * lift)),
+                    origin: point(x, b.top() - px(folio_ui::HORIZONTAL_LIFT_TOP_OFFSET_PX * lift)),
                     size: size(w, h),
                     is_row: false,
                     is_header: false,
@@ -794,7 +835,7 @@ impl BlockEditorState {
     }
 
     /// Returns `(interpolated_card, target_bounds, remaining_0_to_1)` while a
-    /// released table row/column glides smoothly into its landed (or original) slot.
+    /// released table row/column springs smoothly into its landed (or original) slot.
     /// Returns `Some(None)` when the animation has finished and can be cleared.
     pub(crate) fn table_line_settle_card(
         &self,
@@ -804,37 +845,45 @@ impl BlockEditorState {
         if reduce_motion {
             return Some(None);
         }
-        let elapsed_ms = settle.started_at.elapsed().as_secs_f32() * 1000.;
-        if elapsed_ms >= 180. {
+        let elapsed_secs = settle.started_at.elapsed().as_secs_f32();
+        let (spring_p, active) = folio_ui::spring_settle_progress(elapsed_secs);
+        if !active {
             return Some(None);
         }
         let frame = self.frame.borrow();
         let g = frame.grids.iter().find(|g| g.table == settle.table)?;
         let b = g.bounds;
-        let glide_t = (elapsed_ms / 180.).clamp(0., 1.);
-        let glide_eased = 1. - (1. - glide_t).powi(3);
-        let remaining = 1. - glide_eased;
+        let remaining = (1. - spring_p).clamp(0., 1.);
         match settle.line {
             TableLine::Row(r) => {
                 let (t, bt) = *g.rows.get(r)?;
                 let target = Bounds::from_corners(point(b.left(), t), point(b.right(), bt));
                 let origin = point(
                     settle.release_bounds.origin.x
-                        + (target.origin.x - settle.release_bounds.origin.x) * glide_eased,
+                        + (target.origin.x - settle.release_bounds.origin.x) * spring_p,
                     settle.release_bounds.origin.y
-                        + (target.origin.y - settle.release_bounds.origin.y) * glide_eased,
+                        + (target.origin.y - settle.release_bounds.origin.y) * spring_p,
                 );
+                let width = settle.release_bounds.size.width
+                    + (target.size.width - settle.release_bounds.size.width) * spring_p.clamp(0., 1.);
+                let height = settle.release_bounds.size.height
+                    + (target.size.height - settle.release_bounds.size.height) * spring_p.clamp(0., 1.);
+                let scale = if f32::from(target.size.width) > 1. {
+                    f32::from(width) / f32::from(target.size.width)
+                } else {
+                    1.
+                };
                 let cells = g
                     .cols
                     .iter()
                     .enumerate()
-                    .map(|(c, (l, r_edge))| ((*r_edge - *l).max(px(24.)), r, c))
+                    .map(|(c, (l, r_edge))| (((*r_edge - *l).max(px(24.))) * scale, r, c))
                     .collect();
                 Some(Some((
                     TableLineDragCard {
                         table: settle.table,
                         origin,
-                        size: target.size,
+                        size: size(width, height),
                         is_row: true,
                         is_header: r == 0,
                         cells,
@@ -850,9 +899,9 @@ impl BlockEditorState {
                 let target = Bounds::new(point(l, b.top()), size((r_edge - l).max(px(48.)), h));
                 let origin = point(
                     settle.release_bounds.origin.x
-                        + (target.origin.x - settle.release_bounds.origin.x) * glide_eased,
+                        + (target.origin.x - settle.release_bounds.origin.x) * spring_p,
                     settle.release_bounds.origin.y
-                        + (target.origin.y - settle.release_bounds.origin.y) * glide_eased,
+                        + (target.origin.y - settle.release_bounds.origin.y) * spring_p,
                 );
                 let mut acc_h = px(0.);
                 let mut cells = Vec::new();
@@ -891,32 +940,33 @@ impl BlockEditorState {
         let frame = self.frame.borrow();
         let g = frame.grids.iter().find(|g| g.table == drag.table)?;
         let b = g.bounds;
+        let thick = px(folio_ui::DROP_INDICATOR_THICKNESS_PX);
         match drag.line {
             TableLine::Row(from) => {
                 let (t, bt) = *g.rows.get(from)?;
                 let veil = Bounds::from_corners(point(b.left(), t), point(b.right(), bt));
-                let unchanged = drag.slot == from || drag.slot == from + 1;
+                let unchanged = drag.outside || drag.slot == from || drag.slot == from + 1;
                 let line = (!unchanged).then(|| {
                     let y = if drag.slot >= g.rows.len() {
                         b.bottom()
                     } else {
                         g.rows[drag.slot].0
                     };
-                    Bounds::new(point(b.left(), y - px(1.5)), size(b.size.width, px(3.)))
+                    Bounds::new(point(b.left(), y - thick * 0.5), size(b.size.width, thick))
                 });
                 Some((veil, line))
             }
             TableLine::Column(from) => {
                 let (l, r) = *g.cols.get(from)?;
                 let veil = Bounds::from_corners(point(l, b.top()), point(r, b.bottom()));
-                let unchanged = drag.slot == from || drag.slot == from + 1;
+                let unchanged = drag.outside || drag.slot == from || drag.slot == from + 1;
                 let line = (!unchanged).then(|| {
                     let x = if drag.slot >= g.cols.len() {
                         b.right()
                     } else {
                         g.cols[drag.slot].0
                     };
-                    Bounds::new(point(x - px(1.5), b.top()), size(px(3.), b.size.height))
+                    Bounds::new(point(x - thick * 0.5, b.top()), size(thick, b.size.height))
                 });
                 Some((veil, line))
             }

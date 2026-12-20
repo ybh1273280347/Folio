@@ -138,10 +138,9 @@ impl Element for WindowPositioned {
         });
     }
 }
-const DRAG_SETTLE_GLIDE_MS: f32 = 190.;
-const DRAG_SETTLE_GLOW_MS: f32 = 250.;
+const DRAG_SETTLE_GLOW_MS: f32 = 265.;
 
-/// Draws a block offset from its laid-out bounds during post-drop glide-in,
+/// Draws a block offset from its laid-out bounds during post-drop spring-in,
 /// with an optional soft landing glow, without re-running layout on the document.
 struct DragSettleShift {
     child: AnyElement,
@@ -149,6 +148,62 @@ struct DragSettleShift {
     group_origin: Rc<Cell<Option<gpui::Point<Pixels>>>>,
     remaining: f32,
     landing_glow: Option<Hsla>,
+}
+
+/// Zero-relayout vertical offset wrapper for staggered ripple avoidance around a drop gap.
+struct RippleOffsetShift {
+    child: AnyElement,
+    dy: Pixels,
+}
+
+impl Element for RippleOffsetShift {
+    type RequestLayoutState = ();
+    type PrepaintState = ();
+
+    fn id(&self) -> Option<ElementId> {
+        None
+    }
+
+    fn source_location(&self) -> Option<&'static core::panic::Location<'static>> {
+        None
+    }
+
+    fn request_layout(
+        &mut self,
+        _: Option<&GlobalElementId>,
+        _: Option<&InspectorElementId>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> (LayoutId, ()) {
+        (self.child.request_layout(window, cx), ())
+    }
+
+    fn prepaint(
+        &mut self,
+        _: Option<&GlobalElementId>,
+        _: Option<&InspectorElementId>,
+        _: Bounds<Pixels>,
+        _: &mut (),
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        window.with_element_offset(point(px(0.), self.dy), |window| {
+            self.child.prepaint(window, cx);
+        });
+    }
+
+    fn paint(
+        &mut self,
+        _: Option<&GlobalElementId>,
+        _: Option<&InspectorElementId>,
+        _: Bounds<Pixels>,
+        _: &mut (),
+        _: &mut (),
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        self.child.paint(window, cx);
+    }
 }
 
 impl Element for DragSettleShift {
@@ -1512,6 +1567,21 @@ impl RenderOnce for BlockEditor {
             let state = self.state.read(cx);
             (state.cull.clone(), state.model.frame_revision())
         };
+        let now = std::time::Instant::now();
+        let reduce_motion = cx.reduce_motion();
+        let block_drag_pointer = self.state.update(cx, |st, _| {
+            let block_follow = st.step_block_drag_follower(now, reduce_motion);
+            let table_follow = st.step_table_line_drag_follower(now, reduce_motion);
+            if block_follow.is_some_and(|(_, moving)| moving)
+                || table_follow.is_some_and(|(_, moving)| moving)
+            {
+                window.request_animation_frame();
+            }
+            block_follow.map(|(pt, _)| pt)
+        });
+        if self.state.read(cx).step_block_ripple(now, reduce_motion) {
+            window.request_animation_frame();
+        }
         let active_drag = self
             .state
             .read(cx)
@@ -1524,14 +1594,14 @@ impl RenderOnce for BlockEditor {
             .map(|drag| drag.blocks.clone())
             .unwrap_or_default();
         let (drag_lift, drag_lift_animating) = if active_drag.is_some() {
-            self.state.read(cx).block_drag_lift(cx.reduce_motion())
+            self.state.read(cx).block_drag_lift(reduce_motion)
         } else {
             (1., false)
         };
         if drag_lift_animating {
             window.request_animation_frame();
         }
-        let drag_source_opacity = 1. - (1. - DRAG_SOURCE_OPACITY) * drag_lift;
+        let drag_source_opacity = 1. - (1. - DRAG_SOURCE_OPACITY) * drag_lift.clamp(0., 1.);
 
         // Drive smooth column-width equalize animation when active.
         {
@@ -1554,15 +1624,17 @@ impl RenderOnce for BlockEditor {
             }
         }
 
-        // Post-drop glide-in + landing glow (or snap-back on cancel).
+        // Post-drop spring-in + landing glow (or spring-back on cancel).
         let settle_state = {
             let reduce = cx.reduce_motion();
             let settle = self.state.read(cx).block_drop_settle.clone();
             match settle {
                 Some(s) => {
-                    let elapsed_ms = s.started_at.elapsed().as_secs_f32() * 1000.;
-                    let total_ms = if s.moved { DRAG_SETTLE_GLOW_MS } else { DRAG_SETTLE_GLIDE_MS };
-                    if reduce || elapsed_ms >= total_ms {
+                    let elapsed_secs = s.started_at.elapsed().as_secs_f32();
+                    let elapsed_ms = elapsed_secs * 1000.;
+                    let (spring_p, spring_active) = folio_ui::spring_settle_progress(elapsed_secs);
+                    let glow_active = s.moved && elapsed_ms < DRAG_SETTLE_GLOW_MS;
+                    if reduce || (!spring_active && !glow_active) {
                         let entity = self.state.clone();
                         window.defer(cx, move |_, cx| {
                             entity.update(cx, |st, _| st.block_drop_settle = None);
@@ -1570,14 +1642,13 @@ impl RenderOnce for BlockEditor {
                         None
                     } else {
                         window.request_animation_frame();
-                        let t_glide = (elapsed_ms / DRAG_SETTLE_GLIDE_MS).clamp(0., 1.);
-                        let remaining = (1. - t_glide).powi(3);
-                        let restore_opacity = if !s.moved && remaining > 0.001 {
-                            Some(1. - (1. - DRAG_SOURCE_OPACITY) * remaining)
+                        let remaining = if spring_active { 1. - spring_p } else { 0. };
+                        let restore_opacity = if !s.moved && remaining.abs() > 0.001 {
+                            Some(1. - (1. - DRAG_SOURCE_OPACITY) * remaining.clamp(0., 1.))
                         } else {
                             None
                         };
-                        let glow_alpha = if s.moved {
+                        let glow_alpha = if glow_active {
                             let t_glow = (elapsed_ms / DRAG_SETTLE_GLOW_MS).clamp(0., 1.);
                             0.11 * (1. - t_glow).powi(2)
                         } else {
@@ -2226,7 +2297,7 @@ impl RenderOnce for BlockEditor {
                                     .child(rendered_child)
                                     .into_any_element();
                                 let child_el = if let Some((settle, remaining, _, glow_alpha)) = child_settle
-                                    && (*remaining > 0.002 || *glow_alpha > 0.002)
+                                    && (remaining.abs() > 0.002 || *glow_alpha > 0.002)
                                 {
                                     DragSettleShift {
                                         child: child_el,
@@ -2238,7 +2309,20 @@ impl RenderOnce for BlockEditor {
                                     }
                                     .into_any_element()
                                 } else {
-                                    child_el
+                                    let ripple_dy = if child_dragged {
+                                        0.0
+                                    } else {
+                                        self.state.read(cx).block_ripple.borrow().offset(&child_id)
+                                    };
+                                    if ripple_dy.abs() > 0.05 {
+                                        RippleOffsetShift {
+                                            child: child_el,
+                                            dy: px(ripple_dy),
+                                        }
+                                        .into_any_element()
+                                    } else {
+                                        child_el
+                                    }
                                 };
                                 col_children.push(if c_extra_gap > px(0.) {
                                     div().w_full().min_w_0().pb(c_extra_gap).child(child_el).into_any_element()
@@ -2682,7 +2766,7 @@ impl RenderOnce for BlockEditor {
                 };
                 let element = if is_settle_block
                     && let Some((settle, remaining, _, glow_alpha)) = &settle_state
-                    && (*remaining > 0.002 || *glow_alpha > 0.002)
+                    && (remaining.abs() > 0.002 || *glow_alpha > 0.002)
                 {
                     DragSettleShift {
                         child: element,
@@ -2694,7 +2778,20 @@ impl RenderOnce for BlockEditor {
                     }
                     .into_any_element()
                 } else {
-                    element
+                    let ripple_dy = if is_dragged_block {
+                        0.0
+                    } else {
+                        self.state.read(cx).block_ripple.borrow().offset(&block_id)
+                    };
+                    if ripple_dy.abs() > 0.05 {
+                        RippleOffsetShift {
+                            child: element,
+                            dy: px(ripple_dy),
+                        }
+                        .into_any_element()
+                    } else {
+                        element
+                    }
                 };
                 let is_inner_list_chunk = unit
                     .items
@@ -2771,10 +2868,13 @@ impl RenderOnce for BlockEditor {
                 }
             });
             let hidden_count = drag.blocks.len().saturating_sub(DRAG_CARD_MAX_BLOCKS);
-            let card_content_w = drag.width.clamp(px(180.), px(820.));
-            let pad_x = px(10.);
-            let pad_y = px(8.);
-            let card_pos = block_drag_card_origin(drag.current, drag.grab_offset, drag_lift)
+            let lift_clamped = drag_lift.clamp(0., 1.);
+            let preview_scale = 1.0 - (1.0 - folio_ui::VERTICAL_LIFT_SCALE) * lift_clamped;
+            let card_content_w = drag.width.clamp(px(180.), px(820.)) * preview_scale;
+            let pad_x = px(10. * preview_scale);
+            let pad_y = px(8. * preview_scale);
+            let follow_pointer = block_drag_pointer.unwrap_or(drag.current);
+            let card_pos = block_drag_card_origin(follow_pointer, drag.grab_offset, drag_lift)
                 - point(pad_x, pad_y);
             let mut body = div().flex().flex_col().w(card_content_w);
             let preview_len = preview_nodes.len();
@@ -2795,16 +2895,16 @@ impl RenderOnce for BlockEditor {
             }
             let shadows = vec![
                 gpui::BoxShadow {
-                    color: gpui::hsla(0., 0., 0., 0.10 * drag_lift),
-                    offset: point(px(0.), px(8. * drag_lift)),
-                    blur_radius: px(24. * drag_lift),
+                    color: gpui::hsla(0., 0., 0., 0.10 * lift_clamped),
+                    offset: point(px(0.), px(8. * lift_clamped)),
+                    blur_radius: px(24. * lift_clamped),
                     spread_radius: px(-2.),
                     inset: false,
                 },
                 gpui::BoxShadow {
-                    color: gpui::hsla(0., 0., 0., 0.06 * drag_lift),
-                    offset: point(px(0.), px(2. * drag_lift)),
-                    blur_radius: px(6. * drag_lift),
+                    color: gpui::hsla(0., 0., 0., 0.06 * lift_clamped),
+                    offset: point(px(0.), px(2. * lift_clamped)),
+                    blur_radius: px(6. * lift_clamped),
                     spread_radius: px(0.),
                     inset: false,
                 },
@@ -2814,17 +2914,17 @@ impl RenderOnce for BlockEditor {
                 child: div()
                     .relative()
                     .w(card_content_w + pad_x * 2.)
-                    .max_h(px(DRAG_CARD_MAX_HEIGHT))
+                    .max_h(px(DRAG_CARD_MAX_HEIGHT * preview_scale))
                     .overflow_hidden()
                     .px(pad_x)
                     .py(pad_y)
                     .rounded(px(8.))
-                    .bg(colors.surface.opacity(0.62))
+                    .bg(colors.surface.opacity(0.68))
                     .border_1()
-                    .border_color(colors.border.opacity(0.45 * drag_lift))
+                    .border_color(colors.border.opacity(0.45 * lift_clamped))
                     .shadow(shadows)
                     .text_color(colors.surface_foreground)
-                    .text_size(typography.font_size.to_pixels(window.rem_size()))
+                    .text_size(typography.font_size.to_pixels(window.rem_size()) * preview_scale)
                     .child(body)
                     .when(hidden_count > 0, |this| {
                         this.child(
@@ -2875,7 +2975,7 @@ impl RenderOnce for BlockEditor {
             }
             card.map(|card| {
                 let colors = &theme.tokens.colors;
-                let lift = card.lift;
+                let lift = card.lift.clamp(0., 1.);
                 let shadows = vec![
                     gpui::BoxShadow {
                         color: gpui::hsla(0., 0., 0., 0.10 * lift),
@@ -2892,7 +2992,12 @@ impl RenderOnce for BlockEditor {
                         inset: false,
                     },
                 ];
-                let font_px = typography.font_size.to_pixels(window.rem_size()) * 0.92;
+                let font_scale = if card.is_row {
+                    1.0 - (1.0 - folio_ui::VERTICAL_LIFT_SCALE) * lift
+                } else {
+                    0.94
+                };
+                let font_px = typography.font_size.to_pixels(window.rem_size()) * font_scale;
                 let table_block = s.update(cx, |state, _| state.project_block(card.table));
                 let table_node = table_block.as_ref().and_then(|b| {
                     b.nodes.iter().find_map(|n| match n {
@@ -2988,136 +3093,134 @@ impl RenderOnce for BlockEditor {
             None
         };
         let external_drag = cx.has_active_drag() && s.read(cx).external_block_drag_over;
-        let drop_indicator_overlay = (active_drag.is_some() || external_drag || external_text_gap.is_some()).then(|| {
+        let drop_indicator_overlay = {
             let state = self.state.clone();
-            deferred(
-                canvas(
-                    |_, _, _| {},
-                    move |_, _, window, cx| {
-                        let state = state.read(cx);
-                        let line = if let Some(gap) = external_text_gap {
-                            state.block_insertion_line(gap)
-                        } else if external_drag {
-                            state.block_insertion_gap_at(window.mouse_position())
-                                .and_then(|gap| state.block_insertion_line(gap))
-                        } else {
-                            state.drop_indicator()
-                        };
-                        let Some(line) = line else {
-                            return;
-                        };
-                        let preview_zone = if external_text_gap.is_none() && !external_drag {
-                            state.drop_preview_zone()
-                        } else {
-                            None
-                        };
-                        let theme = gpui_kit::base::Theme::global(cx);
-                        let colors = &theme.tokens.colors;
-                        let viewport = state.scroll_handle.as_ref()
-                            .map(|handle| handle.bounds())
-                            .filter(|bounds| !bounds.is_empty())
-                            .map(|bounds| Bounds::from_corners(
-                                point(bounds.left() - px(12.), bounds.top()),
-                                point(bounds.right() + px(12.), bounds.bottom()),
-                            ));
-                        window.with_content_mask(viewport.map(|bounds| ContentMask { bounds }), |window| {
-                            if let Some((zone, alpha, is_new_column)) = preview_zone {
-                                if is_new_column {
-                                    window.paint_quad(gpui::quad(
-                                        zone,
-                                        px(6.),
-                                        colors.primary.opacity(alpha),
-                                        px(1.),
-                                        colors.primary.opacity(0.38),
-                                        gpui::BorderStyle::Dashed,
-                                    ));
-                                } else {
-                                    window.paint_quad(
-                                        fill(zone, colors.primary.opacity(alpha)).corner_radii(px(6.)),
-                                    );
-                                }
-                            }
-                            if line.size.height > line.size.width {
-                                window.paint_quad(fill(line, colors.primary).corner_radii(px(2.)));
-                                let dot = Bounds::new(
-                                    point(line.center().x - px(4.), line.top() - px(4.)),
-                                    size(px(8.), px(8.)),
-                                );
-                                window.paint_quad(gpui::quad(
-                                    dot,
-                                    px(4.),
-                                    colors.surface,
-                                    px(1.5),
-                                    colors.primary,
-                                    gpui::BorderStyle::Solid,
-                                ));
-                            } else {
-                                window.paint_quad(fill(line, colors.primary).corner_radii(px(1.)));
-                                let dot = Bounds::new(
-                                    point(line.left() - px(4.), line.center().y - px(4.)),
-                                    size(px(8.), px(8.)),
-                                );
-                                window.paint_quad(gpui::quad(
-                                    dot,
-                                    px(4.),
-                                    colors.surface,
-                                    px(1.5),
-                                    colors.primary,
-                                    gpui::BorderStyle::Solid,
-                                ));
-                            }
-                        });
-                    },
-                )
-                .absolute()
-                .inset_0(),
-            )
-            .with_priority(3)
-        });
-        let table_drop_indicator_overlay = self
-            .state
-            .read(cx)
-            .table_line_drag
-            .as_ref()
-            .is_some_and(|d| d.active)
-            .then(|| {
-                let state = self.state.clone();
+            let show_overlay = active_drag.is_some()
+                || external_drag
+                || external_text_gap.is_some()
+                || self.state.read(cx).block_drop_settle.is_some();
+            show_overlay.then(|| {
                 deferred(
                     canvas(
                         |_, _, _| {},
                         move |_, _, window, cx| {
-                            let Some((_, Some(line))) = state.read(cx).table_line_drag_visuals() else {
-                                return;
+                            let state = state.read(cx);
+                            let line = if let Some(gap) = external_text_gap {
+                                state.block_insertion_line(gap)
+                            } else if external_drag {
+                                state
+                                    .block_insertion_gap_at(window.mouse_position())
+                                    .and_then(|gap| state.block_insertion_line(gap))
+                            } else {
+                                state.drop_indicator()
                             };
+                            let (sampled, animating) = state
+                                .block_drop_indicator
+                                .borrow_mut()
+                                .sample(line, std::time::Instant::now(), cx.reduce_motion());
+                            if animating {
+                                window.request_animation_frame();
+                            }
+                            let preview_zone = if external_text_gap.is_none() && !external_drag {
+                                state.drop_preview_zone()
+                            } else {
+                                None
+                            };
+                            if sampled.is_none() && preview_zone.is_none() {
+                                return;
+                            }
                             let theme = gpui_kit::base::Theme::global(cx);
                             let colors = &theme.tokens.colors;
-                            window.paint_quad(fill(line, colors.primary).corner_radii(px(1.)));
-                            let dot = if line.size.width >= line.size.height {
-                                Bounds::new(
-                                    point(line.left() - px(4.), line.center().y - px(4.)),
-                                    size(px(8.), px(8.)),
-                                )
-                            } else {
-                                Bounds::new(
-                                    point(line.center().x - px(4.), line.top() - px(4.)),
-                                    size(px(8.), px(8.)),
-                                )
-                            };
-                            window.paint_quad(gpui::quad(
-                                dot,
-                                px(4.),
-                                colors.surface,
-                                px(1.5),
-                                colors.primary,
-                                gpui::BorderStyle::Solid,
-                            ));
+                            let viewport = state
+                                .scroll_handle
+                                .as_ref()
+                                .map(|handle| handle.bounds())
+                                .filter(|bounds| !bounds.is_empty())
+                                .map(|bounds| {
+                                    Bounds::from_corners(
+                                        point(bounds.left() - px(12.), bounds.top()),
+                                        point(bounds.right() + px(12.), bounds.bottom()),
+                                    )
+                                });
+                            window.with_content_mask(
+                                viewport.map(|bounds| ContentMask { bounds }),
+                                |window| {
+                                    if let Some((zone, alpha, is_new_column)) = preview_zone {
+                                        if is_new_column {
+                                            window.paint_quad(gpui::quad(
+                                                zone,
+                                                px(6.),
+                                                colors.primary.opacity(alpha),
+                                                px(1.),
+                                                colors.primary.opacity(0.38),
+                                                gpui::BorderStyle::Dashed,
+                                            ));
+                                        } else {
+                                            window.paint_quad(
+                                                fill(zone, colors.primary.opacity(alpha))
+                                                    .corner_radii(px(6.)),
+                                            );
+                                        }
+                                    }
+                                    if let Some(sampled) = sampled {
+                                        folio_ui::paint_drop_indicator(
+                                            sampled,
+                                            colors.primary,
+                                            window,
+                                        );
+                                    }
+                                },
+                            );
                         },
                     )
                     .absolute()
                     .inset_0(),
                 )
                 .with_priority(3)
-            });
+            })
+        };
+        let table_drop_indicator_overlay = {
+            let show_table_overlay = self
+                .state
+                .read(cx)
+                .table_line_drag
+                .as_ref()
+                .is_some_and(|d| d.active)
+                || self.state.read(cx).table_line_drop_settle.is_some();
+            show_table_overlay.then(|| {
+                let state = self.state.clone();
+                deferred(
+                    canvas(
+                        |_, _, _| {},
+                        move |_, _, window, cx| {
+                            let state = state.read(cx);
+                            let target = state
+                                .table_line_drag_visuals()
+                                .and_then(|(_, line)| line);
+                            let (sampled, animating) = state
+                                .table_drop_indicator
+                                .borrow_mut()
+                                .sample(target, std::time::Instant::now(), cx.reduce_motion());
+                            if animating {
+                                window.request_animation_frame();
+                            }
+                            let Some(sampled) = sampled else {
+                                return;
+                            };
+                            let theme = gpui_kit::base::Theme::global(cx);
+                            folio_ui::paint_drop_indicator(
+                                sampled,
+                                theme.tokens.colors.primary,
+                                window,
+                            );
+                        },
+                    )
+                    .absolute()
+                    .inset_0(),
+                )
+                .with_priority(3)
+            })
+        };
         let image_caption_chip = s.read(cx).active_image_for_caption_button().map(|(pos, bounds, has_caption)| {
             let editor = self.state.clone();
             let label = if has_caption { "编辑标题" } else { "标题" };
@@ -3224,12 +3327,14 @@ impl RenderOnce for BlockEditor {
             .track_focus(&focus)
             .cursor(if column_resizing {
                 CursorStyle::ResizeLeftRight
-            } else if !dragged_blocks.is_empty() {
-                CursorStyle::ClosedHand
+            } else if !dragged_blocks.is_empty()
+                || self.state.read(cx).table_line_drag.as_ref().is_some_and(|d| d.active)
+            {
+                folio_ui::REORDER_DRAG_CURSOR
             } else if marquee_active {
                 CursorStyle::Arrow
             } else if self.state.read(cx).grip_hover {
-                CursorStyle::OpenHand
+                folio_ui::REORDER_HOVER_CURSOR
             } else if self.state.read(cx).pointer_hand {
                 CursorStyle::PointingHand
             } else {
@@ -4473,6 +4578,7 @@ impl Element for EditorRoot {
                 if lift_anim {
                     window.request_animation_frame();
                 }
+                let lift = lift.clamp(0., 1.);
                 window.paint_quad(fill(veil, colors.primary.opacity(0.06 * lift)));
                 window.paint_quad(fill(veil, colors.surface.opacity(0.60 * lift)));
             }
@@ -4488,9 +4594,9 @@ impl Element for EditorRoot {
                 window.set_cursor_style(CursorStyle::PointingHand, handle);
             }
             if line_dragging {
-                window.set_cursor_style(CursorStyle::ClosedHand, &prepaint.grip_hitbox);
+                window.set_cursor_style(folio_ui::REORDER_DRAG_CURSOR, &prepaint.grip_hitbox);
             } else if grip_hover {
-                window.set_cursor_style(CursorStyle::OpenHand, &prepaint.grip_hitbox);
+                window.set_cursor_style(folio_ui::REORDER_HOVER_CURSOR, &prepaint.grip_hitbox);
             }
         }
         if !dragging_block && let Some(area) = selected_area {

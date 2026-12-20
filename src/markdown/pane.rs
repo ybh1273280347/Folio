@@ -5778,7 +5778,7 @@ impl MarkdownPane {
             .cursor(if is_footnote {
                 CursorStyle::PointingHand
             } else {
-                CursorStyle::OpenHand
+                folio_ui::REORDER_HOVER_CURSOR
             })
             .text_color(accent_fg)
             .when(open_menu.is_some(), move |s| s.bg(handle_hover_bg))

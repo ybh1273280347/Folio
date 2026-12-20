@@ -32,6 +32,7 @@ crates/folio-ui/
 └── src/
     ├── lib.rs
     ├── dropdown_search.rs
+    ├── reorder_motion.rs
     ├── scrollbar.rs
     └── selection_indicator.rs
 ```
@@ -42,6 +43,7 @@ crates/folio-ui/
 | `DropdownSearch` | `src/dropdown_search.rs` | 包装 `gpui-kit::Select`，统一可搜索下拉弹层的搜索框 |
 | `DropdownSearchField` | `src/dropdown_search.rs` | 供自管筛选和结果列表的弹层复用搜索框外壳 |
 | `Scrollbar` / `StickyViewport` | `src/scrollbar.rs` | 共享叠放滚动条与宽内容吸底横向条 |
+| `reorder_motion` | `src/reorder_motion.rs` | 共享拖拽排序物理与动效原语（弹簧、轻弹抬起、平滑跟手、涟漪避让、淡色插入线与光标/出界常量） |
 
 ## 共享叠放滚动条
 
@@ -141,6 +143,19 @@ DropdownSearchField::new(&self.option_search_input)
 - 管理弹层位置、键盘导航和关闭行为。
 
 组件持有搜索框外壳、垂直居中、搜索图标与清除按钮。已有排版需要覆盖字号或字体时，可链式调用 `text_size` 和 `font_family`；尺寸、圆角、边框、内边距和对齐方式保持统一。
+
+## 共享拖拽排序动效原语（`reorder_motion`）
+
+`crates/folio-ui/src/reorder_motion.rs` 为项目内所有支持拖拽排序的列表、横排和块级容器提供统一的差异化动效与物理契约，由 `gpui-kit-markdown-editor`（块与表格行/列排序）和 `database`（表格列头排序）共同消费：
+
+- **光标常量**：`REORDER_HOVER_CURSOR`（`PointingHand`）与 `REORDER_DRAG_CURSOR`（`ClosedHand`）。
+- **差异化曲线**：
+  - `PointerFollower`：指数响应平滑跟手，模拟人手拖动而非生硬绑定像素。
+  - `lift_pop_curve`：`155ms` 轻快弹出曲线，与落位弹簧分离；纵向浮卡配合 `VERTICAL_LIFT_SIDE_OFFSET_PX` 侧移与 `VERTICAL_LIFT_SCALE`（`0.90`）收缩，横向浮卡配合 `HORIZONTAL_LIFT_TOP_OFFSET_PX` 浮于行上方。
+  - `Spring1D` / `spring_settle_progress`：约 `0.25s` 稳定、微过冲（~3%）的解析阻尼弹簧，用于落位与取消弹回。
+- **涟漪避让（`RippleField<K>`）**：以插入线为原点向外计数 $n$（紧邻 $n=0$），位移为 $A \times 0.7^n$（`RipplePreset::Icon` 10px、`RipplePreset::Card` 8px），启动延迟 $24\text{ms} \times n$，所有相邻项均通过独立 `Spring1D` 避让与归位；调用方应通过相对偏移或 `window.with_element_offset` 施加位移，避免每帧触发父布局重排。
+- **插入线（`DropIndicatorMotion` + `paint_drop_indicator`）**：使用主题强调色的 `2px` 细线；出现时从中心轻轻展开，切换间隙时平滑滑动，原位置或出界（`is_outside_cancel_bounds`）时隐藏并收起。
+- 全部状态机在 `reduce_motion` 开启时自动跳过过渡与过冲，并在收敛后停止请求动画帧。
 
 ## 选择指南
 
