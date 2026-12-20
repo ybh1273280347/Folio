@@ -57,6 +57,7 @@ pub const ERR_TRASH_MISMATCH_DIR: BiText = BiText::new("废纸篓条目 ID 与�
 pub const ERR_TRASH_FILES_ONLY: BiText = BiText::new("只能将文件移入 Folio 废纸篓。", "Only files can be moved to Folio Trash.");
 
 // Workspace UI & dialogs
+pub const SPACE_PROJECT: BiText = BiText::new("本地项目", "Local Project");
 pub const DEFAULT_SPACE: BiText = BiText::new("默认空间", "Default Workspace");
 pub const LOOSE_FILES: BiText = BiText::new("独立文件", "Loose Files");
 pub const ADD_LOCAL_PROJECT: BiText = BiText::new("添加本地项目", "Add Local Project");
@@ -66,6 +67,7 @@ pub const FILES_REFRESHED: BiText = BiText::new("已刷新文件列表。", "Fil
 pub const SEARCH_HUB_PLACEHOLDER: BiText = BiText::new("搜索功能、命令或文件…", "Search features, commands, or files…");
 pub const BATCH_EDIT_TAGS_TOOLTIP: BiText = BiText::new("批量编辑标签（Alt+T）", "Batch edit tags (Alt+T)");
 pub const TRASH_LABEL: BiText = BiText::new("废纸篓", "Trash");
+pub const TRASH_DROP_HINT: BiText = BiText::new("拖到此处移入废纸篓", "Drop here to move to Trash");
 pub const SETTINGS_LABEL: BiText = BiText::new("设置", "Settings");
 pub const TOOLTIP_PROJECT_SWITCHER: BiText = BiText::new("切换或管理项目", "Switch or manage projects");
 pub const SEARCH_PROJECTS_PLACEHOLDER: BiText = BiText::new("搜索项目…", "Search projects…");
@@ -329,7 +331,6 @@ pub const MENU_NEW_TEX: BiText = BiText::new("新建 .tex", "New .tex");
 pub const MENU_NEW_DRAWIO: BiText = BiText::new("新建 .drawio", "New .drawio");
 pub const MENU_NEW_BIB: BiText = BiText::new("新建 .bib", "New .bib");
 pub const MENU_NEW_TXT: BiText = BiText::new("新建 .txt", "New .txt");
-#[cfg(windows)]
 pub const MENU_NEW_WINDOW: BiText = BiText::new("新建窗口", "New Window");
 pub const MENU_NEW_FOLDER: BiText = BiText::new("新建文件夹…", "New Folder…");
 pub const TOOLTIP_NEW_FILE_MENU: BiText = BiText::new("新建", "New");

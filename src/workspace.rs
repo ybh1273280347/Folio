@@ -28,10 +28,10 @@ use crate::preferences::Preferences;
 use crate::terminal::{TerminalPane, TerminalPaneEvent};
 use crate::{
     files::{self, FileKind, ProjectFile},
-    model::{AppSettings, Engine, Project, TERMINAL_PANEL_WIDTH, WorkspaceLocation},
+    model::{AppSettings, Engine, TERMINAL_PANEL_WIDTH, WorkspaceLocation},
 };
 use crate::ui::{
-    FolioContextMenuExt, FolioDropdownMenuExt, FolioMenuItem, PANEL_RADIUS, RADIUS, SharedSelectionIndicator, SPACING,
+    FolioDropdownMenuExt, FolioMenuItem, PANEL_RADIUS, RADIUS, SharedSelectionIndicator, SPACING,
 };
 use gpui_kit::{
     assets::IconName,
@@ -76,7 +76,6 @@ actions!(
     ]
 );
 const MUTED: u32 = 0x787774;
-pub(super) const RAIL_WIDTH: f32 = 40.0;
 const SIDEBAR_MIN_WIDTH: f32 = 170.0;
 const SIDEBAR_MAX_WIDTH: f32 = 520.0;
 const SIDEBAR_COLLAPSE_THRESHOLD: f32 = 110.0;
@@ -312,7 +311,6 @@ pub struct Workspace {
     tool_requests: tools::ToolRequests,
     rag_sync: RagSyncState,
     projects: Projects,
-    project_selection: SharedSelectionIndicator<String>,
     tab_selection: SharedSelectionIndicator<String>,
     tab_more_open: bool,
     tab_more_presence: std::cell::RefCell<crate::ui::MotionPresence>,
@@ -476,7 +474,6 @@ impl Workspace {
             tool_requests: tools::ToolRequests::default(),
             rag_sync: RagSyncState::default(),
             projects,
-            project_selection: SharedSelectionIndicator::default(),
             tab_selection: SharedSelectionIndicator::default(),
             tab_more_open: false,
             tab_more_presence: std::cell::RefCell::new(crate::ui::MotionPresence::default()),
@@ -599,7 +596,9 @@ impl Workspace {
     }
 
     fn sidebar_peek_locked(&self, window: &Window, cx: &App) -> bool {
-        crate::ui::has_open_context_menu() || self.tree.is_peek_locked(window, cx)
+        self.is_project_menu_open()
+            || crate::ui::has_open_context_menu()
+            || self.tree.is_peek_locked(window, cx)
     }
 
     fn is_sidebar_peek_hovered(&self) -> bool {
@@ -1201,17 +1200,15 @@ impl Render for Workspace {
             crate::ui::sample_drawer("workspace-build-log-motion", log_open, window, cx);
         let log_rendered = log_open || log_progress > 0.001;
         let log_w = log_target_w * crate::ui::motion::resize_curve(log_progress);
-        let rail_w = if self.zen_mode { 0.0 } else { RAIL_WIDTH };
         let area_width = (f32::from(window.viewport_size().width)
-            - rail_w
             - right_now_w
             - sidebar_now_w
             - log_w
-            // Three shell gutters: sidebar trailing, right panel leading, and outer right.
+            // Outer left and right shell gutters.
             - if self.zen_mode {
                 0.
             } else {
-                f32::from(SPACING.inline_tight) * 3.
+                f32::from(SPACING.inline_tight) * 2.
             })
             .max(200.0);
         let mut work_area = h_resizable("work-area")
@@ -1318,9 +1315,6 @@ impl Render for Workspace {
         let shell_canvas = palette.island_canvas();
         let shell_hover = palette.island_shell_hover();
         let shell_active = palette.island_shell_active();
-        if self.zen_mode {
-            self.project_selection.reset();
-        }
         let shell_text = gpui_kit::rgb(palette.text);
         let titlebar_control = |id, icon, box_size, icon_size| {
             crate::ui::control_sized_with_hover(id, icon, box_size, icon_size, move |s| {
@@ -1567,185 +1561,22 @@ impl Render for Workspace {
                 app.toggle_sidebar(cx);
             }))
             .when(!self.zen_mode, |app| {
-                let project_menu_open = self.is_project_menu_open();
-                let viewport_w = f32::from(window.viewport_size().width);
-                let max_pills = if viewport_w >= 1150.0 {
-                    4
-                } else if viewport_w >= 880.0 {
-                    3
-                } else if viewport_w >= 660.0 {
-                    2
-                } else {
-                    1
-                };
-                let mut recent_projects: Vec<Project> = self
-                    .projects
-                    .recent_projects(max_pills)
-                    .into_iter()
-                    .cloned()
-                    .collect();
-                if let Some(active_id) = self.projects.active_id()
-                    && !recent_projects.iter().any(|p| p.id == active_id)
-                    && let Some(active) = self
-                        .projects
-                        .registered()
-                        .iter()
-                        .find(|p| p.id == active_id)
-                        .cloned()
-                {
-                    if recent_projects.len() >= max_pills && !recent_projects.is_empty() {
-                        recent_projects.pop();
-                    }
-                    recent_projects.push(active);
-                }
-                // Recency chooses membership. Registration order keeps the slots stable.
-                recent_projects.sort_by_key(|project| {
-                    self.projects.registered().iter().position(|entry| entry.id == project.id)
-                });
-                let active_project_id = if trash_open {
-                    None
-                } else {
-                    self.projects.active_id().map(str::to_owned)
-                };
-                if active_project_id.is_none() {
-                    self.project_selection.reset();
-                }
-                let pill_text = shell_text;
-                let pill_muted = gpui_kit::rgb(palette.muted);
                 let panels = self.build.panel_visibility();
                 let preview_open = panels.preview;
                 let logs_open = panels.logs;
                 let build_failed = self.build.failed();
-
-                let project_pills_area = if recent_projects.is_empty() {
-                    div()
-                        .id("top-add-project")
-                        .h(px(28.))
-                        .px(SPACING.inset)
-                        .rounded(RADIUS.chip)
-                        .flex()
-                        .items_center()
-                        .gap(SPACING.inline)
-                        .cursor_pointer()
-                        .text_size(px(12.5))
-                        .text_color(pill_muted)
-                        .hover(move |s| s.bg(shell_hover).text_color(pill_text))
-                        .on_click(cx.listener(|app, _, window, cx| {
-                            app.add_project(&OpenProject, window, cx);
-                        }))
-                        .child(crate::ui::icon(IconName::Plus).size(px(13.)))
-                        .child(crate::i18n::workspace::ADD_LOCAL_PROJECT.get())
-                        .into_any_element()
+                let sidebar_shortcut =
+                    AppSettings::format_key_badge(&self.settings.key_for("toggle_sidebar"));
+                let sidebar_tip = if sidebar_visible && !trash_open {
+                    format!(
+                        "{} · {sidebar_shortcut}",
+                        crate::i18n::workspace::TOOLTIP_TOGGLE_SIDEBAR_CLOSE.get()
+                    )
                 } else {
-                    let app_entity = cx.entity();
-                    let project_selection = self.project_selection.clone();
-                    let selection_layer = active_project_id.clone().map(|selected| {
-                        let visible_projects: Vec<_> =
-                            recent_projects.iter().map(|project| project.id.clone()).collect();
-                        let dark = palette.is_dark();
-                        let mut layer = project_selection
-                            .layer(selected, shell_active)
-                            .radius(RADIUS.chip)
-                            .animated(false)
-                            .scope(visible_projects);
-                        if !dark {
-                            layer = layer.shadow(
-                                BoxShadow::new(px(0.), px(1.), hsla(0., 0., 0., 0.06))
-                                    .blur_radius(px(2.)),
-                            );
-                        }
-                        layer
-                    });
-                    div()
-                        .relative()
-                        .flex()
-                        .items_center()
-                        .gap(SPACING.inline_tight)
-                        .children(selection_layer)
-                        .children(recent_projects.into_iter().map(|project| {
-                            let id = project.id.clone();
-                            let rename_id = id.clone();
-                            let remove_id = id.clone();
-                            let name = project.name.clone();
-                            let rename_name = name.clone();
-                            let root = project.root_path();
-                            let app = app_entity.clone();
-                            let is_active = active_project_id.as_deref() == Some(id.as_str());
-                            let project_selection = project_selection.clone();
-                            div()
-                                .id(SharedString::from(format!("top-project-{id}")))
-                                .relative()
-                                .h(px(28.))
-                                .px(SPACING.inset)
-                                .max_w(px(156.))
-                                .rounded(RADIUS.chip)
-                                .flex()
-                                .items_center()
-                                .cursor_pointer()
-                                .text_size(px(12.5))
-                                .text_ellipsis()
-                                .when(is_active, |pill| {
-                                    pill.text_color(pill_text)
-                                        .child(project_selection.marker())
-                                })
-                                .when(!is_active, |pill| {
-                                    pill.text_color(pill_muted)
-                                        .hover(move |s| s.bg(shell_hover).text_color(pill_text))
-                                })
-                                .child(name)
-                                .on_click(cx.listener(move |app, _, window, cx| {
-                                    app.close_project_menu(cx);
-                                    app.trash.dismiss();
-                                    app.switch_project(&id, window, cx);
-                                }))
-                                .folio_context_menu(move |menu, _, _| {
-                                    let root = root.clone();
-                                    let name = rename_name.clone();
-                                    let id = rename_id.clone();
-                                    let app = app.clone();
-                                    let remove_app = app.clone();
-                                    let remove_id = remove_id.clone();
-                                    menu.min_w(px(164.))
-                                        .item(
-                                            FolioMenuItem::new(
-                                                crate::i18n::workspace::MENU_REVEAL_IN_FILE_MANAGER
-                                                    .get(),
-                                            )
-                                            .icon(IconName::FolderOpen)
-                                            .on_click(move |_, _, cx| cx.reveal_path(&root)),
-                                        )
-                                        .item(
-                                            FolioMenuItem::new(
-                                                crate::i18n::workspace::MENU_RENAME_PROJECT.get(),
-                                            )
-                                            .icon(IconName::PencilLine)
-                                            .on_click(move |_, window, cx| {
-                                                app.update(cx, |app, cx| {
-                                                    app.start_rename_project(
-                                                        id.clone(),
-                                                        &name,
-                                                        window,
-                                                        cx,
-                                                    );
-                                                });
-                                            }),
-                                        )
-                                        .separator()
-                                        .item(
-                                            FolioMenuItem::new(
-                                                crate::i18n::workspace::MENU_REMOVE_PROJECT.get(),
-                                            )
-                                            .icon(IconName::Trash)
-                                            .danger()
-                                            .on_click(move |_, window, cx| {
-                                                remove_app.update(cx, |app, cx| {
-                                                    app.remove_project(&remove_id, window, cx)
-                                                });
-                                            }),
-                                        )
-                                })
-                        }))
-                        .into_any_element()
+                    format!(
+                        "{} · {sidebar_shortcut}",
+                        crate::i18n::workspace::TOOLTIP_TOGGLE_SIDEBAR_OPEN.get()
+                    )
                 };
 
                 app.child(
@@ -1754,40 +1585,58 @@ impl Render for Workspace {
                         .h(px(crate::ui::TITLEBAR_HEIGHT))
                     .flex_shrink_0()
                     .items_center()
-                    .pl(SPACING.none)
-                    .gap(SPACING.inline)
+                    .pl(SPACING.inline_tight)
+                    .gap(SPACING.inline_tight)
                     .bg(shell_canvas)
                     .child(
                         div()
-                            .id("project-menu-trigger")
-                            .w(px(RAIL_WIDTH))
+                            .id("top-toggle-sidebar-host")
                             .h_full()
-                            .flex_shrink_0()
                             .flex()
                             .items_center()
-                            .justify_center()
-                            .cursor_pointer()
-                            .when(project_menu_open, |btn| btn.bg(shell_active))
-                            .hover(move |s| s.bg(shell_hover))
-                            .tooltip(|window, cx| {
-                                gpui_kit::component::tooltip::Tooltip::new(
-                                    crate::i18n::workspace::TOOLTIP_PROJECT_SWITCHER.get(),
-                                )
-                                .build(window, cx)
-                            })
-                            .on_click(cx.listener(|app, _, window, cx| {
-                                app.toggle_project_menu(window, cx);
+                            .on_hover(cx.listener(|app, hovered, _, cx| {
+                                app.on_sidebar_peek_trigger_hover(*hovered, cx);
                             }))
                             .child(
-                                div()
-                                    .font_family("Georgia")
-                                    .italic()
-                                    .text_size(px(22.))
-                                    .line_height(relative(1.))
-                                    .child("ƒ"),
+                                titlebar_control(
+                                    "top-toggle-sidebar",
+                                    if sidebar_visible {
+                                        IconName::PanelLeftClose
+                                    } else {
+                                        IconName::PanelLeftOpen
+                                    },
+                                    28.,
+                                    16.,
+                                )
+                                .when(sidebar_visible && !trash_open, |c| {
+                                    c.bg(shell_active).text_color(shell_text)
+                                })
+                                .tooltip(move |window, cx| {
+                                    gpui_kit::component::tooltip::Tooltip::new(sidebar_tip.clone())
+                                        .build(window, cx)
+                                })
+                                .on_click(cx.listener(|app, _, _, cx| {
+                                    app.dismiss_sidebar_peek(cx);
+                                    if app.trash.is_open() {
+                                        app.trash.dismiss();
+                                        if !app.settings.sidebar_open {
+                                            app.settings.sidebar_open = true;
+                                            app.persist_settings(cx);
+                                        }
+                                        cx.notify();
+                                    } else {
+                                        app.toggle_sidebar(cx);
+                                    }
+                                })),
                             ),
                     )
-                    .child(project_pills_area)
+                    .when(!sidebar_visible, |header| {
+                        header.child(self.render_space_switcher_button(
+                            "top-space-switcher",
+                            projects::ProjectMenuAnchor::Titlebar,
+                            cx,
+                        ))
+                    })
                     .child(
                         div()
                             .id("window-drag")
@@ -2037,6 +1886,9 @@ impl Render for Workspace {
                     } else {
                         editor_with_terminal
                     };
+                    if !sidebar_rendered && !peek_rendered {
+                        self.tree.clear_trash_bounds();
+                    }
                     div()
                         .id("workspace-body")
                         .relative()
@@ -2044,6 +1896,7 @@ impl Render for Workspace {
                         .size_full()
                         .min_w_0()
                         .min_h_0()
+                        .when(!zen_mode, |row| row.pl(SPACING.inline_tight))
                         .on_drag_move(cx.listener(
                             |app, event: &DragMoveEvent<SidebarResizeDrag>, _, cx| {
                                 let Some(drag) = app.sidebar_drag.as_mut() else {
@@ -2079,9 +1932,6 @@ impl Render for Workspace {
                         .on_drop(cx.listener(|app, _: &SidebarResizeDrag, _, cx| {
                             app.finish_sidebar_drag(cx);
                         }))
-                        .when(!zen_mode, |row| {
-                            row.child(self.render_activity_rail(window, cx))
-                        })
                         .when(sidebar_rendered, |row| {
                             row.child(
                                 div()
@@ -2172,11 +2022,8 @@ impl Render for Workspace {
                                     .absolute()
                                     .top_0()
                                     .bottom(SPACING.inline_tight)
-                                    .left(px(
-                                        RAIL_WIDTH - f32::from(SPACING.inline_tight) + slide,
-                                    ))
-                                    .w(px(sidebar_target_w + f32::from(SPACING.inline_tight)))
-                                    .pl(SPACING.inline_tight)
+                                    .left(px(f32::from(SPACING.inline_tight) + slide))
+                                    .w(px(sidebar_target_w))
                                     .opacity(peek_progress)
                                     .on_hover(cx.listener(|app, hovered, _, cx| {
                                         app.on_sidebar_peek_bridge_hover(*hovered, cx);

@@ -7,7 +7,6 @@ use super::{
 };
 use crate::{
     files::{self, ProjectFile},
-    model::AppSettings,
     theme::color as rgb,
     ui::{
         FolioContextMenuExt, FolioDropdownMenuExt, FolioMenuItem, RADIUS, SharedSelectionIndicator,
@@ -59,6 +58,13 @@ enum NameAction {
     RenameProject(String),
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum SidebarSpaceKind {
+    Project,
+    DefaultSpace,
+    LooseFiles,
+}
+
 /// The file listing comes from disk. Search, selection, drag and trash visibility
 /// are view state, while collapsed folders are captured in the workspace session.
 pub(super) struct FileTree {
@@ -75,6 +81,7 @@ pub(super) struct FileTree {
     focused_folder: Option<String>,
     focused_file: Option<String>,
     selected_files: BTreeSet<String>,
+    space_selection: SharedSelectionIndicator<SidebarSpaceKind>,
     folder_selection: SharedSelectionIndicator<String>,
     file_selection: SharedSelectionIndicator<String>,
     tree_row_bounds: Arc<Mutex<BTreeMap<String, (bool, Bounds<Pixels>)>>>,
@@ -123,6 +130,7 @@ impl FileTree {
             focused_folder: None,
             focused_file: None,
             selected_files: BTreeSet::new(),
+            space_selection: SharedSelectionIndicator::default(),
             folder_selection: SharedSelectionIndicator::default(),
             file_selection: SharedSelectionIndicator::default(),
             tree_row_bounds: Arc::new(Mutex::new(BTreeMap::new())),
@@ -209,6 +217,10 @@ impl FileTree {
 
     pub(super) fn clear_work_area_drop_bounds(&self) {
         *self.work_area_drop_bounds.lock().expect("work area drop bounds") = Default::default();
+    }
+
+    pub(super) fn clear_trash_bounds(&self) {
+        *self.trash_bounds.lock().expect("trash bounds") = None;
     }
 
     pub(super) fn replace_listing(&mut self, files: Vec<ProjectFile>, folders: Vec<String>) {
@@ -1306,385 +1318,6 @@ impl Workspace {
         cx.notify();
     }
 
-    pub(super) fn render_activity_rail(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
-        let dragging_tree_item =
-            cx.has_active_drag() && self.tree.dragging_tree_item.load(Ordering::Relaxed);
-        let sidebar_visible = self.is_sidebar_open();
-        let trash_open = self.trash.is_open();
-        let is_default = !trash_open && self.projects.is_default();
-        let is_loose = !trash_open && self.projects.directory().is_none();
-        let loose_count = if self.projects.directory().is_none() {
-            self.documents.tabs().len()
-        } else {
-            self.projects.loose_tab_count()
-        };
-
-        let palette = self.settings.theme.palette;
-        let muted = gpui_kit::rgb(palette.muted);
-        let text = gpui_kit::rgb(palette.text);
-        let hover_bg = palette.island_shell_hover();
-        let active_bg = palette.island_shell_active();
-        let light_island_lift = !palette.is_dark();
-        let accent = gpui_kit::rgb(palette.accent);
-
-        let rail_btn = |id: &'static str, icon: IconName, active: bool, indicator: bool| {
-            div()
-                .id(id)
-                .relative()
-                .size(px(32.))
-                .rounded(RADIUS.chip)
-                .flex()
-                .items_center()
-                .justify_center()
-                .cursor_pointer()
-                .text_color(if active { text } else { muted })
-                .when(active, |btn| {
-                    btn.bg(active_bg).when(light_island_lift, |btn| {
-                        btn.shadow(vec![
-                            BoxShadow::new(px(0.), px(1.), hsla(0., 0., 0., 0.06))
-                                .blur_radius(px(2.)),
-                        ])
-                    })
-                })
-                .hover(move |s| s.bg(hover_bg).text_color(text))
-                .active(|s| s.bg(rgb(crate::ui::PRESSED_BG)))
-                .when(active && indicator, |btn| {
-                    btn.child(
-                        div()
-                            .absolute()
-                            .left(px(-4.))
-                            .top(px(7.))
-                            .bottom(px(7.))
-                            .w(px(2.5))
-                            .rounded_full()
-                            .bg(accent),
-                    )
-                })
-                .child(crate::ui::icon(icon).size(px(17.)))
-        };
-
-        let sidebar_shortcut =
-            AppSettings::format_key_badge(&self.settings.key_for("toggle_sidebar"));
-        let sidebar_tip = if sidebar_visible && !trash_open {
-            format!(
-                "{} · {sidebar_shortcut}",
-                crate::i18n::workspace::TOOLTIP_TOGGLE_SIDEBAR_CLOSE.get()
-            )
-        } else {
-            format!(
-                "{} · {sidebar_shortcut}",
-                crate::i18n::workspace::TOOLTIP_TOGGLE_SIDEBAR_OPEN.get()
-            )
-        };
-        let open_file_tip = format!(
-            "{} · {}",
-            crate::i18n::workspace::OPEN_FILE.get(),
-            AppSettings::format_key_badge(&self.settings.key_for("open_file"))
-        );
-        let zen_tip = format!(
-            "{} · {}",
-            crate::i18n::right_panel::ACTION_ZEN_MODE.get(),
-            AppSettings::format_key_badge(&self.settings.key_for("toggle_zen"))
-        );
-
-        let toggle_sidebar_btn = rail_btn(
-            "rail-toggle-sidebar",
-            if sidebar_visible {
-                IconName::PanelLeftClose
-            } else {
-                IconName::PanelLeftOpen
-            },
-            sidebar_visible && !trash_open,
-            false,
-        )
-        .tooltip(move |window, cx| {
-            gpui_kit::component::tooltip::Tooltip::new(sidebar_tip.clone()).build(window, cx)
-        })
-        .on_hover(cx.listener(|app, hovered, _, cx| {
-            app.on_sidebar_peek_trigger_hover(*hovered, cx);
-        }))
-        .on_click(cx.listener(|app, _, _, cx| {
-            app.dismiss_sidebar_peek(cx);
-            if app.trash.is_open() {
-                app.trash.dismiss();
-                if !app.settings.sidebar_open {
-                    app.settings.sidebar_open = true;
-                    app.persist_settings(cx);
-                }
-                cx.notify();
-            } else {
-                app.toggle_sidebar(cx);
-            }
-        }));
-
-        let default_space_btn = rail_btn("rail-default-space", IconName::NotebookPen, is_default, true)
-            .tooltip(|window, cx| {
-                gpui_kit::component::tooltip::Tooltip::new(
-                    crate::i18n::workspace::DEFAULT_SPACE.get(),
-                )
-                .build(window, cx)
-            })
-            .on_click(cx.listener(|app, _, window, cx| {
-                app.trash.dismiss();
-                if !app.settings.sidebar_open {
-                    app.settings.sidebar_open = true;
-                    app.persist_settings(cx);
-                }
-                app.switch_to_default(window, cx);
-                cx.notify();
-            }))
-            .folio_context_menu({
-                let app = cx.entity();
-                move |menu, _, _| {
-                    let app = app.clone();
-                    menu.min_w(px(164.)).item(
-                        FolioMenuItem::new(crate::i18n::workspace::MENU_NEW_DEFAULT_MD.get())
-                            .icon(IconName::NotebookPen)
-                            .on_click(move |_, window, cx| {
-                                app.update(cx, |app, cx| {
-                                    app.trash.dismiss();
-                                    if let Err(error) = app.new_default_markdown(window, cx) {
-                                        app.report(error, cx);
-                                    }
-                                });
-                            }),
-                    )
-                }
-            });
-
-        let loose_badge = if loose_count > 9 {
-            "9+".to_owned()
-        } else {
-            loose_count.to_string()
-        };
-        let loose_files_btn = rail_btn("rail-loose-files", IconName::Files, is_loose, true)
-            .when(loose_count > 0, |btn| {
-                btn.child(
-                    div()
-                        .absolute()
-                        .top(px(2.))
-                        .right(px(2.))
-                        .min_w(px(14.))
-                        .h(px(14.))
-                        .px(SPACING.inline_tight)
-                        .rounded_full()
-                        .bg(if is_loose { accent } else { gpui_kit::rgb(palette.border) })
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .text_size(px(10.))
-                        .line_height(relative(1.))
-                        .text_color(if is_loose {
-                            gpui_kit::rgb(palette.on_accent)
-                        } else {
-                            text
-                        })
-                        .child(loose_badge),
-                )
-            })
-            .tooltip(|window, cx| {
-                gpui_kit::component::tooltip::Tooltip::new(
-                    crate::i18n::workspace::LOOSE_FILES.get(),
-                )
-                .build(window, cx)
-            })
-            .on_click(cx.listener(|app, _, window, cx| {
-                app.trash.dismiss();
-                if !app.settings.sidebar_open {
-                    app.settings.sidebar_open = true;
-                    app.persist_settings(cx);
-                }
-                if app.projects.directory().is_none() {
-                    cx.notify();
-                    return;
-                }
-                if app.build.is_busy()
-                    || !app.confirm_drafts(cx, |app, window, cx| {
-                        if let Err(error) = app.select_loose_files(window, cx) {
-                            app.report(error, cx);
-                        }
-                    })
-                {
-                    cx.notify();
-                    return;
-                }
-                if let Err(error) = app.select_loose_files(window, cx) {
-                    app.report(error, cx);
-                }
-            }));
-
-        let open_file_btn = rail_btn("rail-open-file", IconName::FolderOpen, false, false)
-            .tooltip(move |window, cx| {
-                gpui_kit::component::tooltip::Tooltip::new(open_file_tip.clone()).build(window, cx)
-            })
-            .on_click(cx.listener(|app, _, window, cx| {
-                app.open_file_dialog(window, cx);
-            }));
-
-        let zen_btn = rail_btn("rail-zen-mode", IconName::Maximize2, false, false)
-            .tooltip(move |window, cx| {
-                gpui_kit::component::tooltip::Tooltip::new(zen_tip.clone()).build(window, cx)
-            })
-            .on_click(cx.listener(|app, _, window, cx| {
-                app.toggle_zen_mode(window, cx);
-            }));
-
-        let graph_btn = rail_btn("rail-graph-view", IconName::ChartNetwork, self.graph.is_open(), false)
-            .tooltip(|window, cx| {
-                gpui_kit::component::tooltip::Tooltip::new(
-                    crate::i18n::graph::TOOLTIP_OPEN_GRAPH.get(),
-                )
-                .build(window, cx)
-            })
-            .on_click(cx.listener(|app, _, window, cx| {
-                app.toggle_graph(window, cx);
-            }));
-
-        let database_btn = rail_btn("rail-database-view", IconName::Table2, self.database.is_open(), false)
-            .tooltip(|window, cx| {
-                gpui_kit::component::tooltip::Tooltip::new(
-                    crate::i18n::database::TOOLTIP_OPEN_PROJECT_DB.get(),
-                )
-                .build(window, cx)
-            })
-            .on_click(cx.listener(|app, _, window, cx| {
-                app.toggle_project_database(window, cx);
-            }));
-
-        let trash_bounds = self.tree.trash_bounds.clone();
-        let trash_btn = div()
-            .id("trash-entry")
-            .relative()
-            .w(px(32.))
-            .h(px(if dragging_tree_item { 72. } else { 32. }))
-            .rounded(RADIUS.chip)
-            .flex()
-            .items_center()
-            .justify_center()
-            .cursor_pointer()
-            .text_color(if trash_open { text } else { muted })
-            .when(trash_open, |btn| {
-                btn.bg(active_bg).when(light_island_lift, |btn| {
-                    btn.shadow(vec![
-                        BoxShadow::new(px(0.), px(1.), hsla(0., 0., 0., 0.06))
-                            .blur_radius(px(2.)),
-                    ])
-                })
-            })
-            .when(dragging_tree_item, |btn| {
-                btn.bg(rgb(0xf0f4fa))
-                    .border_1()
-                    .border_color(gpui_kit::rgb(palette.accent))
-                    .text_color(accent)
-            })
-            .when(!dragging_tree_item, |btn| {
-                btn.hover(move |s| s.bg(hover_bg).text_color(text))
-            })
-            .drag_over::<crate::terminal::DraggedPaths>(|style, _, _, _| style.bg(rgb(0xdde9f6)))
-            .drag_over::<crate::terminal::DraggedFolder>(|style, _, _, _| style.bg(rgb(0xdde9f6)))
-            .tooltip(|window, cx| {
-                gpui_kit::component::tooltip::Tooltip::new(
-                    crate::i18n::workspace::TRASH_LABEL.get(),
-                )
-                .build(window, cx)
-            })
-            .child(crate::ui::icon(IconName::Trash).size(px(17.)))
-            .child(
-                canvas(
-                    move |area, _, _| {
-                        *trash_bounds.lock().expect("trash bounds") = Some(area);
-                    },
-                    |_, _, _, _| {},
-                )
-                .absolute()
-                .size_full(),
-            )
-            .on_click(cx.listener(|app, _, _, cx| {
-                app.open_trash(cx);
-            }))
-            .on_drop(cx.listener(|app, dragged: &crate::terminal::DraggedPaths, window, cx| {
-                if dragged.1.is_none() {
-                    app.report(crate::i18n::workspace::ERR_LOOSE_FILE_NO_DELETE.get(), cx);
-                    return;
-                }
-                let Some(project) = app.projects.directory() else {
-                    return;
-                };
-                if Some(project.id.as_str()) != dragged.1.as_deref() {
-                    app.report(crate::i18n::workspace::ERR_SOURCE_PROJECT_CHANGED.get(), cx);
-                    return;
-                }
-                let root = project.root_path();
-                let paths: Vec<String> = dragged
-                    .0
-                    .iter()
-                    .filter_map(|path| {
-                        path.strip_prefix(&root)
-                            .ok()
-                            .map(|path| path.to_string_lossy().replace('\\', "/"))
-                    })
-                    .collect();
-                if paths.len() == dragged.0.len() {
-                    app.confirm_trash(paths, None, window, cx);
-                }
-            }))
-            .on_drop(cx.listener(|app, dragged: &crate::terminal::DraggedFolder, window, cx| {
-                if app.projects.directory().is_none_or(|project| project.id != dragged.1) {
-                    app.report(crate::i18n::workspace::ERR_SOURCE_PROJECT_CHANGED.get(), cx);
-                    return;
-                }
-                app.delete_folder(&dragged.0, window, cx);
-            }));
-
-        let prefs_btn = rail_btn("preferences", IconName::Settings, self.show_preferences, false)
-            .tooltip(|window, cx| {
-                gpui_kit::component::tooltip::Tooltip::new(
-                    crate::i18n::workspace::SETTINGS_LABEL.get(),
-                )
-                .build(window, cx)
-            })
-            .on_click(cx.listener(|app, _, window, cx| {
-                app.open_preferences(false, window, cx);
-            }));
-
-        div()
-            .id("activity-rail")
-            .w(px(super::RAIL_WIDTH))
-            .h_full()
-            .flex_shrink_0()
-            .flex()
-            .flex_col()
-            .items_center()
-            .justify_between()
-            .py(SPACING.stack_tight)
-            .bg(palette.island_canvas())
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .items_center()
-                    .gap(SPACING.inline_tight)
-                    .child(toggle_sidebar_btn)
-                    .child(default_space_btn)
-                    .child(loose_files_btn)
-                    .child(graph_btn)
-                    .child(database_btn)
-                    .child(div().w(px(20.)).h(px(1.)).my(SPACING.inline).bg(gpui_kit::rgb(palette.divider)))
-                    .child(open_file_btn)
-                    .child(zen_btn),
-            )
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .items_center()
-                    .gap(SPACING.inline_tight)
-                    .child(trash_btn)
-                    .child(prefs_btn),
-            )
-            .into_any_element()
-    }
-
     pub(super) fn render_sidebar(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         self.tree.drop_hover.borrow_mut().take_if(|target| {
             !cx.has_active_drag() || !self.tree.tree_row_bounds.lock().expect("tree bounds")
@@ -2530,13 +2163,391 @@ impl Workspace {
                 }
             }
         }
-        let space_title: SharedString = if let Some(name) = self.active_project_name() {
-            name.into()
+        let palette = self.settings.theme.palette;
+        let trash_open = self.trash.is_open();
+        let active_space = if self.projects.active_id().is_some() {
+            SidebarSpaceKind::Project
         } else if self.projects.is_default() {
-            crate::i18n::workspace::DEFAULT_SPACE.get().into()
+            SidebarSpaceKind::DefaultSpace
         } else {
-            crate::i18n::workspace::LOOSE_FILES.get().into()
+            SidebarSpaceKind::LooseFiles
         };
+        let loose_count = if self.projects.directory().is_none() {
+            self.documents.tabs().len()
+        } else {
+            self.projects.loose_tab_count()
+        };
+        let text = gpui_kit::rgb(palette.text);
+        let muted = gpui_kit::rgb(palette.muted);
+        let hover_bg = gpui_kit::rgb(palette.hover);
+        let active_bg = gpui_kit::rgb(palette.selection);
+        let accent = gpui_kit::rgb(palette.accent);
+        let on_accent = gpui_kit::rgb(palette.on_accent);
+        let seg_track_bg = if palette.is_dark() {
+            let mut c = gpui_kit::rgb(palette.text);
+            c.a = 0.06;
+            c
+        } else {
+            let mut c = gpui_kit::rgb(palette.text);
+            c.a = 0.045;
+            c
+        };
+        let space_selection = self.tree.space_selection.clone();
+        let mut space_selection_layer = self
+            .tree
+            .space_selection
+            .layer(active_space, palette.paper_surface())
+            .radius(RADIUS.chip)
+            .border(px(1.), palette.paper_border())
+            .enabled(!trash_open);
+        if !palette.is_dark() {
+            space_selection_layer = space_selection_layer.shadow(
+                BoxShadow::new(px(0.), px(1.), hsla(0., 0., 0., 0.06)).blur_radius(px(2.)),
+            );
+        }
+
+        let space_seg_btn = |id: &'static str, kind: SidebarSpaceKind, icon: IconName| {
+            let active = !trash_open && active_space == kind;
+            let space_selection = space_selection.clone();
+            div()
+                .id(id)
+                .relative()
+                .w(px(26.))
+                .h(px(22.))
+                .rounded(RADIUS.chip)
+                .flex()
+                .items_center()
+                .justify_center()
+                .cursor_pointer()
+                .text_color(if active { text } else { muted })
+                .when(active, |btn| btn.child(space_selection.marker()))
+                .when(!active, |btn| {
+                    btn.hover(move |s| s.text_color(text))
+                })
+                .child(crate::ui::icon(icon).size(px(13.5)))
+        };
+
+        let project_seg_tip: SharedString = self
+            .active_project_name()
+            .map(SharedString::from)
+            .unwrap_or_else(|| crate::i18n::workspace::SPACE_PROJECT.get().into());
+        let project_seg = space_seg_btn(
+            "sidebar-space-project",
+            SidebarSpaceKind::Project,
+            IconName::Folder,
+        )
+        .tooltip(move |window, cx| {
+            gpui_kit::component::tooltip::Tooltip::new(project_seg_tip.clone()).build(window, cx)
+        })
+        .on_click(cx.listener(|app, _, window, cx| {
+            app.trash.dismiss();
+            if app.projects.active_id().is_some() {
+                cx.notify();
+                return;
+            }
+            if let Some(recent_id) = app
+                .projects
+                .recent_projects(1)
+                .first()
+                .map(|project| project.id.clone())
+            {
+                app.switch_project(&recent_id, window, cx);
+            } else {
+                app.toggle_project_menu(super::projects::ProjectMenuAnchor::Sidebar, window, cx);
+            }
+        }));
+
+        let default_seg = space_seg_btn(
+            "sidebar-space-default",
+            SidebarSpaceKind::DefaultSpace,
+            IconName::NotebookPen,
+        )
+        .tooltip(|window, cx| {
+            gpui_kit::component::tooltip::Tooltip::new(crate::i18n::workspace::DEFAULT_SPACE.get())
+                .build(window, cx)
+        })
+        .on_click(cx.listener(|app, _, window, cx| {
+            app.trash.dismiss();
+            app.switch_to_default(window, cx);
+            cx.notify();
+        }))
+        .folio_context_menu({
+            let app = cx.entity();
+            move |menu, _, _| {
+                let app = app.clone();
+                menu.min_w(px(164.)).item(
+                    FolioMenuItem::new(crate::i18n::workspace::MENU_NEW_DEFAULT_MD.get())
+                        .icon(IconName::NotebookPen)
+                        .on_click(move |_, window, cx| {
+                            app.update(cx, |app, cx| {
+                                app.trash.dismiss();
+                                if let Err(error) = app.new_default_markdown(window, cx) {
+                                    app.report(error, cx);
+                                }
+                            });
+                        }),
+                )
+            }
+        });
+
+        let loose_badge = if loose_count > 9 {
+            "9+".to_owned()
+        } else {
+            loose_count.to_string()
+        };
+        let is_loose_active = !trash_open && active_space == SidebarSpaceKind::LooseFiles;
+        let loose_seg = space_seg_btn(
+            "sidebar-space-loose",
+            SidebarSpaceKind::LooseFiles,
+            IconName::Files,
+        )
+        .when(loose_count > 0, |btn| {
+            btn.child(
+                div()
+                    .absolute()
+                    .top(px(-2.))
+                    .right(px(-2.))
+                    .min_w(px(13.))
+                    .h(px(13.))
+                    .px(px(3.))
+                    .rounded_full()
+                    .bg(if is_loose_active {
+                        accent
+                    } else {
+                        gpui_kit::rgb(palette.border)
+                    })
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .text_size(px(9.))
+                    .line_height(relative(1.))
+                    .text_color(if is_loose_active { on_accent } else { text })
+                    .child(loose_badge),
+            )
+        })
+        .tooltip(|window, cx| {
+            gpui_kit::component::tooltip::Tooltip::new(crate::i18n::workspace::LOOSE_FILES.get())
+                .build(window, cx)
+        })
+        .on_click(cx.listener(|app, _, window, cx| {
+            app.switch_to_loose_files(window, cx);
+        }));
+
+        let space_switcher_seg = div()
+            .relative()
+            .flex_shrink_0()
+            .flex()
+            .items_center()
+            .p(px(2.))
+            .gap(px(2.))
+            .rounded(RADIUS.control)
+            .bg(seg_track_bg)
+            .child(space_selection_layer)
+            .child(project_seg)
+            .child(default_seg)
+            .child(loose_seg);
+
+        let footer_btn = |id: &'static str, icon: IconName, active: bool| {
+            div()
+                .id(id)
+                .size(px(26.))
+                .rounded(RADIUS.chip)
+                .flex()
+                .items_center()
+                .justify_center()
+                .cursor_pointer()
+                .text_color(if active { text } else { muted })
+                .when(active, |btn| btn.bg(active_bg))
+                .hover(move |s| s.bg(hover_bg).text_color(text))
+                .active(|s| s.bg(rgb(crate::ui::PRESSED_BG)))
+                .child(crate::ui::icon(icon).size(px(15.)))
+        };
+
+        let trash_bounds = self.tree.trash_bounds.clone();
+        let attach_trash_drop = |el: Stateful<Div>| {
+            el.on_drop(cx.listener(
+                |app, dragged: &crate::terminal::DraggedPaths, window, cx| {
+                    if dragged.1.is_none() {
+                        app.report(crate::i18n::workspace::ERR_LOOSE_FILE_NO_DELETE.get(), cx);
+                        return;
+                    }
+                    let Some(project) = app.projects.directory() else {
+                        return;
+                    };
+                    if Some(project.id.as_str()) != dragged.1.as_deref() {
+                        app.report(
+                            crate::i18n::workspace::ERR_SOURCE_PROJECT_CHANGED.get(),
+                            cx,
+                        );
+                        return;
+                    }
+                    let root = project.root_path();
+                    let paths: Vec<String> = dragged
+                        .0
+                        .iter()
+                        .filter_map(|path| {
+                            path.strip_prefix(&root)
+                                .ok()
+                                .map(|path| path.to_string_lossy().replace('\\', "/"))
+                        })
+                        .collect();
+                    if paths.len() == dragged.0.len() {
+                        app.confirm_trash(paths, None, window, cx);
+                    }
+                },
+            ))
+            .on_drop(cx.listener(
+                |app, dragged: &crate::terminal::DraggedFolder, window, cx| {
+                    if app
+                        .projects
+                        .directory()
+                        .is_none_or(|project| project.id != dragged.1)
+                    {
+                        app.report(
+                            crate::i18n::workspace::ERR_SOURCE_PROJECT_CHANGED.get(),
+                            cx,
+                        );
+                        return;
+                    }
+                    app.delete_folder(&dragged.0, window, cx);
+                },
+            ))
+        };
+
+        let sidebar_footer: AnyElement = if dragging_tree_item {
+            let drag_tint = palette.accent_alpha(if palette.is_dark() { 0.16 } else { 0.10 });
+            let drag_over_tint = palette.accent_alpha(if palette.is_dark() { 0.28 } else { 0.18 });
+            div()
+                .flex_shrink_0()
+                .border_t_1()
+                .border_color(gpui_kit::rgb(palette.divider))
+                .px(SPACING.inline)
+                .py(SPACING.inline_tight)
+                .child(
+                    attach_trash_drop(
+                        div()
+                            .id("trash-entry")
+                            .relative()
+                            .w_full()
+                            .h(px(32.))
+                            .rounded(RADIUS.control)
+                            .bg(drag_tint)
+                            .border_1()
+                            .border_color(accent)
+                            .text_color(accent)
+                            .text_xs()
+                            .font_medium()
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .gap(SPACING.inline)
+                            .drag_over::<crate::terminal::DraggedPaths>(move |style, _, _, _| {
+                                style.bg(drag_over_tint)
+                            })
+                            .drag_over::<crate::terminal::DraggedFolder>(move |style, _, _, _| {
+                                style.bg(drag_over_tint)
+                            })
+                            .child(crate::ui::icon(IconName::Trash).size(px(14.)))
+                            .child(crate::i18n::workspace::TRASH_DROP_HINT.get())
+                            .child(
+                                canvas(
+                                    move |area, _, _| {
+                                        *trash_bounds.lock().expect("trash bounds") = Some(area);
+                                    },
+                                    |_, _, _, _| {},
+                                )
+                                .absolute()
+                                .size_full(),
+                            ),
+                    ),
+                )
+                .into_any_element()
+        } else {
+            let graph_btn = footer_btn("sidebar-graph-view", IconName::ChartNetwork, self.graph.is_open())
+                .tooltip(|window, cx| {
+                    gpui_kit::component::tooltip::Tooltip::new(
+                        crate::i18n::graph::TOOLTIP_OPEN_GRAPH.get(),
+                    )
+                    .build(window, cx)
+                })
+                .on_click(cx.listener(|app, _, window, cx| {
+                    app.toggle_graph(window, cx);
+                }));
+            let database_btn = footer_btn("sidebar-database-view", IconName::Table2, self.database.is_open())
+                .tooltip(|window, cx| {
+                    gpui_kit::component::tooltip::Tooltip::new(
+                        crate::i18n::database::TOOLTIP_OPEN_PROJECT_DB.get(),
+                    )
+                    .build(window, cx)
+                })
+                .on_click(cx.listener(|app, _, window, cx| {
+                    app.toggle_project_database(window, cx);
+                }));
+            let trash_btn = attach_trash_drop(
+                footer_btn("trash-entry", IconName::Trash, trash_open)
+                    .relative()
+                    .tooltip(|window, cx| {
+                        gpui_kit::component::tooltip::Tooltip::new(
+                            crate::i18n::workspace::TRASH_LABEL.get(),
+                        )
+                        .build(window, cx)
+                    })
+                    .child(
+                        canvas(
+                            move |area, _, _| {
+                                *trash_bounds.lock().expect("trash bounds") = Some(area);
+                            },
+                            |_, _, _, _| {},
+                        )
+                        .absolute()
+                        .size_full(),
+                    )
+                    .on_click(cx.listener(|app, _, window, cx| {
+                        if app.trash.is_open() {
+                            app.close_trash(window, cx);
+                        } else {
+                            app.open_trash(cx);
+                        }
+                    })),
+            );
+            let prefs_btn = footer_btn("preferences", IconName::Settings, self.show_preferences)
+                .tooltip(|window, cx| {
+                    gpui_kit::component::tooltip::Tooltip::new(
+                        crate::i18n::workspace::SETTINGS_LABEL.get(),
+                    )
+                    .build(window, cx)
+                })
+                .on_click(cx.listener(|app, _, window, cx| {
+                    app.open_preferences(false, window, cx);
+                }));
+            div()
+                .flex_shrink_0()
+                .h(px(34.))
+                .px(SPACING.inset)
+                .border_t_1()
+                .border_color(gpui_kit::rgb(palette.divider))
+                .flex()
+                .items_center()
+                .justify_between()
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(SPACING.inline_tight)
+                        .child(graph_btn)
+                        .child(database_btn),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(SPACING.inline_tight)
+                        .child(trash_btn)
+                        .child(prefs_btn),
+                )
+                .into_any_element()
+        };
+
         // A row inside a folder that is mid-fold is clipped by its drawer, so the
         // pill would float over the neighbours: drop it until the fold settles.
         let inside_moving_fold = |path: &str| {
@@ -2576,15 +2587,21 @@ impl Workspace {
             .text_size(px(self.settings.interface_font_size as f32))
             .child(
                 div()
-                    .px(SPACING.inset_surface)
-                    .pt(SPACING.stack)
+                    .px(SPACING.inset)
+                    .pt(SPACING.stack_tight)
                     .pb(SPACING.inline_tight)
                     .flex_shrink_0()
-                    .text_size(px(13.5))
-                    .font_semibold()
-                    .text_color(rgb(0x37352f))
-                    .text_ellipsis()
-                    .child(space_title),
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap(SPACING.inline_tight)
+                    .min_w_0()
+                    .child(self.render_space_switcher_button(
+                        "sidebar-space-switcher",
+                        super::projects::ProjectMenuAnchor::Sidebar,
+                        cx,
+                    ))
+                    .child(space_switcher_seg),
             )
             .child(
                 div()
@@ -2940,6 +2957,7 @@ impl Workspace {
                 .child(div().absolute().top(px(20.)).bottom(px(20.)).left_0().right_0().child(
                     crate::ui::scrollbar_vertical(&self.tree.file_scroll),
                 )))
+            .child(sidebar_footer)
             .into_any_element()
     }
 }
