@@ -105,11 +105,7 @@ pub(crate) fn render_frontmatter_surface(
                     cx.stop_propagation();
                     click_state.update(cx, |state, cx| {
                         state.focus(window, cx);
-                        if event.click_count >= 2 && !state.is_readonly() {
-                            state.enter_code_preview_source(block, cx);
-                        } else {
-                            state.select_code_preview(block, event.modifiers.shift, cx);
-                        }
+                        state.select_code_preview(block, event.modifiers.shift, cx);
                     });
                 })
                 .child(chart)
