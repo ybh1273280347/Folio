@@ -2658,7 +2658,8 @@ impl RenderOnce for BlockEditor {
                                 .w_full()
                                 .flex()
                                 .justify_center()
-                                .child(rendered)
+                                // Let the flow shrink below the image's intrinsic width.
+                                .child(div().min_w_0().max_w_full().child(rendered))
                                 .into_any_element()
                         } else {
                             rendered
