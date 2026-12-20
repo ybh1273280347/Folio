@@ -65,6 +65,11 @@ enum SidebarSpaceKind {
     LooseFiles,
 }
 
+enum SidebarTarget {
+    Space(SidebarSpaceKind),
+    File(String),
+}
+
 /// The file listing comes from disk. Search, selection, drag and trash visibility
 /// are view state, while collapsed folders are captured in the workspace session.
 pub(super) struct FileTree {
@@ -81,6 +86,7 @@ pub(super) struct FileTree {
     focused_folder: Option<String>,
     focused_file: Option<String>,
     selected_files: BTreeSet<String>,
+    pending_selection: Option<Rc<SidebarTarget>>,
     space_selection: SharedSelectionIndicator<SidebarSpaceKind>,
     folder_selection: SharedSelectionIndicator<String>,
     file_selection: SharedSelectionIndicator<String>,
@@ -130,6 +136,7 @@ impl FileTree {
             focused_folder: None,
             focused_file: None,
             selected_files: BTreeSet::new(),
+            pending_selection: None,
             space_selection: SharedSelectionIndicator::default(),
             folder_selection: SharedSelectionIndicator::default(),
             file_selection: SharedSelectionIndicator::default(),
@@ -242,8 +249,15 @@ impl FileTree {
     }
 
     pub(super) fn reset_selection(&mut self) {
+        self.pending_selection = None;
         self.focused_folder = None;
         self.selected_files.clear();
+    }
+
+    pub(super) fn cancel_pending_selection(&mut self, cx: &mut Context<Workspace>) {
+        if self.pending_selection.take().is_some() {
+            cx.notify();
+        }
     }
 
     pub(super) fn clear_directory(&mut self) {
@@ -1318,7 +1332,53 @@ impl Workspace {
         cx.notify();
     }
 
+    fn queue_sidebar_selection(
+        &mut self,
+        target: SidebarTarget,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        apply: impl FnOnce(&mut Self, &mut Window, &mut Context<Self>) + 'static,
+    ) {
+        self.tree.pending_selection = None;
+        cx.notify();
+        let space = matches!(target, SidebarTarget::Space(_));
+        if space {
+            if self.build.is_busy() {
+                return;
+            }
+            // Let the existing switch handler own the dialog and its retry.
+            self.flush_all_markdown_panes(cx);
+            if self.documents.has_unsaved_drafts() {
+                apply(self, window, cx);
+                return;
+            }
+        }
+        let token = Rc::new(target);
+        self.tree.pending_selection = Some(token.clone());
+        let finish = move |app: &mut Self, window: &mut Window, cx: &mut Context<Self>| {
+            if app.tree.pending_selection.as_ref().is_some_and(|current| Rc::ptr_eq(current, &token)) {
+                app.tree.pending_selection = None;
+                cx.notify();
+                apply(app, window, cx);
+            }
+        };
+        // GPUI runs frame callbacks before draw. Present the highlight first,
+        // then give the sliding indicator a sample after its zero-offset paint.
+        let sliding = space && !cx.reduce_motion();
+        cx.on_next_frame(window, move |_, window, cx| {
+            if sliding {
+                cx.on_next_frame(window, move |_, window, cx| cx.on_next_frame(window, finish));
+            } else {
+                cx.on_next_frame(window, finish);
+            }
+        });
+    }
+
     pub(super) fn render_sidebar(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        let active_path = match self.tree.pending_selection.as_deref() {
+            Some(SidebarTarget::File(path)) => path.as_str(),
+            _ => self.documents.active(),
+        }.to_owned();
         self.tree.drop_hover.borrow_mut().take_if(|target| {
             !cx.has_active_drag() || !self.tree.tree_row_bounds.lock().expect("tree bounds")
                 .get(&target.row).is_some_and(|(_, bounds)| bounds.contains(&window.mouse_position()))
@@ -1462,7 +1522,7 @@ impl Workspace {
                 let row = (|| {
                 if self.projects.directory().is_none() {
                     let key = path.clone();
-                    let active = self.documents.active() == key;
+                    let active = active_path == key;
                     let close = key.clone();
                     let rename_key = key.clone();
                     let rename_name = Path::new(path).file_name().unwrap().to_string_lossy().into_owned();
@@ -1537,13 +1597,15 @@ impl Workspace {
                         .on_click(cx.listener(move |app, event: &ClickEvent, window, cx| {
                             cx.stop_propagation();
                             app.trash.dismiss();
-                            if !app.documents.tabs().contains(&key) {
-                                if let Err(error) = app.open_standalone_file(Path::new(&key), window, cx) {
+                            let key = key.clone();
+                            let focus = event.click_count() >= 2;
+                            app.queue_sidebar_selection(SidebarTarget::File(key.clone()), window, cx, move |app, window, cx| {
+                                if app.documents.tabs().contains(&key) {
+                                    app.select_tab_from_tree(&key, focus, window, cx);
+                                } else if let Err(error) = app.open_standalone_file(Path::new(&key), window, cx) {
                                     app.report(error, cx);
                                 }
-                                return;
-                            }
-                            app.select_tab_from_tree(&key, event.click_count() >= 2, window, cx);
+                            });
                         }))
                         .folio_context_menu(move |menu, _, _| {
                             let app = rename_app.clone();
@@ -1859,7 +1921,7 @@ impl Workspace {
                 let can_split = self.tree.dragging_files_can_split.clone();
                 let work_area_bounds = self.tree.work_area_drop_bounds.clone();
                 let row_bounds = self.tree.tree_row_bounds.clone();
-                let is_active = self.documents.active() == file.path;
+                let is_active = active_path == file.path;
                 let any_selected = !self.tree.selected_files.is_empty();
                 let row_group = SharedString::from(format!("tree-file-{}", file.path));
                 let selected_row_bg = gpui_kit::rgb(drag_palette.accent).opacity(if drag_palette.is_dark() {
@@ -2000,6 +2062,7 @@ impl Workspace {
                         cx.stop_propagation();
                         app.trash.dismiss();
                         if event.modifiers().control {
+                            app.tree.pending_selection = None;
                             if !app.tree.selected_files.remove(&clicked_path) {
                                 app.tree.selected_files.insert(clicked_path.clone());
                             }
@@ -2011,14 +2074,16 @@ impl Workspace {
                         }
                         app.tree.focused_folder = None;
                         app.tree.focused_file = Some(open.path.clone());
-                        if let Err(error) =
-                            app.open_file_with_focus(&open, event.click_count() >= 2, window, cx)
-                        {
-                            app.report(error, cx);
-                        }
-                        if event.click_count() < 2 {
+                        let focus = event.click_count() >= 2;
+                        if !focus {
                             app.tree.file_tree_focus.focus(window, cx);
                         }
+                        let open = open.clone();
+                        app.queue_sidebar_selection(SidebarTarget::File(open.path.clone()), window, cx, move |app, window, cx| {
+                            if let Err(error) = app.open_file_with_focus(&open, focus, window, cx) {
+                                app.report(error, cx);
+                            }
+                        });
                     }))
                     .folio_context_menu(move |menu, _, _| {
                         let reveal = full.clone();
@@ -2188,7 +2253,9 @@ impl Workspace {
         }
         let palette = self.settings.theme.palette;
         let trash_open = self.trash.is_open();
-        let active_space = if self.projects.active_id().is_some() {
+        let active_space = if let Some(SidebarTarget::Space(kind)) = self.tree.pending_selection.as_deref() {
+            *kind
+        } else if self.projects.active_id().is_some() {
             SidebarSpaceKind::Project
         } else if self.projects.is_default() {
             SidebarSpaceKind::DefaultSpace
@@ -2264,6 +2331,7 @@ impl Workspace {
         })
         .on_click(cx.listener(|app, _, window, cx| {
             app.trash.dismiss();
+            app.tree.pending_selection = None;
             if app.projects.active_id().is_some() {
                 cx.notify();
                 return;
@@ -2274,7 +2342,11 @@ impl Workspace {
                 .first()
                 .map(|project| project.id.clone())
             {
-                app.switch_project(&recent_id, window, cx);
+                app.queue_sidebar_selection(SidebarTarget::Space(SidebarSpaceKind::Project), window, cx, move |app, window, cx| {
+                    if app.projects.registered().iter().any(|project| project.id == recent_id) {
+                        app.switch_project(&recent_id, window, cx);
+                    }
+                });
             } else {
                 app.toggle_project_menu(window, cx);
             }
@@ -2291,8 +2363,12 @@ impl Workspace {
         })
         .on_click(cx.listener(|app, _, window, cx| {
             app.trash.dismiss();
-            app.switch_to_default(window, cx);
-            cx.notify();
+            if app.projects.is_default() {
+                app.tree.pending_selection = None;
+                cx.notify();
+                return;
+            }
+            app.queue_sidebar_selection(SidebarTarget::Space(SidebarSpaceKind::DefaultSpace), window, cx, Self::switch_to_default);
         }))
         .folio_context_menu({
             let app = cx.entity();
@@ -2353,7 +2429,13 @@ impl Workspace {
                 .build(window, cx)
         })
         .on_click(cx.listener(|app, _, window, cx| {
-            app.switch_to_loose_files(window, cx);
+            app.trash.dismiss();
+            if app.projects.directory().is_none() {
+                app.tree.pending_selection = None;
+                cx.notify();
+                return;
+            }
+            app.queue_sidebar_selection(SidebarTarget::Space(SidebarSpaceKind::LooseFiles), window, cx, Self::switch_to_loose_files);
         }));
 
         let space_switcher_seg = div()
@@ -2553,7 +2635,6 @@ impl Workspace {
                 .animated(false)
                 .enabled(enabled)
         });
-        let active_path = self.documents.active().to_owned();
         let file_pill = (!active_path.is_empty()).then(|| {
             let enabled = !inside_moving_fold(&active_path);
             self.tree

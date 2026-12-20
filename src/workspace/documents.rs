@@ -1095,6 +1095,7 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> io::Result<()> {
+        self.tree.cancel_pending_selection(cx);
         self.trash.dismiss();
         self.graph.dismiss();
         self.database.dismiss();
@@ -1993,6 +1994,7 @@ impl Workspace {
     }
 
     pub(super) fn activate_tab(&mut self, path: &str, window: &mut Window, cx: &mut Context<Self>) {
+        self.tree.cancel_pending_selection(cx);
         if self.documents.active == path
             && !self.trash.is_open()
             && !self.graph.is_open()
@@ -2064,6 +2066,7 @@ impl Workspace {
     }
 
     pub(super) fn close_tab(&mut self, path: &str, window: &mut Window, cx: &mut Context<Self>) {
+        self.tree.cancel_pending_selection(cx);
         self.close_document_pane(path, PaneRole::Tab, window, cx);
     }
 
