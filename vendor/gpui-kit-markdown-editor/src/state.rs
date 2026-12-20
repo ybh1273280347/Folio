@@ -584,19 +584,32 @@ struct Marked {
     range: Range<usize>,
 }
 
+/// Optional viewport scroll glide synchronized with a fold animation
+/// (e.g. collapsing a tall code block from its bottom button while its header
+/// is scrolled above the viewport).
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct FoldScrollAnchor {
+    pub(crate) start_y: Pixels,
+    pub(crate) target_y: Pixels,
+    pub(crate) start_progress: f32,
+}
+
 /// View-only disclosure motion. Each toggle starts from the sampled height fraction.
 pub(crate) struct FoldMotion {
     from: f32,
     started_at: Instant,
+    duration: Duration,
+    pub(crate) scroll_anchor: Option<FoldScrollAnchor>,
 }
 
 impl FoldMotion {
     pub(crate) const DURATION: Duration = Duration::from_millis(160);
+    pub(crate) const SCROLL_ANCHOR_DURATION: Duration = Duration::from_millis(200);
 
     /// `None` means layout should use the natural open or closed height.
     pub(crate) fn progress(&self, open: bool, now: Instant) -> Option<f32> {
         let t = now.saturating_duration_since(self.started_at).as_secs_f32()
-            / Self::DURATION.as_secs_f32();
+            / self.duration.as_secs_f32();
         (t < 1.0).then(|| {
             let target = if open { 1.0 } else { 0.0 };
             self.from + (target - self.from) * gpui_kit::base::animation::ease_in_out_cubic(t)
@@ -651,6 +664,10 @@ pub struct BlockEditorState {
     pub(crate) list_indent_motion: Option<ListIndentMotion>,
     /// Natural body heights, shared with the block surface's prepaint callback.
     pub(crate) fold_body_heights: Arc<std::sync::Mutex<std::collections::HashMap<BlockId, Pixels>>>,
+    /// Collapsed floor heights for blocks that retain a visible header row (e.g. tables).
+    pub(crate) fold_collapsed_heights: Arc<std::sync::Mutex<std::collections::HashMap<BlockId, Pixels>>>,
+    /// Set on frames where a fold animation is actively driving the viewport scroll offset.
+    pub(crate) fold_scroll_anchor_active: std::cell::Cell<bool>,
     pub(crate) content_folding: bool,
     /// The accessible value (document text), cached per revision (D8).
     pub(crate) a11y_value: RefCell<Option<(u64, SharedString)>>,
@@ -854,6 +871,8 @@ impl BlockEditorState {
             fold_motion: Default::default(),
             list_indent_motion: None,
             fold_body_heights: Default::default(),
+            fold_collapsed_heights: Default::default(),
+            fold_scroll_anchor_active: std::cell::Cell::new(false),
             content_folding: false,
             a11y_value: RefCell::default(),
             a11y_leaves: RefCell::default(),
@@ -1334,6 +1353,8 @@ impl BlockEditorState {
         self.fold_open.clear();
         self.fold_motion.clear();
         self.fold_body_heights.lock().expect("fold body heights").clear();
+        self.fold_collapsed_heights.lock().expect("fold collapsed heights").clear();
+        self.fold_scroll_anchor_active.set(false);
         self.reveal_selection_folds();
         self.projection.invalidate();
         self.search_cache.get_mut().take();
@@ -1362,6 +1383,8 @@ impl BlockEditorState {
         self.fold_open.clear();
         self.fold_motion.clear();
         self.fold_body_heights.lock().expect("fold body heights").clear();
+        self.fold_collapsed_heights.lock().expect("fold collapsed heights").clear();
+        self.fold_scroll_anchor_active.set(false);
         self.reveal_selection_folds();
         self.projection.invalidate();
         self.search_cache.get_mut().take();
@@ -1382,6 +1405,8 @@ impl BlockEditorState {
         self.fold_open.clear();
         self.fold_motion.clear();
         self.fold_body_heights.lock().expect("fold body heights").clear();
+        self.fold_collapsed_heights.lock().expect("fold collapsed heights").clear();
+        self.fold_scroll_anchor_active.set(false);
         self.reveal_selection_folds();
         self.marked = None;
         self.composition_open = false;
@@ -1437,6 +1462,8 @@ impl BlockEditorState {
         self.fold_open.clear();
         self.fold_motion.clear();
         self.fold_body_heights.lock().expect("fold body heights").clear();
+        self.fold_collapsed_heights.lock().expect("fold collapsed heights").clear();
+        self.fold_scroll_anchor_active.set(false);
         self.reveal_selection_folds();
         self.marked = None;
         self.composition_open = false;
@@ -3589,12 +3616,8 @@ impl BlockEditorState {
                 self.reveal.set(false);
             }
         }
-        if !cx.reduce_motion() && self.model.doc.children(fold).len() > 1 {
-            let now = cx.background_executor().now();
-            let from = self.fold_motion.get(&fold)
-                .and_then(|motion| motion.progress(open, now))
-                .unwrap_or(if open { 1.0 } else { 0.0 });
-            self.fold_motion.insert(fold, FoldMotion { from, started_at: now });
+        if self.model.doc.children(fold).len() > 1 {
+            self.start_fold_motion(fold, open, None, cx);
         } else {
             self.fold_motion.remove(&fold);
         }
@@ -3603,7 +3626,90 @@ impl BlockEditorState {
         cx.notify();
     }
 
+    fn start_fold_motion(
+        &mut self,
+        block: BlockId,
+        was_open: bool,
+        scroll_anchor: Option<FoldScrollAnchor>,
+        cx: &App,
+    ) {
+        if !cx.reduce_motion() {
+            let now = cx.background_executor().now();
+            let from = self.fold_motion.get(&block)
+                .and_then(|motion| motion.progress(was_open, now))
+                .unwrap_or(if was_open { 1.0 } else { 0.0 });
+            let scroll_anchor = scroll_anchor.map(|mut anchor| {
+                anchor.start_progress = from;
+                anchor
+            });
+            let duration = if scroll_anchor.is_some() {
+                FoldMotion::SCROLL_ANCHOR_DURATION
+            } else {
+                FoldMotion::DURATION
+            };
+            self.fold_motion.insert(
+                block,
+                FoldMotion {
+                    from,
+                    started_at: now,
+                    duration,
+                    scroll_anchor,
+                },
+            );
+        } else {
+            self.fold_motion.remove(&block);
+        }
+    }
+
+    fn clear_fold_scroll_anchors(&mut self) {
+        for motion in self.fold_motion.values_mut() {
+            motion.scroll_anchor = None;
+        }
+        self.fold_scroll_anchor_active.set(false);
+    }
+
     pub(crate) fn toggle_content_fold(&mut self, block: BlockId, cx: &mut Context<Self>) {
+        self.toggle_content_fold_with_anchor(block, None, cx);
+    }
+
+    pub(crate) fn collapse_code_from_bottom(
+        &mut self,
+        block: BlockId,
+        measured_top: Pixels,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.is_fold_open(block) {
+            return;
+        }
+        let mut scroll_anchor = None;
+        if let Some(scroll) = self.scroll_handle()
+            && measured_top < scroll.bounds().top()
+        {
+            self.scroll_glide.borrow_mut().cancel();
+            self.reveal.set(false);
+            self.navigation_jump.set(None);
+            let offset = scroll.offset();
+            let delta = scroll.bounds().top() - measured_top;
+            let target_y = (offset.y + delta).min(px(0.));
+            if cx.reduce_motion() {
+                scroll.set_offset(point(offset.x, target_y));
+            } else if (target_y - offset.y).abs() > px(0.5) {
+                scroll_anchor = Some(FoldScrollAnchor {
+                    start_y: offset.y,
+                    target_y,
+                    start_progress: 1.0,
+                });
+            }
+        }
+        self.toggle_content_fold_with_anchor(block, scroll_anchor, cx);
+    }
+
+    fn toggle_content_fold_with_anchor(
+        &mut self,
+        block: BlockId,
+        scroll_anchor: Option<FoldScrollAnchor>,
+        cx: &mut Context<Self>,
+    ) {
         let open = self.is_fold_open(block);
         if open && self.head_anchor().is_some_and(|(anchor, head)| {
             self.content_fold_for_leaf(anchor.block) == Some(block)
@@ -3619,6 +3725,37 @@ impl BlockEditorState {
         }
         if open && self.table_menu.as_ref().is_some_and(|menu| menu.table == block) {
             self.table_menu = None;
+        }
+        let animate_kind = match self.model.doc.kind(block) {
+            Some(super::kind::BlockKindData::CodeBlock { .. }) => true,
+            Some(super::kind::BlockKindData::Table { .. }) => {
+                if open
+                    && let Some(grid) = self.frame.borrow().grids.iter().find(|g| g.table == block)
+                    && let Some(&(_, row0_bottom)) = grid.rows.first()
+                {
+                    let removed_h = (grid.bounds.bottom() - row0_bottom).max(px(0.));
+                    let natural_h = self
+                        .fold_body_heights
+                        .lock()
+                        .expect("fold body heights")
+                        .get(&block)
+                        .copied();
+                    let header_h = natural_h
+                        .map(|natural| (natural - removed_h).max(px(1.)))
+                        .unwrap_or_else(|| (row0_bottom - grid.bounds.top() + px(1.)).max(px(1.)));
+                    self.fold_collapsed_heights
+                        .lock()
+                        .expect("fold collapsed heights")
+                        .insert(block, header_h);
+                }
+                self.model.doc.children(block).len() > 1
+            }
+            _ => false,
+        };
+        if animate_kind {
+            self.start_fold_motion(block, open, scroll_anchor, cx);
+        } else {
+            self.fold_motion.remove(&block);
         }
         self.fold_open.insert(block, !open);
         self.invalidate_fold_height(&self.model.doc.path(block));
@@ -3644,6 +3781,7 @@ impl BlockEditorState {
             return false;
         };
         self.fold_open.insert(block, true);
+        self.fold_motion.remove(&block);
         self.invalidate_fold_height(&self.model.doc.path(block));
         true
     }
@@ -3751,7 +3889,7 @@ impl BlockEditorState {
     /// Cancels any active navigation/follow glide so wheel input takes over
     /// instantaneously on the current frame.
     pub fn instant_wheel_scroll(&mut self, delta_y: Pixels, cx: &mut Context<Self>) -> bool {
-        let Some(handle) = self.scroll_handle.as_ref() else {
+        let Some(handle) = self.scroll_handle.clone() else {
             return false;
         };
         let max_y = f32::from(handle.max_offset().y).max(0.0);
@@ -3762,6 +3900,7 @@ impl BlockEditorState {
         let current_y = f32::from(offset.y);
         let next_y = (current_y + f32::from(delta_y)).clamp(-max_y, 0.0);
         self.scroll_glide.borrow_mut().cancel();
+        self.clear_fold_scroll_anchors();
         self.reveal.set(false);
         self.navigation_jump.set(None);
         if (next_y - current_y).abs() <= 0.05 {
@@ -3782,6 +3921,7 @@ impl BlockEditorState {
             return false;
         }
         let current_y = f32::from(handle.offset().y);
+        self.clear_fold_scroll_anchors();
         self.reveal.set(false);
         self.navigation_jump.set(None);
         self.scroll_glide.borrow_mut().wheel(
@@ -3811,6 +3951,7 @@ impl BlockEditorState {
     /// Cancel any active smooth scroll glide (e.g., when precision touchpad or scrollbar takes over).
     pub fn cancel_smooth_scroll(&mut self) {
         self.scroll_glide.borrow_mut().cancel();
+        self.clear_fold_scroll_anchors();
     }
 
     pub(crate) fn show_caret(&self, window: &Window, cx: &App) -> bool {

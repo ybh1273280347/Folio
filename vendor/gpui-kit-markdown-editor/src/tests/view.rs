@@ -5193,3 +5193,131 @@ fn table_copy_controls_stay_clickable_when_hovered(cx: &mut TestAppContext) {
     let copied = cx.read_from_clipboard().and_then(|c| c.text());
     assert_eq!(copied.as_deref(), Some("| x | y |\n| --- | --- |\n| 1 | 2 |"));
 }
+
+#[gpui::test]
+fn code_block_fold_animates_and_switches_instantly_with_reduced_motion(cx: &mut TestAppContext) {
+    cx.update(crate::init_for_tests);
+    let input = "```rust\nline 1\nline 2\nline 3\nline 4\nline 5\nline 6\n```\n\nFollowing block";
+    let (editor, cx) = cx.add_window_view(|window, cx| {
+        BlockEditorState::new(window, cx)
+            .with_content_folding()
+            .with_source(input)
+    });
+    draw(cx);
+
+    let duration = crate::state::FoldMotion::DURATION;
+    let code = editor.read_with(cx, |e, _| e.model.doc.children(e.model.doc.root)[0]);
+    let open_y = leaf_point(&editor, cx, 1, 0).y;
+
+    // Collapse animates smoothly from open_y toward closed_y.
+    editor.update(cx, |e, cx| e.toggle_content_fold(code, cx));
+    draw(cx);
+    let start_y = leaf_point(&editor, cx, 1, 0).y;
+    assert!((start_y - open_y).abs() <= px(2.));
+
+    cx.executor().advance_clock(duration / 2);
+    draw(cx);
+    let mid_y = leaf_point(&editor, cx, 1, 0).y;
+    assert!(mid_y < open_y, "expected mid_y ({mid_y:?}) < open_y ({open_y:?})");
+
+    cx.executor().advance_clock(duration);
+    draw(cx);
+    let closed_y = leaf_point(&editor, cx, 1, 0).y;
+    assert!(closed_y < mid_y, "expected closed_y ({closed_y:?}) < mid_y ({mid_y:?})");
+
+    // Reduced motion switches instantly without intermediate frames.
+    cx.update(|_, cx| cx.set_reduce_motion(true));
+    editor.update(cx, |e, cx| e.toggle_content_fold(code, cx));
+    draw(cx);
+    assert!((leaf_point(&editor, cx, 1, 0).y - open_y).abs() <= px(2.));
+    assert_eq!(source(&editor, cx), input);
+}
+
+#[gpui::test]
+fn code_block_bottom_collapse_glides_scroll_with_fold_motion(cx: &mut TestAppContext) {
+    cx.update(crate::init_for_tests);
+    let mut lines = String::from("```rust\n");
+    for i in 0..40 {
+        lines.push_str(&format!("let line_{i} = {i};\n"));
+    }
+    lines.push_str("```\n\nFollowing paragraph");
+    let scroll = ScrollHandle::new();
+    let scroll_for_view = scroll.clone();
+    let (editor, cx) = cx.add_window_view(|window, cx| {
+        let mut state = BlockEditorState::new(window, cx)
+            .with_content_folding()
+            .with_source(&lines);
+        state.set_scroll_handle(scroll_for_view);
+        state
+    });
+    draw(cx);
+
+    // Scroll down so the code block top sits above the viewport.
+    let start_offset_y = px(-300.);
+    scroll.set_offset(point(px(0.), start_offset_y));
+    draw(cx);
+
+    let code = editor.read_with(cx, |e, _| e.model.doc.children(e.model.doc.root)[0]);
+    let duration = crate::state::FoldMotion::SCROLL_ANCHOR_DURATION;
+    let viewport_top = scroll.bounds().top();
+    let measured_top = viewport_top - px(260.);
+
+    editor.update(cx, |e, cx| e.collapse_code_from_bottom(code, measured_top, cx));
+    draw(cx);
+    // Frame 1 stays near the starting scroll offset instead of teleporting.
+    assert!((scroll.offset().y - start_offset_y).abs() <= px(2.));
+
+    cx.executor().advance_clock(duration / 2);
+    draw(cx);
+    let mid_offset_y = scroll.offset().y;
+    assert!(
+        mid_offset_y > start_offset_y && mid_offset_y < px(-40.),
+        "expected mid scroll offset between start and target, got {mid_offset_y:?}"
+    );
+
+    cx.executor().advance_clock(duration);
+    draw(cx);
+    let final_offset_y = scroll.offset().y;
+    assert!(
+        final_offset_y > mid_offset_y,
+        "expected final scroll offset ({final_offset_y:?}) > mid ({mid_offset_y:?})"
+    );
+}
+
+#[gpui::test]
+fn table_fold_animates_to_header_height_and_respects_reduced_motion(cx: &mut TestAppContext) {
+    cx.update(crate::init_for_tests);
+    let input = "| a | b |\n| --- | --- |\n| 1 | 2 |\n| 3 | 4 |\n| 5 | 6 |\n\nFollowing block";
+    let (editor, cx) = cx.add_window_view(|window, cx| {
+        BlockEditorState::new(window, cx)
+            .with_content_folding()
+            .with_source(input)
+    });
+    draw(cx);
+
+    let duration = crate::state::FoldMotion::DURATION;
+    let table = editor.read_with(cx, |e, _| e.model.doc.children(e.model.doc.root)[0]);
+    let last_leaf = editor.read_with(cx, |e, _| e.model.doc.leaves().len() - 1);
+    let open_y = leaf_point(&editor, cx, last_leaf, 0).y;
+
+    editor.update(cx, |e, cx| e.toggle_content_fold(table, cx));
+    draw(cx);
+    let start_y = leaf_point(&editor, cx, last_leaf, 0).y;
+    assert!((start_y - open_y).abs() <= px(2.));
+
+    cx.executor().advance_clock(duration / 2);
+    draw(cx);
+    let mid_y = leaf_point(&editor, cx, last_leaf, 0).y;
+    assert!(mid_y < open_y, "expected mid_y ({mid_y:?}) < open_y ({open_y:?})");
+
+    cx.executor().advance_clock(duration);
+    draw(cx);
+    let closed_y = leaf_point(&editor, cx, last_leaf, 0).y;
+    assert!(closed_y < mid_y, "expected closed_y ({closed_y:?}) < mid_y ({mid_y:?})");
+
+    cx.update(|_, cx| cx.set_reduce_motion(true));
+    editor.update(cx, |e, cx| e.toggle_content_fold(table, cx));
+    draw(cx);
+    assert!((leaf_point(&editor, cx, last_leaf, 0).y - open_y).abs() <= px(2.));
+    assert_eq!(source(&editor, cx), input);
+}

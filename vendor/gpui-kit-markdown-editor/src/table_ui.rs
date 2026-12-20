@@ -1347,6 +1347,7 @@ pub(crate) fn controls(
                 state,
                 table,
                 "表格",
+                window,
                 cx,
                 px(18.),
                 px(12.),

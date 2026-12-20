@@ -331,17 +331,159 @@ fn noop_surface() -> BlockNode {
     }
 }
 
+pub(crate) fn fold_chevron_icon(
+    id: ElementId,
+    open: bool,
+    size: Pixels,
+    color: Option<Hsla>,
+    interactive: bool,
+    window: &mut Window,
+    cx: &mut App,
+) -> Icon {
+    let progress = if interactive {
+        gpui_kit::base::transition_with_status(
+            id,
+            if open { 1.0_f32 } else { 0.0_f32 },
+            gpui_kit::base::Transition::new(FoldMotion::DURATION)
+                .ease(gpui_kit::base::animation::ease_out_cubic),
+            window,
+            cx,
+        )
+        .value
+        .clamp(0.0, 1.0)
+    } else if open {
+        1.0
+    } else {
+        0.0
+    };
+    let icon = Icon::new(IconName::ChevronRight)
+        .size(size)
+        .rotate(gpui::radians(progress * std::f32::consts::FRAC_PI_2));
+    if let Some(color) = color {
+        icon.text_color(color)
+    } else {
+        icon
+    }
+}
+
+fn fold_body_container(
+    id: BlockId,
+    progress: Option<f32>,
+    collapsed_height: Pixels,
+    fade: bool,
+    heights: Arc<std::sync::Mutex<HashMap<BlockId, Pixels>>>,
+    body_bounds: AtomBounds,
+) -> gpui::Div {
+    let height = progress.map(|progress| {
+        let natural = heights
+            .lock()
+            .expect("fold body heights")
+            .get(&id)
+            .copied()
+            .unwrap_or(collapsed_height);
+        let floor = collapsed_height.min(natural);
+        floor + (natural - floor) * progress
+    });
+    // The inner surface keeps its natural layout even at a zero-height clip.
+    // Measuring it also picks up rewraps and changes to nested folds.
+    div()
+        .w_full()
+        .flex()
+        .flex_col()
+        .when_some(height, |body, height| {
+            let body = body.h(height).overflow_hidden();
+            if fade {
+                let fraction = progress.unwrap_or(1.0);
+                body.opacity(0.25 + 0.75 * fraction)
+            } else {
+                body
+            }
+        })
+        .on_children_prepainted(move |children, window, _| {
+            let natural = children[0];
+            heights
+                .lock()
+                .expect("fold body heights")
+                .insert(id, natural.size.height);
+            if let Some(height) = height {
+                let mut bounds = natural;
+                bounds.size.height = height;
+                let bounds = bounds.intersect(&window.content_mask().bounds);
+                body_bounds
+                    .lock()
+                    .expect("moving fold bounds")
+                    .insert(id, bounds);
+                // Insert after the children so their native handlers cannot
+                // receive clicks through the viewport. Keep document scrolling.
+                if bounds.size.height > Pixels::ZERO {
+                    window.insert_hitbox(bounds, HitboxBehavior::BlockMouseExceptScroll);
+                }
+            }
+        })
+}
+
+fn wrap_table_fold_body(
+    table: AnyElement,
+    table_id: BlockId,
+    state: &BlockEditorState,
+    folds: &FoldProgress,
+    fold_body_bounds: &AtomBounds,
+) -> AnyElement {
+    if !state.content_folding || state.model.doc.children(table_id).len() <= 1 {
+        return table;
+    }
+    let progress = folds.get(&table_id).copied().flatten();
+    if fold_body_visible(state, table_id, folds) {
+        let collapsed_h = state
+            .fold_collapsed_heights
+            .lock()
+            .expect("fold collapsed heights")
+            .get(&table_id)
+            .copied()
+            .unwrap_or(px(38.));
+        fold_body_container(
+            table_id,
+            progress,
+            collapsed_h,
+            false,
+            state.fold_body_heights.clone(),
+            fold_body_bounds.clone(),
+        )
+        .child(div().w_full().flex_shrink_0().child(table))
+        .into_any_element()
+    } else {
+        let collapsed_heights = state.fold_collapsed_heights.clone();
+        div()
+            .w_full()
+            .child(table)
+            .on_children_prepainted(move |children, _, _| {
+                if let Some(first) = children.first() {
+                    collapsed_heights
+                        .lock()
+                        .expect("fold collapsed heights")
+                        .insert(table_id, first.size.height);
+                }
+            })
+            .into_any_element()
+    }
+}
+
 pub(crate) fn content_fold_button(
-    state: &Entity<BlockEditorState>, block: BlockId, label: &'static str, cx: &App,
+    state: &Entity<BlockEditorState>,
+    block: BlockId,
+    label: &'static str,
+    window: &mut Window,
+    cx: &mut App,
 ) -> Button {
-    content_fold_button_sized(state, block, label, cx, px(28.), px(14.))
+    content_fold_button_sized(state, block, label, window, cx, px(28.), px(14.))
 }
 
 pub(crate) fn content_fold_button_sized(
     state: &Entity<BlockEditorState>,
     block: BlockId,
     label: &'static str,
-    cx: &App,
+    window: &mut Window,
+    cx: &mut App,
     size: Pixels,
     icon_size: Pixels,
 ) -> Button {
@@ -349,8 +491,15 @@ pub(crate) fn content_fold_button_sized(
     let state = state.clone();
     Button::new(("content-fold", block.as_u64() as usize))
         .ghost().compact().w(size).h(size)
-        .icon(Icon::new(if open { IconName::ChevronDown } else { IconName::ChevronRight })
-            .w(icon_size).h(icon_size))
+        .icon(fold_chevron_icon(
+            ElementId::from(("editor-content-fold-chevron", block.as_u64() as usize)),
+            open,
+            icon_size,
+            None,
+            true,
+            window,
+            cx,
+        ))
         .tooltip(format!("{}{label}", if open { "折叠" } else { "展开" }))
         .on_click(move |_, _, cx| {
             state.update(cx, |state, cx| state.toggle_content_fold(block, cx));
@@ -464,42 +613,58 @@ fn with_live_surfaces<'a>(
             .as_deref()
             .and_then(|language| state.code_preview_registration(language));
         let open = force_preview || state.is_fold_open(id);
+        let body_visible = force_preview || live.is_none_or(|live| fold_body_visible(state, id, live.folds));
         let mut inline_chart = None;
-        if open && let Some(registration) = preview {
+        if let Some(registration) = preview {
             let display = if force_preview {
-                code_preview::Display::Document
+                Some(code_preview::Display::Document)
             } else if !registration.hide_source && state.code_preview_source() == Some(id) {
-                code_preview::Display::Inline
+                body_visible.then_some(code_preview::Display::Inline)
             } else {
-                code_preview::Display::Block
+                open.then_some(code_preview::Display::Block)
             };
-            let chart = BlockNode::Custom {
-                node: code_preview::node(
-                    editor.clone(),
-                    id,
-                    doc.block_revision(id),
-                    code.clone(),
-                    registration.label,
-                    registration.show_toolbar,
-                    registration.hide_source,
-                    registration.renderer,
-                    live.filter(|_| display == code_preview::Display::Block)
-                        .map(|live| live.code_previews.clone()),
-                    display,
-                ),
-                state: BlockState::default(),
-            };
-            if display != code_preview::Display::Inline {
-                return Cow::Owned(chart);
+            if let Some(display) = display {
+                let chart = BlockNode::Custom {
+                    node: code_preview::node(
+                        editor.clone(),
+                        id,
+                        doc.block_revision(id),
+                        code.clone(),
+                        registration.label,
+                        registration.show_toolbar,
+                        registration.hide_source,
+                        registration.renderer,
+                        live.filter(|_| display == code_preview::Display::Block)
+                            .map(|live| live.code_previews.clone()),
+                        display,
+                    ),
+                    state: BlockState::default(),
+                };
+                if display != code_preview::Display::Inline {
+                    return Cow::Owned(chart);
+                }
+                inline_chart = Some(chart);
             }
-            inline_chart = Some(chart);
         }
         if !force_preview {
-            let source = if open { node.clone() } else { noop_surface() };
+            let child = if body_visible {
+                let body_children: Vec<_> = std::iter::once(node.clone()).chain(inline_chart).collect();
+                BlockNode::Surface {
+                    name: format!("editor-code-body-{}", id.as_u64()).into(),
+                    children: vec![BlockNode::Surface {
+                        name: "editor-fold-natural-body".into(),
+                        children: body_children,
+                        span: None,
+                    }],
+                    span: None,
+                }
+            } else {
+                noop_surface()
+            };
             return Cow::Owned(BlockNode::Surface {
                 name: format!("editor-code-source-{}", id.as_u64()).into(),
                 // An empty surface would skip its header in the shared renderer.
-                children: std::iter::once(source).chain(inline_chart).collect(),
+                children: vec![child],
                 span: None,
             });
         }
@@ -508,7 +673,8 @@ fn with_live_surfaces<'a>(
         && doc.children(id).len() > 1
     {
         // Retain the real first row and its cell keys, so the header stays editable.
-        let visible = if state.is_fold_open(id) {
+        let body_visible = live.is_none_or(|live| fold_body_visible(state, id, live.folds));
+        let visible = if body_visible {
             node.clone()
         } else {
             BlockNode::Table(Table::new(
@@ -522,9 +688,26 @@ fn with_live_surfaces<'a>(
         if direct_editor_table {
             return Cow::Owned(visible);
         }
+        let body = if body_visible {
+            BlockNode::Surface {
+                name: format!("editor-table-body-{}", id.as_u64()).into(),
+                children: vec![BlockNode::Surface {
+                    name: "editor-fold-natural-body".into(),
+                    children: vec![visible],
+                    span: None,
+                }],
+                span: None,
+            }
+        } else {
+            BlockNode::Surface {
+                name: format!("editor-table-collapsed-{}", id.as_u64()).into(),
+                children: vec![visible],
+                span: None,
+            }
+        };
         return Cow::Owned(BlockNode::Surface {
             name: format!("editor-table-{}", id.as_u64()).into(),
-            children: vec![visible],
+            children: vec![body],
             span: None,
         });
     }
@@ -642,26 +825,15 @@ fn register_fold_surfaces(
         }).map(|progress| paragraph_gap * (progress - 1.0));
 
         let fold_chevron = move |color: Hsla, window: &mut Window, cx: &mut App| {
-            let progress = if interactive {
-                gpui_kit::base::transition_with_status(
-                    ElementId::from(("editor-fold-chevron", id.as_u64() as usize)),
-                    if open { 1.0_f32 } else { 0.0_f32 },
-                    gpui_kit::base::Transition::new(FoldMotion::DURATION)
-                        .ease(gpui_kit::base::animation::ease_out_cubic),
-                    window,
-                    cx,
-                )
-                .value
-                .clamp(0.0, 1.0)
-            } else if open {
-                1.0
-            } else {
-                0.0
-            };
-            Icon::new(IconName::ChevronRight)
-                .size(px(13.))
-                .text_color(color)
-                .rotate(gpui::radians(progress * std::f32::consts::FRAC_PI_2))
+            fold_chevron_icon(
+                ElementId::from(("editor-fold-chevron", id.as_u64() as usize)),
+                open,
+                px(13.),
+                Some(color),
+                interactive,
+                window,
+                cx,
+            )
         };
 
         if let Some((_, body_bounds, _)) = live
@@ -672,36 +844,14 @@ fn register_fold_surfaces(
             *extensions = std::mem::take(extensions).block_surface(
                 format!("editor-fold-body-{}", id.as_u64()),
                 move |_, _| {
-                    let height = progress.map(|progress| {
-                        let heights = heights.lock().expect("fold body heights");
-                        heights.get(&id).copied().unwrap_or(Pixels::ZERO) * progress
-                    });
-                    let heights = heights.clone();
-                    let body_bounds = body_bounds.clone();
-                    // The inner surface keeps its natural layout even at a zero-height clip.
-                    // Measuring it also picks up rewraps and changes to nested folds.
-                    div()
-                        .w_full()
-                        .flex()
-                        .flex_col()
-                        .when_some(height, |body, height| {
-                            body.h(height).overflow_hidden().opacity(0.25 + 0.75 * body_fraction)
-                        })
-                        .on_children_prepainted(move |children, window, _| {
-                            let natural = children[0];
-                            heights.lock().expect("fold body heights").insert(id, natural.size.height);
-                            if let Some(height) = height {
-                                let mut bounds = natural;
-                                bounds.size.height = height;
-                                let bounds = bounds.intersect(&window.content_mask().bounds);
-                                body_bounds.lock().expect("moving fold bounds").insert(id, bounds);
-                                // Insert after the children so their native handlers cannot
-                                // receive clicks through the viewport. Keep document scrolling.
-                                if bounds.size.height > Pixels::ZERO {
-                                    window.insert_hitbox(bounds, HitboxBehavior::BlockMouseExceptScroll);
-                                }
-                            }
-                        })
+                    fold_body_container(
+                        id,
+                        progress,
+                        Pixels::ZERO,
+                        true,
+                        heights.clone(),
+                        body_bounds.clone(),
+                    )
                 },
             );
         }
@@ -839,6 +989,7 @@ fn register_code_surfaces(
     editor: &Entity<BlockEditorState>,
     context: &RenderContext,
     live_bounds: Option<code_preview::BoundsMap>,
+    fold_live: Option<(&AtomBounds, &FoldProgress)>,
     block_ids: &[BlockId],
     cx: &App,
 ) {
@@ -899,10 +1050,32 @@ fn register_code_surfaces(
                 },
             );
         } else {
+            let progress = fold_live.and_then(|(_, folds)| folds.get(&id).copied().flatten());
+            let body_visible = {
+                let st = editor.read(cx);
+                fold_live.is_none_or(|(_, folds)| fold_body_visible(st, id, folds))
+            };
+            if let Some((body_bounds, _)) = fold_live && body_visible {
+                let heights = editor.read(cx).fold_body_heights.clone();
+                let body_bounds = body_bounds.clone();
+                *extensions = std::mem::take(extensions).block_surface(
+                    format!("editor-code-body-{}", id.as_u64()),
+                    move |_, _| {
+                        fold_body_container(
+                            id,
+                            progress,
+                            Pixels::ZERO,
+                            true,
+                            heights.clone(),
+                            body_bounds.clone(),
+                        )
+                    },
+                );
+            }
             *extensions = std::mem::take(extensions).block_surface(
                 format!("editor-code-source-{}", id.as_u64()),
                 move |window, cx| {
-                    super::code_ui::source_container(&context, &editor, id, window, cx)
+                    super::code_ui::source_container(&context, &editor, id, progress, window, cx)
                 },
             );
         }
@@ -912,6 +1085,7 @@ fn register_code_surfaces(
 fn register_table_surfaces(
     extensions: &mut MarkdownExtensions,
     state: &Entity<BlockEditorState>,
+    fold_live: Option<(&AtomBounds, &FoldProgress)>,
     block_ids: &[BlockId],
     cx: &App,
 ) {
@@ -931,6 +1105,51 @@ fn register_table_surfaces(
             && matches!(entry.kind, super::kind::BlockKindData::Table { .. })
             && doc.children(id).len() > 1
         {
+            if let Some((body_bounds, folds)) = fold_live {
+                let progress = folds.get(&id).copied().flatten();
+                if fold_body_visible(editor, id, folds) {
+                    let heights = editor.fold_body_heights.clone();
+                    let collapsed_h = editor
+                        .fold_collapsed_heights
+                        .lock()
+                        .expect("fold collapsed heights")
+                        .get(&id)
+                        .copied()
+                        .unwrap_or(px(38.));
+                    let body_bounds = body_bounds.clone();
+                    *extensions = std::mem::take(extensions).block_surface(
+                        format!("editor-table-body-{}", id.as_u64()),
+                        move |_, _| {
+                            fold_body_container(
+                                id,
+                                progress,
+                                collapsed_h,
+                                false,
+                                heights.clone(),
+                                body_bounds.clone(),
+                            )
+                        },
+                    );
+                } else {
+                    let collapsed_heights = editor.fold_collapsed_heights.clone();
+                    *extensions = std::mem::take(extensions).block_surface(
+                        format!("editor-table-collapsed-{}", id.as_u64()),
+                        move |_, _| {
+                            let collapsed_heights = collapsed_heights.clone();
+                            div()
+                                .w_full()
+                                .on_children_prepainted(move |children, _, _| {
+                                    if let Some(first) = children.first() {
+                                        collapsed_heights
+                                            .lock()
+                                            .expect("fold collapsed heights")
+                                            .insert(id, first.size.height);
+                                    }
+                                })
+                        },
+                    );
+                }
+            }
             let state = state.clone();
             *extensions = std::mem::take(extensions).block_surface(
                 format!("editor-table-{}", id.as_u64()),
@@ -1502,15 +1721,35 @@ impl RenderOnce for BlockEditor {
         let (focus, snapshot, backgrounds, extensions, keep, list_items, folds) =
             self.state.update(cx, |state, _| {
                 let snapshot = state.snapshot();
+                let mut scroll_target: Option<Pixels> = None;
                 let folds: FoldProgress = state.fold_motion.iter().map(|(&id, motion)| {
+                    let open = state.is_fold_open(id);
                     let progress = if reduce_motion {
                         None
                     } else {
-                        motion.progress(state.is_fold_open(id), now)
+                        motion.progress(open, now)
                     };
+                    if let Some(anchor) = motion.scroll_anchor {
+                        let p = progress.unwrap_or(if open { 1.0 } else { 0.0 });
+                        let k = if anchor.start_progress > 0.001 {
+                            ((anchor.start_progress - p) / anchor.start_progress).clamp(0.0, 1.0)
+                        } else {
+                            1.0
+                        };
+                        scroll_target = Some(anchor.start_y + (anchor.target_y - anchor.start_y) * k);
+                    }
                     (id, progress)
                 }).collect();
                 state.fold_motion.retain(|id, _| folds[id].is_some());
+                state.fold_scroll_anchor_active.set(scroll_target.is_some());
+                if let Some(target_y) = scroll_target
+                    && let Some(scroll) = state.scroll_handle()
+                {
+                    let mut offset = scroll.offset();
+                    let max_y = scroll.max_offset().y.max(px(0.));
+                    offset.y = target_y.clamp(-max_y, px(0.));
+                    scroll.set_offset(offset);
+                }
                 let mut backgrounds = LeafBackgrounds::new();
                 if let Some((block, _)) = &state.heading_highlight
                     && let Some(len) = state.model.doc.leaf_len(*block)
@@ -1961,6 +2200,11 @@ impl RenderOnce for BlockEditor {
                     super::html_table::render_live(node, Some(&measured_html), reveal, window, cx)
                 });
             }
+            if has_code || has_table || has_fold {
+                extensions = extensions.block_surface("editor-fold-natural-body", |_, _| {
+                    div().w_full().flex_shrink_0()
+                });
+            }
             if has_code {
                 code_preview::register_renderer(&mut extensions);
                 register_code_surfaces(
@@ -1968,12 +2212,19 @@ impl RenderOnce for BlockEditor {
                     &self.state,
                     &render_cx,
                     Some(code_preview_bounds.clone()),
+                    Some((&fold_body_bounds, &folds)),
                     &visible_blocks,
                     cx,
                 );
             }
             if has_table {
-                register_table_surfaces(&mut extensions, &self.state, &visible_blocks, cx);
+                register_table_surfaces(
+                    &mut extensions,
+                    &self.state,
+                    Some((&fold_body_bounds, &folds)),
+                    &visible_blocks,
+                    cx,
+                );
             }
             if has_atom {
                 let doc = &self.state.read(cx).model.doc;
@@ -2152,21 +2403,32 @@ impl RenderOnce for BlockEditor {
                                         BlockNode::CodeBlock(_) => {
                                             let code = inner_node.render(c_ix, c_flow, &node_cx, window, cx);
                                             super::code_ui::source_container(
-                                                &render_cx, &self.state, child_id, window, cx,
+                                                &render_cx, &self.state, child_id, None, window, cx,
                                             )
                                                 .child(code)
                                                 .into_any_element()
                                         }
                                         BlockNode::Table(_) => {
-                                            let table = inner_node.render(c_ix, c_flow, &node_cx, window, cx);
-                                            if let Some(sticky) = sticky.as_ref() {
-                                                register_table_scroll(sticky, child_id, c_ix, window, cx);
-                                            }
-                                            let viewports = table_viewports.clone();
                                             let foldable = {
                                                 let st = self.state.read(cx);
                                                 st.content_folding && st.model.doc.children(child_id).len() > 1
                                             };
+                                            let c_is_last = c_ix + 1 == inner_refs.len();
+                                            // Keep paragraph_gap outside the fold clip so collapsing
+                                            // never eats the trailing gap or lets row 1 peek into it.
+                                            let table_flow = if foldable { c_flow.last(true) } else { c_flow };
+                                            let table = inner_node.render(c_ix, table_flow, &node_cx, window, cx);
+                                            let table = wrap_table_fold_body(
+                                                table,
+                                                child_id,
+                                                self.state.read(cx),
+                                                &folds,
+                                                &fold_body_bounds,
+                                            );
+                                            if let Some(sticky) = sticky.as_ref() {
+                                                register_table_scroll(sticky, child_id, c_ix, window, cx);
+                                            }
+                                            let viewports = table_viewports.clone();
                                             let controls = super::table_ui::controls(
                                                 &self.state,
                                                 child_id,
@@ -2181,6 +2443,7 @@ impl RenderOnce for BlockEditor {
                                             div()
                                                 .relative()
                                                 .w_full()
+                                                .when(foldable && !c_is_last, |d| d.mb(text_style.paragraph_gap()))
                                                 .children(controls_above)
                                                 .child(table)
                                                 .child(
@@ -2599,21 +2862,31 @@ impl RenderOnce for BlockEditor {
                     }
                     (_, BlockNode::CodeBlock(_)) => {
                         let code = node.render(node_ix, flow.last(is_last_node), &node_cx, window, cx);
-                        super::code_ui::source_container(&render_cx, &self.state, unit.id, window, cx)
+                        super::code_ui::source_container(&render_cx, &self.state, unit.id, None, window, cx)
                             .child(code)
                             .into_any_element()
                     }
                     (_, BlockNode::Table(_)) => {
-                        let table = live_node.render(node_ix, flow.last(is_last_node), &node_cx, window, cx);
                         let table_id = unit.id;
-                        if let Some(sticky) = sticky.as_ref() {
-                            register_table_scroll(sticky, table_id, node_ix, window, cx);
-                        }
-                        let viewports = table_viewports.clone();
                         let foldable = {
                             let st = self.state.read(cx);
                             st.content_folding && st.model.doc.children(table_id).len() > 1
                         };
+                        // Keep paragraph_gap outside the fold clip so collapsing
+                        // never eats the trailing gap or lets row 1 peek into it.
+                        let table_flow = flow.last(is_last_node || foldable);
+                        let table = live_node.render(node_ix, table_flow, &node_cx, window, cx);
+                        let table = wrap_table_fold_body(
+                            table,
+                            table_id,
+                            self.state.read(cx),
+                            &folds,
+                            &fold_body_bounds,
+                        );
+                        if let Some(sticky) = sticky.as_ref() {
+                            register_table_scroll(sticky, table_id, node_ix, window, cx);
+                        }
+                        let viewports = table_viewports.clone();
                         let controls = super::table_ui::controls(
                             &self.state,
                             unit.id,
@@ -2628,6 +2901,7 @@ impl RenderOnce for BlockEditor {
                         div()
                             .relative()
                             .w_full()
+                            .when(foldable && !is_last_node, |d| d.mb(text_style.paragraph_gap()))
                             .children(controls_above)
                             .child(table)
                             .child(
@@ -3667,6 +3941,7 @@ impl Element for EditorRoot {
                 let state = self.state.read(cx);
                 if state.navigation_jump.get().is_none()
                     && !state.reveal.get()
+                    && !state.fold_scroll_anchor_active.get()
                     && let Some(handle) = state.scroll_handle.as_ref()
                 {
                     let offset = handle.offset();
@@ -3754,6 +4029,11 @@ impl Element for EditorRoot {
                 if !moving_bodies.is_empty() {
                     let doc = &self.state.read(cx).model.doc;
                     let in_moving_body = |mut child| {
+                        if moving_bodies.contains_key(&child)
+                            && matches!(doc.kind(child), Some(BlockKindData::CodeBlock { .. }))
+                        {
+                            return true;
+                        }
                         while let Some(parent) = doc.parent(child) {
                             if moving_bodies.contains_key(&parent) && doc.children(parent)[0] != child {
                                 return true;
@@ -3789,6 +4069,7 @@ impl Element for EditorRoot {
                 if !frame.tables.is_empty() {
                     let state = self.state.read(cx);
                     let doc = &state.model.doc;
+                    let moving_bodies = self.fold_body_bounds.lock().expect("moving fold bounds");
                     let shapes: Vec<super::frame::TableShape> = frame
                         .tables
                         .iter()
@@ -3797,7 +4078,7 @@ impl Element for EditorRoot {
                             // Hidden rows have no hitboxes and must not suppress the header grid.
                             grid: {
                                 let mut grid = super::table::grid(doc, *table);
-                                if !state.is_fold_open(*table) {
+                                if !state.is_fold_open(*table) || moving_bodies.contains_key(table) {
                                     grid.truncate(1);
                                 }
                                 grid

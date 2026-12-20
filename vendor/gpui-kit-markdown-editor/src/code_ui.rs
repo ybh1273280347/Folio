@@ -134,12 +134,14 @@ pub(crate) fn container(context: &RenderContext) -> gpui::Div {
 
 pub(crate) fn source_container(
     context: &RenderContext, state: &Entity<BlockEditorState>, block: BlockId,
-    window: &mut Window, cx: &mut App,
+    progress: Option<f32>, window: &mut Window, cx: &mut App,
 ) -> gpui::Div {
     const COLLAPSE_THRESHOLD: usize = 18;
-    let panel = container(context).child(header(state, block, window, cx));
+    let open = state.read(cx).is_fold_open(block);
+    let body_fraction = progress.unwrap_or(if open { 1.0 } else { 0.0 });
+    let panel = container(context).child(header(state, block, body_fraction, window, cx));
     let editor = state.read(cx);
-    if !editor.content_folding || !editor.is_fold_open(block)
+    if !editor.content_folding || body_fraction <= 0.0
         || editor.model().document().block(block).unwrap().text().unwrap()
             .lines().nth(COLLAPSE_THRESHOLD).is_none()
     {
@@ -150,10 +152,11 @@ pub(crate) fn source_container(
     let top = Rc::new(Cell::new(px(0.)));
     let measured_top = top.clone();
     let state = state.clone();
-    panel.pb(px(28.))
+    panel.pb(px(28. * body_fraction))
         .on_prepaint(move |bounds, _, _| measured_top.set(bounds.top()))
         .child(
             div().absolute().bottom(px(3.)).right(px(10.))
+                .opacity(body_fraction)
                 .block_mouse_except_scroll()
                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                 .child(
@@ -164,17 +167,7 @@ pub(crate) fn source_container(
                         .tooltip("折叠代码块")
                         .on_click(move |_, _, cx| {
                             state.update(cx, |editor, cx| {
-                                editor.toggle_content_fold(block, cx);
-                                if let Some(scroll) = editor.scroll_handle()
-                                    && top.get() < scroll.bounds().top()
-                                {
-                                    editor.scroll_glide.borrow_mut().cancel();
-                                    editor.reveal.set(false);
-                                    editor.navigation_jump.set(None);
-                                    let mut offset = scroll.offset();
-                                    offset.y += scroll.bounds().top() - top.get();
-                                    scroll.set_offset(offset);
-                                }
+                                editor.collapse_code_from_bottom(block, top.get(), cx);
                             });
                         }),
                 ),
@@ -183,7 +176,7 @@ pub(crate) fn source_container(
 
 fn header(
     state: &Entity<BlockEditorState>, block: BlockId,
-    window: &mut Window, cx: &mut App,
+    body_fraction: f32, window: &mut Window, cx: &mut App,
 ) -> AnyElement {
     let language = state.read(cx).model().document().block(block)
         .and_then(|block| block.code_language()).unwrap_or("").to_owned();
@@ -202,7 +195,6 @@ fn header(
     let source = state.read(cx).code_preview_source() == Some(block);
     let copy_editor = state.clone();
     let source_editor = state.clone();
-    let theme = cx.theme();
     let copy = Button::new(("copy", block.as_u64() as usize))
         .ghost().compact().w(px(28.)).h(px(28.))
         .icon(Icon::new(if copied { IconName::Check } else { IconName::Copy })
@@ -229,8 +221,9 @@ fn header(
         );
     }
     if state.read(cx).content_folding {
-        actions = actions.child(super::element::content_fold_button(state, block, "代码块", cx));
+        actions = actions.child(super::element::content_fold_button(state, block, "代码块", window, cx));
     }
+    let theme = cx.theme();
     let language_select = folio_ui::DropdownSearch::new(&selector)
         .appearance(false)
         .with_size(Size::Medium)
@@ -263,8 +256,8 @@ fn header(
         .items_center()
         .justify_between()
         .font_family(theme.font_family.clone())
-        .border_color(theme.divider.opacity(0.45));
-    let header = if state.read(cx).is_fold_open(block) { header.border_b_1() } else { header };
+        .border_color(theme.divider.opacity(0.45 * body_fraction));
+    let header = if body_fraction > 0.0 { header.border_b_1() } else { header };
     header
         .block_mouse_except_scroll()
         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
