@@ -277,6 +277,18 @@ impl Workspace {
             RightPanelAction::OpenLocalGraph => {
                 self.open_right_panel(RightPanelView::Graph, window, cx);
             }
+            RightPanelAction::OpenDatabase => {
+                self.close_right_panel_immediate(window, cx);
+                self.toggle_project_database(window, cx);
+            }
+            RightPanelAction::OpenTrash => {
+                self.close_right_panel_immediate(window, cx);
+                self.open_trash(cx);
+            }
+            RightPanelAction::NewWindow => {
+                self.close_right_panel_immediate(window, cx);
+                self.open_new_window(cx);
+            }
             RightPanelAction::NewSplitPage => {
                 let target_width = self.settings.terminal.panel_width;
                 self.close_right_panel_immediate(window, cx);

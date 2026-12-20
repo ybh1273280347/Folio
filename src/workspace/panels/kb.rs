@@ -703,12 +703,12 @@ impl Workspace {
             } else {
                 0.0
             };
-            let rail = if self.zen_mode {
+            let gutter = if self.zen_mode {
                 0.0
             } else {
-                crate::workspace::RAIL_WIDTH
+                f32::from(SPACING.inline_tight) * 2.0
             };
-            (f32::from(window.viewport_size().width) - rail - sidebar).max(360.0)
+            (f32::from(window.viewport_size().width) - gutter - sidebar).max(360.0)
         } else {
             self.settings.terminal.panel_width
         }
