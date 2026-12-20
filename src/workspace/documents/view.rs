@@ -204,11 +204,9 @@ impl Workspace {
             .flex()
             .items_center()
             .gap(SPACING.inline_tight)
-            .when(!show_background, |bar| {
-                bar.bg(gpui_kit::rgb(palette.surface)).when(!self.zen_mode, |bar| {
-                    bar.rounded_tl(px(crate::ui::PANEL_RADIUS))
-                        .rounded_tr(px(crate::ui::PANEL_RADIUS))
-                })
+            .when(!show_background && !self.zen_mode, |bar| {
+                bar.rounded_tl(px(crate::ui::PANEL_RADIUS))
+                    .rounded_tr(px(crate::ui::PANEL_RADIUS))
             })
             .border_b_1()
             .border_color(gpui_kit::rgb(palette.divider));
@@ -816,9 +814,8 @@ impl Workspace {
             .size_full()
             .min_w_0()
             .overflow_hidden()
-            .when(!show_background, |area| {
-                area.bg(rgb(0xffffff))
-                    .when(!self.zen_mode, |area| area.rounded(px(crate::ui::PANEL_RADIUS)))
+            .when(!show_background && !self.zen_mode, |area| {
+                area.rounded(px(crate::ui::PANEL_RADIUS))
             })
             .on_mouse_down(
                 MouseButton::Left,
