@@ -1450,12 +1450,16 @@ impl Workspace {
         let build_row = |path: &String, folder: &bool, interactive: bool| {
                 let row_path = path.clone();
                 let is_file = !*folder && self.projects.directory().is_some();
-                let row = (|| {
                 let depth = if self.projects.directory().is_some() {
                     path.matches('/').count()
                 } else {
                     0
                 };
+                let left_gutter = self.projects.directory().map(|_| {
+                    let inner = if *folder { 6. } else { 8. };
+                    px(f32::from(SPACING.inline) + inner + depth as f32 * 15.)
+                });
+                let row = (|| {
                 if self.projects.directory().is_none() {
                     let key = path.clone();
                     let active = self.documents.active() == key;
@@ -1611,6 +1615,9 @@ impl Workspace {
                     let row_bounds = self.tree.tree_row_bounds.clone();
                     return div()
                         .id(SharedString::from(format!("folder-{path}")))
+                        // Clicking row content stops propagation; the blank left gutter lets
+                        // presses bubble up to file-tree-scroll for marquee selection.
+                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                         .on_drag(folder_drag, move |dragged, offset, _, cx| {
                             dragging.store(true, Ordering::Relaxed);
                             dragging_files.store(false, Ordering::Relaxed);
@@ -1864,6 +1871,9 @@ impl Workspace {
                 let checkbox_border = drag_palette.card_border();
                 div()
                     .id(SharedString::from(format!("file-{}", file.path)))
+                    // Clicking row content stops propagation; the blank left gutter lets
+                    // presses bubble up to file-tree-scroll for marquee selection.
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                     .group(row_group.clone())
                     .on_drag(crate::terminal::DraggedPaths(dragged_paths, Some(drag_project)), move |paths, offset, _, cx| {
                         dragging.store(true, Ordering::Relaxed);
@@ -2127,17 +2137,30 @@ impl Workspace {
                 })();
                 let bounds = self.tree.tree_row_bounds.clone();
                 div().id(SharedString::from(format!("tree-row-{row_path}"))).relative().flex_shrink_0()
-                    // The child handles file dragging; blank-space presses belong to marquee selection.
-                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                     .child(row)
-                    .when(interactive, |row| row.child(
-                        canvas(move |area, window, _| {
-                            let area = area.intersect(&window.content_mask().bounds);
-                            if area.size.height > px(0.) && area.size.width > px(0.) {
-                                bounds.lock().expect("tree bounds").insert(row_path, (is_file, area));
-                            }
-                        }, |_, _, _, _| {}).absolute().top_0().left_0().size_full(),
-                    ))
+                    .when(interactive, |row| {
+                        row.when_some(left_gutter, |row, gutter| {
+                            // Cover the blank indent left of the checkbox/chevron so pressing
+                            // there starts marquee selection instead of dragging or opening the row.
+                            row.child(
+                                div()
+                                    .absolute()
+                                    .top_0()
+                                    .left_0()
+                                    .bottom_0()
+                                    .w(gutter)
+                                    .cursor_default(),
+                            )
+                        })
+                        .child(
+                            canvas(move |area, window, _| {
+                                let area = area.intersect(&window.content_mask().bounds);
+                                if area.size.height > px(0.) && area.size.width > px(0.) {
+                                    bounds.lock().expect("tree bounds").insert(row_path, (is_file, area));
+                                }
+                            }, |_, _, _, _| {}).absolute().top_0().left_0().size_full(),
+                        )
+                    })
             };
         let mut tree_rows = Vec::new();
         while let Some((path, folder)) = rows.next() {
@@ -2764,13 +2787,7 @@ impl Workspace {
                     .on_action(cx.listener(Self::delete_file_tree_item))
                     .on_action(cx.listener(Self::undo_file_delete))
                     .on_mouse_down(MouseButton::Left, cx.listener(|app, event: &MouseDownEvent, _, cx| {
-                        if app.projects.directory().is_none()
-                            || app.tree.tree_row_bounds
-                                .lock()
-                                .expect("tree bounds")
-                                .iter()
-                                .any(|(path, (_, bounds))| !path.is_empty() && bounds.contains(&event.position))
-                        {
+                        if app.projects.directory().is_none() {
                             return;
                         }
                         app.tree.tree_drag = Some(TreeSelectionDrag {
