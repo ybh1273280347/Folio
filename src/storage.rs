@@ -74,8 +74,51 @@ pub fn load_projects() -> io::Result<ProjectConfig> {
     read_json(&data_directory()?.join("projects.json"))
 }
 
-pub fn save_projects(config: &ProjectConfig) -> io::Result<()> {
-    write_json(&data_directory()?.join("projects.json"), config)
+// Taskbar windows run in separate processes. Serialize the read/modify/write
+// and publish by rename so startup readers never see a truncated document.
+fn update_workspace_json<T: serde::de::DeserializeOwned + Default + serde::Serialize>(
+    name: &str,
+    update: impl FnOnce(&mut T),
+) -> io::Result<()> {
+    use std::io::Write;
+    let dir = data_directory()?;
+    fs::create_dir_all(&dir)?;
+    let lock = fs::File::options().create(true).truncate(false).read(true).write(true)
+        .open(dir.join("workspace.lock"))?;
+    lock.lock()?;
+    let path = dir.join(name);
+    let mut value = read_json(&path)?;
+    update(&mut value);
+    let mut file = tempfile::NamedTempFile::new_in(dir)?;
+    file.write_all(&serde_json::to_vec_pretty(&value).map_err(io::Error::other)?)?;
+    file.persist(path)?;
+    Ok(())
+}
+
+pub fn save_projects(config: &ProjectConfig, previous: &[Project]) -> io::Result<()> {
+    update_workspace_json("projects.json", |disk: &mut ProjectConfig| {
+        disk.projects.retain(|p| !previous.iter().any(|old| old.id == p.id)
+            || config.projects.iter().any(|current| current.id == p.id));
+        for project in &config.projects {
+            match previous.iter().find(|old| old.id == project.id) {
+                None => disk.projects.push(project.clone()),
+                Some(old) if old != project => {
+                    if let Some(saved) = disk.projects.iter_mut().find(|p| p.id == project.id) {
+                        if old.name != project.name { saved.name.clone_from(&project.name); }
+                        if old.engine != project.engine { saved.engine = project.engine; }
+                        if old.main_file != project.main_file { saved.main_file.clone_from(&project.main_file); }
+                    }
+                }
+                _ => {}
+            }
+        }
+        if config.active_id.as_ref().is_none_or(|id| disk.projects.iter().any(|p| &p.id == id)) {
+            disk.active_id.clone_from(&config.active_id);
+            disk.active_workspace.clone_from(&config.active_workspace);
+        }
+        disk.recent_project_ids.clone_from(&config.recent_project_ids);
+        disk.recent_project_ids.retain(|id| disk.projects.iter().any(|p| &p.id == id));
+    })
 }
 
 pub fn load_workspace_sessions() -> io::Result<std::collections::BTreeMap<String, WorkspaceSession>>
@@ -83,10 +126,17 @@ pub fn load_workspace_sessions() -> io::Result<std::collections::BTreeMap<String
     read_json(&data_directory()?.join("workspace-sessions.json"))
 }
 
-pub fn save_workspace_sessions(
-    sessions: &std::collections::BTreeMap<String, WorkspaceSession>,
-) -> io::Result<()> {
-    write_json(&data_directory()?.join("workspace-sessions.json"), sessions)
+pub fn save_workspace_session(key: &str, session: Option<&WorkspaceSession>) -> io::Result<()> {
+    update_workspace_json("workspace-sessions.json", |sessions: &mut std::collections::BTreeMap<String, WorkspaceSession>| {
+        if let Some(legacy) = sessions.remove("default") {
+            sessions.insert("loose".into(), legacy);
+        }
+        if let Some(session) = session {
+            sessions.insert(key.to_owned(), session.clone());
+        } else {
+            sessions.remove(key);
+        }
+    })
 }
 
 pub fn load_settings() -> io::Result<AppSettings> {
