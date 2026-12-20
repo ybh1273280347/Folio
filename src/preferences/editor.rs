@@ -48,29 +48,6 @@ impl Preferences {
             )
             .render(palette, scale);
 
-        let smooth_caret_row = RowSpec::new(p::SMOOTH_CARET.get())
-            .desc(p::SMOOTH_CARET_DESC.get())
-            .highlighted(self.is_highlighted("smooth-caret"))
-            .reset(
-                (self.settings.smooth_caret != defaults.smooth_caret).then(|| {
-                    reset_icon_btn("reset-smooth-caret", palette)
-                        .on_click(cx.listener(|panel, _, _, cx| {
-                            panel.settings.smooth_caret = AppSettings::default().smooth_caret;
-                            panel.changed(cx);
-                        }))
-                        .into_any_element()
-                }),
-            )
-            .control(
-                toggle_switch("smooth-caret", self.settings.smooth_caret, palette).on_click(
-                    cx.listener(|panel, _, _, cx| {
-                        panel.settings.smooth_caret = !panel.settings.smooth_caret;
-                        panel.changed(cx);
-                    }),
-                ),
-            )
-            .render(palette, scale);
-
         let limit_width_row = RowSpec::new(p::LIMIT_LINE_WIDTH.get())
             .desc(p::LIMIT_LINE_WIDTH_DESC.get())
             .highlighted(self.is_highlighted("limit-line-width"))
@@ -244,7 +221,7 @@ impl Preferences {
                 p::SECTION_EDITOR_BEHAVIOR.get(),
                 None,
                 None,
-                settings_group(vec![line_numbers_row, smooth_caret_row], palette),
+                settings_group(vec![line_numbers_row], palette),
                 palette,
                 scale,
             ))

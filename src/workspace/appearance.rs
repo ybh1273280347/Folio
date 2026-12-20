@@ -234,7 +234,6 @@ impl Workspace {
         if palette_changed || fallback_changed || latin_scale_changed
             || previous.interface_font != settings.interface_font
             || previous.interface_font_size != settings.interface_font_size
-            || previous.smooth_caret != settings.smooth_caret
             || crate::theme::tool_typography(&previous) != crate::theme::tool_typography(settings)
         {
             crate::theme::apply_settings(settings, cx);

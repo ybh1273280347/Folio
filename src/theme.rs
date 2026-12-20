@@ -660,11 +660,6 @@ pub fn apply_settings(settings: &crate::model::AppSettings, cx: &mut App) {
                 .with_entrance(gpui_kit::base::ScrollbarEntrance::Fade)
                 .with_thumb_hover_entrance(gpui_kit::base::ScrollbarEntrance::Fade),
         );
-    gpui_kit::base::set_smooth_caret(
-        settings.smooth_caret,
-        Some(Hsla::from(rgb(settings.theme.palette.accent))),
-        cx,
-    );
 }
 
 /// Apply only colors. Font families, sizes, spacing and document data are untouched.

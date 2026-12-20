@@ -1141,7 +1141,6 @@ impl Preferences {
             }
             PreferencesTab::Editor => {
                 s.show_line_numbers != d.show_line_numbers
-                    || s.smooth_caret != d.smooth_caret
                     || s.line_width_limited != d.line_width_limited
                     || s.markdown_line_height != d.markdown_line_height
             }
@@ -1184,7 +1183,6 @@ impl Preferences {
             }
             PreferencesTab::Editor => {
                 self.settings.show_line_numbers = d.show_line_numbers;
-                self.settings.smooth_caret = d.smooth_caret;
                 self.settings.line_width_limited = d.line_width_limited;
                 self.settings.markdown_line_height = d.markdown_line_height;
             }

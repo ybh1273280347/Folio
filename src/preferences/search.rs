@@ -109,13 +109,6 @@ pub(super) const SEARCH_ENTRIES: &[SearchEntry] = &[
         keywords: "line numbers gutter source 行号",
     },
     SearchEntry {
-        id: "smooth-caret",
-        tab: PreferencesTab::Editor,
-        scroll_hint_px: 40.,
-        title: p::SMOOTH_CARET,
-        keywords: "smooth caret cursor animation 光标 流畅 动画",
-    },
-    SearchEntry {
         id: "limit-line-width",
         tab: PreferencesTab::Editor,
         scroll_hint_px: 140.,

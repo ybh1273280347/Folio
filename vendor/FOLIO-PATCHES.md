@@ -19,7 +19,7 @@
 - **透明行号列**：在 `TextElement::paint` 中当 `editor_gutter_background` 为 `None` 时不再用 `editor_background` 填充行号列（正文已由 `text_mask` 裁剪在行号列外），避免透明/壁纸模式下行号列出现浅灰底色及行底色重复叠加。
 - **CJK 标点强调解析兼容**：在 `text/format/markdown.rs` 的 `parse` 中新增 `fix_cjk_emphasis` AST 后处理（在 `markdown::to_mdast` 之后执行，自动避开代码块、行内代码、数学公式、HTML、链接和显式反斜杠转义），使既有文档或 AI 输出的 `**定理：**在`、`在**（定理）**` 等含中文/Unicode 标点的 `**`/`~~` 正确解析为强调，避免被当作字面星号并在保存时被转义为 `\*\*`。
 - **关闭 vendored crate 编译警告**：在 vendored crate 的 Cargo 清单中关闭该 crate 的编译警告。
-- **与 `gpui-kit-markdown-editor` 协同项**（详见下节协同说明）：列表分组与容器留白、行内代码与标记底色淡化、行内图片选区与等比缩放、全局平滑光标 `SmoothCaretSettings` / `SmoothCaretMotion`。
+- **与 `gpui-kit-markdown-editor` 协同项**（详见下节协同说明）：列表分组与容器留白、行内代码与标记底色淡化、行内图片选区与等比缩放。
 - **按需投影的块间距**：`FlowPosition::from_prev` 接收前一个可见块的类型，供块编辑器在不投影离屏块的情况下计算间距。
 - **上标、下标与内联 HTML 标记**：同步 GPUI Kit 上游对 `<sup>`、`<sub>`、`<code>`、`<kbd>`、`<samp>`、`<tt>`、`<a href>`、`<ins>` 与 `<var>` 的解析。上标和下标使用独立的 `TextMark` 脚本标记、缩小字号和基线偏移，编辑器导出保持为 HTML 标记。
 - **外部纯文本拖入预览与落点插入**：在 `InputBaseState` 与 `TextElement` 增加 `external_drop_cursor`，在外部 `ExternalText` 拖拽悬停时按指针命中位置实时绘制主题色光标预览（支持未聚焦输入框），释放后聚焦并原子插入文本（单行剥离换行，可一步撤销）。
@@ -68,7 +68,7 @@
   - **行内图片选区与实时缩放预览**：悬停或选中图片时在图片两侧（行内图片在右侧）显示圆角竖条手柄；拖拽期间通过 `ProjectionCache::set_image_override` 仅重投影当前图片所在块并增量失效 `CullState` 单块高度，不修改 AST、不选中图片文字（不触发正文浮动工具栏及选区底色），顶部居中显示轻暗半透明百分比胶囊（最高 `100%`），支持 `Esc` 取消，松手提交单次可撤销编辑并持久化为带尺寸属性的图片。
   - **独立图片标题（Caption）**：复用 `ImageNode.title`（标准 Markdown `![alt](url "标题")` / `<img ... title="标题" width="..." />`）持久化，在独立图片块下方居中渲染标题，使用主题次级文字色（`colors.muted_foreground`），字号按图片渲染宽度与正文栏宽比例动态缩放（含拖拽缩放期间的实时联动，并限制在 `[10px, body_font * 0.92]`）；支持悬停/选中图片右上角按钮、块菜单、`Ctrl+Alt+M` 快捷键或直接单击标题就地编辑（回车/失焦提交、单步撤销、`Esc` 取消、清空自动隐藏），PDF 导出（`BlockEditor::document`）共用同一居中自适应标题布局并与图片同属不可拆分页块。
   - **表格交互 UX 收口**：新增底边/右边及行间/列间 gutter 虚线 `+` 即点即增区（底边 `+` 采用跨骑底边框的居中紧凑胶囊 + 底边引导线并收紧触发热区，避免遮挡和抢占下方正文行点击）；移除左上角冗余 2×2 整表方块手柄（整表操作统一由左侧六点块手柄承担）；点击或右键行/列手柄弹出极简图标胶囊（数据行：一键删除行；列：左/中/右对齐 + 删除列），且不再选中单元格文字或弹出正文浮动工具栏；按住行/列手柄拖动 ≥ 4px 即可重排（仅显示原位淡化底纹与主题色落点线，无白卡片遮挡，列重排同步迁移对齐，`Esc` 取消，单步撤销）。
-  - **平滑光标**：通过 `gpui-base 0.9.1` 的全局 `SmoothCaretSettings`（`set_smooth_caret` / `smooth_caret_settings`）与 `SmoothCaretMotion` 55ms 帧插值状态机（尊重 `reduce_motion` 与滚动锚点偏移防漂移），在启用时将 Markdown 编辑器与通用 `Input` 的光标绘制为圆角微光样式并平滑滑动，并在按键、释放及中文输入法预编辑/候选期间保持 700ms 暂停闪烁缓冲。
+  - **光标（已恢复默认细线样式）**：移除平滑光标动效、呼吸透明与外围微光，以及已无调用的 `smooth_caret` 偏好设置；Markdown 编辑器保留主题强调色光标、整像素对齐并加宽 1 个物理像素的锐利细线及 `500ms` 开关闪烁（输入/移动时 `300ms` 保活）。
 
 - **代码块与控件鼠标隔离**：调整 `EditorRoot` 在 `prepaint`/`paint` 中注册命中盒与 `MouseDownEvent`/`MouseMoveEvent` 监听的顺序（先于子元素，保持 `MouseUpEvent` 在后以清理拖拽态），确保子控件的 `stop_propagation()` 与遮挡命中盒先于编辑器正文生效；并为代码块工具栏 `code_ui::header` 添加 `block_mouse_except_scroll()`，防止连续点击语言下拉框等工具栏控件时误触编辑器选区。
 - **上游 `0.3.0`–`0.5.1` 精选吸收**：移除与 `gpui-pre 0.3.14+` blanket `IntoElement` 冲突的重复实现；在 `frame.rs` 中适配 `gpui-kit 0.10+` 居中/右对齐表格列的内容盒布局与光标定位；在 `command.rs` 中吸收文末粘贴容器块（如引用块）后在顶层新段落续写且支持单步撤销的修复。
@@ -80,7 +80,7 @@
   - 新增 `EditorCommand::TurnInto(BlockTurnTarget)` 无损统一转换引擎（支持单块、单个 `ListItem` 及多块选区，修复待办转无序变正文等缺口），以及单目标 `duplicate_block`、`delete_block_target`；
   - 新增视口级 `BlockHandleTarget` 命中定位（含首行锚点 bounds、叶块优先精确命中与块选区首项保活）、支持跨父容器（顶层块 + 单条 `ListItem`）的 `BlockSelection::Blocks` 整块选区与单条列表项粒度空白区框选（始终绘制块级整片圆角底色、不回退字符选区、边缘自动滚动与松手即时刷新）及 `arm_block_target_drag` / `move_list_item_to`，支持单条列表项独立手柄、菜单锁定与列表内/跨列表/顶层拖拽重排。
 - **丝滑编辑动效与写作流交互（P0 + P1）**：
-  - **速度继承弹簧光标与余弦呼吸**：将 `SmoothCaretMotion` 升级为 4 轴临界阻尼弹簧（`105ms` 周期，连续按键/方向键继承速度），将 `BlinkCursor` 升级为 `450ms` 实心保活 + `1200ms` 余弦平滑呼吸（20fps 低功耗，静止 6 秒后收敛为常亮停帧，失焦停帧，尊重 `reduce_motion`）。
+  - **默认光标闪烁**：原弹簧滑动光标与余弦呼吸已移除，统一对齐 `gpui-kit` 默认 `Input` 的 `500ms` 开关闪烁与 `300ms` 输入保活（失焦停帧）。
   - **镜头拉焦跳转与滚轮弹簧**：新增统一 `ViewportGlide` 驱动光标跟随（`210ms`）、大纲/批注/搜索跳转（`420ms` 镜头拉焦）与离散鼠标滚轮平滑（`180ms`），触控板像素滚动与滚动条拖拽自动让渡零对抗。
   - **方向性操作脉冲扫光**：`undo_with_spans` / `redo_with_spans` 提取事务受影响区段，在绘制层叠加 `620ms` 方向性高亮扫光（Undo 从右向左、Redo/粘贴从左向右）。
   - **两步安全删除（Armed Deletion）与块级公式删改修复**：光标紧邻行内公式/图片、链接外缘、空括号对，或**直接位于块级公式（`Custom`）行上**时，首次 `Backspace`/`Delete` 绘制柔和边框上膛提示，二次按键才删除（`Esc` 或移动光标立即解除）；下一行行首按 `Backspace` 不再误删上方块级公式（优先剥离列表/引用/标题标识，普通段首则退步到公式行而非直接删除）；删除块级原子块时将光标保留在紧邻前后叶块，彻底修复删除公式后视口跳回文档顶部的问题。
@@ -92,7 +92,7 @@
   - `ProjectionCache` 改为按视口按需懒投影并设 192 块 LRU 淘汰上限（同步裁剪 `NodeCache` 离屏子块缓存），`UnitDesc` 与 `FlowPosition` 直接按 `EditorDocument::kind` 构建无需预投影全文；PDF 导出路径使用临时 `NodeCache` 避免污染交互缓存。`HeightIndex` 与 `UnitDesc` 按结构版本缓存，纯文本编辑无需重建单元。
   - `BlockEditor::render` 先计算视口与钉住单元 `wanted`，按实际列表分块和折叠动画注册 fold/code/table/atom surfaces；`into_frame` 与 `EditorRoot::prepaint` 仅对可见表格构建几何；`FrameLayout` 按帧缓存 $O(V)$ `handle_targets` 消除鼠标移动分配。实时大纲从实际受影响的叶块判断是否更新，标题摘要保留行内公式和图片替代文本。
   - 消除 `parse_document` 重复解析与无 `<details` 时的 `details_tags` 全文 `to_mdast`，在导入完成后提前释放中间 `BlockNode` 树再写入 `EditorDocument`，并提供 `BlockEditorState::clear_projection_cache` 供隐藏标签页立即回收块投影缓存；`normalize_math_cow` 对纯 `$...$` 零拷贝直通；修复有序列表项双倍序列化，新增 `BlockSourceCache` 按顶层块 `block_revision` 增量拼接序列化结果。
-- **可视编辑器光标停帧**：呼吸重绘间隔为 50 ms，静止 6 秒后常亮，输入或重新获得焦点时启动下一轮。
+- **可视编辑器光标闪烁**：对齐 `gpui-kit` 默认 `Input`，使用 `500ms` 开关闪烁与 `300ms` 输入保活，失焦停帧。
 - **行内链接锚点与原地编辑**：在 `BlockEditorState` 增加 `HoveredLinkInfo`、`hovered_link_info`、`link_span_at_caret`、`selection_text_span`、`link_span_window_bounds` 与 `edit_link_span`（并在 `BlockEditorModel` 实现单步可撤销的 `edit_link_span` 事务），供宿主定位链接悬停浮窗、内部页面预览与双输入框编辑弹层。
 - **默认排版覆盖**：在 `BlockEditorState` 增加 `set_typography_styles` 并在 `render_context` 中透传给 `TextViewStyle::with_paragraph_gap` 与 `TextViewStyle::with_heading`，使编辑视图与完整文档 PDF 导出共享一致的段距与标题层级排版。
 - **折叠块与 Callout 左侧强调条圆角内缩**：在 `element.rs` 的 `<details>` 容器与 `style.rs::callout_container` 中，将左侧 `3px` 强调条改为 `left(5px)`、`top/bottom(8px)` 与 `rounded_full()` 的内缩胶囊竖条，避免在 GPUI 矩形 `overflow_hidden` 裁剪下刺穿容器 `8px` 圆角及外框 `1px` 边框。

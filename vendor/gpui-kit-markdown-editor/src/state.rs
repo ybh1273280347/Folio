@@ -623,7 +623,6 @@ pub struct BlockEditorState {
     pub(crate) model: BlockEditorModel,
     pub(crate) focus_handle: FocusHandle,
     pub(crate) blink_cursor: Entity<BlinkCursor>,
-    pub(crate) smooth_caret: crate::support::SmoothCaretMotion,
     pub(crate) style: BlockEditorStyle,
     inline_code_style: gpui::StyleRefinement,
     block_code_style: gpui::StyleRefinement,
@@ -823,7 +822,6 @@ impl BlockEditorState {
             model,
             focus_handle,
             blink_cursor,
-            smooth_caret: crate::support::SmoothCaretMotion::default(),
             style: BlockEditorStyle::default(),
             inline_code_style: gpui::StyleRefinement::default(),
             block_code_style: gpui::StyleRefinement::default(),
@@ -3799,16 +3797,6 @@ impl BlockEditorState {
 
     pub(crate) fn show_caret(&self, window: &Window, cx: &App) -> bool {
         self.focus_handle.is_focused(window) && self.blink_cursor.read(cx).visible()
-    }
-
-    pub(crate) fn caret_opacity(&self, window: &Window, cx: &App) -> f32 {
-        if !self.focus_handle.is_focused(window) {
-            return 0.0;
-        }
-        if self.marked.is_some() || self.dragging || cx.reduce_motion() {
-            return 1.0;
-        }
-        self.blink_cursor.read(cx).opacity(true)
     }
 
     // ---- internal edit plumbing -------------------------------------------

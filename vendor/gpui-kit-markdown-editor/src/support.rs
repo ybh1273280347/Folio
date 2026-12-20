@@ -142,6 +142,7 @@ pub(crate) struct Spring {
 }
 
 impl Spring {
+    #[cfg(test)]
     pub(crate) fn new(value: f32, now: std::time::Instant) -> Self {
         Self {
             value,
@@ -176,10 +177,6 @@ impl Spring {
 
     pub(crate) fn set_velocity(&mut self, velocity: f32) {
         self.velocity = velocity;
-    }
-
-    pub(crate) fn target(&self) -> f32 {
-        self.target
     }
 
     pub(crate) fn step(&mut self, target: f32, now: std::time::Instant, frequency: f32) -> f32 {
@@ -479,22 +476,17 @@ impl ViewportGlide {
 
 // ---- Caret ----
 
-/// Solid hold after keyboard/pointer activity so the caret never flickers while typing.
-const CARET_SOLID: Duration = Duration::from_millis(450);
-/// Full cosine breathing period (opaque -> transparent -> opaque).
-const CARET_BREATH: Duration = Duration::from_millis(1200);
-/// Breathing repaint cadence (~20 fps, only during the short post-activity window).
-const CARET_BREATH_INTERVAL: Duration = Duration::from_millis(50);
-/// Stop breathing and rest at solid opacity after idle timeout so stationary editors use 0% CPU.
-const CARET_IDLE_TIMEOUT: Duration = Duration::from_secs(6);
+/// Blink phase matching gpui-kit's default `Input` caret (`500 ms` on/off).
+const CARET_BLINK_INTERVAL: Duration = Duration::from_millis(500);
+/// Solid hold after typing/pointer movement before resuming blinking.
+const CARET_PAUSE_DELAY: Duration = Duration::from_millis(300);
 
 pub(crate) const CURSOR_WIDTH: Pixels = px(1.);
 
-/// Manages caret breathing opacity: solid for `CARET_SOLID` after any activity,
-/// then smoothly breathing via a cosine wave over `CARET_BREATH`.
+/// Manages caret on/off blinking matching gpui-kit's default `Input` caret.
 pub(crate) struct BlinkCursor {
     active: bool,
-    last_activity: std::time::Instant,
+    visible: bool,
     epoch: usize,
     _task: Task<()>,
 }
@@ -503,25 +495,26 @@ impl BlinkCursor {
     pub(crate) fn new() -> Self {
         Self {
             active: false,
-            last_activity: std::time::Instant::now(),
+            visible: false,
             epoch: 0,
             _task: Task::ready(()),
         }
     }
 
-    /// Start breathing from a solid caret.
+    /// Show the caret immediately and start the regular blink cycle.
     pub(crate) fn start(&mut self, cx: &mut Context<Self>) {
         self.active = true;
-        self.last_activity = std::time::Instant::now();
+        self.visible = true;
         let epoch = self.next_epoch();
         cx.notify();
-        self.schedule_after(epoch, CARET_SOLID, cx);
+        self.schedule_after(epoch, CARET_BLINK_INTERVAL, cx);
     }
 
-    /// Stop breathing when blurred so unfocused editors consume zero idle frames.
+    /// Hide the caret and stop the timer when unfocused.
     pub(crate) fn stop(&mut self, cx: &mut Context<Self>) {
         self.epoch = 0;
         self.active = false;
+        self.visible = false;
         self._task = Task::ready(());
         cx.notify();
     }
@@ -544,43 +537,27 @@ impl BlinkCursor {
         if !self.active || epoch != self.epoch {
             return;
         }
+        self.visible = !self.visible;
         cx.notify();
-        if self.last_activity.elapsed() >= CARET_IDLE_TIMEOUT {
-            self._task = Task::ready(());
-            return;
-        }
-        self.schedule_after(epoch, CARET_BREATH_INTERVAL, cx);
+        self.schedule_after(epoch, CARET_BLINK_INTERVAL, cx);
     }
 
     pub(crate) fn visible(&self) -> bool {
-        self.active
+        self.visible
     }
 
-    /// Current caret opacity in `[0.0, 1.0]`. Solid during `CARET_SOLID` after
-    /// activity (or when `reduce_motion` is on / after `CARET_IDLE_TIMEOUT`),
-    /// then smooth cosine breathing in between.
-    pub(crate) fn opacity(&self, animate: bool) -> f32 {
-        if !self.active {
-            return 0.0;
-        }
-        let elapsed = self.last_activity.elapsed();
-        if !animate || elapsed < CARET_SOLID || elapsed >= CARET_IDLE_TIMEOUT {
-            return 1.0;
-        }
-        let phase =
-            (elapsed - CARET_SOLID).as_secs_f32() / CARET_BREATH.as_secs_f32() * std::f32::consts::TAU;
-        (0.5 + 0.5 * phase.cos()).clamp(0.0, 1.0)
-    }
-
-    /// Keep the caret solid immediately and restart the idle hold before breathing resumes.
+    /// Keep the caret visible immediately and restart the pause delay before blinking resumes.
     pub(crate) fn pause(&mut self, cx: &mut Context<Self>) {
         if !self.active {
             return;
         }
-        self.last_activity = std::time::Instant::now();
+        let changed = !self.visible;
+        self.visible = true;
         let epoch = self.next_epoch();
-        cx.notify();
-        self.schedule_after(epoch, CARET_SOLID, cx);
+        if changed {
+            cx.notify();
+        }
+        self.schedule_after(epoch, CARET_PAUSE_DELAY, cx);
     }
 }
 
@@ -592,130 +569,6 @@ pub(crate) fn snap_caret_to_device_pixels(
     let x = (bounds.origin.x * scale_factor).round() / scale_factor;
     let width = (bounds.size.width * scale_factor).round().max(px(1.)) / scale_factor;
     Bounds::new(point(x, bounds.origin.y), size(width, bounds.size.height))
-}
-
-/// Velocity-preserving critically damped spring state for smooth caret gliding.
-#[derive(Clone, Debug)]
-pub(crate) struct SmoothCaretMotion {
-    active: bool,
-    axes: [Spring; 4],
-    last_anchor: gpui::Point<Pixels>,
-}
-
-impl Default for SmoothCaretMotion {
-    fn default() -> Self {
-        let now = std::time::Instant::now();
-        Self {
-            active: false,
-            axes: [
-                Spring::new(0.0, now),
-                Spring::new(0.0, now),
-                Spring::new(0.0, now),
-                Spring::new(0.0, now),
-            ],
-            last_anchor: gpui::Point::default(),
-        }
-    }
-}
-
-impl SmoothCaretMotion {
-    /// Undamped period of the critically damped caret spring (~105 ms).
-    const PERIOD_SECS: f32 = 0.105;
-
-    fn frequency() -> f32 {
-        std::f32::consts::TAU / Self::PERIOD_SECS
-    }
-
-    pub(crate) fn reset(&mut self) {
-        self.active = false;
-    }
-
-    fn snap(&mut self, target: Bounds<Pixels>, anchor: gpui::Point<Pixels>, now: std::time::Instant) {
-        self.active = true;
-        self.axes = [
-            Spring::new(f32::from(target.origin.x), now),
-            Spring::new(f32::from(target.origin.y), now),
-            Spring::new(f32::from(target.size.width), now),
-            Spring::new(f32::from(target.size.height), now),
-        ];
-        self.last_anchor = anchor;
-    }
-
-    pub(crate) fn step(
-        &mut self,
-        target: Bounds<Pixels>,
-        anchor: gpui::Point<Pixels>,
-        animate: bool,
-    ) -> (Bounds<Pixels>, bool) {
-        let now = std::time::Instant::now();
-        if !animate {
-            self.active = false;
-            return (target, false);
-        }
-        if !self.active {
-            self.snap(target, anchor, now);
-            return (target, false);
-        }
-
-        let shift = anchor - self.last_anchor;
-        self.axes[0].shift(f32::from(shift.x));
-        self.axes[1].shift(f32::from(shift.y));
-        self.last_anchor = anchor;
-
-        let line_jump = (f32::from(target.origin.y) - self.axes[1].target()).abs()
-            > f32::from(target.size.height).max(16.0) * 8.0;
-        if line_jump {
-            self.snap(target, anchor, now);
-            return (target, false);
-        }
-
-        let freq = Self::frequency();
-        let vals = [
-            f32::from(target.origin.x),
-            f32::from(target.origin.y),
-            f32::from(target.size.width),
-            f32::from(target.size.height),
-        ];
-        let mut out = [0.0_f32; 4];
-        let mut moving = false;
-        for i in 0..4 {
-            out[i] = self.axes[i].step(vals[i], now, freq);
-            moving |= self.axes[i].is_moving();
-        }
-        (
-            Bounds::new(
-                point(px(out[0]), px(out[1])),
-                size(px(out[2].max(0.0)), px(out[3].max(0.0))),
-            ),
-            moving,
-        )
-    }
-}
-
-/// Paints a rounded caret with a subtle theme-accent glow and breathing opacity.
-pub(crate) fn paint_smooth_caret(
-    window: &mut gpui::Window,
-    bounds: Bounds<Pixels>,
-    caret_color: gpui::Hsla,
-    accent: Option<gpui::Hsla>,
-    alpha: f32,
-) {
-    if alpha <= 0.004 {
-        return;
-    }
-    let scale = window.scale_factor();
-    let x = (bounds.origin.x * scale).round() / scale;
-    let width = (bounds.size.width.max(px(2.)) * scale).round().max(px(1.)) / scale;
-    let pill = Bounds::new(point(x, bounds.origin.y), size(width, bounds.size.height));
-    let body = accent.unwrap_or(caret_color);
-
-    window.paint_quad(
-        gpui::fill(pill.dilate(px(2.)), body.alpha(0.14 * alpha)).corner_radii(px(3.)),
-    );
-    window.paint_quad(
-        gpui::fill(pill.dilate(px(0.8)), body.alpha(0.28 * alpha)).corner_radii(px(1.8)),
-    );
-    window.paint_quad(gpui::fill(pill, body.alpha(alpha)).corner_radii(px(1.)));
 }
 
 // ---- Directional Edit Pulse (Undo / Redo / Paste / Jump feedback) ----

@@ -4557,43 +4557,21 @@ impl Element for EditorRoot {
                 window.paint_quad(fill(underline, style.composition_underline()));
             });
         }
-        let smooth_enabled = !cx.reduce_motion();
-        let caret_alpha = self.state.read(cx).caret_opacity(window, cx);
-        if !focus.is_focused(window) {
-            self.state.update(cx, |state, _| state.smooth_caret.reset());
-        } else if show_caret
-            && caret_alpha > 0.004
+        if show_caret
             && let Some(pos) = caret
             && let Some(b) = frame.caret_bounds(pos, style.caret_width())
         {
             let mask = frame
                 .table_viewport_for_block(pos.block)
                 .map(|bounds| ContentMask { bounds });
-            if smooth_enabled {
-                let animate = !cx.reduce_motion();
-                let (animated, needs_frame) = self.state.update(cx, |state, _| {
-                    state.smooth_caret.step(b, bounds.origin, animate)
-                });
-                window.with_content_mask(mask, |window| {
-                    crate::support::paint_smooth_caret(
-                        window,
-                        animated,
-                        style.caret(),
-                        None,
-                        caret_alpha,
-                    );
-                });
-                if needs_frame {
-                    window.request_animation_frame();
-                }
-            } else {
-                // Whole device pixels, like the input caret: a 1px line at a
-                // fractional x would blur over two pixels.
-                let b = crate::support::snap_caret_to_device_pixels(b, window.scale_factor());
-                window.with_content_mask(mask, |window| {
-                    window.paint_quad(fill(b, style.caret().alpha(caret_alpha)));
-                });
-            }
+            // Whole device pixels, like the input caret: a 1px line at a
+            // fractional x would blur over two pixels.
+            let scale = window.scale_factor();
+            let mut b = crate::support::snap_caret_to_device_pixels(b, scale);
+            b.size.width += px(1.) / scale;
+            window.with_content_mask(mask, |window| {
+                window.paint_quad(fill(b, style.caret()));
+            });
         }
         if !cx.has_active_drag() && self.state.read(cx).external_text_drop_target.is_some() {
             self.state

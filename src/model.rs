@@ -514,7 +514,6 @@ pub struct AppSettings {
     pub tool_execution_view: ToolExecutionView,
     /// Shared by TeX and Markdown source editors; rendered Markdown has no source-line gutter.
     pub show_line_numbers: bool,
-    pub smooth_caret: bool,
     pub editor_ratio: f32,
     pub sidebar_open: bool,
     pub sidebar_width: f32,
@@ -545,7 +544,7 @@ impl AppSettings {
             inline_code_font, block_code_font, inline_code_scale, block_code_scale,
             interface_font_size, editor_font_size, markdown_font_size, ai_font_size,
             math_scale, inline_math_scale, math_font, line_width_limited, markdown_line_height,
-            internal_link_open_target, tool_execution_view, show_line_numbers, smooth_caret,
+            internal_link_open_target, tool_execution_view, show_line_numbers,
             terminal.shell, terminal.args, terminal.font_family, terminal.font_size, terminal.panel_width,
             translate, ai, rag, keybindings, text_color_presets,
         );
@@ -647,7 +646,6 @@ impl Default for AppSettings {
             internal_link_open_target: InternalLinkOpenTarget::MainEditor,
             tool_execution_view: ToolExecutionView::default(),
             show_line_numbers: false,
-            smooth_caret: true,
             editor_ratio: 0.5,
             sidebar_open: true,
             sidebar_width: 240.,
