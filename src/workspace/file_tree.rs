@@ -2253,7 +2253,7 @@ impl Workspace {
             {
                 app.switch_project(&recent_id, window, cx);
             } else {
-                app.toggle_project_menu(super::projects::ProjectMenuAnchor::Sidebar, window, cx);
+                app.toggle_project_menu(window, cx);
             }
         }));
 
@@ -2463,26 +2463,6 @@ impl Workspace {
                 )
                 .into_any_element()
         } else {
-            let graph_btn = footer_btn("sidebar-graph-view", IconName::ChartNetwork, self.graph.is_open())
-                .tooltip(|window, cx| {
-                    gpui_kit::component::tooltip::Tooltip::new(
-                        crate::i18n::graph::TOOLTIP_OPEN_GRAPH.get(),
-                    )
-                    .build(window, cx)
-                })
-                .on_click(cx.listener(|app, _, window, cx| {
-                    app.toggle_graph(window, cx);
-                }));
-            let database_btn = footer_btn("sidebar-database-view", IconName::Table2, self.database.is_open())
-                .tooltip(|window, cx| {
-                    gpui_kit::component::tooltip::Tooltip::new(
-                        crate::i18n::database::TOOLTIP_OPEN_PROJECT_DB.get(),
-                    )
-                    .build(window, cx)
-                })
-                .on_click(cx.listener(|app, _, window, cx| {
-                    app.toggle_project_database(window, cx);
-                }));
             let trash_btn = attach_trash_drop(
                 footer_btn("trash-entry", IconName::Trash, trash_open)
                     .relative()
@@ -2528,23 +2508,9 @@ impl Workspace {
                 .border_color(gpui_kit::rgb(palette.divider))
                 .flex()
                 .items_center()
-                .justify_between()
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap(SPACING.inline_tight)
-                        .child(graph_btn)
-                        .child(database_btn),
-                )
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap(SPACING.inline_tight)
-                        .child(trash_btn)
-                        .child(prefs_btn),
-                )
+                .gap(SPACING.inline_tight)
+                .child(prefs_btn)
+                .child(trash_btn)
                 .into_any_element()
         };
 
@@ -2596,11 +2562,7 @@ impl Workspace {
                     .justify_between()
                     .gap(SPACING.inline_tight)
                     .min_w_0()
-                    .child(self.render_space_switcher_button(
-                        "sidebar-space-switcher",
-                        super::projects::ProjectMenuAnchor::Sidebar,
-                        cx,
-                    ))
+                    .child(self.render_space_switcher_button("sidebar-space-switcher", cx))
                     .child(space_switcher_seg),
             )
             .child(

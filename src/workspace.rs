@@ -1630,13 +1630,36 @@ impl Render for Workspace {
                                 })),
                             ),
                     )
-                    .when(!sidebar_visible, |header| {
-                        header.child(self.render_space_switcher_button(
-                            "top-space-switcher",
-                            projects::ProjectMenuAnchor::Titlebar,
-                            cx,
-                        ))
-                    })
+                    .child(
+                        titlebar_control("top-graph-view", IconName::ChartNetwork, 28., 15.)
+                            .when(graph_open, |c| {
+                                c.bg(shell_active).text_color(shell_text)
+                            })
+                            .tooltip(|window, cx| {
+                                gpui_kit::component::tooltip::Tooltip::new(
+                                    crate::i18n::graph::TOOLTIP_OPEN_GRAPH.get(),
+                                )
+                                .build(window, cx)
+                            })
+                            .on_click(cx.listener(|app, _, window, cx| {
+                                app.toggle_graph(window, cx);
+                            })),
+                    )
+                    .child(
+                        titlebar_control("top-database-view", IconName::Table2, 28., 15.)
+                            .when(database_open, |c| {
+                                c.bg(shell_active).text_color(shell_text)
+                            })
+                            .tooltip(|window, cx| {
+                                gpui_kit::component::tooltip::Tooltip::new(
+                                    crate::i18n::database::TOOLTIP_OPEN_PROJECT_DB.get(),
+                                )
+                                .build(window, cx)
+                            })
+                            .on_click(cx.listener(|app, _, window, cx| {
+                                app.toggle_project_database(window, cx);
+                            })),
+                    )
                     .child(
                         div()
                             .id("window-drag")

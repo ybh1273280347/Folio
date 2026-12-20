@@ -16,13 +16,6 @@ use std::{collections::BTreeMap, io, path::{Path, PathBuf}};
 use super::documents::DocumentWatch;
 use crate::model::{ProjectConfig, WorkspaceSession};
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub(super) enum ProjectMenuAnchor {
-    #[default]
-    Sidebar,
-    Titlebar,
-}
-
 pub(super) fn project_monogram(name: &str) -> String {
     let trimmed = name.trim();
     let Some(first_char) = trimmed.chars().next() else {
@@ -62,7 +55,6 @@ pub(super) fn project_monogram(name: &str) -> String {
 
 pub(super) struct ProjectMenu {
     open: bool,
-    anchor: ProjectMenuAnchor,
     presence: std::cell::RefCell<crate::ui::MotionPresence>,
     search: Entity<InputState>,
 }
@@ -105,7 +97,6 @@ impl ProjectMenu {
         .detach();
         Self {
             open: false,
-            anchor: ProjectMenuAnchor::Sidebar,
             presence: std::cell::RefCell::new(crate::ui::MotionPresence::default()),
             search,
         }
@@ -787,16 +778,10 @@ impl Workspace {
         self.project_menu.open
     }
 
-    pub(super) fn toggle_project_menu(
-        &mut self,
-        anchor: ProjectMenuAnchor,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        if self.project_menu.open && self.project_menu.anchor == anchor {
+    pub(super) fn toggle_project_menu(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.project_menu.open {
             self.close_project_menu(cx);
         } else {
-            self.project_menu.anchor = anchor;
             self.open_project_menu(window, cx);
         }
     }
@@ -823,22 +808,12 @@ impl Workspace {
     pub(super) fn render_space_switcher_button(
         &self,
         id: &'static str,
-        anchor: ProjectMenuAnchor,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let palette = self.settings.theme.palette;
-        let in_titlebar = anchor == ProjectMenuAnchor::Titlebar;
-        let menu_open = self.is_project_menu_open() && self.project_menu.anchor == anchor;
-        let hover_bg = if in_titlebar {
-            palette.island_shell_hover()
-        } else {
-            gpui_kit::rgb(palette.hover)
-        };
-        let active_bg = if in_titlebar {
-            palette.island_shell_active()
-        } else {
-            gpui_kit::rgb(palette.selection)
-        };
+        let menu_open = self.is_project_menu_open();
+        let hover_bg = gpui_kit::rgb(palette.hover);
+        let active_bg = gpui_kit::rgb(palette.selection);
         let text = gpui_kit::rgb(palette.text);
         let muted = gpui_kit::rgb(palette.muted);
         let accent = gpui_kit::rgb(palette.accent);
@@ -904,13 +879,12 @@ impl Workspace {
 
         let trigger = div()
             .id(id)
-            .h(px(if in_titlebar { 28. } else { 26. }))
+            .h(px(26.))
             .px(SPACING.inline_tight)
             .pr(SPACING.inline)
             .rounded(RADIUS.chip)
             .min_w_0()
-            .when(in_titlebar, |el| el.max_w(px(200.)).flex_shrink_0())
-            .when(!in_titlebar, |el| el.flex_1())
+            .flex_1()
             .flex()
             .items_center()
             .gap(SPACING.inline)
@@ -926,8 +900,8 @@ impl Workspace {
                 )
                 .build(window, cx)
             })
-            .on_click(cx.listener(move |app, _, window, cx| {
-                app.toggle_project_menu(anchor, window, cx);
+            .on_click(cx.listener(|app, _, window, cx| {
+                app.toggle_project_menu(window, cx);
             }))
             .child(badge)
             .child(div().flex_1().min_w_0().text_ellipsis().child(title))
@@ -1450,19 +1424,14 @@ impl Workspace {
                     ),
             );
 
-        let (anchor_top, anchor_left) = match self.project_menu.anchor {
-            ProjectMenuAnchor::Titlebar => (px(crate::ui::TITLEBAR_HEIGHT + 2.), px(36.)),
-            ProjectMenuAnchor::Sidebar => (px(crate::ui::TITLEBAR_HEIGHT + 40.), px(10.)),
-        };
-
         crate::ui::popover_panel(
             "project-menu-panel",
             open,
             &self.project_menu.presence,
             div()
                 .absolute()
-                .top(anchor_top)
-                .left(anchor_left)
+                .top(px(crate::ui::TITLEBAR_HEIGHT + 40.))
+                .left(px(10.))
                 .font_family(crate::ui::sans_font(&self.settings.interface_font))
                 .child(popover_card),
             crate::ui::RevealAnchor::TopLeft,
