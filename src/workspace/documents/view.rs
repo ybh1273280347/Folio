@@ -693,8 +693,8 @@ impl Workspace {
         let palette = crate::theme::palette();
         let active = self.documents.active.clone();
         let font_family = crate::ui::sans_font(&self.settings.interface_font);
-        let font_size = px((self.settings.interface_font_size as f32 - 1.5).clamp(11.5, 14.5));
-        let row_height = (f32::from(font_size) + 13.5).max(26.0);
+        let font_size = px((self.settings.interface_font_size as f32).clamp(12., 13.));
+        let row_height = (f32::from(font_size) + 13.0).max(26.0);
         let text = gpui_kit::rgb(palette.text);
         let muted = gpui_kit::rgb(palette.muted);
         let hover = gpui_kit::rgb(palette.hover);
