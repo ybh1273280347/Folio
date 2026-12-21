@@ -91,7 +91,9 @@ flowchart LR
 
 1. **确认运行位置。** 独立联网或 Python 工具由 Node 宿主注册并执行。需要活动空间、未保存文档、画布或原生存储时，复用已有 workspace tool 通道，或在确有独立归属时登记一个新通道。
 2. **沿现有调用链。** Node 侧在 [host.mjs](resources/pi-host/host.mjs) 注册工具及超时，由现有 bridge 发送 `workspace_tool_request`。Rust RPC 解码，Workspace 按 `channel` 分派到 [workspace/tools/](src/workspace/tools/)，功能模块返回结果后，由 Rust AI 层发送 `workspace_tool_response`。
-3. **保持请求归属与错误语义。** 宿主以通道、请求 ID 和所属会话关联回复。八个 Workspace 通道共用 [活动项目解析](src/workspace/tools/mod.rs)，由各通道处理路径校验与错误映射。后台操作处理 `workspace_tool_cancel`，依赖活动文档版本的写入在提交前复核版本。编译和知识库工具完成时复核活动项目，再更新对应的前台状态。
+3. **保持请求归属与错误语义。** 宿主以通道、请求 ID 和所属会话关联回复。Workspace 各通道共用 [活动项目解析](src/workspace/tools/mod.rs)，由各通道处理路径校验与错误映射。后台操作处理 `workspace_tool_cancel`，依赖活动文档版本的写入在提交前复核版本。编译和知识库工具完成时复核活动项目，再更新对应的前台状态。
+
+命令工具在宿主 [command-policy.mjs](resources/pi-host/tools/local/command-policy.mjs) 检查显式文件删除操作，命中时在会话审批前拒绝。完全访问只跳过普通命令和批量移入废纸篓的确认。批量工具通过 [trash 通道](src/workspace/tools/trash.rs) 校验文件树路径和草稿状态，再复用文件树的回收站操作。静态检查无法限制外部程序或动态脚本的全部文件系统行为。
 4. **验证两端。** 用针对性宿主测试核对请求、响应和取消，有文档或画布状态的工具同时检查 Rust 入口和相关行为。开发版使用仓库中的资源，打包版使用可执行文件旁的 `pi-host/` 与 `drawio/`。资源改动需要用正确的版本验证。详见 [Pi 宿主扩展开发指南](resources/pi-host/README.md)。
 
 Pi 宿主的通道注册同时用于工具装配、回复分派和会话清理。[tool-result.mjs](resources/pi-host/tools/tool-result.mjs) 定义模型结果与 Pi 会话详情的封装。标签审批凭据放在会话详情中，供 Folio 恢复。

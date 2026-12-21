@@ -8,6 +8,7 @@ mod drawio;
 mod graph;
 mod rag;
 mod tags;
+mod trash;
 
 use super::Workspace;
 use crate::{
@@ -114,6 +115,10 @@ impl Workspace {
             "graph" => self.graph_request(request, cx),
             "rag" => self.rag_request(request, cx),
             "tag" => self.tag_request(request, cx),
+            "trash" if request.action == WorkspaceToolAction::Request => {
+                let result = self.trash_request(request, window, cx);
+                self.ai.read(cx).respond_workspace_tool(request, result);
+            }
             _ if request.action == WorkspaceToolAction::Request => {
                 self.ai.read(cx).respond_workspace_tool(
                     request,
