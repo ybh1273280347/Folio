@@ -1,56 +1,135 @@
-//! Project-grouped Trash view with scope switching, search filtering,
-//! countdown-only retention display, and batch restore/purge actions.
+//! Bottom-anchored Trash popover with multi-project union selection,
+//! file-type & search filtering, flat chronological list, and batch restore/purge.
 
-use super::{UndoFileDelete, Workspace, dialogs::{Dialog, DialogButtons}};
+use super::{
+    UndoFileDelete, Workspace,
+    dialogs::{Dialog, DialogButtons},
+};
+use crate::{
+    files::FileKind,
+    i18n::workspace as text,
+    theme::Palette,
+    ui::{FolioDropdownMenuExt, FolioMenuItem, MotionPresence, RADIUS, RevealAnchor, SPACING},
+};
+use folio_ui::DropdownSearchField;
 use gpui_kit::{
-    assets::IconName, base::StyledExt,
-    component::{input::{Input, InputEvent, InputState}}, prelude::FluentBuilder, *,
+    assets::IconName,
+    base::StyledExt,
+    component::{
+        button::{Button, ButtonVariants},
+        input::{InputEvent, InputState},
+    },
+    prelude::FluentBuilder,
+    *,
 };
-use crate::ui::{RADIUS, SharedSelectionIndicator, SPACING};
 use std::{
-    collections::{BTreeMap, BTreeSet},
+    cell::RefCell,
+    collections::{BTreeSet, HashMap},
     path::Path,
-    time::{Duration, Instant},
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
-use crate::i18n::workspace as text;
-use crate::theme::Palette;
-use std::collections::HashMap;
-use std::time::{SystemTime, UNIX_EPOCH};
 
 const DEFAULT_PROJECT_ID: &str = "__folio_default";
 
-struct GroupFold {
-    from: f32,
-    opening: bool,
-    started: Instant,
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub(super) enum TrashKindFilter {
+    Markdown,
+    Pdf,
+    Canvas,
+    Base,
+    Image,
+    Other,
 }
 
-impl GroupFold {
-    fn sample(&self, now: Instant) -> (f32, bool) {
-        let target = if self.opening { 1. } else { 0. };
-        let distance = (target - self.from).abs();
-        let duration = if self.opening { 0.195 } else { 0.155 };
-        let t = (now.duration_since(self.started).as_secs_f32() / (duration * distance.sqrt()).max(0.06)).min(1.);
-        (self.from + (target - self.from) * (1. - (1. - t).powi(3)), t < 1.)
+impl TrashKindFilter {
+    const ALL_VARIANTS: [Self; 6] = [
+        Self::Markdown,
+        Self::Pdf,
+        Self::Canvas,
+        Self::Base,
+        Self::Image,
+        Self::Other,
+    ];
+
+    fn matches(self, relative: &str) -> bool {
+        let kind = crate::files::relevant_kind(Path::new(relative));
+        match self {
+            Self::Markdown => kind == Some(FileKind::Markdown),
+            Self::Pdf => kind == Some(FileKind::Pdf),
+            Self::Canvas => kind == Some(FileKind::Canvas),
+            Self::Base => kind == Some(FileKind::Base),
+            Self::Image => kind == Some(FileKind::Image),
+            Self::Other => matches!(
+                kind,
+                Some(FileKind::Text | FileKind::Html | FileKind::Drawio) | None
+            ),
+        }
+    }
+
+    fn option_label(self) -> &'static str {
+        match self {
+            Self::Markdown => text::TRASH_TYPE_MARKDOWN.get(),
+            Self::Pdf => text::TRASH_TYPE_PDF.get(),
+            Self::Canvas => text::TRASH_TYPE_CANVAS.get(),
+            Self::Base => text::TRASH_TYPE_BASE.get(),
+            Self::Image => text::TRASH_TYPE_IMAGE.get(),
+            Self::Other => text::TRASH_TYPE_OTHER.get(),
+        }
+    }
+
+    fn icon(self) -> IconName {
+        match self {
+            Self::Markdown => IconName::BookOpen,
+            Self::Pdf => IconName::FileText,
+            Self::Canvas => IconName::LayoutGrid,
+            Self::Base => IconName::Table2,
+            Self::Image => IconName::Image,
+            Self::Other => IconName::File,
+        }
     }
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub(super) enum TrashScope {
-    #[default]
-    CurrentProject,
-    AllProjects,
+fn kind_chip_label(selected_kinds: &BTreeSet<TrashKindFilter>) -> String {
+    match selected_kinds.len() {
+        0 => text::TRASH_TYPE_FILTER.get().to_owned(),
+        1 => selected_kinds
+            .iter()
+            .next()
+            .expect("one selected kind")
+            .option_label()
+            .to_owned(),
+        n if n == TrashKindFilter::ALL_VARIANTS.len() => text::TRASH_TYPE_ALL_OPTION.get().to_owned(),
+        n => {
+            let first = selected_kinds
+                .iter()
+                .next()
+                .expect("at least one selected kind")
+                .option_label();
+            format!("{first} +{}", n - 1)
+        }
+    }
+}
+
+fn kind_chip_icon(selected_kinds: &BTreeSet<TrashKindFilter>) -> IconName {
+    if selected_kinds.len() == 1 {
+        selected_kinds
+            .iter()
+            .next()
+            .expect("one selected kind")
+            .icon()
+    } else {
+        IconName::FileText
+    }
 }
 
 pub(super) struct TrashView {
     entries: Vec<crate::trash::TrashEntry>,
     open: bool,
-    scope: TrashScope,
-    scope_selection: SharedSelectionIndicator<TrashScope>,
+    presence: RefCell<MotionPresence>,
+    selected_projects: BTreeSet<String>,
+    selected_kinds: BTreeSet<TrashKindFilter>,
+    selected_entries: BTreeSet<String>,
     search_input: Entity<InputState>,
-    selected: BTreeSet<String>,
-    collapsed_projects: BTreeSet<String>,
-    group_folds: BTreeMap<String, GroupFold>,
     scroll: ScrollHandle,
     next_cleanup: Instant,
     last_rendered_minute: u64,
@@ -74,12 +153,11 @@ impl TrashView {
         Self {
             entries: Vec::new(),
             open: false,
-            scope: TrashScope::CurrentProject,
-            scope_selection: SharedSelectionIndicator::default(),
+            presence: RefCell::new(MotionPresence::default()),
+            selected_projects: BTreeSet::new(),
+            selected_kinds: BTreeSet::new(),
+            selected_entries: BTreeSet::new(),
             search_input,
-            selected: BTreeSet::new(),
-            collapsed_projects: BTreeSet::new(),
-            group_folds: BTreeMap::new(),
             scroll: ScrollHandle::new(),
             next_cleanup: Instant::now(),
             last_rendered_minute: current_epoch_secs() / 60,
@@ -92,23 +170,21 @@ impl TrashView {
 
     pub(super) fn dismiss(&mut self) {
         self.open = false;
-        self.selected.clear();
-        self.group_folds.clear();
+        self.selected_entries.clear();
     }
 
-    pub(super) fn prune_selection(&mut self) {
-        self.selected
+    pub(super) fn dismiss_step(&mut self) -> bool {
+        if self.open {
+            self.open = false;
+            self.selected_entries.clear();
+            return true;
+        }
+        false
+    }
+
+    fn prune_selected_entries(&mut self) {
+        self.selected_entries
             .retain(|id| self.entries.iter().any(|entry| &entry.id == id));
-    }
-
-    fn prune_selection_to_scope(&mut self, active_project_id: Option<&str>) {
-        self.selected.retain(|id| {
-            self.entries.iter().any(|entry| {
-                &entry.id == id
-                    && (self.scope == TrashScope::AllProjects
-                        || active_project_id == Some(entry.project_id.as_str()))
-            })
-        });
     }
 }
 
@@ -120,15 +196,24 @@ struct ProjectMeta {
     is_registered: bool,
 }
 
-#[derive(Clone)]
-struct TrashGroup {
+#[derive(Clone, Debug)]
+struct TrashProjectOption {
     key: String,
     name: String,
     is_current: bool,
     is_registered: bool,
-    root_exists: bool,
+    count: usize,
     latest_deleted_at: u64,
-    entries: Vec<crate::trash::TrashEntry>,
+}
+
+#[derive(Clone)]
+struct TrashListItem {
+    entry: crate::trash::TrashEntry,
+    project_name: String,
+    is_current_project: bool,
+    root_exists: bool,
+    file_name: String,
+    dir_path: Option<String>,
 }
 
 fn current_epoch_secs() -> u64 {
@@ -163,7 +248,11 @@ fn format_remaining_countdown(deleted_at: u64, now: u64) -> (String, bool) {
 
 fn format_local_timestamp(timestamp: u64) -> String {
     chrono::DateTime::from_timestamp(timestamp as i64, 0)
-        .map(|date| date.with_timezone(&chrono::Local).format("%Y-%m-%d %H:%M").to_string())
+        .map(|date| {
+            date.with_timezone(&chrono::Local)
+                .format("%Y-%m-%d %H:%M")
+                .to_string()
+        })
         .unwrap_or_default()
 }
 
@@ -174,9 +263,7 @@ fn split_relative_path(relative: &str) -> (String, Option<String>) {
         .filter(|segment| !segment.is_empty())
         .collect();
     match parts.split_last() {
-        Some((file, dirs)) if !dirs.is_empty() => {
-            ((*file).to_owned(), Some(dirs.join(" / ")))
-        }
+        Some((file, dirs)) if !dirs.is_empty() => ((*file).to_owned(), Some(dirs.join(" / "))),
         Some((file, _)) => ((*file).to_owned(), None),
         None => (relative.to_owned(), None),
     }
@@ -190,134 +277,207 @@ fn fallback_project_name(root: &Path) -> String {
         .unwrap_or_else(|| root.display().to_string())
 }
 
-fn group_trash_entries(
+fn resolve_entry_project(
+    entry: &crate::trash::TrashEntry,
+    active_project_id: Option<&str>,
+    meta_map: &HashMap<&str, &ProjectMeta>,
+) -> (String, String, bool, bool) {
+    if let Some(meta) = meta_map.get(entry.project_id.as_str()).copied() {
+        (
+            meta.id.clone(),
+            meta.name.clone(),
+            meta.is_current,
+            meta.is_registered,
+        )
+    } else if entry.project_id == DEFAULT_PROJECT_ID {
+        (
+            DEFAULT_PROJECT_ID.to_owned(),
+            text::DEFAULT_SPACE.get().to_owned(),
+            active_project_id == Some(DEFAULT_PROJECT_ID),
+            true,
+        )
+    } else {
+        (
+            format!("orphan:{}:{}", entry.project_id, entry.project_root.display()),
+            fallback_project_name(&entry.project_root),
+            active_project_id == Some(entry.project_id.as_str()),
+            false,
+        )
+    }
+}
+
+fn build_project_options(
     entries: &[crate::trash::TrashEntry],
     active_project_id: Option<&str>,
     metas: &[ProjectMeta],
-    scope: TrashScope,
+) -> Vec<TrashProjectOption> {
+    let meta_map: HashMap<&str, &ProjectMeta> = metas
+        .iter()
+        .map(|meta| (meta.id.as_str(), meta))
+        .collect();
+    let mut by_key: HashMap<String, TrashProjectOption> = HashMap::new();
+
+    for meta in metas {
+        by_key.insert(
+            meta.id.clone(),
+            TrashProjectOption {
+                key: meta.id.clone(),
+                name: meta.name.clone(),
+                is_current: meta.is_current,
+                is_registered: meta.is_registered,
+                count: 0,
+                latest_deleted_at: 0,
+            },
+        );
+    }
+
+    for entry in entries {
+        let (key, name, is_current, is_registered) =
+            resolve_entry_project(entry, active_project_id, &meta_map);
+        let opt = by_key
+            .entry(key.clone())
+            .or_insert_with(|| TrashProjectOption {
+                key,
+                name,
+                is_current,
+                is_registered,
+                count: 0,
+                latest_deleted_at: 0,
+            });
+        opt.count += 1;
+        if entry.deleted_at > opt.latest_deleted_at {
+            opt.latest_deleted_at = entry.deleted_at;
+        }
+    }
+
+    let mut options: Vec<TrashProjectOption> = by_key.into_values().collect();
+    options.sort_by(|left, right| {
+        right
+            .is_current
+            .cmp(&left.is_current)
+            .then_with(|| (right.count > 0).cmp(&(left.count > 0)))
+            .then_with(|| right.is_registered.cmp(&left.is_registered))
+            .then_with(|| right.latest_deleted_at.cmp(&left.latest_deleted_at))
+            .then_with(|| left.name.cmp(&right.name))
+    });
+    options
+}
+
+fn filter_trash_items(
+    entries: &[crate::trash::TrashEntry],
+    active_project_id: Option<&str>,
+    metas: &[ProjectMeta],
+    selected_projects: &BTreeSet<String>,
+    selected_kinds: &BTreeSet<TrashKindFilter>,
     query: &str,
-) -> Vec<TrashGroup> {
+) -> Vec<TrashListItem> {
+    if selected_projects.is_empty() {
+        return Vec::new();
+    }
     let meta_map: HashMap<&str, &ProjectMeta> = metas
         .iter()
         .map(|meta| (meta.id.as_str(), meta))
         .collect();
     let needle = query.trim().to_lowercase();
+    let mut root_exists_cache: HashMap<&Path, bool> = HashMap::new();
 
-    let mut groups_by_key: HashMap<String, TrashGroup> = HashMap::new();
+    let mut items = Vec::new();
     for entry in entries {
-        if scope == TrashScope::CurrentProject
-            && active_project_id != Some(entry.project_id.as_str())
+        let (project_key, project_name, is_current_project, _) =
+            resolve_entry_project(entry, active_project_id, &meta_map);
+        if !selected_projects.contains(&project_key) {
+            continue;
+        }
+        if !selected_kinds.is_empty()
+            && !selected_kinds
+                .iter()
+                .any(|kind| kind.matches(&entry.relative))
         {
             continue;
         }
-
-        let meta = meta_map.get(entry.project_id.as_str()).copied();
-        let (project_name, is_current, is_registered) = if let Some(meta) = meta {
-            (meta.name.clone(), meta.is_current, meta.is_registered)
-        } else if entry.project_id == DEFAULT_PROJECT_ID {
-            (
-                text::DEFAULT_SPACE.get().to_owned(),
-                active_project_id == Some(DEFAULT_PROJECT_ID),
-                true,
-            )
-        } else {
-            (
-                fallback_project_name(&entry.project_root),
-                active_project_id == Some(entry.project_id.as_str()),
-                false,
-            )
-        };
-
+        let (file_name, dir_path) = split_relative_path(&entry.relative);
         if !needle.is_empty() {
             let normalized_rel = entry.relative.replace('\\', "/").to_lowercase();
-            let file_name = split_relative_path(&entry.relative).0.to_lowercase();
+            let file_lower = file_name.to_lowercase();
             let proj_lower = project_name.to_lowercase();
-            if !file_name.contains(&needle)
+            if !file_lower.contains(&needle)
                 && !normalized_rel.contains(&needle)
                 && !proj_lower.contains(&needle)
             {
                 continue;
             }
         }
-
-        let key = if is_registered {
-            format!("id:{}", entry.project_id)
-        } else {
-            format!("orphan:{}:{}", entry.project_id, entry.project_root.display())
-        };
-
-        let group = groups_by_key.entry(key.clone()).or_insert_with(|| TrashGroup {
-            key,
-            name: project_name,
-            is_current,
-            is_registered,
-            root_exists: entry.project_root.is_dir(),
-            latest_deleted_at: entry.deleted_at,
-            entries: Vec::new(),
-        });
-        if entry.deleted_at > group.latest_deleted_at {
-            group.latest_deleted_at = entry.deleted_at;
-        }
-        group.entries.push(entry.clone());
-    }
-
-    let mut groups: Vec<TrashGroup> = groups_by_key.into_values().collect();
-    for group in &mut groups {
-        group.entries.sort_by(|left, right| {
-            right
-                .deleted_at
-                .cmp(&left.deleted_at)
-                .then_with(|| right.deleted_at_nanos.cmp(&left.deleted_at_nanos))
-                .then_with(|| right.id.cmp(&left.id))
+        let root_exists = *root_exists_cache
+            .entry(entry.project_root.as_path())
+            .or_insert_with(|| entry.project_root.is_dir());
+        items.push(TrashListItem {
+            entry: entry.clone(),
+            project_name,
+            is_current_project,
+            root_exists,
+            file_name,
+            dir_path,
         });
     }
-    groups.sort_by(|left, right| {
+
+    items.sort_by(|left, right| {
         right
-            .is_current
-            .cmp(&left.is_current)
-            .then_with(|| right.is_registered.cmp(&left.is_registered))
-            .then_with(|| right.latest_deleted_at.cmp(&left.latest_deleted_at))
-            .then_with(|| left.name.cmp(&right.name))
+            .entry
+            .deleted_at
+            .cmp(&left.entry.deleted_at)
+            .then_with(|| right.entry.deleted_at_nanos.cmp(&left.entry.deleted_at_nanos))
+            .then_with(|| right.entry.id.cmp(&left.entry.id))
     });
-    groups
+    items
 }
 
-#[derive(Clone, Copy)]
-struct TrashType {
-    heading: f32,
-    title: f32,
-    body: f32,
-    meta: f32,
-    micro: f32,
-    row_height: f32,
-}
-
-impl TrashType {
-    fn from_ui_font(base: u8) -> Self {
-        let s = f32::from(base);
-        Self {
-            heading: (s + 6.0).max(18.0),
-            title: (s + 1.5).max(14.0),
-            body: s.max(13.0),
-            meta: (s - 1.0).max(12.0),
-            micro: (s - 2.0).max(11.5),
-            row_height: (s * 2.4 + 14.0).max(48.0),
-        }
+fn project_chip_label(
+    options: &[TrashProjectOption],
+    selected_projects: &BTreeSet<String>,
+) -> String {
+    let selected_opts: Vec<&TrashProjectOption> = options
+        .iter()
+        .filter(|opt| selected_projects.contains(&opt.key))
+        .collect();
+    match selected_opts.len() {
+        0 => text::TRASH_NO_PROJECTS_SELECTED.get().to_owned(),
+        1 => selected_opts[0].name.clone(),
+        n if !options.is_empty() && n == options.len() => text::TRASH_SCOPE_ALL.get().to_owned(),
+        n => format!("{} +{}", selected_opts[0].name, n - 1),
     }
 }
 
 impl Workspace {
-    pub(super) fn open_trash(&mut self, cx: &mut Context<Self>) {
-        self.graph.dismiss();
-        self.database.dismiss();
+    pub(super) fn open_trash(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.close_project_menu(cx);
         self.trash.open = true;
-        self.trash.scope = if self.projects.directory().is_some() {
-            TrashScope::CurrentProject
-        } else {
-            TrashScope::AllProjects
-        };
+        self.trash.selected_kinds.clear();
+        self.trash.selected_entries.clear();
         self.trash.last_rendered_minute = current_epoch_secs() / 60;
-        self.trash.prune_selection();
+        self.trash.scroll.set_offset(point(px(0.), px(0.)));
+
+        self.trash.selected_projects.clear();
+        if let Some(project) = self.projects.directory() {
+            self.trash.selected_projects.insert(project.id.clone());
+        } else {
+            let metas = self.project_metas();
+            let options = build_project_options(&self.trash.entries, None, &metas);
+            for opt in &options {
+                if opt.count > 0 {
+                    self.trash.selected_projects.insert(opt.key.clone());
+                }
+            }
+            if self.trash.selected_projects.is_empty() {
+                self.trash
+                    .selected_projects
+                    .insert(DEFAULT_PROJECT_ID.to_owned());
+            }
+        }
+
+        self.trash.search_input.update(cx, |input, cx| {
+            input.set_value("", window, cx);
+            input.focus(window, cx);
+        });
         cx.notify();
     }
 
@@ -325,15 +485,23 @@ impl Workspace {
         if !self.trash.is_open() {
             return;
         }
+        let search_focused = self
+            .trash
+            .search_input
+            .read(cx)
+            .focus_handle(cx)
+            .is_focused(window);
         self.trash.dismiss();
-        if self.promote_first_reading_pane_if_tabs_empty(true, window, cx) {
-            if let Err(error) = self.remember_session() {
-                self.report(error, cx);
-            }
-        } else {
+        if search_focused {
             self.focus_active_or_workspace(window, cx);
         }
         cx.notify();
+    }
+
+    pub(super) fn dismiss_trash_overlay(&mut self, cx: &mut Context<Self>) {
+        if self.trash.dismiss_step() {
+            cx.notify();
+        }
     }
 
     pub(super) fn poll_trash(&mut self, cx: &mut Context<Self>) {
@@ -343,7 +511,7 @@ impl Workspace {
             match crate::trash::cleanup().and_then(|_| Ok(crate::trash::list()?)) {
                 Ok(entries) => {
                     self.trash.entries = entries;
-                    self.trash.prune_selection();
+                    self.trash.prune_selected_entries();
                 }
                 Err(error) => self.report(error, cx),
             }
@@ -367,11 +535,22 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(project) = self.projects.directory() else { return; };
-        let Some(entry) = self.trash.entries.iter().rev().find(|entry| entry.project_id == project.id) else {
+        let Some(project) = self.projects.directory() else {
             return;
         };
-        let ids = self.trash.entries.iter()
+        let Some(entry) = self
+            .trash
+            .entries
+            .iter()
+            .rev()
+            .find(|entry| entry.project_id == project.id)
+        else {
+            return;
+        };
+        let ids = self
+            .trash
+            .entries
+            .iter()
             .filter(|candidate| candidate.batch == entry.batch)
             .map(|candidate| candidate.id.clone())
             .collect();
@@ -450,8 +629,8 @@ impl Workspace {
                             .unwrap_or_default();
                         let mut number = 1;
                         while target.exists() {
-                            target = original
-                                .with_file_name(format!("{stem} ({number}){extension}"));
+                            target =
+                                original.with_file_name(format!("{stem} ({number}){extension}"));
                             number += 1;
                         }
                     }
@@ -469,7 +648,7 @@ impl Workspace {
                 return;
             }
             self.trash.entries.retain(|item| item.id != id);
-            self.trash.selected.remove(&id);
+            self.trash.selected_entries.remove(&id);
             if entry.was_main && target == entry.project_root.join(&entry.relative) {
                 if let Err(error) = self
                     .projects
@@ -524,7 +703,7 @@ impl Workspace {
                     return;
                 }
                 self.trash.entries.retain(|entry| entry.id != id);
-                self.trash.selected.remove(&id);
+                self.trash.selected_entries.remove(&id);
             }
         }
         cx.notify();
@@ -550,1316 +729,1053 @@ impl Workspace {
         metas
     }
 
-    pub(super) fn render_trash(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+    pub(super) fn render_trash_popover(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        let open = self.trash.open;
+        if self.zen_mode {
+            return None;
+        }
         let palette = self.settings.theme.palette;
         let dark = palette.is_dark();
-        let t = TrashType::from_ui_font(self.settings.interface_font_size);
+        let ui_font = f32::from(self.settings.interface_font_size).clamp(12., 20.);
+        let row_font = (ui_font - 1.0).clamp(11.5, 12.5);
+        let meta_font = (row_font - 1.5).max(10.5);
+        let chip_font = (ui_font - 2.0).clamp(10.5, 11.5);
 
-        let active_project = self.projects.directory();
-        let active_id = active_project.map(|project| project.id.as_str());
-        let effective_scope = if active_id.is_some() {
-            self.trash.scope
-        } else {
-            TrashScope::AllProjects
-        };
-
-        let current_project_count = active_id.map_or(0, |id| {
-            self.trash
-                .entries
-                .iter()
-                .filter(|entry| entry.project_id == id)
-                .count()
-        });
-        let total_count = self.trash.entries.len();
-
-        let scope_ids: Vec<String> = self
-            .trash
-            .entries
-            .iter()
-            .filter(|entry| {
-                effective_scope == TrashScope::AllProjects
-                    || active_id == Some(entry.project_id.as_str())
-            })
-            .map(|entry| entry.id.clone())
-            .collect();
-
+        let active_id = self.projects.directory().map(|project| project.id.as_str());
+        let metas = self.project_metas();
+        let project_options = build_project_options(&self.trash.entries, active_id, &metas);
         let query = self.trash.search_input.read(cx).value().to_string();
         let query_active = !query.trim().is_empty();
-        let anim_now = Instant::now();
-        let mut folds = BTreeMap::new();
-        self.trash.group_folds.retain(|key, fold| {
-            let (progress, moving) = fold.sample(anim_now);
-            let moving = moving
-                && effective_scope == TrashScope::AllProjects
-                && !query_active
-                && !cx.reduce_motion();
-            if moving {
-                folds.insert(key.clone(), (progress, fold.opening));
-            }
-            moving
-        });
-        if !folds.is_empty() {
-            window.request_animation_frame();
-        }
-        let metas = self.project_metas();
-        let groups = group_trash_entries(
+        let empty_kinds = BTreeSet::new();
+        let items = filter_trash_items(
             &self.trash.entries,
             active_id,
             &metas,
-            effective_scope,
+            &self.trash.selected_projects,
+            &self.trash.selected_kinds,
             &query,
         );
-
-        let visible_ids: BTreeSet<String> = groups
-            .iter()
-            .flat_map(|group| group.entries.iter().map(|entry| entry.id.clone()))
-            .collect();
-        let selected_visible_ids: Vec<String> = self
-            .trash
-            .selected
-            .iter()
-            .filter(|id| visible_ids.contains(*id))
-            .cloned()
-            .collect();
-
-        let now = current_epoch_secs();
-        let search_focused = self
-            .trash
-            .search_input
-            .read(cx)
-            .focus_handle(cx)
-            .is_focused(window);
-
-        let header = self.render_trash_header(
-            palette,
-            dark,
-            t,
-            active_id.is_some(),
-            effective_scope,
-            current_project_count,
-            total_count,
-            scope_ids,
-            search_focused,
-            query_active,
-            cx,
+        let all_in_selected_projects = filter_trash_items(
+            &self.trash.entries,
+            active_id,
+            &metas,
+            &self.trash.selected_projects,
+            &empty_kinds,
+            "",
         );
 
-        let body_content: AnyElement = if groups.is_empty() {
-            if query_active {
-                self.render_trash_empty_state(
-                    palette,
-                    t,
-                    IconName::Search,
-                    text::TRASH_NO_MATCHES.get().to_owned(),
-                    None,
-                    Some(
-                        div()
-                            .id("trash-clear-filter")
-                            .h(px(28.))
-                            .px(SPACING.inset)
-                            .rounded(RADIUS.control)
-                            .bg(palette.paper_surface())
-                            .border_1()
-                            .border_color(palette.paper_border())
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .cursor_pointer()
-                            .text_size(px(t.meta))
-                            .font_medium()
-                            .text_color(gpui_kit::rgb(palette.text))
-                            .hover(move |s| s.bg(gpui_kit::rgb(palette.hover)))
-                            .on_click(cx.listener(|app, _, window, cx| {
-                                app.trash
-                                    .search_input
-                                    .update(cx, |input, cx| input.set_value("", window, cx));
-                                cx.notify();
-                            }))
-                            .child(text::TRASH_CLEAR_FILTER.get())
-                            .into_any_element(),
-                    ),
-                )
-            } else if effective_scope == TrashScope::CurrentProject && total_count > 0 {
-                self.render_trash_empty_state(
-                    palette,
-                    t,
-                    IconName::Trash,
-                    text::TRASH_EMPTY_PROJECT.get().to_owned(),
-                    Some(text::trash_other_projects_hint(total_count)),
-                    Some(
-                        div()
-                            .id("trash-view-all-projects")
-                            .h(px(28.))
-                            .px(SPACING.inset)
-                            .rounded(RADIUS.control)
-                            .bg(gpui_kit::rgb(palette.accent))
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .cursor_pointer()
-                            .text_size(px(t.meta))
-                            .font_medium()
-                            .text_color(gpui_kit::rgb(palette.on_accent))
-                            .hover(|s| s.opacity(0.90))
-                            .active(|s| s.opacity(0.82))
-                            .on_click(cx.listener(|app, _, _, cx| {
-                                app.trash.scope = TrashScope::AllProjects;
-                                app.trash.group_folds.clear();
-                                cx.notify();
-                            }))
-                            .child(text::TRASH_VIEW_ALL_PROJECTS.get())
-                            .into_any_element(),
-                    ),
-                )
-            } else {
-                self.render_trash_empty_state(
-                    palette,
-                    t,
-                    IconName::Trash,
-                    text::TRASH_EMPTY.get().to_owned(),
-                    None,
-                    None,
-                )
-            }
+        let visible_ids: Vec<String> = items.iter().map(|item| item.entry.id.clone()).collect();
+        let visible_restorable_ids: Vec<String> = items
+            .iter()
+            .filter(|item| item.root_exists)
+            .map(|item| item.entry.id.clone())
+            .collect();
+        let selected_visible_ids: Vec<String> = items
+            .iter()
+            .filter(|item| self.trash.selected_entries.contains(&item.entry.id))
+            .map(|item| item.entry.id.clone())
+            .collect();
+        let selected_visible_restorable_ids: Vec<String> = items
+            .iter()
+            .filter(|item| item.root_exists && self.trash.selected_entries.contains(&item.entry.id))
+            .map(|item| item.entry.id.clone())
+            .collect();
+        let visible_count = items.len();
+        let selected_count = selected_visible_ids.len();
+        let total_trash_count = self.trash.entries.len();
+        let show_project_in_subtitle = self.trash.selected_projects.len() > 1
+            || items.iter().any(|item| !item.is_current_project);
+
+        let text_color = gpui_kit::rgb(palette.text);
+        let muted = gpui_kit::rgb(palette.muted);
+        let hover_bg = gpui_kit::rgb(palette.hover);
+        let accent = gpui_kit::rgb(palette.accent);
+        let on_accent = gpui_kit::rgb(palette.on_accent);
+        let danger = gpui_kit::rgb(palette.danger);
+        let danger_hover_bg = if dark { 0x3b1d22 } else { 0xfff1f0 };
+        let chip_active_bg = palette.accent_alpha(if dark { 0.18 } else { 0.10 });
+        let chip_idle_bg = fg_alpha(palette.text, if dark { 0.06 } else { 0.045 });
+        let divider_color = gpui_kit::rgb(palette.divider);
+
+        let viewport = window.viewport_size();
+        let viewport_w = f32::from(viewport.width);
+        let viewport_h = f32::from(viewport.height);
+        let popover_w = 368.0_f32.min((viewport_w - 20.0).max(280.0));
+        let popover_h = (viewport_h - crate::ui::TITLEBAR_HEIGHT - 32.0).clamp(280.0, 480.0);
+        let (left, bottom) = if let Some(more_bounds) = self.tree.more_menu_bounds() {
+            let preferred_left = f32::from(more_bounds.right()) + 12.0;
+            let left = preferred_left.clamp(8.0, (viewport_w - popover_w - 8.0).max(8.0));
+            let bottom = (viewport_h - f32::from(more_bounds.bottom()) - 4.0).clamp(8.0, 48.0);
+            (left, bottom)
+        } else if let Some(bounds) = self.tree.trash_bounds() {
+            let preferred_left = f32::from(bounds.right()) + 40.0;
+            let left = preferred_left.clamp(8.0, (viewport_w - popover_w - 8.0).max(8.0));
+            let bottom = (viewport_h - f32::from(bounds.bottom()) - 4.0).clamp(8.0, 48.0);
+            (left, bottom)
         } else {
-            let cards = groups.into_iter().map(|group| {
-                let fold = folds.get(&group.key).copied();
-                self.render_trash_group_card(
+            (10.0, 12.0)
+        };
+
+        let projects_customized = match active_id {
+            Some(id) => {
+                self.trash.selected_projects.len() != 1
+                    || !self.trash.selected_projects.contains(id)
+            }
+            None => !self.trash.selected_projects.is_empty(),
+        };
+        let project_chip_text =
+            project_chip_label(&project_options, &self.trash.selected_projects);
+        let proj_menu_app = cx.entity();
+        let proj_menu_options = project_options.clone();
+        let proj_active_key = active_id.map(str::to_owned);
+        let project_chip = Button::new("trash-filter-projects")
+            .ghost()
+            .compact()
+            .h(px(24.))
+            .max_w(px(136.))
+            .px(px(6.))
+            .rounded(RADIUS.chip)
+            .bg(if projects_customized {
+                chip_active_bg
+            } else {
+                chip_idle_bg
+            })
+            .text_color(if projects_customized {
+                accent
+            } else {
+                text_color
+            })
+            .text_size(px(chip_font))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(SPACING.inline_tight)
+                    .min_w_0()
+                    .child(
+                        crate::ui::icon(IconName::Folder)
+                            .size(px(11.5))
+                            .flex_shrink_0(),
+                    )
+                    .child(
+                        div()
+                            .min_w_0()
+                            .overflow_hidden()
+                            .text_ellipsis()
+                            .whitespace_nowrap()
+                            .child(project_chip_text),
+                    )
+                    .child(
+                        crate::ui::icon(IconName::ChevronDown)
+                            .size(px(10.))
+                            .flex_shrink_0()
+                            .opacity(0.75),
+                    ),
+            )
+            .folio_dropdown_menu(move |mut menu, _, cx| {
+                let selected_snapshot = proj_menu_app.read(cx).trash.selected_projects.clone();
+                let all_keys: Vec<String> =
+                    proj_menu_options.iter().map(|opt| opt.key.clone()).collect();
+                let all_selected = !proj_menu_options.is_empty()
+                    && proj_menu_options
+                        .iter()
+                        .all(|opt| selected_snapshot.contains(&opt.key));
+                menu = menu.min_w(px(204.)).compact();
+                let select_all_app = proj_menu_app.clone();
+                menu = menu.item(
+                    FolioMenuItem::new(text::TRASH_SELECT_ALL.get())
+                        .icon(IconName::Folder)
+                        .on_click(move |_, _, cx| {
+                            select_all_app.update(cx, |app, cx| {
+                                if all_selected {
+                                    app.trash.selected_projects.clear();
+                                } else {
+                                    for key in &all_keys {
+                                        app.trash.selected_projects.insert(key.clone());
+                                    }
+                                }
+                                cx.notify();
+                            });
+                        }),
+                );
+                if let Some(active_key) = proj_active_key.clone() {
+                    let only_app = proj_menu_app.clone();
+                    menu = menu.item(
+                        FolioMenuItem::new(text::TRASH_ONLY_CURRENT.get())
+                            .icon(IconName::RotateCcw)
+                            .on_click(move |_, _, cx| {
+                                only_app.update(cx, |app, cx| {
+                                    app.trash.selected_projects.clear();
+                                    app.trash.selected_projects.insert(active_key.clone());
+                                    cx.notify();
+                                });
+                            }),
+                    );
+                }
+                menu = menu.separator();
+                for opt in &proj_menu_options {
+                    let toggle_app = proj_menu_app.clone();
+                    let key = opt.key.clone();
+                    let checked = selected_snapshot.contains(&opt.key);
+                    let mut label = opt.name.clone();
+                    if opt.is_current {
+                        label.push_str(&format!(" ({})", text::TRASH_CURRENT_BADGE.get()));
+                    } else if !opt.is_registered {
+                        label.push_str(&format!(" ({})", text::TRASH_PROJECT_REMOVED.get()));
+                    }
+                    menu = menu.item(
+                        FolioMenuItem::new(label)
+                            .icon(IconName::Folder)
+                            .shortcut(opt.count.to_string())
+                            .checked(checked)
+                            .keep_open(true)
+                            .on_click(move |_, _, cx| {
+                                toggle_app.update(cx, |app, cx| {
+                                    if !app.trash.selected_projects.remove(&key) {
+                                        app.trash.selected_projects.insert(key.clone());
+                                    }
+                                    cx.notify();
+                                });
+                            }),
+                    );
+                }
+                menu
+            });
+
+        let kind_chip_active = !self.trash.selected_kinds.is_empty();
+        let kind_label = kind_chip_label(&self.trash.selected_kinds);
+        let kind_icon = kind_chip_icon(&self.trash.selected_kinds);
+        let kind_menu_app = cx.entity();
+        let kind_total_count = all_in_selected_projects.len();
+        let kind_counts: Vec<(TrashKindFilter, usize)> = TrashKindFilter::ALL_VARIANTS
+            .into_iter()
+            .map(|kind| {
+                let count = all_in_selected_projects
+                    .iter()
+                    .filter(|item| kind.matches(&item.entry.relative))
+                    .count();
+                (kind, count)
+            })
+            .collect();
+        let kind_chip = Button::new("trash-filter-kind")
+            .ghost()
+            .compact()
+            .h(px(24.))
+            .max_w(px(120.))
+            .px(px(6.))
+            .rounded(RADIUS.chip)
+            .flex_shrink_0()
+            .bg(if kind_chip_active {
+                chip_active_bg
+            } else {
+                chip_idle_bg
+            })
+            .text_color(if kind_chip_active { accent } else { text_color })
+            .text_size(px(chip_font))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(SPACING.inline_tight)
+                    .min_w_0()
+                    .child(
+                        crate::ui::icon(kind_icon)
+                            .size(px(11.5))
+                            .flex_shrink_0(),
+                    )
+                    .child(
+                        div()
+                            .min_w_0()
+                            .overflow_hidden()
+                            .text_ellipsis()
+                            .whitespace_nowrap()
+                            .child(kind_label),
+                    )
+                    .child(
+                        crate::ui::icon(IconName::ChevronDown)
+                            .size(px(10.))
+                            .flex_shrink_0()
+                            .opacity(0.75),
+                    ),
+            )
+            .folio_dropdown_menu(move |mut menu, _, cx| {
+                let selected_snapshot = kind_menu_app.read(cx).trash.selected_kinds.clone();
+                let reset_app = kind_menu_app.clone();
+                menu = menu
+                    .min_w(px(156.))
+                    .compact()
+                    .item(
+                        FolioMenuItem::new(text::TRASH_TYPE_ALL_OPTION.get())
+                            .icon(IconName::FileText)
+                            .shortcut(kind_total_count.to_string())
+                            .on_click(move |_, _, cx| {
+                                reset_app.update(cx, |app, cx| {
+                                    app.trash.selected_kinds.clear();
+                                    cx.notify();
+                                });
+                            }),
+                    )
+                    .separator();
+                for &(kind, count) in &kind_counts {
+                    let app = kind_menu_app.clone();
+                    let checked = selected_snapshot.contains(&kind);
+                    menu = menu.item(
+                        FolioMenuItem::new(kind.option_label())
+                            .icon(kind.icon())
+                            .shortcut(count.to_string())
+                            .checked(checked)
+                            .keep_open(true)
+                            .on_click(move |_, _, cx| {
+                                app.update(cx, |app, cx| {
+                                    if !app.trash.selected_kinds.remove(&kind) {
+                                        app.trash.selected_kinds.insert(kind);
+                                    }
+                                    cx.notify();
+                                });
+                            }),
+                    );
+                }
+                menu
+            });
+
+        let acting_on_selection = selected_count > 0;
+        let batch_restore_ids = if acting_on_selection {
+            selected_visible_restorable_ids
+        } else {
+            visible_restorable_ids
+        };
+        let batch_purge_ids = if acting_on_selection {
+            selected_visible_ids
+        } else {
+            visible_ids
+        };
+        let restore_all_disabled = batch_restore_ids.is_empty();
+        let purge_all_disabled = batch_purge_ids.is_empty();
+        let restore_all_count = batch_restore_ids.len();
+        let purge_all_count = batch_purge_ids.len();
+        let restore_all_label = if acting_on_selection {
+            text::TRASH_RESTORE_CHECKED.get()
+        } else {
+            text::TRASH_RESTORE_ALL.get()
+        };
+        let purge_all_label = if acting_on_selection {
+            text::TRASH_PURGE_CHECKED.get()
+        } else {
+            text::TRASH_PURGE_ALL.get()
+        };
+        let restore_all_tip = if restore_all_count > 0 {
+            format!("{restore_all_label} ({restore_all_count})")
+        } else {
+            restore_all_label.to_owned()
+        };
+        let purge_all_tip = if purge_all_count > 0 {
+            format!("{purge_all_label} ({purge_all_count})")
+        } else {
+            purge_all_label.to_owned()
+        };
+        let restore_all_ids = batch_restore_ids;
+        let purge_all_ids = batch_purge_ids;
+
+        let restore_all_btn = div()
+            .id("trash-restore-visible")
+            .size(px(26.))
+            .rounded(RADIUS.chip)
+            .flex()
+            .items_center()
+            .justify_center()
+            .flex_shrink_0()
+            .text_color(if restore_all_disabled {
+                fg_alpha(palette.muted, 0.42)
+            } else {
+                muted
+            })
+            .tooltip(move |window, cx| {
+                gpui_kit::component::tooltip::Tooltip::new(restore_all_tip.clone())
+                    .build(window, cx)
+            })
+            .when(!restore_all_disabled, |el| {
+                el.cursor_pointer()
+                    .hover(move |s| s.bg(hover_bg).text_color(text_color))
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    .on_click(cx.listener(move |app, _, window, cx| {
+                        cx.stop_propagation();
+                        app.restore_trash(restore_all_ids.clone(), window, cx);
+                    }))
+            })
+            .child(crate::ui::icon(IconName::RotateCcw).size(px(14.)));
+
+        let purge_all_btn = div()
+            .id("trash-purge-visible")
+            .size(px(26.))
+            .rounded(RADIUS.chip)
+            .flex()
+            .items_center()
+            .justify_center()
+            .flex_shrink_0()
+            .text_color(if purge_all_disabled {
+                fg_alpha(palette.muted, 0.42)
+            } else {
+                danger
+            })
+            .tooltip(move |window, cx| {
+                gpui_kit::component::tooltip::Tooltip::new(purge_all_tip.clone()).build(window, cx)
+            })
+            .when(!purge_all_disabled, |el| {
+                el.cursor_pointer()
+                    .hover(move |s| s.bg(gpui_kit::rgb(danger_hover_bg)).text_color(danger))
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    .on_click(cx.listener(move |app, _, _, cx| {
+                        cx.stop_propagation();
+                        app.purge_trash(purge_all_ids.clone(), cx);
+                    }))
+            })
+            .child(crate::ui::icon(IconName::Trash).size(px(14.)));
+
+        let now = current_epoch_secs();
+        let list_body: AnyElement = if items.is_empty() {
+            self.render_trash_popover_empty_state(
+                palette,
+                row_font,
+                meta_font,
+                active_id,
+                total_trash_count,
+                query_active,
+                kind_chip_active,
+                &project_options,
+                cx,
+            )
+        } else {
+            let rows = items.into_iter().map(|item| {
+                self.render_trash_popover_row(
                     palette,
                     dark,
-                    t,
-                    effective_scope,
-                    query_active,
+                    row_font,
+                    meta_font,
                     now,
-                    fold,
-                    group,
+                    show_project_in_subtitle,
+                    item,
                     cx,
                 )
             });
             div()
-                .max_w(px(860.))
                 .w_full()
-                .mx_auto()
-                .px(SPACING.group)
-                .pt(SPACING.inline_tight)
-                .pb(px(76.))
+                .px(px(6.))
+                .py(px(4.))
+                .pr(px(12.))
                 .flex()
                 .flex_col()
-                .gap(SPACING.group_tight)
-                .children(cards)
+                .gap(px(2.))
+                .children(rows)
                 .into_any_element()
         };
 
-        let scroll_area = div()
+        let scroll_list = div()
             .relative()
             .flex_1()
             .min_h_0()
             .child(
                 div()
-                    .id("trash-scroll")
+                    .id("trash-popover-scroll")
                     .size_full()
                     .overflow_y_scroll()
                     .track_scroll(&self.trash.scroll)
-                    .child(body_content),
+                    .child(list_body),
             )
             .child(
                 div()
                     .absolute()
-                    .top(px(8.))
-                    .bottom(px(8.))
-                    .left_0()
-                    .right_0()
-                    .child(crate::ui::scrollbar_vertical(&self.trash.scroll)),
+                    .inset_0()
+                    .child(crate::ui::scrollbar_vertical_popover(&self.trash.scroll)),
             );
 
-        let view = div()
-            .id("trash-view")
-            .relative()
-            .size_full()
-            .flex()
-            .flex_col()
-            .bg(gpui_kit::rgb(palette.background))
-            .child(header)
-            .child(scroll_area)
-            .when(!selected_visible_ids.is_empty(), |root| {
-                root.child(self.render_trash_batch_bar(
-                    palette,
-                    dark,
-                    t,
-                    selected_visible_ids,
-                    cx,
-                ))
-            });
-        if cx.reduce_motion() {
-            view.into_any_element()
-        } else {
-            view.with_animation(
-                "trash-view-enter",
-                Animation::new(Duration::from_millis(180)).with_easing(ease_out_quint()),
-                |el, t| el.opacity(t),
-            )
-            .into_any_element()
-        }
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    fn render_trash_header(
-        &self,
-        palette: Palette,
-        dark: bool,
-        t: TrashType,
-        has_active_project: bool,
-        effective_scope: TrashScope,
-        current_project_count: usize,
-        total_count: usize,
-        scope_ids: Vec<String>,
-        search_focused: bool,
-        query_active: bool,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
-        let seg_bg = fg_alpha(palette.text, 0.045);
-        let hover_bg = gpui_kit::rgb(palette.hover);
-        let ring_color = if search_focused {
-            gpui_kit::rgb(palette.accent)
-        } else {
-            gpui_kit::rgb(palette.border)
-        };
-        let outer_halo = fg_alpha(palette.accent, 0.14);
-
-        let clear_label = if effective_scope == TrashScope::CurrentProject {
-            text::TRASH_CLEAR_PROJECT.get()
-        } else {
-            text::TRASH_CLEAR_ALL.get()
-        };
-        let clear_disabled = scope_ids.is_empty();
-        let danger_hover_bg = if dark { 0x3b1d22 } else { 0xfff1f0 };
-        let danger_fg = gpui_kit::rgb(palette.danger);
-
-        let scope_selection = self.trash.scope_selection.clone();
-        let scope_chip = |id: &'static str,
-                          scope_val: TrashScope,
-                          label: &'static str,
-                          count: usize| {
-            let active = effective_scope == scope_val;
-            let scope_selection = scope_selection.clone();
+        let footer_right = if acting_on_selection {
             div()
-                .id(id)
-                .relative()
-                .h(px(26.))
-                .px(SPACING.inset)
-                .rounded(RADIUS.chip)
+                .flex_shrink_0()
                 .flex()
                 .items_center()
-                .gap(SPACING.inline)
-                .text_size(px(t.meta))
-                .cursor_pointer()
-                .when(active, |el| {
-                    el.font_medium()
-                        .text_color(gpui_kit::rgb(palette.text))
-                        .child(scope_selection.marker())
-                })
-                .when(!active, |el| {
-                    el.text_color(gpui_kit::rgb(palette.muted))
-                        .hover(move |s| s.bg(hover_bg).text_color(gpui_kit::rgb(palette.text)))
-                })
-                .on_click(cx.listener(move |app, _, _, cx| {
-                    if app.trash.scope == scope_val {
-                        return;
-                    }
-                    app.trash.scope = scope_val;
-                    app.trash.group_folds.clear();
-                    let active_id = app.projects.directory().map(|p| p.id.clone());
-                    app.trash.prune_selection_to_scope(active_id.as_deref());
-                    cx.notify();
-                }))
-                .child(label)
+                .gap(SPACING.inline_tight)
                 .child(
                     div()
-                        .px(SPACING.inset_compact)
-                        .py(SPACING.inline_tight)
-                        .rounded(RADIUS.chip)
-                        .bg(if active {
-                            fg_alpha(palette.accent, 0.12)
-                        } else {
-                            fg_alpha(palette.text, 0.06)
-                        })
-                        .text_size(px(t.micro))
-                        .text_color(if active {
-                            gpui_kit::rgb(palette.accent)
-                        } else {
-                            gpui_kit::rgb(palette.muted)
-                        })
-                        .child(count.to_string()),
+                        .text_color(accent)
+                        .font_medium()
+                        .child(format!("{selected_count}/{visible_count}")),
                 )
-        };
-        let scope_selection_layer = self
-            .trash
-            .scope_selection
-            .layer(effective_scope, palette.paper_surface())
-            .radius(RADIUS.chip)
-            .border(px(1.), palette.paper_border());
-
-        let search_box = crate::ui::focus_halo_shell(
-            search_focused,
-            outer_halo,
-            RADIUS.control + px(2.),
-            div()
-                    .w_full()
-                    .h(px(30.))
-                    .px(SPACING.inset)
-                    .rounded(RADIUS.control)
-                    .bg(gpui_kit::rgb(palette.surface))
-                    .border_1()
-                    .border_color(ring_color)
-                    .flex()
-                    .items_center()
-                    .gap(SPACING.inline)
-                    .child(
-                        crate::ui::icon(IconName::Search)
-                            .w(px(13.))
-                            .h(px(13.))
-                            .flex_shrink_0()
-                            .text_color(gpui_kit::rgb(palette.muted)),
-                    )
-                    .child(
-                        Input::new(&self.trash.search_input)
-                            .appearance(false)
-                            .bordered(false)
-                            .flex_1()
-                            .min_w_0()
-                            .px(SPACING.none)
-                            .py(SPACING.none)
-                            .text_size(px(t.body))
-                            .text_color(gpui_kit::rgb(palette.text)),
-                    )
-                    .when(query_active, |bar| {
-                        bar.child(
-                            div()
-                                .id("trash-clear-search")
-                                .size(px(18.))
-                                .rounded_full()
-                                .flex()
-                                .items_center()
-                                .justify_center()
-                                .cursor_pointer()
-                                .text_color(gpui_kit::rgb(palette.muted))
-                                .hover(move |s| {
-                                    s.bg(hover_bg).text_color(gpui_kit::rgb(palette.text))
-                                })
-                                .on_click(cx.listener(|app, _, window, cx| {
-                                    app.trash.search_input.update(cx, |input, cx| {
-                                        input.set_value("", window, cx);
-                                    });
-                                    cx.notify();
-                                }))
-                                .child(
-                                    crate::ui::icon(IconName::Close)
-                                        .w(px(11.))
-                                        .h(px(11.)),
-                                ),
-                        )
-                    }),
-        )
-        .w(px(240.));
-
-        div()
-            .max_w(px(860.))
-            .w_full()
-            .mx_auto()
-            .px(SPACING.group)
-            .pt(SPACING.group)
-            .pb(SPACING.stack)
-            .flex()
-            .flex_col()
-            .gap(SPACING.stack)
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .gap(SPACING.group_tight)
-                    .child(
-                        div()
-                            .text_size(px(t.heading))
-                            .font_semibold()
-                            .text_color(gpui_kit::rgb(palette.text))
-                            .child(text::TRASH_LABEL.get()),
-                    )
-                    .child(
-                        div()
-                            .id("trash-clear-scope")
-                            .h(px(28.))
-                            .px(SPACING.inset)
-                            .rounded(RADIUS.control)
-                            .flex()
-                            .items_center()
-                            .gap(SPACING.inline)
-                            .text_size(px(t.meta))
-                            .font_medium()
-                            .border_1()
-                            .border_color(if clear_disabled {
-                                palette.paper_border()
-                            } else {
-                                fg_alpha(palette.danger, 0.25)
-                            })
-                            .text_color(if clear_disabled {
-                                fg_alpha(palette.muted, 0.55)
-                            } else {
-                                danger_fg
-                            })
-                            .when(!clear_disabled, |el| {
-                                el.cursor_pointer()
-                                    .bg(fg_alpha(palette.danger, 0.06))
-                                    .hover(move |s| s.bg(gpui_kit::rgb(danger_hover_bg)))
-                                    .on_click(cx.listener(move |app, _, _, cx| {
-                                        app.purge_trash(scope_ids.clone(), cx);
-                                    }))
-                            })
-                            .child(crate::ui::icon(IconName::Trash).w(px(13.)).h(px(13.)))
-                            .child(clear_label),
-                    ),
-            )
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .gap(SPACING.stack)
-                    .flex_wrap()
-                    .child(
-                        div()
-                            .relative()
-                            .flex()
-                            .items_center()
-                            .p(SPACING.inline_tight)
-                            .rounded(RADIUS.control)
-                            .bg(seg_bg)
-                            .gap(SPACING.inline_tight)
-                            .child(scope_selection_layer)
-                            .when(has_active_project, |seg| {
-                                seg.child(scope_chip(
-                                    "trash-scope-current",
-                                    TrashScope::CurrentProject,
-                                    text::TRASH_SCOPE_CURRENT.get(),
-                                    current_project_count,
-                                ))
-                            })
-                            .child(scope_chip(
-                                "trash-scope-all",
-                                TrashScope::AllProjects,
-                                text::TRASH_SCOPE_ALL.get(),
-                                total_count,
-                            )),
-                    )
-                    .child(search_box),
-            )
-            .into_any_element()
-    }
-
-    fn render_trash_empty_state(
-        &self,
-        palette: Palette,
-        t: TrashType,
-        icon: IconName,
-        title: String,
-        subtitle: Option<String>,
-        action: Option<AnyElement>,
-    ) -> AnyElement {
-        div()
-            .w_full()
-            .min_h(px(340.))
-            .px(SPACING.group)
-            .py(SPACING.page)
-            .flex()
-            .flex_col()
-            .items_center()
-            .justify_center()
-            .gap(SPACING.stack)
-            .child(
-                div()
-                    .size(px(44.))
-                    .rounded_full()
-                    .bg(palette.paper_surface())
-                    .border_1()
-                    .border_color(palette.paper_border())
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .child(
-                        crate::ui::icon(icon)
-                            .w(px(18.))
-                            .h(px(18.))
-                            .text_color(gpui_kit::rgb(palette.muted)),
-                    ),
-            )
-            .child(
-                div()
-                    .text_size(px(t.title))
-                    .font_medium()
-                    .text_color(gpui_kit::rgb(palette.text))
-                    .text_center()
-                    .child(title),
-            )
-            .when_some(subtitle, |col, sub| {
-                col.child(
+                .child(
                     div()
-                        .text_size(px(t.meta))
-                        .text_color(gpui_kit::rgb(palette.muted))
-                        .text_center()
-                        .child(sub),
+                        .id("trash-clear-checked")
+                        .size(px(16.))
+                        .rounded_full()
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .cursor_pointer()
+                        .text_color(muted)
+                        .hover(move |s| s.bg(hover_bg).text_color(text_color))
+                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                        .on_click(cx.listener(|app, _, _, cx| {
+                            cx.stop_propagation();
+                            app.trash.selected_entries.clear();
+                            cx.notify();
+                        }))
+                        .child(crate::ui::icon(IconName::Close).size(px(10.))),
                 )
-            })
-            .when_some(action, |col, btn| {
-                col.child(div().pt(SPACING.inline_tight).child(btn))
-            })
-            .into_any_element()
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    fn render_trash_group_card(
-        &self,
-        palette: Palette,
-        dark: bool,
-        t: TrashType,
-        effective_scope: TrashScope,
-        query_active: bool,
-        now: u64,
-        fold: Option<(f32, bool)>,
-        group: TrashGroup,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
-        let collapsible = effective_scope == TrashScope::AllProjects;
-        let collapsed = collapsible
-            && !query_active
-            && self.trash.collapsed_projects.contains(&group.key);
-        let show_drawer = !collapsed || fold.is_some();
-        let visual_progress = fold
-            .map(|(progress, _)| progress)
-            .unwrap_or(if collapsed { 0. } else { 1. });
-
-        let group_ids: Vec<String> = group.entries.iter().map(|e| e.id.clone()).collect();
-        let selected_in_group = group_ids
-            .iter()
-            .filter(|id| self.trash.selected.contains(*id))
-            .count();
-        let all_selected = !group_ids.is_empty() && selected_in_group == group_ids.len();
-        let some_selected = selected_in_group > 0 && !all_selected;
-
-        let group_key_toggle = group.key.clone();
-        let group_ids_select = group_ids.clone();
-        let group_ids_restore = group_ids.clone();
-        let group_ids_purge = group_ids.clone();
-        let root_exists = group.root_exists;
-        let hover_bg = gpui_kit::rgb(palette.hover);
-        let danger_hover_bg = if dark { 0x3b1d22 } else { 0xfff1f0 };
-        let accent = gpui_kit::rgb(palette.accent);
-        let on_accent = gpui_kit::rgb(palette.on_accent);
-        let warn_bg = if dark { 0x3c3323 } else { 0xfef3c7 };
-        let warn_fg = if dark { 0xe7bd7c } else { 0xb45309 };
-
-        let group_checkbox = div()
-            .id(SharedString::from(format!("trash-group-check-{}", group.key)))
-            .size(px(15.))
-            .rounded(RADIUS.chip)
-            .flex_shrink_0()
-            .flex()
-            .items_center()
-            .justify_center()
-            .cursor_pointer()
-            .when(all_selected || some_selected, |el| {
-                el.bg(accent)
-                    .border_1()
-                    .border_color(accent)
-                    .text_color(on_accent)
-                    .child(
-                        crate::ui::icon(if all_selected {
-                            IconName::Check
-                        } else {
-                            IconName::Minus
-                        })
-                        .w(px(10.))
-                        .h(px(10.)),
-                    )
-            })
-            .when(!all_selected && !some_selected, |el| {
-                el.bg(palette.paper_surface())
-                    .border_1()
-                    .border_color(fg_alpha(palette.muted, 0.45))
-                    .hover(move |s| s.border_color(accent))
-            })
-            .on_click(cx.listener(move |app, _, _, cx| {
-                cx.stop_propagation();
-                if all_selected {
-                    for id in &group_ids_select {
-                        app.trash.selected.remove(id);
-                    }
-                } else {
-                    for id in &group_ids_select {
-                        app.trash.selected.insert(id.clone());
-                    }
-                }
-                cx.notify();
-            }));
-
-        let title_cluster = div()
-            .id(SharedString::from(format!("trash-group-toggle-{}", group.key)))
-            .flex_1()
-            .min_w_0()
-            .flex()
-            .items_center()
-            .gap(SPACING.inline)
-            .when(collapsible && !query_active, |el| {
-                el.cursor_pointer().on_click(cx.listener(move |app, _, _, cx| {
-                    let opening = app.trash.collapsed_projects.remove(&group_key_toggle);
-                    if !opening {
-                        app.trash
-                            .collapsed_projects
-                            .insert(group_key_toggle.clone());
-                    }
-                    if !cx.reduce_motion() {
-                        let now = Instant::now();
-                        let from = app
-                            .trash
-                            .group_folds
-                            .get(&group_key_toggle)
-                            .map_or(if opening { 0. } else { 1. }, |fold| fold.sample(now).0);
-                        app.trash.group_folds.insert(
-                            group_key_toggle.clone(),
-                            GroupFold {
-                                from,
-                                opening,
-                                started: now,
-                            },
-                        );
-                    }
-                    cx.notify();
-                }))
-            })
-            .when(collapsible, |el| {
-                el.child(
-                    crate::ui::icon(IconName::ChevronRight)
-                        .w(px(13.))
-                        .h(px(13.))
-                        .flex_shrink_0()
-                        .text_color(gpui_kit::rgb(palette.muted))
-                        .rotate(gpui::radians(std::f32::consts::FRAC_PI_2 * visual_progress)),
-                )
-            })
-            .child(
-                crate::ui::icon(if collapsed {
-                    IconName::Folder
-                } else {
-                    IconName::FolderOpen
-                })
-                .w(px(14.))
-                .h(px(14.))
+                .into_any_element()
+        } else {
+            div()
                 .flex_shrink_0()
-                .text_color(if group.is_current {
-                    accent
-                } else {
-                    gpui_kit::rgb(palette.muted)
-                }),
-            )
+                .child(text::trash_item_count(visible_count))
+                .into_any_element()
+        };
+
+        let footer_bar = div()
+            .flex_shrink_0()
+            .h(px(30.))
+            .px(SPACING.inset)
+            .border_t_1()
+            .border_color(divider_color)
+            .bg(fg_alpha(palette.text, if dark { 0.03 } else { 0.02 }))
+            .flex()
+            .items_center()
+            .justify_between()
+            .gap(SPACING.inline)
+            .text_size(px(meta_font))
+            .text_color(muted)
             .child(
                 div()
                     .min_w_0()
                     .overflow_hidden()
-                    .text_size(px(t.body))
-                    .font_medium()
-                    .text_color(gpui_kit::rgb(palette.text))
                     .text_ellipsis()
-                    .child(group.name.clone()),
+                    .whitespace_nowrap()
+                    .child(text::TRASH_RETENTION_NOTICE.get()),
             )
+            .child(footer_right);
+
+        let card = crate::ui::popover_card("trash-popover")
+            .relative()
+            .w(px(popover_w))
+            .h(px(popover_h))
+            .flex()
+            .flex_col()
+            .overflow_hidden()
             .child(
                 div()
-                    .text_size(px(t.meta))
-                    .text_color(gpui_kit::rgb(palette.muted))
                     .flex_shrink_0()
-                    .child(text::trash_item_count(group.entries.len())),
+                    .px(SPACING.inset)
+                    .pt(SPACING.inset_compact)
+                    .pb(SPACING.inline)
+                    .child(
+                        DropdownSearchField::new(&self.trash.search_input)
+                            .text_size(px(row_font)),
+                    ),
             )
-            .when(!group.is_registered, |el| {
-                el.child(
-                    div()
-                        .px(SPACING.inset_compact)
-                        .py(SPACING.inline_tight)
-                        .rounded(RADIUS.chip)
-                        .bg(fg_alpha(palette.text, 0.06))
-                        .text_size(px(t.micro))
-                        .text_color(gpui_kit::rgb(palette.muted))
-                        .flex_shrink_0()
-                        .child(text::TRASH_PROJECT_REMOVED.get()),
-                )
-            })
-            .when(!root_exists, |el| {
-                el.child(
-                    div()
-                        .px(SPACING.inset_compact)
-                        .py(SPACING.inline_tight)
-                        .rounded(RADIUS.chip)
-                        .bg(gpui_kit::rgb(warn_bg))
-                        .text_size(px(t.micro))
-                        .text_color(gpui_kit::rgb(warn_fg))
-                        .flex_shrink_0()
-                        .child(text::TRASH_DIR_MISSING.get()),
-                )
-            });
-
-        let restore_all_btn = div()
-            .id(SharedString::from(format!("trash-group-restore-{}", group.key)))
-            .h(px(24.))
-            .px(SPACING.inset_compact)
-            .rounded(RADIUS.chip)
-            .flex()
-            .items_center()
-            .gap(SPACING.inline)
-            .text_size(px(t.meta))
-            .text_color(if root_exists {
-                gpui_kit::rgb(palette.muted)
-            } else {
-                fg_alpha(palette.muted, 0.45)
-            })
-            .when(root_exists, |el| {
-                el.cursor_pointer()
-                    .hover(move |s| s.bg(hover_bg).text_color(gpui_kit::rgb(palette.text)))
-                    .on_click(cx.listener(move |app, _, window, cx| {
-                        cx.stop_propagation();
-                        app.restore_trash(group_ids_restore.clone(), window, cx);
-                    }))
-            })
-            .when(!root_exists, |el| {
-                el.tooltip(|window, cx| {
-                    gpui_kit::component::tooltip::Tooltip::new(
-                        text::REPORT_TRASH_PARENT_MISSING.get(),
-                    )
-                    .build(window, cx)
-                })
-            })
-            .child(crate::ui::icon(IconName::RotateCcw).w(px(12.)).h(px(12.)))
-            .child(text::TRASH_RESTORE_ALL.get());
-
-        let header = div()
-            .w_full()
-            .h(px(38.))
-            .px(SPACING.inset_surface)
-            .bg(palette.paper_header())
-            .when(show_drawer, |h| {
-                h.border_b_1().border_color(gpui_kit::rgb(palette.divider))
-            })
-            .flex()
-            .items_center()
-            .justify_between()
-            .gap(SPACING.stack)
             .child(
                 div()
-                    .flex_1()
-                    .min_w_0()
+                    .flex_shrink_0()
+                    .px(SPACING.inset)
+                    .pb(SPACING.inline)
+                    .border_b_1()
+                    .border_color(divider_color)
                     .flex()
                     .items_center()
+                    .justify_between()
                     .gap(SPACING.inline)
-                    .child(group_checkbox)
-                    .child(title_cluster),
-            )
-            .child(
-                div()
-                    .flex_shrink_0()
-                    .flex()
-                    .items_center()
-                    .gap(SPACING.inline_tight)
-                    .child(restore_all_btn)
-                    .when(collapsible, |actions| {
-                        actions.child(
-                            div()
-                                .id(SharedString::from(format!(
-                                    "trash-group-purge-{}",
-                                    group.key
-                                )))
-                                .h(px(24.))
-                                .px(SPACING.inset_compact)
-                                .rounded(RADIUS.chip)
-                                .flex()
-                                .items_center()
-                                .gap(SPACING.inline_tight)
-                                .text_size(px(t.meta))
-                                .cursor_pointer()
-                                .text_color(gpui_kit::rgb(palette.muted))
-                                .hover(move |s| {
-                                    s.bg(gpui_kit::rgb(danger_hover_bg))
-                                        .text_color(gpui_kit::rgb(palette.danger))
-                                })
-                                .on_click(cx.listener(move |app, _, _, cx| {
-                                    cx.stop_propagation();
-                                    app.purge_trash(group_ids_purge.clone(), cx);
-                                }))
-                                .child(text::TRASH_CLEAR_GROUP.get()),
-                        )
-                    }),
-            );
-
-        let rows = if show_drawer {
-            group
-                .entries
-                .into_iter()
-                .enumerate()
-                .map(|(index, entry)| {
-                    self.render_trash_row(
-                        palette,
-                        dark,
-                        t,
-                        index > 0,
-                        root_exists,
-                        now,
-                        entry,
-                        cx,
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .flex()
+                            .items_center()
+                            .gap(SPACING.inline_tight)
+                            .child(project_chip)
+                            .child(kind_chip),
                     )
-                })
-                .collect::<Vec<_>>()
-        } else {
-            Vec::new()
-        };
+                    .child(
+                        div()
+                            .flex_shrink_0()
+                            .flex()
+                            .items_center()
+                            .gap(px(2.))
+                            .child(restore_all_btn)
+                            .child(purge_all_btn),
+                    ),
+            )
+            .child(scroll_list)
+            .child(footer_bar);
 
-        let drawer = if let Some((progress, opening)) = fold {
-            if rows.is_empty() {
-                None
+        let _ = (accent, on_accent);
+        crate::ui::popover_panel(
+            "trash-popover-panel",
+            open,
+            &self.trash.presence,
+            div()
+                .absolute()
+                .bottom(px(bottom))
+                .left(px(left))
+                .font_family(crate::ui::sans_font(&self.settings.interface_font))
+                .child(card),
+            RevealAnchor::BottomLeft,
+            px(crate::ui::TITLEBAR_HEIGHT),
+            cx.listener(|app, _, window, cx| {
+                cx.stop_propagation();
+                app.close_trash(window, cx);
+            }),
+            cx.reduce_motion(),
+            window,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn render_trash_popover_empty_state(
+        &self,
+        palette: Palette,
+        row_font: f32,
+        meta_font: f32,
+        active_id: Option<&str>,
+        total_trash_count: usize,
+        query_active: bool,
+        kind_filter_active: bool,
+        project_options: &[TrashProjectOption],
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let muted = gpui_kit::rgb(palette.muted);
+        let text_color = gpui_kit::rgb(palette.text);
+        let hover_bg = gpui_kit::rgb(palette.hover);
+        let accent = gpui_kit::rgb(palette.accent);
+        let on_accent = gpui_kit::rgb(palette.on_accent);
+
+        let (icon, message, hint, action): (
+            IconName,
+            String,
+            Option<String>,
+            Option<AnyElement>,
+        ) = if self.trash.selected_projects.is_empty() {
+            let active_key = active_id.map(str::to_owned);
+            let all_keys: Vec<String> = project_options
+                .iter()
+                .filter(|opt| opt.count > 0)
+                .map(|opt| opt.key.clone())
+                .collect();
+            let label = if active_key.is_some() {
+                text::TRASH_SELECT_CURRENT.get()
             } else {
-                // Keep rows at full height behind an animated clip so siblings slide smoothly.
-                let height = rows.len() as f32 * t.row_height * progress;
+                text::TRASH_VIEW_ALL_PROJECTS.get()
+            };
+            (
+                IconName::Folder,
+                text::TRASH_SELECT_PROJECT_HINT.get().to_owned(),
+                None,
                 Some(
                     div()
-                        .relative()
+                        .id("trash-empty-select-project")
+                        .h(px(28.))
+                        .px(SPACING.inset)
+                        .rounded(RADIUS.control)
+                        .bg(accent)
+                        .text_color(on_accent)
+                        .text_size(px(meta_font))
+                        .font_medium()
                         .flex()
-                        .flex_col()
-                        .flex_shrink_0()
-                        .h(px(height))
-                        .overflow_hidden()
-                        .children(rows.into_iter().enumerate().map(|(i, row)| {
-                            let reveal = (height / t.row_height - i as f32).clamp(0., 1.);
-                            row.opacity(0.55 + 0.45 * reveal)
+                        .items_center()
+                        .cursor_pointer()
+                        .hover(|s| s.opacity(0.9))
+                        .on_click(cx.listener(move |app, _, _, cx| {
+                            if let Some(key) = &active_key {
+                                app.trash.selected_projects.insert(key.clone());
+                            } else {
+                                for key in &all_keys {
+                                    app.trash.selected_projects.insert(key.clone());
+                                }
+                            }
+                            cx.notify();
                         }))
-                        .when(!opening, |clip| {
-                            clip.child(div().absolute().inset_0().block_mouse_except_scroll())
-                        })
+                        .child(label)
                         .into_any_element(),
-                )
-            }
-        } else if !collapsed && !rows.is_empty() {
-            Some(
-                div()
-                    .flex()
-                    .flex_col()
-                    .flex_shrink_0()
-                    .children(rows)
-                    .into_any_element(),
+                ),
+            )
+        } else if query_active || kind_filter_active {
+            (
+                IconName::Search,
+                text::TRASH_NO_MATCHES.get().to_owned(),
+                None,
+                Some(
+                    div()
+                        .id("trash-empty-clear-filter")
+                        .h(px(28.))
+                        .px(SPACING.inset)
+                        .rounded(RADIUS.control)
+                        .bg(palette.paper_surface())
+                        .border_1()
+                        .border_color(palette.paper_border())
+                        .text_color(text_color)
+                        .text_size(px(meta_font))
+                        .font_medium()
+                        .flex()
+                        .items_center()
+                        .cursor_pointer()
+                        .hover(move |s| s.bg(hover_bg))
+                        .on_click(cx.listener(|app, _, window, cx| {
+                            app.trash.selected_kinds.clear();
+                            app.trash
+                                .search_input
+                                .update(cx, |input, cx| input.set_value("", window, cx));
+                            cx.notify();
+                        }))
+                        .child(text::TRASH_CLEAR_FILTER.get())
+                        .into_any_element(),
+                ),
+            )
+        } else if total_trash_count > 0 {
+            let all_keys: Vec<String> = project_options
+                .iter()
+                .filter(|opt| opt.count > 0)
+                .map(|opt| opt.key.clone())
+                .collect();
+            (
+                IconName::Trash,
+                text::TRASH_EMPTY_PROJECT.get().to_owned(),
+                Some(text::trash_other_projects_hint(total_trash_count)),
+                Some(
+                    div()
+                        .id("trash-empty-view-all")
+                        .h(px(28.))
+                        .px(SPACING.inset)
+                        .rounded(RADIUS.control)
+                        .bg(accent)
+                        .text_color(on_accent)
+                        .text_size(px(meta_font))
+                        .font_medium()
+                        .flex()
+                        .items_center()
+                        .cursor_pointer()
+                        .hover(|s| s.opacity(0.9))
+                        .on_click(cx.listener(move |app, _, _, cx| {
+                            for key in &all_keys {
+                                app.trash.selected_projects.insert(key.clone());
+                            }
+                            cx.notify();
+                        }))
+                        .child(text::TRASH_VIEW_ALL_PROJECTS.get())
+                        .into_any_element(),
+                ),
             )
         } else {
-            None
+            (
+                IconName::Trash,
+                text::TRASH_EMPTY.get().to_owned(),
+                None,
+                None,
+            )
         };
 
         div()
             .w_full()
-            .rounded(RADIUS.card)
-            .bg(palette.paper_surface())
-            .border_1()
-            .border_color(palette.paper_border())
-            .shadow(palette.card_shadow())
-            .overflow_hidden()
+            .h_full()
+            .px(SPACING.group)
+            .py(SPACING.section)
             .flex()
             .flex_col()
-            .child(header)
-            .when_some(drawer, |card, drawer| card.child(drawer))
+            .items_center()
+            .justify_center()
+            .gap(SPACING.inline)
+            .child(
+                div()
+                    .size(px(36.))
+                    .rounded_full()
+                    .bg(fg_alpha(palette.text, 0.05))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .text_color(muted)
+                    .child(crate::ui::icon(icon).size(px(17.))),
+            )
+            .child(
+                div()
+                    .text_size(px(row_font))
+                    .font_medium()
+                    .text_color(text_color)
+                    .child(message),
+            )
+            .when_some(hint, |box_div, hint| {
+                box_div.child(
+                    div()
+                        .text_size(px(meta_font))
+                        .text_color(muted)
+                        .child(hint),
+                )
+            })
+            .when_some(action, |box_div, btn| {
+                box_div.child(div().pt(SPACING.inline_tight).child(btn))
+            })
             .into_any_element()
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn render_trash_row(
+    fn render_trash_popover_row(
         &self,
         palette: Palette,
         dark: bool,
-        t: TrashType,
-        show_divider: bool,
-        root_exists: bool,
+        row_font: f32,
+        meta_font: f32,
         now: u64,
-        entry: crate::trash::TrashEntry,
+        show_project_in_subtitle: bool,
+        item: TrashListItem,
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
-        let is_selected = self.trash.selected.contains(&entry.id);
-        let (file_name, parent_dir) = split_relative_path(&entry.relative);
+        let entry = item.entry;
+        let is_checked = self.trash.selected_entries.contains(&entry.id);
         let (countdown, urgent) = format_remaining_countdown(entry.deleted_at, now);
         let deleted_str = format_local_timestamp(entry.deleted_at);
         let expires_str =
             format_local_timestamp(entry.deleted_at.saturating_add(crate::trash::RETENTION_SECS));
         let time_tooltip = text::trash_time_tooltip(&deleted_str, &expires_str);
 
-        let row_id = SharedString::from(format!("trash-row-{}", entry.id));
-        let row_group = SharedString::from(format!("trash-row-grp-{}", entry.id));
         let toggle_id = entry.id.clone();
         let restore_id = entry.id.clone();
         let purge_id = entry.id.clone();
-
-        let accent = gpui_kit::rgb(palette.accent);
-        let on_accent = gpui_kit::rgb(palette.on_accent);
-        let hover_bg = gpui_kit::rgb(palette.hover);
-        let danger_hover_bg = if dark { 0x3b1d22 } else { 0xfff1f0 };
-        let warn_bg = if dark { 0x3c3323 } else { 0xfef3c7 };
-        let warn_fg = if dark { 0xe7bd7c } else { 0xb45309 };
-
-        let row_checkbox = div()
-            .size(px(15.))
-            .rounded(RADIUS.chip)
-            .flex_shrink_0()
-            .flex()
-            .items_center()
-            .justify_center()
-            .when(is_selected, |el| {
-                el.bg(accent)
-                    .border_1()
-                    .border_color(accent)
-                    .text_color(on_accent)
-                    .child(crate::ui::icon(IconName::Check).w(px(10.)).h(px(10.)))
-            })
-            .when(!is_selected, |el| {
-                let grp = row_group.clone();
-                el.bg(palette.paper_surface())
-                    .border_1()
-                    .border_color(fg_alpha(palette.muted, 0.45))
-                    .opacity(0.5)
-                    .group_hover(grp, |s| s.opacity(1.0).border_color(accent))
-            });
-
         let is_asset = crate::files::is_asset(Path::new(&entry.relative));
         let file_icon = crate::ui::file_icon(&entry.relative, is_asset, entry.was_main);
 
-        let countdown_pill = div()
-            .id(SharedString::from(format!("trash-time-{}", entry.id)))
-            .px(SPACING.inset_compact)
-            .py(SPACING.inline_tight)
-            .rounded(RADIUS.chip)
-            .flex()
-            .items_center()
-            .gap(SPACING.inline_tight)
-            .text_size(px(t.micro))
-            .when(urgent, |el| {
-                el.bg(gpui_kit::rgb(warn_bg))
-                    .text_color(gpui_kit::rgb(warn_fg))
-                    .font_medium()
-            })
-            .when(!urgent, |el| el.text_color(palette.paper_folio()))
-            .tooltip(move |window, cx| {
-                gpui_kit::component::tooltip::Tooltip::new(time_tooltip.clone()).build(window, cx)
-            })
-            .child(crate::ui::icon(IconName::Clock).w(px(11.)).h(px(11.)))
-            .child(countdown);
+        let hover_bg = gpui_kit::rgb(palette.hover);
+        let selected_bg = palette.accent_alpha(if dark { 0.14 } else { 0.08 });
+        let accent = gpui_kit::rgb(palette.accent);
+        let on_accent = gpui_kit::rgb(palette.on_accent);
+        let text_color = gpui_kit::rgb(palette.text);
+        let muted = gpui_kit::rgb(palette.muted);
+        let danger = gpui_kit::rgb(palette.danger);
+        let danger_hover_bg = if dark { 0x3b1d22 } else { 0xfff1f0 };
+        let warn_fg = gpui_kit::rgb(if dark { 0xe7bd7c } else { 0xb45309 });
+        let root_exists = item.root_exists;
+
+        let mut subtitle_parts: Vec<String> = Vec::new();
+        if show_project_in_subtitle {
+            subtitle_parts.push(item.project_name);
+        }
+        if let Some(dir) = item.dir_path {
+            subtitle_parts.push(dir);
+        }
+        let subtitle_prefix = subtitle_parts.join(" · ");
 
         let restore_btn = div()
-            .id(SharedString::from(format!("trash-restore-{}", entry.id)))
+            .id(SharedString::from(format!("trash-pop-restore-{}", entry.id)))
             .size(px(26.))
             .rounded(RADIUS.chip)
             .flex()
             .items_center()
             .justify_center()
             .text_color(if root_exists {
-                gpui_kit::rgb(palette.muted)
+                muted
             } else {
                 fg_alpha(palette.muted, 0.4)
             })
-            .when(root_exists, |el| {
-                el.cursor_pointer()
-                    .hover(move |s| s.bg(hover_bg).text_color(gpui_kit::rgb(palette.text)))
+            .when(root_exists, |btn| {
+                btn.cursor_pointer()
+                    .hover(move |s| s.bg(fg_alpha(palette.text, 0.08)).text_color(text_color))
                     .tooltip(|window, cx| {
                         gpui_kit::component::tooltip::Tooltip::new(text::TRASH_RESTORE.get())
                             .build(window, cx)
                     })
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                     .on_click(cx.listener(move |app, _, window, cx| {
                         cx.stop_propagation();
                         app.restore_trash(vec![restore_id.clone()], window, cx);
                     }))
             })
-            .when(!root_exists, |el| {
-                el.tooltip(|window, cx| {
-                    gpui_kit::component::tooltip::Tooltip::new(
-                        text::REPORT_TRASH_PARENT_MISSING.get(),
-                    )
-                    .build(window, cx)
+            .when(!root_exists, |btn| {
+                btn.tooltip(|window, cx| {
+                    gpui_kit::component::tooltip::Tooltip::new(text::TRASH_DIR_MISSING.get())
+                        .build(window, cx)
                 })
             })
-            .child(crate::ui::icon(IconName::RotateCcw).w(px(13.)).h(px(13.)));
+            .child(crate::ui::icon(IconName::RotateCcw).size(px(13.)));
 
         let purge_btn = div()
-            .id(SharedString::from(format!("trash-purge-{}", entry.id)))
+            .id(SharedString::from(format!("trash-pop-purge-{}", entry.id)))
             .size(px(26.))
             .rounded(RADIUS.chip)
             .flex()
             .items_center()
             .justify_center()
             .cursor_pointer()
-            .text_color(gpui_kit::rgb(palette.muted))
-            .hover(move |s| {
-                s.bg(gpui_kit::rgb(danger_hover_bg))
-                    .text_color(gpui_kit::rgb(palette.danger))
-            })
+            .text_color(muted)
+            .hover(move |s| s.bg(gpui_kit::rgb(danger_hover_bg)).text_color(danger))
             .tooltip(|window, cx| {
                 gpui_kit::component::tooltip::Tooltip::new(text::TRASH_PURGE.get())
                     .build(window, cx)
             })
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .on_click(cx.listener(move |app, _, _, cx| {
                 cx.stop_propagation();
                 app.purge_trash(vec![purge_id.clone()], cx);
             }))
-            .child(crate::ui::icon(IconName::Trash).w(px(13.)).h(px(13.)));
+            .child(crate::ui::icon(IconName::Trash).size(px(13.)));
 
-        let actions = div()
+        let row_group = SharedString::from(format!("trash-pop-row-grp-{}", entry.id));
+        let row_checkbox = div()
+            .size(px(14.))
+            .rounded(px(4.))
+            .flex_shrink_0()
             .flex()
             .items_center()
-            .gap(SPACING.inline_tight)
-            .opacity(if is_selected { 0.85 } else { 0.0 })
-            .group_hover(row_group.clone(), |s| s.opacity(1.0))
-            .child(restore_btn)
-            .child(purge_btn);
+            .justify_center()
+            .when(is_checked, |cb| {
+                cb.bg(accent)
+                    .border_1()
+                    .border_color(accent)
+                    .text_color(on_accent)
+                    .child(crate::ui::icon(IconName::Check).size(px(9.5)))
+            })
+            .when(!is_checked, |cb| {
+                let grp = row_group.clone();
+                cb.bg(palette.paper_surface())
+                    .border_1()
+                    .border_color(fg_alpha(palette.muted, 0.45))
+                    .opacity(0.55)
+                    .group_hover(grp, |s| s.opacity(1.0).border_color(accent))
+            });
 
         div()
-            .id(row_id)
-            .group(row_group)
-            .h(px(t.row_height))
-            .flex_shrink_0()
-            .px(SPACING.inset_surface)
-            .when(show_divider, |row| {
-                row.border_t_1().border_color(palette.paper_divider())
-            })
-            .when(is_selected, |row| row.bg(fg_alpha(palette.accent, 0.08)))
-            .when(!is_selected, |row| {
-                row.hover(move |s| s.bg(palette.paper_hover()))
-            })
+            .id(SharedString::from(format!("trash-pop-row-{}", entry.id)))
+            .group(row_group.clone())
+            .w_full()
+            .min_h(px(40.))
+            .px(SPACING.inline)
+            .py(px(4.))
+            .rounded(RADIUS.chip)
             .flex()
             .items_center()
+            .justify_between()
             .gap(SPACING.inline)
             .cursor_pointer()
+            .when(is_checked, |row| row.bg(selected_bg))
+            .hover(move |s| s.bg(if is_checked { selected_bg } else { hover_bg }))
             .on_click(cx.listener(move |app, _, _, cx| {
-                if !app.trash.selected.remove(&toggle_id) {
-                    app.trash.selected.insert(toggle_id.clone());
+                if !app.trash.selected_entries.remove(&toggle_id) {
+                    app.trash.selected_entries.insert(toggle_id.clone());
                 }
                 cx.notify();
             }))
-            .child(row_checkbox)
-            .child(file_icon)
             .child(
                 div()
                     .flex_1()
                     .min_w_0()
-                    .overflow_hidden()
                     .flex()
-                    .flex_col()
-                    .gap(SPACING.inline_tight)
+                    .items_center()
+                    .gap(SPACING.inline)
+                    .child(row_checkbox)
+                    .child(div().flex_shrink_0().child(file_icon))
                     .child(
                         div()
-                            .w_full()
-                            .flex()
-                            .items_center()
-                            .gap(SPACING.inline)
+                            .flex_1()
                             .min_w_0()
-                            .overflow_hidden()
+                            .flex()
+                            .flex_col()
+                            .gap(px(1.))
                             .child(
                                 div()
-                                    .flex_1()
+                                    .flex()
+                                    .items_center()
+                                    .gap(SPACING.inline_tight)
                                     .min_w_0()
-                                    .overflow_hidden()
-                                    .text_size(px(t.body))
-                                    .font_medium()
-                                    .text_color(gpui_kit::rgb(palette.text))
-                                    .text_ellipsis()
-                                    .child(file_name),
+                                    .child(
+                                        div()
+                                            .min_w_0()
+                                            .overflow_hidden()
+                                            .text_ellipsis()
+                                            .whitespace_nowrap()
+                                            .text_size(px(row_font))
+                                            .text_color(text_color)
+                                            .child(item.file_name),
+                                    )
+                                    .when(entry.was_main, |row| {
+                                        row.child(
+                                            div()
+                                                .flex_shrink_0()
+                                                .px(px(5.))
+                                                .py(px(1.))
+                                                .rounded(RADIUS.chip)
+                                                .bg(palette.accent_alpha(0.12))
+                                                .text_size(px(10.))
+                                                .text_color(gpui_kit::rgb(palette.accent))
+                                                .child(text::TRASH_MAIN_FILE_BADGE.get()),
+                                        )
+                                    })
+                                    .when(!root_exists, |row| {
+                                        row.child(
+                                            div()
+                                                .flex_shrink_0()
+                                                .px(px(5.))
+                                                .py(px(1.))
+                                                .rounded(RADIUS.chip)
+                                                .bg(fg_alpha(palette.danger, 0.12))
+                                                .text_size(px(10.))
+                                                .text_color(danger)
+                                                .child(text::TRASH_DIR_MISSING.get()),
+                                        )
+                                    }),
                             )
-                            .when(entry.was_main, |line| {
-                                line.child(
-                                    div()
-                                        .px(SPACING.inset_compact)
-                                        .py(SPACING.inline_tight)
-                                        .rounded(RADIUS.chip)
-                                        .bg(fg_alpha(palette.accent, 0.12))
-                                        .text_size(px(t.micro))
-                                        .font_medium()
-                                        .text_color(accent)
-                                        .flex_shrink_0()
-                                        .child(text::TRASH_MAIN_FILE_BADGE.get()),
-                                )
-                            }),
-                    )
-                    .when_some(parent_dir, |col, parent| {
-                        col.child(
-                            div()
-                                .w_full()
-                                .min_w_0()
-                                .overflow_hidden()
-                                .text_size(px(t.micro))
-                                .text_color(palette.paper_folio())
-                                .text_ellipsis()
-                                .child(parent),
-                        )
-                    }),
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap(SPACING.inline_tight)
+                                    .min_w_0()
+                                    .text_size(px(meta_font))
+                                    .text_color(muted)
+                                    .when(!subtitle_prefix.is_empty(), |sub| {
+                                        sub.child(
+                                            div()
+                                                .min_w_0()
+                                                .overflow_hidden()
+                                                .text_ellipsis()
+                                                .whitespace_nowrap()
+                                                .child(subtitle_prefix),
+                                        )
+                                        .child(div().flex_shrink_0().child("·"))
+                                    })
+                                    .child(
+                                        div()
+                                            .id(SharedString::from(format!(
+                                                "trash-pop-time-{}",
+                                                entry.id
+                                            )))
+                                            .flex_shrink_0()
+                                            .when(urgent, |el| el.text_color(warn_fg).font_medium())
+                                            .tooltip(move |window, cx| {
+                                                gpui_kit::component::tooltip::Tooltip::new(
+                                                    time_tooltip.clone(),
+                                                )
+                                                .build(window, cx)
+                                            })
+                                            .child(countdown),
+                                    ),
+                            ),
+                    ),
             )
             .child(
                 div()
                     .flex_shrink_0()
                     .flex()
                     .items_center()
-                    .gap(SPACING.inline)
-                    .child(countdown_pill)
-                    .child(actions),
+                    .gap(px(2.))
+                    .opacity(0.0)
+                    .group_hover(row_group, |s| s.opacity(1.0))
+                    .child(restore_btn)
+                    .child(purge_btn),
             )
-    }
-
-    fn render_trash_batch_bar(
-        &self,
-        palette: Palette,
-        dark: bool,
-        t: TrashType,
-        selected_ids: Vec<String>,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
-        let count = selected_ids.len();
-        let restorable_ids: Vec<String> = selected_ids
-            .iter()
-            .filter(|id| {
-                self.trash
-                    .entries
-                    .iter()
-                    .find(|e| &e.id == *id)
-                    .is_some_and(|e| e.project_root.is_dir())
-            })
-            .cloned()
-            .collect();
-        let can_restore = !restorable_ids.is_empty();
-        let purge_ids = selected_ids;
-        let hover_bg = gpui_kit::rgb(palette.hover);
-        let danger_hover_bg = if dark { 0x3b1d22 } else { 0xfff1f0 };
-        let shadow = vec![
-            BoxShadow::new(px(0.), px(6.), hsla(0., 0., 0., if dark { 0.35 } else { 0.10 }))
-                .blur_radius(px(16.)),
-        ];
-
-        let bar = div()
-            .id("trash-batch-bar")
-            .rounded(RADIUS.card)
-            .bg(palette.paper_surface())
-            .border_1()
-            .border_color(palette.paper_border())
-            .shadow(shadow)
-            .px(SPACING.inset)
-            .py(SPACING.stack_tight)
-            .flex()
-            .items_center()
-            .gap(SPACING.inline)
-            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-            .child(
-                div()
-                    .px(SPACING.inline_tight)
-                    .text_size(px(t.meta))
-                    .font_medium()
-                    .text_color(gpui_kit::rgb(palette.text))
-                    .child(text::selected_count(count)),
-            )
-            .child(div().w(px(1.)).h(px(16.)).bg(gpui_kit::rgb(palette.divider)))
-            .child(
-                div()
-                    .id("trash-batch-restore")
-                    .h(px(26.))
-                    .px(SPACING.inset)
-                    .rounded(RADIUS.chip)
-                    .flex()
-                    .items_center()
-                    .gap(SPACING.inline)
-                    .text_size(px(t.meta))
-                    .font_medium()
-                    .when(can_restore, |el| {
-                        el.cursor_pointer()
-                            .bg(gpui_kit::rgb(palette.accent))
-                            .text_color(gpui_kit::rgb(palette.on_accent))
-                            .hover(|s| s.opacity(0.90))
-                            .active(|s| s.opacity(0.82))
-                            .on_click(cx.listener(move |app, _, window, cx| {
-                                app.restore_trash(restorable_ids.clone(), window, cx);
-                            }))
-                    })
-                    .when(!can_restore, |el| {
-                        el.bg(fg_alpha(palette.text, 0.06))
-                            .text_color(fg_alpha(palette.muted, 0.55))
-                    })
-                    .child(
-                        crate::ui::icon(IconName::RotateCcw)
-                            .w(px(12.))
-                            .h(px(12.)),
-                    )
-                    .child(text::TRASH_RESTORE_SELECTED.get()),
-            )
-            .child(
-                div()
-                    .id("trash-batch-purge")
-                    .h(px(26.))
-                    .px(SPACING.inset)
-                    .rounded(RADIUS.chip)
-                    .flex()
-                    .items_center()
-                    .gap(SPACING.inline)
-                    .cursor_pointer()
-                    .text_size(px(t.meta))
-                    .font_medium()
-                    .text_color(gpui_kit::rgb(palette.danger))
-                    .bg(fg_alpha(palette.danger, 0.08))
-                    .hover(move |s| s.bg(gpui_kit::rgb(danger_hover_bg)))
-                    .on_click(cx.listener(move |app, _, _, cx| {
-                        app.purge_trash(purge_ids.clone(), cx);
-                    }))
-                    .child(crate::ui::icon(IconName::Trash).w(px(12.)).h(px(12.)))
-                    .child(text::TRASH_PURGE.get()),
-            )
-            .child(
-                div()
-                    .id("trash-batch-clear-sel")
-                    .size(px(24.))
-                    .rounded(RADIUS.chip)
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .cursor_pointer()
-                    .text_color(gpui_kit::rgb(palette.muted))
-                    .hover(move |s| s.bg(hover_bg).text_color(gpui_kit::rgb(palette.text)))
-                    .on_click(cx.listener(|app, _, _, cx| {
-                        app.trash.selected.clear();
-                        cx.notify();
-                    }))
-                    .child(crate::ui::icon(IconName::Close).w(px(12.)).h(px(12.))),
-            );
-        let animated_bar = if cx.reduce_motion() {
-            bar.into_any_element()
-        } else {
-            bar.with_animation(
-                "trash-batch-bar-enter",
-                Animation::new(Duration::from_millis(180)).with_easing(ease_out_quint()),
-                |el, t| el.opacity(t).top(px(8. * (1. - t))),
-            )
-            .into_any_element()
-        };
-
-        div()
-            .absolute()
-            .bottom_4()
-            .left_0()
-            .right_0()
-            .flex()
-            .justify_center()
-            .child(animated_bar)
-            .into_any_element()
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::{
-        GroupFold, ProjectMeta, TrashScope, format_remaining_countdown, group_trash_entries,
-        split_relative_path,
+        ProjectMeta, TrashKindFilter, build_project_options, filter_trash_items,
+        format_remaining_countdown, kind_chip_label, project_chip_label, split_relative_path,
     };
-    use std::{
-        path::PathBuf,
-        time::{Duration, Instant},
-    };
+    use std::{collections::BTreeSet, path::PathBuf};
 
     fn sample_entry(
         id: &str,
@@ -1886,32 +1802,26 @@ mod tests {
         let now = 1_700_000_000;
         let seven_days = crate::trash::RETENTION_SECS;
 
-        // 6d 23h left (deleted 1h ago) -> not urgent
         assert_eq!(
             format_remaining_countdown(now - 3600, now),
             ("6d 23h".to_owned(), false)
         );
-        // Exactly 3d left -> not urgent
         assert_eq!(
             format_remaining_countdown(now - (seven_days - 3 * 24 * 3600), now),
             ("3d".to_owned(), false)
         );
-        // Exactly 24h left -> urgent boundary
         assert_eq!(
             format_remaining_countdown(now - (seven_days - 24 * 3600), now),
             ("1d".to_owned(), true)
         );
-        // 14h left -> urgent
         assert_eq!(
             format_remaining_countdown(now - (seven_days - 14 * 3600), now),
             ("14h".to_owned(), true)
         );
-        // 30m left -> urgent <1h
         assert_eq!(
             format_remaining_countdown(now - (seven_days - 1800), now),
             ("<1h".to_owned(), true)
         );
-        // Past retention -> urgent <1h
         assert_eq!(
             format_remaining_countdown(now - seven_days - 500, now),
             ("<1h".to_owned(), true)
@@ -1928,16 +1838,20 @@ mod tests {
             split_relative_path(r"images\Untitled\paste.png"),
             ("paste.png".to_owned(), Some("images / Untitled".to_owned()))
         );
-        assert_eq!(split_relative_path("main.tex"), ("main.tex".to_owned(), None));
+        assert_eq!(
+            split_relative_path("main.tex"),
+            ("main.tex".to_owned(), None)
+        );
     }
 
     #[test]
-    fn grouping_respects_scope_ordering_and_search() {
+    fn project_union_flattens_chronologically_and_filters_by_kind_and_query() {
         let entries = vec![
-            sample_entry("1", "p2", "/tmp/p2", "old.md", 100),
+            sample_entry("1", "p2", "/tmp/p2", "chapters/ch1.pdf", 100),
             sample_entry("2", "p1", "/tmp/p1", "Notes/1/a.md", 200),
             sample_entry("3", "p1", "/tmp/p1", "Notes/1/b.md", 300),
             sample_entry("4", "orphan", "/tmp/orphan-proj", "lost.tex", 500),
+            sample_entry("5", "p2", "/tmp/p2", "diagram.canvas", 400),
         ];
         let metas = vec![
             ProjectMeta {
@@ -1954,74 +1868,76 @@ mod tests {
             },
         ];
 
-        let current_only = group_trash_entries(
+        let options = build_project_options(&entries, Some("p1"), &metas);
+        assert_eq!(
+            options.iter().map(|o| (o.name.as_str(), o.count)).collect::<Vec<_>>(),
+            vec![("Data Structures", 2), ("Calculus", 2), ("orphan-proj", 1)]
+        );
+        assert!(!options[2].is_registered);
+
+        // Single current project, all kinds (empty kind set)
+        let mut selected = BTreeSet::from(["p1".to_owned()]);
+        let empty_kinds = BTreeSet::new();
+        let current_only = filter_trash_items(
             &entries,
             Some("p1"),
             &metas,
-            TrashScope::CurrentProject,
+            &selected,
+            &empty_kinds,
             "",
         );
-        assert_eq!(current_only.len(), 1);
-        assert_eq!(current_only[0].name, "Data Structures");
         assert_eq!(
-            current_only[0]
-                .entries
-                .iter()
-                .map(|e| e.id.as_str())
-                .collect::<Vec<_>>(),
+            current_only.iter().map(|i| i.entry.id.as_str()).collect::<Vec<_>>(),
             vec!["3", "2"]
         );
+        assert_eq!(project_chip_label(&options, &selected), "Data Structures");
 
-        let all_groups = group_trash_entries(
+        // Union of p1 + p2 -> flat reverse chronological order
+        selected.insert("p2".to_owned());
+        let union = filter_trash_items(
             &entries,
             Some("p1"),
             &metas,
-            TrashScope::AllProjects,
+            &selected,
+            &empty_kinds,
             "",
         );
         assert_eq!(
-            all_groups.iter().map(|g| g.name.as_str()).collect::<Vec<_>>(),
-            vec!["Data Structures", "Calculus", "orphan-proj"]
+            union.iter().map(|i| i.entry.id.as_str()).collect::<Vec<_>>(),
+            vec!["5", "3", "2", "1"]
         );
-        assert!(!all_groups[2].is_registered);
+        assert_eq!(project_chip_label(&options, &selected), "Data Structures +1");
 
-        let filtered = group_trash_entries(
+        // Multi-select kind filter on union (Pdf U Canvas)
+        let kinds_pdf_canvas = BTreeSet::from([TrashKindFilter::Pdf, TrashKindFilter::Canvas]);
+        let pdf_and_canvas = filter_trash_items(
             &entries,
             Some("p1"),
             &metas,
-            TrashScope::AllProjects,
-            "calculus",
+            &selected,
+            &kinds_pdf_canvas,
+            "",
         );
-        assert_eq!(filtered.len(), 1);
-        assert_eq!(filtered[0].name, "Calculus");
-    }
+        assert_eq!(
+            pdf_and_canvas.iter().map(|i| i.entry.id.as_str()).collect::<Vec<_>>(),
+            vec!["5", "1"]
+        );
+        assert_eq!(kind_chip_label(&kinds_pdf_canvas), "PDF +1");
 
-    #[test]
-    fn group_fold_animates_and_reverses_from_mid_flight() {
-        let start = Instant::now();
-        let open_fold = GroupFold {
-            from: 0.0,
-            opening: true,
-            started: start,
-        };
-        let (p0, moving0) = open_fold.sample(start);
-        assert!((p0 - 0.0).abs() < 1e-5 && moving0);
-
-        let mid_time = start + Duration::from_millis(80);
-        let (p_mid, moving_mid) = open_fold.sample(mid_time);
-        assert!(p_mid > 0.0 && p_mid < 1.0 && moving_mid);
-
-        let (p_end, moving_end) = open_fold.sample(start + Duration::from_millis(220));
-        assert!((p_end - 1.0).abs() < 1e-5 && !moving_end);
-
-        let reverse_fold = GroupFold {
-            from: p_mid,
-            opening: false,
-            started: mid_time,
-        };
-        let (rev_start, rev_moving) = reverse_fold.sample(mid_time);
-        assert!((rev_start - p_mid).abs() < 1e-5 && rev_moving);
-        let (rev_end, rev_done) = reverse_fold.sample(mid_time + Duration::from_millis(200));
-        assert!((rev_end - 0.0).abs() < 1e-5 && !rev_done);
+        // Include orphan + single kind + query
+        selected.insert(options[2].key.clone());
+        let kinds_other = BTreeSet::from([TrashKindFilter::Other]);
+        let tex_only = filter_trash_items(
+            &entries,
+            Some("p1"),
+            &metas,
+            &selected,
+            &kinds_other,
+            "lost",
+        );
+        assert_eq!(
+            tex_only.iter().map(|i| i.entry.id.as_str()).collect::<Vec<_>>(),
+            vec!["4"]
+        );
     }
 }

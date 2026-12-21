@@ -824,9 +824,6 @@ impl Workspace {
     }
 
     pub(super) fn ask_ai_active(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.trash.is_open() {
-            return;
-        }
         let (path, role) = self.documents.focused_reading_document()
             .map(|path| (path, PaneRole::Reading))
             .unwrap_or((&self.documents.active, PaneRole::Tab));
@@ -1996,10 +1993,10 @@ impl Workspace {
     pub(super) fn activate_tab(&mut self, path: &str, window: &mut Window, cx: &mut Context<Self>) {
         self.tree.cancel_pending_selection(cx);
         if self.documents.active == path
-            && !self.trash.is_open()
             && !self.graph.is_open()
             && !self.database.is_open()
         {
+            self.trash.dismiss();
             return;
         }
         self.trash.dismiss();
@@ -2136,14 +2133,14 @@ impl Workspace {
             let active = self.documents.active.clone();
             self.documents.touch_recent_tab(&active);
             self.sync_graph_active_document(&active, cx);
-            if !self.trash.is_open() && !self.graph.is_open() && !self.documents.active.is_empty() {
+            if !self.graph.is_open() && !self.database.is_open() && !self.documents.active.is_empty() {
                 self.focus_document_tab(&active, window, cx);
             }
         }
         if role == PaneRole::Tab && self.projects.directory().is_none() {
             self.mark_graph_dirty(cx);
         }
-        if self.trash.is_open() || self.graph.is_open() || !self.promote_first_reading_pane_if_tabs_empty(true, window, cx) {
+        if self.graph.is_open() || self.database.is_open() || !self.promote_first_reading_pane_if_tabs_empty(true, window, cx) {
             self.refresh_active_backlinks(cx);
         }
         if let Err(error) = self.remember_session() {

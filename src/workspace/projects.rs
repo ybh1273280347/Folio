@@ -1019,14 +1019,9 @@ impl Workspace {
             .iter()
             .filter(|project| query.is_empty() || project.name.to_lowercase().contains(&query))
             .collect();
-        let trash_open = self.trash.is_open();
-        let active_id = if trash_open {
-            None
-        } else {
-            self.projects.active_id()
-        };
-        let is_default = !trash_open && self.projects.is_default();
-        let is_loose = !trash_open && self.projects.directory().is_none();
+        let active_id = self.projects.active_id();
+        let is_default = self.projects.is_default();
+        let is_loose = self.projects.directory().is_none();
         let loose_count = if self.projects.directory().is_none() {
             self.documents.tabs().len()
         } else {

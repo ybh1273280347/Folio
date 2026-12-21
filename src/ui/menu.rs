@@ -51,6 +51,7 @@ pub struct FolioMenuEntry {
     custom_icon: Option<Rc<dyn Fn(&mut Window, &mut App) -> AnyElement>>,
     shortcut: Option<SharedString>,
     checked: bool,
+    keep_open: bool,
     disabled: bool,
     danger: bool,
     action: Option<Box<dyn Action>>,
@@ -65,6 +66,7 @@ impl FolioMenuItem {
             custom_icon: None,
             shortcut: None,
             checked: false,
+            keep_open: false,
             disabled: false,
             danger: false,
             action: None,
@@ -99,6 +101,14 @@ impl FolioMenuItem {
     pub fn checked(mut self, checked: bool) -> Self {
         if let Self::Action(entry) = &mut self {
             entry.checked = checked;
+        }
+        self
+    }
+
+    /// Keep the menu open after activation and toggle its checkmark in place (for multi-select menus).
+    pub fn keep_open(mut self, keep_open: bool) -> Self {
+        if let Self::Action(entry) = &mut self {
+            entry.keep_open = keep_open;
         }
         self
     }
@@ -150,6 +160,7 @@ pub struct FolioMenu {
     selected_index: Option<usize>,
     min_width: Pixels,
     max_height: Option<Pixels>,
+    compact: bool,
     action_context: Option<FocusHandle>,
     trigger_focus: Option<FocusHandle>,
     previous_focus: Option<FocusHandle>,
@@ -178,6 +189,7 @@ impl FolioMenu {
             selected_index: None,
             min_width: px(164.),
             max_height: None,
+            compact: false,
             action_context: None,
             trigger_focus: None,
             previous_focus: None,
@@ -222,6 +234,11 @@ impl FolioMenu {
 
     pub fn min_w(mut self, width: Pixels) -> Self {
         self.min_width = width;
+        self
+    }
+
+    pub fn compact(mut self) -> Self {
+        self.compact = true;
         self
     }
 
@@ -370,19 +387,31 @@ impl FolioMenu {
         if entry.disabled {
             return;
         }
+        let keep_open = entry.keep_open;
         let handler = entry.on_click.clone();
         let action = entry.action.as_ref().map(|a| a.boxed_clone());
         let restore_focus = self.action_context.clone().or_else(|| self.previous_focus.clone());
 
         if let Some(handler) = handler {
-            self.previous_focus = None;
+            if !keep_open {
+                self.previous_focus = None;
+            }
             handler(event, window, cx);
         } else if let Some(action) = action {
-            self.previous_focus = None;
+            if !keep_open {
+                self.previous_focus = None;
+            }
             if let Some(focus) = restore_focus {
                 focus.focus(window, cx);
             }
             window.dispatch_action(action, cx);
+        }
+        if keep_open {
+            if let Some(FolioMenuItem::Action(entry)) = self.items.get_mut(ix) {
+                entry.checked = !entry.checked;
+            }
+            cx.notify();
+            return;
         }
         cx.emit(DismissEvent);
     }
@@ -405,6 +434,10 @@ impl Render for FolioMenu {
         let danger_fg = gpui_kit::rgb(palette.danger);
         let danger_bg = palette.danger_surface();
         let accent_color = gpui_kit::rgb(palette.accent);
+        let item_height = if self.compact { px(24.) } else { px(26.) };
+        let item_font = if self.compact { px(11.5) } else { px(12.) };
+        let shortcut_font = if self.compact { px(10.5) } else { px(11.) };
+        let icon_size = if self.compact { px(12.5) } else { px(13.5) };
         let divider_color = palette.divider();
 
         let rendered_items = self
@@ -438,7 +471,7 @@ impl Render for FolioMenu {
                     } else if let Some(icon_name) = entry.icon {
                         Some(
                             super::icon(icon_name)
-                                .size(px(13.5))
+                                .size(icon_size)
                                 .text_color(if disabled {
                                     muted_color
                                 } else if danger {
@@ -458,7 +491,7 @@ impl Render for FolioMenu {
                             div()
                                 .ml(SPACING.stack)
                                 .flex_shrink_0()
-                                .text_size(px(11.))
+                                .text_size(shortcut_font)
                                 .text_color(muted_color)
                                 .child(shortcut.clone())
                                 .into_any_element(),
@@ -475,7 +508,7 @@ impl Render for FolioMenu {
                             div()
                                 .ml(SPACING.stack)
                                 .flex_shrink_0()
-                                .text_size(px(11.))
+                                .text_size(shortcut_font)
                                 .text_color(muted_color)
                                 .child(kbd.appearance(false))
                                 .into_any_element()
@@ -486,14 +519,14 @@ impl Render for FolioMenu {
 
                     div()
                         .id(("folio-menu-item", ix))
-                        .h(px(26.))
+                        .h(item_height)
                         .px(SPACING.inset_compact)
                         .rounded(super::RADIUS.control)
                         .flex()
                         .items_center()
                         .justify_between()
                         .gap(SPACING.inline)
-                        .text_size(px(12.))
+                        .text_size(item_font)
                         .text_color(if disabled {
                             muted_color
                         } else if danger {
