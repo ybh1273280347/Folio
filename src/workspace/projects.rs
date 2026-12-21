@@ -877,7 +877,7 @@ impl Workspace {
             )
         };
 
-        let trigger_font = f32::from(self.settings.interface_font_size).clamp(12., 13.);
+        let trigger_font = f32::from(self.settings.interface_font_size).clamp(12., 12.5);
         let trigger = div()
             .id(id)
             .h(px(28.))
@@ -1002,7 +1002,7 @@ impl Workspace {
         }
         let palette = self.settings.theme.palette;
         let ui_font = f32::from(self.settings.interface_font_size).clamp(12., 20.);
-        let row_font = ui_font.min(13.0);
+        let row_font = ui_font.min(12.5);
         let shortcut_font = (row_font - 1.0).max(11.0);
         let row_height = (row_font + 13.0).max(26.0);
         let row_radius = px(6.);
