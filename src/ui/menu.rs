@@ -5,6 +5,7 @@
 //! keyboard navigation, action dispatch with focus restoration, and edge-snapped anchoring.
 use std::{
     cell::{Cell, RefCell},
+    collections::HashMap,
     rc::Rc,
     sync::atomic::{AtomicUsize, Ordering},
 };
@@ -28,12 +29,24 @@ use super::{
 
 const CONTEXT: &str = "FolioMenu";
 
-gpui_kit::actions!(folio_menu, [SelectUp, SelectDown, Confirm, Dismiss]);
+gpui_kit::actions!(
+    folio_menu,
+    [
+        SelectUp,
+        SelectDown,
+        OpenSubmenu,
+        CloseSubmenu,
+        Confirm,
+        Dismiss
+    ]
+);
 
 pub fn init(cx: &mut App) {
     cx.bind_keys([
         KeyBinding::new("up", SelectUp, Some(CONTEXT)),
         KeyBinding::new("down", SelectDown, Some(CONTEXT)),
+        KeyBinding::new("right", OpenSubmenu, Some(CONTEXT)),
+        KeyBinding::new("left", CloseSubmenu, Some(CONTEXT)),
         KeyBinding::new("enter", Confirm, Some(CONTEXT)),
         KeyBinding::new("escape", Dismiss, Some(CONTEXT)),
     ]);
@@ -43,6 +56,45 @@ pub enum FolioMenuItem {
     Separator,
     Label(SharedString),
     Action(FolioMenuEntry),
+}
+
+pub struct FolioSubmenu {
+    items: Vec<FolioMenuItem>,
+    min_width: Pixels,
+}
+
+impl FluentBuilder for FolioSubmenu {}
+
+impl FolioSubmenu {
+    pub fn new() -> Self {
+        Self {
+            items: Vec::new(),
+            min_width: px(164.),
+        }
+    }
+
+    pub fn min_w(mut self, width: Pixels) -> Self {
+        self.min_width = width;
+        self
+    }
+
+    pub fn item(mut self, item: FolioMenuItem) -> Self {
+        self.items.push(item);
+        self
+    }
+
+    pub fn separator(mut self) -> Self {
+        if !self.items.is_empty() && !matches!(self.items.last(), Some(FolioMenuItem::Separator)) {
+            self.items.push(FolioMenuItem::Separator);
+        }
+        self
+    }
+
+    #[allow(dead_code)]
+    pub fn label(mut self, text: impl Into<SharedString>) -> Self {
+        self.items.push(FolioMenuItem::Label(text.into()));
+        self
+    }
 }
 
 pub struct FolioMenuEntry {
@@ -56,6 +108,7 @@ pub struct FolioMenuEntry {
     danger: bool,
     action: Option<Box<dyn Action>>,
     on_click: Option<Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)>>,
+    submenu: Option<FolioSubmenu>,
 }
 
 impl FolioMenuItem {
@@ -71,6 +124,27 @@ impl FolioMenuItem {
             danger: false,
             action: None,
             on_click: None,
+            submenu: None,
+        })
+    }
+
+    pub fn submenu(
+        label: impl Into<SharedString>,
+        build: impl FnOnce(FolioSubmenu) -> FolioSubmenu,
+    ) -> Self {
+        let submenu = build(FolioSubmenu::new());
+        Self::Action(FolioMenuEntry {
+            label: label.into(),
+            icon: None,
+            custom_icon: None,
+            shortcut: None,
+            checked: false,
+            keep_open: false,
+            disabled: false,
+            danger: false,
+            action: None,
+            on_click: None,
+            submenu: Some(submenu),
         })
     }
 
@@ -152,12 +226,34 @@ impl FolioMenuItem {
     fn has_icon(&self) -> bool {
         matches!(self, Self::Action(entry) if entry.icon.is_some() || entry.custom_icon.is_some())
     }
+
+    fn submenu_ref(&self) -> Option<&FolioSubmenu> {
+        match self {
+            Self::Action(entry) => entry.submenu.as_ref(),
+            _ => None,
+        }
+    }
+
+    fn submenu_mut(&mut self) -> Option<&mut FolioSubmenu> {
+        match self {
+            Self::Action(entry) => entry.submenu.as_mut(),
+            _ => None,
+        }
+    }
 }
 
 pub struct FolioMenu {
     focus_handle: FocusHandle,
     items: Vec<FolioMenuItem>,
     selected_index: Option<usize>,
+    open_submenu: Option<usize>,
+    submenu_selected_index: Option<usize>,
+    submenu_hovered: bool,
+    submenu_trigger_hovered: Option<usize>,
+    submenu_close_generation: u64,
+    card_bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
+    submenu_row_bounds: Rc<RefCell<HashMap<usize, Bounds<Pixels>>>>,
+    submenu_bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
     min_width: Pixels,
     max_height: Option<Pixels>,
     compact: bool,
@@ -187,6 +283,14 @@ impl FolioMenu {
             focus_handle: cx.focus_handle(),
             items: Vec::new(),
             selected_index: None,
+            open_submenu: None,
+            submenu_selected_index: None,
+            submenu_hovered: false,
+            submenu_trigger_hovered: None,
+            submenu_close_generation: 0,
+            card_bounds: Rc::new(Cell::new(None)),
+            submenu_row_bounds: Rc::new(RefCell::new(HashMap::new())),
+            submenu_bounds: Rc::new(Cell::new(None)),
             min_width: px(164.),
             max_height: None,
             compact: false,
@@ -206,10 +310,51 @@ impl FolioMenu {
             return;
         }
         self.open = open;
+        if !open {
+            self.clear_submenu_state();
+        }
         if cx.reduce_motion() {
             self.presence.snap(open);
         }
         cx.notify();
+    }
+
+    fn clear_submenu_state(&mut self) {
+        self.open_submenu = None;
+        self.submenu_selected_index = None;
+        self.submenu_hovered = false;
+        self.submenu_trigger_hovered = None;
+        self.submenu_close_generation = self.submenu_close_generation.wrapping_add(1);
+        self.submenu_bounds.set(None);
+    }
+
+    fn schedule_submenu_close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.submenu_close_generation = self.submenu_close_generation.wrapping_add(1);
+        let generation = self.submenu_close_generation;
+        cx.spawn_in(window, async move |this, cx| {
+            cx.background_executor()
+                .timer(std::time::Duration::from_millis(140))
+                .await;
+            let _ = this.update(cx, |menu, cx| {
+                if menu.submenu_close_generation != generation {
+                    return;
+                }
+                let trigger_still_hovered = menu.open_submenu.is_some()
+                    && menu.submenu_trigger_hovered == menu.open_submenu;
+                if menu.submenu_hovered || trigger_still_hovered {
+                    return;
+                }
+                if let Some(closed_ix) = menu.open_submenu.take() {
+                    menu.submenu_selected_index = None;
+                    menu.submenu_bounds.set(None);
+                    if menu.selected_index == Some(closed_ix) {
+                        menu.selected_index = None;
+                    }
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
     }
 
     pub fn motion_visible(&self) -> bool {
@@ -300,11 +445,19 @@ impl FolioMenu {
 
     fn on_mouse_down_out(
         &mut self,
-        _: &MouseDownEvent,
+        event: &MouseDownEvent,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         if !self.open {
+            return;
+        }
+        if self.open_submenu.is_some()
+            && self
+                .submenu_bounds
+                .get()
+                .is_some_and(|bounds| bounds.contains(&event.position))
+        {
             return;
         }
         self.dismiss(&Dismiss, window, cx);
@@ -315,21 +468,17 @@ impl FolioMenu {
             return;
         }
         cx.stop_propagation();
-        let current = self.selected_index.unwrap_or(0);
-        let prev = self
-            .items
-            .iter()
-            .enumerate()
-            .rev()
-            .find(|(ix, item)| *ix < current && item.is_clickable())
-            .or_else(|| {
-                self.items
-                    .iter()
-                    .enumerate()
-                    .rev()
-                    .find(|(_, item)| item.is_clickable())
-            })
-            .map(|(ix, _)| ix);
+        if let Some(parent_ix) = self.open_submenu
+            && let Some(sub) = self.items.get(parent_ix).and_then(FolioMenuItem::submenu_ref)
+        {
+            let prev = prev_clickable_index(&sub.items, self.submenu_selected_index);
+            if self.submenu_selected_index != prev {
+                self.submenu_selected_index = prev;
+                cx.notify();
+            }
+            return;
+        }
+        let prev = prev_clickable_index(&self.items, self.selected_index);
         if self.selected_index != prev {
             self.selected_index = prev;
             cx.notify();
@@ -341,30 +490,53 @@ impl FolioMenu {
             return;
         }
         cx.stop_propagation();
-        let next = match self.selected_index {
-            None => self
-                .items
-                .iter()
-                .enumerate()
-                .find(|(_, item)| item.is_clickable())
-                .map(|(ix, _)| ix),
-            Some(current) => self
-                .items
-                .iter()
-                .enumerate()
-                .find(|(ix, item)| *ix > current && item.is_clickable())
-                .or_else(|| {
-                    self.items
-                        .iter()
-                        .enumerate()
-                        .find(|(_, item)| item.is_clickable())
-                })
-                .map(|(ix, _)| ix),
-        };
+        if let Some(parent_ix) = self.open_submenu
+            && let Some(sub) = self.items.get(parent_ix).and_then(FolioMenuItem::submenu_ref)
+        {
+            let next = next_clickable_index(&sub.items, self.submenu_selected_index);
+            if self.submenu_selected_index != next {
+                self.submenu_selected_index = next;
+                cx.notify();
+            }
+            return;
+        }
+        let next = next_clickable_index(&self.items, self.selected_index);
         if self.selected_index != next {
             self.selected_index = next;
             cx.notify();
         }
+    }
+
+    fn open_submenu_action(&mut self, _: &OpenSubmenu, _: &mut Window, cx: &mut Context<Self>) {
+        if !self.open {
+            return;
+        }
+        cx.stop_propagation();
+        let Some(ix) = self.selected_index else {
+            return;
+        };
+        let Some(sub) = self.items.get(ix).and_then(FolioMenuItem::submenu_ref) else {
+            return;
+        };
+        if self.items.get(ix).is_some_and(|item| !item.is_clickable()) {
+            return;
+        }
+        self.open_submenu = Some(ix);
+        self.submenu_selected_index = next_clickable_index(&sub.items, None);
+        self.submenu_close_generation = self.submenu_close_generation.wrapping_add(1);
+        cx.notify();
+    }
+
+    fn close_submenu_action(&mut self, _: &CloseSubmenu, _: &mut Window, cx: &mut Context<Self>) {
+        if !self.open || self.open_submenu.is_none() {
+            return;
+        }
+        cx.stop_propagation();
+        self.open_submenu = None;
+        self.submenu_selected_index = None;
+        self.submenu_hovered = false;
+        self.submenu_bounds.set(None);
+        cx.notify();
     }
 
     fn confirm(&mut self, _: &Confirm, window: &mut Window, cx: &mut Context<Self>) {
@@ -372,6 +544,12 @@ impl FolioMenu {
             return;
         }
         cx.stop_propagation();
+        if let Some(parent_ix) = self.open_submenu {
+            if let Some(sub_ix) = self.submenu_selected_index {
+                self.activate_submenu(parent_ix, sub_ix, &ClickEvent::default(), window, cx);
+            }
+            return;
+        }
         if let Some(ix) = self.selected_index {
             self.activate(ix, &ClickEvent::default(), window, cx);
         }
@@ -382,6 +560,67 @@ impl FolioMenu {
             return;
         }
         let Some(FolioMenuItem::Action(entry)) = self.items.get(ix) else {
+            return;
+        };
+        if entry.disabled {
+            return;
+        }
+        if let Some(sub) = &entry.submenu {
+            self.selected_index = Some(ix);
+            self.open_submenu = Some(ix);
+            self.submenu_close_generation = self.submenu_close_generation.wrapping_add(1);
+            if window.last_input_was_keyboard() {
+                self.submenu_selected_index = next_clickable_index(&sub.items, None);
+            }
+            cx.notify();
+            return;
+        }
+        let keep_open = entry.keep_open;
+        let handler = entry.on_click.clone();
+        let action = entry.action.as_ref().map(|a| a.boxed_clone());
+        let restore_focus = self.action_context.clone().or_else(|| self.previous_focus.clone());
+
+        if let Some(handler) = handler {
+            if !keep_open {
+                self.previous_focus = None;
+            }
+            handler(event, window, cx);
+        } else if let Some(action) = action {
+            if !keep_open {
+                self.previous_focus = None;
+            }
+            if let Some(focus) = restore_focus {
+                focus.focus(window, cx);
+            }
+            window.dispatch_action(action, cx);
+        }
+        if keep_open {
+            if let Some(FolioMenuItem::Action(entry)) = self.items.get_mut(ix) {
+                entry.checked = !entry.checked;
+            }
+            cx.notify();
+            return;
+        }
+        cx.emit(DismissEvent);
+    }
+
+    fn activate_submenu(
+        &mut self,
+        parent_ix: usize,
+        sub_ix: usize,
+        event: &ClickEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.open {
+            return;
+        }
+        let Some(FolioMenuItem::Action(entry)) = self
+            .items
+            .get(parent_ix)
+            .and_then(FolioMenuItem::submenu_ref)
+            .and_then(|sub| sub.items.get(sub_ix))
+        else {
             return;
         };
         if entry.disabled {
@@ -407,7 +646,12 @@ impl FolioMenu {
             window.dispatch_action(action, cx);
         }
         if keep_open {
-            if let Some(FolioMenuItem::Action(entry)) = self.items.get_mut(ix) {
+            if let Some(FolioMenuItem::Action(entry)) = self
+                .items
+                .get_mut(parent_ix)
+                .and_then(FolioMenuItem::submenu_mut)
+                .and_then(|sub| sub.items.get_mut(sub_ix))
+            {
                 entry.checked = !entry.checked;
             }
             cx.notify();
@@ -440,6 +684,7 @@ impl Render for FolioMenu {
         let icon_size = if self.compact { px(12.5) } else { px(13.5) };
         let divider_color = palette.divider();
 
+        let row_bounds_map = self.submenu_row_bounds.clone();
         let rendered_items = self
             .items
             .iter()
@@ -462,7 +707,8 @@ impl Render for FolioMenu {
                     .child(text.clone())
                     .into_any_element(),
                 FolioMenuItem::Action(entry) => {
-                    let selected = self.selected_index == Some(ix);
+                    let has_submenu = entry.submenu.is_some();
+                    let selected = self.selected_index == Some(ix) || self.open_submenu == Some(ix);
                     let disabled = entry.disabled;
                     let danger = entry.danger;
                     let checked = entry.checked;
@@ -516,9 +762,11 @@ impl Render for FolioMenu {
                     } else {
                         None
                     };
+                    let row_bounds_map = row_bounds_map.clone();
 
                     div()
                         .id(("folio-menu-item", ix))
+                        .relative()
                         .h(item_height)
                         .px(SPACING.inset_compact)
                         .rounded(super::RADIUS.control)
@@ -541,8 +789,45 @@ impl Render for FolioMenu {
                             row.cursor_pointer()
                                 .on_hover(cx.listener(move |menu, hovered, window, cx| {
                                     if *hovered {
-                                        if menu.selected_index != Some(ix) {
+                                        if has_submenu {
+                                            menu.submenu_trigger_hovered = Some(ix);
+                                            menu.submenu_close_generation =
+                                                menu.submenu_close_generation.wrapping_add(1);
+                                            let changed = menu.selected_index != Some(ix)
+                                                || menu.open_submenu != Some(ix);
                                             menu.selected_index = Some(ix);
+                                            if menu.open_submenu != Some(ix) {
+                                                menu.open_submenu = Some(ix);
+                                                menu.submenu_selected_index = None;
+                                                menu.submenu_hovered = false;
+                                                menu.submenu_bounds.set(None);
+                                            }
+                                            if changed {
+                                                cx.notify();
+                                            }
+                                        } else {
+                                            menu.submenu_trigger_hovered = None;
+                                            let changed = menu.selected_index != Some(ix);
+                                            menu.selected_index = Some(ix);
+                                            if menu.open_submenu.is_some() {
+                                                // Use the short grace timer so diagonal travel from
+                                                // the trigger row toward lower submenu items stays open.
+                                                menu.schedule_submenu_close(window, cx);
+                                            }
+                                            if changed {
+                                                cx.notify();
+                                            }
+                                        }
+                                    } else if has_submenu {
+                                        if menu.submenu_trigger_hovered == Some(ix) {
+                                            menu.submenu_trigger_hovered = None;
+                                        }
+                                        if menu.open_submenu == Some(ix) {
+                                            menu.schedule_submenu_close(window, cx);
+                                        } else if menu.selected_index == Some(ix)
+                                            && !window.last_input_was_keyboard()
+                                        {
+                                            menu.selected_index = None;
                                             cx.notify();
                                         }
                                     } else if menu.selected_index == Some(ix)
@@ -553,6 +838,7 @@ impl Render for FolioMenu {
                                     }
                                 }))
                                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
                                 .on_click(cx.listener(move |menu, event, window, cx| {
                                     cx.stop_propagation();
                                     window.prevent_default();
@@ -588,7 +874,7 @@ impl Render for FolioMenu {
                                         .child(entry.label.clone()),
                                 ),
                         )
-                        .when(checked || binding_el.is_some(), |row| {
+                        .when(checked || binding_el.is_some() || has_submenu, |row| {
                             row.child(
                                 div()
                                     .flex_shrink_0()
@@ -602,7 +888,32 @@ impl Render for FolioMenu {
                                                 .size(px(12.5))
                                                 .text_color(accent_color),
                                         )
+                                    })
+                                    .when(has_submenu, |right| {
+                                        right.child(
+                                            super::icon(IconName::ChevronRight)
+                                                .size(px(12.5))
+                                                .text_color(if disabled {
+                                                    muted_color
+                                                } else if selected {
+                                                    text_color
+                                                } else {
+                                                    muted_color
+                                                }),
+                                        )
                                     }),
+                            )
+                        })
+                        .when(has_submenu, |row| {
+                            row.child(
+                                canvas(
+                                    move |bounds, _, _| {
+                                        row_bounds_map.borrow_mut().insert(ix, bounds);
+                                    },
+                                    |_, _, _, _| {},
+                                )
+                                .absolute()
+                                .inset_0(),
                             )
                         })
                         .into_any_element()
@@ -624,11 +935,12 @@ impl Render for FolioMenu {
             })
             .children(rendered_items);
 
+        let card_bounds_cell = self.card_bounds.clone();
         let card = div()
             .id("folio-menu")
             .key_context(CONTEXT)
             .track_focus(&self.focus_handle)
-            .font_family(font_family)
+            .font_family(font_family.clone())
             .rounded(super::RADIUS.card)
             .bg(palette.elevated_surface())
             .border_1()
@@ -639,6 +951,8 @@ impl Render for FolioMenu {
             .occlude()
             .on_action(cx.listener(Self::select_up))
             .on_action(cx.listener(Self::select_down))
+            .on_action(cx.listener(Self::open_submenu_action))
+            .on_action(cx.listener(Self::close_submenu_action))
             .on_action(cx.listener(Self::confirm))
             .on_action(cx.listener(Self::dismiss))
             .on_mouse_down_out(cx.listener(Self::on_mouse_down_out))
@@ -653,7 +967,267 @@ impl Render for FolioMenu {
                         .right(px(1.))
                         .child(super::scrollbar_vertical_popover(&self.scroll_handle)),
                 )
-            });
+            })
+            .child(
+                canvas(
+                    move |bounds, _, _| {
+                        card_bounds_cell.set(Some(bounds));
+                    },
+                    |_, _, _, _| {},
+                )
+                .absolute()
+                .inset_0(),
+            );
+
+        let submenu_el = if self.open
+            && let Some(parent_ix) = self.open_submenu
+            && let Some(sub) = self.items.get(parent_ix).and_then(FolioMenuItem::submenu_ref)
+            && !sub.items.is_empty()
+        {
+            let sub_count = sub.items.len();
+            let sub_has_icons = sub.items.iter().any(FolioMenuItem::has_icon);
+            let sub_items = sub
+                .items
+                .iter()
+                .enumerate()
+                .filter(|(ix, item)| {
+                    !(*ix + 1 == sub_count && matches!(item, FolioMenuItem::Separator))
+                })
+                .map(|(sub_ix, item)| match item {
+                    FolioMenuItem::Separator => div()
+                        .w_full()
+                        .h(px(1.))
+                        .my(SPACING.inline_tight)
+                        .bg(divider_color)
+                        .into_any_element(),
+                    FolioMenuItem::Label(text) => div()
+                        .px(SPACING.inline)
+                        .pt(SPACING.inline_tight)
+                        .pb(SPACING.inline_tight)
+                        .text_size(px(10.5))
+                        .font_medium()
+                        .text_color(muted_color)
+                        .child(text.clone())
+                        .into_any_element(),
+                    FolioMenuItem::Action(entry) => {
+                        let selected = self.submenu_selected_index == Some(sub_ix);
+                        let disabled = entry.disabled;
+                        let danger = entry.danger;
+                        let checked = entry.checked;
+                        let icon_el = if let Some(custom) = &entry.custom_icon {
+                            Some(custom(window, cx))
+                        } else if let Some(icon_name) = entry.icon {
+                            Some(
+                                super::icon(icon_name)
+                                    .size(icon_size)
+                                    .text_color(if disabled {
+                                        muted_color
+                                    } else if danger {
+                                        danger_fg
+                                    } else if selected {
+                                        text_color
+                                    } else {
+                                        muted_color
+                                    })
+                                    .into_any_element(),
+                            )
+                        } else {
+                            None
+                        };
+                        let binding_el = entry.shortcut.as_ref().map(|shortcut| {
+                            div()
+                                .ml(SPACING.stack)
+                                .flex_shrink_0()
+                                .text_size(shortcut_font)
+                                .text_color(muted_color)
+                                .child(shortcut.clone())
+                                .into_any_element()
+                        });
+
+                        div()
+                            .id(("folio-submenu-item", parent_ix * 1024 + sub_ix))
+                            .h(item_height)
+                            .px(SPACING.inset_compact)
+                            .rounded(super::RADIUS.control)
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .gap(SPACING.inline)
+                            .text_size(item_font)
+                            .text_color(if disabled {
+                                muted_color
+                            } else if danger {
+                                danger_fg
+                            } else {
+                                text_color
+                            })
+                            .when(selected && !disabled, |row| {
+                                row.bg(if danger { danger_bg } else { hover_bg })
+                            })
+                            .when(!disabled, |row| {
+                                row.cursor_pointer()
+                                    .on_hover(cx.listener(move |menu, hovered, window, cx| {
+                                        if *hovered {
+                                            if menu.submenu_selected_index != Some(sub_ix) {
+                                                menu.submenu_selected_index = Some(sub_ix);
+                                                cx.notify();
+                                            }
+                                        } else if menu.submenu_selected_index == Some(sub_ix)
+                                            && !window.last_input_was_keyboard()
+                                        {
+                                            menu.submenu_selected_index = None;
+                                            cx.notify();
+                                        }
+                                    }))
+                                    .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                                        cx.stop_propagation()
+                                    })
+                                    .on_click(cx.listener(move |menu, event, window, cx| {
+                                        cx.stop_propagation();
+                                        window.prevent_default();
+                                        menu.activate_submenu(
+                                            parent_ix, sub_ix, event, window, cx,
+                                        );
+                                    }))
+                            })
+                            .when(disabled, |row| row.opacity(0.5))
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .flex()
+                                    .items_center()
+                                    .gap(SPACING.inline)
+                                    .when(sub_has_icons, |left| {
+                                        left.child(
+                                            div()
+                                                .w(px(14.))
+                                                .h(px(14.))
+                                                .flex_shrink_0()
+                                                .flex()
+                                                .items_center()
+                                                .justify_center()
+                                                .children(icon_el),
+                                        )
+                                    })
+                                    .child(
+                                        div()
+                                            .flex_1()
+                                            .min_w_0()
+                                            .whitespace_nowrap()
+                                            .text_ellipsis()
+                                            .child(entry.label.clone()),
+                                    ),
+                            )
+                            .when(checked || binding_el.is_some(), |row| {
+                                row.child(
+                                    div()
+                                        .flex_shrink_0()
+                                        .flex()
+                                        .items_center()
+                                        .gap(SPACING.inline_tight)
+                                        .children(binding_el)
+                                        .when(checked, |right| {
+                                            right.child(
+                                                super::icon(IconName::Check)
+                                                    .size(px(12.5))
+                                                    .text_color(accent_color),
+                                            )
+                                        }),
+                                )
+                            })
+                            .into_any_element()
+                    }
+                });
+
+            let sub_card = div()
+                .id(("folio-submenu-card", parent_ix))
+                .font_family(font_family)
+                .p(SPACING.inline_tight)
+                .min_w(sub.min_width)
+                .max_w(px(300.))
+                .rounded(super::RADIUS.card)
+                .bg(palette.elevated_surface())
+                .border_1()
+                .border_color(palette.card_border())
+                .shadow(palette.popover_shadow())
+                .text_color(text_color)
+                .flex()
+                .flex_col()
+                .gap(SPACING.none)
+                .children(sub_items);
+
+            let row_bounds = self.submenu_row_bounds.borrow().get(&parent_ix).copied();
+            let placement = compute_submenu_placement(
+                self.card_bounds.get(),
+                row_bounds,
+                sub.min_width,
+                estimate_menu_height(&sub.items, self.compact),
+                window.viewport_size(),
+            );
+            // Overlap the parent card's 4px padding + 1px border so the occluded hover
+            // bridge touches the trigger row directly without any gap leaking to panels
+            // behind the menu, while keeping a 2px visual separation between cards.
+            let overlap = px(5.);
+            let bridge = overlap + px(2.);
+            let direction = if placement.fits_right {
+                super::PopoverDirection::Right
+            } else {
+                super::PopoverDirection::Left
+            };
+            let submenu_bounds_cell = self.submenu_bounds.clone();
+
+            Some(
+                div()
+                    .id(("folio-submenu-wrap", parent_ix))
+                    .absolute()
+                    .top(placement.top_offset)
+                    .when(placement.fits_right, |el| el.left_full().ml(-overlap).pl(bridge))
+                    .when(!placement.fits_right, |el| el.right_full().mr(-overlap).pr(bridge))
+                    // Occlude at the outer bridge wrapper (not on `sub_card`), because in GPUI
+                    // hit-testing runs child-to-parent and a child `.occlude()` blocks its own
+                    // parent's `on_hover`.
+                    .occlude()
+                    .on_hover(cx.listener(move |menu, hovered, window, cx| {
+                        menu.submenu_hovered = *hovered;
+                        if *hovered {
+                            menu.submenu_close_generation =
+                                menu.submenu_close_generation.wrapping_add(1);
+                            if menu.selected_index != Some(parent_ix) {
+                                menu.selected_index = Some(parent_ix);
+                                cx.notify();
+                            }
+                        } else {
+                            if !window.last_input_was_keyboard()
+                                && menu.submenu_selected_index.is_some()
+                            {
+                                menu.submenu_selected_index = None;
+                                cx.notify();
+                            }
+                            menu.schedule_submenu_close(window, cx);
+                        }
+                    }))
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
+                    .child(super::submenu_enter(
+                        sub_card,
+                        ("folio-submenu-enter", parent_ix),
+                        direction,
+                    ))
+                    .child(
+                        canvas(
+                            move |bounds, _, _| {
+                                submenu_bounds_cell.set(Some(bounds));
+                            },
+                            |_, _, _, _| {},
+                        )
+                        .absolute()
+                        .inset_0(),
+                    ),
+            )
+        } else {
+            None
+        };
 
         if cx.reduce_motion() {
             self.presence.snap(self.open);
@@ -663,12 +1237,98 @@ impl Render for FolioMenu {
             .motion_origin
             .map(RevealOrigin::Point)
             .unwrap_or(RevealOrigin::Anchor(self.motion_anchor));
-        origin_reveal(
-            card.opacity(sample.opacity.clamp(0.0, 1.0)),
-            origin,
-            sample.geometry,
-        )
-        .into_any_element()
+        div()
+            .relative()
+            .child(origin_reveal(
+                card.opacity(sample.opacity.clamp(0.0, 1.0)),
+                origin,
+                sample.geometry,
+            ))
+            .children(submenu_el)
+            .into_any_element()
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct SubmenuPlacement {
+    fits_right: bool,
+    top_offset: Pixels,
+}
+
+fn prev_clickable_index(items: &[FolioMenuItem], current: Option<usize>) -> Option<usize> {
+    let current = current.unwrap_or(0);
+    items
+        .iter()
+        .enumerate()
+        .rev()
+        .find(|(ix, item)| *ix < current && item.is_clickable())
+        .or_else(|| {
+            items
+                .iter()
+                .enumerate()
+                .rev()
+                .find(|(_, item)| item.is_clickable())
+        })
+        .map(|(ix, _)| ix)
+}
+
+fn next_clickable_index(items: &[FolioMenuItem], current: Option<usize>) -> Option<usize> {
+    match current {
+        None => items
+            .iter()
+            .enumerate()
+            .find(|(_, item)| item.is_clickable())
+            .map(|(ix, _)| ix),
+        Some(current) => items
+            .iter()
+            .enumerate()
+            .find(|(ix, item)| *ix > current && item.is_clickable())
+            .or_else(|| {
+                items
+                    .iter()
+                    .enumerate()
+                    .find(|(_, item)| item.is_clickable())
+            })
+            .map(|(ix, _)| ix),
+    }
+}
+
+fn estimate_menu_height(items: &[FolioMenuItem], compact: bool) -> Pixels {
+    let item_h = if compact { px(24.) } else { px(26.) };
+    items
+        .iter()
+        .map(|item| match item {
+            FolioMenuItem::Separator => px(9.),
+            FolioMenuItem::Label(_) => px(22.),
+            FolioMenuItem::Action(_) => item_h,
+        })
+        .fold(px(8.), |acc, h| acc + h)
+}
+
+fn compute_submenu_placement(
+    card_bounds: Option<Bounds<Pixels>>,
+    row_bounds: Option<Bounds<Pixels>>,
+    submenu_width: Pixels,
+    submenu_height: Pixels,
+    viewport: Size<Pixels>,
+) -> SubmenuPlacement {
+    let gap = px(2.);
+    let margin = px(8.);
+    let fits_right = card_bounds
+        .map(|card| card.right() + gap + submenu_width <= viewport.width - margin)
+        .unwrap_or(true);
+    let top_offset = match (card_bounds, row_bounds) {
+        (Some(card), Some(row)) => {
+            let desired_top = row.top() - px(4.);
+            let max_top = (viewport.height - submenu_height - margin).max(margin);
+            let clamped_top = desired_top.min(max_top).max(margin);
+            clamped_top - card.top()
+        }
+        _ => px(0.),
+    };
+    SubmenuPlacement {
+        fits_right,
+        top_offset,
     }
 }
 
@@ -1213,4 +1873,54 @@ pub fn populate_editor_context_menu(
                     Box::new(gpui_kit::component::input::SelectAll)
                 })),
         )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[::core::prelude::v1::test]
+    fn submenu_placement_prefers_right_and_aligns_with_trigger_row() {
+        let card = Bounds::new(point(px(200.), px(100.)), size(px(184.), px(260.)));
+        let row = Bounds::new(point(px(204.), px(104.)), size(px(176.), px(26.)));
+        let placement = compute_submenu_placement(
+            Some(card),
+            Some(row),
+            px(172.),
+            px(120.),
+            size(px(1280.), px(720.)),
+        );
+        assert!(placement.fits_right);
+        assert_eq!(placement.top_offset, px(0.));
+    }
+
+    #[::core::prelude::v1::test]
+    fn submenu_placement_flips_left_and_clamps_near_bottom_edge() {
+        let card = Bounds::new(point(px(1100.), px(520.)), size(px(184.), px(180.)));
+        let row = Bounds::new(point(px(1104.), px(640.)), size(px(176.), px(26.)));
+        let placement = compute_submenu_placement(
+            Some(card),
+            Some(row),
+            px(172.),
+            px(120.),
+            size(px(1280.), px(720.)),
+        );
+        assert!(!placement.fits_right);
+        // Clamped top is 720 - 120 - 8 = 592; relative to card top 520 => 72.
+        assert_eq!(placement.top_offset, px(72.));
+    }
+
+    #[::core::prelude::v1::test]
+    fn submenu_navigation_skips_separators_and_disabled_items() {
+        let sub = FolioSubmenu::new()
+            .item(FolioMenuItem::new("a").disabled(true))
+            .separator()
+            .item(FolioMenuItem::new("b"))
+            .separator()
+            .item(FolioMenuItem::new("c"));
+        assert_eq!(next_clickable_index(&sub.items, None), Some(2));
+        assert_eq!(next_clickable_index(&sub.items, Some(2)), Some(4));
+        assert_eq!(next_clickable_index(&sub.items, Some(4)), Some(2));
+        assert_eq!(prev_clickable_index(&sub.items, Some(2)), Some(4));
+    }
 }
