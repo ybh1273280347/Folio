@@ -34,7 +34,8 @@ crates/folio-ui/
     ├── dropdown_search.rs
     ├── reorder_motion.rs
     ├── scrollbar.rs
-    └── selection_indicator.rs
+    ├── selection_indicator.rs
+    └── toggle_switch.rs
 ```
 
 | 控件 | 文件 | 用途 |
@@ -44,6 +45,7 @@ crates/folio-ui/
 | `DropdownSearchField` | `src/dropdown_search.rs` | 供自管筛选和结果列表的弹层复用搜索框外壳 |
 | `Scrollbar` / `StickyViewport` | `src/scrollbar.rs` | 共享叠放滚动条与宽内容吸底横向条 |
 | `reorder_motion` | `src/reorder_motion.rs` | 共享拖拽排序物理与动效原语（弹簧、轻弹抬起、平滑跟手、涟漪避让、淡色插入线与光标/出界常量） |
+| `ToggleSwitch` | `src/toggle_switch.rs` | 共享胶囊开关，带 macOS 风格弹簧位移与运动拉伸动效，支持 `Regular` / `Compact` 两档尺寸 |
 
 ## 共享叠放滚动条
 

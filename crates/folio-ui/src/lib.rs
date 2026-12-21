@@ -6,6 +6,7 @@ mod reorder_motion;
 mod scrollbar;
 mod selection_indicator;
 mod spacing;
+mod toggle_switch;
 
 pub use dropdown_search::{DropdownSearch, DropdownSearchField};
 pub use radius::{
@@ -27,3 +28,4 @@ pub use selection_indicator::{
     SELECTION_ANIMATION_DURATION, SharedSelectionIndicator, SharedSelectionIndicatorLayer,
 };
 pub use spacing::{SPACING, SpacingTokens};
+pub use toggle_switch::{ToggleSwitch, ToggleSwitchColors, ToggleSwitchSize};

@@ -9,7 +9,7 @@ mod surface;
 mod confirmation;
 
 pub use input::{SearchField, TextAreaField, TextField};
-pub use folio_ui::{RADIUS, SharedSelectionIndicator, SPACING};
+pub use folio_ui::{RADIUS, SharedSelectionIndicator, SPACING, ToggleSwitch, ToggleSwitchColors};
 pub use motion::{MotionPresence, MotionSample, MotionSpec};
 pub use menu::{
     FolioContextMenuExt, FolioDropdownMenuExt, FolioMenu, FolioMenuItem,
@@ -42,6 +42,19 @@ pub const TAB_HEIGHT: f32 = 27.0;
 
 pub fn sans_font(family: &str) -> SharedString {
     crate::model::sans_family(family).to_owned().into()
+}
+
+pub fn toggle_switch_colors(palette: crate::theme::Palette) -> ToggleSwitchColors {
+    ToggleSwitchColors {
+        track_on: rgb(palette.accent),
+        track_off: if palette.is_dark() {
+            rgb(palette.pressed)
+        } else {
+            rgb(palette.border)
+        },
+        thumb_on: rgb(palette.on_accent),
+        thumb_off: rgb(palette.surface),
+    }
 }
 
 /// Read the current draft only when clicked; feedback belongs to this document's button.

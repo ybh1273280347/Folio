@@ -243,41 +243,13 @@ impl RowSpec {
     }
 }
 
-/// Compact pill switch replacing legacy text toggle buttons.
-pub(super) fn toggle_switch(id: impl Into<ElementId>, checked: bool, palette: Palette) -> Stateful<Div> {
-    let track_bg = if checked {
-        rgb(palette.accent)
-    } else if palette.is_dark() {
-        rgb(palette.pressed)
-    } else {
-        rgb(palette.border)
-    };
-    let thumb_bg = if checked {
-        rgb(palette.on_accent)
-    } else {
-        rgb(palette.surface)
-    };
-    div()
-        .id(id)
-        .w(px(38.))
-        .h(px(22.))
-        .p(px(2.))
-        .rounded_full()
-        .bg(track_bg)
-        .flex()
-        .items_center()
-        .when(checked, |track| track.justify_end())
-        .when(!checked, |track| track.justify_start())
-        .cursor_pointer()
-        .hover(|s| s.opacity(if checked { 0.92 } else { 0.88 }))
-        .child(
-            div()
-                .w(px(18.))
-                .h(px(18.))
-                .rounded_full()
-                .bg(thumb_bg)
-                .shadow_xs(),
-        )
+/// Animated pill switch backed by `folio_ui::ToggleSwitch`.
+pub(super) fn toggle_switch(
+    id: impl Into<ElementId>,
+    checked: bool,
+    palette: Palette,
+) -> crate::ui::ToggleSwitch {
+    crate::ui::ToggleSwitch::new(id, checked, crate::ui::toggle_switch_colors(palette))
 }
 
 /// Compact segmented control for 2-3 exclusive options (replaces RadioGroup).
