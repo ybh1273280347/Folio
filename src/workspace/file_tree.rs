@@ -1917,7 +1917,6 @@ impl Workspace {
                 );
                 let tooltip_name = name.clone();
                 let is_selected = self.tree.selected_files.contains(path);
-                let batch_tags = is_selected && self.tree.selected_files.len() > 1;
                 let dragged_paths = if is_selected {
                     self.tree.selected_files.iter().map(|path| self.document_path(path)).collect()
                 } else {
@@ -2096,7 +2095,7 @@ impl Workspace {
                             }
                         });
                     }))
-                    .folio_context_menu(move |menu, _, _| {
+                    .folio_context_menu(move |menu, _, cx| {
                         let reveal = full.clone();
                         let copied = full.to_string_lossy().to_string();
                         let rename = rename.clone();
@@ -2111,9 +2110,90 @@ impl Workspace {
                         let paste_app = app.clone();
                         let paste_folder = Self::file_parent_relative(&rename);
                         let tags_app = app.clone();
-                        let batch_tags_app = app.clone();
                         let tag_path = rename.clone();
+                        let (batch_selected, selected_count, build_busy, build_running) = {
+                            let app_ref = app.read(cx);
+                            let count = app_ref.tree.selected_files.len();
+                            let is_sel = app_ref.tree.selected_files.contains(&rename);
+                            (
+                                is_sel && count > 1,
+                                count,
+                                app_ref.build.is_busy(),
+                                app_ref.build.is_running(),
+                            )
+                        };
+                        let batch_compile_app = app.clone();
+                        let batch_tags_app = app.clone();
+                        let batch_delete_app = app.clone();
+                        let batch_clear_app = app.clone();
                         menu.min_w(px(184.))
+                            .when(batch_selected, |menu| {
+                                menu.item(
+                                    FolioMenuItem::submenu(
+                                        crate::i18n::workspace::menu_batch_actions(selected_count),
+                                        move |sub| {
+                                            sub.min_w(px(172.))
+                                                .item(
+                                                    FolioMenuItem::new(
+                                                        crate::i18n::workspace::MENU_BATCH_COMPILE.get(),
+                                                    )
+                                                    .icon(IconName::Play)
+                                                    .disabled(build_busy)
+                                                    .on_click(move |_, window, cx| {
+                                                        batch_compile_app.update(cx, |app, cx| {
+                                                            app.compile_selected(window, cx);
+                                                        });
+                                                    }),
+                                                )
+                                                .item(
+                                                    FolioMenuItem::new(
+                                                        crate::i18n::workspace::MENU_BATCH_TAGS.get(),
+                                                    )
+                                                    .icon(IconName::Tag)
+                                                    .on_click(move |_, window, cx| {
+                                                        batch_tags_app.update(cx, |app, cx| {
+                                                            let paths = app
+                                                                .tree
+                                                                .selected_files
+                                                                .iter()
+                                                                .cloned()
+                                                                .collect();
+                                                            app.edit_file_tags(paths, window, cx);
+                                                        });
+                                                    }),
+                                                )
+                                                .item(
+                                                    FolioMenuItem::new(
+                                                        crate::i18n::workspace::MENU_BATCH_DELETE.get(),
+                                                    )
+                                                    .icon(IconName::Trash)
+                                                    .danger()
+                                                    .disabled(build_running)
+                                                    .on_click(move |_, window, cx| {
+                                                        batch_delete_app.update(cx, |app, cx| {
+                                                            app.delete_selected(window, cx);
+                                                        });
+                                                    }),
+                                                )
+                                                .separator()
+                                                .item(
+                                                    FolioMenuItem::new(
+                                                        crate::i18n::workspace::MENU_CLEAR_SELECTION.get(),
+                                                    )
+                                                    .icon(IconName::Close)
+                                                    .on_click(move |_, _, cx| {
+                                                        batch_clear_app.update(cx, |app, cx| {
+                                                            app.tree.selected_files.clear();
+                                                            cx.notify();
+                                                        });
+                                                    }),
+                                                )
+                                        },
+                                    )
+                                    .icon(IconName::Files),
+                                )
+                                .separator()
+                            })
                             .item(
                                 FolioMenuItem::new(crate::i18n::workspace::MENU_REVEAL_IN_FILE_MANAGER.get())
                                     .icon(IconName::FolderOpen)
@@ -2141,18 +2221,6 @@ impl Workspace {
                                         })
                                     }),
                             )
-                            .when(batch_tags, |menu| {
-                                menu.item(
-                                    FolioMenuItem::new(crate::i18n::workspace::MENU_BATCH_TAGS.get())
-                                        .icon(IconName::Tag)
-                                        .on_click(move |_, window, cx| {
-                                            batch_tags_app.update(cx, |app, cx| {
-                                                let paths = app.tree.selected_files.iter().cloned().collect();
-                                                app.edit_file_tags(paths, window, cx);
-                                            });
-                                        }),
-                                )
-                            })
                             .item(
                                 FolioMenuItem::new(crate::i18n::workspace::MENU_EDIT_FILE_TAGS.get())
                                     .icon(IconName::Tag)
@@ -2874,96 +2942,6 @@ impl Workspace {
                 .track_scroll(&self.tree.file_scroll)
             .children(self.render_tag_filter(cx))
             .when(!self.tags.is_editing(), |sidebar| sidebar.children(self.render_tag_panel(window, cx)))
-            .when(!self.tree.selected_files.is_empty(), |sidebar| {
-                let sel_count = self.tree.selected_files.len();
-                let action_icon = |id, icon, color, hover, active| {
-                    div().id(id).size(px(24.)).flex_shrink_0().flex().items_center()
-                        .justify_center().cursor_pointer().text_color(rgb(color))
-                        .hover(move |style| style.text_color(rgb(hover)))
-                        .active(move |style| style.text_color(rgb(active)))
-                        .child(crate::ui::icon(icon))
-                };
-                sidebar.child(crate::ui::popover_enter(
-                    div()
-                        .mx(SPACING.inline)
-                        .mb(SPACING.inline)
-                        .px(SPACING.inset_compact)
-                        .py(SPACING.inline)
-                        .rounded(RADIUS.card)
-                        .bg(rgb(0xf7f6f3))
-                        .border_1()
-                        .border_color(rgb(0xe8e7e3))
-                        .flex()
-                        .items_center()
-                        .justify_between()
-                        .gap(SPACING.inline)
-                        .min_w_0()
-                        .child(
-                            div()
-                                .flex()
-                                .items_center()
-                                .gap(SPACING.inline_tight)
-                                .flex_shrink_0()
-                                .child(
-                                div()
-                                    .text_xs()
-                                    .text_color(rgb(0x787774))
-                                    .child(sel_count.to_string()),
-                            ),
-                        )
-                        .child(
-                            div()
-                                .flex()
-                                .flex_shrink_0()
-                                .items_center()
-                                .gap(SPACING.inline_tight)
-                                .child(action_icon("batch-tags", IconName::Tag, 0x7d838b, 0x343a40, 0x1f2328)
-                                    .tooltip(|window, cx| gpui_kit::component::tooltip::Tooltip::new(crate::i18n::workspace::BATCH_EDIT_TAGS_TOOLTIP.get()).build(window, cx))
-                                    .on_click(cx.listener(|app, _, window, cx| {
-                                        app.edit_file_tags(app.tree.selected_files.iter().cloned().collect(), window, cx);
-                                    })))
-                                .child(
-                                    action_icon("batch-compile", IconName::Play, 0x454b53, 0x343a40, 0x1f2328)
-                                        .tooltip(|window, cx| {
-                                            gpui_kit::component::tooltip::Tooltip::new(
-                                                crate::i18n::workspace::TOOLTIP_BATCH_COMPILE.get(),
-                                            )
-                                            .build(window, cx)
-                                        })
-                                        .on_click(cx.listener(|app, _, window, cx| {
-                                            app.compile_selected(window, cx)
-                                        })),
-                                )
-                                .child(
-                                    action_icon("batch-delete", IconName::Trash, 0xcf1322, 0xbf2f37, 0xa8071a)
-                                        .tooltip(|window, cx| {
-                                            gpui_kit::component::tooltip::Tooltip::new(
-                                                crate::i18n::common::DELETE.get(),
-                                            )
-                                            .build(window, cx)
-                                        })
-                                        .on_click(cx.listener(|app, _, window, cx| {
-                                            app.delete_selected(window, cx)
-                                        })),
-                                )
-                                .child(
-                                    action_icon("clear-selection", IconName::Close, 0x7d838b, 0x343a40, 0x1f2328)
-                                        .tooltip(|window, cx| {
-                                            gpui_kit::component::tooltip::Tooltip::new(
-                                                crate::i18n::workspace::TOOLTIP_CLEAR_SELECTION.get(),
-                                            )
-                                            .build(window, cx)
-                                        })
-                                        .on_click(cx.listener(|app, _, _, cx| {
-                                            app.tree.selected_files.clear();
-                                            cx.notify();
-                                        })),
-                                ),
-                        ),
-                    "file-tree-batch-bar-enter",
-                    crate::ui::PopoverDirection::Down,
-                ))
-            })
             .child(
                 // Preserve the tree's content height for the outer scroll handle. A zero
                 // flex basis hides overflowing rows from its measured scroll extent.

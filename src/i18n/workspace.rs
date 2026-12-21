@@ -65,7 +65,6 @@ pub const OPEN_FILE: BiText = BiText::new("打开文件", "Open File");
 pub const REFRESH_FILES_TOOLTIP: BiText = BiText::new("刷新文件列表", "Refresh file list");
 pub const FILES_REFRESHED: BiText = BiText::new("已刷新文件列表。", "File list refreshed.");
 pub const SEARCH_HUB_PLACEHOLDER: BiText = BiText::new("搜索功能、命令或文件…", "Search features, commands, or files…");
-pub const BATCH_EDIT_TAGS_TOOLTIP: BiText = BiText::new("批量编辑标签（Alt+T）", "Batch edit tags (Alt+T)");
 pub const TRASH_LABEL: BiText = BiText::new("废纸篓", "Trash");
 pub const TRASH_DROP_HINT: BiText = BiText::new("拖到此处移入废纸篓", "Drop here to move to Trash");
 pub const SETTINGS_LABEL: BiText = BiText::new("设置", "Settings");
@@ -346,11 +345,19 @@ pub const MENU_NEW_TXT: BiText = BiText::new("新建 .txt", "New .txt");
 pub const MENU_NEW_WINDOW: BiText = BiText::new("新建窗口", "New Window");
 pub const MENU_NEW_FOLDER: BiText = BiText::new("新建文件夹…", "New Folder…");
 pub const TOOLTIP_NEW_FILE_MENU: BiText = BiText::new("新建", "New");
-pub const TOOLTIP_BATCH_COMPILE: BiText = BiText::new("编译所选文件", "Compile selected");
-pub const TOOLTIP_CLEAR_SELECTION: BiText = BiText::new("取消选择", "Clear selection");
+pub const MENU_BATCH_COMPILE: BiText = BiText::new("批量编译", "Batch Compile");
+pub const MENU_BATCH_DELETE: BiText = BiText::new("批量删除…", "Batch Delete…");
+pub const MENU_CLEAR_SELECTION: BiText = BiText::new("取消选择", "Clear Selection");
 pub const MENU_BATCH_FOLDER_TAGS: BiText = BiText::new("批量编辑文件夹标签…", "Batch Edit Folder Tags…");
 pub const MENU_DELETE_FOLDER: BiText = BiText::new("删除文件夹…", "Delete Folder…");
 pub const MENU_BATCH_TAGS: BiText = BiText::new("批量编辑标签…", "Batch Edit Tags…");
+
+pub fn menu_batch_actions(count: usize) -> String {
+    match locale() {
+        Locale::ZhCn => format!("批量操作 ({count})"),
+        Locale::En => format!("Batch Actions ({count})"),
+    }
+}
 pub const MENU_EDIT_FILE_TAGS: BiText = BiText::new("编辑此文件的标签…", "Edit File Tags…");
 pub const MENU_OPEN_IN_SPLIT: BiText = BiText::new("在分屏中打开", "Open in Split Pane");
 pub const MENU_SET_MAIN_FILE: BiText = BiText::new("设为编译主文件", "Set as Main File");
