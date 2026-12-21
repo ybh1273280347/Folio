@@ -77,6 +77,7 @@ pub struct GraphFilter {
     pub show_unresolved: bool,
     pub show_attachments: bool,
     pub only_orphans: bool,
+    pub only_connected: bool,
     pub color_mode: GraphColorMode,
     pub search_query: String,
     pub focus_center: Option<String>,
@@ -90,6 +91,7 @@ impl Default for GraphFilter {
             show_unresolved: true,
             show_attachments: false,
             only_orphans: false,
+            only_connected: false,
             color_mode: GraphColorMode::Folder,
             search_query: String::new(),
             focus_center: None,
@@ -435,6 +437,15 @@ impl GraphSnapshot {
             for list in &mut neighbors {
                 list.clear();
             }
+        } else if filter.only_connected {
+            for i in 0..n {
+                if !node_visible[i] {
+                    continue;
+                }
+                if visible_in_degree[i] + visible_out_degree[i] == 0 {
+                    node_visible[i] = false;
+                }
+            }
         }
         for list in &mut neighbors {
             list.sort_unstable();
@@ -567,6 +578,16 @@ mod tests {
         });
         assert_eq!(orphan_vis.visible_nodes.len(), 1);
         assert_eq!(snap.nodes[orphan_vis.visible_nodes[0]].rel_path, "notes/orphan.md");
+
+        // Only-connected filter hides standalone notes while keeping linked nodes and edges.
+        let connected_vis = snap.compute_visible(&GraphFilter {
+            only_connected: true,
+            ..Default::default()
+        });
+        assert_eq!(connected_vis.visible_nodes.len(), 4);
+        assert_eq!(connected_vis.visible_edges.len(), 4);
+        let orphan_idx = snap.node_index("notes/orphan.md").unwrap();
+        assert!(!connected_vis.node_visible[orphan_idx]);
 
         // Local 1-hop focus around `maps/overview.canvas` includes only itself and `notes/b.md`.
         let focus_1 = snap.compute_visible(&GraphFilter {

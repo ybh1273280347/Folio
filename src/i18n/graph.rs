@@ -12,6 +12,7 @@ pub const FILTER_CANVAS: BiText = BiText::new("画布", "Canvas");
 pub const FILTER_UNRESOLVED: BiText = BiText::new("悬空", "Unresolved");
 pub const FILTER_ATTACHMENTS: BiText = BiText::new("附件", "Assets");
 pub const FILTER_ORPHANS: BiText = BiText::new("仅孤立", "Orphans");
+pub const FILTER_CONNECTED: BiText = BiText::new("仅关联", "Connected");
 
 pub const COLOR_BY_FOLDER: BiText = BiText::new("按目录", "Folder");
 pub const COLOR_BY_TAG: BiText = BiText::new("按标签", "Tag");

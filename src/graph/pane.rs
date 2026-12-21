@@ -395,6 +395,7 @@ impl GraphPane {
             return;
         };
         self.filter.only_orphans = false;
+        self.filter.only_connected = false;
         self.filter.focus_center = Some(node.id.clone());
         self.filter.focus_depth = depth.clamp(1, 2);
         self.selected_node = Some(node_idx);
@@ -1880,7 +1881,11 @@ impl Render for GraphPane {
             })
             .child(graph_canvas);
 
-        if self.visible.visible_nodes.is_empty() && !self.filter.only_orphans && !has_search_query {
+        if self.visible.visible_nodes.is_empty()
+            && !self.filter.only_orphans
+            && !self.filter.only_connected
+            && !has_search_query
+        {
             viewport = viewport.child(
                 div()
                     .absolute()
@@ -2259,6 +2264,18 @@ impl Render for GraphPane {
                             .on_click(cx.listener(|pane, _, _, cx| {
                                 pane.filter.only_orphans = !pane.filter.only_orphans;
                                 if pane.filter.only_orphans {
+                                    pane.filter.only_connected = false;
+                                    pane.filter.focus_center = None;
+                                }
+                                pane.apply_filter_change(true, cx);
+                            })),
+                    )
+                    .child(
+                        toggle_chip("graph-filter-connected", i18n_graph::FILTER_CONNECTED.get(), self.filter.only_connected)
+                            .on_click(cx.listener(|pane, _, _, cx| {
+                                pane.filter.only_connected = !pane.filter.only_connected;
+                                if pane.filter.only_connected {
+                                    pane.filter.only_orphans = false;
                                     pane.filter.focus_center = None;
                                 }
                                 pane.apply_filter_change(true, cx);
