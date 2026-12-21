@@ -192,10 +192,9 @@ impl Workspace {
             Rgba { r, g, b, a: alpha }
         };
         let palette = crate::theme::palette();
-        let trash_open = self.trash.is_open();
         let graph_open = self.graph.is_open();
         let database_open = self.database.is_open();
-        let special_open = trash_open || graph_open || database_open;
+        let special_open = graph_open || database_open;
         let active_tab_bg = gpui_kit::rgb(palette.selection);
         let mut bar = div()
             .h(px(crate::ui::PANE_HEADER_HEIGHT))
@@ -425,38 +424,6 @@ impl Workspace {
                         )
                         .into_any_element()
                 }))
-                .when(trash_open, |strip| {
-                    strip.child(
-                        tab_shell(
-                            SharedString::from("editor-tab-trash"),
-                            crate::i18n::workspace::TRASH_LABEL.get().to_owned(),
-                            true,
-                            false,
-                            false,
-                        )
-                        .tooltip(|window, cx| {
-                            gpui_kit::component::tooltip::Tooltip::new(
-                                crate::i18n::workspace::TRASH_LABEL.get(),
-                            )
-                            .build(window, cx)
-                        })
-                        .child(
-                            Button::new("close-editor-tab-trash")
-                                .ghost()
-                                .compact()
-                                .with_size(px(16.))
-                                .w(px(18.))
-                                .h(px(18.))
-                                .flex_shrink_0()
-                                .icon(crate::ui::icon(IconName::Close).size(px(12.)))
-                                .tooltip(crate::i18n::workspace::TOOLTIP_CLOSE_TAB.get())
-                                .on_click(cx.listener(|app, _, window, cx| {
-                                    cx.stop_propagation();
-                                    app.close_trash(window, cx);
-                                })),
-                        ),
-                    )
-                })
                 .when(graph_open, |strip| {
                     strip.child(
                         tab_shell(
@@ -794,7 +761,6 @@ impl Workspace {
     }
 
     pub(in crate::workspace) fn render_editor(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
-        let trash_open = self.trash.is_open();
         let graph_open = self.graph.is_open();
         let database_open = self.database.is_open();
         let tab_more_panel = if !self.zen_mode {
@@ -803,8 +769,7 @@ impl Workspace {
             None
         };
         let document = self.documents.open.get(&self.documents.active);
-        let show_background = !trash_open
-            && !graph_open
+        let show_background = !graph_open
             && !database_open
             && self.has_visible_background()
             && (self.documents.active.is_empty() || document.is_some());
@@ -822,7 +787,7 @@ impl Workspace {
                 MouseButton::Left,
                 cx.listener(|app, _, _, _| app.documents.clear_reading_focus()),
             );
-        if !self.zen_mode && (!self.documents.tabs.is_empty() || trash_open || graph_open || database_open) {
+        if !self.zen_mode && (!self.documents.tabs.is_empty() || graph_open || database_open) {
             area = area.child(self.render_editor_tab_bar(show_background, window, cx));
         }
         if let Some(popover) = tab_more_panel {
@@ -838,9 +803,7 @@ impl Workspace {
             .min_h_0()
             .min_w_0()
             .overflow_hidden();
-        if trash_open {
-            content = content.child(div().flex_1().min_h_0().child(self.render_trash(window, cx)));
-        } else if graph_open {
+        if graph_open {
             content = content.child(div().flex_1().min_h_0().min_w_0().overflow_hidden().child(self.graph.render_global()));
         } else if database_open {
             if let Some(instant) = self.database.render_instant() {

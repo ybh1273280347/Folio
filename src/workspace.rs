@@ -569,6 +569,10 @@ impl Workspace {
     fn toggle_sidebar(&mut self, cx: &mut Context<Self>) {
         self.dismiss_sidebar_peek(cx);
         self.settings.sidebar_open = !self.settings.sidebar_open;
+        if !self.settings.sidebar_open {
+            self.tree.dismiss_overlays();
+            self.trash.dismiss();
+        }
         self.persist_settings(cx);
         cx.notify();
     }
@@ -591,13 +595,14 @@ impl Workspace {
     fn can_peek_sidebar(&self) -> bool {
         !self.settings.sidebar_open
             && !self.zen_mode
-            && !self.trash.is_open()
             && !self.documents.has_active_webview()
     }
 
     fn sidebar_peek_locked(&self, window: &Window, cx: &App) -> bool {
         self.is_project_menu_open()
+            || self.trash.is_open()
             || crate::ui::has_open_context_menu()
+            || gpui_kit::base::GlobalState::is_in_deferred_context(cx)
             || self.tree.is_peek_locked(window, cx)
     }
 
@@ -1044,7 +1049,11 @@ impl Render for Workspace {
         let trash_open = self.trash.is_open();
         let graph_open = self.graph.is_open();
         let database_open = self.database.is_open();
-        let modal_open = trash_open || graph_open || database_open || self.show_preferences
+        let modal_open = trash_open
+            || graph_open
+            || database_open
+            || gpui_kit::base::GlobalState::is_in_deferred_context(cx)
+            || self.show_preferences
             || self.is_project_menu_open()
             || self.tags.is_editing()
             || self.tree.name_dialog_open()
@@ -1061,9 +1070,9 @@ impl Render for Workspace {
         }
         // Native WebView2 child windows sit above GPUI and would intercept the drop.
         self.documents.sync_pane_visibility(
-            self.zen_mode, trash_open || graph_open || database_open, modal_open || show_work_area_drop, window, cx,
+            self.zen_mode, graph_open || database_open, modal_open || show_work_area_drop, window, cx,
         );
-        self.build.sync_preview_visibility(!self.zen_mode && !trash_open && !graph_open && !database_open, window, cx);
+        self.build.sync_preview_visibility(!self.zen_mode && !graph_open && !database_open, window, cx);
         let engine = self.projects.directory().map(|project| project.engine);
         let engine_app = cx.entity();
         let main_app = cx.entity();
@@ -1538,6 +1547,7 @@ impl Render for Workspace {
                 app.close_preferences();
                 app.close_image_lightbox(window, cx);
                 app.close_project_menu(cx);
+                app.dismiss_trash_overlay(cx);
                 app.documents.clear_pending_canvas_insert();
                 app.tree.dismiss_overlays();
                 cx.notify();
@@ -1546,12 +1556,12 @@ impl Render for Workspace {
                 app.save_all(cx);
             }))
             .on_action(cx.listener(|app, _: &CloseTab, window, cx| {
-                if app.trash.is_open() {
-                    app.close_trash(window, cx);
-                    return;
-                }
                 if app.graph.is_open() {
                     app.close_graph(window, cx);
+                    return;
+                }
+                if app.database.is_open() {
+                    app.close_database(window, cx);
                     return;
                 }
                 let path = app.documents.active().to_owned();
@@ -1567,7 +1577,7 @@ impl Render for Workspace {
                 let build_failed = self.build.failed();
                 let sidebar_shortcut =
                     AppSettings::format_key_badge(&self.settings.key_for("toggle_sidebar"));
-                let sidebar_tip = if sidebar_visible && !trash_open {
+                let sidebar_tip = if sidebar_visible {
                     format!(
                         "{} · {sidebar_shortcut}",
                         crate::i18n::workspace::TOOLTIP_TOGGLE_SIDEBAR_CLOSE.get()
@@ -1608,7 +1618,7 @@ impl Render for Workspace {
                                     28.,
                                     16.,
                                 )
-                                .when(sidebar_visible && !trash_open, |c| {
+                                .when(sidebar_visible, |c| {
                                     c.bg(shell_active).text_color(shell_text)
                                 })
                                 .tooltip(move |window, cx| {
@@ -1617,48 +1627,9 @@ impl Render for Workspace {
                                 })
                                 .on_click(cx.listener(|app, _, _, cx| {
                                     app.dismiss_sidebar_peek(cx);
-                                    if app.trash.is_open() {
-                                        app.trash.dismiss();
-                                        if !app.settings.sidebar_open {
-                                            app.settings.sidebar_open = true;
-                                            app.persist_settings(cx);
-                                        }
-                                        cx.notify();
-                                    } else {
-                                        app.toggle_sidebar(cx);
-                                    }
+                                    app.toggle_sidebar(cx);
                                 })),
                             ),
-                    )
-                    .child(
-                        titlebar_control("top-graph-view", IconName::ChartNetwork, 28., 15.)
-                            .when(graph_open, |c| {
-                                c.bg(shell_active).text_color(shell_text)
-                            })
-                            .tooltip(|window, cx| {
-                                gpui_kit::component::tooltip::Tooltip::new(
-                                    crate::i18n::graph::TOOLTIP_OPEN_GRAPH.get(),
-                                )
-                                .build(window, cx)
-                            })
-                            .on_click(cx.listener(|app, _, window, cx| {
-                                app.toggle_graph(window, cx);
-                            })),
-                    )
-                    .child(
-                        titlebar_control("top-database-view", IconName::Table2, 28., 15.)
-                            .when(database_open, |c| {
-                                c.bg(shell_active).text_color(shell_text)
-                            })
-                            .tooltip(|window, cx| {
-                                gpui_kit::component::tooltip::Tooltip::new(
-                                    crate::i18n::database::TOOLTIP_OPEN_PROJECT_DB.get(),
-                                )
-                                .build(window, cx)
-                            })
-                            .on_click(cx.listener(|app, _, window, cx| {
-                                app.toggle_project_database(window, cx);
-                            })),
                     )
                     .child(
                         div()
@@ -1904,11 +1875,7 @@ impl Render for Workspace {
             .child(
                 // Constrain the resize group to the space below the title bar.
                 div().flex_1().min_h_0().overflow_hidden().child({
-                    let main_content = if trash_open {
-                        canvas_card(self.render_editor(window, cx))
-                    } else {
-                        editor_with_terminal
-                    };
+                    let main_content = editor_with_terminal;
                     if !sidebar_rendered && !peek_rendered {
                         self.tree.clear_trash_bounds();
                     }
@@ -2152,6 +2119,7 @@ impl Render for Workspace {
         app = app.children(self.render_name_dialog(window, cx));
         app = app.children(self.render_preferences_overlay(window, cx));
         app.children(self.render_project_menu_popover(window, cx))
+            .children(self.render_trash_popover(window, cx))
             .when_some(self.render_dialog(window, cx), |app, dialog| {
                 app.child(deferred(dialog).with_priority(10))
             })

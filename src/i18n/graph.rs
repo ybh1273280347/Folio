@@ -2,7 +2,6 @@ use super::{BiText, Locale, locale};
 
 pub const TAB_TITLE: BiText = BiText::new("知识图谱", "Knowledge Graph");
 pub const LOCAL_PANEL_TITLE: BiText = BiText::new("局部图谱", "Local Graph");
-pub const TOOLTIP_OPEN_GRAPH: BiText = BiText::new("打开知识图谱", "Open Knowledge Graph");
 pub const TOOLTIP_OPEN_LOCAL_GRAPH: BiText = BiText::new("在右侧栏打开局部图谱", "Open Local Graph in Side Panel");
 pub const TOOLTIP_EXPAND_GLOBAL_GRAPH: BiText = BiText::new("在全局图谱中打开", "Open in Global Graph");
 pub const ACTION_OPEN_GRAPH: BiText = BiText::new("知识图谱", "Knowledge Graph");

@@ -934,6 +934,7 @@ pub fn popover_panel<E: Styled + IntoElement + 'static>(
         .absolute()
         .inset_0()
         .top(px(offset_y))
+        .bottom(px(-offset_y))
         .opacity(sample.opacity.clamp(0.0, 1.0))
         .child(card)
         .into_any_element();

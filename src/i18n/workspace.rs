@@ -69,6 +69,9 @@ pub const BATCH_EDIT_TAGS_TOOLTIP: BiText = BiText::new("批量编辑标签（Al
 pub const TRASH_LABEL: BiText = BiText::new("废纸篓", "Trash");
 pub const TRASH_DROP_HINT: BiText = BiText::new("拖到此处移入废纸篓", "Drop here to move to Trash");
 pub const SETTINGS_LABEL: BiText = BiText::new("设置", "Settings");
+pub const SIDEBAR_MORE_VIEWS: BiText = BiText::new("更多视图", "More views");
+pub const MENU_GLOBAL_GRAPH: BiText = BiText::new("知识图谱", "Knowledge Graph");
+pub const MENU_PROJECT_DATABASE: BiText = BiText::new("数据库视图", "Database View");
 pub const TOOLTIP_PROJECT_SWITCHER: BiText = BiText::new("切换或管理项目", "Switch or manage projects");
 pub const SEARCH_PROJECTS_PLACEHOLDER: BiText = BiText::new("搜索项目…", "Search projects…");
 pub const NO_MATCHING_PROJECTS: BiText = BiText::new("没有匹配的项目", "No matching projects");
@@ -79,23 +82,28 @@ pub const MENU_NEW_DEFAULT_MD: BiText = BiText::new("新建 Markdown", "New Mark
 pub const EXPORT_BTN: BiText = BiText::new("导出", "Export");
 pub const NO_MATCHING_FILES: BiText = BiText::new("没有匹配的文件", "No matching files");
 
-pub fn selected_count(count: usize) -> String {
-    match locale() {
-        Locale::ZhCn => format!("已选 {count} 项"),
-        Locale::En => format!("{count} selected"),
-    }
-}
-
-pub const TRASH_SCOPE_CURRENT: BiText = BiText::new("当前项目", "Current Project");
 pub const TRASH_SCOPE_ALL: BiText = BiText::new("全部项目", "All Projects");
-pub const TRASH_SEARCH_PLACEHOLDER: BiText = BiText::new("筛选文件名或路径…", "Filter by file name or path…");
+pub const TRASH_SEARCH_PLACEHOLDER: BiText = BiText::new("搜索被移入废纸篓的文件…", "Search files in Trash…");
+pub const TRASH_NO_PROJECTS_SELECTED: BiText = BiText::new("未选项目", "No Projects");
+pub const TRASH_SELECT_ALL: BiText = BiText::new("全选", "Select All");
+pub const TRASH_ONLY_CURRENT: BiText = BiText::new("仅当前", "Current Only");
+pub const TRASH_CURRENT_BADGE: BiText = BiText::new("当前", "Current");
+pub const TRASH_SELECT_PROJECT_HINT: BiText = BiText::new("请至少选择一个项目分组", "Select at least one project");
+pub const TRASH_SELECT_CURRENT: BiText = BiText::new("选择当前项目", "Select Current Project");
+pub const TRASH_TYPE_FILTER: BiText = BiText::new("类型", "Type");
+pub const TRASH_TYPE_ALL_OPTION: BiText = BiText::new("全部类型", "All Types");
+pub const TRASH_TYPE_MARKDOWN: BiText = BiText::new("Markdown", "Markdown");
+pub const TRASH_TYPE_PDF: BiText = BiText::new("PDF", "PDF");
+pub const TRASH_TYPE_CANVAS: BiText = BiText::new("画布", "Canvas");
+pub const TRASH_TYPE_BASE: BiText = BiText::new("数据库", "Database");
+pub const TRASH_TYPE_IMAGE: BiText = BiText::new("图片", "Image");
+pub const TRASH_TYPE_OTHER: BiText = BiText::new("其他文件", "Other Files");
 pub const TRASH_RESTORE: BiText = BiText::new("恢复", "Restore");
 pub const TRASH_RESTORE_ALL: BiText = BiText::new("全部恢复", "Restore All");
-pub const TRASH_RESTORE_SELECTED: BiText = BiText::new("恢复选中", "Restore Selected");
+pub const TRASH_RESTORE_CHECKED: BiText = BiText::new("恢复已选", "Restore Selected");
+pub const TRASH_PURGE_ALL: BiText = BiText::new("全部删除", "Delete All");
+pub const TRASH_PURGE_CHECKED: BiText = BiText::new("删除已选", "Delete Selected");
 pub const TRASH_PURGE: BiText = BiText::new("彻底删除", "Delete Permanently");
-pub const TRASH_CLEAR_PROJECT: BiText = BiText::new("清空当前项目", "Empty Project");
-pub const TRASH_CLEAR_ALL: BiText = BiText::new("清空全部", "Empty All");
-pub const TRASH_CLEAR_GROUP: BiText = BiText::new("清空", "Empty");
 pub const TRASH_EMPTY: BiText = BiText::new("废纸篓为空", "Trash is empty");
 pub const TRASH_EMPTY_PROJECT: BiText = BiText::new("当前项目废纸篓为空", "Current project Trash is empty");
 pub const TRASH_NO_MATCHES: BiText = BiText::new("没有匹配的已删除文件", "No matching deleted files");
@@ -104,6 +112,10 @@ pub const TRASH_VIEW_ALL_PROJECTS: BiText = BiText::new("查看全部项目", "V
 pub const TRASH_PROJECT_REMOVED: BiText = BiText::new("已移除", "Removed");
 pub const TRASH_DIR_MISSING: BiText = BiText::new("目录缺失", "Folder missing");
 pub const TRASH_MAIN_FILE_BADGE: BiText = BiText::new("主文件", "Main");
+pub const TRASH_RETENTION_NOTICE: BiText = BiText::new(
+    "文件在废纸篓中保留 7 天后将被自动删除",
+    "Files in Trash are permanently deleted after 7 days",
+);
 
 pub fn trash_other_projects_hint(count: usize) -> String {
     match locale() {

@@ -93,6 +93,7 @@ pub(super) struct FileTree {
     tree_row_bounds: Arc<Mutex<BTreeMap<String, (bool, Bounds<Pixels>)>>>,
     tree_drag: Option<TreeSelectionDrag>,
     trash_bounds: Arc<Mutex<Option<Bounds<Pixels>>>>,
+    more_menu_bounds: Arc<Mutex<Option<Bounds<Pixels>>>>,
     dragging_tree_item: Arc<AtomicBool>,
     dragging_tree_files: Arc<AtomicBool>,
     dragging_files_can_split: Arc<AtomicBool>,
@@ -143,6 +144,7 @@ impl FileTree {
             tree_row_bounds: Arc::new(Mutex::new(BTreeMap::new())),
             tree_drag: None,
             trash_bounds: Arc::new(Mutex::new(None)),
+            more_menu_bounds: Arc::new(Mutex::new(None)),
             dragging_tree_item: Arc::new(AtomicBool::new(false)),
             dragging_tree_files: Arc::new(AtomicBool::new(false)),
             dragging_files_can_split: Arc::new(AtomicBool::new(false)),
@@ -191,6 +193,14 @@ impl FileTree {
             || (cx.has_active_drag() && self.dragging_tree_item.load(Ordering::Relaxed))
     }
 
+    pub(super) fn trash_bounds(&self) -> Option<Bounds<Pixels>> {
+        *self.trash_bounds.lock().expect("trash bounds")
+    }
+
+    pub(super) fn more_menu_bounds(&self) -> Option<Bounds<Pixels>> {
+        *self.more_menu_bounds.lock().expect("more menu bounds")
+    }
+
     pub(super) fn name_dialog_open(&self) -> bool {
         self.name_dialog_active
     }
@@ -228,6 +238,7 @@ impl FileTree {
 
     pub(super) fn clear_trash_bounds(&self) {
         *self.trash_bounds.lock().expect("trash bounds") = None;
+        *self.more_menu_bounds.lock().expect("more menu bounds") = None;
     }
 
     pub(super) fn replace_listing(&mut self, files: Vec<ProjectFile>, folders: Vec<String>) {
@@ -2288,8 +2299,7 @@ impl Workspace {
             .space_selection
             .layer(active_space, palette.paper_surface())
             .radius(RADIUS.chip)
-            .border(px(1.), palette.paper_border())
-            .enabled(!trash_open);
+            .border(px(1.), palette.paper_border());
         if !palette.is_dark() {
             space_selection_layer = space_selection_layer.shadow(
                 BoxShadow::new(px(0.), px(1.), hsla(0., 0., 0., 0.06)).blur_radius(px(2.)),
@@ -2297,7 +2307,7 @@ impl Workspace {
         }
 
         let space_seg_btn = |id: &'static str, kind: SidebarSpaceKind, icon: IconName| {
-            let active = !trash_open && active_space == kind;
+            let active = active_space == kind;
             let space_selection = space_selection.clone();
             div()
                 .id(id)
@@ -2394,7 +2404,7 @@ impl Workspace {
         } else {
             loose_count.to_string()
         };
-        let is_loose_active = !trash_open && active_space == SidebarSpaceKind::LooseFiles;
+        let is_loose_active = active_space == SidebarSpaceKind::LooseFiles;
         let loose_seg = space_seg_btn(
             "sidebar-space-loose",
             SidebarSpaceKind::LooseFiles,
@@ -2568,9 +2578,39 @@ impl Workspace {
                 )
                 .into_any_element()
         } else {
+            let secondary_view_active = self.graph.is_open() || self.database.is_open();
+            let more_bounds = self.tree.more_menu_bounds.clone();
+            let more_app = cx.entity();
+            let prefs_active = self.show_preferences;
+            let prefs_btn = div()
+                .id("preferences")
+                .flex_1()
+                .min_w_0()
+                .h(px(26.))
+                .px(SPACING.inline)
+                .rounded(RADIUS.chip)
+                .flex()
+                .items_center()
+                .cursor_pointer()
+                .text_color(if prefs_active { text } else { muted })
+                .when(prefs_active, |btn| btn.bg(active_bg))
+                .hover(move |s| s.bg(hover_bg).text_color(text))
+                .active(|s| s.bg(rgb(crate::ui::PRESSED_BG)))
+                .tooltip(|window, cx| {
+                    gpui_kit::component::tooltip::Tooltip::new(
+                        crate::i18n::workspace::SETTINGS_LABEL.get(),
+                    )
+                    .build(window, cx)
+                })
+                .on_click(cx.listener(|app, _, window, cx| {
+                    app.trash.dismiss();
+                    app.open_preferences(false, window, cx);
+                }))
+                .child(crate::ui::icon(IconName::Settings).size(px(15.)));
             let trash_btn = attach_trash_drop(
                 footer_btn("trash-entry", IconName::Trash, trash_open)
                     .relative()
+                    .flex_shrink_0()
                     .tooltip(|window, cx| {
                         gpui_kit::component::tooltip::Tooltip::new(
                             crate::i18n::workspace::TRASH_LABEL.get(),
@@ -2588,34 +2628,104 @@ impl Workspace {
                         .size_full(),
                     )
                     .on_click(cx.listener(|app, _, window, cx| {
+                        app.close_project_menu(cx);
                         if app.trash.is_open() {
                             app.close_trash(window, cx);
                         } else {
-                            app.open_trash(cx);
+                            app.open_trash(window, cx);
                         }
                     })),
             );
-            let prefs_btn = footer_btn("preferences", IconName::Settings, self.show_preferences)
-                .tooltip(|window, cx| {
-                    gpui_kit::component::tooltip::Tooltip::new(
-                        crate::i18n::workspace::SETTINGS_LABEL.get(),
+            let more_btn = div()
+                .relative()
+                .size(px(26.))
+                .flex_shrink_0()
+                .child(
+                    canvas(
+                        move |area, _, _| {
+                            *more_bounds.lock().expect("more menu bounds") = Some(area);
+                        },
+                        |_, _, _, _| {},
                     )
-                    .build(window, cx)
-                })
-                .on_click(cx.listener(|app, _, window, cx| {
-                    app.open_preferences(false, window, cx);
-                }));
+                    .absolute()
+                    .size_full(),
+                )
+                .child(
+                    Button::new("sidebar-more-views")
+                        .ghost()
+                        .compact()
+                        .with_size(px(15.))
+                        .size(px(26.))
+                        .rounded(RADIUS.chip)
+                        .when(secondary_view_active, |btn| btn.bg(active_bg))
+                        .icon(crate::ui::icon(IconName::LayoutGrid).size(px(15.)))
+                        .tooltip(crate::i18n::workspace::SIDEBAR_MORE_VIEWS.get())
+                        .folio_dropdown_menu_with_anchor(Anchor::BottomLeft, move |menu, _, cx| {
+                            let graph_open = more_app.read(cx).graph.is_open();
+                            let database_open = more_app.read(cx).database.is_open();
+                            let graph_app = more_app.clone();
+                            let db_app = more_app.clone();
+                            menu.min_w(px(184.))
+                                .item(
+                                    FolioMenuItem::new(
+                                        crate::i18n::workspace::MENU_GLOBAL_GRAPH.get(),
+                                    )
+                                    .icon(IconName::ChartNetwork)
+                                    .checked(graph_open)
+                                    .on_click(move |_, window, cx| {
+                                        graph_app.update(cx, |app, cx| {
+                                            app.trash.dismiss();
+                                            app.dismiss_sidebar_peek(cx);
+                                            app.toggle_graph(window, cx);
+                                        });
+                                    }),
+                                )
+                                .item(
+                                    FolioMenuItem::new(
+                                        crate::i18n::workspace::MENU_PROJECT_DATABASE.get(),
+                                    )
+                                    .icon(IconName::Table2)
+                                    .checked(database_open)
+                                    .on_click(move |_, window, cx| {
+                                        db_app.update(cx, |app, cx| {
+                                            app.trash.dismiss();
+                                            app.dismiss_sidebar_peek(cx);
+                                            app.toggle_project_database(window, cx);
+                                        });
+                                    }),
+                                )
+                        }),
+                )
+                .when(secondary_view_active, |wrap| {
+                    wrap.child(
+                        div()
+                            .absolute()
+                            .top(px(3.))
+                            .right(px(3.))
+                            .size(px(5.))
+                            .rounded_full()
+                            .bg(accent),
+                    )
+                });
             div()
                 .flex_shrink_0()
                 .h(px(34.))
-                .px(SPACING.inset)
+                .px(SPACING.inline_tight)
                 .border_t_1()
                 .border_color(gpui_kit::rgb(palette.divider))
                 .flex()
                 .items_center()
                 .gap(SPACING.inline_tight)
                 .child(prefs_btn)
-                .child(trash_btn)
+                .child(
+                    div()
+                        .flex_shrink_0()
+                        .flex()
+                        .items_center()
+                        .gap(SPACING.inline_tight)
+                        .child(trash_btn)
+                        .child(more_btn),
+                )
                 .into_any_element()
         };
 

@@ -283,7 +283,7 @@ impl Workspace {
             }
             RightPanelAction::OpenTrash => {
                 self.close_right_panel_immediate(window, cx);
-                self.open_trash(cx);
+                self.open_trash(window, cx);
             }
             RightPanelAction::NewWindow => {
                 self.close_right_panel_immediate(window, cx);
