@@ -8,8 +8,9 @@ pub const ACTION_OPEN_GRAPH: BiText = BiText::new("知识图谱", "Knowledge Gra
 pub const ACTION_OPEN_LOCAL_GRAPH: BiText = BiText::new("局部图谱", "Local Graph");
 
 pub const SEARCH_PLACEHOLDER: BiText = BiText::new("搜索节点或标签…", "Search nodes or tags…");
+pub const FILTER_ALL: BiText = BiText::new("全部", "All");
 pub const FILTER_CANVAS: BiText = BiText::new("画布", "Canvas");
-pub const FILTER_UNRESOLVED: BiText = BiText::new("悬空", "Unresolved");
+pub const FILTER_UNRESOLVED: BiText = BiText::new("悬空链接", "Unresolved");
 pub const FILTER_ATTACHMENTS: BiText = BiText::new("附件", "Assets");
 pub const FILTER_ORPHANS: BiText = BiText::new("仅孤立", "Orphans");
 pub const FILTER_CONNECTED: BiText = BiText::new("仅关联", "Connected");
@@ -17,6 +18,14 @@ pub const FILTER_CONNECTED: BiText = BiText::new("仅关联", "Connected");
 pub const COLOR_BY_FOLDER: BiText = BiText::new("按目录", "Folder");
 pub const COLOR_BY_TAG: BiText = BiText::new("按标签", "Tag");
 pub const COLOR_BY_KIND: BiText = BiText::new("按类型", "Type");
+
+pub const TOOLTIP_VIEW_SETTINGS: BiText = BiText::new("视图与筛选", "View & Filter");
+pub const SECTION_RELATION: BiText = BiText::new("关系范围", "Connections");
+pub const SECTION_NODES: BiText = BiText::new("显示节点", "Nodes");
+pub const SECTION_COLOR: BiText = BiText::new("节点着色", "Color By");
+pub const BTN_RELAYOUT: BiText = BiText::new("重排布局", "Relayout");
+pub const BTN_REFRESH: BiText = BiText::new("刷新", "Refresh");
+pub const BTN_RESET: BiText = BiText::new("重置", "Reset");
 
 pub const TOOLTIP_REFRESH: BiText = BiText::new("刷新图谱索引", "Refresh graph index");
 pub const TOOLTIP_REHEAT: BiText = BiText::new("重新整理布局", "Re-layout graph");

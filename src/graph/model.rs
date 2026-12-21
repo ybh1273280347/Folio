@@ -37,16 +37,6 @@ pub enum GraphColorMode {
     Kind,
 }
 
-impl GraphColorMode {
-    pub fn next(self) -> Self {
-        match self {
-            Self::Folder => Self::Tag,
-            Self::Tag => Self::Kind,
-            Self::Kind => Self::Folder,
-        }
-    }
-}
-
 #[derive(Clone, Debug)]
 pub struct GraphNode {
     pub id: String,

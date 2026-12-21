@@ -14,7 +14,10 @@ use crate::{
     i18n::graph as i18n_graph,
     markdown::links::format_root_link_url,
     theme::{Palette, palette as active_palette},
-    ui::{FolioContextMenuExt, FolioMenuItem, RADIUS, SPACING, TAG_COLORS},
+    ui::{
+        FolioContextMenuExt, FolioMenuItem, RADIUS, SPACING, SharedSelectionIndicator, TAG_COLORS,
+        ToggleSwitch, toggle_switch_colors,
+    },
 };
 use gpui_kit::{
     assets::IconName,
@@ -96,6 +99,13 @@ pub enum GraphPaneEvent {
     RefreshRequested,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum GraphRelationFilter {
+    All,
+    Connected,
+    Orphans,
+}
+
 #[derive(Clone, Debug)]
 enum DragMode {
     None,
@@ -148,6 +158,9 @@ pub struct GraphPane {
     last_click: Option<(usize, Instant)>,
     search_input: Entity<InputState>,
     search_cycle: usize,
+    view_settings_open: bool,
+    relation_selection: SharedSelectionIndicator<GraphRelationFilter>,
+    color_selection: SharedSelectionIndicator<GraphColorMode>,
     focus_handle: FocusHandle,
     anim_running: bool,
     _anim_task: Task<()>,
@@ -216,6 +229,9 @@ impl GraphPane {
             last_click: None,
             search_input,
             search_cycle: 0,
+            view_settings_open: false,
+            relation_selection: SharedSelectionIndicator::default(),
+            color_selection: SharedSelectionIndicator::default(),
             focus_handle: cx.focus_handle(),
             anim_running: false,
             _anim_task: Task::ready(()),
@@ -439,6 +455,73 @@ impl GraphPane {
         });
         self.ensure_animating(cx);
         cx.notify();
+    }
+
+    fn relation_filter(&self) -> GraphRelationFilter {
+        if self.filter.only_connected {
+            GraphRelationFilter::Connected
+        } else if self.filter.only_orphans {
+            GraphRelationFilter::Orphans
+        } else {
+            GraphRelationFilter::All
+        }
+    }
+
+    fn has_custom_view_settings(&self) -> bool {
+        let default = GraphFilter::default();
+        self.filter.show_canvas != default.show_canvas
+            || self.filter.show_unresolved != default.show_unresolved
+            || self.filter.show_attachments != default.show_attachments
+            || self.filter.only_orphans != default.only_orphans
+            || self.filter.only_connected != default.only_connected
+            || self.filter.color_mode != default.color_mode
+    }
+
+    fn set_relation_filter(&mut self, mode: GraphRelationFilter, cx: &mut Context<Self>) {
+        if self.relation_filter() == mode {
+            return;
+        }
+        match mode {
+            GraphRelationFilter::All => {
+                self.filter.only_connected = false;
+                self.filter.only_orphans = false;
+            }
+            GraphRelationFilter::Connected => {
+                self.filter.only_connected = true;
+                self.filter.only_orphans = false;
+                self.filter.focus_center = None;
+            }
+            GraphRelationFilter::Orphans => {
+                self.filter.only_orphans = true;
+                self.filter.only_connected = false;
+                self.filter.focus_center = None;
+            }
+        }
+        self.apply_filter_change(true, cx);
+    }
+
+    fn set_color_mode(&mut self, mode: GraphColorMode, cx: &mut Context<Self>) {
+        if self.filter.color_mode == mode {
+            return;
+        }
+        self.filter.color_mode = mode;
+        self.sim.reheat(0.35);
+        self.ensure_animating(cx);
+        cx.notify();
+    }
+
+    fn reset_view_settings(&mut self, cx: &mut Context<Self>) {
+        if !self.has_custom_view_settings() {
+            return;
+        }
+        let default = GraphFilter::default();
+        self.filter.show_canvas = default.show_canvas;
+        self.filter.show_unresolved = default.show_unresolved;
+        self.filter.show_attachments = default.show_attachments;
+        self.filter.only_orphans = default.only_orphans;
+        self.filter.only_connected = default.only_connected;
+        self.filter.color_mode = default.color_mode;
+        self.apply_filter_change(true, cx);
     }
 
     fn apply_filter_change(&mut self, reheat: bool, cx: &mut Context<Self>) {
@@ -713,6 +796,10 @@ impl GraphPane {
     ) {
         self.focus(window, cx);
         self.camera_lerp = None;
+        if self.view_settings_open {
+            self.view_settings_open = false;
+            cx.notify();
+        }
 
         if self.linking_from.is_some() {
             if button == MouseButton::Left {
@@ -1663,7 +1750,10 @@ impl Render for GraphPane {
                     pane.space_pressed = true;
                     cx.notify();
                 } else if event.keystroke.key == "escape" {
-                    if pane.linking_from.is_some() {
+                    if pane.view_settings_open {
+                        pane.view_settings_open = false;
+                        cx.notify();
+                    } else if pane.linking_from.is_some() {
                         pane.linking_from = None;
                         cx.notify();
                     } else if pane.selected_node.is_some() {
@@ -2191,149 +2281,401 @@ impl Render for GraphPane {
 
             viewport = viewport.child(search_col);
 
-            // Top-right floating filter & layout pill.
-            let toggle_chip = |id: &'static str, label: &'static str, active: bool| {
+            // Top-right minimal view & filter trigger with collapsible popover.
+            let has_custom_view = self.has_custom_view_settings();
+            let view_open = self.view_settings_open;
+            let relation_mode = self.relation_filter();
+            let color_mode = self.filter.color_mode;
+
+            let segment_track_bg = if palette.is_dark() {
+                with_alpha(gpui_kit::rgb(palette.surface), 0.72)
+            } else {
+                with_alpha(gpui_kit::rgb(palette.hover), 0.75)
+            };
+            let segment_active_bg = if palette.is_dark() {
+                with_alpha(gpui_kit::rgb(palette.accent), 0.22)
+            } else {
+                gpui_kit::rgb(palette.surface)
+            };
+
+            let relation_selection = self.relation_selection.clone();
+            let relation_layer = relation_selection
+                .layer(relation_mode, segment_active_bg)
+                .radius(RADIUS.chip);
+
+            let color_selection = self.color_selection.clone();
+            let color_layer = color_selection
+                .layer(color_mode, segment_active_bg)
+                .radius(RADIUS.chip);
+
+            let section_label = |text: &'static str| {
+                div()
+                    .text_size(px(11.))
+                    .font_medium()
+                    .text_color(gpui_kit::rgb(palette.muted))
+                    .child(text)
+            };
+
+            let switch_colors = toggle_switch_colors(palette);
+            let toggle_row = |id: &'static str, label: &'static str, checked: bool| {
                 div()
                     .id(id)
-                    .h(px(24.))
-                    .px(SPACING.inset_compact)
-                    .rounded(RADIUS.chip)
-                    .flex()
-                    .items_center()
-                    .cursor_pointer()
-                    .text_xs()
-                    .whitespace_nowrap()
-                    .when(active, |el| {
-                        el.bg(gpui_kit::rgb(palette.selection))
-                            .font_medium()
-                            .text_color(gpui_kit::rgb(palette.text))
-                    })
-                    .when(!active, |el| {
-                        el.text_color(gpui_kit::rgb(palette.muted))
-                            .hover(move |s| s.bg(gpui_kit::rgb(palette.hover)).text_color(gpui_kit::rgb(palette.text)))
-                    })
-                    .child(label)
-            };
-
-            let color_label = match self.filter.color_mode {
-                GraphColorMode::Folder => i18n_graph::COLOR_BY_FOLDER.get(),
-                GraphColorMode::Tag => i18n_graph::COLOR_BY_TAG.get(),
-                GraphColorMode::Kind => i18n_graph::COLOR_BY_KIND.get(),
-            };
-
-            viewport = viewport.child(
-                div()
-                    .id("graph-filter-hud")
-                    .absolute()
-                    .top(SPACING.inset)
-                    .right(SPACING.inset)
-                    .h(px(34.))
-                    .px(SPACING.inset_compact)
+                    .h(px(28.))
+                    .px(SPACING.inline)
                     .rounded(RADIUS.control)
-                    .bg(hud_bg)
-                    .border_1()
-                    .border_color(hud_border)
-                    .shadow(hud_shadow.clone())
                     .flex()
                     .items_center()
-                    .gap(SPACING.inline_tight)
-                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                    .child(
-                        toggle_chip("graph-filter-canvas", i18n_graph::FILTER_CANVAS.get(), self.filter.show_canvas)
-                            .on_click(cx.listener(|pane, _, _, cx| {
-                                pane.filter.show_canvas = !pane.filter.show_canvas;
-                                pane.apply_filter_change(true, cx);
-                            })),
-                    )
-                    .child(
-                        toggle_chip("graph-filter-unresolved", i18n_graph::FILTER_UNRESOLVED.get(), self.filter.show_unresolved)
-                            .on_click(cx.listener(|pane, _, _, cx| {
-                                pane.filter.show_unresolved = !pane.filter.show_unresolved;
-                                pane.apply_filter_change(true, cx);
-                            })),
-                    )
-                    .child(
-                        toggle_chip("graph-filter-attachments", i18n_graph::FILTER_ATTACHMENTS.get(), self.filter.show_attachments)
-                            .on_click(cx.listener(|pane, _, _, cx| {
-                                pane.filter.show_attachments = !pane.filter.show_attachments;
-                                pane.apply_filter_change(true, cx);
-                            })),
-                    )
-                    .child(
-                        toggle_chip("graph-filter-orphans", i18n_graph::FILTER_ORPHANS.get(), self.filter.only_orphans)
-                            .on_click(cx.listener(|pane, _, _, cx| {
-                                pane.filter.only_orphans = !pane.filter.only_orphans;
-                                if pane.filter.only_orphans {
-                                    pane.filter.only_connected = false;
-                                    pane.filter.focus_center = None;
-                                }
-                                pane.apply_filter_change(true, cx);
-                            })),
-                    )
-                    .child(
-                        toggle_chip("graph-filter-connected", i18n_graph::FILTER_CONNECTED.get(), self.filter.only_connected)
-                            .on_click(cx.listener(|pane, _, _, cx| {
-                                pane.filter.only_connected = !pane.filter.only_connected;
-                                if pane.filter.only_connected {
-                                    pane.filter.only_orphans = false;
-                                    pane.filter.focus_center = None;
-                                }
-                                pane.apply_filter_change(true, cx);
-                            })),
-                    )
-                    .child(div().w(px(1.)).h(px(14.)).bg(gpui_kit::rgb(palette.divider)))
+                    .justify_between()
+                    .gap(SPACING.inline)
+                    .cursor_pointer()
+                    .hover(move |s| s.bg(gpui_kit::rgb(palette.hover)))
                     .child(
                         div()
-                            .id("graph-color-mode")
-                            .h(px(24.))
-                            .px(SPACING.inset_compact)
+                            .text_xs()
+                            .text_color(gpui_kit::rgb(palette.text))
+                            .child(label),
+                    )
+                    .child(ToggleSwitch::new((id, 1usize), checked, switch_colors).compact())
+            };
+
+            let trigger_btn = div()
+                .id("graph-view-settings-trigger")
+                .relative()
+                .w(px(32.))
+                .h(px(32.))
+                .rounded(RADIUS.control)
+                .bg(if view_open {
+                    gpui_kit::rgb(palette.selection)
+                } else {
+                    hud_bg
+                })
+                .border_1()
+                .border_color(if view_open {
+                    with_alpha(gpui_kit::rgb(palette.accent), 0.45)
+                } else {
+                    hud_border
+                })
+                .shadow(hud_shadow.clone())
+                .flex()
+                .items_center()
+                .justify_center()
+                .cursor_pointer()
+                .text_color(if view_open {
+                    gpui_kit::rgb(palette.accent)
+                } else {
+                    gpui_kit::rgb(palette.text)
+                })
+                .hover(move |s| s.bg(gpui_kit::rgb(palette.hover)))
+                .tooltip(|window, cx| {
+                    Tooltip::new(i18n_graph::TOOLTIP_VIEW_SETTINGS.get()).build(window, cx)
+                })
+                .on_click(cx.listener(|pane, _, _, cx| {
+                    pane.view_settings_open = !pane.view_settings_open;
+                    if pane.view_settings_open {
+                        pane.relation_selection.reset();
+                        pane.color_selection.reset();
+                    }
+                    cx.notify();
+                }))
+                .child(crate::ui::icon(IconName::SlidersHorizontal).size(px(14.)))
+                .when(has_custom_view, |btn| {
+                    btn.child(
+                        div()
+                            .absolute()
+                            .top(px(5.))
+                            .right(px(5.))
+                            .w(px(6.))
+                            .h(px(6.))
+                            .rounded_full()
+                            .bg(gpui_kit::rgb(palette.accent)),
+                    )
+                });
+
+            let mut hud_col = div()
+                .id("graph-filter-hud")
+                .absolute()
+                .top(SPACING.inset)
+                .right(SPACING.inset)
+                .flex()
+                .flex_col()
+                .items_end()
+                .gap(SPACING.inline)
+                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                .on_scroll(|_, _, cx| cx.stop_propagation())
+                .child(trigger_btn);
+
+            if view_open {
+                let relation_items = [
+                    ("graph-rel-all", GraphRelationFilter::All, i18n_graph::FILTER_ALL.get()),
+                    (
+                        "graph-rel-connected",
+                        GraphRelationFilter::Connected,
+                        i18n_graph::FILTER_CONNECTED.get(),
+                    ),
+                    (
+                        "graph-rel-orphans",
+                        GraphRelationFilter::Orphans,
+                        i18n_graph::FILTER_ORPHANS.get(),
+                    ),
+                ];
+
+                let color_items = [
+                    ("graph-color-folder", GraphColorMode::Folder, i18n_graph::COLOR_BY_FOLDER.get()),
+                    ("graph-color-tag", GraphColorMode::Tag, i18n_graph::COLOR_BY_TAG.get()),
+                    ("graph-color-kind", GraphColorMode::Kind, i18n_graph::COLOR_BY_KIND.get()),
+                ];
+
+                let relation_bar = div()
+                    .relative()
+                    .h(px(28.))
+                    .p(px(2.))
+                    .rounded(RADIUS.control)
+                    .bg(segment_track_bg)
+                    .border_1()
+                    .border_color(gpui_kit::rgb(palette.divider))
+                    .flex()
+                    .items_center()
+                    .child(relation_layer)
+                    .children(relation_items.into_iter().map(|(id, mode, label)| {
+                        let active = relation_mode == mode;
+                        let marker = relation_selection.clone();
+                        div()
+                            .id(id)
+                            .flex_1()
+                            .h_full()
                             .rounded(RADIUS.chip)
                             .flex()
                             .items_center()
-                            .gap(SPACING.inline_tight)
+                            .justify_center()
                             .cursor_pointer()
                             .text_xs()
-                            .text_color(gpui_kit::rgb(palette.text))
-                            .hover(move |s| s.bg(gpui_kit::rgb(palette.hover)))
-                            .on_click(cx.listener(|pane, _, _, cx| {
-                                pane.filter.color_mode = pane.filter.color_mode.next();
-                                pane.sim.reheat(0.35);
-                                pane.ensure_animating(cx);
-                                cx.notify();
+                            .whitespace_nowrap()
+                            .when(active, |el| {
+                                el.font_medium()
+                                    .text_color(gpui_kit::rgb(palette.text))
+                                    .child(marker.marker())
+                            })
+                            .when(!active, |el| {
+                                el.text_color(gpui_kit::rgb(palette.muted))
+                                    .hover(move |s| s.text_color(gpui_kit::rgb(palette.text)))
+                            })
+                            .on_click(cx.listener(move |pane, _, _, cx| {
+                                pane.set_relation_filter(mode, cx);
                             }))
-                            .child(crate::ui::icon(IconName::Palette).size(px(13.)))
-                            .child(color_label),
-                    )
-                    .child(
-                        Button::new("graph-relayout")
-                            .ghost()
-                            .compact()
-                            .w(px(24.))
-                            .h(px(24.))
+                            .child(label)
+                    }));
+
+                let color_bar = div()
+                    .relative()
+                    .h(px(28.))
+                    .p(px(2.))
+                    .rounded(RADIUS.control)
+                    .bg(segment_track_bg)
+                    .border_1()
+                    .border_color(gpui_kit::rgb(palette.divider))
+                    .flex()
+                    .items_center()
+                    .child(color_layer)
+                    .children(color_items.into_iter().map(|(id, mode, label)| {
+                        let active = color_mode == mode;
+                        let marker = color_selection.clone();
+                        div()
+                            .id(id)
+                            .flex_1()
+                            .h_full()
                             .rounded(RADIUS.chip)
-                            .icon(crate::ui::icon(IconName::RotateCcw).size(px(13.)))
-                            .tooltip(i18n_graph::TOOLTIP_REHEAT.get())
-                            .on_click(cx.listener(|pane, _, _, cx| {
-                                pane.sim.reset_positions(&pane.snapshot, &pane.visible, pane.filter.color_mode);
-                                pane.needs_initial_fit = true;
-                                pane.ensure_animating(cx);
-                                cx.notify();
-                            })),
-                    )
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .cursor_pointer()
+                            .text_xs()
+                            .whitespace_nowrap()
+                            .when(active, |el| {
+                                el.font_medium()
+                                    .text_color(gpui_kit::rgb(palette.text))
+                                    .child(marker.marker())
+                            })
+                            .when(!active, |el| {
+                                el.text_color(gpui_kit::rgb(palette.muted))
+                                    .hover(move |s| s.text_color(gpui_kit::rgb(palette.text)))
+                            })
+                            .on_click(cx.listener(move |pane, _, _, cx| {
+                                pane.set_color_mode(mode, cx);
+                            }))
+                            .child(label)
+                    }));
+
+                let footer = div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap(SPACING.inline)
                     .child(
-                        Button::new("graph-refresh-index")
-                            .ghost()
-                            .compact()
-                            .w(px(24.))
-                            .h(px(24.))
-                            .rounded(RADIUS.chip)
-                            .icon(crate::ui::icon(IconName::RefreshCw).size(px(13.)))
-                            .tooltip(i18n_graph::TOOLTIP_REFRESH.get())
-                            .on_click(cx.listener(|_, _, _, cx| {
-                                cx.emit(GraphPaneEvent::RefreshRequested);
-                            })),
-                    ),
-            );
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(SPACING.inline_tight)
+                            .child(
+                                div()
+                                    .id("graph-relayout")
+                                    .h(px(26.))
+                                    .px(SPACING.inline)
+                                    .rounded(RADIUS.control)
+                                    .border_1()
+                                    .border_color(gpui_kit::rgb(palette.divider))
+                                    .flex()
+                                    .items_center()
+                                    .gap(SPACING.inline_tight)
+                                    .cursor_pointer()
+                                    .text_xs()
+                                    .text_color(gpui_kit::rgb(palette.text))
+                                    .hover(move |s| s.bg(gpui_kit::rgb(palette.hover)))
+                                    .tooltip(|window, cx| {
+                                        Tooltip::new(i18n_graph::TOOLTIP_REHEAT.get())
+                                            .build(window, cx)
+                                    })
+                                    .on_click(cx.listener(|pane, _, _, cx| {
+                                        pane.sim.reset_positions(
+                                            &pane.snapshot,
+                                            &pane.visible,
+                                            pane.filter.color_mode,
+                                        );
+                                        pane.needs_initial_fit = true;
+                                        pane.ensure_animating(cx);
+                                        cx.notify();
+                                    }))
+                                    .child(crate::ui::icon(IconName::RotateCcw).size(px(12.)))
+                                    .child(i18n_graph::BTN_RELAYOUT.get()),
+                            )
+                            .child(
+                                div()
+                                    .id("graph-refresh-index")
+                                    .h(px(26.))
+                                    .px(SPACING.inline)
+                                    .rounded(RADIUS.control)
+                                    .border_1()
+                                    .border_color(gpui_kit::rgb(palette.divider))
+                                    .flex()
+                                    .items_center()
+                                    .gap(SPACING.inline_tight)
+                                    .cursor_pointer()
+                                    .text_xs()
+                                    .text_color(gpui_kit::rgb(palette.text))
+                                    .hover(move |s| s.bg(gpui_kit::rgb(palette.hover)))
+                                    .tooltip(|window, cx| {
+                                        Tooltip::new(i18n_graph::TOOLTIP_REFRESH.get())
+                                            .build(window, cx)
+                                    })
+                                    .on_click(cx.listener(|_, _, _, cx| {
+                                        cx.emit(GraphPaneEvent::RefreshRequested);
+                                    }))
+                                    .child(crate::ui::icon(IconName::RefreshCw).size(px(12.)))
+                                    .child(i18n_graph::BTN_REFRESH.get()),
+                            ),
+                    )
+                    .when(has_custom_view, |row| {
+                        row.child(
+                            div()
+                                .id("graph-filter-reset")
+                                .h(px(26.))
+                                .px(SPACING.inline_tight)
+                                .rounded(RADIUS.chip)
+                                .flex()
+                                .items_center()
+                                .cursor_pointer()
+                                .text_xs()
+                                .font_medium()
+                                .text_color(gpui_kit::rgb(palette.accent))
+                                .hover(move |s| s.bg(gpui_kit::rgb(palette.hover)))
+                                .on_click(cx.listener(|pane, _, _, cx| {
+                                    pane.reset_view_settings(cx);
+                                }))
+                                .child(i18n_graph::BTN_RESET.get()),
+                        )
+                    });
+
+                hud_col = hud_col.child(
+                    div()
+                        .id("graph-view-settings-popover")
+                        .w(px(236.))
+                        .p(SPACING.inset)
+                        .rounded(RADIUS.card)
+                        .bg(hud_bg)
+                        .border_1()
+                        .border_color(hud_border)
+                        .shadow(hud_shadow.clone())
+                        .flex()
+                        .flex_col()
+                        .gap(SPACING.stack)
+                        .child(
+                            div()
+                                .flex()
+                                .flex_col()
+                                .gap(SPACING.inline_tight)
+                                .child(section_label(i18n_graph::SECTION_RELATION.get()))
+                                .child(relation_bar),
+                        )
+                        .child(
+                            div()
+                                .flex()
+                                .flex_col()
+                                .gap(SPACING.inline_tight)
+                                .child(section_label(i18n_graph::SECTION_NODES.get()))
+                                .child(
+                                    div()
+                                        .flex()
+                                        .flex_col()
+                                        .child(
+                                            toggle_row(
+                                                "graph-filter-canvas",
+                                                i18n_graph::FILTER_CANVAS.get(),
+                                                self.filter.show_canvas,
+                                            )
+                                            .on_click(cx.listener(|pane, _, _, cx| {
+                                                pane.filter.show_canvas = !pane.filter.show_canvas;
+                                                pane.apply_filter_change(true, cx);
+                                            })),
+                                        )
+                                        .child(
+                                            toggle_row(
+                                                "graph-filter-unresolved",
+                                                i18n_graph::FILTER_UNRESOLVED.get(),
+                                                self.filter.show_unresolved,
+                                            )
+                                            .on_click(cx.listener(|pane, _, _, cx| {
+                                                pane.filter.show_unresolved =
+                                                    !pane.filter.show_unresolved;
+                                                pane.apply_filter_change(true, cx);
+                                            })),
+                                        )
+                                        .child(
+                                            toggle_row(
+                                                "graph-filter-attachments",
+                                                i18n_graph::FILTER_ATTACHMENTS.get(),
+                                                self.filter.show_attachments,
+                                            )
+                                            .on_click(cx.listener(|pane, _, _, cx| {
+                                                pane.filter.show_attachments =
+                                                    !pane.filter.show_attachments;
+                                                pane.apply_filter_change(true, cx);
+                                            })),
+                                        ),
+                                ),
+                        )
+                        .child(
+                            div()
+                                .flex()
+                                .flex_col()
+                                .gap(SPACING.inline_tight)
+                                .child(section_label(i18n_graph::SECTION_COLOR.get()))
+                                .child(color_bar),
+                        )
+                        .child(div().h(px(1.)).w_full().bg(gpui_kit::rgb(palette.divider)))
+                        .child(footer),
+                );
+            }
+
+            viewport = viewport.child(hud_col);
         }
 
         // Bottom-right zoom control pill matching CanvasPane.
