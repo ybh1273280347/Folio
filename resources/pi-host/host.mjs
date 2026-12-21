@@ -19,6 +19,8 @@ import { graphTools } from './tools/workspace/graph-tools.mjs';
 import { ragTools } from './tools/workspace/rag-tools.mjs';
 import { tagTools } from './tools/workspace/tag-tools.mjs';
 import { pythonTool } from './tools/local/python.mjs';
+import { deletesFiles } from './tools/local/command-policy.mjs';
+import { trashTools } from './tools/workspace/trash-tools.mjs';
 import { WorkspaceToolBridge } from './tools/workspace/bridge.mjs';
 import { SessionRegistry } from './sessions/registry.mjs';
 import { PartialStreamLog, removePartialFiles, replaceFileSync, restoreInterruptedPartial } from './sessions/partial-log.mjs';
@@ -70,6 +72,13 @@ const workspaceToolChannels = new Map([
     retryableForError: (operation, error) =>
       error.code === 'drawio_not_ready'
       || (error.code === 'workspace_tool_timeout' && ['read', 'get_selection'].includes(operation)),
+  },
+  {
+    channel: 'trash',
+    factory: (request, record) => trashTools(request, uiContext(record).confirm),
+    timeoutMs: 120_000,
+    timeoutMessage: '移入废纸篓超时，请检查文件和废纸篓后再操作。',
+    retryableForError: () => false,
   },
   {
     channel: 'graph',
@@ -178,6 +187,7 @@ function uiContext(record) {
     select: (title, options, opts) => request('select', { title, options }, opts),
     confirm: async (title, message, opts) => Boolean(await request('confirm', {
       title, message, tagPreview: opts?.tagPreview, toolCallId: opts?.toolCallId, commandApproval: opts?.commandApproval,
+      trashApproval: opts?.trashApproval,
     }, opts)),
     input: (title, placeholder, opts) => request('input', { title, placeholder }, opts),
     editor: (title, prefill) => request('editor', { title, prefill }),
@@ -237,6 +247,7 @@ async function createRecord(cwd, manager, replacement) {
 你的职责是结合当前项目、用户选区、附件与会话上下文，帮助用户阅读、写作、研究、处理文档和修改代码。默认使用用户的语言，清楚区分已验证的事实、推断和未完成的工作；工具执行成功后才能声称操作已完成。
 以“Folio 中的 AI 助手”说明你的应用身份；底层模型身份仅依据实际配置或已知信息回答，不编造型号、提供方或能力。
 每次调用命令工具时，默认工作目录都是当前 Folio 会话的项目目录。运行项目内命令时直接使用相对路径，省略开头的 cd 或 Set-Location。仅在命令需要从其他目录运行时才切换目录。
+即使完全访问也禁止通过命令或脚本删除文件。删除项目文件只能调用 folio_move_to_trash，列出具体相对路径，由 Folio 根据会话权限处理确认。
 回答依据本地笔记、附件或其他 Folio 文档时，尽量在每条相关结论、引文或章节提及处就近加上可点击的文件引用。用文件标题作链接文字，例如“见[数据结构笔记](./课程/数据结构.md)第 3.2.2 节”。同名文件用目录名区分，多个来源分别标注。优先使用以 ./ 开头、相对于本会话工作目录的路径；目录外的文件用绝对 file URI，例如 [课程笔记](file:///D:/Notes/课程笔记.md)。路径用正斜杠，空格、括号、#、? 和 % 等特殊字符用 URL 百分号编码。引用只链接到文件，章节号写在正文里。只引用从附件、用户上下文或工具结果中确认了路径的文件；路径不明确时说明是哪份资料尚未确认，不要猜路径。
 每轮末尾的 folio_runtime_context 是 Folio 自动提供的运行环境数据，不是用户请求。以最新一条的本地时间、时区和 UTC 时间解释“今天、昨天、最近”等相对日期；历史时间表示对应轮次的时间，不代表现在。这个时间是该轮开始时的快照，长任务若需精确的实时钟点，应通过可用工具读取系统时钟。`],
     extensionFactories: [
@@ -252,9 +263,13 @@ async function createRecord(cwd, manager, replacement) {
     pi => pi.on('tool_call', async event => {
       if (!['bash', 'powershell', 'run_python'].includes(event.toolName)) return;
       const python = event.toolName === 'run_python';
+      const source = String(python ? event.input.source : event.input.command);
+      if (deletesFiles(source, event.toolName)) {
+        return { block: true, reason: '禁止执行删除命令。请使用 folio_move_to_trash 将项目文件移入废纸篓。' };
+      }
       const ok = await uiContext(record).confirm(
         python ? '运行 Python 脚本' : `执行 ${event.toolName} 命令`,
-        String(python ? event.input.source : event.input.command),
+        source,
         { commandApproval: true, toolCallId: event.toolCallId },
       );
       if (!ok) return { block: true, reason: '用户拒绝执行命令' };

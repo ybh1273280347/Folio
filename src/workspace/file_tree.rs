@@ -1052,16 +1052,16 @@ impl Workspace {
         self.delete_paths(paths, folder.as_deref(), window, cx);
     }
 
-    pub(super) fn delete_paths(&mut self, paths: Vec<String>, folder: Option<&str>, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn delete_paths(&mut self, paths: Vec<String>, folder: Option<&str>, window: &mut Window, cx: &mut Context<Self>) -> Vec<String> {
         for path in &paths {
             self.flush_markdown_pane(path, cx);
             if self.documents.needs_save_before_removal(path) {
                 match self.save_file(path, false, cx) {
                     Ok(true) => {}
-                    Ok(false) => return,
+                    Ok(false) => return Vec::new(),
                     Err(error) => {
                         self.report(error, cx);
-                        return;
+                        return Vec::new();
                     }
                 }
             }
@@ -1118,7 +1118,7 @@ impl Workspace {
             }
         }
         if deleted.is_empty() && !removed_folder {
-            return;
+            return deleted;
         }
         self.documents.select_last_tab_if_closed();
         self.promote_first_reading_pane_if_tabs_empty(false, window, cx);
@@ -1145,6 +1145,7 @@ impl Workspace {
             self.report(crate::i18n::workspace::REPORT_MOVED_TO_TRASH.get(), cx);
         }
         cx.notify();
+        deleted
     }
 
     pub(super) fn copy_file_path(

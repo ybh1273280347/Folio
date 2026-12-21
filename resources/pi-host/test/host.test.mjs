@@ -286,6 +286,44 @@ test('global tag deletion requests confirmation in the originating session', {ti
   assert.equal((await run).success, true);
 });
 
+test('deletion is blocked before command approval', {timeout:45000}, async t => {
+  const {requests, run} = await runWorkspaceTool(t, {
+    name:'run_python', args:{source:"from pathlib import Path\nPath('sample.md').unlink()"}, message:'删除 sample.md',
+  });
+  assert.equal((await run).success, true);
+  assert.match(requests[1].messages.at(-1).content, /folio_move_to_trash/);
+});
+
+test('declining a trash batch finishes without a workspace operation', {timeout:45000}, async t => {
+  const {client, project, sessionId, run, requests} = await runWorkspaceTool(t, {
+    name:'folio_move_to_trash', args:{paths:['a.md']}, message:'移入废纸篓',
+  });
+  const card = await client.event(sessionId, 'extension_ui_request');
+  await client.request({...project, sessionId, type:'extension_ui_response', id:card.id, confirmed:false});
+  assert.equal((await run).success, true);
+  assert.equal(JSON.parse(requests[1].messages.at(-1).content).status, 'cancelled');
+});
+
+test('trash uses session trash approval and sends one batch', {timeout:45000}, async t => {
+  const paths = ['a.md', 'notes/'];
+  const {client, project, sessionId, run, requests} = await runWorkspaceTool(t, {
+    name:'folio_move_to_trash', args:{paths}, message:'移入废纸篓',
+  });
+  const owner = {...project, sessionId};
+  const card = await client.event(sessionId, 'extension_ui_request');
+  assert.equal(card.commandApproval, undefined);
+  assert.equal(card.trashApproval, true);
+  assert.ok(card.message.endsWith(paths.join('\n')));
+  await client.request({...owner, type:'extension_ui_response', id:card.id, confirmed:true});
+  const batch = await client.event(sessionId, 'workspace_tool_request', 'move_to_trash');
+  assert.equal(batch.channel, 'trash');
+  assert.deepEqual(batch.params, {paths});
+  const result = {status:'ok', moved:['a.md', 'notes/b.md']};
+  await client.request({...owner, type:'workspace_tool_response', channel:'trash', id:batch.id, result});
+  assert.equal((await run).success, true);
+  assert.deepEqual(JSON.parse(requests[1].messages.at(-1).content), result);
+});
+
 test('Python source approved in Folio reaches the project interpreter verbatim', { timeout: 45000 }, async t => {
   const literal = '中文 `backtick` $(echo untouched) $HOME C:\\new\\test';
   const source = ['from pathlib import Path', `print(r'${literal}')`, 'print(Path.cwd())'].join('\r\n');
