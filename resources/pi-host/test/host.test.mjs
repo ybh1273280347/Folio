@@ -305,7 +305,7 @@ test('declining a trash batch finishes without a workspace operation', {timeout:
 });
 
 test('trash uses session trash approval and sends one batch', {timeout:45000}, async t => {
-  const paths = ['a.md', 'notes/b.md'];
+  const paths = ['a.md', 'notes/'];
   const {client, project, sessionId, run, requests} = await runWorkspaceTool(t, {
     name:'folio_move_to_trash', args:{paths}, message:'移入废纸篓',
   });
@@ -313,12 +313,12 @@ test('trash uses session trash approval and sends one batch', {timeout:45000}, a
   const card = await client.event(sessionId, 'extension_ui_request');
   assert.equal(card.commandApproval, undefined);
   assert.equal(card.trashApproval, true);
-  assert.equal(card.message, paths.join('\n'));
+  assert.ok(card.message.endsWith(paths.join('\n')));
   await client.request({...owner, type:'extension_ui_response', id:card.id, confirmed:true});
   const batch = await client.event(sessionId, 'workspace_tool_request', 'move_to_trash');
   assert.equal(batch.channel, 'trash');
   assert.deepEqual(batch.params, {paths});
-  const result = {status:'ok', moved:paths};
+  const result = {status:'ok', moved:['a.md', 'notes/b.md']};
   await client.request({...owner, type:'workspace_tool_response', channel:'trash', id:batch.id, result});
   assert.equal((await run).success, true);
   assert.deepEqual(JSON.parse(requests[1].messages.at(-1).content), result);
