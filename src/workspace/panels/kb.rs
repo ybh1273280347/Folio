@@ -1409,6 +1409,8 @@ impl Workspace {
                     palette.accent
                 };
                 let ribbon_bg = mix_color(palette.surface, spine_hex, if is_dark { 0.22 } else { 0.12 });
+                let ribbon_hover_bg =
+                    mix_color(palette.surface, spine_hex, if is_dark { 0.34 } else { 0.22 });
                 let ribbon_border = fg_alpha(spine_hex, if is_dark { 0.34 } else { 0.22 });
                 let ribbon_fg = if is_dark {
                     gpui_kit::rgb(palette.text)
@@ -1418,7 +1420,7 @@ impl Workspace {
 
                 let header_hit = first_hit.clone();
 
-                let mut body_col = div()
+                let body_col = div()
                     .flex_1()
                     .min_w_0()
                     .flex()
@@ -1507,32 +1509,75 @@ impl Workspace {
                                             )
                                         })
                                         .when(total_hits > 1, |row| {
-                                            row.child(
-                                                div()
-                                                    .id(SharedString::from(format!(
-                                                        "kb-hits-bm-{group_idx}"
-                                                    )))
-                                                    .mt(px(-8.))
-                                                    .px(px(5.))
-                                                    .pt(px(3.5))
-                                                    .pb(px(2.))
-                                                    .rounded_none()
-                                                    .rounded_b(RADIUS.chip)
-                                                    .bg(ribbon_bg)
-                                                    .border_x_1()
-                                                    .border_b_1()
-                                                    .border_color(ribbon_border)
-                                                    .text_size(px(t.micro))
-                                                    .font_medium()
-                                                    .text_color(ribbon_fg)
-                                                    .tooltip(move |window, cx| {
-                                                        gpui_kit::component::tooltip::Tooltip::new(
-                                                            rp::kb_hits_pill(total_hits),
-                                                        )
-                                                        .build(window, cx)
-                                                    })
-                                                    .child(total_hits.to_string()),
-                                            )
+                                            let toggle_path = clean_path_owned.clone();
+                                            let tip_text = if extra_count == 0 {
+                                                rp::kb_hits_pill(total_hits)
+                                            } else if expanded {
+                                                rp::KB_COLLAPSE_HITS.get().to_owned()
+                                            } else {
+                                                rp::kb_more_hits(extra_count)
+                                            };
+                                            let mut badge = div()
+                                                .id(SharedString::from(format!(
+                                                    "kb-hits-bm-{group_idx}"
+                                                )))
+                                                .mt(px(-8.))
+                                                .px(if extra_count > 0 { px(6.) } else { px(5.) })
+                                                .pt(px(3.5))
+                                                .pb(px(2.))
+                                                .rounded_none()
+                                                .rounded_b(RADIUS.chip)
+                                                .bg(ribbon_bg)
+                                                .border_x_1()
+                                                .border_b_1()
+                                                .border_color(ribbon_border)
+                                                .flex()
+                                                .items_center()
+                                                .gap(px(2.))
+                                                .text_size(px(t.micro))
+                                                .font_medium()
+                                                .text_color(ribbon_fg)
+                                                .tooltip(move |window, cx| {
+                                                    gpui_kit::component::tooltip::Tooltip::new(
+                                                        tip_text.clone(),
+                                                    )
+                                                    .build(window, cx)
+                                                })
+                                                .child(total_hits.to_string());
+                                            if extra_count > 0 {
+                                                let chevron = crate::ui::icon(IconName::ChevronDown)
+                                                    .w(px(10.))
+                                                    .h(px(10.))
+                                                    .rotate(gpui::radians(
+                                                        fold_progress * std::f32::consts::PI,
+                                                    ));
+                                                badge = badge
+                                                    .cursor_pointer()
+                                                    .hover(move |s| s.bg(ribbon_hover_bg))
+                                                    .on_mouse_down(
+                                                        gpui::MouseButton::Left,
+                                                        |_, _, cx| {
+                                                            cx.stop_propagation();
+                                                        },
+                                                    )
+                                                    .on_click(cx.listener(move |app, _, _, cx| {
+                                                        cx.stop_propagation();
+                                                        if !app
+                                                            .right_panel
+                                                            .kb
+                                                            .expanded_files
+                                                            .remove(&toggle_path)
+                                                        {
+                                                            app.right_panel
+                                                                .kb
+                                                                .expanded_files
+                                                                .insert(toggle_path.clone());
+                                                        }
+                                                        cx.notify();
+                                                    }))
+                                                    .child(chevron);
+                                            }
+                                            row.child(badge)
                                         }),
                                 )
                             }),
@@ -1575,11 +1620,16 @@ impl Workspace {
                                 .when(hit_idx > 0, |row| {
                                     row.border_t_1().border_color(divider_color)
                                 })
-                                // Without a footer this row is the card's bottom
-                                // edge; its hover fill must follow the rounded corner.
-                                .when(extra_count == 0 && hit_idx + 1 == total_hits, |row| {
-                                    row.rounded_br(RADIUS.card)
-                                })
+                                // The last visible hit row is the card's bottom edge;
+                                // its hover fill must follow the rounded corner.
+                                .when(
+                                    if show_extra {
+                                        hit_idx + 1 == total_hits
+                                    } else {
+                                        hit_idx + 1 == base_count
+                                    },
+                                    |row| row.rounded_br(RADIUS.card),
+                                )
                                 .cursor_pointer()
                                 .hover(move |s| s.bg(card_hover))
                                 .on_click(cx.listener(move |app, _, window, cx| {
@@ -1697,59 +1747,11 @@ impl Workspace {
                         col
                     });
 
-                if extra_count > 0 {
-                    let toggle_path = clean_path_owned;
-                    let footer_label = if expanded {
-                        rp::KB_COLLAPSE_HITS.get().to_owned()
-                    } else {
-                        rp::kb_more_hits(extra_count)
-                    };
-                    let chevron = crate::ui::icon(IconName::ChevronDown)
-                        .w(px(11.))
-                        .h(px(11.))
-                        .rotate(gpui::radians(fold_progress * std::f32::consts::PI))
-                        .into_any_element();
-                    body_col = body_col.child(
-                        div()
-                            .id(SharedString::from(format!("kb-book-more-{group_idx}")))
-                            .w_full()
-                            .min_w_0()
-                            .flex_shrink_0()
-                            .mt_auto()
-                            .px(SPACING.inset)
-                            .py(SPACING.stack_tight)
-                            .border_t_1()
-                            .border_color(divider_color)
-                            .bg(head_bg)
-                            // Match the card's rounded bottom-right corner so the
-                            // footer fill does not paint square across the arc.
-                            .rounded_br(RADIUS.card)
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .gap(SPACING.inline_tight)
-                            .text_size(px(t.meta))
-                            .font_medium()
-                            .text_color(gpui_kit::rgb(palette.accent))
-                            .cursor_pointer()
-                            .hover(move |s| s.bg(card_hover))
-                            .on_click(cx.listener(move |app, _, _, cx| {
-                                if !app.right_panel.kb.expanded_files.remove(&toggle_path) {
-                                    app.right_panel.kb.expanded_files.insert(toggle_path.clone());
-                                }
-                                cx.notify();
-                            }))
-                            .child(footer_label)
-                            .child(chevron),
-                    );
-                }
-
                 // Book-inspired card: 3px solid spine, asymmetric radii (4px spine, 12px fore-edge)
                 let main_card = div()
                     .id(SharedString::from(format!("kb-book-{group_idx}")))
                     .w_full()
                     .when(cols > 1, |el| el.min_h(px(288.)))
-                    .when(cols > 1 && !expanded && fold_progress <= 0.001, |el| el.h(px(288.)))
                     .rounded_l(RADIUS.chip)
                     .rounded_r(RADIUS.card)
                     .border_1()
