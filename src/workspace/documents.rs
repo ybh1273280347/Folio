@@ -22,7 +22,14 @@ use gpui_kit::{
     assets::IconName, base::StyledExt, component::{Sizable, button::{Button, ButtonVariants}},
     prelude::FluentBuilder, *,
 };
-use std::{collections::{BTreeMap, BTreeSet}, io, path::{Path, PathBuf}, time::{Duration, Instant}};
+use std::{
+    cell::{Cell, RefCell},
+    collections::{BTreeMap, BTreeSet, HashMap},
+    io,
+    path::{Path, PathBuf},
+    rc::Rc,
+    time::{Duration, Instant},
+};
 use crate::annotations::{self, AnnotationItem, Failure};
 use crate::canvas::{CanvasEvent, CanvasPane};
 use crate::database::DatabasePane;
@@ -138,6 +145,98 @@ pub(super) struct PendingCanvasInsert {
     pub(super) _submit_sub: Subscription,
 }
 
+#[derive(Clone, Debug)]
+pub(super) struct TabDragState {
+    pub(super) path: String,
+    pub(super) from_visible_idx: usize,
+    pub(super) visible_tabs: Vec<String>,
+    pub(super) start_x: f32,
+    pub(super) current_x: f32,
+    pub(super) follower: folio_ui::PointerFollower,
+    pub(super) grab_offset_x: f32,
+    pub(super) tab_width: f32,
+    pub(super) tab_top: f32,
+    pub(super) started_at: Option<Instant>,
+    pub(super) active: bool,
+    pub(super) outside: bool,
+    pub(super) target_slot: usize,
+}
+
+#[derive(Clone, Debug)]
+pub(super) struct TabDropSettle {
+    pub(super) path: String,
+    pub(super) release_x: f32,
+    pub(super) fallback_target_x: f32,
+    pub(super) previous_source_x: f32,
+    pub(super) tab_top: f32,
+    pub(super) tab_width: f32,
+    pub(super) started_at: Instant,
+}
+
+pub(super) struct TabReorderMotion {
+    pub(super) drag: Option<TabDragState>,
+    pub(super) drop_settle: Option<TabDropSettle>,
+    pub(super) anchors: Rc<RefCell<HashMap<String, Bounds<Pixels>>>>,
+    pub(super) strip_bounds: Rc<Cell<Bounds<Pixels>>>,
+    pub(super) ripple: RefCell<folio_ui::RippleField<String>>,
+    pub(super) drop_indicator: RefCell<folio_ui::DropIndicatorMotion>,
+    pub(super) suppress_click: Option<(String, Instant)>,
+}
+
+impl Default for TabReorderMotion {
+    fn default() -> Self {
+        Self {
+            drag: None,
+            drop_settle: None,
+            anchors: Rc::new(RefCell::new(HashMap::new())),
+            strip_bounds: Rc::new(Cell::new(Bounds::default())),
+            ripple: RefCell::new(folio_ui::RippleField::new(folio_ui::RipplePreset::Custom(6.0))),
+            drop_indicator: RefCell::new(folio_ui::DropIndicatorMotion::new()),
+            suppress_click: None,
+        }
+    }
+}
+
+impl TabReorderMotion {
+    pub(super) fn reset(&mut self) {
+        self.drag = None;
+        self.drop_settle = None;
+        self.ripple.borrow_mut().reset();
+        self.drop_indicator.borrow_mut().reset();
+        self.suppress_click = None;
+    }
+
+    pub(super) fn take_suppressed_click(&mut self, path: &str) -> bool {
+        let Some((suppressed_path, at)) = self.suppress_click.as_ref() else {
+            return false;
+        };
+        if at.elapsed() > Duration::from_millis(250) {
+            self.suppress_click = None;
+            return false;
+        }
+        if suppressed_path == path {
+            self.suppress_click = None;
+            return true;
+        }
+        false
+    }
+
+    pub(super) fn clear_for_path(&mut self, path: &str) {
+        let touches_drag = self
+            .drag
+            .as_ref()
+            .is_some_and(|drag| drag.path == path || drag.visible_tabs.iter().any(|tab| tab == path));
+        let touches_settle = self
+            .drop_settle
+            .as_ref()
+            .is_some_and(|settle| settle.path == path);
+        if touches_drag || touches_settle {
+            self.reset();
+        }
+        self.anchors.borrow_mut().remove(path);
+    }
+}
+
 /// The open buffer is shared by all panes for the same document. Navigation
 /// stores paths only, so workspace-session files remain independent of GPUI.
 #[derive(Default)]
@@ -148,6 +247,7 @@ pub(super) struct Documents {
     active: String,
     tab_direction: f32,
     tab_anim_gen: u64,
+    tab_reorder: TabReorderMotion,
     reading_panes: Vec<String>,
     reading_pane_initial_widths: BTreeMap<String, f32>,
     focused_markdown: Option<String>,
@@ -208,6 +308,51 @@ impl Documents {
         if self.tabs.iter().any(|tab| tab == path) {
             self.recent_tabs.insert(0, path.to_owned());
         }
+    }
+
+    pub(super) fn reorder_visible_tab(
+        &mut self,
+        from_path: &str,
+        visible_tabs: &[String],
+        target_slot: usize,
+    ) -> bool {
+        let Some(from_visible_idx) = visible_tabs.iter().position(|tab| tab == from_path) else {
+            return false;
+        };
+        let target_slot = target_slot.min(visible_tabs.len());
+        if target_slot == from_visible_idx || target_slot == from_visible_idx + 1 {
+            return false;
+        }
+        let Some(from_tab_idx) = self.tabs.iter().position(|tab| tab == from_path) else {
+            return false;
+        };
+        let insert_before_anchor = visible_tabs.get(target_slot).cloned();
+        let insert_after_anchor = if insert_before_anchor.is_none() {
+            visible_tabs
+                .iter()
+                .rev()
+                .find(|tab| tab.as_str() != from_path)
+                .cloned()
+        } else {
+            None
+        };
+        let moved = self.tabs.remove(from_tab_idx);
+        let insert_idx = if let Some(anchor) = insert_before_anchor {
+            self.tabs
+                .iter()
+                .position(|tab| tab == &anchor)
+                .unwrap_or(self.tabs.len())
+        } else if let Some(anchor) = insert_after_anchor {
+            self.tabs
+                .iter()
+                .position(|tab| tab == &anchor)
+                .map(|idx| idx + 1)
+                .unwrap_or(self.tabs.len())
+        } else {
+            self.tabs.len()
+        };
+        self.tabs.insert(insert_idx, moved);
+        true
     }
 
     pub(super) fn reading_panes(&self) -> &[String] {
@@ -874,6 +1019,7 @@ impl Workspace {
         self.documents.reading_pane_initial_widths.remove(path);
         self.documents.tabs.retain(|tab| tab != path);
         self.documents.recent_tabs.retain(|tab| tab != path);
+        self.documents.tab_reorder.clear_for_path(path);
         self.documents.canvas_changed.remove(path);
         self.documents.base_changed.remove(path);
         self.documents.clear_reading_focus_for(path);
@@ -898,6 +1044,8 @@ impl Workspace {
     pub(super) fn clear_open_documents(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.tab_more_open = false;
         self.tab_selection.reset();
+        self.documents.tab_reorder.reset();
+        self.documents.tab_reorder.anchors.borrow_mut().clear();
         self.release_all_pdf_panes(window, cx);
         self.release_all_html_panes(window, cx);
         self.release_all_drawio_panes(window, cx);
@@ -2112,6 +2260,7 @@ impl Workspace {
             PaneRole::Tab => {
                 self.documents.tabs.retain(|tab| tab != path);
                 self.documents.recent_tabs.retain(|tab| tab != path);
+                self.documents.tab_reorder.clear_for_path(path);
             }
             PaneRole::Reading => {
                 self.documents.reading_panes.retain(|pane| pane != path);
@@ -2646,6 +2795,7 @@ impl Workspace {
         for path in &mut self.documents.recent_tabs {
             if path == key { *path = renamed.clone(); }
         }
+        self.documents.tab_reorder.clear_for_path(key);
         if self.documents.active == key {
             self.documents.active = renamed.clone();
             self.sync_graph_active_document(&renamed, cx);
@@ -3062,5 +3212,62 @@ impl Workspace {
             ));
         }
         pane.into_any_element()
+    }
+}
+
+#[cfg(test)]
+mod tab_reorder_tests {
+    use super::Documents;
+
+    fn docs_with(tabs: &[&str], recent: &[&str]) -> Documents {
+        let mut docs = Documents::default();
+        docs.tabs = tabs.iter().map(|s| (*s).to_owned()).collect();
+        docs.recent_tabs = recent.iter().map(|s| (*s).to_owned()).collect();
+        docs
+    }
+
+    #[test]
+    fn reorder_visible_tab_moves_forward_backward_and_to_end_preserving_hidden_tabs() {
+        let mut docs = docs_with(
+            &["h0", "a.md", "h1", "b.md", "h2", "c.md", "h3"],
+            &["c.md", "b.md", "a.md", "h1"],
+        );
+        let visible = docs.recent_tabs(3);
+        assert_eq!(visible, vec!["a.md", "b.md", "c.md"]);
+
+        // Move a.md before c.md (slot 2)
+        assert!(docs.reorder_visible_tab("a.md", &visible, 2));
+        assert_eq!(
+            docs.tabs,
+            vec!["h0", "h1", "b.md", "h2", "a.md", "c.md", "h3"]
+        );
+        assert_eq!(docs.recent_tabs(3), vec!["b.md", "a.md", "c.md"]);
+
+        // Move c.md to front (slot 0)
+        let visible = docs.recent_tabs(3);
+        assert!(docs.reorder_visible_tab("c.md", &visible, 0));
+        assert_eq!(
+            docs.tabs,
+            vec!["h0", "h1", "c.md", "b.md", "h2", "a.md", "h3"]
+        );
+        assert_eq!(docs.recent_tabs(3), vec!["c.md", "b.md", "a.md"]);
+
+        // Move c.md to end of visible tabs (slot 3)
+        let visible = docs.recent_tabs(3);
+        assert!(docs.reorder_visible_tab("c.md", &visible, 3));
+        assert_eq!(
+            docs.tabs,
+            vec!["h0", "h1", "b.md", "h2", "a.md", "c.md", "h3"]
+        );
+        assert_eq!(docs.recent_tabs(3), vec!["b.md", "a.md", "c.md"]);
+    }
+
+    #[test]
+    fn reorder_visible_tab_ignores_unchanged_slots() {
+        let mut docs = docs_with(&["a.md", "b.md", "c.md"], &["a.md", "b.md", "c.md"]);
+        let visible = docs.recent_tabs(3);
+        assert!(!docs.reorder_visible_tab("b.md", &visible, 1));
+        assert!(!docs.reorder_visible_tab("b.md", &visible, 2));
+        assert_eq!(docs.tabs, vec!["a.md", "b.md", "c.md"]);
     }
 }

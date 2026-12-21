@@ -443,6 +443,10 @@ impl Workspace {
                 let key = event.keystroke.key.as_str();
                 if matches!(key, "escape" | "up" | "down") {
                     let _ = this.update(cx, |app, cx| {
+                        if key == "escape" && app.cancel_tab_drag(cx) {
+                            cx.stop_propagation();
+                            return;
+                        }
                         if app.image_lightbox.is_some() && crate::ui::has_open_context_menu() {
                             return;
                         }

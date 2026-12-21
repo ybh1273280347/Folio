@@ -870,7 +870,7 @@ impl Workspace {
 
     /// Both menus use the directory chosen by their trigger. No folder means the root,
     /// even when a child folder still has focus.
-    fn populate_new_menu(
+    pub(super) fn populate_new_menu(
         menu: crate::ui::FolioMenu,
         app: Entity<Self>,
         folder: Option<String>,

@@ -1,6 +1,6 @@
 //! Editor and tab views of the document state.
 
-use super::{OpenDocument, PaneKey, Workspace};
+use super::{OpenDocument, PaneKey, TabDragState, TabDropSettle, Workspace};
 use crate::{
     files, markdown::MarkdownPane, model::AppSettings, pdf::PdfPane, theme::color as rgb,
     ui::{FolioContextMenuExt, FolioDropdownMenuExt, FolioMenuItem, RADIUS, SPACING},
@@ -15,7 +15,33 @@ use gpui_kit::{
     },
     prelude::FluentBuilder, *,
 };
-use std::path::Path;
+use std::{cell::RefCell, collections::HashMap, path::Path, rc::Rc, time::Instant};
+
+const TAB_FONT_SIZE: f32 = 12.5;
+const TAB_DRAG_SLOP_PX: f32 = 5.0;
+const TAB_LIFT_TOP_OFFSET_PX: f32 = 6.0;
+
+fn tab_title(path: &str) -> String {
+    Path::new(path)
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_else(|| path.to_owned())
+}
+
+fn tab_anchor_marker(
+    anchors: Rc<RefCell<HashMap<String, Bounds<Pixels>>>>,
+    path: String,
+) -> AnyElement {
+    canvas(
+        move |bounds, _, _| {
+            anchors.borrow_mut().insert(path.clone(), bounds);
+        },
+        |_, _, _, _| {},
+    )
+    .absolute()
+    .inset_0()
+    .into_any_element()
+}
 
 fn mix_color(base: u32, tint: u32, weight: f32) -> Rgba {
     let weight = weight.clamp(0.0, 1.0);
@@ -179,12 +205,185 @@ pub(super) fn pdf_toolbar_actions(
 }
 
 impl Workspace {
-    fn render_editor_tab_bar(
-        &self,
-        show_background: bool,
-        window: &Window,
+    fn start_tab_drag(
+        &mut self,
+        path: String,
+        from_visible_idx: usize,
+        visible_tabs: Vec<String>,
+        ev: &MouseDownEvent,
         cx: &mut Context<Self>,
-    ) -> AnyElement {
+    ) {
+        if visible_tabs.len() <= 1 {
+            return;
+        }
+        self.close_tab_more(cx);
+        let mx = f32::from(ev.position.x);
+        let (grab_offset_x, tab_top, tab_width) = self
+            .documents
+            .tab_reorder
+            .anchors
+            .borrow()
+            .get(&path)
+            .map(|b| {
+                let left = f32::from(b.left());
+                let w = f32::from(b.size.width).max(72.0);
+                ((mx - left).clamp(0.0, w), f32::from(b.top()), w)
+            })
+            .unwrap_or((82.0, f32::from(ev.position.y) - 13.5, 164.0));
+        self.documents.tab_reorder.drag = Some(TabDragState {
+            path,
+            from_visible_idx,
+            visible_tabs,
+            start_x: mx,
+            current_x: mx,
+            follower: folio_ui::PointerFollower::new(ev.position, Instant::now()),
+            grab_offset_x,
+            tab_width,
+            tab_top,
+            started_at: None,
+            active: false,
+            outside: false,
+            target_slot: from_visible_idx,
+        });
+        cx.notify();
+    }
+
+    fn update_tab_drag(&mut self, pos: Point<Pixels>, cx: &mut Context<Self>) {
+        let mouse_x = f32::from(pos.x);
+        let Some(drag) = self.documents.tab_reorder.drag.as_mut() else {
+            return;
+        };
+        let now = Instant::now();
+        if !drag.active {
+            if (mouse_x - drag.start_x).abs() < TAB_DRAG_SLOP_PX {
+                return;
+            }
+            drag.active = true;
+            drag.started_at = Some(now);
+            drag.follower = folio_ui::PointerFollower::new(pos, now);
+            self.documents.tab_reorder.drop_settle = None;
+            self.documents.tab_reorder.drop_indicator.borrow_mut().reset();
+        }
+        let outside = folio_ui::is_outside_cancel_bounds(
+            pos,
+            self.documents.tab_reorder.strip_bounds.get(),
+            px(folio_ui::CANCEL_OUTSIDE_MARGIN_PX),
+        );
+        let drag = self.documents.tab_reorder.drag.as_mut().expect("tab drag active");
+        drag.current_x = mouse_x;
+        drag.follower.set_target(pos);
+        drag.outside = outside;
+        if !outside {
+            let anchors = self.documents.tab_reorder.anchors.borrow();
+            let slot = drag
+                .visible_tabs
+                .iter()
+                .filter(|tab| {
+                    anchors
+                        .get(*tab)
+                        .is_some_and(|b| f32::from(b.left() + b.size.width / 2.0) < mouse_x)
+                })
+                .count();
+            drag.target_slot = slot.clamp(0, drag.visible_tabs.len());
+        }
+        cx.notify();
+    }
+
+    pub(in crate::workspace) fn cancel_tab_drag(&mut self, cx: &mut Context<Self>) -> bool {
+        let Some(drag) = self.documents.tab_reorder.drag.take() else {
+            return false;
+        };
+        let now = Instant::now();
+        self.documents.tab_reorder.ripple.borrow_mut().clear_gap(now);
+        if !drag.active {
+            return false;
+        }
+        self.documents.tab_reorder.suppress_click = Some((drag.path.clone(), now));
+        let release_x = f32::from(drag.follower.current().x) - drag.grab_offset_x;
+        let source_x = self
+            .documents
+            .tab_reorder
+            .anchors
+            .borrow()
+            .get(&drag.path)
+            .map(|b| f32::from(b.left()))
+            .unwrap_or(release_x);
+        self.documents.tab_reorder.drop_settle = Some(TabDropSettle {
+            path: drag.path,
+            release_x,
+            fallback_target_x: source_x,
+            previous_source_x: source_x,
+            tab_top: drag.tab_top,
+            tab_width: drag.tab_width,
+            started_at: now,
+        });
+        cx.notify();
+        true
+    }
+
+    fn finish_tab_drag(&mut self, cx: &mut Context<Self>) {
+        let Some(drag) = self.documents.tab_reorder.drag.take() else {
+            return;
+        };
+        let now = Instant::now();
+        self.documents.tab_reorder.ripple.borrow_mut().clear_gap(now);
+        if !drag.active {
+            return;
+        }
+        self.documents.tab_reorder.suppress_click = Some((drag.path.clone(), now));
+        let release_x = f32::from(drag.follower.current().x) - drag.grab_offset_x;
+        let unchanged = drag.outside
+            || drag.target_slot == drag.from_visible_idx
+            || drag.target_slot == drag.from_visible_idx + 1;
+        let (source_x, fallback_target_x) = {
+            let anchors = self.documents.tab_reorder.anchors.borrow();
+            let src = anchors
+                .get(&drag.path)
+                .map(|b| f32::from(b.left()))
+                .unwrap_or(release_x);
+            let landed_idx = if unchanged {
+                drag.from_visible_idx
+            } else if drag.target_slot > drag.from_visible_idx {
+                drag.target_slot.saturating_sub(1)
+            } else {
+                drag.target_slot
+            };
+            let fallback = drag
+                .visible_tabs
+                .get(landed_idx)
+                .and_then(|tab| anchors.get(tab))
+                .map(|b| f32::from(b.left()))
+                .unwrap_or(src);
+            (src, fallback)
+        };
+        if !unchanged
+            && self
+                .documents
+                .reorder_visible_tab(&drag.path, &drag.visible_tabs, drag.target_slot)
+        {
+            self.tab_selection.reset();
+            if let Err(error) = self.remember_session() {
+                self.report(error, cx);
+            }
+        }
+        self.documents.tab_reorder.drop_settle = Some(TabDropSettle {
+            path: drag.path,
+            release_x,
+            fallback_target_x,
+            previous_source_x: source_x,
+            tab_top: drag.tab_top,
+            tab_width: drag.tab_width,
+            started_at: now,
+        });
+        cx.notify();
+    }
+
+    fn render_editor_tab_bar(
+        &mut self,
+        show_background: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> (AnyElement, Vec<AnyElement>) {
         let fg_alpha = |hex: u32, alpha: f32| -> Rgba {
             let r = ((hex >> 16) & 0xff) as f32 / 255.0;
             let g = ((hex >> 8) & 0xff) as f32 / 255.0;
@@ -306,14 +505,146 @@ impl Workspace {
             1
         };
         let visible_tabs = self.documents.recent_tabs(max_tabs);
+        let now = Instant::now();
+        let reduce_motion = cx.reduce_motion();
+        let tab_drag_present = self.documents.tab_reorder.drag.is_some();
+        let tab_drag_active = self
+            .documents
+            .tab_reorder
+            .drag
+            .as_ref()
+            .is_some_and(|drag| drag.active);
+        let tab_drag_follow_x = if let Some(drag) = self
+            .documents
+            .tab_reorder
+            .drag
+            .as_mut()
+            .filter(|drag| drag.active)
+        {
+            let (pt, moving) = drag.follower.step(now, reduce_motion);
+            if moving {
+                window.request_animation_frame();
+            }
+            Some(f32::from(pt.x))
+        } else {
+            None
+        };
+        let tab_drag_lift = self
+            .documents
+            .tab_reorder
+            .drag
+            .as_ref()
+            .filter(|drag| drag.active)
+            .map(|drag| {
+                if reduce_motion {
+                    return 1.0_f32;
+                }
+                let Some(started) = drag.started_at else {
+                    return 1.0;
+                };
+                let (lift, animating) = folio_ui::lift_pop_curve(started.elapsed().as_secs_f32());
+                if animating {
+                    window.request_animation_frame();
+                }
+                lift
+            })
+            .unwrap_or(1.0);
+        let tab_settle_state: Option<(TabDropSettle, f32, f32)> =
+            if let Some(settle) = self.documents.tab_reorder.drop_settle.clone() {
+                if reduce_motion {
+                    self.documents.tab_reorder.drop_settle = None;
+                    None
+                } else {
+                    let (spring_p, active) = folio_ui::spring_settle_progress(
+                        settle.started_at.elapsed().as_secs_f32(),
+                    );
+                    if !active {
+                        self.documents.tab_reorder.drop_settle = None;
+                        None
+                    } else {
+                        window.request_animation_frame();
+                        Some((settle, spring_p, (1.0 - spring_p).clamp(0.0, 1.0)))
+                    }
+                }
+            } else {
+                None
+            };
+        {
+            let mut ripple = self.documents.tab_reorder.ripple.borrow_mut();
+            if let Some(drag) = self
+                .documents
+                .tab_reorder
+                .drag
+                .as_ref()
+                .filter(|drag| drag.active)
+            {
+                let unchanged = drag.outside
+                    || drag.target_slot == drag.from_visible_idx
+                    || drag.target_slot == drag.from_visible_idx + 1;
+                if unchanged {
+                    ripple.clear_gap(now);
+                } else {
+                    let mut before = Vec::new();
+                    let mut after = Vec::new();
+                    for (ix, tab) in visible_tabs.iter().enumerate() {
+                        if ix == drag.from_visible_idx {
+                            continue;
+                        }
+                        if ix < drag.target_slot {
+                            before.push(tab.clone());
+                        } else {
+                            after.push(tab.clone());
+                        }
+                    }
+                    let neighbors = before
+                        .into_iter()
+                        .rev()
+                        .enumerate()
+                        .map(|(n, tab)| (tab, -1.0_f32, n))
+                        .chain(after.into_iter().enumerate().map(|(n, tab)| (tab, 1.0_f32, n)));
+                    ripple.set_gap(drag.target_slot as u64 + 1, neighbors, now);
+                }
+            } else {
+                ripple.clear_gap(now);
+            }
+            if ripple.advance(now, reduce_motion) {
+                window.request_animation_frame();
+            }
+        }
+        let lift_clamped = tab_drag_lift.clamp(0.0, 1.0);
+        let drag_source_path = self
+            .documents
+            .tab_reorder
+            .drag
+            .as_ref()
+            .filter(|drag| drag.active)
+            .map(|drag| drag.path.clone());
+        let settling_path_and_rem = tab_settle_state
+            .as_ref()
+            .map(|(settle, _, rem)| (settle.path.clone(), *rem));
         let indicator_path = visible_tabs
             .iter()
             .any(|path| path == &self.documents.active)
             .then(|| self.documents.active.clone());
         let tab_selection = self.tab_selection.clone();
+        let selection_alpha = if let Some(selected) = indicator_path.as_deref() {
+            if drag_source_path.as_deref() == Some(selected) {
+                1.0 - (1.0 - 0.35) * lift_clamped
+            } else if let Some((settle_path, rem)) = settling_path_and_rem.as_ref()
+                && settle_path == selected
+            {
+                1.0 - (1.0 - 0.35) * *rem
+            } else {
+                1.0
+            }
+        } else {
+            1.0
+        };
         let selection_layer = indicator_path.clone().map(|selected| {
+            let mut color: Rgba = gpui_kit::rgb(palette.selection).into();
+            color.a *= selection_alpha;
             tab_selection
-                .layer(selected, gpui_kit::rgb(palette.selection))
+                .layer(selected, color)
                 .radius(RADIUS.chip)
                 .animated(false)
                 .scope(visible_tabs.clone())
@@ -324,15 +655,19 @@ impl Workspace {
             current: bool,
             animated: bool,
             indicator_target: bool,
+            in_slot: bool,
         | {
             let tab_selection = tab_selection.clone();
             div()
                 .id(id)
                 .relative()
-                .w(px(164.))
-                .min_w_0()
-                .flex_shrink(1.)
-                .when(current, |tab| tab.flex_shrink_0().max_w(relative(0.65)))
+                .when(in_slot, |tab| tab.w_full())
+                .when(!in_slot, |tab| {
+                    tab.w(px(164.))
+                        .min_w_0()
+                        .flex_shrink(1.)
+                        .when(current, |tab| tab.flex_shrink_0().max_w(relative(0.65)))
+                })
                 .h(px(crate::ui::TAB_HEIGHT))
                 .px(SPACING.inset)
                 .rounded(RADIUS.chip)
@@ -365,7 +700,7 @@ impl Workspace {
                     div()
                         .flex_1()
                         .min_w_0()
-                        .text_size(px(12.5))
+                        .text_size(px(TAB_FONT_SIZE))
                         .whitespace_nowrap()
                         .overflow_hidden()
                         .text_ellipsis()
@@ -373,6 +708,9 @@ impl Workspace {
                 )
         };
 
+        let anchors = self.documents.tab_reorder.anchors.clone();
+        let strip_bounds_cell = self.documents.tab_reorder.strip_bounds.clone();
+        let can_reorder_tabs = visible_tabs.len() > 1;
         bar = bar.child(
             div()
                 .id("editor-tabs")
@@ -383,45 +721,113 @@ impl Workspace {
                 .items_center()
                 .gap(SPACING.inline_tight)
                 .overflow_hidden()
+                .child(
+                    canvas(
+                        move |bounds, _, _| {
+                            strip_bounds_cell.set(bounds);
+                        },
+                        |_, _, _, _| {},
+                    )
+                    .absolute()
+                    .inset_0(),
+                )
                 .children(selection_layer)
-                .children(visible_tabs.iter().map(|path| {
+                .children(visible_tabs.iter().enumerate().map(|(idx, path)| {
                     let current = !special_open && self.documents.active == *path;
-                    let title = Path::new(path)
-                        .file_name()
-                        .map(|n| n.to_string_lossy().into_owned())
-                        .unwrap_or_else(|| path.clone());
+                    let title = tab_title(path);
                     let switch_path = path.clone();
                     let close_path = path.clone();
                     let tooltip_path = path.clone();
-                    tab_shell(
+                    let drag_path = path.clone();
+                    let drag_visible_tabs = visible_tabs.clone();
+                    let is_drag_source = drag_source_path.as_deref() == Some(path.as_str());
+                    let settle_remaining = settling_path_and_rem
+                        .as_ref()
+                        .filter(|(settle_path, _)| settle_path == path)
+                        .map(|(_, rem)| *rem)
+                        .unwrap_or(0.0);
+                    let drag_source_opacity = 1.0 - (1.0 - 0.35) * lift_clamped;
+                    let ripple_x = if is_drag_source {
+                        0.0
+                    } else {
+                        self.documents.tab_reorder.ripple.borrow().offset(path)
+                    };
+                    let tab = tab_shell(
                         SharedString::from(format!("editor-tab-{path}")),
                         title,
                         current,
                         true,
                         indicator_path.as_deref() == Some(path.as_str()),
+                        true,
                     )
-                        .tooltip(move |window, cx| {
+                    .cursor(if tab_drag_active {
+                        folio_ui::REORDER_DRAG_CURSOR
+                    } else {
+                        folio_ui::REORDER_HOVER_CURSOR
+                    })
+                    .when(ripple_x.abs() > 0.05, |tab| tab.left(px(ripple_x)))
+                    .when(is_drag_source, |tab| {
+                        tab.opacity(drag_source_opacity)
+                            .bg(fg_alpha(palette.accent, 0.06 * lift_clamped))
+                    })
+                    .when(!is_drag_source && settle_remaining > 0.004, |tab| {
+                        tab.opacity(1.0 - (1.0 - 0.35) * settle_remaining)
+                    })
+                    .when(can_reorder_tabs, |tab| {
+                        tab.on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(move |app, ev: &MouseDownEvent, _, cx| {
+                                app.start_tab_drag(
+                                    drag_path.clone(),
+                                    idx,
+                                    drag_visible_tabs.clone(),
+                                    ev,
+                                    cx,
+                                );
+                            }),
+                        )
+                    })
+                    .when(!tab_drag_active, |tab| {
+                        tab.tooltip(move |window, cx| {
                             gpui_kit::component::tooltip::Tooltip::new(tooltip_path.clone())
                                 .build(window, cx)
                         })
-                        .on_click(cx.listener(move |app, _, window, cx| {
-                            app.activate_tab(&switch_path, window, cx);
-                        }))
-                        .child(
-                            Button::new(SharedString::from(format!("close-editor-tab-{path}")))
-                                .ghost()
-                                .compact()
-                                .with_size(px(16.))
-                                .w(px(18.))
-                                .h(px(18.))
-                                .flex_shrink_0()
-                                .icon(crate::ui::icon(IconName::Close).size(px(12.)))
-                                .tooltip(crate::i18n::workspace::TOOLTIP_CLOSE_TAB.get())
-                                .on_click(cx.listener(move |app, _, window, cx| {
-                                    cx.stop_propagation();
-                                    app.close_tab(&close_path, window, cx);
-                                })),
-                        )
+                    })
+                    .on_click(cx.listener(move |app, _, window, cx| {
+                        if app.documents.tab_reorder.take_suppressed_click(&switch_path) {
+                            return;
+                        }
+                        app.activate_tab(&switch_path, window, cx);
+                    }))
+                    .child(
+                        div()
+                            .flex_shrink_0()
+                            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                            .child(
+                                Button::new(SharedString::from(format!("close-editor-tab-{path}")))
+                                    .ghost()
+                                    .compact()
+                                    .with_size(px(16.))
+                                    .w(px(18.))
+                                    .h(px(18.))
+                                    .flex_shrink_0()
+                                    .icon(crate::ui::icon(IconName::Close).size(px(12.)))
+                                    .tooltip(crate::i18n::workspace::TOOLTIP_CLOSE_TAB.get())
+                                    .on_click(cx.listener(move |app, _, window, cx| {
+                                        cx.stop_propagation();
+                                        app.close_tab(&close_path, window, cx);
+                                    })),
+                            ),
+                    );
+                    div()
+                        .relative()
+                        .w(px(164.))
+                        .min_w_0()
+                        .flex_shrink(1.)
+                        .when(current, |slot| slot.flex_shrink_0().max_w(relative(0.65)))
+                        .h(px(crate::ui::TAB_HEIGHT))
+                        .child(tab_anchor_marker(anchors.clone(), path.clone()))
+                        .child(tab)
                         .into_any_element()
                 }))
                 .when(graph_open, |strip| {
@@ -430,6 +836,7 @@ impl Workspace {
                             SharedString::from("editor-tab-graph"),
                             crate::i18n::graph::TAB_TITLE.get().to_owned(),
                             true,
+                            false,
                             false,
                             false,
                         )
@@ -464,6 +871,7 @@ impl Workspace {
                             true,
                             false,
                             false,
+                            false,
                         )
                         .tooltip(|window, cx| {
                             gpui_kit::component::tooltip::Tooltip::new(
@@ -487,6 +895,22 @@ impl Workspace {
                                 })),
                         ),
                     )
+                })
+                .child({
+                    let menu_app = cx.entity();
+                    Button::new("editor-tabs-new")
+                        .ghost()
+                        .compact()
+                        .with_size(px(16.))
+                        .w(px(26.))
+                        .h(px(26.))
+                        .flex_shrink_0()
+                        .rounded(RADIUS.chip)
+                        .icon(crate::ui::icon(IconName::Plus).size(px(14.)))
+                        .tooltip(crate::i18n::workspace::TOOLTIP_NEW_FILE_MENU.get())
+                        .folio_dropdown_menu(move |menu, _, _| {
+                            Self::populate_new_menu(menu, menu_app.clone(), None, false)
+                        })
                 }),
         );
 
@@ -653,15 +1077,237 @@ impl Workspace {
             ));
         }
 
-        bar.into_any_element()
+        let mut overlays: Vec<AnyElement> = Vec::new();
+        let tab_drag_card_spec: Option<(String, f32, f32, f32, f32)> =
+            if let Some(drag) = self
+                .documents
+                .tab_reorder
+                .drag
+                .as_ref()
+                .filter(|drag| drag.active)
+            {
+                let fx = tab_drag_follow_x.unwrap_or(drag.current_x);
+                Some((
+                    drag.path.clone(),
+                    fx - drag.grab_offset_x,
+                    drag.tab_top - TAB_LIFT_TOP_OFFSET_PX * tab_drag_lift,
+                    drag.tab_width,
+                    tab_drag_lift,
+                ))
+            } else if let Some((settle, spring_p, remaining)) = &tab_settle_state {
+                let measured_x = self
+                    .documents
+                    .tab_reorder
+                    .anchors
+                    .borrow()
+                    .get(&settle.path)
+                    .map(|b| f32::from(b.left()));
+                let target_x = match measured_x {
+                    Some(x)
+                        if (x - settle.previous_source_x).abs() > 0.5
+                            || (settle.fallback_target_x - settle.previous_source_x).abs() <= 0.5 =>
+                    {
+                        x
+                    }
+                    _ => settle.fallback_target_x,
+                };
+                let x = settle.release_x + (target_x - settle.release_x) * *spring_p;
+                let y = settle.tab_top - TAB_LIFT_TOP_OFFSET_PX * (1.0 - *spring_p);
+                Some((settle.path.clone(), x, y, settle.tab_width, *remaining))
+            } else {
+                None
+            };
+        if let Some((path, card_x, card_y, card_w, lift)) = tab_drag_card_spec {
+            let lift = lift.clamp(0.0, 1.0);
+            let is_active = !special_open && self.documents.active == path;
+            let font_family = crate::ui::sans_font(&self.settings.interface_font);
+            let card_bg = if is_active {
+                mix_color(
+                    palette.surface,
+                    palette.selection,
+                    if palette.is_dark() { 0.85 } else { 0.92 },
+                )
+            } else {
+                gpui_kit::rgb(palette.surface)
+            };
+            let card_border = fg_alpha(palette.border, 0.35 + 0.55 * lift);
+            let shadows = vec![
+                BoxShadow::new(px(0.), px(6. * lift), hsla(0., 0., 0., 0.14 * lift))
+                    .blur_radius(px(16. * lift)),
+                BoxShadow::new(px(0.), px(2. * lift), hsla(0., 0., 0., 0.07 * lift))
+                    .blur_radius(px(5. * lift)),
+            ];
+            overlays.push(
+                deferred(
+                    anchored()
+                        .position(point(px(card_x), px(card_y)))
+                        .position_mode(AnchoredPositionMode::Window)
+                        .snap_to_window_with_margin(px(2.))
+                        .child(
+                            div()
+                                .w(px(card_w.clamp(72.0, 240.0)))
+                                .h(px(crate::ui::TAB_HEIGHT))
+                                .px(SPACING.inset)
+                                .rounded(RADIUS.chip)
+                                .bg(Rgba { a: 0.92, ..card_bg })
+                                .border_1()
+                                .border_color(card_border)
+                                .shadow(shadows)
+                                .flex()
+                                .items_center()
+                                .gap(SPACING.inline_tight)
+                                .overflow_hidden()
+                                .font_family(font_family)
+                                .text_color(gpui_kit::rgb(if is_active {
+                                    palette.text
+                                } else {
+                                    palette.muted
+                                }))
+                                .when(is_active, |el| el.font_medium())
+                                .child(
+                                    div()
+                                        .flex_1()
+                                        .min_w_0()
+                                        .text_size(px(TAB_FONT_SIZE))
+                                        .whitespace_nowrap()
+                                        .overflow_hidden()
+                                        .text_ellipsis()
+                                        .child(tab_title(&path)),
+                                )
+                                .child(
+                                    crate::ui::icon(IconName::Close)
+                                        .size(px(12.))
+                                        .text_color(gpui_kit::rgb(palette.muted)),
+                                ),
+                        ),
+                )
+                .with_priority(3)
+                .into_any_element(),
+            );
+        }
+
+        let tab_drop_target: Option<Bounds<Pixels>> = self
+            .documents
+            .tab_reorder
+            .drag
+            .as_ref()
+            .filter(|drag| drag.active)
+            .and_then(|drag| {
+                let unchanged = drag.outside
+                    || drag.target_slot == drag.from_visible_idx
+                    || drag.target_slot == drag.from_visible_idx + 1;
+                if unchanged || visible_tabs.is_empty() {
+                    return None;
+                }
+                let anchors = self.documents.tab_reorder.anchors.borrow();
+                let line_x = if drag.target_slot == 0 {
+                    anchors.get(&visible_tabs[0]).map(|b| f32::from(b.left()))
+                } else if drag.target_slot >= visible_tabs.len() {
+                    visible_tabs
+                        .last()
+                        .and_then(|tab| anchors.get(tab))
+                        .map(|b| f32::from(b.right()))
+                } else {
+                    let prev_right = anchors
+                        .get(&visible_tabs[drag.target_slot - 1])
+                        .map(|b| f32::from(b.right()));
+                    let next_left = anchors
+                        .get(&visible_tabs[drag.target_slot])
+                        .map(|b| f32::from(b.left()));
+                    match (prev_right, next_left) {
+                        (Some(r), Some(l)) => Some((r + l) * 0.5),
+                        (Some(r), None) => Some(r),
+                        (None, Some(l)) => Some(l),
+                        (None, None) => None,
+                    }
+                }?;
+                let thick = folio_ui::DROP_INDICATOR_THICKNESS_PX;
+                let line_h = (crate::ui::TAB_HEIGHT - 4.0).max(16.0);
+                let line_top = drag.tab_top + (crate::ui::TAB_HEIGHT - line_h) * 0.5;
+                Some(Bounds::new(
+                    point(px(line_x - thick * 0.5), px(line_top)),
+                    size(px(thick), px(line_h)),
+                ))
+            });
+        let (sampled_indicator, indicator_anim) = self
+            .documents
+            .tab_reorder
+            .drop_indicator
+            .borrow_mut()
+            .sample(tab_drop_target, now, reduce_motion);
+        if indicator_anim {
+            window.request_animation_frame();
+        }
+        if let Some(sampled) = sampled_indicator {
+            let line_color: gpui::Hsla = gpui_kit::rgb(palette.accent).into();
+            overlays.push(
+                deferred(
+                    canvas(
+                        |_, _, _| {},
+                        move |_, _, window, _| {
+                            folio_ui::paint_drop_indicator(sampled, line_color, window);
+                        },
+                    )
+                    .absolute()
+                    .inset_0(),
+                )
+                .with_priority(4)
+                .into_any_element(),
+            );
+        }
+
+        if tab_drag_present {
+            let move_entity = cx.weak_entity();
+            let up_entity = cx.weak_entity();
+            let key_entity = cx.weak_entity();
+            let mut capture = canvas(
+                |_, _, _| {},
+                move |_, _, window, _| {
+                    window.on_mouse_event(move |ev: &MouseMoveEvent, phase, _, cx| {
+                        if phase == DispatchPhase::Capture {
+                            let _ = move_entity.update(cx, |app, cx| {
+                                app.update_tab_drag(ev.position, cx);
+                            });
+                        }
+                    });
+                    window.on_mouse_event(move |_: &MouseUpEvent, phase, _, cx| {
+                        if phase == DispatchPhase::Capture {
+                            let _ = up_entity.update(cx, |app, cx| {
+                                app.finish_tab_drag(cx);
+                            });
+                        }
+                    });
+                    window.on_key_event(move |ev: &KeyDownEvent, phase, _, cx| {
+                        if phase == DispatchPhase::Capture && ev.keystroke.key.as_str() == "escape" {
+                            let _ = key_entity.update(cx, |app, cx| {
+                                if app.cancel_tab_drag(cx) {
+                                    cx.stop_propagation();
+                                }
+                            });
+                        }
+                    });
+                },
+            )
+            .absolute();
+            capture = if tab_drag_active {
+                capture
+                    .size_full()
+                    .cursor(folio_ui::REORDER_DRAG_CURSOR)
+            } else {
+                capture.w_0().h_0()
+            };
+            overlays.push(capture.into_any_element());
+        }
+
+        (bar.into_any_element(), overlays)
     }
 
     fn render_editor_tab_more(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
         let palette = crate::theme::palette();
         let active = self.documents.active.clone();
         let font_family = crate::ui::sans_font(&self.settings.interface_font);
-        let font_size = px((self.settings.interface_font_size as f32).clamp(12., 13.));
-        let row_height = (f32::from(font_size) + 13.0).max(26.0);
+        let font_size = px(TAB_FONT_SIZE);
+        let row_height = crate::ui::TAB_HEIGHT;
         let text = gpui_kit::rgb(palette.text);
         let muted = gpui_kit::rgb(palette.muted);
         let hover = gpui_kit::rgb(palette.hover);
@@ -768,11 +1414,11 @@ impl Workspace {
         } else {
             None
         };
-        let document = self.documents.open.get(&self.documents.active);
+        let has_open_document = self.documents.open.contains_key(&self.documents.active);
         let show_background = !graph_open
             && !database_open
             && self.has_visible_background()
-            && (self.documents.active.is_empty() || document.is_some());
+            && (self.documents.active.is_empty() || has_open_document);
         let mut area = div()
             .relative()
             .flex()
@@ -787,12 +1433,16 @@ impl Workspace {
                 MouseButton::Left,
                 cx.listener(|app, _, _, _| app.documents.clear_reading_focus()),
             );
+        let mut tab_overlays = Vec::new();
         if !self.zen_mode && (!self.documents.tabs.is_empty() || graph_open || database_open) {
-            area = area.child(self.render_editor_tab_bar(show_background, window, cx));
+            let (tab_bar, overlays) = self.render_editor_tab_bar(show_background, window, cx);
+            area = area.child(tab_bar);
+            tab_overlays = overlays;
         }
         if let Some(popover) = tab_more_panel {
             area = area.child(popover);
         }
+        let document = self.documents.open.get(&self.documents.active);
         let content_active = self.documents.active.clone();
         let content_generation = self.documents.tab_anim_gen;
         let mut content = div()
@@ -952,6 +1602,9 @@ impl Workspace {
                             }),
                     ),
             );
+        }
+        if !tab_overlays.is_empty() {
+            area = area.children(tab_overlays);
         }
         area.into_any_element()
     }
