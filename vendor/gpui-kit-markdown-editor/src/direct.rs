@@ -168,6 +168,7 @@ impl NodeCache {
         let BlockKindData::List { ordered, start } = &entry.kind else {
             return self.node(doc, id);
         };
+        let range_start = range.start;
         let children = doc.children(id).get(range)?;
         let children = children
             .iter()
@@ -177,7 +178,11 @@ impl NodeCache {
         Some(BlockNode::List {
             children,
             ordered: *ordered,
-            start: *start,
+            start: if *ordered {
+                Some(start.unwrap_or(1) + range_start as u32)
+            } else {
+                *start
+            },
             span: None,
         })
     }

@@ -176,7 +176,23 @@ impl Render for MarkdownPane {
                 {
                     let editor = self.visual_editor.read(cx);
                     let revision = editor.model().revision();
-                    if self.canvas_highlight_ends.as_ref().map(|(rev, _)| *rev) != Some(revision) {
+                    let structure_revision = editor.structure_revision();
+                    let needs_canvas_refresh = match &self.canvas_highlight_ends {
+                        Some((cached_rev, cached_struct, ends)) if *cached_rev == revision && *cached_struct == structure_revision => false,
+                        Some((cached_rev, cached_struct, ends))
+                            if *cached_struct == structure_revision
+                                && ends.len() == self.canvas_backlinks.len() =>
+                        {
+                            // Reuse cached backlink positions unless an edited leaf holds one of them.
+                            editor
+                                .edited_leaves_since(*cached_rev)
+                                .is_none_or(|mut edited| {
+                                    edited.any(|id| ends.iter().any(|(pos, _)| pos.block == id))
+                                })
+                        }
+                        _ => true,
+                    };
+                    if needs_canvas_refresh {
                         let ends = self.canvas_backlinks.iter().enumerate()
                             .filter_map(|(index, link)| {
                                 let (occurrence, quote) =
@@ -190,10 +206,12 @@ impl Render for MarkdownPane {
                                 Some((head, index))
                             })
                             .collect();
-                        self.canvas_highlight_ends = Some((revision, ends));
+                        self.canvas_highlight_ends = Some((revision, structure_revision, ends));
+                    } else if let Some((cached_rev, _, _)) = &mut self.canvas_highlight_ends {
+                        *cached_rev = revision;
                     }
                     let mut canvas_badges = std::collections::HashMap::new();
-                    if let Some((_, ends)) = &self.canvas_highlight_ends {
+                    if let Some((_, _, ends)) = &self.canvas_highlight_ends {
                         for &(end, index) in ends {
                             if let Some(bounds) = editor.highlighted_end_bounds(end) {
                                 // The first backlink follows the index's stable canvas/node order.
@@ -1006,7 +1024,7 @@ impl Render for MarkdownPane {
                 // text and records are unchanged, including during drawer animation.
                 if order.as_ref().is_none_or(|(cached, _)| *cached != revision) {
                     let source_model = self.visual_needs_sync.then(|| {
-                        BlockEditorModel::from_markdown(&self.text, self.extensions.clone())
+                        BlockEditorModel::from_markdown(self.text.as_str(), self.extensions.clone())
                             .expect("Markdown source parses with the configured extensions")
                     });
                     let model = source_model.as_ref().unwrap_or_else(|| editor.model());

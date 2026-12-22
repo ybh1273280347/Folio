@@ -35,9 +35,27 @@ pub(crate) struct BlockEntry {
     pub(crate) content: BlockContent,
 }
 
-/// Maximum non-structural leaf edits retained in `EditorDocument` for O(1)
-/// incremental snapshot/cache updates before falling back to a full rebuild.
-const RECENT_LEAF_EDITS_CAP: usize = 64;
+/// Maximum distinct non-structural leaf edits retained in `EditorDocument` for
+/// O(1) incremental snapshot/cache updates before evicting the oldest entry.
+const RECENT_LEAF_EDITS_CAP: usize = 256;
+
+/// Maximum top-level root unit insert/remove deltas retained for O(1)
+/// incremental `HeightIndex` updates before falling back to a full rebuild.
+const FRAME_DELTAS_CAP: usize = 32;
+
+/// Single top-level root block insertion or removal for incremental `CullState`.
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum FrameDelta {
+    /// Insert root block `id` immediately after the unit owning `after` (or at 0 if `None`).
+    InsertRoot {
+        id: BlockId,
+        after: Option<BlockId>,
+    },
+    /// Remove the unit owning root block `id`.
+    RemoveRoot {
+        id: BlockId,
+    },
+}
 
 /// The editing model: block tree with stable ids (design §4.2, D4).
 pub(crate) struct EditorDocument {
@@ -50,9 +68,19 @@ pub(crate) struct EditorDocument {
     pub(crate) root: BlockId,
     pub(crate) blocks: FastMap<BlockId, BlockEntry>,
     pub(crate) order: OrderIndex,
-    /// Set by structural steps; the order index is rebuilt at commit.
+    /// Set by structural steps; the order index is refreshed at commit.
     pub(crate) structure_dirty: bool,
+    /// Set when incremental `OrderIndex` maintenance could not cover a mutation
+    /// and a full `OrderIndex::build` is required on commit.
+    order_dirty_full: bool,
     frame_dirty: bool,
+    /// Pending frame deltas for the current in-flight transaction.
+    pending_frame_deltas: Vec<FrameDelta>,
+    /// True if the in-flight transaction cannot be expressed as simple root deltas.
+    pending_frame_deltas_overflow: bool,
+    /// Frame revision boundary for incremental `CullState` updates.
+    frame_delta_base_rev: u64,
+    frame_delta_log: Vec<(u64, FrameDelta)>,
     pub(crate) extensions: Arc<MarkdownExtensions>,
     /// Definitions without a body reference remain source-only and are
     /// appended after the rendered footnote section when serialized.
@@ -77,6 +105,11 @@ pub(crate) struct EditorDocument {
     /// `(from_revision_exclusive, Vec<BlockId>)` — base revision is `recent_leaf_base_rev`.
     recent_leaf_base_rev: u64,
     recent_leaf_edits: Vec<(u64, BlockId)>,
+    /// Attached top-level `Definition` blocks, tracked incrementally so
+    /// `source_edit::inline_map` avoids O(N) root scans on every `[`.
+    pub(crate) definition_blocks: Vec<BlockId>,
+    /// Attached `FootnoteSection` block under root, if any.
+    pub(crate) footnote_section: Option<BlockId>,
 }
 
 impl EditorDocument {
@@ -109,7 +142,12 @@ impl EditorDocument {
             blocks,
             order: OrderIndex::default(),
             structure_dirty: true,
+            order_dirty_full: true,
             frame_dirty: true,
+            pending_frame_deltas: Vec::new(),
+            pending_frame_deltas_overflow: true,
+            frame_delta_base_rev: 0,
+            frame_delta_log: Vec::new(),
             extensions,
             unreferenced_footnotes: Vec::new(),
             has_footnotes: false,
@@ -120,6 +158,8 @@ impl EditorDocument {
             pending_leaf_edits: Vec::new(),
             recent_leaf_base_rev: 0,
             recent_leaf_edits: Vec::new(),
+            definition_blocks: Vec::new(),
+            footnote_section: None,
         };
         doc.refresh_order();
         doc.structure_revision = 0;
@@ -147,18 +187,23 @@ impl EditorDocument {
     }
 
     /// Flush pending leaf edits under the current `revision` after a commit/replay.
+    ///
+    /// Deduplicates by `BlockId` (keeping the latest revision) and evicts only the
+    /// oldest entry when capacity is reached, so continuous typing in a document
+    /// never triggers a periodic full-document cache bust every N keystrokes.
     pub(crate) fn finalize_leaf_edits(&mut self) {
         if self.pending_leaf_edits.is_empty() {
             return;
         }
         let rev = self.revision;
-        if self.recent_leaf_edits.len() + self.pending_leaf_edits.len() > RECENT_LEAF_EDITS_CAP {
-            self.recent_leaf_edits.clear();
-            self.recent_leaf_base_rev = rev;
-            self.pending_leaf_edits.clear();
-            return;
-        }
         for id in self.pending_leaf_edits.drain(..) {
+            if let Some(pos) = self.recent_leaf_edits.iter().position(|(_, existing)| *existing == id)
+            {
+                self.recent_leaf_edits.remove(pos);
+            } else if self.recent_leaf_edits.len() >= RECENT_LEAF_EDITS_CAP {
+                let (evicted_rev, _) = self.recent_leaf_edits.remove(0);
+                self.recent_leaf_base_rev = self.recent_leaf_base_rev.max(evicted_rev);
+            }
             self.recent_leaf_edits.push((rev, id));
         }
     }
@@ -293,14 +338,144 @@ impl EditorDocument {
         out
     }
 
+    /// Returns incremental top-level cull deltas strictly after `since_frame_rev`,
+    /// or `None` if a full `HeightIndex::rebuild` is required.
+    pub(crate) fn frame_deltas_since(
+        &self,
+        since_frame_rev: u64,
+    ) -> Option<impl Iterator<Item = FrameDelta> + '_> {
+        if since_frame_rev < self.frame_delta_base_rev {
+            return None;
+        }
+        Some(
+            self.frame_delta_log
+                .iter()
+                .filter(move |(rev, _)| *rev > since_frame_rev)
+                .map(|(_, delta)| *delta),
+        )
+    }
+
+    pub(crate) fn is_simple_root_unit_kind(kind: &BlockKindData) -> bool {
+        !matches!(
+            kind,
+            BlockKindData::List { .. }
+                | BlockKindData::FootnoteSection
+                | BlockKindData::TableRow
+                | BlockKindData::TableCell
+                | BlockKindData::HtmlTableRow(_)
+                | BlockKindData::HtmlTableCell(_)
+        )
+    }
+
+    fn collect_detached_leaves(block: &DetachedBlock, out: &mut Vec<BlockId>) {
+        match &block.content {
+            super::step::DetachedContent::Children(children) => {
+                for child in children {
+                    Self::collect_detached_leaves(child, out);
+                }
+            }
+            super::step::DetachedContent::Leaf(_) => out.push(block.id),
+        }
+    }
+
+    fn subtree_leaf_bounds(&self, root: BlockId) -> Option<(BlockId, BlockId, usize)> {
+        let mut count = 0usize;
+        let mut first = None;
+        let mut last = None;
+        let mut stack = vec![root];
+        while let Some(id) = stack.pop() {
+            match self.blocks.get(&id).map(|e| &e.content) {
+                Some(BlockContent::Children(children)) => {
+                    stack.extend(children.iter().rev().copied());
+                }
+                Some(_) => {
+                    if first.is_none() {
+                        first = Some(id);
+                    }
+                    last = Some(id);
+                    count += 1;
+                }
+                None => {}
+            }
+        }
+        Some((first?, last?, count))
+    }
+
+    fn first_leaf_opt(&self, mut id: BlockId) -> Option<BlockId> {
+        loop {
+            match self.blocks.get(&id).map(|e| &e.content)? {
+                BlockContent::Children(children) => {
+                    id = *children.first()?;
+                }
+                _ => return Some(id),
+            }
+        }
+    }
+
+    fn last_leaf_opt(&self, mut id: BlockId) -> Option<BlockId> {
+        loop {
+            match self.blocks.get(&id).map(|e| &e.content)? {
+                BlockContent::Children(children) => {
+                    id = *children.last()?;
+                }
+                _ => return Some(id),
+            }
+        }
+    }
+
+    /// The `unit_of` key representing the last cull unit owned by root block `id`.
+    fn last_unit_key_for_root(&self, id: BlockId) -> Option<BlockId> {
+        match self.kind(id) {
+            Some(BlockKindData::List { .. }) => {
+                let items = self.children(id);
+                if items.len() > 32 {
+                    items.last().copied()
+                } else {
+                    Some(id)
+                }
+            }
+            Some(
+                BlockKindData::TableRow
+                | BlockKindData::TableCell
+                | BlockKindData::HtmlTableRow(_)
+                | BlockKindData::HtmlTableCell(_),
+            )
+            | None => None,
+            _ => Some(id),
+        }
+    }
+
     pub(crate) fn refresh_order(&mut self) {
         if self.structure_dirty {
-            self.order = OrderIndex::build(self);
+            if self.order_dirty_full {
+                self.order = OrderIndex::build(self);
+                self.order_dirty_full = false;
+            } else {
+                #[cfg(test)]
+                self.order.note_structural_update();
+            }
             self.structure_dirty = false;
             self.structure_revision += 1;
             if self.frame_dirty {
                 self.frame_revision += 1;
                 self.frame_dirty = false;
+                if self.pending_frame_deltas_overflow
+                    || self.pending_frame_deltas.len() > FRAME_DELTAS_CAP
+                {
+                    self.frame_delta_log.clear();
+                    self.frame_delta_base_rev = self.frame_revision;
+                    self.pending_frame_deltas.clear();
+                    self.pending_frame_deltas_overflow = false;
+                } else {
+                    let rev = self.frame_revision;
+                    for delta in self.pending_frame_deltas.drain(..) {
+                        if self.frame_delta_log.len() >= FRAME_DELTAS_CAP {
+                            let (evicted_rev, _) = self.frame_delta_log.remove(0);
+                            self.frame_delta_base_rev = self.frame_delta_base_rev.max(evicted_rev);
+                        }
+                        self.frame_delta_log.push((rev, delta));
+                    }
+                }
             }
             self.recent_leaf_edits.clear();
             self.pending_leaf_edits.clear();
@@ -361,6 +536,73 @@ impl EditorDocument {
 
     /// Insert a detached subtree (keeping its ids) under `parent` at `index`.
     pub(crate) fn attach(&mut self, parent: BlockId, index: usize, block: DetachedBlock) -> bool {
+        let children_len = match self.blocks.get(&parent) {
+            Some(BlockEntry {
+                content: BlockContent::Children(children),
+                ..
+            }) => children.len(),
+            _ => return false,
+        };
+        if index > children_len {
+            return false;
+        }
+        // Compute incremental OrderIndex insertion position before mutating blocks.
+        let order_insert = if !self.order_dirty_full {
+            let mut new_leaves = Vec::new();
+            Self::collect_detached_leaves(&block, &mut new_leaves);
+            if new_leaves.is_empty() {
+                Some((0, new_leaves))
+            } else {
+                let pos = if index > 0 {
+                    let prev_sibling = self.children(parent)[index - 1];
+                    self.last_leaf_opt(prev_sibling)
+                        .and_then(|leaf| self.order.rank(leaf))
+                        .map(|r| r as usize + 1)
+                } else if index < children_len {
+                    let next_sibling = self.children(parent)[index];
+                    self.first_leaf_opt(next_sibling)
+                        .and_then(|leaf| self.order.rank(leaf))
+                        .map(|r| r as usize)
+                } else if parent == self.root && children_len == 0 {
+                    Some(0)
+                } else {
+                    None
+                };
+                match pos {
+                    Some(at) => Some((at, new_leaves)),
+                    None => {
+                        self.order_dirty_full = true;
+                        None
+                    }
+                }
+            }
+        } else {
+            None
+        };
+        // Record incremental top-level cull unit delta when attaching a simple root block.
+        if parent == self.root {
+            if !self.pending_frame_deltas_overflow
+                && self.pending_frame_deltas.len() < FRAME_DELTAS_CAP
+                && Self::is_simple_root_unit_kind(&block.kind)
+            {
+                let after = if index == 0 {
+                    Some(None)
+                } else {
+                    let prev = self.children(parent)[index - 1];
+                    self.last_unit_key_for_root(prev).map(Some)
+                };
+                if let Some(after) = after {
+                    self.pending_frame_deltas.push(FrameDelta::InsertRoot {
+                        id: block.id,
+                        after,
+                    });
+                } else {
+                    self.pending_frame_deltas_overflow = true;
+                }
+            } else {
+                self.pending_frame_deltas_overflow = true;
+            }
+        }
         let Some(BlockEntry {
             content: BlockContent::Children(children),
             ..
@@ -368,11 +610,13 @@ impl EditorDocument {
         else {
             return false;
         };
-        if index > children.len() {
-            return false;
-        }
         children.insert(index, block.id);
         self.attach_entry(Some(parent), block);
+        if let Some((at, new_leaves)) = order_insert
+            && !new_leaves.is_empty()
+        {
+            self.order.insert_at(at, &new_leaves);
+        }
         self.mark_structure_changed(parent);
         true
     }
@@ -382,11 +626,13 @@ impl EditorDocument {
     /// change the unit list. Nested edits only affect measured heights.
     pub(crate) fn mark_structure_changed(&mut self, parent: BlockId) {
         self.structure_dirty = true;
-        if parent == self.root
-            || (self.path(parent).len() == 2
-                && matches!(self.kind(parent), Some(BlockKindData::List { .. })))
+        if parent == self.root {
+            self.frame_dirty = true;
+        } else if self.path(parent).len() == 2
+            && matches!(self.kind(parent), Some(BlockKindData::List { .. }))
         {
             self.frame_dirty = true;
+            self.pending_frame_deltas_overflow = true;
         }
     }
 
@@ -399,6 +645,7 @@ impl EditorDocument {
         });
         if top_level || list_item {
             self.frame_dirty = true;
+            self.pending_frame_deltas_overflow = true;
         }
     }
 
@@ -416,6 +663,19 @@ impl EditorDocument {
                 content
             }
         };
+        if parent == Some(self.root) {
+            match &block.kind {
+                BlockKindData::Definition { .. } => {
+                    if !self.definition_blocks.contains(&block.id) {
+                        self.definition_blocks.push(block.id);
+                    }
+                }
+                BlockKindData::FootnoteSection => {
+                    self.footnote_section = Some(block.id);
+                }
+                _ => {}
+            }
+        }
         self.blocks.insert(
             block.id,
             BlockEntry {
@@ -428,6 +688,35 @@ impl EditorDocument {
 
     /// Remove the child at `index` of `parent`, with its subtree.
     pub(crate) fn detach(&mut self, parent: BlockId, index: usize) -> Option<DetachedBlock> {
+        let id = match self.blocks.get(&parent) {
+            Some(BlockEntry {
+                content: BlockContent::Children(children),
+                ..
+            }) => *children.get(index)?,
+            _ => return None,
+        };
+        if !self.order_dirty_full {
+            if let Some((first, last, count)) = self.subtree_leaf_bounds(id) {
+                match (self.order.rank(first), self.order.rank(last)) {
+                    (Some(lo), Some(hi)) if hi >= lo && (hi - lo + 1) as usize == count => {
+                        self.order.remove_range(lo as usize..hi as usize + 1);
+                    }
+                    _ => {
+                        self.order_dirty_full = true;
+                    }
+                }
+            }
+        }
+        if parent == self.root {
+            if !self.pending_frame_deltas_overflow
+                && self.pending_frame_deltas.len() < FRAME_DELTAS_CAP
+                && self.kind(id).is_some_and(Self::is_simple_root_unit_kind)
+            {
+                self.pending_frame_deltas.push(FrameDelta::RemoveRoot { id });
+            } else {
+                self.pending_frame_deltas_overflow = true;
+            }
+        }
         let Some(BlockEntry {
             content: BlockContent::Children(children),
             ..
@@ -435,16 +724,24 @@ impl EditorDocument {
         else {
             return None;
         };
-        if index >= children.len() {
-            return None;
-        }
-        let id = children.remove(index);
+        children.remove(index);
         self.mark_structure_changed(parent);
         self.detach_entry(id)
     }
 
     fn detach_entry(&mut self, id: BlockId) -> Option<DetachedBlock> {
         let entry = self.blocks.remove(&id)?;
+        if entry.parent == Some(self.root) {
+            match &entry.kind {
+                BlockKindData::Definition { .. } => {
+                    self.definition_blocks.retain(|&existing| existing != id);
+                }
+                BlockKindData::FootnoteSection if self.footnote_section == Some(id) => {
+                    self.footnote_section = None;
+                }
+                _ => {}
+            }
+        }
         let content = match entry.content {
             BlockContent::Children(children) => super::step::DetachedContent::Children(
                 children

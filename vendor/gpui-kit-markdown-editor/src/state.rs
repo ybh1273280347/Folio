@@ -1696,6 +1696,12 @@ impl BlockEditorState {
         }))
     }
 
+    /// Block ids of edited leaves since a revision within the current structure.
+    /// `None` means the retained edit history does not cover that revision.
+    pub fn edited_leaves_since(&self, revision: u64) -> Option<impl Iterator<Item = BlockId> + '_> {
+        self.model.doc.edited_leaves_since(revision)
+    }
+
     fn refresh_heading_blocks(&self) {
         let revision = self.model.structure_revision();
         if self
@@ -1796,9 +1802,12 @@ impl BlockEditorState {
         // inside a rendered fold has no geometry and cannot pass this search.
         let end = cull.first_viewport_unit.min(cull.index.find(cutoff) + 1);
         let count = blocks.partition_point(|heading| {
-            let unit = heading.list_item.and_then(|id| cull.index.unit_of.get(&id))
-                .unwrap_or_else(|| &cull.index.unit_of[&heading.top]);
-            *unit < end
+            let unit = heading
+                .list_item
+                .and_then(|id| cull.index.unit_index(id))
+                .or_else(|| cull.index.unit_index(heading.top))
+                .expect("heading belongs to a cull unit");
+            unit < end
         });
         let estimated = blocks[..count].iter().rposition(|heading| {
             doc.path(heading.id).into_iter().all(|id| self.is_fold_open(id))
@@ -3601,8 +3610,8 @@ impl BlockEditorState {
     pub(crate) fn invalidate_fold_height(&self, path: &[BlockId]) {
         let mut cull = self.cull.borrow_mut();
         // A top-level block or long-list chunk owns all nested fold heights.
-        if let Some(&index) = path.iter().find_map(|id| cull.index.unit_of.get(id)) {
-            let unit = cull.units[index].id;
+        if let Some(index) = path.iter().find_map(|id| cull.index.unit_index(*id)) {
+            let unit = cull.index.unit(index).id;
             // Keep the indexed height until prepaint measures the new layout.
             // Drop the cached measurement so a shorter block can replace it.
             cull.heights.remove(&unit);
@@ -4140,21 +4149,20 @@ impl BlockEditorState {
         if let Ok(range) = self.model.doc.resolve_selection(self.model.selection()) {
             let mut target = if forward { range.end } else { range.start };
             if self.code_preview_hides_source(target.block) {
-                let snapshot = self.snapshot();
-                let leaves = &snapshot.leaves;
-                if let Some(ix) = snapshot.leaf_index(target.block) {
+                let leaves = self.model.doc.leaves();
+                if let Some(ix) = self.model.doc.order.rank(target.block).map(|r| r as usize) {
                     let adjacent = if forward {
-                        leaves.get(ix + 1)
+                        leaves.get(ix + 1).copied()
                     } else {
-                        ix.checked_sub(1).and_then(|prev| leaves.get(prev))
+                        ix.checked_sub(1).and_then(|prev| leaves.get(prev).copied())
                     };
-                    if let Some(adj) = adjacent {
+                    if let Some(adj_block) = adjacent {
                         let offset = if forward {
                             0
                         } else {
-                            self.model.doc.leaf_len(adj.block).unwrap_or(0)
+                            self.model.doc.leaf_len(adj_block).unwrap_or(0)
                         };
-                        target = BlockPosition::new(adj.block, offset);
+                        target = BlockPosition::new(adj_block, offset);
                     } else {
                         return true;
                     }
@@ -4383,16 +4391,15 @@ impl BlockEditorState {
         let Some((_, head)) = self.head_anchor() else {
             return;
         };
-        let snapshot = self.snapshot();
-        let leaves = snapshot.leaves.clone();
-        let Some(ix) = snapshot.leaf_index(head.block) else {
+        let leaves = self.model.doc.leaves();
+        let Some(ix) = self.model.doc.order.rank(head.block).map(|r| r as usize) else {
             return;
         };
         // The model-adjacent caret leaf, which may be culled (no geometry).
         let adjacent = if down {
-            leaves.get(ix + 1)
+            leaves.get(ix + 1).copied()
         } else {
-            ix.checked_sub(1).and_then(|i| leaves.get(i))
+            ix.checked_sub(1).and_then(|i| leaves.get(i).copied())
         };
         let frame = self.frame.clone();
         let frame = frame.borrow();
@@ -4400,7 +4407,7 @@ impl BlockEditorState {
         let x = laid_out.map(|caret| *self.goal_x.get_or_insert(caret.origin.x));
         let visual = x.and_then(|x| frame.vertical(head, x, down));
         let current_table = super::table::table_of(&self.model.doc, head.block);
-        if let Some(target) = self.column_vertical_target(head, down, visual, &leaves, ix)
+        if let Some(target) = self.column_vertical_target(head, down, visual, leaves, ix)
             && !extend
         {
             drop(frame);
@@ -4430,14 +4437,20 @@ impl BlockEditorState {
             if down {
                 leaves[ix + 1..]
                     .iter()
-                    .find(|l| super::table::table_of(&self.model.doc, l.block) != Some(table))
+                    .copied()
+                    .find(|&id| super::table::table_of(&self.model.doc, id) != Some(table))
             } else {
                 leaves[..ix]
                     .iter()
                     .rev()
-                    .find(|l| super::table::table_of(&self.model.doc, l.block) != Some(table))
+                    .copied()
+                    .find(|&id| super::table::table_of(&self.model.doc, id) != Some(table))
             }
         });
+        let head_is_atomic = matches!(
+            self.model.doc.get(head.block).map(|e| &e.content),
+            Some(super::document::BlockContent::Atom(_))
+        );
         let target = match (visual, adjacent) {
             // Within the block, or into the laid-out adjacent leaf.
             (Some(t), _) if t.block == head.block => t,
@@ -4451,12 +4464,12 @@ impl BlockEditorState {
             // Escaping past the top or bottom row of a table (Markdown or HTML).
             (vis, _) if current_table.is_some() => {
                 if let Some(t) = vis
-                    && outside_table.is_some_and(|o| o.block == t.block)
+                    && outside_table.is_some_and(|o| o == t.block)
                 {
                     t
                 } else if let Some(o) = outside_table {
-                    let offset = if down { 0 } else { o.len };
-                    BlockPosition::new(o.block, offset)
+                    let offset = if down { 0 } else { self.model.doc.leaf_len(o).unwrap_or(0) };
+                    BlockPosition::new(o, offset)
                 } else if !extend {
                     drop(frame);
                     if down {
@@ -4477,13 +4490,13 @@ impl BlockEditorState {
                     return;
                 }
             }
-            (Some(t), Some(next)) if t.block == next.block => t,
+            (Some(t), Some(next)) if t.block == next => t,
             // Into a culled (or not yet laid-out) leaf: model fallback.
             (_, Some(next)) => {
-                let offset = if down { 0 } else { next.len };
-                BlockPosition::new(next.block, offset)
+                let offset = if down { 0 } else { self.model.doc.leaf_len(next).unwrap_or(0) };
+                BlockPosition::new(next, offset)
             }
-            (_, None) if !extend && (leaves[ix].atomic || self.model.doc.plain(head.block).is_some()) => {
+            (_, None) if !extend && (head_is_atomic || self.model.doc.plain(head.block).is_some()) => {
                 drop(frame);
                 self.edit(
                     EditOrigin::Command("exit_block_edge"),
@@ -4545,7 +4558,7 @@ impl BlockEditorState {
         pos: BlockPosition,
         down: bool,
         visual: Option<BlockPosition>,
-        leaves: &[super::projection::LeafInfo],
+        leaves: &[BlockId],
         ix: usize,
     ) -> Option<BlockPosition> {
         let (columns, _) = self.model.columns_of_block(pos.block)?;
@@ -4555,15 +4568,17 @@ impl BlockEditorState {
         let outside = if down {
             leaves[ix + 1..]
                 .iter()
-                .find(|leaf| self.model.columns_of_block(leaf.block).is_none_or(|(id, _)| id != columns))
+                .copied()
+                .find(|&id| self.model.columns_of_block(id).is_none_or(|(col, _)| col != columns))
         } else {
             leaves[..ix]
                 .iter()
                 .rev()
-                .find(|leaf| self.model.columns_of_block(leaf.block).is_none_or(|(id, _)| id != columns))
+                .copied()
+                .find(|&id| self.model.columns_of_block(id).is_none_or(|(col, _)| col != columns))
         }?;
-        let offset = if down { 0 } else { outside.len };
-        Some(BlockPosition::new(outside.block, offset))
+        let offset = if down { 0 } else { self.model.doc.leaf_len(outside).unwrap_or(0) };
+        Some(BlockPosition::new(outside, offset))
     }
 
     /// Home/End: the visual (soft-wrapped) line from the last frame, else
@@ -5007,21 +5022,29 @@ impl BlockEditorState {
             _ => return None,
         };
         let inline = self.model.doc.inline(head.block)?;
-        let pieces: Vec<_> = inline
-            .pieces()
-            .map(|(range, marks, _)| (range, marks.highlight.is_some()))
-            .collect();
-        let ix = pieces
-            .iter()
-            .position(|(r, hl)| *hl && r.start <= head.offset && head.offset <= r.end)?;
-        let (mut lo, mut hi) = (ix, ix);
-        while lo > 0 && pieces[lo - 1].1 {
-            lo -= 1;
+        // Single-pass zero-allocation scan: merge contiguous highlighted pieces
+        // on the fly and return the span covering `head.offset` if any.
+        let mut active: Option<Range<usize>> = None;
+        for (range, marks, _) in inline.pieces() {
+            if marks.highlight.is_some() {
+                match &mut active {
+                    Some(span) => span.end = range.end,
+                    None => active = Some(range),
+                }
+            } else if let Some(span) = active.take() {
+                if span.start <= head.offset && head.offset <= span.end {
+                    return Some((head.block, span));
+                }
+                if span.start > head.offset {
+                    return None;
+                }
+            } else if range.start > head.offset {
+                return None;
+            }
         }
-        while hi + 1 < pieces.len() && pieces[hi + 1].1 {
-            hi += 1;
-        }
-        Some((head.block, pieces[lo].0.start..pieces[hi].0.end))
+        active
+            .filter(|span| span.start <= head.offset && head.offset <= span.end)
+            .map(|span| (head.block, span))
     }
 
     fn link_range_at_caret(&self) -> Option<(BlockId, Range<usize>, SharedString)> {

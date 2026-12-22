@@ -488,6 +488,8 @@ pub(crate) struct BlinkCursor {
     active: bool,
     visible: bool,
     epoch: usize,
+    paused_until: Option<std::time::Instant>,
+    timer_running: bool,
     _task: Task<()>,
 }
 
@@ -497,6 +499,8 @@ impl BlinkCursor {
             active: false,
             visible: false,
             epoch: 0,
+            paused_until: None,
+            timer_running: false,
             _task: Task::ready(()),
         }
     }
@@ -505,6 +509,7 @@ impl BlinkCursor {
     pub(crate) fn start(&mut self, cx: &mut Context<Self>) {
         self.active = true;
         self.visible = true;
+        self.paused_until = None;
         let epoch = self.next_epoch();
         cx.notify();
         self.schedule_after(epoch, CARET_BLINK_INTERVAL, cx);
@@ -515,6 +520,8 @@ impl BlinkCursor {
         self.epoch = 0;
         self.active = false;
         self.visible = false;
+        self.paused_until = None;
+        self.timer_running = false;
         self._task = Task::ready(());
         cx.notify();
     }
@@ -525,6 +532,7 @@ impl BlinkCursor {
     }
 
     fn schedule_after(&mut self, epoch: usize, delay: Duration, cx: &mut Context<Self>) {
+        self.timer_running = true;
         self._task = cx.spawn(async move |this, cx| {
             cx.background_executor().timer(delay).await;
             if let Some(this) = this.upgrade() {
@@ -537,6 +545,15 @@ impl BlinkCursor {
         if !self.active || epoch != self.epoch {
             return;
         }
+        self.timer_running = false;
+        if let Some(until) = self.paused_until {
+            let now = std::time::Instant::now();
+            if now < until {
+                self.schedule_after(epoch, until - now, cx);
+                return;
+            }
+            self.paused_until = None;
+        }
         self.visible = !self.visible;
         cx.notify();
         self.schedule_after(epoch, CARET_BLINK_INTERVAL, cx);
@@ -547,17 +564,21 @@ impl BlinkCursor {
     }
 
     /// Keep the caret visible immediately and restart the pause delay before blinking resumes.
+    /// Avoids spawning a new GPUI async task on every keystroke while typing continuously.
     pub(crate) fn pause(&mut self, cx: &mut Context<Self>) {
         if !self.active {
             return;
         }
         let changed = !self.visible;
         self.visible = true;
-        let epoch = self.next_epoch();
+        self.paused_until = Some(std::time::Instant::now() + CARET_PAUSE_DELAY);
         if changed {
             cx.notify();
         }
-        self.schedule_after(epoch, CARET_PAUSE_DELAY, cx);
+        if !self.timer_running {
+            let epoch = self.next_epoch();
+            self.schedule_after(epoch, CARET_PAUSE_DELAY, cx);
+        }
     }
 }
 

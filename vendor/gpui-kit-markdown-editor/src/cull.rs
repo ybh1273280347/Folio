@@ -287,100 +287,345 @@ fn estimate_block_px(
 /// Prefix sums of the cull units' heights (a Fenwick tree), so a frame
 /// finds the visible units and sizes the spacers in `O(log n)` instead of
 /// summing every unit (Phase 5, step 1). Rebuilt when the unit list changes
-/// (a new structure revision); a measurement updates one entry.
+const HEIGHT_CHUNK_TARGET: usize = 64;
+const HEIGHT_CHUNK_MAX: usize = 128;
+
+struct HeightChunk {
+    id: u32,
+    sum: f32,
+    units: Vec<UnitDesc>,
+    heights: Vec<Pixels>,
+}
+
+/// Chunked prefix sums over the top-level cull units and their heights.
+///
+/// Supports O(1) incremental single-unit insert/remove on Enter/Backspace
+/// without rebuilding all N units, shifting a flat `Vec<UnitDesc>`, or
+/// re-hashing every `BlockId`.
 #[derive(Default)]
 pub(crate) struct HeightIndex {
-    /// Structure revision the units were built for.
+    /// Frame revision the units were built for.
     revision: Option<u64>,
-    /// Unit index of every block a unit covers (its id, or every item of a
-    /// list chunk), for pinning and measurement updates.
-    pub(crate) unit_of: FastMap<BlockId, usize>,
-    /// Each unit's own id.
-    ids: Vec<BlockId>,
-    heights: Vec<Pixels>,
-    tree: Vec<f32>,
-    /// Rebuild count (tests: a frame without an edit must not rebuild).
+    /// Maps every block id covered by a unit (its own id, or every item of a
+    /// list chunk) to its owning `HeightChunk::id` (never shifted on sibling edits).
+    unit_of_chunk: FastMap<BlockId, u32>,
+    /// Maps chunk_id -> current index in `chunks` (`u32::MAX` if retired).
+    chunk_pos: Vec<u32>,
+    chunks: Vec<HeightChunk>,
+    total_units: usize,
+    /// Rebuild/update count (tests: a frame without an edit must not rebuild).
     pub(crate) rebuilds: usize,
 }
 
 impl HeightIndex {
     pub(crate) fn len(&self) -> usize {
-        self.heights.len()
+        self.total_units
+    }
+
+    pub(crate) fn revision(&self) -> Option<u64> {
+        self.revision
     }
 
     pub(crate) fn is_current(&self, revision: u64) -> bool {
         self.revision == Some(revision)
     }
 
-    /// Rebuild for `units` (each unit's id, covered block ids, and estimated
-    /// height used when no measurement exists yet).
+    pub(crate) fn mark_revision(&mut self, revision: u64) {
+        self.revision = Some(revision);
+        self.rebuilds += 1;
+    }
+
+    pub(crate) fn unit(&self, ix: usize) -> &UnitDesc {
+        let mut seen = 0usize;
+        for chunk in &self.chunks {
+            if ix < seen + chunk.units.len() {
+                return &chunk.units[ix - seen];
+            }
+            seen += chunk.units.len();
+        }
+        panic!("unit index {ix} out of bounds (len {})", self.total_units)
+    }
+
+    pub(crate) fn set_flow(
+        &mut self,
+        ix: usize,
+        flow: gpui_kit::base::text::editor_host::FlowPosition,
+    ) {
+        let mut seen = 0usize;
+        for chunk in &mut self.chunks {
+            if ix < seen + chunk.units.len() {
+                chunk.units[ix - seen].flow = flow;
+                return;
+            }
+            seen += chunk.units.len();
+        }
+    }
+
+    /// Look up the global unit index covering `block_id` (own id or list-chunk item id).
+    pub(crate) fn unit_index(&self, block_id: BlockId) -> Option<usize> {
+        let &cid = self.unit_of_chunk.get(&block_id)?;
+        let pos = *self.chunk_pos.get(cid as usize)? as usize;
+        let chunk = self.chunks.get(pos)?;
+        let base: usize = self.chunks[..pos].iter().map(|c| c.units.len()).sum();
+        if let Some(local) = chunk.units.iter().position(|u| u.id == block_id) {
+            return Some(base + local);
+        }
+        // Covered item inside a chunked list unit.
+        for (local, unit) in chunk.units.iter().enumerate() {
+            if let Some((range, ids)) = &unit.items
+                && ids[range.clone()].contains(&block_id)
+            {
+                return Some(base + local);
+            }
+        }
+        None
+    }
+
+    /// Rebuild for `units` (each unit descriptor, covered block ids, and height).
+    pub(crate) fn rebuild_units(
+        &mut self,
+        revision: u64,
+        units: impl Iterator<Item = (UnitDesc, Pixels)>,
+    ) {
+        self.revision = Some(revision);
+        self.rebuilds += 1;
+        self.unit_of_chunk.clear();
+        self.chunk_pos.clear();
+        self.chunks.clear();
+        self.total_units = 0;
+
+        let (lower, _) = units.size_hint();
+        if lower > self.unit_of_chunk.capacity() {
+            self.unit_of_chunk.reserve(lower);
+        }
+
+        let mut cur_units = Vec::with_capacity(HEIGHT_CHUNK_TARGET);
+        let mut cur_heights = Vec::with_capacity(HEIGHT_CHUNK_TARGET);
+        let mut cur_sum = 0.0f32;
+        let mut cur_cid = 0u32;
+
+        for (desc, h) in units {
+            if cur_units.len() >= HEIGHT_CHUNK_TARGET {
+                let pos = self.chunks.len() as u32;
+                self.chunks.push(HeightChunk {
+                    id: cur_cid,
+                    sum: cur_sum,
+                    units: std::mem::replace(
+                        &mut cur_units,
+                        Vec::with_capacity(HEIGHT_CHUNK_TARGET),
+                    ),
+                    heights: std::mem::replace(
+                        &mut cur_heights,
+                        Vec::with_capacity(HEIGHT_CHUNK_TARGET),
+                    ),
+                });
+                self.chunk_pos.push(pos);
+                cur_cid = self.chunk_pos.len() as u32;
+                cur_sum = 0.0;
+            }
+            cur_sum += f32::from(h);
+            self.unit_of_chunk.insert(desc.id, cur_cid);
+            if let Some((range, ids)) = &desc.items {
+                for &block in &ids[range.clone()] {
+                    self.unit_of_chunk.insert(block, cur_cid);
+                }
+            }
+            cur_units.push(desc);
+            cur_heights.push(h);
+            self.total_units += 1;
+        }
+        if !cur_units.is_empty() {
+            let pos = self.chunks.len() as u32;
+            self.chunks.push(HeightChunk {
+                id: cur_cid,
+                sum: cur_sum,
+                units: cur_units,
+                heights: cur_heights,
+            });
+            self.chunk_pos.push(pos);
+        }
+    }
+
+    #[cfg(test)]
     pub(crate) fn rebuild<'a>(
         &mut self,
         revision: u64,
         units: impl Iterator<Item = (BlockId, &'a [BlockId], Pixels)>,
         heights: &FastMap<BlockId, Pixels>,
     ) {
-        self.revision = Some(revision);
-        self.rebuilds += 1;
-        self.unit_of.clear();
-        self.ids.clear();
-        self.heights.clear();
-        let (lower, _) = units.size_hint();
-        if lower > self.ids.capacity() {
-            self.ids.reserve(lower - self.ids.len());
-            self.heights.reserve(lower - self.heights.len());
-            self.unit_of.reserve(lower);
+        self.rebuild_units(
+            revision,
+            units.map(|(id, _covered, estimate)| {
+                let h = heights.get(&id).copied().unwrap_or(estimate);
+                (
+                    UnitDesc {
+                        id,
+                        block_id: id,
+                        node_ix: id.as_u64() as usize,
+                        items: None,
+                        flow: gpui_kit::base::text::editor_host::FlowPosition::from_prev(
+                            true, false, None, false,
+                        ),
+                    },
+                    h,
+                )
+            }),
+        );
+    }
+
+    /// Incrementally insert a single non-chunked unit at global index `at`.
+    pub(crate) fn insert_unit(&mut self, at: usize, desc: UnitDesc, height: Pixels) {
+        let id = desc.id;
+        self.total_units += 1;
+        if self.chunks.is_empty() {
+            let cid = self.alloc_chunk_id(0);
+            self.chunks.push(HeightChunk {
+                id: cid,
+                sum: f32::from(height),
+                units: vec![desc],
+                heights: vec![height],
+            });
+            self.unit_of_chunk.insert(id, cid);
+            return;
         }
-        for (ix, (id, covered, estimate)) in units.enumerate() {
-            self.ids.push(id);
-            self.heights
-                .push(heights.get(&id).copied().unwrap_or(estimate));
-            self.unit_of.insert(id, ix);
-            for block in covered {
-                self.unit_of.insert(*block, ix);
+        let mut seen = 0usize;
+        let mut c_ix = self.chunks.len() - 1;
+        let mut local = self.chunks[c_ix].units.len();
+        for (ix, chunk) in self.chunks.iter().enumerate() {
+            if at <= seen + chunk.units.len() {
+                c_ix = ix;
+                local = at - seen;
+                break;
+            }
+            seen += chunk.units.len();
+        }
+        let cid = self.chunks[c_ix].id;
+        self.chunks[c_ix].units.insert(local, desc);
+        self.chunks[c_ix].heights.insert(local, height);
+        self.chunks[c_ix].sum += f32::from(height);
+        self.unit_of_chunk.insert(id, cid);
+        self.maybe_split(c_ix);
+    }
+
+    /// Incrementally remove a single non-chunked unit at global index `at`.
+    pub(crate) fn remove_unit(&mut self, at: usize) -> Option<BlockId> {
+        let mut seen = 0usize;
+        let mut found = None;
+        for (ix, chunk) in self.chunks.iter().enumerate() {
+            if at < seen + chunk.units.len() {
+                found = Some((ix, at - seen));
+                break;
+            }
+            seen += chunk.units.len();
+        }
+        let (c_ix, local) = found?;
+        let removed_desc = self.chunks[c_ix].units.remove(local);
+        let removed_id = removed_desc.id;
+        let removed_h = self.chunks[c_ix].heights.remove(local);
+        self.chunks[c_ix].sum = (self.chunks[c_ix].sum - f32::from(removed_h)).max(0.0);
+        self.unit_of_chunk.remove(&removed_id);
+        self.total_units -= 1;
+        if self.chunks[c_ix].units.is_empty() {
+            let dead_id = self.chunks.remove(c_ix).id;
+            self.chunk_pos[dead_id as usize] = u32::MAX;
+            for (pos, ch) in self.chunks.iter().enumerate().skip(c_ix) {
+                self.chunk_pos[ch.id as usize] = pos as u32;
             }
         }
-        // O(n) Fenwick construction.
-        let n = self.heights.len();
-        self.tree = vec![0.; n + 1];
-        for i in 1..=n {
-            self.tree[i] += f32::from(self.heights[i - 1]);
-            let parent = i + (i.isolate_lowest_one());
-            if parent <= n {
-                let value = self.tree[i];
-                self.tree[parent] += value;
+        Some(removed_id)
+    }
+
+    fn alloc_chunk_id(&mut self, pos: usize) -> u32 {
+        let id = self.chunk_pos.len() as u32;
+        self.chunk_pos.push(pos as u32);
+        id
+    }
+
+    fn maybe_split(&mut self, c_ix: usize) {
+        if self.chunks[c_ix].units.len() <= HEIGHT_CHUNK_MAX {
+            return;
+        }
+        let mid = self.chunks[c_ix].units.len() / 2;
+        let right_units = self.chunks[c_ix].units.split_off(mid);
+        let right_heights = self.chunks[c_ix].heights.split_off(mid);
+        let right_sum: f32 = right_heights.iter().map(|&h| f32::from(h)).sum();
+        self.chunks[c_ix].sum = self.chunks[c_ix]
+            .heights
+            .iter()
+            .map(|&h| f32::from(h))
+            .sum();
+        let right_cid = self.alloc_chunk_id(c_ix + 1);
+        for desc in &right_units {
+            self.unit_of_chunk.insert(desc.id, right_cid);
+            if let Some((range, ids)) = &desc.items {
+                for &block in &ids[range.clone()] {
+                    self.unit_of_chunk.insert(block, right_cid);
+                }
             }
+        }
+        self.chunks.insert(
+            c_ix + 1,
+            HeightChunk {
+                id: right_cid,
+                sum: right_sum,
+                units: right_units,
+                heights: right_heights,
+            },
+        );
+        for (pos, ch) in self.chunks.iter().enumerate().skip(c_ix + 1) {
+            self.chunk_pos[ch.id as usize] = pos as u32;
         }
     }
 
     pub(crate) fn height(&self, ix: usize) -> Pixels {
-        self.heights[ix]
+        let mut seen = 0usize;
+        for chunk in &self.chunks {
+            if ix < seen + chunk.heights.len() {
+                return chunk.heights[ix - seen];
+            }
+            seen += chunk.heights.len();
+        }
+        px(0.)
     }
 
     /// Set the height of the unit whose id is `id`.
     pub(crate) fn set(&mut self, id: BlockId, height: Pixels) {
-        let Some(&ix) = self.unit_of.get(&id) else {
+        let Some(&cid) = self.unit_of_chunk.get(&id) else {
             return;
         };
-        if self.ids[ix] != id {
+        let Some(&pos) = self.chunk_pos.get(cid as usize) else {
             return;
-        }
-        let delta = f32::from(height) - f32::from(self.heights[ix]);
-        self.heights[ix] = height;
-        let mut i = ix + 1;
-        while i < self.tree.len() {
-            self.tree[i] += delta;
-            i += i.isolate_lowest_one();
-        }
+        };
+        let Some(chunk) = self.chunks.get_mut(pos as usize) else {
+            return;
+        };
+        let Some(local) = chunk.units.iter().position(|u| u.id == id) else {
+            return;
+        };
+        let delta = f32::from(height) - f32::from(chunk.heights[local]);
+        chunk.heights[local] = height;
+        chunk.sum += delta;
     }
 
     /// Sum of the heights of units `0..ix`.
     pub(crate) fn prefix(&self, ix: usize) -> Pixels {
-        let mut i = ix.min(self.len());
-        let mut sum = 0.;
-        while i > 0 {
-            sum += self.tree[i];
-            i -= i.isolate_lowest_one();
+        let target = ix.min(self.total_units);
+        let mut seen = 0usize;
+        let mut sum = 0.0f32;
+        for chunk in &self.chunks {
+            let len = chunk.heights.len();
+            if seen + len <= target {
+                sum += chunk.sum;
+                seen += len;
+                if seen == target {
+                    break;
+                }
+            } else {
+                for &h in &chunk.heights[..target - seen] {
+                    sum += f32::from(h);
+                }
+                break;
+            }
         }
         px(sum)
     }
@@ -388,20 +633,24 @@ impl HeightIndex {
     /// The unit containing editor-local `y`: the first `ix` whose bottom
     /// (`prefix(ix + 1)`) is past `y`; `len()` when `y` is past the end.
     pub(crate) fn find(&self, y: Pixels) -> usize {
-        let n = self.len();
-        let mut pos = 0;
         let mut rest = f32::from(y);
-        let mut step = n.checked_next_power_of_two().unwrap_or(0);
-        if step > n {
-            step /= 2;
-        }
-        while step > 0 {
-            let next = pos + step;
-            if next <= n && self.tree[next] <= rest {
-                pos = next;
-                rest -= self.tree[next];
+        let mut pos = 0usize;
+        for chunk in &self.chunks {
+            if chunk.sum <= rest {
+                rest -= chunk.sum;
+                pos += chunk.heights.len();
+            } else {
+                for &h in &chunk.heights {
+                    let hf = f32::from(h);
+                    if hf <= rest {
+                        rest -= hf;
+                        pos += 1;
+                    } else {
+                        return pos;
+                    }
+                }
+                return pos;
             }
-            step /= 2;
         }
         pos
     }
@@ -424,8 +673,6 @@ pub(crate) struct UnitDesc {
 #[derive(Default)]
 pub(crate) struct CullState {
     pub(crate) index: HeightIndex,
-    /// The cull units of `index`'s revision.
-    pub(crate) units: Vec<UnitDesc>,
     /// Top-level node count of that revision.
     pub(crate) node_count: usize,
     /// Top-to-next-top distance of each measured top-level block.
@@ -773,5 +1020,51 @@ mod tests {
         cull.measured = vec![(a, 0, px(0.), px(50.))];
         cull.finish_frame(editor, mask, false, Some(px(0.)), 1);
         assert_eq!(cull.heights[&a], px(60.));
+    }
+
+    #[test]
+    fn height_index_incremental_insert_remove_and_chunk_split() {
+        let mut index = HeightIndex::default();
+        let mut expected: Vec<(BlockId, f32)> = Vec::new();
+        let make_desc = |id: BlockId| UnitDesc {
+            id,
+            block_id: id,
+            node_ix: id.as_u64() as usize,
+            items: None,
+            flow: gpui_kit::base::text::editor_host::FlowPosition::from_prev(
+                true, false, None, false,
+            ),
+        };
+        // Insert 200 units (forcing multiple chunk splits past HEIGHT_CHUNK_MAX = 128).
+        for i in 0..200usize {
+            let id = BlockId::next();
+            let h = 20.0 + (i % 7) as f32 * 5.0;
+            let pos = if expected.is_empty() { 0 } else { i / 2 };
+            index.insert_unit(pos, make_desc(id), px(h));
+            expected.insert(pos, (id, h));
+        }
+        assert_eq!(index.len(), 200);
+        for (ix, &(id, h)) in expected.iter().enumerate() {
+            assert_eq!(index.unit_index(id), Some(ix));
+            assert_eq!(index.unit(ix).id, id);
+            assert!((f32::from(index.height(ix)) - h).abs() < 0.01);
+        }
+        // Remove 50 units from the middle and verify prefix/find match naive sums.
+        for _ in 0..50 {
+            let (removed_id, _) = expected.remove(40);
+            assert_eq!(index.remove_unit(40), Some(removed_id));
+            assert_eq!(index.unit_index(removed_id), None);
+        }
+        assert_eq!(index.len(), 150);
+        let naive = |ix: usize| expected[..ix].iter().map(|(_, h)| *h).sum::<f32>();
+        for ix in [0, 1, 39, 40, 75, 149, 150] {
+            assert!((f32::from(index.prefix(ix)) - naive(ix)).abs() < 0.01);
+        }
+        for y in [0.0, 25.0, 500.0, 2000.0, 99999.0] {
+            let want = (0..expected.len())
+                .find(|&ix| naive(ix + 1) > y)
+                .unwrap_or(expected.len());
+            assert_eq!(index.find(px(y)), want, "y = {y}");
+        }
     }
 }

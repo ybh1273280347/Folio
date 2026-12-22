@@ -1,25 +1,154 @@
 //! Host edits use editor-native positions, never canonical-Markdown offsets.
+use std::sync::{Arc, OnceLock};
+
 use gpui::SharedString;
+use ropey::Rope;
 
 use super::{BlockEditorModel, BlockId, BlockPosition, BlockSelection, CommandError, EditOrigin};
 
 /// Immutable snapshot of the authoritative Markdown at one revision.
+///
+/// Backed by a persistent copy-on-write [`Rope`] so publishing a snapshot on
+/// every keystroke is O(1) without flattening the full document to a contiguous
+/// `String`. Callers that need a `&SharedString` materialize it lazily once and
+/// share it across clones of this snapshot.
 #[derive(Clone, Debug)]
 pub struct SourceSnapshot {
     revision: u64,
-    text: SharedString,
+    rope: Rope,
+    materialized: Arc<OnceLock<SharedString>>,
     nonspace_chars: usize,
 }
 impl SourceSnapshot {
     pub fn revision(&self) -> u64 {
         self.revision
     }
+
     pub fn text(&self) -> &SharedString {
-        &self.text
+        self.materialized
+            .get_or_init(|| SharedString::from(self.rope.to_string()))
+    }
+
+    pub fn len_bytes(&self) -> usize {
+        self.rope.len_bytes()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.rope.len_bytes() == 0
     }
 
     pub fn nonspace_chars(&self) -> usize {
         self.nonspace_chars
+    }
+
+    /// Exact UTF-8 byte equality against a contiguous string without allocating
+    /// or materializing the snapshot. Rejects in O(1) whenever byte lengths differ.
+    pub fn eq_str(&self, other: &str) -> bool {
+        if self.rope.len_bytes() != other.len() {
+            return false;
+        }
+        if let Some(text) = self.materialized.get() {
+            return text.as_str() == other;
+        }
+        let mut rest = other.as_bytes();
+        for chunk in self.rope.chunks() {
+            let bytes = chunk.as_bytes();
+            if !rest.starts_with(bytes) {
+                return false;
+            }
+            rest = &rest[bytes.len()..];
+        }
+        rest.is_empty()
+    }
+
+    /// Exact UTF-8 byte equality against another snapshot without materializing
+    /// either side. Fast-paths shared snapshots and mismatched byte/char counts.
+    pub fn eq_snapshot(&self, other: &Self) -> bool {
+        if Arc::ptr_eq(&self.materialized, &other.materialized) {
+            return true;
+        }
+        if self.rope.len_bytes() != other.rope.len_bytes()
+            || self.nonspace_chars != other.nonspace_chars
+        {
+            return false;
+        }
+        if let (Some(a), Some(b)) = (self.materialized.get(), other.materialized.get()) {
+            return a == b;
+        }
+        let mut left = self.rope.chunks();
+        let mut right = other.rope.chunks();
+        let mut a: &[u8] = &[];
+        let mut b: &[u8] = &[];
+        loop {
+            while a.is_empty() {
+                match left.next() {
+                    Some(chunk) => a = chunk.as_bytes(),
+                    None => break,
+                }
+            }
+            while b.is_empty() {
+                match right.next() {
+                    Some(chunk) => b = chunk.as_bytes(),
+                    None => break,
+                }
+            }
+            if a.is_empty() && b.is_empty() {
+                return true;
+            }
+            if a.is_empty() || b.is_empty() {
+                return false;
+            }
+            let n = a.len().min(b.len());
+            if a[..n] != b[..n] {
+                return false;
+            }
+            a = &a[n..];
+            b = &b[n..];
+        }
+    }
+
+    /// Extract the YAML Front Matter body without flattening the document body.
+    /// Returns `None` in O(1) when the document does not start with `---`.
+    pub fn frontmatter_yaml(&self) -> Option<String> {
+        if let Some(text) = self.materialized.get() {
+            return crate::import::split_frontmatter(text).map(|header| header.yaml.to_owned());
+        }
+        let first_line = self.rope.line(0);
+        let mut prefix = String::new();
+        for chunk in first_line.chunks() {
+            prefix.push_str(chunk);
+        }
+        let rest = prefix.strip_prefix('\u{feff}').unwrap_or(&prefix);
+        if !rest.starts_with("---") || !rest.contains('\n') {
+            return None;
+        }
+        let first_trimmed = rest
+            .strip_suffix("\r\n")
+            .or_else(|| rest.strip_suffix('\n'))
+            .unwrap_or(rest)
+            .trim_end_matches([' ', '\t']);
+        if first_trimmed != "---" {
+            return None;
+        }
+        let total_lines = self.rope.len_lines();
+        for line_ix in 1..total_lines {
+            let line = self.rope.line(line_ix);
+            let start = prefix.len();
+            for chunk in line.chunks() {
+                prefix.push_str(chunk);
+            }
+            let line_str = &prefix[start..];
+            let trimmed = line_str
+                .strip_suffix("\r\n")
+                .or_else(|| line_str.strip_suffix('\n'))
+                .unwrap_or(line_str)
+                .trim_end_matches([' ', '\t']);
+            if trimmed == "---" || trimmed == "..." {
+                return crate::import::split_frontmatter(&prefix)
+                    .map(|header| header.yaml.to_owned());
+            }
+        }
+        None
     }
 }
 
@@ -61,7 +190,8 @@ impl BlockEditorModel {
         }
         let snapshot = SourceSnapshot {
             revision,
-            text: self.source.text().into(),
+            rope: self.source.rope(),
+            materialized: Arc::new(OnceLock::new()),
             nonspace_chars: self.source.nonspace_chars,
         };
         *self.source_cache.borrow_mut() = Some(snapshot.clone());

@@ -141,3 +141,33 @@ fn saved_replacement_becomes_the_shared_text_and_next_save_base() {
         .is_ok());
     assert_eq!(std::fs::read_to_string(path).unwrap(), "draft with mark");
 }
+
+#[test]
+fn rope_snapshot_updates_buffer_dirty_count_and_frontmatter_without_corruption() {
+    use markdown_editor::{BlockEditorModel, EditOrigin};
+    let raw = "---\ntitle: Demo\n---\n\n正文 [1]\n";
+    let mut buffer = DocumentBuffer::from_disk(DiskDocument {
+        text: raw.to_owned(),
+        revision: "r1".to_owned(),
+    });
+    let mut model = BlockEditorModel::from_markdown(raw, Default::default()).unwrap();
+    model.insert_text("甲", EditOrigin::Typing).unwrap();
+    let snap1 = model.source_snapshot();
+    assert!(buffer.set_snapshot(snap1.clone()));
+    assert!(buffer.is_dirty());
+    assert_eq!(buffer.char_count(), snap1.nonspace_chars());
+    assert_eq!(buffer.frontmatter_yaml().as_deref(), Some("title: Demo"));
+    assert!(!buffer.set_snapshot(snap1.clone()));
+
+    model.insert_text("乙", EditOrigin::Typing).unwrap();
+    let snap2 = model.source_snapshot();
+    assert!(buffer.set_snapshot(snap2.clone()));
+    assert_eq!(snap1.text().as_str(), "---\ntitle: Demo\n---\n\n甲正文 [1]\n");
+    assert_eq!(buffer.text(), "---\ntitle: Demo\n---\n\n甲乙正文 [1]\n");
+
+    assert!(model.undo());
+    let restored = model.source_snapshot();
+    assert!(buffer.set_snapshot(restored));
+    assert!(!buffer.is_dirty());
+    assert_eq!(buffer.text(), raw);
+}

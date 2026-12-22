@@ -667,9 +667,31 @@ impl Workspace {
         let text = text.into();
         let document = self.documents.open.get_mut(path).expect("editor owns an open document");
         let properties_changed = files::is_markdown(path)
-            && markdown_editor::split_frontmatter(document.buffer.text()).map(|header| header.yaml)
+            && document.buffer.frontmatter_yaml().as_deref()
                 != markdown_editor::split_frontmatter(&text).map(|header| header.yaml);
         if document.buffer.set_text(text) {
+            document.last_edit = Instant::now();
+            self.documents.source_changed(path);
+        }
+        if properties_changed {
+            self.mark_database_dirty(cx);
+        }
+    }
+
+    /// Zero-copy Markdown visual editor publish path: keeps the Rope snapshot
+    /// unmaterialized on keystrokes while synchronously updating dirty state,
+    /// frontmatter detection, and the shared draft.
+    pub(super) fn edit_document_snapshot(
+        &mut self,
+        path: &str,
+        snapshot: markdown_editor::SourceSnapshot,
+        cx: &mut Context<Self>,
+    ) {
+        let document = self.documents.open.get_mut(path).expect("editor owns an open document");
+        let properties_changed = files::is_markdown(path)
+            && document.buffer.frontmatter_yaml().as_deref()
+                != snapshot.frontmatter_yaml().as_deref();
+        if document.buffer.set_snapshot(snapshot) {
             document.last_edit = Instant::now();
             self.documents.source_changed(path);
         }
@@ -1669,6 +1691,12 @@ impl Workspace {
                     app.edit_document(&file, text.clone(), cx);
                     if let Some(peer) = app.documents.markdown_panes.get(&PaneKey::new(&file, peer_role)) {
                         peer.update(cx, |pane, cx| pane.sync(text, None, window, cx));
+                    }
+                }
+                MarkdownEvent::ChangeSnapshot(snapshot) => {
+                    app.edit_document_snapshot(&file, snapshot.clone(), cx);
+                    if let Some(peer) = app.documents.markdown_panes.get(&PaneKey::new(&file, peer_role)) {
+                        peer.update(cx, |pane, cx| pane.sync_snapshot(snapshot.clone(), window, cx));
                     }
                 }
                 MarkdownEvent::PickTags => {
