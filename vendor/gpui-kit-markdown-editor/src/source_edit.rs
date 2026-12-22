@@ -315,17 +315,48 @@ fn inline_edit(
         _ => 0,
     };
     let mut offsets = super::source::ProjectionOffsets::default();
-    let normalized = super::math::normalize_with_fence(raw, None, Some(&mut offsets));
+    let mut normalized = super::math::normalize_with_fence(raw, None, Some(&mut offsets));
+    let unit_end = normalized.len();
+    // Reference resolution is document-wide. Give the isolated parser the
+    // same definition labels, outside the editable coordinates of this unit.
+    if raw.contains('[') {
+        for &id in doc.children(doc.root) {
+            match doc.kind(id) {
+                Some(BlockKindData::Definition { .. }) => {
+                    normalized.to_mut().push_str("\n\n");
+                    normalized.to_mut().push_str(&serialize::block(doc, id));
+                }
+                Some(BlockKindData::FootnoteSection) if raw.contains("[^") => {
+                    for &note in doc.children(id) {
+                        if let Some(BlockKindData::Footnote { identifier }) = doc.kind(note) {
+                            normalized
+                                .to_mut()
+                                .push_str(&format!("\n\n[^{identifier}]:\n"));
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
     let mut opts = markdown::ParseOptions::gfm();
     opts.constructs.math_text = true;
     opts.constructs.math_flow = true;
     let tree = markdown::to_mdast(&normalized, &opts).expect("Markdown without MDX is infallible");
     let mut syntax = InlineMap::default();
-    syntax.collect(&tree, &normalized);
+    for node in tree.children()? {
+        if node.position()?.start.offset >= unit_end {
+            break;
+        }
+        syntax.collect(node, &normalized);
+    }
     for span in &mut syntax.segments {
         *span = offsets.original(span.clone());
     }
     for span in &mut syntax.hard_breaks {
+        *span = offsets.original(span.clone());
+    }
+    for span in &mut syntax.implicit_links {
         *span = offsets.original(span.clone());
     }
     for (body, outer) in &mut syntax.wrappers {
@@ -346,12 +377,20 @@ fn inline_edit(
     let mut segments = syntax.segments.iter().peekable();
     let mut target = Vec::new();
     for id in leaves {
-        let text = if id == block {
-            old.text()
+        let inline = if id == block {
+            Some(old)
         } else {
-            doc.leaf_text(id)?
+            doc.inline(id)
         };
+        let text = match inline {
+            Some(value) => value.text(),
+            None => doc.leaf_text(id)?,
+        };
+        let mut consumed = 0;
         for (index, ch) in text.char_indices() {
+            if index < consumed {
+                continue;
+            }
             let span = loop {
                 let segment = segments.peek()?;
                 if cursor >= segment.end {
@@ -360,6 +399,17 @@ fn inline_edit(
                 }
                 let start = cursor.max(segment.start);
                 let remaining = &raw[start..segment.end];
+                if remaining.starts_with("[^")
+                    && let Some((run, _, _)) = inline?.pieces().find(|(run, mark, _)| {
+                        run.start == index
+                            && mark.link.as_ref().is_some_and(|link| {
+                                link.url.starts_with(super::footnote::REFERENCE_URL_PREFIX)
+                            })
+                    })
+                {
+                    consumed = run.end;
+                    break start..segment.end;
+                }
                 if ch == '\n'
                     && syntax
                         .hard_breaks
@@ -470,8 +520,13 @@ fn inline_edit(
             serialize::inline_fragment(&content, edit.start == 0),
         ));
     }
+    let partial_delete = insert.is_empty()
+        && old.pieces().any(|(run, _, atom)| {
+            atom.is_none() && run.start <= range.start && range.end <= run.end && run != range
+        });
     if !range.is_empty()
         && !same_right
+        && !partial_delete
         && old
             .mark_after(range.start)
             .is_some_and(|m| *m != Default::default())
@@ -521,11 +576,25 @@ fn inline_edit(
     } else {
         serialize::inline_fragment(insert, edit.start == 0)
     };
+    // Editing a shortcut or collapsed label also changes its implicit key.
+    // Keep the old binding explicit only when the label actually changes.
+    for outer in syntax.implicit_links {
+        let link = &raw[outer.clone()];
+        let label = &link[1..link.len() - if link.ends_with("][]") { 3 } else { 1 }];
+        let end = outer.start + 1 + label.len();
+        if edit.start > outer.start && edit.end <= end && raw[edit.clone()] != value {
+            return Some((
+                edit.start..outer.end,
+                format!("{value}{}][{label}]", &raw[edit.end..end]),
+            ));
+        }
+    }
     Some((edit, value))
 }
 
 #[derive(Default)]
 struct InlineMap {
+    implicit_links: Vec<Range<usize>>,
     segments: Vec<Range<usize>>,
     hard_breaks: Vec<Range<usize>>,
     wrappers: Vec<(Range<usize>, Range<usize>)>,
@@ -535,6 +604,11 @@ impl InlineMap {
     fn collect(&mut self, node: &Node, raw: &str) {
         let Some(pos) = node.position() else { return };
         let span = pos.start.offset..pos.end.offset;
+        if let Node::LinkReference(link) = node
+            && !matches!(link.reference_kind, markdown::mdast::ReferenceKind::Full)
+        {
+            self.implicit_links.push(span.clone());
+        }
         match node {
             Node::Text(_) => self.segments.push(span),
             Node::Break(_) => {
@@ -543,6 +617,10 @@ impl InlineMap {
             }
             Node::Html(tag) if tag.value.to_ascii_lowercase().starts_with("<br") => {
                 self.hard_breaks.push(span.clone());
+                self.segments.push(span);
+            }
+            Node::FootnoteReference(_) => {
+                self.wrappers.push((span.clone(), span.clone()));
                 self.segments.push(span);
             }
             Node::Image(_) | Node::ImageReference(_) | Node::InlineMath(_) | Node::Math(_) => {

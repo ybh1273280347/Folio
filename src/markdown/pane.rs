@@ -6904,6 +6904,46 @@ mod tests {
     }
 
     #[test]
+    fn input_keeps_reference_links_and_footnotes_in_the_edited_paragraph() {
+        use markdown_editor::{BlockEditorModel, BlockPosition, BlockSelection, EditOrigin};
+        let raw = "正文 [^note] 和 [安装][ref]，__强调__ [1]\r\n\r\n[^note]: 脚注\r\n\r\n[ref]: https://example.org '说明'";
+        let mut model = BlockEditorModel::from_markdown(raw, Default::default()).unwrap();
+        let id = model.document().leaves().next().unwrap().id();
+        model.set_selection(BlockSelection::caret(BlockPosition::new(id, "正文 1 和 安装，".len()))).unwrap();
+        model.insert_text("新", EditOrigin::Typing).unwrap();
+        assert_eq!(model.source(), raw.replace("，", "，新"));
+        assert!(model.undo());
+        assert_eq!(model.source(), raw);
+    }
+
+    #[test]
+    fn shortening_a_collapsed_reference_keeps_its_original_key_on_reopen() {
+        use markdown_editor::{BlockEditorModel, BlockPosition, BlockSelection};
+        let raw = "见 [安装说明][]。\n\n[安装说明]: https://example.org";
+        let mut model = BlockEditorModel::from_markdown(raw, Default::default()).unwrap();
+        let id = model.document().leaves().next().unwrap().id();
+        let pos = "见 安装".len();
+        model.set_selection(BlockSelection::caret(BlockPosition::new(id, pos))).unwrap();
+        model.delete(false).unwrap();
+        assert_eq!(model.source(), "见 [安说明][安装说明]。\n\n[安装说明]: https://example.org");
+        let mut reopened = BlockEditorModel::from_markdown(&model.source(), Default::default()).unwrap();
+        let id = reopened.document().leaves().next().unwrap().id();
+        reopened.set_selection(BlockSelection::caret(BlockPosition::new(id, pos))).unwrap();
+        assert_eq!(reopened.active_marks().link_url().map(|url| url.as_str()), Some("https://example.org"));
+    }
+
+    #[test]
+    fn editing_reference_label_preserves_definition_binding() {
+        use markdown_editor::{BlockEditorModel, BlockPosition, BlockSelection, EditOrigin};
+        let raw = "__说明__ [安装][ref]\n\n[ref]: https://example.org";
+        let mut model = BlockEditorModel::from_markdown(raw, Default::default()).unwrap();
+        let id = model.document().leaves().next().unwrap().id();
+        model.set_selection(BlockSelection::caret(BlockPosition::new(id, "说明 安".len()))).unwrap();
+        model.insert_text("新", EditOrigin::Typing).unwrap();
+        assert_eq!(model.source(), "__说明__ [安新装][ref]\n\n[ref]: https://example.org");
+    }
+
+    #[test]
     fn editing_after_entities_and_duplicate_text_preserves_source_coordinates() {
         use markdown_editor::{BlockEditorModel, BlockPosition, BlockSelection, EditOrigin};
         let raw = "重复 &amp; __重复__ [1]\r\n\r\n> [!Tip]- 示例\r\n> [2]\r\n";
