@@ -6966,6 +6966,21 @@ mod tests {
     }
 
     #[test]
+    fn formatting_across_paragraphs_preserves_syntax_outside_the_selection() {
+        use markdown_editor::{BlockEditorModel, BlockPosition, BlockSelection, EditorCommand, MarkKind};
+        let raw = "__保留__ A\r\n\r\nB &amp; [1]";
+        let mut model = BlockEditorModel::from_markdown(raw, Default::default()).unwrap();
+        let first = model.document().leaves().next().unwrap().id();
+        let last = model.document().leaves().last().unwrap().id();
+        model.set_selection(BlockSelection::Text {
+            anchor: BlockPosition::new(first, "保留 ".len()),
+            head: BlockPosition::new(last, 1),
+        }).unwrap();
+        assert!(model.run(EditorCommand::ToggleMark(MarkKind::Italic)).unwrap());
+        assert_eq!(model.source(), "__保留__ *A*\r\n\r\n*B* &amp; [1]");
+    }
+
+    #[test]
     fn deletion_across_styles_keeps_balanced_markers_and_literal_brackets() {
         use markdown_editor::{BlockEditorModel, BlockPosition, BlockSelection};
         let raw = "[1] abc **def** 及 __保留__";

@@ -17,31 +17,129 @@ pub(super) fn plan(
     unit: BlockId,
     raw: &str,
 ) -> (Range<usize>, String) {
-    if let Some(Step::ReplaceText { block, .. }) = tx.steps.first()
-        && tx
-            .steps
-            .iter()
-            .all(|step| matches!(step, Step::ReplaceText { block: id, .. } if id == block))
-    {
-        let current = doc.inline(*block).unwrap();
-        let mut old = current.clone();
-        let mut first = current.len();
-        let mut tail = current.len();
-        for step in &tx.inverse {
-            let Step::ReplaceText { range, insert, .. } = step else {
-                unreachable!()
-            };
-            first = first.min(range.start);
-            tail = tail.min(old.len() - range.end);
-            old.replace(range.clone(), insert.clone());
+    // A command may touch several unrelated syntax units (e.g. formatting
+    // a multi-paragraph selection). Plan each one against its own source.
+    let belongs = |id| super::source::SourceDocument::unit(doc, id) == Some(unit);
+    let mut text_blocks = Vec::new();
+    let mut structure = false;
+    for step in &tx.steps {
+        match step {
+            Step::ReplaceText { block, .. } if belongs(*block) => {
+                if !text_blocks.contains(block) {
+                    text_blocks.push(*block);
+                }
+            }
+            Step::SetKind { block, .. } | Step::ReplacePlain { block, .. } if belongs(*block) => {
+                structure = true
+            }
+            Step::InsertBlocks { parent, .. } | Step::RemoveBlocks { parent, .. }
+                if belongs(*parent) =>
+            {
+                structure = true
+            }
+            _ => {}
         }
-        let insert = current.slice(first..current.len() - tail);
-        let range = first..old.len() - tail;
-        if let Some(edit) = inline_edit(doc, unit, raw, *block, &old, range, &insert) {
-            return edit;
+    }
+    if !structure && !text_blocks.is_empty() {
+        let mut edits = Vec::new();
+        for &block in &text_blocks {
+            let current = doc.inline(block).unwrap();
+            let mut old = current.clone();
+            let mut first = current.len();
+            let mut tail = current.len();
+            for step in &tx.inverse {
+                let Step::ReplaceText {
+                    block: edited,
+                    range,
+                    insert,
+                } = step
+                else {
+                    continue;
+                };
+                if *edited != block {
+                    continue;
+                }
+                first = first.min(range.start);
+                tail = tail.min(old.len() - range.end);
+                old.replace(range.clone(), insert.clone());
+            }
+            let insert = current.slice(first..current.len() - tail);
+            let range = first..old.len() - tail;
+            if let Some(edit) = inline_edit(doc, unit, raw, block, &old, range, &insert) {
+                edits.push(edit);
+            }
+        }
+        if edits.len() == text_blocks.len() {
+            if edits.len() == 1 {
+                return edits.pop().unwrap();
+            }
+            edits.sort_by_key(|(span, _)| span.start);
+            let first = edits[0].0.start;
+            let last = edits.last().unwrap().0.end;
+            let mut replacement = raw[first..last].to_owned();
+            for (span, value) in edits.into_iter().rev() {
+                replacement.replace_range(span.start - first..span.end - first, &value);
+            }
+            return (first..last, replacement);
         }
     }
     match (&tx.steps[..], &tx.inverse[..]) {
+        (
+            [
+                Step::SetKind {
+                    block,
+                    kind: BlockKindData::Heading { level },
+                },
+            ],
+            [
+                Step::SetKind {
+                    kind: BlockKindData::Paragraph,
+                    ..
+                },
+            ],
+        ) if *block == unit && !raw.contains(['\n', '\r']) => {
+            return (0..0, format!("{} ", "#".repeat(*level as usize)));
+        }
+        (
+            [
+                Step::SetKind {
+                    block,
+                    kind: BlockKindData::Paragraph,
+                },
+            ],
+            [
+                Step::SetKind {
+                    kind: BlockKindData::Heading { .. },
+                    ..
+                },
+            ],
+        ) if *block == unit && raw.starts_with('#') && !raw.trim_end().ends_with('#') => {
+            let rest = raw.trim_start_matches('#').trim_start_matches([' ', '\t']);
+            return (0..raw.len() - rest.len(), String::new());
+        }
+        (
+            [
+                Step::SetKind {
+                    block,
+                    kind: BlockKindData::CodeBlock { lang, meta },
+                },
+            ],
+            [
+                Step::SetKind {
+                    kind: BlockKindData::CodeBlock { .. },
+                    ..
+                },
+            ],
+        ) if *block == unit && raw.starts_with(['~', '`']) => {
+            let marker = raw.as_bytes()[0];
+            let start = raw.bytes().take_while(|b| *b == marker).count();
+            let mut info = lang.as_deref().unwrap_or_default().to_owned();
+            if let Some(meta) = meta {
+                info.push(' ');
+                info.push_str(meta);
+            }
+            return (start..raw.lines().next().unwrap().len(), info);
+        }
         (
             [
                 Step::SetKind {
@@ -262,7 +360,12 @@ fn inline_edit(
                 }
                 let start = cursor.max(segment.start);
                 let remaining = &raw[start..segment.end];
-                if ch == '\n' && syntax.hard_breaks.binary_search_by_key(&start, |s| s.start).is_ok() {
+                if ch == '\n'
+                    && syntax
+                        .hard_breaks
+                        .binary_search_by_key(&start, |s| s.start)
+                        .is_ok()
+                {
                     break start..segment.end;
                 }
                 if ch == super::inline::ATOM_CHAR {
