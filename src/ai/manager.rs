@@ -794,6 +794,11 @@ impl AiPane {
                     image: Arc::clone(image),
                 });
             }
+            AiPaneEvent::OpenTableLightbox { markdown } => {
+                cx.emit(AiPaneEvent::OpenTableLightbox {
+                    markdown: markdown.clone(),
+                });
+            }
         });
         let observe = cx.observe(&view, |_, _, cx| cx.notify());
         self.sessions.insert(identity, SessionTab { view, state, _subscriptions: [subscription, observe] });

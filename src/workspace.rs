@@ -404,6 +404,9 @@ impl Workspace {
             AiPaneEvent::OpenMermaidLightbox { tree, image } => {
                 app.open_svg_lightbox(tree.clone(), image.clone(), window, cx);
             }
+            AiPaneEvent::OpenTableLightbox { markdown } => {
+                app.open_table_lightbox(markdown.clone(), window, cx);
+            }
         })
         .detach();
         let tree = FileTree::new(window, cx);

@@ -26,6 +26,7 @@ pub const PREVIEW_FIRST_120_LINES: BiText = BiText::new("仅显示前 120 行预
 pub const ERR_RESOLVE_FILE_REF: BiText = BiText::new("无法解析文件引用", "Unable to resolve file reference");
 pub const COPY_CODE: BiText = BiText::new("复制代码", "Copy code");
 pub const COPY_TABLE: BiText = BiText::new("复制表格", "Copy table");
+pub const PREVIEW_TABLE: BiText = BiText::new("展开预览表格", "Expand table preview");
 pub const COPY_ANSWER: BiText = BiText::new("复制回答", "Copy response");
 pub const COPY_MESSAGE: BiText = BiText::new("复制消息", "Copy message");
 pub const EDIT_MESSAGE: BiText = BiText::new("重新编辑", "Edit message");

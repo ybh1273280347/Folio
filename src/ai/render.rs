@@ -636,6 +636,7 @@ impl ChatPane {
                 .with_reduced_motion_fade(Duration::from_millis(stream::REDUCED_MOTION_FADE_MS))
         });
         let chat = cx.entity().downgrade();
+        let chat_for_table = chat.clone();
         let mut tv = TextView::markdown(id, normalized)
             .selectable(true)
             .markdown_extensions(self.md_extensions.clone());
@@ -735,15 +736,69 @@ impl ChatPane {
                     })
                     .table_actions(move |table, _, _| {
                         let md = table.markdown.clone();
+                        let preview_md: SharedString = md.clone().into();
                         let span_start = table.span.as_ref().map(|s| s.start).unwrap_or(0);
-                        div().w_full().flex().justify_end().child(ai_copy_button(
-                            SharedString::from(format!(
-                                "ai-copy-table-{msg_idx}-{part_idx}-{span_start}"
-                            )),
-                            crate::i18n::ai::COPY_TABLE.get(),
-                            crate::i18n::common::COPIED.get(),
-                            md,
-                        ))
+                        let chat = chat_for_table.clone();
+                        let idle_fg = fg_alpha(palette.text, 0.55);
+                        let hover_fg = fg_alpha(palette.text, 0.85);
+                        let hover_bg = fg_alpha(palette.text, 0.06);
+                        let expand_btn = div()
+                            .id(SharedString::from(format!(
+                                "ai-preview-table-{msg_idx}-{part_idx}-{span_start}"
+                            )))
+                            .size(AI_COPY_BUTTON_SIZE)
+                            .rounded_full()
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .cursor_pointer()
+                            .text_color(idle_fg)
+                            .hover(move |s| s.bg(hover_bg).text_color(hover_fg))
+                            .child(
+                                crate::ui::icon(IconName::Maximize2)
+                                    .w(AI_COPY_ICON_SIZE)
+                                    .h(AI_COPY_ICON_SIZE),
+                            )
+                            .tooltip(|window, cx| {
+                                Tooltip::new(crate::i18n::ai::PREVIEW_TABLE.get()).build(window, cx)
+                            })
+                            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                            .on_click(move |_, _, cx| {
+                                let _ = chat.update(cx, |_, cx| {
+                                    cx.emit(AiPaneEvent::OpenTableLightbox {
+                                        markdown: preview_md.clone(),
+                                    });
+                                });
+                            });
+
+                        div()
+                            .w_full()
+                            .flex()
+                            .justify_end()
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap(px(2.))
+                                    .px(px(4.))
+                                    .py(px(2.))
+                                    .rounded_full()
+                                    .bg(crate::theme::color(palette.surface))
+                                    .border_1()
+                                    .border_color(crate::theme::color(palette.border))
+                                    .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                                        cx.stop_propagation()
+                                    })
+                                    .child(ai_copy_button(
+                                        SharedString::from(format!(
+                                            "ai-copy-table-{msg_idx}-{part_idx}-{span_start}"
+                                        )),
+                                        crate::i18n::ai::COPY_TABLE.get(),
+                                        crate::i18n::common::COPIED.get(),
+                                        md,
+                                    ))
+                                    .child(expand_btn),
+                            )
                     }),
             )
             .into_any_element()
