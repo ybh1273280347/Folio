@@ -201,17 +201,21 @@ impl StreamingMath {
             }
         }
         cache.open_fence = None;
-        cache.text = normalize_with_fence(&self.raw, Some(&mut cache.open_fence)).into_owned().into();
+        cache.text = normalize_with_fence(&self.raw, Some(&mut cache.open_fence), None).into_owned().into();
         cache.end = self.raw.len();
         cache.text.clone()
     }
 }
 
 pub(crate) fn normalize_math_cow(source: &str) -> Cow<'_, str> {
-    normalize_with_fence(source, None)
+    normalize_with_fence(source, None, None)
 }
 
-fn normalize_with_fence<'a>(source: &'a str, fence: Option<&mut Option<String>>) -> Cow<'a, str> {
+pub(crate) fn normalize_with_fence<'a>(
+    source: &'a str,
+    fence: Option<&mut Option<String>>,
+    mut offsets: Option<&mut super::source::ProjectionOffsets>,
+) -> Cow<'a, str> {
     // Only display fences (`$$`, `\[`, `\\[`), paren TeX (`\(`, `\\(`), or
     // double-escaped TeX commands inside `$...$` (`\\`) can ever be rewritten.
     // Plain `$x$` formulas without `\\` are identity under normalization.
@@ -274,6 +278,7 @@ fn normalize_with_fence<'a>(source: &'a str, fence: Option<&mut Option<String>>)
         if let Some((end, body, display)) = formula_at(source, cursor)
             .filter(|(end, _, _)| code.peek().is_none_or(|range| range.start >= *end))
         {
+            let start = result.len();
             if display {
                 let line_head = result
                     .rsplit_once('\n')
@@ -358,6 +363,9 @@ fn normalize_with_fence<'a>(source: &'a str, fence: Option<&mut Option<String>>)
                 result.push('$');
                 result.push_str(&body);
                 result.push('$');
+            }
+            if let Some(map) = offsets.as_deref_mut() {
+                map.record(start..result.len(), cursor..end);
             }
             cursor = end;
         } else {

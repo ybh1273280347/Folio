@@ -2244,7 +2244,7 @@ impl BlockEditorModel {
         mut find: impl FnMut(usize, ResolvedSelection) -> Option<T>,
     ) -> Option<T> {
         let doc = &self.doc;
-        let excerpt = super::import::parse_document(quote, doc.extensions.clone()).ok()?;
+        let (excerpt, _) = super::import::parse_document(quote, doc.extensions.clone()).ok()?;
         let [first, ..] = excerpt.leaves() else {
             return None;
         };

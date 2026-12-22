@@ -35,7 +35,7 @@ pub struct BlockEditorModel {
     pub(super) owner: u64,
     pub(super) selection_epoch: u64,
     pub(super) source_cache: RefCell<Option<super::SourceSnapshot>>,
-    pub(super) block_source_cache: RefCell<super::host::BlockSourceCache>,
+    pub(super) source: super::source::SourceDocument,
     pub(super) prefix_cache: RefCell<Option<super::host::PrefixSnapshot>>,
     pub(crate) selection: BlockSelection,
     /// Toolbar marks at a collapsed caret; cleared when the caret moves.
@@ -51,14 +51,14 @@ impl BlockEditorModel {
         extensions: MarkdownExtensions,
     ) -> Result<Self, SharedString> {
         let extensions = super::import::preserve_source_extensions(extensions);
-        let doc = parse_document(source, Arc::new(extensions))?;
+        let (doc, source) = parse_document(source, Arc::new(extensions))?;
         let selection = BlockSelection::caret(doc.first_body_caret());
         Ok(Self {
             doc,
             owner: NEXT_EDITOR_OWNER.fetch_add(1, Ordering::Relaxed),
             selection_epoch: 0,
             source_cache: RefCell::default(),
-            block_source_cache: RefCell::default(),
+            source,
             prefix_cache: RefCell::default(),
             selection,
             stored_marks: None,
@@ -76,12 +76,11 @@ impl BlockEditorModel {
         let revision = self.doc.revision;
         let structure_revision = self.doc.structure_revision;
         let frame_revision = self.doc.frame_revision;
-        self.doc = parse_document(source, self.doc.extensions.clone())?;
+        (self.doc, self.source) = parse_document(source, self.doc.extensions.clone())?;
         self.doc.revision = revision + 1;
         self.doc.structure_revision = structure_revision + 1;
         self.doc.frame_revision = frame_revision + 1;
         self.source_cache.borrow_mut().take();
-        self.block_source_cache.borrow_mut().clear();
         self.prefix_cache.borrow_mut().take();
         self.selection = BlockSelection::caret(self.doc.first_body_caret());
         self.stored_marks = None;
@@ -89,7 +88,7 @@ impl BlockEditorModel {
         Ok(())
     }
 
-    /// The document as canonical Markdown.
+    /// Current Markdown, including the original spelling of untouched syntax.
     pub fn source(&self) -> String {
         self.source_snapshot().text().to_string()
     }
@@ -646,6 +645,7 @@ impl BlockEditorModel {
             return None;
         }
         let touches_table = step_touches_table(&entry.inverse, &self.doc);
+        self.source = entry.source_before.clone();
         let spans = extract_step_spans(&entry.inverse, &self.doc);
         self.selection = self.valid_or_start(entry.selection_before.clone());
         self.stored_marks = None;
@@ -668,6 +668,7 @@ impl BlockEditorModel {
             return None;
         }
         let touches_table = step_touches_table(&entry.steps, &self.doc);
+        self.source = entry.source_after.clone();
         let spans = extract_step_spans(&entry.steps, &self.doc);
         self.selection = self.valid_or_start(entry.selection_after.clone());
         self.stored_marks = None;
@@ -719,7 +720,9 @@ impl BlockEditorModel {
         let mut tx = tx;
         tx.selection_after = after.clone();
         self.selection = after;
-        self.history.record(tx);
+        let source_before = self.source.clone();
+        self.source.commit(&self.doc, &tx);
+        self.history.record(tx, source_before, self.source.clone());
         Ok(changed)
     }
 

@@ -69,6 +69,8 @@ mod position;
 mod projection;
 mod selection;
 mod serialize;
+mod source;
+mod source_edit;
 mod slice;
 mod state;
 mod step;

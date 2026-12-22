@@ -158,7 +158,9 @@ impl MarkdownSource {
                 }
                 // `&` is only special when it starts a character reference.
                 '&' if !entity_like(rest) => escaped.push(ch),
-                '\\' | '`' | '*' | '_' | '[' | ']' | '<' | '>' | '~' | '$' | '&' | '|' => {
+                '[' if rest.starts_with('^') || rest.starts_with('!') => escaped.push_str("&#91;"),
+                ']' if rest.starts_with(['(', '[']) => escaped.push_str("&#93;"),
+                '\\' | '`' | '*' | '_' | '<' | '>' | '~' | '$' | '&' | '|' => {
                     escaped.push('\\');
                     escaped.push(ch);
                 }

@@ -134,10 +134,13 @@ pub fn split_frontmatter(source: &str) -> Option<FrontMatterSource<'_>> {
 pub(crate) fn parse_document(
     source: &str,
     extensions: Arc<MarkdownExtensions>,
-) -> Result<EditorDocument, SharedString> {
+) -> Result<(EditorDocument, super::source::SourceDocument), SharedString> {
+    let raw = source;
+    let mut ranges = super::source::ImportRanges::default();
     let frontmatter = split_frontmatter(source);
     let body_source = frontmatter.as_ref().map_or(source, |header| header.body);
-    let normalized = super::math::normalize_math_cow(body_source);
+    ranges.body = raw.len() - body_source.len();
+    let normalized = super::math::normalize_with_fence(body_source, None, Some(&mut ranges.math));
     let source = normalized.as_ref();
     // Parse once on the already-normalized source and reuse the AST for both
     // block import and footer-trivia span inspection.
@@ -163,6 +166,7 @@ pub(crate) fn parse_document(
                 BlockContent::Plain(header.yaml.to_owned()),
             ),
         );
+        ranges.blocks.insert(doc.children(root)[0], 0..ranges.body);
         attach_ix += 1;
     }
     let blocks = import_markdown_with_defs_parsed(
@@ -172,12 +176,23 @@ pub(crate) fn parse_document(
         &defs,
         Some(&footnotes),
         true,
+        &mut ranges,
     )?;
     let exterior_start = parsed
         .last()
         .and_then(BlockNode::span)
         .map_or(0, |span| span.end);
     // Drop the full intermediate BlockNode tree before populating EditorDocument.
+    let mut definitions = HashMap::new();
+    for node in &parsed {
+        if let BlockNode::Custom { node: custom, .. } = node
+            && let Some(def) = footnote::definition_source(custom.as_text())
+            && let Some(span) = node.span()
+        {
+            let pos = ranges.math.original(span.start..span.end);
+            definitions.entry(def.identifier).or_insert(ranges.body + pos.start..ranges.body + pos.end);
+        }
+    }
     drop(parsed);
     for block in blocks {
         doc.attach(root, attach_ix, block);
@@ -192,12 +207,16 @@ pub(crate) fn parse_document(
             Some(&footnotes),
             false,
         )?;
-        footnote_blocks.push(DetachedBlock::container(
+        let block = DetachedBlock::container(
             BlockKindData::Footnote {
                 identifier: definition.identifier.clone(),
             },
             children,
-        ));
+        );
+        if let Some(range) = definitions.remove(&definition.identifier) {
+            ranges.blocks.insert(block.id, range);
+        }
+        footnote_blocks.push(block);
     }
     if !footnote_blocks.is_empty() {
         doc.attach(
@@ -266,7 +285,29 @@ pub(crate) fn parse_document(
         inline.push(InlineText::plain(tail, TextMark::default()));
     }
     doc.revision = 0;
-    Ok(doc)
+    let mut spans = Vec::new();
+    for &id in doc.children(root) {
+        let ids = if matches!(doc.kind(id), Some(BlockKindData::FootnoteSection)) {
+            doc.children(id)
+        } else {
+            std::slice::from_ref(&id)
+        };
+        for &block in ids {
+            let mut range = ranges.blocks.remove(&block).unwrap_or(raw.len()..raw.len());
+            if !matches!(doc.kind(block), Some(BlockKindData::FrontMatter { .. })) {
+                range.end = range.start + raw[range.clone()].trim_end_matches(['\r', '\n']).len();
+            }
+            spans.push((block, range));
+        }
+    }
+    spans.sort_by_key(|(_, range)| range.start);
+    let mut end = 0;
+    for (_, range) in &mut spans {
+        range.start = range.start.max(end);
+        range.end = range.end.max(range.start);
+        end = range.end;
+    }
+    Ok((doc, super::source::SourceDocument::new(ropey::Rope::from_str(raw), spans)))
 }
 
 #[derive(Clone, Copy)]
@@ -718,6 +759,7 @@ fn import_markdown_with_defs(
         inherited,
         footnotes,
         allow_columns,
+        &mut Default::default(),
     )
 }
 
@@ -728,6 +770,7 @@ fn import_markdown_with_defs_parsed(
     inherited: &Defs,
     footnotes: Option<&FootnoteContext>,
     allow_columns: bool,
+    offsets: &mut super::source::ImportRanges,
 ) -> Result<Vec<DetachedBlock>, SharedString> {
     let mut defs = inherited.clone();
     collect_definitions(original, &mut defs);
@@ -778,6 +821,7 @@ fn import_markdown_with_defs_parsed(
                     id += 1;
                 };
                 out.push_str(&source[cursor..col_range.start]);
+                offsets.columns.record(out.len()..out.len() + marker.len(), col_range.start..col_range.end);
                 out.push_str(&marker);
                 placeholders.insert(marker, block);
                 cursor = col_range.end;
@@ -822,6 +866,7 @@ fn import_markdown_with_defs_parsed(
     if ranges.is_empty() && placeholders.is_empty() {
         let mut blocks = Vec::new();
         for node in original {
+            let start = blocks.len();
             import_block_with_folds(
                 node,
                 &defs,
@@ -831,6 +876,11 @@ fn import_markdown_with_defs_parsed(
                 Some(&extensions),
                 footnotes,
             );
+            if let Some(span) = node.span() {
+                for block in &blocks[start..] {
+                    offsets.record(block.id, span.start..span.end);
+                }
+            }
         }
         return Ok(blocks);
     }
@@ -889,6 +939,7 @@ fn import_markdown_with_defs_parsed(
                 id += 1;
             };
             transformed.push_str(&source[cursor..detail.start]);
+            offsets.details.record(transformed.len()..transformed.len() + marker.len(), detail.start..detail.end);
             transformed.push_str(&marker);
             placeholders.insert(marker, block);
             cursor = detail.end;
@@ -901,6 +952,7 @@ fn import_markdown_with_defs_parsed(
     collect_definitions(&parsed, &mut defs);
     let mut blocks = Vec::new();
     for node in &parsed {
+        let start = blocks.len();
         import_block_with_folds(
             node,
             &defs,
@@ -910,6 +962,11 @@ fn import_markdown_with_defs_parsed(
             Some(&extensions),
             footnotes,
         );
+        if let Some(span) = node.span() {
+            for block in &blocks[start..] {
+                offsets.record(block.id, span.start..span.end);
+            }
+        }
     }
     Ok(blocks)
 }

@@ -6994,10 +6994,7 @@ mod tests {
 
         let source = "正文 [^long] 后有 [^short]，再次引用 [^long]。\n\n[^short]: short\n\n[^long]: first\n\n    second";
         let editor = BlockEditorModel::from_markdown(source, MarkdownExtensions::default()).unwrap();
-        assert_eq!(
-            editor.source(),
-            "正文 [^long] 后有 [^short]，再次引用 [^long]。\n\n[^long]: first\n\n    second\n\n[^short]: short"
-        );
+        assert_eq!(editor.source(), source);
 
         let body = editor.document().leaves().next().unwrap();
         assert_eq!(body.text(), Some("正文 1 后有 2，再次引用 1。"));
@@ -7169,7 +7166,7 @@ mod tests {
             MarkdownExtensions::default(),
         )
         .unwrap();
-        assert_eq!(named.source(), r##"<span style="color: #ef4444">x</span>"##);
+        assert_eq!(named.source(), r##"<span style="color: red">x</span>"##);
 
         let mut editable =
             BlockEditorModel::from_markdown("hello world", MarkdownExtensions::default()).unwrap();

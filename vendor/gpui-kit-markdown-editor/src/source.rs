@@ -1,0 +1,260 @@
+//! Source coordinates are UTF-8 byte offsets. Parser transforms never own file bytes.
+use super::id::{BlockId, FastMap};
+use super::{
+    document::EditorDocument, kind::BlockKindData, serialize, step::Step, transaction::Transaction,
+};
+use ropey::Rope;
+use std::{ops::Range, sync::Arc};
+
+#[derive(Default)]
+pub(crate) struct ProjectionOffsets(Vec<(Range<usize>, Range<usize>)>);
+
+impl ProjectionOffsets {
+    pub fn record(&mut self, projected: Range<usize>, raw: Range<usize>) {
+        self.0.push((projected, raw));
+    }
+
+    pub fn original(&self, range: Range<usize>) -> Range<usize> {
+        let offset = |at, end| {
+            let i = self.0.partition_point(|(view, _)| view.start < at);
+            if i == 0 {
+                return at;
+            }
+            let (view, raw) = &self.0[i - 1];
+            if at >= view.end {
+                raw.end + (at - view.end)
+            } else if end {
+                raw.end
+            } else {
+                raw.start
+            }
+        };
+        offset(range.start, false)..offset(range.end, true)
+    }
+}
+
+#[derive(Default)]
+pub(crate) struct ImportRanges {
+    pub math: ProjectionOffsets,
+    pub columns: ProjectionOffsets,
+    pub details: ProjectionOffsets,
+    pub body: usize,
+    pub blocks: FastMap<BlockId, Range<usize>>,
+}
+
+impl ImportRanges {
+    pub fn record(&mut self, id: BlockId, range: Range<usize>) {
+        let raw = self
+            .math
+            .original(self.columns.original(self.details.original(range)));
+        self.blocks
+            .insert(id, self.body + raw.start..self.body + raw.end);
+    }
+}
+
+/// Persistent prefix lengths. Typing changes one path, even when it shifts
+/// every following block. History shares the rest with the live revision.
+#[derive(Clone, Debug)]
+struct Lengths {
+    bytes: usize,
+    children: Option<Arc<[Lengths; 2]>>,
+}
+
+impl Lengths {
+    fn build(lengths: &[usize]) -> Self {
+        let children = (lengths.len() > 1).then(|| {
+            let (left, right) = lengths.split_at(lengths.len() / 2);
+            Arc::new([Self::build(left), Self::build(right)])
+        });
+        Self {
+            bytes: lengths.iter().sum(),
+            children,
+        }
+    }
+
+    fn prefix(&self, count: usize, index: usize) -> usize {
+        if index == 0 {
+            return 0;
+        }
+        if index == count {
+            return self.bytes;
+        }
+        let [left, right] = self.children.as_deref().unwrap();
+        let mid = count / 2;
+        if index <= mid {
+            left.prefix(mid, index)
+        } else {
+            left.bytes + right.prefix(count - mid, index - mid)
+        }
+    }
+
+    fn resize(&mut self, count: usize, index: usize, delta: isize) {
+        self.bytes = self.bytes.checked_add_signed(delta).unwrap();
+        if let Some(children) = &mut self.children {
+            let [left, right] = Arc::make_mut(children);
+            let mid = count / 2;
+            if index < mid {
+                left.resize(mid, index, delta);
+            } else {
+                right.resize(count - mid, index - mid, delta);
+            }
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
+pub(crate) struct SourceDocument {
+    text: Rope,
+    // Each entry owns the preceding gap separately from the editable syntax.
+    index: Arc<FastMap<BlockId, (usize, usize)>>,
+    lengths: Lengths,
+}
+
+impl SourceDocument {
+    fn unit(doc: &EditorDocument, mut id: BlockId) -> Option<BlockId> {
+        while let Some(parent) = doc.parent(id) {
+            if parent == doc.root
+                || matches!(doc.kind(parent), Some(BlockKindData::FootnoteSection))
+            {
+                return Some(id);
+            }
+            id = parent;
+        }
+        None
+    }
+
+    pub fn commit(&mut self, doc: &EditorDocument, tx: &Transaction) {
+        let mut changed = Vec::new();
+        let mut reorder = false;
+        for step in &tx.steps {
+            let id = match step {
+                Step::ReplaceText { block, .. }
+                | Step::ReplacePlain { block, .. }
+                | Step::SetKind { block, .. } => *block,
+                Step::InsertBlocks { parent, .. } | Step::RemoveBlocks { parent, .. } => {
+                    if *parent == doc.root
+                        || matches!(doc.kind(*parent), Some(BlockKindData::FootnoteSection))
+                    {
+                        reorder = true;
+                        continue;
+                    }
+                    *parent
+                }
+            };
+            if let Some(unit) = Self::unit(doc, id)
+                && self.index.contains_key(&unit)
+                && !changed.contains(&unit)
+            {
+                changed.push(unit);
+            }
+        }
+        for id in changed {
+            let range = self.range(id);
+            let original = self.text.byte_slice(range.clone()).to_string();
+            let (edit, value) = super::source_edit::plan(doc, tx, id, &original);
+            self.replace(id, range.start + edit.start..range.start + edit.end, &value);
+        }
+        if reorder {
+            self.reorder(doc);
+        }
+    }
+
+    fn reorder(&mut self, doc: &EditorDocument) {
+        let mut units = Vec::new();
+        for &id in doc.children(doc.root) {
+            if matches!(doc.kind(id), Some(BlockKindData::FootnoteSection)) {
+                let mut notes = doc.children(id).to_vec();
+                notes.sort_by_key(|id| self.index.get(id).map_or(usize::MAX, |entry| entry.0));
+                units.extend(notes);
+            } else {
+                units.push(id);
+            }
+        }
+        let mut text = Rope::new();
+        let mut ranges = Vec::with_capacity(units.len());
+        let mut previous = None;
+        let mut by_index = vec![None; self.index.len()];
+        for (&id, &(ix, _)) in self.index.iter() {
+            by_index[ix] = Some(id);
+        }
+        let end = self.lengths.bytes;
+        let crlf = self
+            .text
+            .get_line(0)
+            .is_some_and(|line| line.to_string().ends_with("\r\n"));
+        let separator = if crlf { "\r\n\r\n" } else { "\n\n" };
+        for (ix, id) in units.into_iter().enumerate() {
+            let existing = self.index.get(&id).copied();
+            let gap = if ix == 0 {
+                by_index.first().copied().flatten()
+            } else {
+                existing.and_then(|(i, _)| (i > 0 && previous == by_index[i - 1]).then_some(id))
+            };
+            if let Some(block) = gap {
+                let start = self.range(block).start;
+                text.append(
+                    self.text
+                        .byte_slice(start - self.index[&block].1..start)
+                        .into(),
+                );
+            } else if let Some(prev) = previous {
+                let sep = match doc.kind(prev) {
+                    Some(BlockKindData::FrontMatter { closing, .. }) => {
+                        serialize::frontmatter_body_separator(closing)
+                    }
+                    _ => separator,
+                };
+                text.insert(text.len_chars(), sep);
+            }
+            let start = text.len_bytes();
+            if existing.is_some() {
+                text.append(self.text.byte_slice(self.range(id)).into());
+            } else {
+                let fragment = serialize::block(doc, id);
+                text.insert(text.len_chars(), &fragment);
+            }
+            ranges.push((id, start..text.len_bytes()));
+            previous = Some(id);
+        }
+        text.append(self.text.byte_slice(end..).into());
+        *self = Self::new(text, ranges);
+    }
+
+    pub fn new(text: Rope, ranges: Vec<(BlockId, Range<usize>)>) -> Self {
+        let mut index = FastMap::default();
+        let mut lengths = Vec::with_capacity(ranges.len());
+        let mut end = 0;
+        for (id, range) in ranges {
+            index.insert(id, (lengths.len(), range.start - end));
+            lengths.push(range.end - end);
+            end = range.end;
+        }
+        Self {
+            text,
+            index: Arc::new(index),
+            lengths: Lengths::build(&lengths),
+        }
+    }
+
+    pub fn text(&self) -> String {
+        self.text.to_string()
+    }
+
+    fn range(&self, id: BlockId) -> Range<usize> {
+        let (ix, gap) = self.index[&id];
+        self.lengths.prefix(self.index.len(), ix) + gap
+            ..self.lengths.prefix(self.index.len(), ix + 1)
+    }
+
+    fn replace(&mut self, id: BlockId, range: Range<usize>, insert: &str) {
+        let start = self.text.byte_to_char(range.start);
+        let end = self.text.byte_to_char(range.end);
+        self.text.remove(start..end);
+        self.text.insert(start, insert);
+        self.lengths.resize(
+            self.index.len(),
+            self.index[&id].0,
+            insert.len() as isize - range.len() as isize,
+        );
+    }
+}

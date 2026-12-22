@@ -32,6 +32,8 @@ impl From<EditOrigin> for EditIntent {
 
 #[derive(Debug)]
 pub(crate) struct UndoEntry {
+    pub(crate) source_before: super::source::SourceDocument,
+    pub(crate) source_after: super::source::SourceDocument,
     intent: EditIntent,
     /// Forward steps, in application order (for redo).
     pub(crate) steps: Vec<Step>,
@@ -42,7 +44,8 @@ pub(crate) struct UndoEntry {
 }
 
 impl UndoEntry {
-    fn absorb(&mut self, tx: Transaction) {
+    fn absorb(&mut self, tx: Transaction, after: super::source::SourceDocument) {
+        self.source_after = after;
         self.steps.extend(tx.steps);
         let mut inverse = tx.inverse;
         inverse.append(&mut self.inverse);
@@ -64,7 +67,7 @@ pub(crate) struct BlockUndoManager {
 }
 
 impl BlockUndoManager {
-    pub(crate) fn record(&mut self, tx: Transaction) {
+    pub(crate) fn record(&mut self, tx: Transaction, before: super::source::SourceDocument, after: super::source::SourceDocument) {
         if tx.is_empty() {
             self.break_coalescing();
             return;
@@ -72,8 +75,8 @@ impl BlockUndoManager {
         let intent = EditIntent::from(tx.origin);
         if self.depth > 0 {
             match &mut self.pending {
-                Some(pending) => pending.absorb(tx),
-                None => self.pending = Some(Self::entry(tx, EditIntent::Atomic)),
+                Some(pending) => pending.absorb(tx, after),
+                None => self.pending = Some(Self::entry(tx, EditIntent::Atomic, before, after)),
             }
             return;
         }
@@ -82,10 +85,10 @@ impl BlockUndoManager {
             Some(last)
                 if !self.boundary && intent != EditIntent::Atomic && last.intent == intent =>
             {
-                last.absorb(tx)
+                last.absorb(tx, after)
             }
             _ => {
-                self.undo.push(Self::entry(tx, intent));
+                self.undo.push(Self::entry(tx, intent, before, after));
                 if self.undo.len() > MAX_UNDO_ENTRIES {
                     self.undo.remove(0);
                 }
@@ -94,8 +97,10 @@ impl BlockUndoManager {
         self.boundary = intent == EditIntent::Atomic;
     }
 
-    fn entry(tx: Transaction, intent: EditIntent) -> UndoEntry {
+    fn entry(tx: Transaction, intent: EditIntent, source_before: super::source::SourceDocument, source_after: super::source::SourceDocument) -> UndoEntry {
         UndoEntry {
+            source_before,
+            source_after,
             intent,
             steps: tx.steps,
             inverse: tx.inverse,
