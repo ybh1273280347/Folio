@@ -352,6 +352,10 @@ pub enum BlockEditorEvent {
         alt: Option<SharedString>,
         title: Option<SharedString>,
     },
+    /// Click on a Markdown table's expand/preview action button.
+    TablePreviewRequested {
+        markdown: SharedString,
+    },
     Focus,
     Blur,
     /// Enter requested submission; emitted only outside IME composition. The
