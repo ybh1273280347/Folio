@@ -44,6 +44,49 @@ pub(super) fn plan(
     match (&tx.steps[..], &tx.inverse[..]) {
         (
             [
+                Step::SetKind {
+                    block,
+                    kind: BlockKindData::ListItem { checked, .. },
+                },
+            ],
+            [
+                Step::SetKind {
+                    kind:
+                        BlockKindData::ListItem {
+                            checked: previous, ..
+                        },
+                    ..
+                },
+            ],
+        ) if doc.parent(*block) == Some(unit) => {
+            let (_, ix) = doc.index_in_parent(*block).unwrap();
+            let root = markdown::to_mdast(raw, &markdown::ParseOptions::gfm()).expect("GFM");
+            if let Some(Node::List(list)) = root.children().and_then(|items| items.first())
+                && let Some(pos) = list.children.get(ix).and_then(Node::position)
+            {
+                let line = &raw[pos.start.offset..pos.end.offset];
+                let rest = line
+                    .trim_start_matches(|c: char| c.is_ascii_digit())
+                    .strip_prefix(['-', '+', '*', '.', ')'])
+                    .unwrap()
+                    .trim_start_matches([' ', '\t']);
+                let at = pos.end.offset - rest.len();
+                match (previous, checked) {
+                    (Some(_), Some(value)) if rest.starts_with('[') => {
+                        return (at + 1..at + 2, if *value { "x" } else { " " }.into());
+                    }
+                    (Some(_), None) if rest.starts_with('[') => {
+                        return (at..at + rest.len().min(4), String::new());
+                    }
+                    (None, Some(value)) => {
+                        return (at..at, if *value { "[x] " } else { "[ ] " }.into());
+                    }
+                    _ => {}
+                }
+            }
+        }
+        (
+            [
                 Step::ReplacePlain {
                     block,
                     range,
@@ -92,6 +135,29 @@ pub(super) fn plan(
     (0..raw.len(), serialize::block(doc, unit))
 }
 
+pub(super) fn split_offset(
+    doc: &EditorDocument,
+    id: BlockId,
+    raw: &str,
+    right: &InlineText,
+) -> Option<usize> {
+    let mut old = doc.inline(id)?.clone();
+    let at = old.len();
+    if at == 0 {
+        return Some(0);
+    }
+    if old.mark_before(at) == right.mark_after(0)
+        && right
+            .mark_after(0)
+            .is_some_and(|m| *m != Default::default())
+    {
+        return None;
+    }
+    old.push(right.clone());
+    let (point, _) = inline_edit(doc, id, raw, id, &old, at..at, &InlineText::new())?;
+    Some(point.start)
+}
+
 fn inline_edit(
     doc: &EditorDocument,
     unit: BlockId,
@@ -117,6 +183,31 @@ fn inline_edit(
         ));
     }
     let kind = doc.kind(unit)?;
+    if let BlockKindData::Table { .. } = kind {
+        let (row, column) = doc.index_in_parent(block)?;
+        let (_, row_index) = doc.index_in_parent(row)?;
+        let line_index = row_index + usize::from(row_index > 0);
+        let mut lines = raw.split_inclusive('\n');
+        let start = lines.by_ref().take(line_index).map(str::len).sum::<usize>();
+        let line = lines.next()?;
+        let mut pipes = line
+            .match_indices('|')
+            .filter(|(i, _)| line[..*i].bytes().rev().take_while(|b| *b == b'\\').count() % 2 == 0)
+            .map(|(i, _)| i);
+        let mut from = if line.trim_start().starts_with('|') {
+            pipes.next()? + 1
+        } else {
+            0
+        };
+        for _ in 0..column {
+            from = pipes.next()? + 1;
+        }
+        let cell = &line[from..pipes.next().unwrap_or(line.len())];
+        let offset = start + from + cell.len() - cell.trim_start().len();
+        let body = cell.trim();
+        let (span, value) = inline_edit(doc, block, body, block, old, range, insert)?;
+        return Some((offset + span.start..offset + span.end, value));
+    }
     let skip = match kind {
         BlockKindData::Alert { .. } => raw.find(']')? + 1,
         BlockKindData::Fold {

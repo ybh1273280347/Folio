@@ -6997,6 +6997,42 @@ mod tests {
     }
 
     #[test]
+    fn splitting_and_moving_a_paragraph_preserves_raw_emphasis_and_crlf() {
+        use markdown_editor::{BlockEditorModel, BlockPosition, BlockSelection, EditorCommand};
+        let raw = "前文__后文__ [1]\r\n\r\n末段";
+        let mut model = BlockEditorModel::from_markdown(raw, Default::default()).unwrap();
+        let id = model.document().leaves().next().unwrap().id();
+        model.set_selection(BlockSelection::caret(BlockPosition::new(id, "前文".len()))).unwrap();
+        model.split_block().unwrap();
+        assert_eq!(model.source(), "前文\r\n\r\n__后文__ [1]\r\n\r\n末段");
+        assert!(model.run(EditorCommand::MoveBlocks { down: true }).unwrap());
+        assert_eq!(model.source(), "前文\r\n\r\n末段\r\n\r\n__后文__ [1]");
+        assert!(model.undo());
+        assert!(model.undo());
+        assert_eq!(model.source(), raw);
+    }
+
+    #[test]
+    fn editing_a_cell_preserves_neighboring_whitespace_and_alignment() {
+        use markdown_editor::{BlockEditorModel, BlockPosition, BlockSelection, EditOrigin};
+        let raw = "| 左侧 | 右侧 |\n| :---- | -----: |\n| [1]  |   123  |";
+        let mut model = BlockEditorModel::from_markdown(raw, Default::default()).unwrap();
+        let id = model.document().leaves().last().unwrap().id();
+        model.set_selection(BlockSelection::caret(BlockPosition::new(id, 1))).unwrap();
+        model.insert_text("0", EditOrigin::Typing).unwrap();
+        assert_eq!(model.source(), raw.replace("123", "1023"));
+    }
+
+    #[test]
+    fn checking_a_task_retains_the_original_list_and_neighbors() {
+        use markdown_editor::{BlockEditorModel, EditorCommand};
+        let raw = "* [ ] 原文 [1]\n* __保留__";
+        let mut model = BlockEditorModel::from_markdown(raw, Default::default()).unwrap();
+        assert!(model.run(EditorCommand::SetTaskChecked(true)).unwrap());
+        assert_eq!(model.source(), "* [x] 原文 [1]\n* __保留__");
+    }
+
+    #[test]
     fn scripts_round_trip_through_the_editor_model() {
         use super::{BlockEditorModel, MarkdownExtensions};
         use gpui_kit::base::text::editor_host::{BlockNode, TextScript, parse_markdown};

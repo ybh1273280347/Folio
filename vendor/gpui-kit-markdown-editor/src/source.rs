@@ -148,18 +148,40 @@ impl SourceDocument {
                 changed.push(unit);
             }
         }
+        let mut split_tail = None;
         for id in changed {
             let range = self.range(id);
             let original = self.text.byte_slice(range.clone()).to_string();
+            if let [
+                Step::ReplaceText {
+                    block,
+                    range: cut,
+                    insert,
+                },
+                Step::InsertBlocks { parent, blocks, .. },
+            ] = tx.steps.as_slice()
+                && *parent == doc.root
+                && *block == id
+                && insert.is_empty()
+                && let [tail] = blocks.as_slice()
+                && matches!(doc.kind(id), Some(BlockKindData::Paragraph))
+                && let Some(right) = doc.inline(tail.id)
+                && right.len() == cut.len()
+                && let Some(offset) = super::source_edit::split_offset(doc, id, &original, right)
+            {
+                split_tail = Some((tail.id, original[offset..].to_owned()));
+                self.replace(id, range.start + offset..range.end, "");
+                continue;
+            }
             let (edit, value) = super::source_edit::plan(doc, tx, id, &original);
             self.replace(id, range.start + edit.start..range.start + edit.end, &value);
         }
         if reorder {
-            self.reorder(doc);
+            self.reorder(doc, split_tail);
         }
     }
 
-    fn reorder(&mut self, doc: &EditorDocument) {
+    fn reorder(&mut self, doc: &EditorDocument, split_tail: Option<(BlockId, String)>) {
         let mut units = Vec::new();
         for &id in doc.children(doc.root) {
             if matches!(doc.kind(id), Some(BlockKindData::FootnoteSection)) {
@@ -169,6 +191,29 @@ impl SourceDocument {
             } else {
                 units.push(id);
             }
+        }
+        // Definitions are displayed in reference order but retain their file positions.
+        let mut notes = Vec::new();
+        units.retain(|&id| {
+            if matches!(doc.kind(id), Some(BlockKindData::Footnote { .. }))
+                && self.index.contains_key(&id)
+            {
+                notes.push(id);
+                false
+            } else {
+                true
+            }
+        });
+        for id in notes {
+            let pos = units
+                .iter()
+                .position(|unit| {
+                    self.index
+                        .get(unit)
+                        .is_some_and(|v| v.0 > self.index[&id].0)
+                })
+                .unwrap_or(units.len());
+            units.insert(pos, id);
         }
         let mut text = Rope::new();
         let mut ranges = Vec::with_capacity(units.len());
@@ -209,6 +254,8 @@ impl SourceDocument {
             let start = text.len_bytes();
             if existing.is_some() {
                 text.append(self.text.byte_slice(self.range(id)).into());
+            } else if let Some((_, tail)) = split_tail.as_ref().filter(|(key, _)| *key == id) {
+                text.insert(text.len_chars(), tail);
             } else {
                 let fragment = serialize::block(doc, id);
                 text.insert(text.len_chars(), &fragment);
