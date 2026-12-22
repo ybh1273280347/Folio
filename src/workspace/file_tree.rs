@@ -1781,7 +1781,8 @@ impl Workspace {
                             cx.notify();
                         }))
                         .folio_context_menu(move |menu, _, _| {
-                            let full = full.clone();
+                            // Windows Shell requires native separators for project paths stored with '/'.
+                            let reveal: PathBuf = full.components().collect();
                             let deleted = deleted.clone();
                             let renamed_path = deleted.clone();
                             let renamed_name = Path::new(&deleted)
@@ -1849,7 +1850,7 @@ impl Workspace {
                                 .item(
                                     FolioMenuItem::new(crate::i18n::workspace::MENU_REVEAL_IN_FILE_MANAGER.get())
                                         .icon(IconName::FolderOpen)
-                                        .on_click(move |_, _, cx| cx.reveal_path(&full)),
+                                        .on_click(move |_, _, cx| cx.reveal_path(&reveal)),
                                 )
                                 .item(
                                     FolioMenuItem::new(crate::i18n::workspace::MENU_BATCH_FOLDER_TAGS.get())
@@ -2097,7 +2098,7 @@ impl Workspace {
                         });
                     }))
                     .folio_context_menu(move |menu, _, cx| {
-                        let reveal = full.clone();
+                        let reveal: PathBuf = full.components().collect();
                         let copied = full.to_string_lossy().to_string();
                         let rename = rename.clone();
                         let name = name.clone();
