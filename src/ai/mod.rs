@@ -75,6 +75,9 @@ pub enum AiPaneEvent {
         tree: Arc<usvg::Tree>,
         image: Arc<RenderImage>,
     },
+    OpenTableLightbox {
+        markdown: SharedString,
+    },
 }
 impl EventEmitter<AiPaneEvent> for AiPane {}
 impl EventEmitter<AiPaneEvent> for ChatPane {}

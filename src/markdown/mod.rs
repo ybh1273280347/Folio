@@ -10,5 +10,7 @@ pub(crate) mod frontmatter;
 pub(crate) mod links;
 mod pane;
 pub(crate) mod pdf;
+mod table_lightbox;
 
 pub(crate) use pane::{FindInDocument, MarkdownEvent, MarkdownPane, ReplaceInDocument, ToggleSource};
+pub(crate) use table_lightbox::{TableLightbox, TableLightboxClose};

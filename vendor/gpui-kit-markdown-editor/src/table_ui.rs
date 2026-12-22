@@ -41,6 +41,7 @@ const ICON_ALIGN_LEFT: &[u8] = include_bytes!("../assets/icons/text-align-start.
 const ICON_ALIGN_CENTER: &[u8] = include_bytes!("../assets/icons/text-align-center.svg");
 const ICON_ALIGN_RIGHT: &[u8] = include_bytes!("../assets/icons/text-align-end.svg");
 const ICON_TRASH: &[u8] = include_bytes!("../assets/icons/trash-2.svg");
+const ICON_MAXIMIZE_2: &[u8] = include_bytes!("../assets/icons/maximize-2.svg");
 
 fn svg_icon(svg: &[u8]) -> Icon {
     Icon::default().data(svg).w(px(14.)).h(px(14.))
@@ -1278,6 +1279,10 @@ pub(crate) fn controls(
     let copied = tools_state.copied;
     let controls_hovered = tools_state.hovered;
     let editor = state.read(cx);
+    let is_markdown_table = matches!(
+        editor.model.doc.kind(table),
+        Some(super::kind::BlockKindData::Table { .. })
+    );
     let foldable = editor.content_folding && editor.model.doc.children(table).len() > 1;
     let show_copy =
         editor.is_table_active_for_controls(table) || controls_hovered || copied;
@@ -1294,8 +1299,9 @@ pub(crate) fn controls(
             .ghost()
             .compact()
             .small()
-            .w(px(18.))
-            .h(px(18.))
+            .w(px(20.))
+            .h(px(20.))
+            .rounded_full()
             .icon(
                 Icon::new(if copied {
                     IconName::Check
@@ -1319,6 +1325,29 @@ pub(crate) fn controls(
                 tools.update(cx, |tools, cx| tools.copied(cx));
             })
     };
+    let preview_button = is_markdown_table.then(|| {
+        let editor = state.clone();
+        Button::new(("preview-table-md", table_key))
+            .ghost()
+            .compact()
+            .small()
+            .w(px(20.))
+            .h(px(20.))
+            .rounded_full()
+            .icon(Icon::default().data(ICON_MAXIMIZE_2).w(px(12.)).h(px(12.)))
+            .tooltip("展开预览表格")
+            .on_click(move |_, _, cx| {
+                let text = {
+                    let doc = &editor.read(cx).model.doc;
+                    table_markdown(doc, table)
+                };
+                editor.update(cx, |_, cx| {
+                    cx.emit(super::state::BlockEditorEvent::TablePreviewRequested {
+                        markdown: text.into(),
+                    });
+                });
+            })
+    });
 
     let hover_tools = tools.clone();
     let controls = div()
@@ -1329,15 +1358,17 @@ pub(crate) fn controls(
         })
         .flex()
         .items_center()
-        .gap_0p5()
-        .px(px(3.))
-        .py_0p5()
-        .rounded(px(5.))
-        .bg(theme.popover.opacity(0.35))
+        .gap(px(2.))
+        .px(px(4.))
+        .py(px(2.))
+        .rounded_full()
+        .bg(theme.popover.opacity(0.65))
         .border_1()
         .border_color(theme.border.opacity(0.65))
         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-        .when(show_copy, |row| row.child(copy_button));
+        .when(show_copy, |row| {
+            row.child(copy_button).children(preview_button)
+        });
     Some(if foldable {
         div()
             .flex()
@@ -1349,7 +1380,7 @@ pub(crate) fn controls(
                 "表格",
                 window,
                 cx,
-                px(18.),
+                px(20.),
                 px(12.),
             )))
             .into_any_element()

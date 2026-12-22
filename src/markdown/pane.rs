@@ -79,6 +79,9 @@ pub enum MarkdownEvent {
         doc_dir: PathBuf,
         uri: String,
     },
+    OpenTableLightbox {
+        markdown: SharedString,
+    },
 }
 
 enum PendingVisualJump {
@@ -1406,6 +1409,12 @@ impl MarkdownPane {
                     cx.emit(MarkdownEvent::OpenImageLightbox {
                         doc_dir,
                         uri: url.to_string(),
+                    });
+                }
+                BlockEditorEvent::TablePreviewRequested { markdown } => {
+                    pane.dismiss_link_hover(cx);
+                    cx.emit(MarkdownEvent::OpenTableLightbox {
+                        markdown: markdown.clone(),
                     });
                 }
                 BlockEditorEvent::PasteRequested { request, item } => {

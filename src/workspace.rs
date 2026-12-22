@@ -361,6 +361,7 @@ pub struct Workspace {
     close_requested: bool,
     dialogs: Dialogs,
     image_lightbox: Option<(Entity<crate::image::ImageLightbox>, Subscription)>,
+    table_lightbox: Option<(Entity<crate::markdown::TableLightbox>, Subscription)>,
     editor_zoom_hud: crate::ui::ZoomHud,
     _tick: Task<()>,
     _history_escape: Subscription,
@@ -402,6 +403,9 @@ impl Workspace {
             }
             AiPaneEvent::OpenMermaidLightbox { tree, image } => {
                 app.open_svg_lightbox(tree.clone(), image.clone(), window, cx);
+            }
+            AiPaneEvent::OpenTableLightbox { markdown } => {
+                app.open_table_lightbox(markdown.clone(), window, cx);
             }
         })
         .detach();
@@ -447,7 +451,14 @@ impl Workspace {
                             cx.stop_propagation();
                             return;
                         }
-                        if app.image_lightbox.is_some() && crate::ui::has_open_context_menu() {
+                        if (app.image_lightbox.is_some() || app.table_lightbox.is_some())
+                            && crate::ui::has_open_context_menu()
+                        {
+                            return;
+                        }
+                        if key == "escape" && app.table_lightbox.is_some() {
+                            app.close_table_lightbox(window, cx);
+                            cx.stop_propagation();
                             return;
                         }
                         if key == "escape" && app.image_lightbox.is_some() {
@@ -528,6 +539,7 @@ impl Workspace {
             close_requested: false,
             dialogs: Dialogs::default(),
             image_lightbox: None,
+            table_lightbox: None,
             editor_zoom_hud: crate::ui::ZoomHud::default(),
             _tick: tick,
             _history_escape: history_escape,
@@ -1062,7 +1074,8 @@ impl Render for Workspace {
             || self.tags.is_editing()
             || self.tree.name_dialog_open()
             || self.dialogs.blocks_workspace()
-            || self.image_lightbox.is_some();
+            || self.image_lightbox.is_some()
+            || self.table_lightbox.is_some();
         let right_panel_visible = self.right_panel.is_open();
         let maximized = right_panel_visible && self.right_panel.is_maximized();
         let has_active_drag = cx.has_active_drag();
@@ -1534,6 +1547,7 @@ impl Render for Workspace {
                     || app.dialogs.blocks_workspace()
                     || app.tree.name_dialog_open()
                     || app.image_lightbox.is_some()
+                    || app.table_lightbox.is_some()
                 {
                     cx.propagate();
                     return;
@@ -1550,6 +1564,7 @@ impl Render for Workspace {
             .on_action(cx.listener(|app, _: &Dismiss, window, cx| {
                 app.close_preferences();
                 app.close_image_lightbox(window, cx);
+                app.close_table_lightbox(window, cx);
                 app.close_project_menu(cx);
                 app.dismiss_trash_overlay(cx);
                 app.documents.clear_pending_canvas_insert();
@@ -2133,6 +2148,9 @@ impl Render for Workspace {
             .when_some(self.image_lightbox.as_ref(), |app, (lightbox, _)| {
                 app.child(deferred(lightbox.clone()).with_priority(20))
             })
+            .when_some(self.table_lightbox.as_ref(), |app, (lightbox, _)| {
+                app.child(deferred(lightbox.clone()).with_priority(20))
+            })
     }
 }
 
@@ -2263,6 +2281,7 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         self.close_image_lightbox(window, cx);
+        self.close_table_lightbox(window, cx);
         let subscription = cx.subscribe_in(
             &lightbox,
             window,
@@ -2272,6 +2291,37 @@ impl Workspace {
         );
         self.image_lightbox = Some((lightbox, subscription));
         cx.notify();
+    }
+
+    pub(super) fn open_table_lightbox(
+        &mut self,
+        markdown: SharedString,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.close_image_lightbox(window, cx);
+        self.close_table_lightbox(window, cx);
+        let settings = self.settings.clone();
+        let math = self.math.clone();
+        let lightbox = cx.new(|cx| {
+            crate::markdown::TableLightbox::new(markdown, settings, &math, window, cx)
+        });
+        let subscription = cx.subscribe_in(
+            &lightbox,
+            window,
+            |app, _, _: &crate::markdown::TableLightboxClose, window, cx| {
+                app.close_table_lightbox(window, cx);
+            },
+        );
+        self.table_lightbox = Some((lightbox, subscription));
+        cx.notify();
+    }
+
+    fn close_table_lightbox(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some((lightbox, _)) = self.table_lightbox.take() {
+            lightbox.update(cx, |view, cx| view.release(window, cx));
+            cx.notify();
+        }
     }
 
     pub(super) fn open_svg_lightbox(
