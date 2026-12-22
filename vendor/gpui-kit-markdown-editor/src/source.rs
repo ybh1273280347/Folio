@@ -112,6 +112,7 @@ impl Lengths {
 #[derive(Clone, Debug)]
 pub(crate) struct SourceDocument {
     text: Rope,
+    pub nonspace_chars: usize,
     // Each entry owns the preceding gap separately from the editable syntax.
     index: Arc<FastMap<BlockId, (usize, usize)>>,
     lengths: Lengths,
@@ -231,25 +232,33 @@ impl SourceDocument {
             by_index[ix] = Some(id);
         }
         let end = self.lengths.bytes;
-        let crlf = self
-            .text
-            .get_line(0)
-            .is_some_and(|line| line.to_string().ends_with("\r\n"));
+        let first = self.text.line(0);
+        let crlf = first.len_chars() >= 2 && first.slice(first.len_chars() - 2..) == "\r\n";
         let separator = if crlf { "\r\n\r\n" } else { "\n\n" };
+        // Consecutive unchanged units are a single shared rope slice. Inserting
+        // one paragraph in a long file needs at most two original runs.
+        let mut run = 0..0;
         for (ix, id) in units.into_iter().enumerate() {
             let existing = self.index.get(&id).copied();
-            let gap = if ix == 0 {
-                by_index.first().copied().flatten()
-            } else {
-                existing.and_then(|(i, _)| (i > 0 && previous == by_index[i - 1]).then_some(id))
-            };
-            if let Some(block) = gap {
-                let start = self.range(block).start;
-                text.append(
-                    self.text
-                        .byte_slice(start - self.index[&block].1..start)
-                        .into(),
-                );
+            if let Some((i, _)) = existing
+                && i > 0
+                && previous == by_index[i - 1]
+            {
+                let block = self.range(id);
+                let start = text.len_bytes() + block.start - run.start;
+                ranges.push((id, start..start + block.len()));
+                run.end = block.end;
+                previous = Some(id);
+                continue;
+            }
+            if !run.is_empty() {
+                text.append(self.text.byte_slice(run.clone()).into());
+            }
+            run = 0..0;
+            if ix == 0 {
+                if let Some(Some(first)) = by_index.first() {
+                    text.append(self.text.byte_slice(..self.index[first].1).into());
+                }
             } else if let Some(prev) = previous {
                 let sep = match doc.kind(prev) {
                     Some(BlockKindData::FrontMatter { closing, .. }) => {
@@ -261,15 +270,18 @@ impl SourceDocument {
             }
             let start = text.len_bytes();
             if existing.is_some() {
-                text.append(self.text.byte_slice(self.range(id)).into());
+                run = self.range(id);
             } else if let Some((_, tail)) = split_tail.as_ref().filter(|(key, _)| *key == id) {
                 text.insert(text.len_chars(), tail);
             } else {
                 let fragment = serialize::block(doc, id);
                 text.insert(text.len_chars(), &fragment);
             }
-            ranges.push((id, start..text.len_bytes()));
+            ranges.push((id, start..text.len_bytes() + run.len()));
             previous = Some(id);
+        }
+        if !run.is_empty() {
+            text.append(self.text.byte_slice(run).into());
         }
         text.append(self.text.byte_slice(end..).into());
         *self = Self::new(text, ranges);
@@ -284,8 +296,13 @@ impl SourceDocument {
             lengths.push(range.end - end);
             end = range.end;
         }
+        let nonspace_chars = text
+            .chunks()
+            .map(|s| s.chars().filter(|ch| !ch.is_whitespace()).count())
+            .sum();
         Self {
             text,
+            nonspace_chars,
             index: Arc::new(index),
             lengths: Lengths::build(&lengths),
         }
@@ -304,7 +321,16 @@ impl SourceDocument {
     fn replace(&mut self, id: BlockId, range: Range<usize>, insert: &str) {
         let start = self.text.byte_to_char(range.start);
         let end = self.text.byte_to_char(range.end);
-        self.text.remove(start..end);
+        if start != end {
+            self.nonspace_chars -= self
+                .text
+                .slice(start..end)
+                .chars()
+                .filter(|ch| !ch.is_whitespace())
+                .count();
+            self.text.remove(start..end);
+        }
+        self.nonspace_chars += insert.chars().filter(|ch| !ch.is_whitespace()).count();
         self.text.insert(start, insert);
         self.lengths.resize(
             self.index.len(),

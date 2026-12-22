@@ -8,6 +8,7 @@ use super::{BlockEditorModel, BlockId, BlockPosition, BlockSelection, CommandErr
 pub struct SourceSnapshot {
     revision: u64,
     text: SharedString,
+    nonspace_chars: usize,
 }
 impl SourceSnapshot {
     pub fn revision(&self) -> u64 {
@@ -15,6 +16,10 @@ impl SourceSnapshot {
     }
     pub fn text(&self) -> &SharedString {
         &self.text
+    }
+
+    pub fn nonspace_chars(&self) -> usize {
+        self.nonspace_chars
     }
 }
 
@@ -57,6 +62,7 @@ impl BlockEditorModel {
         let snapshot = SourceSnapshot {
             revision,
             text: self.source.text().into(),
+            nonspace_chars: self.source.nonspace_chars,
         };
         *self.source_cache.borrow_mut() = Some(snapshot.clone());
         snapshot

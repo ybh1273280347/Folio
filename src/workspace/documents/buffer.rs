@@ -9,8 +9,8 @@ pub(crate) struct DocumentBuffer {
     conflict: Option<DiskDocument>,
     deleted: bool,
     dirty: bool,
-    /// Cached for editor badges rendered each frame.
-    char_count: usize,
+    /// Only plain text panes use this badge. Markdown counts edits in its source transaction.
+    char_count: std::sync::OnceLock<usize>,
 }
 
 pub(super) enum SaveOutcome {
@@ -21,7 +21,7 @@ pub(super) enum SaveOutcome {
 impl DocumentBuffer {
     pub fn from_disk(document: DiskDocument) -> Self {
         Self {
-            char_count: nonspace_char_count(&document.text),
+            char_count: Default::default(),
             text: document.text.clone().into(),
             saved: document,
             conflict: None,
@@ -55,7 +55,7 @@ impl DocumentBuffer {
     }
 
     pub fn char_count(&self) -> usize {
-        self.char_count
+        *self.char_count.get_or_init(|| nonspace_char_count(&self.text))
     }
 
     /// Prepared replacements may include unsaved text, but never overwrite an unresolved
@@ -70,14 +70,14 @@ impl DocumentBuffer {
         if self.text == text {
             return false;
         }
-        self.char_count = nonspace_char_count(&text);
+        self.char_count.take();
         self.text = text;
         true
     }
 
     pub(super) fn replace_from_disk(&mut self, document: DiskDocument) {
         if self.text.as_str() != document.text {
-            self.char_count = nonspace_char_count(&document.text);
+            self.char_count.take();
             self.text = document.text.clone().into();
         }
         self.saved = document;

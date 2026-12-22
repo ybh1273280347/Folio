@@ -1275,9 +1275,10 @@ impl MarkdownPane {
                         });
                     pane.last_visual_revision = (ed.revision(), structure);
                     pane.source_needs_sync = true;
-                    pane.text = ed.source_snapshot().text().clone();
+                    let snapshot = ed.source_snapshot();
+                    pane.text = snapshot.text().clone();
                     pane.source_outline = None;
-                    pane.char_count = nonspace_char_count(&pane.text);
+                    pane.char_count = snapshot.nonspace_chars();
                     if structure_changed {
                         pane.retain_mermaid_blocks(cx);
                     }
@@ -6914,8 +6915,10 @@ mod tests {
         model.insert_text("的", EditOrigin::Typing).unwrap();
         let saved = "重复 &amp; __重新的复__ [1]\r\n\r\n> [!Tip]- 示例\r\n> [2]\r\n";
         assert_eq!(model.source(), saved);
+        assert_eq!(model.source_snapshot().nonspace_chars(), crate::files::nonspace_char_count(saved));
         assert!(model.undo());
         assert_eq!(model.source(), raw);
+        assert_eq!(model.source_snapshot().nonspace_chars(), crate::files::nonspace_char_count(raw));
         assert!(model.redo());
         assert_eq!(model.source(), saved);
     }
