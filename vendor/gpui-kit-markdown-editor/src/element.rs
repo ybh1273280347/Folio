@@ -2830,40 +2830,146 @@ impl RenderOnce for BlockEditor {
                         },
                     ) => {
                         let last_chunk = range.end == ids.len();
-                        let chunk = BlockNode::List {
-                            children: items.iter().zip(&ids[range.clone()])
-                                .map(|(node, id)| {
-                                    with_live_surfaces(
-                                        node,
-                                        *id,
-                                        self.state.read(cx),
-                                        &self.state,
-                                        Some(&live),
-                                    )
-                                    .into_owned()
-                                })
-                                .collect(),
-                            ordered: *ordered,
-                            start: if *ordered {
-                                Some(start.unwrap_or(1) + range.start as u32)
+                        let chunk_ids = &ids[range.clone()];
+                        let has_item_motion = {
+                            let ripple = self.state.read(cx).block_ripple.borrow();
+                            chunk_ids.iter().any(|id| {
+                                dragged_blocks.contains(id)
+                                    || settle_state
+                                        .as_ref()
+                                        .is_some_and(|(s, _, _, _)| s.blocks.contains(id))
+                                    || ripple.offset(id).abs() > 0.05
+                            })
+                        };
+                        if !has_item_motion {
+                            let chunk = BlockNode::List {
+                                children: items
+                                    .iter()
+                                    .zip(chunk_ids)
+                                    .map(|(node, id)| {
+                                        with_live_surfaces(
+                                            node,
+                                            *id,
+                                            self.state.read(cx),
+                                            &self.state,
+                                            Some(&live),
+                                        )
+                                        .into_owned()
+                                    })
+                                    .collect(),
+                                ordered: *ordered,
+                                start: if *ordered {
+                                    Some(start.unwrap_or(1) + range.start as u32)
+                                } else {
+                                    *start
+                                },
+                                span: None,
+                            };
+                            let flow = if range.start == 0 {
+                                flow
                             } else {
-                                *start
-                            },
-                            span: None,
-                        };
-                        let flow = if range.start == 0 {
-                            flow
+                                flow.first(false)
+                            };
+                            chunk.render(
+                                node_ix,
+                                // Inner chunks drop the list's bottom gap.
+                                flow.last(!last_chunk || is_last_node),
+                                &node_cx,
+                                window,
+                                cx,
+                            )
                         } else {
-                            flow.first(false)
-                        };
-                        chunk.render(
-                            node_ix,
-                            // Inner chunks drop the list's bottom gap.
-                            flow.last(!last_chunk || is_last_node),
-                            &node_cx,
-                            window,
-                            cx,
-                        )
+                            let body_font = typography.font_size.to_pixels(window.rem_size());
+                            let mut rows = Vec::with_capacity(items.len());
+                            for (item_ix, (item_node, &item_id)) in
+                                items.iter().zip(chunk_ids).enumerate()
+                            {
+                                let live_item = with_live_surfaces(
+                                    item_node,
+                                    item_id,
+                                    self.state.read(cx),
+                                    &self.state,
+                                    Some(&live),
+                                )
+                                .into_owned();
+                                let single = BlockNode::List {
+                                    children: vec![live_item],
+                                    ordered: *ordered,
+                                    start: if *ordered {
+                                        Some(start.unwrap_or(1) + (range.start + item_ix) as u32)
+                                    } else {
+                                        *start
+                                    },
+                                    span: None,
+                                };
+                                let item_flow = if range.start + item_ix == 0 {
+                                    flow
+                                } else {
+                                    flow.first(false)
+                                };
+                                let is_last_item = last_chunk && item_ix + 1 == items.len();
+                                let rendered_item = single.render(
+                                    node_ix,
+                                    item_flow.last(!is_last_item || is_last_node),
+                                    &node_cx,
+                                    window,
+                                    cx,
+                                );
+                                let item_dragged = dragged_blocks.contains(&item_id);
+                                let item_settle = settle_state
+                                    .as_ref()
+                                    .filter(|(s, _, _, _)| s.blocks.contains(&item_id));
+                                let item_restore_opacity =
+                                    item_settle.and_then(|(_, _, op, _)| *op);
+                                let item_el = div()
+                                    .w_full()
+                                    .min_w_0()
+                                    .when(item_dragged, |d| d.opacity(drag_source_opacity))
+                                    .when_some(item_restore_opacity, |d, op| d.opacity(op))
+                                    .child(rendered_item)
+                                    .into_any_element();
+                                let item_el = if let Some((settle, remaining, _, glow_alpha)) =
+                                    item_settle
+                                    && (remaining.abs() > 0.002 || *glow_alpha > 0.002)
+                                {
+                                    DragSettleShift {
+                                        child: item_el,
+                                        card_origin: settle.card_origin,
+                                        group_origin: settle_group_origin.clone(),
+                                        remaining: *remaining,
+                                        landing_glow: (*glow_alpha > 0.002)
+                                            .then(|| theme.tokens.colors.primary.opacity(*glow_alpha)),
+                                    }
+                                    .into_any_element()
+                                } else {
+                                    let ripple_dy = if item_dragged {
+                                        0.0
+                                    } else {
+                                        self.state.read(cx).block_ripple.borrow().offset(&item_id)
+                                    };
+                                    if ripple_dy.abs() > 0.05 {
+                                        RippleOffsetShift {
+                                            child: item_el,
+                                            dy: px(ripple_dy),
+                                        }
+                                        .into_any_element()
+                                    } else {
+                                        item_el
+                                    }
+                                };
+                                rows.push(if item_ix > 0 {
+                                    div()
+                                        .w_full()
+                                        .min_w_0()
+                                        .pt(body_font * 0.25)
+                                        .child(item_el)
+                                        .into_any_element()
+                                } else {
+                                    item_el
+                                });
+                            }
+                            div().w_full().min_w_0().children(rows).into_any_element()
+                        }
                     }
                     (_, BlockNode::CodeBlock(_)) => {
                         let code = node.render(node_ix, flow.last(is_last_node), &node_cx, window, cx);
@@ -4911,28 +5017,7 @@ impl Element for EditorRoot {
                 window.refresh();
             });
         }
-        // D22: single list-item source veil.
-        {
-            let state_ref = self.state.read(cx);
-            let theme = gpui_kit::base::Theme::global(cx);
-            let colors = &theme.tokens.colors;
-            if let Some(drag) = state_ref.block_drag.as_ref().filter(|d| d.active)
-                && drag.blocks.len() == 1
-                && matches!(
-                    state_ref.model.doc.kind(drag.blocks[0]),
-                    Some(BlockKindData::ListItem { .. } | BlockKindData::Footnote { .. })
-                )
-                && let Some(target) = state_ref
-                    .handle_targets()
-                    .into_iter()
-                    .find(|t| t.block == drag.blocks[0])
-            {
-                let (lift, _) = state_ref.block_drag_lift(cx.reduce_motion());
-                window.paint_quad(
-                    fill(target.bounds, colors.surface.opacity(0.62 * lift)).corner_radii(px(4.)),
-                );
-            }
-        }
+        // Dragged list items fade via per-item opacity inside the list chunk renderer.
         if let Some((block, range)) = marked
             && let Some(leaf) = frame.leaf(block)
         {

@@ -5321,3 +5321,66 @@ fn table_fold_animates_to_header_height_and_respects_reduced_motion(cx: &mut Tes
     assert!((leaf_point(&editor, cx, last_leaf, 0).y - open_y).abs() <= px(2.));
     assert_eq!(source(&editor, cx), input);
 }
+
+#[gpui::test]
+fn list_item_drag_ripples_siblings_and_settles_on_drop(cx: &mut TestAppContext) {
+    let src = "1. alpha\n2. beta\n3. gamma";
+    let (editor, cx) = open(cx, src);
+    let (list_id, items) = editor.read_with(cx, |e, _| {
+        let list = e.model.doc.children(e.model.doc.root)[0];
+        let items = e.model.doc.children(list).to_vec();
+        (list, items)
+    });
+    assert_eq!(items.len(), 3);
+
+    let targets = editor.read_with(cx, |e, _| e.handle_targets());
+    let b0 = targets
+        .iter()
+        .find(|t| t.block == items[0])
+        .expect("item 0 target")
+        .bounds;
+    let b2 = targets
+        .iter()
+        .find(|t| t.block == items[2])
+        .expect("item 2 target")
+        .bounds;
+
+    // Arm drag on item 3 and drag it to the top of item 1 (ListGap index 0).
+    let start = gpui::point(b2.left() - px(12.), b2.center().y);
+    let drop_pt = gpui::point(b0.center().x, b0.top() + px(2.));
+    editor.update(cx, |e, _| e.arm_block_target_drag(items[2], start));
+    editor.update(cx, |e, cx| {
+        assert!(e.block_drag_to(drop_pt, cx));
+    });
+    draw(cx);
+
+    let target = editor.read_with(cx, |e, _| e.drop_target_at(drop_pt, &[items[2]]));
+    assert_eq!(
+        target,
+        Some(crate::command::BlockDropTarget::ListGap {
+            list: list_id,
+            index: 0
+        })
+    );
+    let animating = editor.read_with(cx, |e, _| {
+        e.step_block_ripple(
+            std::time::Instant::now() + std::time::Duration::from_millis(60),
+            false,
+        )
+    });
+    assert!(animating, "expected list ripple to animate siblings");
+    let first_offset = editor.read_with(cx, |e, _| e.block_ripple.borrow().offset(&items[0]));
+    assert!(
+        first_offset > 0.0,
+        "expected item 0 to ripple downward away from gap 0, got {first_offset}"
+    );
+
+    // Release on gap 0: item 3 moves to the front and starts a settle animation on the item id.
+    editor.update(cx, |e, cx| e.finish_block_drag(drop_pt, cx));
+    let settle = editor.read_with(cx, |e, _| e.block_drop_settle.clone());
+    let settle = settle.expect("expected block_drop_settle after dropping list item");
+    assert_eq!(settle.blocks, vec![items[2]]);
+    assert!(settle.moved);
+    draw(cx);
+    assert_eq!(source(&editor, cx), "1. gamma\n2. alpha\n3. beta");
+}

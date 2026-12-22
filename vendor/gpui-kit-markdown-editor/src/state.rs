@@ -6685,6 +6685,31 @@ impl BlockEditorState {
                 let gap_id = (2u64 << 60) ^ (column.as_u64().rotate_left(16)) ^ (index as u64);
                 ripple.set_gap(gap_id, neighbors, now);
             }
+            Some((drag, BlockDropTarget::ListGap { list, index })) => {
+                let doc = &self.model.doc;
+                let children = doc.children(list);
+                let mut before = Vec::new();
+                let mut after = Vec::new();
+                for (ix, &id) in children.iter().enumerate() {
+                    if drag.blocks.contains(&id) {
+                        continue;
+                    }
+                    if ix < index {
+                        before.push(id);
+                    } else {
+                        after.push(id);
+                    }
+                }
+                let mut neighbors = Vec::with_capacity(14);
+                for (n, &id) in before.iter().rev().take(7).enumerate() {
+                    neighbors.push((id, -1.0_f32, n));
+                }
+                for (n, &id) in after.iter().take(7).enumerate() {
+                    neighbors.push((id, 1.0_f32, n));
+                }
+                let gap_id = (3u64 << 60) ^ (list.as_u64().rotate_left(16)) ^ (index as u64);
+                ripple.set_gap(gap_id, neighbors, now);
+            }
             _ => {
                 ripple.clear_gap(now);
             }
