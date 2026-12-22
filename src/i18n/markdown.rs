@@ -83,6 +83,7 @@ pub const COLOR_PRESETS_DONE: BiText = BiText::new("完成", "Done");
 pub const COLOR_PRESET_ADD: BiText = BiText::new("添加色号", "Add color");
 pub const COLOR_PRESET_RESET: BiText = BiText::new("恢复默认", "Reset");
 pub const COLOR_HEX_PLACEHOLDER: BiText = BiText::new("#rrggbb 如 #dc2626", "#rrggbb e.g. #dc2626");
+pub const FOOTNOTE_EDIT_FAILED: BiText = BiText::new("脚注未保存。请检查标识符是否重复，或在源码模式中核对引用。", "Footnote not saved. Check for duplicate identifiers or review the references in source mode.");
 pub const COLOR_HEX_INVALID: BiText = BiText::new("请输入 3 或 6 位十六进制色号", "Enter 3 or 6 hex digits");
 
 pub fn emoji_header_query(query: &str) -> String {

@@ -798,6 +798,17 @@ impl BlockEditorState {
         }
     }
 
+    pub fn edit_footnote(&mut self, old: &str, new: &str, body: &str, cx: &mut Context<Self>) -> Result<bool, CommandError> {
+        if self.readonly || self.marked.is_some() {
+            return Ok(false);
+        }
+        let changed = self.model.edit_footnote(old, new, body)?;
+        if changed {
+            self.after_edit(EditOrigin::Api, cx);
+        }
+        Ok(changed)
+    }
+
     pub fn create_footnote_at_selection(
         &mut self,
         selection: BlockSelection,

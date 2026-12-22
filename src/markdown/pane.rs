@@ -52,6 +52,7 @@ pub enum MarkdownEvent {
         focus_editor: bool,
     },
     Change(SharedString),
+    FootnoteEditFailed,
     PickTags,
     DeleteAnnotation(u64),
     SetAnnotationPinned { id: u64, pinned: bool },
@@ -7055,19 +7056,28 @@ mod tests {
     }
 
     #[test]
+    fn renaming_a_footnote_leaves_code_and_original_line_endings_intact() {
+        let source = "正文 [^old] 与 `[^old]`\r\n\r\n[^old]: __文字__\r\n\r\n~~~\r\n[^old]\r\n~~~\r\n";
+        let mut model = markdown_editor::BlockEditorModel::from_markdown(source, Default::default()).unwrap();
+        assert!(model.edit_footnote("old", "n", "__文字__").unwrap());
+        assert_eq!(model.source(), "正文 [^n] 与 `[^old]`\r\n\r\n[^n]: __文字__\r\n\r\n~~~\r\n[^old]\r\n~~~\r\n");
+        assert_eq!(model.footnote_body_markdown("n").as_deref(), Some("__文字__"));
+        assert!(model.undo());
+        assert_eq!(model.source(), source);
+    }
+
+    #[test]
     fn editing_a_footnote_identifier_updates_all_references_and_keeps_multiline_body() {
         let source = "正文 [^old]，再次引用 [^old]。\n\n[^old]: 第一段\n\n    第二段";
-        let edited = super::link_popover::replace_footnote_source(
-            source,
-            "old",
-            "new title",
-            "新的第一段\n\n新的第二段",
-        );
+        let mut model = markdown_editor::BlockEditorModel::from_markdown(source, Default::default()).unwrap();
+        model.edit_footnote("old", "new title", "新的第一段\n\n新的第二段").unwrap();
 
         assert_eq!(
-            edited,
+            model.source(),
             "正文 [^new title]，再次引用 [^new title]。\n\n[^new title]: 新的第一段\n    \n    新的第二段"
         );
+        assert!(model.undo());
+        assert_eq!(model.source(), source);
     }
 
     #[test]

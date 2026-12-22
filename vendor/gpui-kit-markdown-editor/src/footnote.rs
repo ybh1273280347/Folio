@@ -87,6 +87,24 @@ impl FootnoteContext {
     }
 }
 
+pub(crate) fn reference_ranges(source: &str, name: &str, out: &mut Vec<std::ops::Range<usize>>) {
+    use markdown::mdast::Node;
+    fn visit(node: &Node, name: &str, out: &mut Vec<std::ops::Range<usize>>) {
+        match node {
+            Node::FootnoteReference(reference) if reference.identifier.eq_ignore_ascii_case(name) => {
+                let pos = node.position().unwrap();
+                out.push(pos.start.offset..pos.end.offset);
+            }
+            Node::FootnoteDefinition(_) => {}
+            _ => if let Some(children) = node.children() {
+                for child in children { visit(child, name, out); }
+            },
+        }
+    }
+    let root = markdown::to_mdast(source, &markdown::ParseOptions::gfm()).expect("GFM");
+    visit(&root, name, out);
+}
+
 pub(crate) fn normalize_identifier(identifier: &str) -> String {
     identifier.to_lowercase()
 }

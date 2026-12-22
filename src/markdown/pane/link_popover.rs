@@ -638,20 +638,14 @@ impl MarkdownPane {
             cx.notify();
             return;
         }
-        let source = self.visual_editor.read(cx).source();
-        let source = replace_footnote_source(&source, &session.identifier, &identifier, &body);
-        self.visual_editor.update(cx, |editor, cx| {
-            editor
-                .set_source(&source, cx)
-                .expect("edited footnote source parses with the configured Markdown extensions");
-        });
-        self.source_needs_sync = true;
-        self.visual_needs_sync = false;
-        self.text = source.into();
-        self.source_outline = None;
-        self.char_count = nonspace_char_count(&self.text);
-        self.sync_outline_from_visual(cx);
-        cx.emit(MarkdownEvent::Change(self.text.clone()));
+        if let Err(error) = self.visual_editor.update(cx, |editor, cx| {
+            editor.edit_footnote(&session.identifier, &identifier, &body, cx)
+        }) {
+            log::error!("Markdown footnote edit failed: {error:?}");
+            self.footnote_edit = Some(session);
+            cx.emit(MarkdownEvent::FootnoteEditFailed);
+            return;
+        }
         self.defer_focus_visual(window, cx);
         cx.notify();
     }
@@ -1567,34 +1561,7 @@ impl MarkdownPane {
     }
 }
 
-pub(super) fn replace_footnote_source(source: &str, old: &str, new: &str, body: &str) -> String {
-    let mut lines: Vec<String> = source.lines().map(str::to_owned).collect();
-    let marker = format!("[^{}]:", old);
-    let start = lines
-        .iter()
-        .position(|line| line.trim_start().starts_with(&marker))
-        .expect("footnote edit target exists");
-    let mut end = start + 1;
-    while end < lines.len()
-        && (lines[end].is_empty() || lines[end].starts_with("    ") || lines[end].starts_with('\t'))
-    {
-        end += 1;
-    }
-    let body_lines: Vec<&str> = body.lines().collect();
-    let mut replacement = Vec::with_capacity(body_lines.len().max(1) + 1);
-    if body_lines.is_empty() {
-        replacement.push(format!("[^{}]:", new));
-    } else {
-        replacement.push(format!("[^{}]: {}", new, body_lines[0]));
-        replacement.extend(body_lines.iter().skip(1).map(|line| format!("    {line}")));
-    }
-    if end > start + 1 && lines.get(end - 1).is_some_and(String::is_empty) {
-        replacement.push(String::new());
-    }
-    lines.splice(start..end, replacement);
-    let source = lines.join("\n");
-    source.replace(&format!("[^{old}]"), &format!("[^{new}]"))
-}
+
 
 fn preview_images(body: &str, dir: &std::path::Path) -> Vec<PreviewImage> {
     use markdown::mdast::Node;

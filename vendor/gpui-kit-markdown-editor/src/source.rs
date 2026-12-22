@@ -6,6 +6,13 @@ use super::{
 use ropey::Rope;
 use std::{ops::Range, sync::Arc};
 
+#[derive(Clone, Debug)]
+pub(crate) struct SourceEdit {
+    pub unit: BlockId,
+    pub range: Range<usize>,
+    pub value: String,
+}
+
 #[derive(Default)]
 pub(crate) struct ProjectionOffsets(Vec<(Range<usize>, Range<usize>)>);
 
@@ -111,7 +118,7 @@ pub(crate) struct SourceDocument {
 }
 
 impl SourceDocument {
-    fn unit(doc: &EditorDocument, mut id: BlockId) -> Option<BlockId> {
+    pub(super) fn unit(doc: &EditorDocument, mut id: BlockId) -> Option<BlockId> {
         while let Some(parent) = doc.parent(id) {
             if parent == doc.root
                 || matches!(doc.kind(parent), Some(BlockKindData::FootnoteSection))
@@ -124,6 +131,12 @@ impl SourceDocument {
     }
 
     pub fn commit(&mut self, doc: &EditorDocument, tx: &Transaction) {
+        if !tx.source_edits.is_empty() {
+            for edit in tx.source_edits.iter().rev() {
+                self.replace(edit.unit, edit.range.clone(), &edit.value);
+            }
+            return;
+        }
         let mut changed = Vec::new();
         let mut reorder = false;
         for step in &tx.steps {
@@ -287,7 +300,7 @@ impl SourceDocument {
         self.text.to_string()
     }
 
-    fn range(&self, id: BlockId) -> Range<usize> {
+    pub(super) fn range(&self, id: BlockId) -> Range<usize> {
         let (ix, gap) = self.index[&id];
         self.lengths.prefix(self.index.len(), ix) + gap
             ..self.lengths.prefix(self.index.len(), ix + 1)

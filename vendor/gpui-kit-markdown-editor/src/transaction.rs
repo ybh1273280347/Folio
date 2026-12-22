@@ -33,6 +33,7 @@ pub enum EditOrigin {
 /// A committed group of steps. Opaque.
 #[derive(Clone, Debug)]
 pub struct Transaction {
+    pub(crate) source_edits: Vec<super::source::SourceEdit>,
     pub(crate) steps: Vec<Step>,
     pub(crate) inverse: Vec<Step>,
     pub(crate) maps: Vec<StepMap>,
@@ -81,6 +82,7 @@ impl Transaction {
 /// through [`TransactionBuilder::step`], which records the step and its
 /// inverse.
 pub(crate) struct TransactionBuilder<'a> {
+    pub(crate) source_edits: Vec<super::source::SourceEdit>,
     pub(crate) doc: &'a mut EditorDocument,
     steps: Vec<Step>,
     inverse: Vec<Step>,
@@ -97,6 +99,7 @@ pub(crate) struct TransactionBuilder<'a> {
 impl<'a> TransactionBuilder<'a> {
     pub(crate) fn new(doc: &'a mut EditorDocument) -> Self {
         Self {
+            source_edits: Vec::new(),
             doc,
             steps: Vec::new(),
             inverse: Vec::new(),
@@ -108,6 +111,7 @@ impl<'a> TransactionBuilder<'a> {
 
     pub(crate) fn new_full(doc: &'a mut EditorDocument) -> Self {
         Self {
+            source_edits: Vec::new(),
             doc,
             steps: Vec::new(),
             inverse: Vec::new(),
@@ -552,6 +556,7 @@ impl<'a> TransactionBuilder<'a> {
         let mut inverse = self.inverse;
         inverse.reverse();
         Ok(Transaction {
+            source_edits: self.source_edits,
             steps: self.steps,
             inverse,
             maps: self.maps,

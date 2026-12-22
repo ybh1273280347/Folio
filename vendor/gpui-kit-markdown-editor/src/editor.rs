@@ -486,34 +486,102 @@ impl BlockEditorModel {
     /// Return the Markdown body of a defined footnote for a rich hover preview
     /// and the host's footnote editor.
     pub fn footnote_body_markdown(&self, identifier: &str) -> Option<String> {
-        let source = self.source();
-        let identifier = identifier.trim();
-        let marker = format!("[^{}]:", identifier);
-        let mut lines = source.lines();
-        while let Some(line) = lines.next() {
-            let trimmed = line.trim_start();
-            let Some(rest) = trimmed.strip_prefix(&marker) else {
-                continue;
-            };
-            let mut body = rest.strip_prefix(' ').unwrap_or(rest).to_owned();
-            for line in lines.by_ref() {
-                if line.is_empty() {
-                    body.push('\n');
-                    continue;
-                }
-                if let Some(continuation) = line.strip_prefix("    ") {
-                    body.push('\n');
-                    body.push_str(continuation);
-                } else if let Some(continuation) = line.strip_prefix('\t') {
-                    body.push('\n');
-                    body.push_str(continuation);
-                } else {
-                    break;
+        let id = self.footnote_id(identifier)?;
+        let snapshot = self.source_snapshot();
+        let raw = &snapshot.text()[self.source.range(id)];
+        crate::footnote::definition_source(&raw.replace("\r\n", "\n")).map(|definition| definition.body)
+    }
+
+    fn footnote_id(&self, name: &str) -> Option<BlockId> {
+        use crate::kind::BlockKindData;
+        let key = crate::footnote::normalize_identifier(name);
+        let section = self.doc.children(self.doc.root).iter()
+            .find(|id| matches!(self.doc.kind(**id), Some(BlockKindData::FootnoteSection)))?;
+        self.doc.children(*section).iter().copied().find(|id| {
+            matches!(self.doc.kind(*id), Some(BlockKindData::Footnote { identifier })
+                if crate::footnote::normalize_identifier(identifier) == key)
+        })
+    }
+
+    /// Commit the definition and its references as one undoable source edit.
+    pub fn edit_footnote(&mut self, old: &str, new: &str, body: &str) -> Result<bool, CommandError> {
+        use crate::{kind::BlockKindData, source::{SourceDocument, SourceEdit}};
+        let Some(note) = self.footnote_id(old) else { return Ok(false) };
+        if self.footnote_id(new).is_some_and(|id| id != note) {
+            return Err(CommandError::Unsupported("duplicate footnote identifier"));
+        }
+        let snapshot = self.source_snapshot();
+        let source = snapshot.text().as_str();
+        let range = self.source.range(note);
+        let raw = &source[range.clone()];
+        let body_changed = self.footnote_body_markdown(old).as_deref() != Some(body);
+        if !body_changed && old == new { return Ok(false); }
+        let ending = if raw.contains("\r\n") || source.lines().next().is_some_and(|line| source[line.len()..].starts_with("\r\n")) {
+            "\r\n"
+        } else { "\n" };
+        let value = if body_changed {
+            let mut text = format!("[^{new}]:");
+            if !body.is_empty() {
+                text.push(' ');
+                text.push_str(&body.replace("\r\n", "\n").replace('\n', &format!("{ending}    ")));
+            }
+            text
+        } else {
+            raw.replacen(&format!("[^{old}]:"), &format!("[^{new}]:"), 1)
+        };
+        let mut edits = vec![SourceEdit { unit: note, range, value }];
+        let mut references = Vec::new();
+        if old != new {
+            let mut units = HashSet::new();
+            for &leaf in self.doc.leaves() {
+                let Some(inline) = self.doc.inline(leaf) else { continue };
+                for (span, mark, _) in inline.pieces() {
+                    let Some(link) = &mark.link else { continue };
+                    if !link.url.starts_with(REFERENCE_URL_PREFIX)
+                        || !link.identifier.as_ref().is_some_and(|name| name.eq_ignore_ascii_case(old)) {
+                        continue;
+                    }
+                    let mut mark = mark.clone();
+                    let link = mark.link.as_mut().unwrap();
+                    link.identifier = Some(new.to_owned().into());
+                    link.url = crate::footnote::FootnoteContext::reference_url(new);
+                    let replacement = InlineText::plain(&inline.text()[span.clone()], mark);
+                    references.push((leaf, span, replacement));
+                    units.insert(SourceDocument::unit(&self.doc, leaf).unwrap());
                 }
             }
-            return Some(body);
+            let mut positions = Vec::new();
+            crate::footnote::reference_ranges(source, old, &mut positions);
+            for unit in units {
+                let bounds = self.source.range(unit);
+                edits.extend(positions.iter().filter(|pos| bounds.contains(&pos.start)).map(|pos| {
+                    SourceEdit { unit, range: pos.clone(), value: format!("[^{new}]") }
+                }));
+            }
+            if edits.len() != references.len() + 1 {
+                return Err(CommandError::Unsupported("footnote reference source mismatch"));
+            }
         }
-        None
+        edits.sort_by_key(|edit| edit.range.start);
+        let mut children = if body_changed {
+            crate::import::import_markdown_blocks(body, self.doc.extensions.clone())
+                .map_err(|e| CommandError::Internal(e.to_string()))?
+        } else { Vec::new() };
+        if body_changed && children.is_empty() {
+            children.push(DetachedBlock::paragraph(InlineText::new()));
+        }
+        self.transact(EditOrigin::Api, |tx| {
+            tx.source_edits = edits;
+            for (leaf, span, replacement) in references {
+                tx.replace_text(leaf, span, replacement)?;
+            }
+            tx.set_kind(note, BlockKindData::Footnote { identifier: new.to_owned().into() })?;
+            if body_changed {
+                tx.remove(note, 0..tx.doc.children(note).len())?;
+                tx.insert(note, 0, children)?;
+            }
+            Ok(None)
+        })
     }
 
     /// The current selection.

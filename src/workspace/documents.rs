@@ -1662,6 +1662,9 @@ impl Workspace {
                     }
                 }
 
+                MarkdownEvent::FootnoteEditFailed => {
+                    app.report(crate::i18n::markdown::FOOTNOTE_EDIT_FAILED.get(), cx);
+                }
                 MarkdownEvent::Change(text) => {
                     app.edit_document(&file, text.clone(), cx);
                     if let Some(peer) = app.documents.markdown_panes.get(&PaneKey::new(&file, peer_role)) {
