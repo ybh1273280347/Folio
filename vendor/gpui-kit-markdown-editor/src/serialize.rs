@@ -391,6 +391,10 @@ fn list_item(doc: &EditorDocument, item: BlockId, marker: &str) -> String {
 // would read as block syntax are escaped.
 
 pub(crate) fn inline_markdown(inline: &InlineText) -> String {
+    inline_fragment(inline, true)
+}
+
+pub(crate) fn inline_fragment(inline: &InlineText, line_start: bool) -> String {
     let mut source = MarkdownSource::with_options(editor_source_options());
     for (range, marks, atom) in inline.pieces() {
         if let Some(link) = &marks.link {
@@ -441,6 +445,9 @@ pub(crate) fn inline_markdown(inline: &InlineText) -> String {
     // Markdown drops a paragraph's edge whitespace; leaving it in would shift
     // the content column of a list item.
     let mut finished = source.finish();
+    if !line_start {
+        return finished;
+    }
     if !finished.contains('\n') {
         if let Some(offset) = line_start_escape_offset(&finished) {
             finished.insert(offset, '\\');

@@ -17,29 +17,31 @@ pub(super) fn plan(
     unit: BlockId,
     raw: &str,
 ) -> (Range<usize>, String) {
-    match (&tx.steps[..], &tx.inverse[..]) {
-        (
-            [
-                Step::ReplaceText {
-                    block,
-                    range,
-                    insert,
-                },
-            ],
-            [
-                Step::ReplaceText {
-                    range: after,
-                    insert: removed,
-                    ..
-                },
-            ],
-        ) => {
-            let mut old = doc.inline(*block).unwrap().clone();
-            old.replace(after.clone(), removed.clone());
-            if let Some(edit) = inline_edit(doc, unit, raw, *block, &old, range.clone(), insert) {
-                return edit;
-            }
+    if let Some(Step::ReplaceText { block, .. }) = tx.steps.first()
+        && tx
+            .steps
+            .iter()
+            .all(|step| matches!(step, Step::ReplaceText { block: id, .. } if id == block))
+    {
+        let current = doc.inline(*block).unwrap();
+        let mut old = current.clone();
+        let mut first = current.len();
+        let mut tail = current.len();
+        for step in &tx.inverse {
+            let Step::ReplaceText { range, insert, .. } = step else {
+                unreachable!()
+            };
+            first = first.min(range.start);
+            tail = tail.min(old.len() - range.end);
+            old.replace(range.clone(), insert.clone());
         }
+        let insert = current.slice(first..current.len() - tail);
+        let range = first..old.len() - tail;
+        if let Some(edit) = inline_edit(doc, unit, raw, *block, &old, range, &insert) {
+            return edit;
+        }
+    }
+    match (&tx.steps[..], &tx.inverse[..]) {
         (
             [
                 Step::ReplacePlain {
@@ -99,6 +101,37 @@ fn inline_edit(
     range: Range<usize>,
     insert: &InlineText,
 ) -> Option<(Range<usize>, String)> {
+    let plain = insert
+        .pieces()
+        .all(|(_, mark, atom)| *mark == Default::default() && atom.is_none());
+    if unit == block
+        && (old.text() == raw
+            || (range.is_empty()
+                && range.start == 0
+                && raw.starts_with(old.text().chars().next()?)
+                && plain))
+    {
+        return Some((
+            range.clone(),
+            serialize::inline_fragment(insert, range.start == 0),
+        ));
+    }
+    let kind = doc.kind(unit)?;
+    let skip = match kind {
+        BlockKindData::Alert { .. } => raw.find(']')? + 1,
+        BlockKindData::Fold {
+            syntax: FoldSyntax::Alert { .. },
+            ..
+        } => raw.find(']')? + 2,
+        BlockKindData::Footnote { .. } => raw.find("]:")? + 2,
+        _ => 0,
+    };
+    let mut opts = markdown::ParseOptions::gfm();
+    opts.constructs.math_text = true;
+    opts.constructs.math_flow = true;
+    let tree = markdown::to_mdast(raw, &opts).expect("Markdown without MDX is infallible");
+    let mut syntax = InlineMap::default();
+    syntax.collect(&tree, raw);
     let mut leaves = Vec::new();
     fn collect(doc: &EditorDocument, id: BlockId, out: &mut Vec<BlockId>) {
         if doc.leaf_text(id).is_some() {
@@ -109,27 +142,8 @@ fn inline_edit(
         }
     }
     collect(doc, unit, &mut leaves);
-    let kind = doc.kind(unit)?;
-    let skip = match kind {
-        BlockKindData::Alert { .. }
-        | BlockKindData::Fold {
-            syntax: FoldSyntax::Alert { .. },
-            ..
-        } => raw.find(']')? + 1,
-        BlockKindData::Footnote { .. } => raw.find("]:")? + 2,
-        _ => 0,
-    };
-    let mut segments = Vec::new();
-    if old.text() == raw && unit == block {
-        segments.push(0..raw.len());
-    } else {
-        let mut opts = markdown::ParseOptions::gfm();
-        opts.constructs.math_text = true;
-        opts.constructs.math_flow = true;
-        let tree = markdown::to_mdast(raw, &opts).expect("Markdown without MDX is infallible");
-        visible_segments(&tree, &mut segments);
-    }
     let mut cursor = skip;
+    let mut segments = syntax.segments.iter().peekable();
     let mut target = Vec::new();
     for id in leaves {
         let text = if id == block {
@@ -138,23 +152,50 @@ fn inline_edit(
             doc.leaf_text(id)?
         };
         for (index, ch) in text.char_indices() {
-            let mut matched = None;
-            for span in &segments {
-                if span.end <= cursor {
+            let span = loop {
+                let segment = segments.peek()?;
+                if cursor >= segment.end {
+                    segments.next();
                     continue;
                 }
-                let start = span.start.max(cursor);
-                let s = &raw[start..span.end];
-                if let Some(at) = s.find(ch) {
-                    matched = Some(start + at..start + at + ch.len_utf8());
-                    break;
+                let start = cursor.max(segment.start);
+                let remaining = &raw[start..segment.end];
+                if remaining.starts_with('&')
+                    && let Some(end) = remaining.find(';')
+                    && end < 34
+                    && !remaining[..end].contains(char::is_whitespace)
+                    && let Ok(ast) =
+                        markdown::to_mdast(&remaining[..=end], &markdown::ParseOptions::default())
+                    && ast.to_string() == ch.to_string()
+                {
+                    break start..start + end + 1;
                 }
-            }
-            let mut span = matched?;
-            if span.start > cursor && raw[..span.start].ends_with('\\') && ch.is_ascii_punctuation()
-            {
-                span.start -= 1;
-            }
+                if remaining.starts_with('\\')
+                    && ch.is_ascii_punctuation()
+                    && remaining[1..].starts_with(ch)
+                {
+                    break start..start + 2;
+                }
+                if remaining.starts_with(ch) {
+                    break start..start + ch.len_utf8();
+                }
+                if remaining.starts_with(['\r', '\n']) {
+                    let end = segment.end
+                        - remaining
+                            .trim_start_matches(['\r', '\n', ' ', '\t', '>'])
+                            .len();
+                    if ch.is_whitespace() {
+                        break start..end;
+                    }
+                    cursor = end;
+                    continue;
+                }
+                if remaining.starts_with([' ', '\t']) && skip > 0 {
+                    cursor = start + 1;
+                    continue;
+                }
+                return None;
+            };
             cursor = span.end;
             if id == block {
                 target.push((index, span));
@@ -164,15 +205,14 @@ fn inline_edit(
             break;
         }
     }
-    let left = target
-        .iter()
-        .rev()
-        .find(|(i, _)| *i < range.start)
-        .map(|(_, s)| s.end);
-    let right = target
-        .iter()
-        .find(|(i, _)| *i >= range.start)
-        .map(|(_, s)| s.start);
+    let left = |at| {
+        target
+            .iter()
+            .rev()
+            .find(|(i, _)| *i < at)
+            .map(|(_, s)| s.end)
+    };
+    let right = |at| target.iter().find(|(i, _)| *i >= at).map(|(_, s)| s.start);
     let same_left = old
         .mark_before(range.start)
         .is_some_and(|m| Some(m) == insert.mark_after(0));
@@ -180,40 +220,110 @@ fn inline_edit(
         .mark_after(range.start)
         .is_some_and(|m| Some(m) == insert.mark_after(0));
     let start = if range.is_empty() && same_left {
-        left?
+        left(range.start)?
     } else {
-        right.or(left)?
+        right(range.start).or_else(|| left(range.start))?
     };
     let end = if range.is_empty() {
         start
     } else {
-        target.iter().rev().find(|(i, _)| *i < range.end)?.1.end
+        left(range.end)?
     };
-    let mut value = if (same_left || same_right)
+    let mut edit = start..end;
+    if !range.is_empty()
+        && !same_right
+        && old
+            .mark_after(range.start)
+            .is_some_and(|m| *m != Default::default())
+    {
+        let (run, _, _) = old.pieces().find(|(r, _, _)| r.contains(&range.start))?;
+        let body = right(run.start)?..left(run.end)?;
+        if range.end > run.end {
+            return None;
+        }
+        let outer = syntax
+            .wrappers
+            .iter()
+            .find(|(inner, _)| *inner == body)
+            .map(|(_, outer)| outer.clone())?;
+        let mut replaced = old.slice(run.clone());
+        replaced.replace(
+            range.start - run.start..range.end - run.start,
+            insert.clone(),
+        );
+        return Some((
+            outer.clone(),
+            serialize::inline_fragment(&replaced, outer.start == 0),
+        ));
+    }
+    if range.is_empty() && plain && !same_left && !same_right {
+        for (inner, outer) in &syntax.wrappers {
+            if start == inner.start {
+                edit = outer.start..outer.start;
+            }
+            if start == inner.end {
+                edit = outer.end..outer.end;
+            }
+        }
+    }
+    let value = if (same_left || same_right)
         && insert.pieces().count() == 1
         && insert.pieces().next()?.2.is_none()
     {
         if insert.mark_after(0)?.code {
             insert.text().to_owned()
         } else {
-            serialize::inline_markdown(&InlineText::plain(insert.text(), Default::default()))
+            serialize::inline_fragment(
+                &InlineText::plain(insert.text(), Default::default()),
+                edit.start == 0,
+            )
         }
     } else {
-        serialize::inline_markdown(insert)
+        serialize::inline_fragment(insert, edit.start == 0)
     };
-    if start > 0 && value.starts_with(['\\']) && value[1..].starts_with(['#', '-', '+', '=']) {
-        value.remove(0);
-    }
-    Some((start..end, value))
+    Some((edit, value))
 }
 
-fn visible_segments(node: &Node, out: &mut Vec<Range<usize>>) {
-    if matches!(node, Node::Text(_) | Node::InlineCode(_) | Node::Code(_)) {
-        let pos = node.position().unwrap();
-        out.push(pos.start.offset..pos.end.offset);
-    } else if let Some(children) = node.children() {
-        for child in children {
-            visible_segments(child, out);
+#[derive(Default)]
+struct InlineMap {
+    segments: Vec<Range<usize>>,
+    wrappers: Vec<(Range<usize>, Range<usize>)>,
+}
+
+impl InlineMap {
+    fn collect(&mut self, node: &Node, raw: &str) {
+        let Some(pos) = node.position() else { return };
+        let span = pos.start.offset..pos.end.offset;
+        match node {
+            Node::Text(_) => self.segments.push(span),
+            Node::InlineCode(_) => {
+                let count = raw[span.clone()].bytes().take_while(|b| *b == 96).count();
+                let inner = span.start + count..span.end - count;
+                self.segments.push(inner.clone());
+                self.wrappers.push((inner, span));
+            }
+            _ => {
+                if let Some(children) = node.children() {
+                    let ix = self.segments.len();
+                    for child in children {
+                        self.collect(child, raw);
+                    }
+                    if matches!(
+                        node,
+                        Node::Strong(_)
+                            | Node::Emphasis(_)
+                            | Node::Link(_)
+                            | Node::Delete(_)
+                            | Node::LinkReference(_)
+                    ) && self.segments.len() > ix
+                    {
+                        self.wrappers.push((
+                            self.segments[ix].start..self.segments.last().unwrap().end,
+                            span,
+                        ));
+                    }
+                }
+            }
         }
     }
 }

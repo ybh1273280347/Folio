@@ -6965,6 +6965,38 @@ mod tests {
     }
 
     #[test]
+    fn editing_after_entities_and_duplicate_text_preserves_source_coordinates() {
+        use markdown_editor::{BlockEditorModel, BlockPosition, BlockSelection, EditOrigin};
+        let raw = "重复 &amp; __重复__ [1]\r\n\r\n> [!Tip]- 示例\r\n> [2]\r\n";
+        let mut model = BlockEditorModel::from_markdown(raw, Default::default()).unwrap();
+        let id = model.document().leaves().next().unwrap().id();
+        let pos = "重复 & 重".len();
+        model.set_selection(BlockSelection::caret(BlockPosition::new(id, pos))).unwrap();
+        model.insert_text("新", EditOrigin::Typing).unwrap();
+        model.insert_text("的", EditOrigin::Typing).unwrap();
+        let saved = "重复 &amp; __重新的复__ [1]\r\n\r\n> [!Tip]- 示例\r\n> [2]\r\n";
+        assert_eq!(model.source(), saved);
+        assert!(model.undo());
+        assert_eq!(model.source(), raw);
+        assert!(model.redo());
+        assert_eq!(model.source(), saved);
+    }
+
+    #[test]
+    fn editing_after_math_keeps_callout_and_surrounding_syntax() {
+        use markdown_editor::{BlockEditorModel, BlockPosition, BlockSelection, EditOrigin};
+        let raw = "\\[x^2\\]\n\n> [!Tip]- 标题\n> 原文 [1] 和 __强调__\n\n[abc]";
+        let mut model = BlockEditorModel::from_markdown(raw, Default::default()).unwrap();
+        let id = model.document().leaves().find(|b| b.text() == Some("原文 [1] 和 强调")).unwrap().id();
+        model.set_selection(BlockSelection::Text {
+            anchor: BlockPosition::new(id, 0),
+            head: BlockPosition::new(id, "原".len()),
+        }).unwrap();
+        model.insert_text("新", EditOrigin::Typing).unwrap();
+        assert_eq!(model.source(), raw.replace("原文", "新文"));
+    }
+
+    #[test]
     fn scripts_round_trip_through_the_editor_model() {
         use super::{BlockEditorModel, MarkdownExtensions};
         use gpui_kit::base::text::editor_host::{BlockNode, TextScript, parse_markdown};
