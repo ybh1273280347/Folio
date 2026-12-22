@@ -170,13 +170,7 @@ fn inline_edit(
     let plain = insert
         .pieces()
         .all(|(_, mark, atom)| *mark == Default::default() && atom.is_none());
-    if unit == block
-        && (old.text() == raw
-            || (range.is_empty()
-                && range.start == 0
-                && raw.starts_with(old.text().chars().next()?)
-                && plain))
-    {
+    if unit == block && old.text() == raw {
         return Some((
             range.clone(),
             serialize::inline_fragment(insert, range.start == 0),
@@ -233,6 +227,9 @@ fn inline_edit(
     for span in &mut syntax.segments {
         *span = offsets.original(span.clone());
     }
+    for span in &mut syntax.hard_breaks {
+        *span = offsets.original(span.clone());
+    }
     for (body, outer) in &mut syntax.wrappers {
         *body = offsets.original(body.clone());
         *outer = offsets.original(outer.clone());
@@ -265,6 +262,9 @@ fn inline_edit(
                 }
                 let start = cursor.max(segment.start);
                 let remaining = &raw[start..segment.end];
+                if ch == '\n' && syntax.hard_breaks.binary_search_by_key(&start, |s| s.start).is_ok() {
+                    break start..segment.end;
+                }
                 if ch == super::inline::ATOM_CHAR {
                     break start..segment.end;
                 }
@@ -424,6 +424,7 @@ fn inline_edit(
 #[derive(Default)]
 struct InlineMap {
     segments: Vec<Range<usize>>,
+    hard_breaks: Vec<Range<usize>>,
     wrappers: Vec<(Range<usize>, Range<usize>)>,
 }
 
@@ -433,6 +434,14 @@ impl InlineMap {
         let span = pos.start.offset..pos.end.offset;
         match node {
             Node::Text(_) => self.segments.push(span),
+            Node::Break(_) => {
+                self.hard_breaks.push(span.clone());
+                self.segments.push(span);
+            }
+            Node::Html(tag) if tag.value.to_ascii_lowercase().starts_with("<br") => {
+                self.hard_breaks.push(span.clone());
+                self.segments.push(span);
+            }
             Node::Image(_) | Node::ImageReference(_) | Node::InlineMath(_) | Node::Math(_) => {
                 self.segments.push(span);
             }

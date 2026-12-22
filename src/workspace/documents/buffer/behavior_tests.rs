@@ -2,6 +2,32 @@ use super::{DocumentBuffer, SaveOutcome};
 use crate::files::{self, DiskDocument};
 
 #[test]
+fn visual_input_save_reopen_and_undo_preserve_the_original_markdown_bytes() {
+    use markdown_editor::{BlockEditorModel, EditOrigin};
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("note.md");
+    let raw = "第一段 [1] 和 __强调__  \r\n第二行\r\n\r\n[abc]\r\n\r\n> [!Tip]- 标题\r\n> 内容 [2]\r\n\r\n\\[x^2\\]\r\n";
+    std::fs::write(&path, raw).unwrap();
+    let mut buffer = DocumentBuffer::from_disk(files::read_document_at(&path).unwrap());
+    let mut model = BlockEditorModel::from_markdown(buffer.text(), Default::default()).unwrap();
+    model.insert_text("甲", EditOrigin::Typing).unwrap();
+    model.insert_text("乙", EditOrigin::Typing).unwrap();
+    assert!(buffer.set_text(model.source_snapshot().text().clone()));
+    let saved = files::save_document_at(&path, buffer.text(), &buffer.saved().revision).unwrap().unwrap();
+    assert!(buffer.apply_save(SaveOutcome::Saved(saved)));
+    let reopened = files::read_document_at(&path).unwrap();
+    assert_eq!(reopened.text, format!("甲乙{raw}"));
+    let other = BlockEditorModel::from_markdown(&reopened.text, Default::default()).unwrap();
+    assert_eq!(other.source(), reopened.text);
+    assert!(model.undo());
+    assert!(buffer.set_text(model.source_snapshot().text().clone()));
+    let restored = files::save_document_at(&path, buffer.text(), &buffer.saved().revision).unwrap().unwrap();
+    assert!(buffer.apply_save(SaveOutcome::Saved(restored)));
+    assert_eq!(std::fs::read(&path).unwrap(), raw.as_bytes());
+    assert!(!buffer.is_dirty());
+}
+
+#[test]
 fn undo_to_saved_snapshot_clears_dirty() {
     let mut buffer = DocumentBuffer::from_disk(DiskDocument {
         text: "saved".to_owned(),

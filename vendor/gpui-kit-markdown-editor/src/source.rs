@@ -74,7 +74,10 @@ impl Lengths {
             Arc::new([Self::build(left), Self::build(right)])
         });
         Self {
-            bytes: lengths.iter().sum(),
+            bytes: children.as_deref().map_or_else(
+                || lengths.first().copied().unwrap_or(0),
+                |[left, right]| left.bytes + right.bytes,
+            ),
             children,
         }
     }
@@ -113,6 +116,9 @@ impl Lengths {
 pub(crate) struct SourceDocument {
     text: Rope,
     pub nonspace_chars: usize,
+    // The last literal insertion establishes an exact visual/source boundary.
+    // Invalidated by every other edit, including any change of marks.
+    continuation: Option<(BlockId, usize, usize)>,
     // Each entry owns the preceding gap separately from the editable syntax.
     index: Arc<FastMap<BlockId, (usize, usize)>>,
     lengths: Lengths,
@@ -132,6 +138,35 @@ impl SourceDocument {
     }
 
     pub fn commit(&mut self, doc: &EditorDocument, tx: &Transaction) {
+        if tx.steps.is_empty() {
+            return;
+        }
+        let previous = self.continuation.take();
+        let literal = match tx.steps.as_slice() {
+            [
+                Step::ReplaceText {
+                    block,
+                    range,
+                    insert,
+                },
+            ] if range.is_empty()
+                && insert.pieces().all(|(_, marks, atom)| atom.is_none() && *marks == Default::default())
+                && insert.text().chars().all(char::is_alphanumeric) =>
+            {
+                Some((*block, range.start, insert.text()))
+            }
+            _ => None,
+        };
+        if let Some((block, at, value)) = literal
+            && let Some((last, caret, offset)) = previous
+            && block == last
+            && at == caret
+        {
+            let unit = Self::unit(doc, block).unwrap();
+            self.replace(unit, offset..offset, value);
+            self.continuation = Some((block, at + value.len(), offset + value.len()));
+            return;
+        }
         if !tx.source_edits.is_empty() {
             for edit in tx.source_edits.iter().rev() {
                 self.replace(edit.unit, edit.range.clone(), &edit.value);
@@ -188,6 +223,16 @@ impl SourceDocument {
                 continue;
             }
             let (edit, value) = super::source_edit::plan(doc, tx, id, &original);
+            if let Some((block, at, inserted)) = literal
+                && edit.is_empty()
+                && value == inserted
+            {
+                self.continuation = Some((
+                    block,
+                    at + inserted.len(),
+                    range.start + edit.start + value.len(),
+                ));
+            }
             self.replace(id, range.start + edit.start..range.start + edit.end, &value);
         }
         if reorder {
@@ -303,6 +348,7 @@ impl SourceDocument {
         Self {
             text,
             nonspace_chars,
+            continuation: None,
             index: Arc::new(index),
             lengths: Lengths::build(&lengths),
         }
