@@ -7,6 +7,7 @@
 | 模块文件 | 涵盖范围 |
 | --- | --- |
 | [ai.md](ai.md) | AI 流式释放（`StreamPacer`）、Markdown 渐进闭合、Pi 宿主通信与中断恢复 |
+| [markdown.md](markdown.md) | 可视化编辑改写无关段落、转义与公式定界符冲突、脚注污染代码 |
 | [windows-gpui.md](windows-gpui.md) | Windows 平台窗口过程、GUI 子系统崩溃可观测性、DirectWrite / D3D11 与 GPUI Fork 边界 |
 | [documents.md](documents.md) | 文档替换写入、共享正文与磁盘版本同步 |
 
