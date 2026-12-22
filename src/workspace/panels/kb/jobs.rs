@@ -98,8 +98,7 @@ impl Workspace {
     }
 
     /// Snapshot unsaved text so the background worker can search it alongside the index.
-    pub(in crate::workspace) fn dirty_rag_documents(&mut self, cx: &mut Context<Self>) -> Vec<DirtyDocument> {
-        self.flush_all_markdown_panes(cx);
+    pub(in crate::workspace) fn dirty_rag_documents(&self) -> Vec<DirtyDocument> {
         self.documents
             .live_drafts()
             .map(|(path, text)| DirtyDocument {
@@ -691,7 +690,7 @@ impl Workspace {
         cx.notify();
 
         let config = self.settings.rag.clone();
-        let dirty_docs = self.dirty_rag_documents(cx);
+        let dirty_docs = self.dirty_rag_documents();
         let mut cache = self.rag_sync.kb_search_cache.clone();
         let task = cx.background_spawn(async move {
             let buckets = search_library(&root, &config, &mut cache, query, dirty_docs)?;

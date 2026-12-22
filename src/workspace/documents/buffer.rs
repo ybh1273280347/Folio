@@ -1,9 +1,10 @@
 use crate::files::{DiskDocument, nonspace_char_count};
+use gpui_kit::SharedString;
 
 /// One open source shared by the editor and reading pane. Keep the last saved
 /// revision across local edits and conflicts so writes can verify their base.
 pub(crate) struct DocumentBuffer {
-    text: String,
+    text: SharedString,
     saved: DiskDocument,
     conflict: Option<DiskDocument>,
     deleted: bool,
@@ -21,7 +22,7 @@ impl DocumentBuffer {
     pub fn from_disk(document: DiskDocument) -> Self {
         Self {
             char_count: nonspace_char_count(&document.text),
-            text: document.text.clone(),
+            text: document.text.clone().into(),
             saved: document,
             conflict: None,
             deleted: false,
@@ -60,17 +61,12 @@ impl DocumentBuffer {
     /// Prepared replacements may include unsaved text, but never overwrite an unresolved
     /// conflict or apply to a draft whose text changed during preparation.
     pub(super) fn replacement_revision(&self, prepared_text: Option<&str>) -> Option<&str> {
-        (!self.deleted && self.conflict.is_none() && prepared_text.is_none_or(|text| text == self.text))
+        (!self.deleted && self.conflict.is_none() && prepared_text.is_none_or(|text| text == self.text.as_str()))
             .then_some(self.saved.revision.as_str())
     }
 
-    pub(super) fn mark_dirty_pending(&mut self) {
-        self.dirty = true;
-    }
-
-    /// Resolve the pending editor signal even when undo produced identical text.
-    pub(super) fn set_text(&mut self, text: String) -> bool {
-        self.dirty = text != self.saved.text;
+    pub(super) fn set_text(&mut self, text: SharedString) -> bool {
+        self.dirty = text.as_str() != self.saved.text;
         if self.text == text {
             return false;
         }
@@ -80,9 +76,9 @@ impl DocumentBuffer {
     }
 
     pub(super) fn replace_from_disk(&mut self, document: DiskDocument) {
-        if self.text != document.text {
+        if self.text.as_str() != document.text {
             self.char_count = nonspace_char_count(&document.text);
-            self.text.clone_from(&document.text);
+            self.text = document.text.clone().into();
         }
         self.saved = document;
         self.conflict = None;

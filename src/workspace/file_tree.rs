@@ -1054,7 +1054,6 @@ impl Workspace {
 
     pub(super) fn delete_paths(&mut self, paths: Vec<String>, folder: Option<&str>, window: &mut Window, cx: &mut Context<Self>) -> Vec<String> {
         for path in &paths {
-            self.flush_markdown_pane(path, cx);
             if self.documents.needs_save_before_removal(path) {
                 match self.save_file(path, false, cx) {
                     Ok(true) => {}
@@ -1359,7 +1358,6 @@ impl Workspace {
                 return;
             }
             // Let the existing switch handler own the dialog and its retry.
-            self.flush_all_markdown_panes(cx);
             if self.documents.has_unsaved_drafts() {
                 apply(self, window, cx);
                 return;

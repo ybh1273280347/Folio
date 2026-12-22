@@ -2,14 +2,14 @@ use super::{DocumentBuffer, SaveOutcome};
 use crate::files::{self, DiskDocument};
 
 #[test]
-fn undo_before_pending_text_is_published_clears_dirty() {
+fn undo_to_saved_snapshot_clears_dirty() {
     let mut buffer = DocumentBuffer::from_disk(DiskDocument {
         text: "saved".to_owned(),
         revision: "original".to_owned(),
     });
-    buffer.mark_dirty_pending();
+    assert!(buffer.set_text("changed".into()));
     assert!(buffer.is_dirty());
-    assert!(!buffer.set_text("saved".to_owned()));
+    assert!(buffer.set_text("saved".into()));
     assert!(!buffer.is_dirty());
 }
 
@@ -19,7 +19,7 @@ fn external_changes_and_deletion_preserve_the_unsaved_draft() {
         text: "saved".to_owned(),
         revision: "original".to_owned(),
     });
-    buffer.set_text("local draft".to_owned());
+    buffer.set_text("local draft".into());
     assert!(!buffer.observe_disk(Some(DiskDocument {
         text: "external edit".to_owned(),
         revision: "external".to_owned(),
@@ -38,7 +38,7 @@ fn save_outcome_updates_revision_or_conflict_atomically() {
         text: "draft".to_owned(),
         revision: "r1".to_owned(),
     });
-    buffer.set_text("changed".to_owned());
+    buffer.set_text("changed".into());
     assert!(!buffer.apply_save(SaveOutcome::Conflict(DiskDocument {
         text: "external".to_owned(),
         revision: "r2".to_owned(),

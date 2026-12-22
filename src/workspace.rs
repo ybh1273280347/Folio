@@ -869,7 +869,6 @@ impl Workspace {
         cx: &mut Context<Self>,
         retry: impl FnOnce(&mut Self, &mut Window, &mut Context<Self>) + 'static,
     ) -> bool {
-        self.flush_all_markdown_panes(cx);
         if !self.documents.has_unsaved_drafts()
             && !self.dialogs.has_response(Dialog::Drafts)
         {

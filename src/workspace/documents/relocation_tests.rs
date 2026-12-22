@@ -18,7 +18,7 @@ fn moved_markdown_keeps_unsaved_edits_and_rewrites_draft_links_before_save() {
     let moves = [(item.old_key, item.new_key)];
     let (old, moved) = &moves[0];
     let (text, _) = rewrite_markdown_links(buffer.text(), old, moved, &moves, false).unwrap();
-    buffer.set_text(text);
+    buffer.set_text(text.into());
 
     assert!(!root.join(old).exists());
     assert_eq!(files::read_document(root, moved).unwrap().text, "Saved [reference](reference.md).\n");

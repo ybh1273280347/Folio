@@ -172,7 +172,7 @@ impl Workspace {
     pub(in crate::workspace) fn refresh_database_data(&mut self, cx: &mut Context<Self>) {
         self.ensure_project_property_schemas_loaded(cx);
         if !self.database.rows_current {
-            match self.scan_database_rows(cx) {
+            match self.scan_database_rows() {
                 Ok(rows) => self.database.rows = Arc::new(rows),
                 Err(error) => {
                     self.report(error, cx);
@@ -199,8 +199,7 @@ impl Workspace {
         });
     }
 
-    pub(in crate::workspace) fn scan_database_rows(&mut self, cx: &mut Context<Self>) -> Result<Vec<DocumentRow>, String> {
-        self.flush_all_markdown_panes(cx);
+    pub(in crate::workspace) fn scan_database_rows(&self) -> Result<Vec<DocumentRow>, String> {
         let live_drafts = self.documents.live_drafts()
             .filter(|(path, _)| files::is_markdown(path))
             .map(|(path, text)| (path.replace('\\', "/"), text))
@@ -567,7 +566,6 @@ impl Workspace {
                 .open_key_for_row(&rel_path)
                 .map(str::to_owned);
             if let Some(key) = open {
-                self.flush_markdown_pane(&key, cx);
                 let buffer = self.documents.open_buffer(&key).expect("open document was just selected");
                 if buffer.is_deleted() || buffer.conflict().is_some() {
                     return Err(crate::i18n::tags::ERR_ANN_DOC_CONFLICT.get().to_owned());

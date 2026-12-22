@@ -634,14 +634,6 @@ impl MarkdownPane {
                 self.footnote_edit = Some(session);
                 return;
             }
-            self.visual_text_dirty = true;
-            self.source_needs_sync = true;
-            self.visual_needs_sync = false;
-            self.text = self.visual_editor.read(cx).source();
-            self.source_outline = None;
-            self.char_count = nonspace_char_count(&self.text);
-            self.sync_outline_from_visual(cx);
-            cx.emit(MarkdownEvent::Change(self.text.clone()));
             self.defer_focus_visual(window, cx);
             cx.notify();
             return;
@@ -653,14 +645,13 @@ impl MarkdownPane {
                 .set_source(&source, cx)
                 .expect("edited footnote source parses with the configured Markdown extensions");
         });
-        self.visual_text_dirty = false;
         self.source_needs_sync = true;
         self.visual_needs_sync = false;
-        self.text = source.clone();
+        self.text = source.into();
         self.source_outline = None;
-        self.char_count = nonspace_char_count(&source);
+        self.char_count = nonspace_char_count(&self.text);
         self.sync_outline_from_visual(cx);
-        cx.emit(MarkdownEvent::Change(source));
+        cx.emit(MarkdownEvent::Change(self.text.clone()));
         self.defer_focus_visual(window, cx);
         cx.notify();
     }

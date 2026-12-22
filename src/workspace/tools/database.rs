@@ -180,10 +180,9 @@ impl Workspace {
                 sorts,
                 search.as_deref().unwrap_or(""),
                 limit.unwrap_or(100).clamp(1, 500),
-                cx,
             ),
             DatabaseToolRequest::GetProperties { paths } => {
-                self.tool_database_get_properties(&paths, cx)
+                self.tool_database_get_properties(&paths)
             }
             DatabaseToolRequest::SetProperties { updates } => {
                 self.tool_database_set_properties(&root, &updates, cx)
@@ -221,7 +220,6 @@ impl Workspace {
         sorts: Vec<SortRule>,
         search: &str,
         limit: usize,
-        cx: &mut Context<Self>,
     ) -> Result<Value, Failure> {
         let mut doc = if let Some(raw_base) = base_path {
             let rel = normalize_base_rel_path(raw_base)?;
@@ -241,7 +239,7 @@ impl Workspace {
         };
 
         let rows = self
-            .scan_database_rows(cx)
+            .scan_database_rows()
             .map_err(|e| Failure::new("scan_failed", e))?;
         doc.sync_discovered_properties_with_project(&rows, &self.project_property_schemas());
 
@@ -299,10 +297,9 @@ impl Workspace {
     fn tool_database_get_properties(
         &mut self,
         paths: &[String],
-        cx: &mut Context<Self>,
     ) -> Result<Value, Failure> {
         let rows = self
-            .scan_database_rows(cx)
+            .scan_database_rows()
             .map_err(|e| Failure::new("scan_failed", e))?;
         let by_path: HashMap<String, &crate::database::model::DocumentRow> = rows
             .iter()

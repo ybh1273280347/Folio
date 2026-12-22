@@ -28,7 +28,7 @@ fn the_buffer_keeps_its_count_current() {
     });
     assert_eq!(buffer.char_count(), 3);
 
-    buffer.set_text("第一行 第二行\n".to_owned());
+    buffer.set_text("第一行 第二行\n".into());
     assert_eq!(buffer.char_count(), 6);
 
     buffer.replace_from_disk(DiskDocument {

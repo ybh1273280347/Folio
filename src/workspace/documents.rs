@@ -662,40 +662,9 @@ impl DocumentWatch {
 }
 
 impl Workspace {
-    /// Materialize any debounced visual Markdown edits for `path` into its shared `DocumentBuffer`.
-    pub(in crate::workspace) fn flush_markdown_pane(&mut self, path: &str, cx: &mut Context<Self>) {
-        // Paired panes publish synchronously. Only a lone pane can have a pending draft.
-        let flushed = [PaneRole::Tab, PaneRole::Reading].into_iter().find_map(|role| {
-            self.documents.markdown_panes.get(&PaneKey::new(path, role))
-                .and_then(|pane| pane.update(cx, |pane, cx| pane.flush_pending_text(cx)))
-        });
-        if let Some(text) = flushed {
-            self.edit_document(path, text, cx);
-            cx.notify();
-        }
-    }
-
-    /// Materialize all debounced visual Markdown edits across open panes.
-    pub(in crate::workspace) fn flush_all_markdown_panes(&mut self, cx: &mut Context<Self>) {
-        let drafts: Vec<_> = self
-            .documents
-            .markdown_panes
-            .iter()
-            .filter_map(|(key, pane)| {
-                pane.update(cx, |pane, cx| pane.flush_pending_text(cx))
-                    .map(|text| (key.path.clone(), text))
-            })
-            .collect();
-        if !drafts.is_empty() {
-            for (path, text) in drafts {
-                self.edit_document(&path, text, cx);
-            }
-            cx.notify();
-        }
-    }
-
     /// Editable document panes and the plain editor submit to the shared draft.
-    pub(super) fn edit_document(&mut self, path: &str, text: String, cx: &mut Context<Self>) {
+    pub(super) fn edit_document(&mut self, path: &str, text: impl Into<SharedString>, cx: &mut Context<Self>) {
+        let text = text.into();
         let document = self.documents.open.get_mut(path).expect("editor owns an open document");
         let properties_changed = files::is_markdown(path)
             && markdown_editor::split_frontmatter(document.buffer.text()).map(|header| header.yaml)
@@ -1418,7 +1387,6 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) -> io::Result<()> {
         let path = &key.path;
-        self.flush_markdown_pane(path, cx);
         let full = self.document_path(path);
         let kind = FileKind::for_open_path(Path::new(path));
         if !kind.is_text() {
@@ -1693,23 +1661,7 @@ impl Workspace {
                         pane.update(cx, |pane, cx| pane.focus(window, cx));
                     }
                 }
-                MarkdownEvent::VisualDirty => {
-                    if let Some(peer) = app.documents.markdown_panes.get(&PaneKey::new(&file, peer_role)).cloned() {
-                        // Flush before a second editor can edit a stale copy.
-                        if let Some(text) = pane.update(cx, |pane, cx| pane.flush_pending_text(cx)) {
-                            app.edit_document(&file, text, cx);
-                            peer.update(cx, |pane, cx| pane.sync(app.documents.open[&file].buffer.text(), None, window, cx));
-                        }
-                    } else {
-                        let document = app.documents.open.get_mut(&file).expect("Markdown pane owns open document");
-                        let was_dirty = document.buffer.is_dirty();
-                        document.buffer.mark_dirty_pending();
-                        document.last_edit = Instant::now();
-                        if was_dirty {
-                            return;
-                        }
-                    }
-                }
+
                 MarkdownEvent::Change(text) => {
                     app.edit_document(&file, text.clone(), cx);
                     if let Some(peer) = app.documents.markdown_panes.get(&PaneKey::new(&file, peer_role)) {
@@ -1815,7 +1767,6 @@ impl Workspace {
         overwrite: bool,
         cx: &mut Context<Self>,
     ) -> io::Result<bool> {
-        self.flush_markdown_pane(path, cx);
         let root = self.projects.directory().map(Project::root_path);
         let document = self.documents.open
             .get_mut(path)
@@ -1904,33 +1855,19 @@ impl Workspace {
         policy: save_batch::Policy,
         cx: &mut Context<Self>,
     ) -> Result<(), SaveOpenBuffersError> {
-        self.flush_all_markdown_panes(cx);
         save_batch::prepare(self.documents.open_buffers(), policy)?
             .save_with(|path| self.save_file(path, false, cx))
     }
 
-    /// Resolve a canonical file to its current open buffer after publishing pending edits.
-    fn flushed_buffer_at(
-        &mut self,
-        path: &Path,
-        cx: &mut Context<Self>,
-    ) -> Option<(String, &DocumentBuffer)> {
-        let (key, _) = self.documents.open_buffer_at(path)?;
-        let key = key.to_owned();
-        self.flush_markdown_pane(&key, cx);
-        self.documents.open_buffer(&key).map(|buffer| (key, buffer))
-    }
-
     pub(super) fn markdown_snapshot(
-        &mut self,
+        &self,
         path: &Path,
-        cx: &mut Context<Self>,
     ) -> Result<MarkdownSnapshot, Failure> {
-        let (text, open_key, revision) = if let Some((key, buffer)) = self.flushed_buffer_at(path, cx) {
+        let (text, open_key, revision) = if let Some((key, buffer)) = self.documents.open_buffer_at(path) {
             let revision = buffer.replacement_revision(None).ok_or_else(|| {
                 Failure::new("document_conflict", crate::i18n::tags::ERR_ANN_DOC_CONFLICT.get())
             })?;
-            (buffer.text().to_owned(), Some(key), revision.to_owned())
+            (buffer.text().to_owned(), Some(key.to_owned()), revision.to_owned())
         } else {
             let disk = files::read_document_at(path)?;
             (disk.text, None, disk.revision)
@@ -1940,16 +1877,15 @@ impl Workspace {
 
     /// Recheck an edit prepared off-thread against the draft that is now open.
     pub(super) fn revalidate_markdown_snapshot(
-        &mut self,
+        &self,
         path: &Path,
         snapshot: &MarkdownSnapshot,
-        cx: &mut Context<Self>,
     ) -> Result<MarkdownWriteTarget, Failure> {
-        if let Some((key, buffer)) = self.flushed_buffer_at(path, cx) {
+        if let Some((key, buffer)) = self.documents.open_buffer_at(path) {
             let revision = buffer.replacement_revision(Some(&snapshot.text)).ok_or_else(|| {
                 Failure::new("document_changed", crate::i18n::tags::ERR_ANN_DOC_CHANGED.get())
             })?;
-            Ok(MarkdownWriteTarget { open_key: Some(key), revision: revision.to_owned() })
+            Ok(MarkdownWriteTarget { open_key: Some(key.to_owned()), revision: revision.to_owned() })
         } else {
             Ok(MarkdownWriteTarget { open_key: None, revision: snapshot.target.revision.clone() })
         }
@@ -2022,7 +1958,7 @@ impl Workspace {
         if let Some(item) = item
             && files::is_markdown(&path.to_string_lossy())
         {
-            let snapshot = self.markdown_snapshot(path, cx)?;
+            let snapshot = self.markdown_snapshot(path)?;
             let extensions = crate::markdown::extensions::markdown_extensions(
                 &self.math, crate::math::MathDisplaySize::Markdown, cx,
             );
@@ -2225,7 +2161,6 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.flush_markdown_pane(path, cx);
         let other_panes = match role {
             PaneRole::Tab => &self.documents.reading_panes,
             PaneRole::Reading => &self.documents.tabs,
@@ -2434,9 +2369,6 @@ impl Workspace {
                 Err(error) if error.kind() == io::ErrorKind::NotFound => None,
                 Err(error) => return Err(error),
             };
-            if files::is_markdown(&path) {
-                self.flush_markdown_pane(&path, cx);
-            }
             let document = self.documents.open.get_mut(&path).expect("open document was just selected");
             if document.buffer.observe_disk(disk) {
                 if !files::is_markdown(&path) && !files::is_canvas(&path) && !files::is_base(&path) {
@@ -2602,7 +2534,6 @@ impl Workspace {
     }
 
     pub(super) fn rename_document(&mut self, key: &str, name: &str, window: &mut Window, cx: &mut Context<Self>) -> io::Result<()> {
-        self.flush_markdown_pane(key, cx);
         let old = self.document_path(key);
         if old.file_name().unwrap() == name { return Ok(()); }
         let parent = old.parent().unwrap();

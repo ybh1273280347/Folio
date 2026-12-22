@@ -64,7 +64,7 @@ impl Workspace {
         }
         annotations::validate_create(&params)?;
         let snapshot = if files::is_markdown(&path.to_string_lossy()) {
-            Snapshot::Markdown(self.markdown_snapshot(&path, cx)?)
+            Snapshot::Markdown(self.markdown_snapshot(&path)?)
         } else {
             let metadata = std::fs::metadata(&path)?;
             Snapshot::Pdf { length: metadata.len(), modified: metadata.modified()? }
@@ -108,7 +108,7 @@ impl Workspace {
             return Err(Failure::new("document_changed", crate::i18n::tags::ERR_ANN_PATH_CHANGED.get()));
         }
         let markdown_target = match snapshot {
-            Snapshot::Markdown(snapshot) => Some(self.revalidate_markdown_snapshot(path, snapshot, cx)?),
+            Snapshot::Markdown(snapshot) => Some(self.revalidate_markdown_snapshot(path, snapshot)?),
             Snapshot::Pdf { length, modified } => {
                 let metadata = std::fs::metadata(path)?;
                 if metadata.len() != *length || metadata.modified()? != *modified {

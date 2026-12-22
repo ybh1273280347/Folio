@@ -77,7 +77,6 @@ impl Workspace {
             return error("build_running", "请等待编译完成后再移入废纸篓。".into());
         }
         for path in &paths {
-            self.flush_markdown_pane(path, cx);
             if self.documents.needs_save_before_removal(path) {
                 return error("unsaved_file", format!("请先保存文件并解决冲突：{path}"));
             }
