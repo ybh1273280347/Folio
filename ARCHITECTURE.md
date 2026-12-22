@@ -103,6 +103,8 @@ Pi 宿主的通道注册同时用于工具装配、回复分派和会话清理�
 
 ## 开发验证
 
+修改 Markdown 编辑器内核时，运行 `pwsh -NoProfile -File ./scripts/verify-markdown-editor.ps1`。性能改动加上 `-Benchmark`，同时检查长文档连续输入期间每次发布的快照。参见[编辑器内核防回归](docs/MARKDOWN_SOURCE.md#编辑器内核防回归)。
+
 涉及启动、后台任务或大对象分配时，参考 [Folio 内存管理经验](MemoryExperience.md) 确定资源归属、回收时机和验证口径。
 
 ```powershell

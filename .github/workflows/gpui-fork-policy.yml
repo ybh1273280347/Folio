@@ -3,6 +3,9 @@ name: GPUI Fork Policy
 on:
   pull_request:
     paths:
+      - 'scripts/verify-markdown-editor.ps1'
+      - 'examples/markdown_source_bench.rs'
+      - 'docs/fixtures/markdown-source*.md'
       - '.github/workflows/gpui-fork-policy.yml'
       - 'GPUI-FORK-PATCHING.md'
       - 'Cargo.toml'
@@ -18,6 +21,9 @@ on:
       - main
       - 'refactor/**'
     paths:
+      - 'scripts/verify-markdown-editor.ps1'
+      - 'examples/markdown_source_bench.rs'
+      - 'docs/fixtures/markdown-source*.md'
       - '.github/workflows/gpui-fork-policy.yml'
       - 'GPUI-FORK-PATCHING.md'
       - 'Cargo.toml'
@@ -90,4 +96,10 @@ jobs:
       - name: Verify source architecture boundaries
         shell: pwsh
         run: cargo test --locked --test architecture_boundaries -j 2
+
+      - name: Verify Markdown editor contracts and benchmark correctness
+        shell: pwsh
+        env:
+          CARGO_BUILD_JOBS: '2'
+        run: ./scripts/verify-markdown-editor.ps1 -Benchmark
 

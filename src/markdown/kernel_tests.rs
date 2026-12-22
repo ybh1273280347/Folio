@@ -44,6 +44,7 @@ fn snapshots_survive_branching_history_and_stale_callbacks_cannot_write() {
         editor.replace_captured(&mut capture, "过期"),
         Err(CapturedRangeError::Stale)
     );
+    assert_eq!(editor.source(), "甲原 [1]");
     assert!(editor.undo());
     editor.insert_text("乙　🙂", EditOrigin::Ime).unwrap();
     let branch = editor.source_snapshot();
