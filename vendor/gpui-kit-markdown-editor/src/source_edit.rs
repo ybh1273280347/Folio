@@ -183,6 +183,11 @@ fn inline_edit(
         ));
     }
     let kind = doc.kind(unit)?;
+    if matches!(kind, BlockKindData::HtmlTable(_)) {
+        let body = super::html_table_model::cell_body(doc, unit, block, raw)?;
+        let (span, value) = inline_edit(doc, block, &raw[body.clone()], block, old, range, insert)?;
+        return Some((body.start + span.start..body.start + span.end, value));
+    }
     if let BlockKindData::Table { .. } = kind {
         let (row, column) = doc.index_in_parent(block)?;
         let (_, row_index) = doc.index_in_parent(row)?;
@@ -217,12 +222,21 @@ fn inline_edit(
         BlockKindData::Footnote { .. } => raw.find("]:")? + 2,
         _ => 0,
     };
+    let mut offsets = super::source::ProjectionOffsets::default();
+    let normalized = super::math::normalize_with_fence(raw, None, Some(&mut offsets));
     let mut opts = markdown::ParseOptions::gfm();
     opts.constructs.math_text = true;
     opts.constructs.math_flow = true;
-    let tree = markdown::to_mdast(raw, &opts).expect("Markdown without MDX is infallible");
+    let tree = markdown::to_mdast(&normalized, &opts).expect("Markdown without MDX is infallible");
     let mut syntax = InlineMap::default();
-    syntax.collect(&tree, raw);
+    syntax.collect(&tree, &normalized);
+    for span in &mut syntax.segments {
+        *span = offsets.original(span.clone());
+    }
+    for (body, outer) in &mut syntax.wrappers {
+        *body = offsets.original(body.clone());
+        *outer = offsets.original(outer.clone());
+    }
     let mut leaves = Vec::new();
     fn collect(doc: &EditorDocument, id: BlockId, out: &mut Vec<BlockId>) {
         if doc.leaf_text(id).is_some() {
@@ -251,6 +265,9 @@ fn inline_edit(
                 }
                 let start = cursor.max(segment.start);
                 let remaining = &raw[start..segment.end];
+                if ch == super::inline::ATOM_CHAR {
+                    break start..segment.end;
+                }
                 if remaining.starts_with('&')
                     && let Some(end) = remaining.find(';')
                     && end < 34
@@ -322,6 +339,35 @@ fn inline_edit(
     };
     let mut edit = start..end;
     if !range.is_empty()
+        && old
+            .pieces()
+            .filter(|(run, _, _)| run.start < range.end && run.end > range.start)
+            .count()
+            > 1
+    {
+        // Consume both markers of every style crossed by the selection.
+        // Rebuild only the surviving ends of those runs.
+        let mut affected = range.clone();
+        for (run, mark, _) in old.pieces() {
+            if run.end <= range.start || run.start >= range.end || *mark == Default::default() {
+                continue;
+            }
+            let body = right(run.start)?..left(run.end)?;
+            let (_, outer) = syntax.wrappers.iter().find(|(inner, _)| *inner == body)?;
+            edit.start = edit.start.min(outer.start);
+            edit.end = edit.end.max(outer.end);
+            affected.start = affected.start.min(run.start);
+            affected.end = affected.end.max(run.end);
+        }
+        let mut content = old.slice(affected.start..range.start);
+        content.push(insert.clone());
+        content.push(old.slice(range.end..affected.end));
+        return Some((
+            edit.clone(),
+            serialize::inline_fragment(&content, edit.start == 0),
+        ));
+    }
+    if !range.is_empty()
         && !same_right
         && old
             .mark_after(range.start)
@@ -387,6 +433,12 @@ impl InlineMap {
         let span = pos.start.offset..pos.end.offset;
         match node {
             Node::Text(_) => self.segments.push(span),
+            Node::Image(_) | Node::ImageReference(_) | Node::InlineMath(_) | Node::Math(_) => {
+                self.segments.push(span);
+            }
+            Node::Html(tag) if tag.value.to_ascii_lowercase().starts_with("<img ") => {
+                self.segments.push(span);
+            }
             Node::InlineCode(_) => {
                 let count = raw[span.clone()].bytes().take_while(|b| *b == 96).count();
                 let inner = span.start + count..span.end - count;

@@ -196,27 +196,22 @@ impl SourceDocument {
 
     fn reorder(&mut self, doc: &EditorDocument, split_tail: Option<(BlockId, String)>) {
         let mut units = Vec::new();
+        let mut notes = Vec::new();
         for &id in doc.children(doc.root) {
             if matches!(doc.kind(id), Some(BlockKindData::FootnoteSection)) {
-                let mut notes = doc.children(id).to_vec();
-                notes.sort_by_key(|id| self.index.get(id).map_or(usize::MAX, |entry| entry.0));
-                units.extend(notes);
+                for &note in doc.children(id) {
+                    if self.index.contains_key(&note) {
+                        notes.push(note);
+                    } else {
+                        units.push(note);
+                    }
+                }
             } else {
                 units.push(id);
             }
         }
         // Definitions are displayed in reference order but retain their file positions.
-        let mut notes = Vec::new();
-        units.retain(|&id| {
-            if matches!(doc.kind(id), Some(BlockKindData::Footnote { .. }))
-                && self.index.contains_key(&id)
-            {
-                notes.push(id);
-                false
-            } else {
-                true
-            }
-        });
+        notes.sort_by_key(|id| self.index[id].0);
         for id in notes {
             let pos = units
                 .iter()

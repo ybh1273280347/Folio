@@ -6951,6 +6951,45 @@ mod tests {
     }
 
     #[test]
+    fn editing_after_an_image_keeps_the_original_destination_and_title() {
+        use markdown_editor::{BlockEditorModel, BlockPosition, BlockSelection, EditOrigin};
+        let raw = "![图](<a b.png> '标题') __原文__ [1]";
+        let mut model = BlockEditorModel::from_markdown(raw, Default::default()).unwrap();
+        let leaf = model.document().leaves().next().unwrap();
+        let pos = leaf.text().unwrap().find('文').unwrap();
+        model.set_selection(BlockSelection::caret(BlockPosition::new(leaf.id(), pos))).unwrap();
+        model.insert_text("始", EditOrigin::Typing).unwrap();
+        assert_eq!(model.source(), raw.replace("原文", "原始文"));
+    }
+
+    #[test]
+    fn deletion_across_styles_keeps_balanced_markers_and_literal_brackets() {
+        use markdown_editor::{BlockEditorModel, BlockPosition, BlockSelection};
+        let raw = "[1] abc **def** 及 __保留__";
+        let mut model = BlockEditorModel::from_markdown(raw, Default::default()).unwrap();
+        let id = model.document().leaves().next().unwrap().id();
+        model.set_selection(BlockSelection::Text {
+            anchor: BlockPosition::new(id, "[1] ab".len()),
+            head: BlockPosition::new(id, "[1] abc de".len()),
+        }).unwrap();
+        model.delete(false).unwrap();
+        assert_eq!(model.source(), "[1] ab**f** 及 __保留__");
+        assert!(model.undo());
+        assert_eq!(model.source(), raw);
+    }
+
+    #[test]
+    fn html_cell_input_preserves_other_tags_and_attribute_spelling() {
+        use markdown_editor::{BlockEditorModel, BlockPosition, BlockSelection, EditOrigin};
+        let raw = "<table class='original'><tr><td title='a > b'>左</td><td data-x='1'>右</td></tr></table>";
+        let mut model = BlockEditorModel::from_markdown(raw, Default::default()).unwrap();
+        let id = model.document().leaves().last().unwrap().id();
+        model.set_selection(BlockSelection::caret(BlockPosition::new(id, 0))).unwrap();
+        model.insert_text("新", EditOrigin::Typing).unwrap();
+        assert_eq!(model.source(), raw.replace("右", "新右"));
+    }
+
+    #[test]
     fn editing_a_cell_preserves_neighboring_whitespace_and_alignment() {
         use markdown_editor::{BlockEditorModel, BlockPosition, BlockSelection, EditOrigin};
         let raw = "| 左侧 | 右侧 |\n| :---- | -----: |\n| [1]  |   123  |";

@@ -261,6 +261,7 @@ struct SourceGroups {
     table_depth: usize,
     in_group: bool,
     groups: Vec<(html5ever::LocalName, bool)>,
+    cell_tag: Option<html5ever::tokenizer::TagKind>,
 }
 
 impl TokenSink for SourceGroups {
@@ -268,6 +269,9 @@ impl TokenSink for SourceGroups {
 
     fn process_token(&mut self, token: Token, _: u64) -> TokenSinkResult<()> {
         if let Token::TagToken(tag) = token {
+            if self.table_depth == 1 && matches!(tag.name.as_ref(), "td" | "th") {
+                self.cell_tag = Some(tag.kind);
+            }
             match (tag.kind, tag.name.as_ref(), self.table_depth) {
                 (StartTag, "table", _) => self.table_depth += 1,
                 (EndTag, "table", depth) if depth > 0 => {
@@ -291,6 +295,37 @@ impl TokenSink for SourceGroups {
         }
         TokenSinkResult::Continue
     }
+}
+
+/// Feed complete tag boundaries through the same tokenizer as import. A '>'
+/// in an attribute or a nested table cannot terminate an outer cell.
+pub(crate) fn cell_body(doc: &EditorDocument, table: BlockId, cell: BlockId, raw: &str) -> Option<Range<usize>> {
+    let ordinal = doc.children(table).iter().flat_map(|row| doc.children(*row))
+        .position(|id| *id == cell)?;
+    let mut tokenizer = Tokenizer::new(SourceGroups::default(), Default::default());
+    let mut input = BufferQueue::default();
+    let mut spans = Vec::new();
+    let mut start = None;
+    let mut offset = 0;
+    for chunk in raw.split_inclusive('>') {
+        input.push_back(chunk.into());
+        let _ = tokenizer.feed(&mut input);
+        match tokenizer.sink.cell_tag.take() {
+            Some(StartTag) => start = Some(offset + chunk.len()),
+            Some(EndTag) => spans.push(start.take()?..offset + chunk.rfind('<')?),
+            None => {}
+        }
+        offset += chunk.len();
+    }
+    let groups = tokenizer.sink.groups.iter().map(|(tag, _)| match tag.as_ref() {
+        "thead" => 0,
+        "tfoot" => 2,
+        _ => 1,
+    });
+    if !groups.is_sorted() || spans.len() != doc.children(table).iter().map(|row| doc.children(*row).len()).sum::<usize>() {
+        return None;
+    }
+    Some(spans[ordinal].clone())
 }
 
 // Keep HTML subtrees opaque when projecting them into Markdown would discard
