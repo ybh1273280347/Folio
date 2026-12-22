@@ -130,3 +130,64 @@ fn editing_inside_a_long_document_preserves_both_sides_and_the_final_newline() {
     assert!(editor.undo());
     assert_eq!(editor.source(), raw);
 }
+
+#[test]
+fn continuous_typing_cjk_spaces_backspace_and_enter_merge_preserve_source_in_long_doc() {
+    let mut raw = String::new();
+    for i in 0..300 {
+        raw.push_str(&format!("## 章节 {i}\n\n段落 {i} 含 **加粗** 与 [链接](https://example.com/{i}) 以及 [1]。\n\n"));
+    }
+    let mut editor = open(&raw);
+    // 1. Heading fast-path + >70 consecutive characters (exceeds old 64-key cap) + CJK punctuation + space + Backspace.
+    let typed = "测试输入，空格 测试。".repeat(8);
+    for ch in typed.chars() {
+        let mut buf = [0u8; 4];
+        editor
+            .insert_text(ch.encode_utf8(&mut buf), EditOrigin::Typing)
+            .unwrap();
+    }
+    // Backspace 3 characters in the continuation run.
+    for _ in 0..3 {
+        editor.delete(false).unwrap();
+    }
+    let trimmed: String = typed.chars().take(typed.chars().count() - 3).collect();
+    let expected_after_typing = format!("## {trimmed}{}", &raw[3..]);
+    let snap = editor.source_snapshot();
+    assert_eq!(snap.text().as_str(), expected_after_typing);
+    assert_eq!(
+        snap.nonspace_chars(),
+        expected_after_typing
+            .chars()
+            .filter(|c| !c.is_whitespace())
+            .count()
+    );
+
+    // 2. Local Enter split + Backspace merge inside a long document (on a paragraph).
+    let second_leaf = editor.document().leaves().nth(1).unwrap().id();
+    let split_at = "段落 0 ".len();
+    editor
+        .set_selection(BlockSelection::caret(BlockPosition::new(
+            second_leaf,
+            split_at,
+        )))
+        .unwrap();
+    let before_enter = editor.source_snapshot();
+    editor.insert_text("\n", EditOrigin::Typing).unwrap();
+    let after_enter = editor.source_snapshot();
+    assert_ne!(after_enter.text().as_str(), before_enter.text().as_str());
+    assert_eq!(
+        after_enter.nonspace_chars(),
+        after_enter
+            .text()
+            .chars()
+            .filter(|c| !c.is_whitespace())
+            .count()
+    );
+    // Merge back with Backspace at start of the split paragraph.
+    editor.delete(false).unwrap();
+    assert_eq!(editor.source_snapshot().text().as_str(), before_enter.text().as_str());
+    assert!(editor.undo());
+    assert_eq!(editor.source_snapshot().text().as_str(), after_enter.text().as_str());
+    assert!(editor.undo());
+    assert_eq!(editor.source_snapshot().text().as_str(), before_enter.text().as_str());
+}

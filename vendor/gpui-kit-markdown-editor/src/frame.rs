@@ -15,9 +15,11 @@ use gpui_kit::base::text::editor_host::{
 };
 
 use super::{
+    document::EditorDocument,
     id::BlockId,
+    kind::BlockKindData,
     position::{Affinity, BlockPosition},
-    projection::{LeafInfo, Snapshot},
+    projection::{LeafInfo, leaf_info},
 };
 
 fn caret_affinity(affinity: Affinity) -> CaretAffinity {
@@ -34,55 +36,67 @@ fn position_affinity(affinity: CaretAffinity) -> Affinity {
     }
 }
 
-/// Builds the frame from what `collect_leaf_geometry` returned.
+/// Builds the frame from what `collect_leaf_geometry` returned, resolving only
+/// the visible measured leaves in O(V) directly against `doc`.
 pub(crate) fn into_frame(
     geometries: HashMap<u64, LeafGeometry>,
     atoms: &HashMap<BlockId, Bounds<Pixels>>,
     previews: &HashMap<BlockId, Bounds<Pixels>>,
-    snapshot: &Snapshot,
+    doc: &EditorDocument,
 ) -> FrameLayout {
     let mut frame = FrameLayout::default();
-    if !snapshot.cell_to_table.is_empty() {
-        let mut table_bounds: HashMap<BlockId, Bounds<Pixels>> = HashMap::new();
-        for (&key, geometry) in &geometries {
-            let Some(index) = snapshot.leaf_index_for_key(key) else {
-                continue;
-            };
-            let cell = snapshot.leaves[index].block;
-            if let Some(&table) = snapshot.cell_to_table.get(&cell) {
-                let b = geometry.bounds();
-                table_bounds
-                    .entry(table)
-                    .and_modify(|acc| *acc = acc.union(&b))
-                    .or_insert(b);
-            }
-        }
-        frame.tables.extend(table_bounds);
-    }
-    // Only measured leaves enter the frame. Order by the snapshot rank so hit
+    let mut table_bounds: HashMap<BlockId, Bounds<Pixels>> = HashMap::new();
+    // Only measured leaves enter the frame. Order by the document rank so hit
     // testing and caret navigation still see text, atoms and previews in source order.
     let mut measured = Vec::with_capacity(geometries.len() + atoms.len() + previews.len());
     for (key, geometry) in geometries {
-        if let Some(index) = snapshot.leaf_index_for_key(key) {
-            measured.push((
-                index,
-                LeafGeom {
-                    info: snapshot.leaves[index],
-                    bounds: geometry.bounds(),
-                    geometry: Some(geometry),
-                    align: ColumnAlign::None,
-                },
-            ));
+        let Some(id) = BlockId::from_raw(key) else {
+            continue;
+        };
+        let Some(index) = doc.order.rank(id) else {
+            continue;
+        };
+        let Some(info) = leaf_info(doc, id) else {
+            continue;
+        };
+        if doc.kind(id) == Some(&BlockKindData::TableCell) {
+            let mut cur = doc.parent(id);
+            while let Some(b) = cur {
+                if matches!(doc.kind(b), Some(BlockKindData::Table { .. })) {
+                    let bounds = geometry.bounds();
+                    table_bounds
+                        .entry(b)
+                        .and_modify(|acc| *acc = acc.union(&bounds))
+                        .or_insert(bounds);
+                    break;
+                }
+                cur = doc.parent(b);
+            }
         }
+        measured.push((
+            index as usize,
+            LeafGeom {
+                info,
+                bounds: geometry.bounds(),
+                geometry: Some(geometry),
+                align: ColumnAlign::None,
+            },
+        ));
+    }
+    if !table_bounds.is_empty() {
+        frame.tables.extend(table_bounds);
     }
     for (&id, &bounds) in atoms.iter().chain(previews) {
-        let Some(index) = snapshot.leaf_index(id) else {
+        let Some(index) = doc.order.rank(id) else {
+            continue;
+        };
+        let Some(info) = leaf_info(doc, id) else {
             continue;
         };
         measured.push((
-            index,
+            index as usize,
             LeafGeom {
-                info: snapshot.leaves[index],
+                info,
                 bounds,
                 geometry: None,
                 align: ColumnAlign::None,

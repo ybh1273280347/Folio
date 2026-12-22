@@ -26,7 +26,6 @@ use super::{
     cull::{ContentTracked, Measured, estimate_unit_height},
     id::BlockId,
     kind::BlockKindData,
-    projection::Snapshot,
     state::*,
     style::BlockEditorStyle,
 };
@@ -1272,7 +1271,7 @@ impl BlockEditor {
         window: &mut Window,
         cx: &mut App,
     ) -> AnyElement {
-        let (snapshot, extensions) = state.update(cx, |state, _| {
+        let (_snapshot, extensions) = state.update(cx, |state, _| {
             (state.snapshot(), state.model.doc.extensions.clone())
         });
         let mut extensions = (*extensions).clone();
@@ -1302,8 +1301,10 @@ impl BlockEditor {
         struct ExportColumnsMeta {
             columns: Vec<(Pixels, Vec<Option<(SharedString, Pixels)>>)>,
         }
-        let nodes: Vec<(BlockId, BlockNode, Option<(SharedString, Pixels)>, Option<ExportColumnsMeta>)> = snapshot
-            .top_ids
+        let nodes: Vec<(BlockId, BlockNode, Option<(SharedString, Pixels)>, Option<ExportColumnsMeta>)> = editor_state
+            .model
+            .doc
+            .children(editor_state.model.doc.root)
             .iter()
             .copied()
             .filter(|&id| {
@@ -1723,7 +1724,7 @@ impl RenderOnce for BlockEditor {
         };
         let now = cx.background_executor().now();
         let reduce_motion = cx.reduce_motion();
-        let (focus, snapshot, backgrounds, extensions, keep, list_items, folds) =
+        let (focus, _snapshot, backgrounds, extensions, keep, cull_needs_update, folds) =
             self.state.update(cx, |state, _| {
                 let snapshot = state.snapshot();
                 let mut scroll_target: Option<Pixels> = None;
@@ -1776,26 +1777,14 @@ impl RenderOnce for BlockEditor {
                             .push((range, style.selection()));
                     }
                 }
+                let cull_needs_update = !state.cull.borrow().index.is_current(state.model.frame_revision());
                 (
                     state.focus_handle.clone(),
                     snapshot,
                     backgrounds,
                     state.model.doc.extensions.clone(),
                     state.pinned_blocks(),
-                    // Only needed to rebuild the cached cull units when structure changes.
-                    (!state.cull.borrow().index.is_current(state.model.frame_revision())).then(|| {
-                        let doc = &state.model.doc;
-                        doc.children(doc.root)
-                            .iter()
-                            .filter(|id| {
-                                matches!(
-                                    doc.kind(**id),
-                                    Some(super::kind::BlockKindData::List { .. })
-                                ) && doc.children(**id).len() > LIST_CHUNK
-                            })
-                            .map(|id| (*id, Rc::<[BlockId]>::from(doc.children(*id))))
-                            .collect::<HashMap<_, _>>()
-                    }),
+                    cull_needs_update,
                     folds,
                 )
             });
@@ -1940,9 +1929,7 @@ impl RenderOnce for BlockEditor {
                 }
             });
             let cull_state = &mut *cull_state;
-            if let Some(list_items) = list_items {
-                // Build cull units and flow positions directly from `EditorDocument`
-                // block kinds without projecting off-screen blocks into `BlockNode`s.
+            if cull_needs_update {
                 let st = self.state.read(cx);
                 let doc = &st.model.doc;
                 let rem_size = window.rem_size();
@@ -1958,91 +1945,199 @@ impl RenderOnce for BlockEditor {
                     .unwrap_or_else(|| {
                         f32::from(window.viewport_size().width).clamp(360.0, 768.0)
                     });
-                let mut units = Vec::with_capacity(snapshot.top_ids.len());
-                let mut node_ix = 0usize;
-                let mut seen_visible = false;
-                let mut prev_heading: Option<u8> = None;
-                let mut prev_rule = false;
-                for &block_id in snapshot.top_ids.iter() {
-                    let kind = doc.kind(block_id);
-                    if matches!(
-                        kind,
-                        None
-                            | Some(
-                                BlockKindData::TableRow
-                                    | BlockKindData::TableCell
-                                    | BlockKindData::HtmlTableRow(_)
-                                    | BlockKindData::HtmlTableCell(_)
-                            )
-                    ) {
-                        continue;
-                    }
-                    let flow = FlowPosition::from_prev(!seen_visible, false, prev_heading, prev_rule);
-                    let unit = |id, items| super::cull::UnitDesc {
-                        id,
-                        block_id,
-                        node_ix,
-                        items,
-                        flow,
-                    };
-                    match (kind, list_items.get(&block_id)) {
-                        (Some(BlockKindData::List { .. }), Some(ids)) => {
-                            for start in (0..ids.len()).step_by(LIST_CHUNK) {
-                                let range = start..(start + LIST_CHUNK).min(ids.len());
-                                units.push(unit(ids[start], Some((range, ids.clone()))));
-                            }
-                        }
-                        _ => units.push(unit(block_id, None)),
-                    }
-                    if !is_flow_skipped_kind(kind) {
-                        seen_visible = true;
-                        match kind {
-                            Some(BlockKindData::Heading { level }) => {
-                                prev_heading = Some(*level);
-                                prev_rule = false;
-                            }
-                            Some(BlockKindData::HorizontalRule) => {
-                                prev_heading = None;
-                                prev_rule = true;
-                            }
-                            _ => {
-                                prev_heading = None;
-                                prev_rule = false;
-                            }
-                        }
-                    }
-                    node_ix += 1;
-                }
                 let fold_open = |id| st.is_fold_open(id);
-                cull_state.index.rebuild(
-                    frame_revision,
-                    units.iter().map(|u| {
-                        let covered: &[BlockId] = match &u.items {
-                            Some((range, ids)) => &ids[range.clone()],
-                            None => &[],
+
+                // Fast O(1) incremental path for single-unit root insert/remove
+                // (Enter split, Backspace merge, etc.).
+                let mut applied_incremental = false;
+                if let Some(prev_rev) = cull_state.index.revision()
+                    && let Some(deltas) = doc.frame_deltas_since(prev_rev)
+                {
+                    let deltas: Vec<_> = deltas.collect();
+                    let flow_for_index = |index: &super::cull::HeightIndex, ix: usize| {
+                        let mut seen_visible = false;
+                        let mut prev_heading: Option<u8> = None;
+                        let mut prev_rule = false;
+                        for prev_ix in (0..ix).rev() {
+                            let kind = doc.kind(index.unit(prev_ix).block_id);
+                            if !is_flow_skipped_kind(kind) {
+                                seen_visible = true;
+                                match kind {
+                                    Some(BlockKindData::Heading { level }) => {
+                                        prev_heading = Some(*level);
+                                    }
+                                    Some(BlockKindData::HorizontalRule) => {
+                                        prev_rule = true;
+                                    }
+                                    _ => {}
+                                }
+                                break;
+                            }
+                        }
+                        FlowPosition::from_prev(!seen_visible, false, prev_heading, prev_rule)
+                    };
+                    let mut ok = !deltas.is_empty();
+                    for delta in deltas {
+                        match delta {
+                            super::document::FrameDelta::InsertRoot { id, after } => {
+                                let insert_at = match after {
+                                    None => Some(0),
+                                    Some(prev_key) => {
+                                        cull_state.index.unit_index(prev_key).map(|ix| ix + 1)
+                                    }
+                                };
+                                let Some(insert_at) = insert_at else {
+                                    ok = false;
+                                    break;
+                                };
+                                let flow = flow_for_index(&cull_state.index, insert_at);
+                                let est = cull_state.heights.get(&id).copied().unwrap_or_else(|| {
+                                    estimate_unit_height(
+                                        doc,
+                                        id,
+                                        None,
+                                        &fold_open,
+                                        font_size_px,
+                                        line_height_px,
+                                        content_width_px,
+                                        paragraph_gap_px,
+                                    )
+                                });
+                                cull_state.index.insert_unit(
+                                    insert_at,
+                                    super::cull::UnitDesc {
+                                        id,
+                                        block_id: id,
+                                        node_ix: id.as_u64() as usize,
+                                        items: None,
+                                        flow,
+                                    },
+                                    est,
+                                );
+                                // Refresh flow on the next visible unit after `insert_at`.
+                                let total = cull_state.index.len();
+                                for next_ix in (insert_at + 1)..total {
+                                    let next_kind = doc.kind(cull_state.index.unit(next_ix).block_id);
+                                    let next_flow = flow_for_index(&cull_state.index, next_ix);
+                                    cull_state.index.set_flow(next_ix, next_flow);
+                                    if !is_flow_skipped_kind(next_kind) {
+                                        break;
+                                    }
+                                }
+                            }
+                            super::document::FrameDelta::RemoveRoot { id } => {
+                                let Some(rem_ix) = cull_state.index.unit_index(id) else {
+                                    ok = false;
+                                    break;
+                                };
+                                cull_state.index.remove_unit(rem_ix);
+                                let total = cull_state.index.len();
+                                for next_ix in rem_ix..total {
+                                    let next_kind = doc.kind(cull_state.index.unit(next_ix).block_id);
+                                    let next_flow = flow_for_index(&cull_state.index, next_ix);
+                                    cull_state.index.set_flow(next_ix, next_flow);
+                                    if !is_flow_skipped_kind(next_kind) {
+                                        break;
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    if ok {
+                        cull_state.index.mark_revision(frame_revision);
+                        cull_state.node_count = cull_state.index.len();
+                        applied_incremental = true;
+                    }
+                }
+
+                if !applied_incremental {
+                    // Build cull units and flow positions directly from `EditorDocument`
+                    // block kinds without projecting off-screen blocks into `BlockNode`s.
+                    let root_children = doc.children(doc.root);
+                    let mut units = Vec::with_capacity(root_children.len());
+                    let mut seen_visible = false;
+                    let mut prev_heading: Option<u8> = None;
+                    let mut prev_rule = false;
+                    for &block_id in root_children {
+                        let kind = doc.kind(block_id);
+                        if matches!(
+                            kind,
+                            None
+                                | Some(
+                                    BlockKindData::TableRow
+                                        | BlockKindData::TableCell
+                                        | BlockKindData::HtmlTableRow(_)
+                                        | BlockKindData::HtmlTableCell(_)
+                                )
+                        ) {
+                            continue;
+                        }
+                        let flow = FlowPosition::from_prev(!seen_visible, false, prev_heading, prev_rule);
+                        let unit = |id: BlockId, items| super::cull::UnitDesc {
+                            id,
+                            block_id,
+                            node_ix: id.as_u64() as usize,
+                            items,
+                            flow,
                         };
-                        let items_slice = (!covered.is_empty()).then_some(covered);
-                        let est = estimate_unit_height(
-                            doc,
-                            u.block_id,
-                            items_slice,
-                            &fold_open,
-                            font_size_px,
-                            line_height_px,
-                            content_width_px,
-                            paragraph_gap_px,
-                        );
-                        (u.id, covered, est)
-                    }),
-                    &cull_state.heights,
-                );
-                cull_state.units = units;
-                cull_state.node_count = node_ix;
+                        match kind {
+                            Some(BlockKindData::List { .. }) if doc.children(block_id).len() > LIST_CHUNK => {
+                                let ids = Rc::<[BlockId]>::from(doc.children(block_id));
+                                for start in (0..ids.len()).step_by(LIST_CHUNK) {
+                                    let range = start..(start + LIST_CHUNK).min(ids.len());
+                                    units.push(unit(ids[start], Some((range, ids.clone()))));
+                                }
+                            }
+                            _ => units.push(unit(block_id, None)),
+                        }
+                        if !is_flow_skipped_kind(kind) {
+                            seen_visible = true;
+                            match kind {
+                                Some(BlockKindData::Heading { level }) => {
+                                    prev_heading = Some(*level);
+                                    prev_rule = false;
+                                }
+                                Some(BlockKindData::HorizontalRule) => {
+                                    prev_heading = None;
+                                    prev_rule = true;
+                                }
+                                _ => {
+                                    prev_heading = None;
+                                    prev_rule = false;
+                                }
+                            }
+                        }
+                    }
+                    let measured_heights = &cull_state.heights;
+                    cull_state.index.rebuild_units(
+                        frame_revision,
+                        units.into_iter().map(|u| {
+                            // Skip expensive heuristic estimation for units that already have a measured height.
+                            let est = measured_heights.get(&u.id).copied().unwrap_or_else(|| {
+                                let items_slice = u
+                                    .items
+                                    .as_ref()
+                                    .map(|(range, ids)| &ids[range.clone()]);
+                                estimate_unit_height(
+                                    doc,
+                                    u.block_id,
+                                    items_slice,
+                                    &fold_open,
+                                    font_size_px,
+                                    line_height_px,
+                                    content_width_px,
+                                    paragraph_gap_px,
+                                )
+                            });
+                            (u, est)
+                        }),
+                    );
+                    cull_state.node_count = cull_state.index.len();
+                }
             }
-            let units = &cull_state.units;
             let index = &cull_state.index;
             let heights = &cull_state.heights;
-            let n = units.len();
+            let n = index.len();
             // Units to lay out: always cover the core visible viewport, then
             // expand directionally into overscan while capping newly unmeasured
             // blocks per frame to avoid cold-layout frame spikes.
@@ -2072,7 +2167,7 @@ impl RenderOnce for BlockEditor {
                     let mut unmeasured_up = 0usize;
                     while first > ov_first {
                         let prev = first - 1;
-                        if !heights.contains_key(&units[prev].id) {
+                        if !heights.contains_key(&index.unit(prev).id) {
                             if unmeasured_up >= MAX_UNMEASURED_OVERSCAN_PER_SIDE {
                                 break;
                             }
@@ -2084,7 +2179,7 @@ impl RenderOnce for BlockEditor {
                     let mut last = core_last;
                     let mut unmeasured_down = 0usize;
                     while last < ov_last {
-                        if !heights.contains_key(&units[last].id) {
+                        if !heights.contains_key(&index.unit(last).id) {
                             if unmeasured_down >= MAX_UNMEASURED_OVERSCAN_PER_SIDE {
                                 break;
                             }
@@ -2099,7 +2194,7 @@ impl RenderOnce for BlockEditor {
             cull_state.last_viewport_unit = last;
             let mut wanted: Vec<usize> = keep
                 .iter()
-                .filter_map(|id| index.unit_of.get(id).copied())
+                .filter_map(|id| index.unit_index(*id))
                 .filter(|ix| *ix < first || *ix >= last)
                 .collect();
             wanted.extend(first..last);
@@ -2107,13 +2202,13 @@ impl RenderOnce for BlockEditor {
             // Keep moving units and their final layout measurable even after scrolling
             // away. The last measured unit otherwise keeps the larger cached height.
             for &fold in folds.keys() {
-                if let Some(&ix) = state.model.doc.path(fold).iter().find_map(|id| index.unit_of.get(id)) {
-                    cull_state.heights.remove(&units[ix].id);
+                if let Some(ix) = state.model.doc.path(fold).iter().find_map(|id| index.unit_index(*id)) {
+                    cull_state.heights.remove(&index.unit(ix).id);
                     wanted.push(ix);
                 }
             }
             if let Some(target) = state.navigation_jump.get()
-                && let Some(&ix) = state.model.doc.path(target).iter().find_map(|id| index.unit_of.get(id))
+                && let Some(ix) = state.model.doc.path(target).iter().find_map(|id| index.unit_index(*id))
             {
                 // Measure near the destination in the jump frame so the
                 // caret's position includes the actual nearby block heights.
@@ -2130,7 +2225,7 @@ impl RenderOnce for BlockEditor {
             let doc = &state.model.doc;
             let mut visible_blocks = Vec::with_capacity(wanted.len() * 2);
             for &unit_ix in &wanted {
-                let unit = &units[unit_ix];
+                let unit = index.unit(unit_ix);
                 match &unit.items {
                     Some((range, ids)) => visible_blocks.extend_from_slice(&ids[range.clone()]),
                     None => visible_blocks.push(unit.id),
@@ -2275,16 +2370,14 @@ impl RenderOnce for BlockEditor {
         {
             let mut cull_state = cull.borrow_mut();
             let cull_state = &mut *cull_state;
-            let units = &cull_state.units;
-            let count = cull_state.node_count;
             let index = &cull_state.index;
-            let n = units.len();
+            let n = index.len();
             let mut cursor = px(0.);
             let mut rendered = 0;
             let projection_keys: Vec<_> = wanted
                 .iter()
                 .map(|&unit_ix| {
-                    let unit = &units[unit_ix];
+                    let unit = index.unit(unit_ix);
                     (unit.block_id, unit.items.as_ref().map(|(range, _)| range.clone()))
                 })
                 .collect();
@@ -2301,7 +2394,7 @@ impl RenderOnce for BlockEditor {
                     blocks
                 });
             for (unit_ix, projected) in wanted.into_iter().zip(projected_wanted) {
-                let unit = &units[unit_ix];
+                let unit = index.unit(unit_ix);
                 let Some(projected) = projected else {
                     continue;
                 };
@@ -2316,7 +2409,7 @@ impl RenderOnce for BlockEditor {
                 cursor = top + index.height(unit_ix);
                 rendered += 1;
                 let flow = unit.flow;
-                let is_last_node = node_ix + 1 == count;
+                let is_last_node = unit_ix + 1 == n;
                 let block_id = unit.block_id;
                 let is_footnote_section = self
                     .state
@@ -2842,42 +2935,56 @@ impl RenderOnce for BlockEditor {
                             })
                         };
                         if !has_item_motion {
-                            let chunk = BlockNode::List {
-                                children: items
-                                    .iter()
-                                    .zip(chunk_ids)
-                                    .map(|(node, id)| {
-                                        with_live_surfaces(
-                                            node,
-                                            *id,
-                                            self.state.read(cx),
-                                            &self.state,
-                                            Some(&live),
-                                        )
-                                        .into_owned()
-                                    })
-                                    .collect(),
-                                ordered: *ordered,
-                                start: if *ordered {
-                                    Some(start.unwrap_or(1) + range.start as u32)
-                                } else {
-                                    *start
-                                },
-                                span: None,
-                            };
                             let flow = if range.start == 0 {
                                 flow
                             } else {
                                 flow.first(false)
                             };
-                            chunk.render(
-                                node_ix,
-                                // Inner chunks drop the list's bottom gap.
-                                flow.last(!last_chunk || is_last_node),
-                                &node_cx,
-                                window,
-                                cx,
-                            )
+                            let needs_live = {
+                                let st = self.state.read(cx);
+                                chunk_ids
+                                    .iter()
+                                    .any(|&id| block_needs_live_surface(&st.model.doc, id, st, false))
+                            };
+                            if !needs_live {
+                                // Fast zero-clone path: `list_chunk` already baked `start`,
+                                // so render the cached `BlockNode::List` directly by ref.
+                                live_node.render(
+                                    node_ix,
+                                    flow.last(!last_chunk || is_last_node),
+                                    &node_cx,
+                                    window,
+                                    cx,
+                                )
+                            } else {
+                                let chunk = BlockNode::List {
+                                    children: items
+                                        .iter()
+                                        .zip(chunk_ids)
+                                        .map(|(node, id)| {
+                                            with_live_surfaces(
+                                                node,
+                                                *id,
+                                                self.state.read(cx),
+                                                &self.state,
+                                                Some(&live),
+                                            )
+                                            .into_owned()
+                                        })
+                                        .collect(),
+                                    ordered: *ordered,
+                                    start: *start,
+                                    span: None,
+                                };
+                                chunk.render(
+                                    node_ix,
+                                    // Inner chunks drop the list's bottom gap.
+                                    flow.last(!last_chunk || is_last_node),
+                                    &node_cx,
+                                    window,
+                                    cx,
+                                )
+                            }
                         } else {
                             let body_font = typography.font_size.to_pixels(window.rem_size());
                             let mut rows = Vec::with_capacity(items.len());
@@ -3187,8 +3294,8 @@ impl RenderOnce for BlockEditor {
                     px(0.)
                 } else {
                     let doc = &self.state.read(cx).model.doc;
-                    if let Some(next_unit) = units[unit_ix + 1..]
-                        .iter()
+                    if let Some(next_unit) = ((unit_ix + 1)..n)
+                        .map(|ix| index.unit(ix))
                         .find(|u| !is_invisible_kind(doc.kind(u.block_id)))
                     {
                         let next_kind = doc.kind(next_unit.block_id);
@@ -3826,7 +3933,6 @@ impl RenderOnce for BlockEditor {
                 typography,
                 caret_was_visible,
                 backgrounds: Some(backgrounds),
-                snapshot,
                 style,
                 sticky: sticky.clone(),
             })
@@ -3855,7 +3961,6 @@ struct EditorRoot {
     column_bounds: AtomBounds,
     html_tables: super::html_table::Layouts,
     code_preview_bounds: BoundsMap,
-    snapshot: Rc<Snapshot>,
     style: BlockEditorStyle,
     content_bounds: Rc<Cell<Bounds<Pixels>>>,
     padding: Edges<DefiniteLength>,
@@ -4156,8 +4261,7 @@ impl Element for EditorRoot {
                     // Editor geometry bypasses GPUI hitboxes. A moving body is paint-only
                     // until it settles, including nested controls and out-of-clip leaves.
                     geometries.retain(|key, _| {
-                        self.snapshot.leaf_index_for_key(*key)
-                            .is_some_and(|index| !in_moving_body(self.snapshot.leaves[index].block))
+                        BlockId::from_raw(*key).is_some_and(|id| !in_moving_body(id))
                     });
                     self.atom_bounds.lock().expect("atom bounds").retain(|id, _| !in_moving_body(*id));
                     self.fold_bounds.lock().expect("fold bounds").retain(|id, _| !in_moving_body(*id));
@@ -4171,7 +4275,7 @@ impl Element for EditorRoot {
                 geometries,
                 &self.atom_bounds.lock().expect("atom bounds"),
                 &self.code_preview_bounds.lock().expect("code preview bounds"),
-                &self.snapshot,
+                &self.state.read(cx).model.doc,
             );
             // The measured content spans the editor column, even when the selected image is narrow.
             let content = self.content_bounds.get();

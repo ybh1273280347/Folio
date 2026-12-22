@@ -788,9 +788,18 @@ impl BlockEditorModel {
         let mut tx = tx;
         tx.selection_after = after.clone();
         self.selection = after;
-        let source_before = self.source.clone();
-        self.source.commit(&self.doc, &tx);
-        self.history.record(tx, source_before, self.source.clone());
+        if changed {
+            let source_before = if self.history.will_coalesce(origin) {
+                self.history.release_coalesced_after(origin);
+                None
+            } else {
+                Some(self.source.clone())
+            };
+            self.source.commit(&self.doc, &tx);
+            self.history.record(tx, source_before, self.source.clone());
+        } else {
+            self.history.record(tx, None, self.source.clone());
+        }
         Ok(changed)
     }
 

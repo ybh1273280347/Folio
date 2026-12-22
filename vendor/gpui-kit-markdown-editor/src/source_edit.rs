@@ -342,6 +342,21 @@ fn inline_edit(
             serialize::inline_fragment(insert, range.start == 0),
         ));
     }
+    if unit == block
+        && matches!(doc.kind(unit), Some(BlockKindData::Heading { .. }))
+        && !raw.contains(['\n', '\r'])
+        && raw.starts_with('#')
+        && !raw.trim_end().ends_with('#')
+    {
+        let body = raw.trim_start_matches('#').trim_start_matches([' ', '\t']);
+        if body == old.text() {
+            let prefix_len = raw.len() - body.len();
+            return Some((
+                prefix_len + range.start..prefix_len + range.end,
+                serialize::inline_fragment(insert, range.start == 0),
+            ));
+        }
+    }
     let kind = doc.kind(unit)?;
     if old.is_empty()
         && block != unit
@@ -392,22 +407,19 @@ fn inline_map(doc: &EditorDocument, raw: &str) -> Option<InlineMap> {
     // Reference resolution is document-wide. Give the isolated parser the
     // same definition labels, outside the editable coordinates of this unit.
     if raw.contains('[') {
-        for &id in doc.children(doc.root) {
-            match doc.kind(id) {
-                Some(BlockKindData::Definition { .. }) => {
-                    normalized.to_mut().push_str("\n\n");
-                    normalized.to_mut().push_str(&serialize::block(doc, id));
+        for &id in &doc.definition_blocks {
+            normalized.to_mut().push_str("\n\n");
+            normalized.to_mut().push_str(&serialize::block(doc, id));
+        }
+        if raw.contains("[^")
+            && let Some(section_id) = doc.footnote_section
+        {
+            for &note in doc.children(section_id) {
+                if let Some(BlockKindData::Footnote { identifier }) = doc.kind(note) {
+                    normalized
+                        .to_mut()
+                        .push_str(&format!("\n\n[^{identifier}]:\n"));
                 }
-                Some(BlockKindData::FootnoteSection) if raw.contains("[^") => {
-                    for &note in doc.children(id) {
-                        if let Some(BlockKindData::Footnote { identifier }) = doc.kind(note) {
-                            normalized
-                                .to_mut()
-                                .push_str(&format!("\n\n[^{identifier}]:\n"));
-                        }
-                    }
-                }
-                _ => {}
             }
         }
     }

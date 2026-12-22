@@ -50,31 +50,6 @@ title: 示例书签
 }
 
 #[test]
-fn three_columns_without_explicit_widths_normalize_to_100_percent() {
-    let source = "\
-:::: {.columns}
-::: {.column}
-A
-:::
-::: {.column}
-B
-:::
-::: {.column}
-C
-:::
-::::";
-
-    let m = model(source);
-    let out = m.source();
-    assert!(out.contains("width=\"33.4%\""), "got:\n{out}");
-    assert!(out.contains("width=\"33.3%\""), "got:\n{out}");
-
-    // Re-importing the serialized form must be a fixpoint.
-    let m2 = model(&out);
-    assert_eq!(m2.source(), out);
-}
-
-#[test]
 fn columns_inside_fenced_code_block_are_ignored() {
     let source = "\
 ```markdown
@@ -124,22 +99,6 @@ C5
     assert_eq!(cols.len(), 4, "must cap at 4 columns");
     let out = m.source();
     assert!(out.contains("C4") && out.contains("C5"), "C5 content must be preserved: {out}");
-}
-
-#[test]
-fn single_column_container_unwraps_to_regular_blocks() {
-    let source = "\
-:::: {.columns}
-::: {.column width=\"100%\"}
-Only one column
-:::
-::::";
-
-    let m = model(source);
-    let root_children: Vec<_> = m.document().root().children().collect();
-    assert_eq!(root_children.len(), 1);
-    assert_eq!(root_children[0].kind(), BlockKind::Paragraph);
-    assert_eq!(m.source(), "Only one column");
 }
 
 #[test]

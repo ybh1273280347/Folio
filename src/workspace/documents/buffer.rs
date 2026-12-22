@@ -1,10 +1,50 @@
+use std::borrow::Cow;
+
 use crate::files::{DiskDocument, nonspace_char_count};
 use gpui_kit::SharedString;
+use markdown_editor::SourceSnapshot;
+
+enum BufferContent {
+    Shared(SharedString),
+    Snapshot(SourceSnapshot),
+}
+
+impl BufferContent {
+    fn as_str(&self) -> &str {
+        match self {
+            Self::Shared(text) => text.as_str(),
+            Self::Snapshot(snapshot) => snapshot.text().as_str(),
+        }
+    }
+
+    fn eq_str(&self, other: &str) -> bool {
+        match self {
+            Self::Shared(text) => text.as_str() == other,
+            Self::Snapshot(snapshot) => snapshot.eq_str(other),
+        }
+    }
+
+    fn eq_snapshot(&self, other: &SourceSnapshot) -> bool {
+        match self {
+            Self::Shared(text) => other.eq_str(text.as_str()),
+            Self::Snapshot(snapshot) => snapshot.eq_snapshot(other),
+        }
+    }
+
+    fn frontmatter_yaml(&self) -> Option<Cow<'_, str>> {
+        match self {
+            Self::Shared(text) => {
+                markdown_editor::split_frontmatter(text.as_str()).map(|h| Cow::Borrowed(h.yaml))
+            }
+            Self::Snapshot(snapshot) => snapshot.frontmatter_yaml().map(Cow::Owned),
+        }
+    }
+}
 
 /// One open source shared by the editor and reading pane. Keep the last saved
 /// revision across local edits and conflicts so writes can verify their base.
 pub(crate) struct DocumentBuffer {
-    text: SharedString,
+    content: BufferContent,
     saved: DiskDocument,
     conflict: Option<DiskDocument>,
     deleted: bool,
@@ -22,7 +62,7 @@ impl DocumentBuffer {
     pub fn from_disk(document: DiskDocument) -> Self {
         Self {
             char_count: Default::default(),
-            text: document.text.clone().into(),
+            content: BufferContent::Shared(document.text.clone().into()),
             saved: document,
             conflict: None,
             deleted: false,
@@ -35,7 +75,11 @@ impl DocumentBuffer {
     }
 
     pub fn text(&self) -> &str {
-        &self.text
+        self.content.as_str()
+    }
+
+    pub(super) fn frontmatter_yaml(&self) -> Option<Cow<'_, str>> {
+        self.content.frontmatter_yaml()
     }
 
     pub(super) fn live_draft_text(&self) -> Option<&str> {
@@ -55,30 +99,45 @@ impl DocumentBuffer {
     }
 
     pub fn char_count(&self) -> usize {
-        *self.char_count.get_or_init(|| nonspace_char_count(&self.text))
+        *self.char_count.get_or_init(|| nonspace_char_count(self.text()))
     }
 
     /// Prepared replacements may include unsaved text, but never overwrite an unresolved
     /// conflict or apply to a draft whose text changed during preparation.
     pub(super) fn replacement_revision(&self, prepared_text: Option<&str>) -> Option<&str> {
-        (!self.deleted && self.conflict.is_none() && prepared_text.is_none_or(|text| text == self.text.as_str()))
+        (!self.deleted
+            && self.conflict.is_none()
+            && prepared_text.is_none_or(|text| self.content.eq_str(text)))
             .then_some(self.saved.revision.as_str())
     }
 
     pub(super) fn set_text(&mut self, text: SharedString) -> bool {
         self.dirty = text.as_str() != self.saved.text;
-        if self.text == text {
+        if self.content.eq_str(text.as_str()) {
             return false;
         }
         self.char_count.take();
-        self.text = text;
+        self.content = BufferContent::Shared(text);
+        true
+    }
+
+    /// Publish an immutable Rope-backed Markdown snapshot in O(1) without
+    /// flattening the Rope into a contiguous `String` on every keystroke.
+    pub(super) fn set_snapshot(&mut self, snapshot: SourceSnapshot) -> bool {
+        self.dirty = !snapshot.eq_str(&self.saved.text);
+        if self.content.eq_snapshot(&snapshot) {
+            return false;
+        }
+        let count = snapshot.nonspace_chars();
+        self.char_count = std::sync::OnceLock::from(count);
+        self.content = BufferContent::Snapshot(snapshot);
         true
     }
 
     pub(super) fn replace_from_disk(&mut self, document: DiskDocument) {
-        if self.text.as_str() != document.text {
+        if !self.content.eq_str(&document.text) {
             self.char_count.take();
-            self.text = document.text.clone().into();
+            self.content = BufferContent::Shared(document.text.clone().into());
         }
         self.saved = document;
         self.conflict = None;

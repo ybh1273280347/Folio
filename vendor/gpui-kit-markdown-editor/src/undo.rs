@@ -67,7 +67,36 @@ pub(crate) struct BlockUndoManager {
 }
 
 impl BlockUndoManager {
-    pub(crate) fn record(&mut self, tx: Transaction, before: super::source::SourceDocument, after: super::source::SourceDocument) {
+    /// Whether recording a non-empty transaction with `origin` will coalesce into
+    /// the current top undo/pending entry (so `source_before` is not needed and
+    /// the previous `source_after` can be dropped before mutating `SourceDocument`).
+    pub(crate) fn will_coalesce(&self, origin: EditOrigin) -> bool {
+        if self.depth > 0 {
+            return self.pending.is_some();
+        }
+        let intent = EditIntent::from(origin);
+        !self.boundary
+            && intent != EditIntent::Atomic
+            && self.undo.last().is_some_and(|last| last.intent == intent)
+    }
+
+    /// Drop the superseded `source_after` on the coalescing target before mutating
+    /// the live `SourceDocument`, allowing `Arc::make_mut` to edit in place.
+    pub(crate) fn release_coalesced_after(&mut self, origin: EditOrigin) {
+        if !self.will_coalesce(origin) {
+            return;
+        }
+        let dummy = super::source::SourceDocument::empty();
+        if self.depth > 0 {
+            if let Some(pending) = &mut self.pending {
+                pending.source_after = dummy;
+            }
+        } else if let Some(last) = self.undo.last_mut() {
+            last.source_after = dummy;
+        }
+    }
+
+    pub(crate) fn record(&mut self, tx: Transaction, before: Option<super::source::SourceDocument>, after: super::source::SourceDocument) {
         if tx.is_empty() {
             self.break_coalescing();
             return;
@@ -76,7 +105,12 @@ impl BlockUndoManager {
         if self.depth > 0 {
             match &mut self.pending {
                 Some(pending) => pending.absorb(tx, after),
-                None => self.pending = Some(Self::entry(tx, EditIntent::Atomic, before, after)),
+                None => self.pending = Some(Self::entry(
+                    tx,
+                    EditIntent::Atomic,
+                    before.expect("non-coalesced transaction captures source_before"),
+                    after,
+                )),
             }
             return;
         }
@@ -88,7 +122,12 @@ impl BlockUndoManager {
                 last.absorb(tx, after)
             }
             _ => {
-                self.undo.push(Self::entry(tx, intent, before, after));
+                self.undo.push(Self::entry(
+                    tx,
+                    intent,
+                    before.expect("non-coalesced transaction captures source_before"),
+                    after,
+                ));
                 if self.undo.len() > MAX_UNDO_ENTRIES {
                     self.undo.remove(0);
                 }

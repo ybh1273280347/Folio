@@ -52,6 +52,7 @@ pub enum MarkdownEvent {
         focus_editor: bool,
     },
     Change(SharedString),
+    ChangeSnapshot(markdown_editor::SourceSnapshot),
     FootnoteEditFailed,
     PickTags,
     DeleteAnnotation(u64),
@@ -538,10 +539,52 @@ struct SourceEditorState {
     _subscription: Subscription,
 }
 
+enum PaneText {
+    Shared(SharedString),
+    Snapshot(markdown_editor::SourceSnapshot),
+}
+
+impl PaneText {
+    fn as_str(&self) -> &str {
+        match self {
+            Self::Shared(text) => text.as_str(),
+            Self::Snapshot(snapshot) => snapshot.text().as_str(),
+        }
+    }
+
+    fn to_shared(&self) -> SharedString {
+        match self {
+            Self::Shared(text) => text.clone(),
+            Self::Snapshot(snapshot) => snapshot.text().clone(),
+        }
+    }
+
+    fn len(&self) -> usize {
+        match self {
+            Self::Shared(text) => text.len(),
+            Self::Snapshot(snapshot) => snapshot.len_bytes(),
+        }
+    }
+
+    fn eq_str(&self, other: &str) -> bool {
+        match self {
+            Self::Shared(text) => text.as_str() == other,
+            Self::Snapshot(snapshot) => snapshot.eq_str(other),
+        }
+    }
+
+    fn eq_snapshot(&self, other: &markdown_editor::SourceSnapshot) -> bool {
+        match self {
+            Self::Shared(text) => other.eq_str(text.as_str()),
+            Self::Snapshot(snapshot) => snapshot.eq_snapshot(other),
+        }
+    }
+}
+
 pub struct MarkdownPane {
     export: Rc<RefCell<Option<(pdf::ExportRequest, crate::math::MathExport)>>>,
     export_width: Pixels,
-    text: SharedString,
+    text: PaneText,
     /// Source positions for visual navigation, computed only when needed.
     source_outline: Option<Vec<OutlineHeading>>,
     /// Last observed visual content and structure revisions.
@@ -570,6 +613,8 @@ pub struct MarkdownPane {
     preview_extensions: MarkdownExtensions,
     // The preview is never the saved document; editing resumes after the full model arrives.
     loading: Option<Task<()>>,
+    /// Trailing debounce timer for peer split-pane snapshot reloads during continuous typing.
+    peer_sync_task: Task<()>,
     source: bool,
     outline: bool,
     outline_width: f32,
@@ -651,7 +696,7 @@ pub struct MarkdownPane {
     // Annotations (Chrome-style highlights & comments)
     annotations: Vec<AnnotationItem>,
     canvas_backlinks: Vec<crate::canvas::CanvasBacklink>,
-    canvas_highlight_ends: Option<(u64, Vec<(BlockPosition, usize)>)>,
+    canvas_highlight_ends: Option<(u64, u64, Vec<(BlockPosition, usize)>)>,
     annotation_order: RefCell<Option<(u64, Vec<usize>)>>,
     active_annotation_id: Option<u64>,
     editing_popover_annotation: bool,
@@ -1276,7 +1321,7 @@ impl MarkdownPane {
                     pane.last_visual_revision = (ed.revision(), structure);
                     pane.source_needs_sync = true;
                     let snapshot = ed.source_snapshot();
-                    pane.text = snapshot.text().clone();
+                    pane.text = PaneText::Snapshot(snapshot.clone());
                     pane.source_outline = None;
                     pane.char_count = snapshot.nonspace_chars();
                     if structure_changed {
@@ -1292,7 +1337,7 @@ impl MarkdownPane {
                     {
                         pane.dismissed_slash_prefix = None;
                     }
-                    cx.emit(MarkdownEvent::Change(pane.text.clone()));
+                    cx.emit(MarkdownEvent::ChangeSnapshot(snapshot));
                     cx.notify();
                 }
                 BlockEditorEvent::SelectionChanged => {
@@ -1575,7 +1620,7 @@ impl MarkdownPane {
         let mut pane = Self {
             export: Rc::new(RefCell::new(None)),
             export_width: px(0.),
-            text: text.into(),
+            text: PaneText::Shared(text.into()),
             source_outline: None,
             last_visual_revision: (0, 0),
             char_count,
@@ -1599,6 +1644,7 @@ impl MarkdownPane {
             extensions,
             preview_extensions,
             loading: None,
+            peer_sync_task: Task::ready(()),
             source: false,
             outline: false,
             outline_width: outline::PANEL_WIDTH,
@@ -1709,20 +1755,21 @@ impl MarkdownPane {
             self.bookmark.update(cx, |r, _| r.reset_document_hydration());
             self.tweet.update(cx, |r, _| r.reset_document_hydration());
         }
-        let long = self.text.len() > PREVIEW_BYTES;
+        let text_str = self.text.as_str();
+        let long = text_str.len() > PREVIEW_BYTES;
         self.visual_editor.update(cx, |editor, cx| editor.set_readonly(long, cx));
         // A short preview is useful on first open. Reinstalling it during
         // a refresh would clamp a deep scroll offset to the preview height.
         if !long || !preserve_viewport {
             let preview_end = if long {
-                let end = self.text.floor_char_boundary(PREVIEW_BYTES);
-                self.text[..end].rfind('\n').unwrap_or(end)
+                let end = text_str.floor_char_boundary(PREVIEW_BYTES);
+                text_str[..end].rfind('\n').unwrap_or(end)
             } else {
-                self.text.len()
+                text_str.len()
             };
             self.visual_editor.update(cx, |editor, cx| {
                 editor
-                    .set_source(&self.text[..preview_end], cx)
+                    .set_source(&text_str[..preview_end], cx)
                     .expect("Markdown preview parses with the configured GPUI extensions");
             });
             self.retain_mermaid_blocks(cx);
@@ -1737,7 +1784,7 @@ impl MarkdownPane {
         if !preserve_viewport && !self.source {
             self.set_outline_headings(Vec::new());
         }
-        let text = self.text.clone();
+        let text = self.text.to_shared();
         let extensions = self.extensions.clone();
         let prepared = cx.background_executor().spawn(async move {
             BlockEditorModel::from_markdown(&text, extensions)
@@ -1779,7 +1826,7 @@ impl MarkdownPane {
     }
 
     fn parse_outline(&mut self) {
-        let headings = self.source_outline.take().unwrap_or_else(|| Self::outline_headings(&self.text));
+        let headings = self.source_outline.take().unwrap_or_else(|| Self::outline_headings(self.text.as_str()));
         self.set_outline_headings(headings);
         self.clamp_outline_state();
     }
@@ -1819,7 +1866,7 @@ impl MarkdownPane {
 
     fn ensure_source_outline(&mut self) {
         if !self.source && self.source_outline.is_none() {
-            self.source_outline = Some(Self::outline_headings(&self.text));
+            self.source_outline = Some(Self::outline_headings(self.text.as_str()));
         }
     }
 
@@ -1911,7 +1958,7 @@ impl MarkdownPane {
     }
 
     pub fn source_text(&self) -> String {
-        self.text.to_string()
+        self.text.as_str().to_owned()
     }
 
     pub fn selected_text_for_ai(&self, cx: &App) -> String {
@@ -2243,7 +2290,7 @@ impl MarkdownPane {
                 return;
             }
             self.pending_source_jump = None;
-            if let Some(range) = hit.source_keyword(&self.text) {
+            if let Some(range) = hit.source_keyword(self.text.as_str()) {
                 self.reveal_source_hit(range, window, cx);
                 return;
             }
@@ -2266,7 +2313,8 @@ impl MarkdownPane {
     }
 
     fn select_kb_keyword(&mut self, hit: &SearchHit, cx: &mut Context<Self>) -> bool {
-        let Some(range) = hit.source_keyword(&self.text) else {
+        let text_str = self.text.as_str();
+        let Some(range) = hit.source_keyword(text_str) else {
             return false;
         };
         let source_headings = self.source_outline.as_ref().expect("visual search has source positions");
@@ -2283,8 +2331,8 @@ impl MarkdownPane {
             });
         let start_heading = start_heading.filter(|_| aligned);
         let start = start_heading.map_or(0, |index| source_headings[index].range.start);
-        let keyword = self.text[range.clone()].to_ascii_lowercase();
-        let occurrence = self.text[start..range.start]
+        let keyword = text_str[range.clone()].to_ascii_lowercase();
+        let occurrence = text_str[start..range.start]
             .to_ascii_lowercase()
             .matches(&keyword)
             .count();
@@ -2361,7 +2409,7 @@ impl MarkdownPane {
                     .as_ref()
                     .is_some_and(|s| !s.editor.read(cx).is_loading_wrapped_value())
             {
-                if let Some(range) = line_byte_range(&self.text, line_num.saturating_sub(1)) {
+                if let Some(range) = line_byte_range(self.text.as_str(), line_num.saturating_sub(1)) {
                     self.reveal_source_hit(range, window, cx);
                 }
                 return;
@@ -3423,9 +3471,10 @@ impl MarkdownPane {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.text.as_str() == text {
+        if self.text.eq_str(text) {
             return;
         }
+        self.peer_sync_task = Task::ready(());
         // A fully loaded visual model can absorb this mark edit in place. A
         // preview or a model stale from source edits needs the saved snapshot.
         let applied_in_place = removed_annotation.is_some_and(|item| {
@@ -3435,7 +3484,7 @@ impl MarkdownPane {
                     editor.sync_cleared_highlight(&item.quote, item.occurrence, text, cx)
                 })
         });
-        self.text = text.to_owned().into();
+        self.text = PaneText::Shared(text.to_owned().into());
         self.source_outline = None;
         self.char_count = nonspace_char_count(text);
         self.source_needs_sync = true;
@@ -3450,6 +3499,42 @@ impl MarkdownPane {
             self.load_source(true, window, cx);
         }
         cx.notify();
+    }
+
+    /// Coalesced peer split-pane sync from a Rope-backed visual snapshot.
+    /// Keeps `text` and `char_count` current in O(1) on every keystroke while
+    /// debouncing the expensive full re-parse/source reload so typing in the
+    /// active pane never stalls on split-screen updates.
+    pub fn sync_snapshot(
+        &mut self,
+        snapshot: markdown_editor::SourceSnapshot,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.text.eq_snapshot(&snapshot) {
+            return;
+        }
+        self.char_count = snapshot.nonspace_chars();
+        self.text = PaneText::Snapshot(snapshot);
+        self.source_outline = None;
+        self.source_needs_sync = true;
+        self.pending_source_jump = None;
+        let window_handle = window.window_handle();
+        self.peer_sync_task = cx.spawn(async move |this, cx| {
+            cx.background_executor()
+                .timer(std::time::Duration::from_millis(120))
+                .await;
+            let _ = window_handle.update(cx, |_, window, cx| {
+                let _ = this.update(cx, |pane, cx| {
+                    pane.load_visual(true, cx);
+                    if pane.source {
+                        pane.parse_outline();
+                        pane.load_source(true, window, cx);
+                    }
+                    cx.notify();
+                });
+            });
+        });
     }
 
     pub fn refresh_locale(&self, window: &mut Window, cx: &mut Context<Self>) {
@@ -3511,7 +3596,7 @@ impl MarkdownPane {
     }
 
     pub(super) fn show_empty_templates(&self) -> bool {
-        !self.source && self.loading.is_none() && self.text.trim().is_empty()
+        !self.source && self.loading.is_none() && self.char_count == 0
     }
 
     pub(super) fn apply_empty_template(
@@ -3527,16 +3612,16 @@ impl MarkdownPane {
         let synced = self.visual_editor.update(cx, |editor, cx| {
             editor.set_readonly(false, cx);
             editor.set_source(&markdown, cx)?;
-            Ok::<SharedString, SharedString>(editor.source_snapshot().text().clone())
+            Ok::<markdown_editor::SourceSnapshot, SharedString>(editor.source_snapshot())
         });
-        if let Ok(next_text) = synced {
-            self.text = next_text;
+        if let Ok(snapshot) = synced {
+            self.char_count = snapshot.nonspace_chars();
+            self.text = PaneText::Snapshot(snapshot.clone());
             self.source_outline = None;
-            self.char_count = nonspace_char_count(&self.text);
             self.source_needs_sync = true;
             self.retain_mermaid_blocks(cx);
             self.sync_outline_from_visual(cx);
-            cx.emit(MarkdownEvent::Change(self.text.clone()));
+            cx.emit(MarkdownEvent::ChangeSnapshot(snapshot));
             self.defer_focus_visual(window, cx);
             cx.notify();
         }
@@ -3567,12 +3652,13 @@ impl MarkdownPane {
                     // A source edit supersedes any model currently being prepared.
                     pane.loading = None;
                     pane.mermaid.update(cx, |renderer, _| renderer.retain_blocks([]));
-                    pane.text = state.read(cx).value().to_string().into();
-                    pane.char_count = nonspace_char_count(&pane.text);
+                    let next_text: SharedString = state.read(cx).value().to_string().into();
+                    pane.char_count = nonspace_char_count(next_text.as_str());
+                    pane.text = PaneText::Shared(next_text.clone());
                     pane.visual_needs_sync = true;
                     pane.annotation_order.get_mut().take();
                     pane.parse_outline();
-                    cx.emit(MarkdownEvent::Change(pane.text.clone()));
+                    cx.emit(MarkdownEvent::Change(next_text));
                     cx.notify();
                 } else if matches!(event, InputEvent::Focus) {
                     cx.emit(MarkdownEvent::Focus);
@@ -3590,12 +3676,14 @@ impl MarkdownPane {
 
     fn load_source(&mut self, preserve_viewport: bool, window: &mut Window, cx: &mut Context<Self>) {
         let source_editor = self.ensure_source_editor(window, cx);
+        let text_len = self.text.len();
+        let text_string = self.text.as_str().to_owned();
         source_editor.update(cx, |editor, cx| {
-            if self.text.len() > PREVIEW_BYTES {
-                editor.set_value_wrapped_in_background(self.text.to_string(), preserve_viewport, window, cx);
+            if text_len > PREVIEW_BYTES {
+                editor.set_value_wrapped_in_background(text_string, preserve_viewport, window, cx);
             } else {
                 let offset = editor.scroll_offset();
-                editor.set_value(self.text.to_string(), window, cx);
+                editor.set_value(text_string, window, cx);
                 if preserve_viewport {
                     editor.set_scroll_offset(offset, cx);
                 }
