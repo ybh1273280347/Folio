@@ -33,6 +33,7 @@ pub enum EditOrigin {
 /// A committed group of steps. Opaque.
 #[derive(Clone, Debug)]
 pub struct Transaction {
+    pub(crate) containers: Vec<super::source_structure::Container>,
     pub(crate) source_edits: Vec<super::source::SourceEdit>,
     pub(crate) steps: Vec<Step>,
     pub(crate) inverse: Vec<Step>,
@@ -82,6 +83,7 @@ impl Transaction {
 /// through [`TransactionBuilder::step`], which records the step and its
 /// inverse.
 pub(crate) struct TransactionBuilder<'a> {
+    containers: Vec<super::source_structure::Container>,
     pub(crate) source_edits: Vec<super::source::SourceEdit>,
     pub(crate) doc: &'a mut EditorDocument,
     steps: Vec<Step>,
@@ -99,6 +101,7 @@ pub(crate) struct TransactionBuilder<'a> {
 impl<'a> TransactionBuilder<'a> {
     pub(crate) fn new(doc: &'a mut EditorDocument) -> Self {
         Self {
+            containers: Vec::new(),
             source_edits: Vec::new(),
             doc,
             steps: Vec::new(),
@@ -111,6 +114,7 @@ impl<'a> TransactionBuilder<'a> {
 
     pub(crate) fn new_full(doc: &'a mut EditorDocument) -> Self {
         Self {
+            containers: Vec::new(),
             source_edits: Vec::new(),
             doc,
             steps: Vec::new(),
@@ -182,6 +186,15 @@ impl<'a> TransactionBuilder<'a> {
     }
 
     pub(crate) fn step(&mut self, step: Step) -> Result<StepMap, StepError> {
+        if let Step::RemoveBlocks { parent, .. } | Step::InsertBlocks { parent, .. }
+            | Step::SetKind { block: parent, kind: BlockKindData::List { .. } } = &step
+            && self.dirty_containers.is_some()
+            && let Some(id) = self.doc.top_level_ancestor(*parent)
+            && !self.containers.iter().any(|c| c.id == id)
+            && let Some(container) = super::source_structure::Container::capture(self.doc, id)
+        {
+            self.containers.push(container);
+        }
         let (inverse, map) = step.apply(self.doc)?;
         self.record_step_dirty(&step);
         self.steps.push(step);
@@ -556,6 +569,7 @@ impl<'a> TransactionBuilder<'a> {
         let mut inverse = self.inverse;
         inverse.reverse();
         Ok(Transaction {
+            containers: self.containers,
             source_edits: self.source_edits,
             steps: self.steps,
             inverse,

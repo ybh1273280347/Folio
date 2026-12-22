@@ -150,7 +150,9 @@ impl SourceDocument {
                     insert,
                 },
             ] if range.is_empty()
-                && insert.pieces().all(|(_, marks, atom)| atom.is_none() && *marks == Default::default())
+                && insert
+                    .pieces()
+                    .all(|(_, marks, atom)| atom.is_none() && *marks == Default::default())
                 && insert.text().chars().all(char::is_alphanumeric) =>
             {
                 Some((*block, range.start, insert.text()))
@@ -197,31 +199,14 @@ impl SourceDocument {
                 changed.push(unit);
             }
         }
-        let mut split_tail = None;
+        let mut fragments = super::source_structure::plan(self, doc, tx);
         for id in changed {
             let range = self.range(id);
-            let original = self.text.byte_slice(range.clone()).to_string();
-            if let [
-                Step::ReplaceText {
-                    block,
-                    range: cut,
-                    insert,
-                },
-                Step::InsertBlocks { parent, blocks, .. },
-            ] = tx.steps.as_slice()
-                && *parent == doc.root
-                && *block == id
-                && insert.is_empty()
-                && let [tail] = blocks.as_slice()
-                && matches!(doc.kind(id), Some(BlockKindData::Paragraph))
-                && let Some(right) = doc.inline(tail.id)
-                && right.len() == cut.len()
-                && let Some(offset) = super::source_edit::split_offset(doc, id, &original, right)
-            {
-                split_tail = Some((tail.id, original[offset..].to_owned()));
-                self.replace(id, range.start + offset..range.end, "");
+            if let Some(value) = fragments.remove(&id) {
+                self.replace(id, range, &value);
                 continue;
             }
+            let original = self.text.byte_slice(range.clone()).to_string();
             let (edit, value) = super::source_edit::plan(doc, tx, id, &original);
             if let Some((block, at, inserted)) = literal
                 && edit.is_empty()
@@ -236,11 +221,25 @@ impl SourceDocument {
             self.replace(id, range.start + edit.start..range.start + edit.end, &value);
         }
         if reorder {
-            self.reorder(doc, split_tail);
+            self.reorder(doc, fragments);
         }
     }
 
-    fn reorder(&mut self, doc: &EditorDocument, split_tail: Option<(BlockId, String)>) {
+    pub(super) fn fragment(&self, id: BlockId) -> Option<String> {
+        self.index.get(&id)?;
+        Some(self.text.byte_slice(self.range(id)).to_string())
+    }
+
+    pub(super) fn line_ending(&self) -> &'static str {
+        let first = self.text.line(0);
+        if first.len_chars() >= 2 && first.slice(first.len_chars() - 2..) == "\r\n" {
+            "\r\n"
+        } else {
+            "\n"
+        }
+    }
+
+    fn reorder(&mut self, doc: &EditorDocument, fragments: FastMap<BlockId, String>) {
         let mut units = Vec::new();
         let mut notes = Vec::new();
         for &id in doc.children(doc.root) {
@@ -277,9 +276,11 @@ impl SourceDocument {
             by_index[ix] = Some(id);
         }
         let end = self.lengths.bytes;
-        let first = self.text.line(0);
-        let crlf = first.len_chars() >= 2 && first.slice(first.len_chars() - 2..) == "\r\n";
-        let separator = if crlf { "\r\n\r\n" } else { "\n\n" };
+        let separator = if self.line_ending() == "\r\n" {
+            "\r\n\r\n"
+        } else {
+            "\n\n"
+        };
         // Consecutive unchanged units are a single shared rope slice. Inserting
         // one paragraph in a long file needs at most two original runs.
         let mut run = 0..0;
@@ -316,8 +317,8 @@ impl SourceDocument {
             let start = text.len_bytes();
             if existing.is_some() {
                 run = self.range(id);
-            } else if let Some((_, tail)) = split_tail.as_ref().filter(|(key, _)| *key == id) {
-                text.insert(text.len_chars(), tail);
+            } else if let Some(fragment) = fragments.get(&id) {
+                text.insert(text.len_chars(), fragment);
             } else {
                 let fragment = serialize::block(doc, id);
                 text.insert(text.len_chars(), &fragment);

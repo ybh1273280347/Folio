@@ -71,6 +71,7 @@ mod selection;
 mod serialize;
 mod source;
 mod source_edit;
+mod source_structure;
 mod slice;
 mod state;
 mod step;

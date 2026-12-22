@@ -7059,6 +7059,120 @@ mod tests {
     }
 
     #[test]
+    fn list_structure_and_subsequent_typing_keep_original_inline_syntax() {
+        use markdown_editor::{BlockEditorModel, BlockPosition, BlockSelection, EditOrigin, EditorCommand};
+        let raw = "* __第一项__ [安装][ref]\n* 第二项\n* 第三项\n\n[ref]: https://example.org";
+        let mut model = BlockEditorModel::from_markdown(raw, Default::default()).unwrap();
+        let id = model.document().leaves().nth(1).unwrap().id();
+        model.set_selection(BlockSelection::caret(BlockPosition::new(id, "第二项".len()))).unwrap();
+        model.run(EditorCommand::Indent).unwrap();
+        assert_eq!(model.source(), raw.replace("* 第二", "  * 第二"));
+        model.run(EditorCommand::Outdent).unwrap();
+        assert_eq!(model.source(), raw);
+        model.run(EditorCommand::MoveBlocks { down: true }).unwrap();
+        assert_eq!(model.source(), raw.replace("第二项\n* 第三项", "第三项\n* 第二项"));
+        model.split_block().unwrap();
+        assert_eq!(model.source(), raw.replace("第二项\n* 第三项", "第三项\n* 第二项\n* "));
+        model.insert_text("新", EditOrigin::Typing).unwrap();
+        assert_eq!(model.source(), raw.replace("第二项\n* 第三项", "第三项\n* 第二项\n* 新"));
+    }
+
+    #[test]
+    fn splitting_formatted_text_keeps_both_halves_linked_after_reopening() {
+        use markdown_editor::{BlockEditorModel, BlockPosition, BlockSelection};
+        let raw = "* __示例__\n* [安装说明][]\n\n[安装说明]: https://example.org";
+        let mut model = BlockEditorModel::from_markdown(raw, Default::default()).unwrap();
+        let first = model.document().leaves().next().unwrap().id();
+        let second = model.document().leaves().nth(1).unwrap().id();
+        model.set_selection(BlockSelection::caret(BlockPosition::new(first, "示".len()))).unwrap();
+        model.split_block().unwrap();
+        model.set_selection(BlockSelection::caret(BlockPosition::new(second, "安装".len()))).unwrap();
+        model.split_block().unwrap();
+        assert_eq!(model.source(), "* __示__\n* __例__\n* [安装][安装说明]\n* [说明][安装说明]\n\n[安装说明]: https://example.org");
+        let mut reopened = BlockEditorModel::from_markdown(&model.source(), Default::default()).unwrap();
+        let mut leaves = reopened.document().leaves();
+        let first = leaves.next().unwrap().id();
+        let second = leaves.next().unwrap().id();
+        let left = leaves.next().unwrap().id();
+        let right = leaves.next().unwrap().id();
+        drop(leaves);
+        reopened.set_selection(BlockSelection::caret(BlockPosition::new(first, "示".len()))).unwrap();
+        assert!(reopened.active_marks().has(markdown_editor::MarkKind::Bold));
+        reopened.set_selection(BlockSelection::caret(BlockPosition::new(second, "例".len()))).unwrap();
+        assert!(reopened.active_marks().has(markdown_editor::MarkKind::Bold));
+        reopened.set_selection(BlockSelection::caret(BlockPosition::new(left, "安".len()))).unwrap();
+        assert_eq!(reopened.active_marks().link_url().map(|url| url.as_str()), Some("https://example.org"));
+        reopened.set_selection(BlockSelection::caret(BlockPosition::new(right, "说".len()))).unwrap();
+        assert_eq!(reopened.active_marks().link_url().map(|url| url.as_str()), Some("https://example.org"));
+    }
+
+    #[test]
+    fn joining_paragraphs_and_wrapping_a_quote_keep_reference_syntax() {
+        use markdown_editor::{BlockEditorModel, BlockPosition, BlockSelection, EditorCommand};
+        let raw = "前文\n\n__强调__ [链接][ref]\n\n[ref]: https://example.org";
+        let mut model = BlockEditorModel::from_markdown(raw, Default::default()).unwrap();
+        let id = model.document().leaves().nth(1).unwrap().id();
+        model.set_selection(BlockSelection::caret(BlockPosition::new(id, 0))).unwrap();
+        model.delete(false).unwrap();
+        let joined = "前文**强调** [链接][ref]\n\n[ref]: https://example.org";
+        assert_eq!(model.source(), joined);
+        model.run(EditorCommand::ToggleBlockquote).unwrap();
+        assert_eq!(model.source(), format!("> {joined}"));
+        model.run(EditorCommand::ToggleBlockquote).unwrap();
+        assert_eq!(model.source(), joined);
+        let mut reopened = BlockEditorModel::from_markdown(&model.source(), Default::default()).unwrap();
+        let id = reopened.document().leaves().next().unwrap().id();
+        reopened.set_selection(BlockSelection::caret(BlockPosition::new(id, "前文强".len()))).unwrap();
+        assert!(reopened.active_marks().has(markdown_editor::MarkKind::Bold));
+    }
+
+    #[test]
+    fn dragging_a_task_between_lists_and_continuing_it_preserves_both_bodies() {
+        use markdown_editor::{BlockDropTarget, BlockEditorModel, BlockPosition, BlockSelection, EditOrigin};
+        let raw = "* 保留\n* [X] __任务__ [安装][ref]\n\n分隔\n\n- __目标__\n\n[ref]: https://example.org";
+        let mut model = BlockEditorModel::from_markdown(raw, Default::default()).unwrap();
+        let leaf = model.document().leaves().nth(1).unwrap();
+        let id = leaf.id();
+        let item = leaf.parent().unwrap().id();
+        let list = model.document().root().children().nth(2).unwrap().id();
+        model.move_list_item_to(item, BlockDropTarget::ListGap { list, index: 1 }).unwrap();
+        let moved = "* 保留\n\n分隔\n\n- __目标__\n- [X] __任务__ [安装][ref]\n\n[ref]: https://example.org";
+        assert_eq!(model.source(), moved);
+        model.set_selection(BlockSelection::caret(BlockPosition::new(id, "任务 安装".len()))).unwrap();
+        model.split_block().unwrap();
+        model.insert_text("继续", EditOrigin::Typing).unwrap();
+        assert_eq!(model.source(), moved.replace("\n\n[ref]:", "\n- [ ] 继续\n\n[ref]:"));
+    }
+
+    #[test]
+    fn nested_task_check_and_backspace_lift_preserve_sibling_references() {
+        use markdown_editor::{BlockEditorModel, BlockPosition, BlockSelection, EditorCommand};
+        let raw = "* __前文__\r\n  * [ ] [安装][ref]\r\n* 后文\r\n\r\n[ref]: https://example.org";
+        let mut model = BlockEditorModel::from_markdown(raw, Default::default()).unwrap();
+        let id = model.document().leaves().nth(1).unwrap().id();
+        model.set_selection(BlockSelection::caret(BlockPosition::new(id, 0))).unwrap();
+        model.run(EditorCommand::SetTaskChecked(true)).unwrap();
+        assert_eq!(model.source(), raw.replace("[ ]", "[x]"));
+        model.delete(false).unwrap();
+        assert_eq!(model.source(), raw.replace("  * [ ]", "* [x]"));
+        model.delete(false).unwrap();
+        assert_eq!(model.source(), "* __前文__\r\n\r\n[安装][ref]\r\n\r\n* 后文\r\n\r\n[ref]: https://example.org");
+    }
+
+    #[test]
+    fn alert_enter_keeps_fold_header_and_body_spelling() {
+        use markdown_editor::{BlockEditorModel, BlockPosition, BlockSelection, EditOrigin};
+        let raw = "> [!Tip]- 标题\n> __强调__ [1] 正文";
+        let mut model = BlockEditorModel::from_markdown(raw, Default::default()).unwrap();
+        let id = model.document().leaves().nth(1).unwrap().id();
+        model.set_selection(BlockSelection::caret(BlockPosition::new(id, "强调 [1] 正文".len()))).unwrap();
+        model.split_block().unwrap();
+        assert_eq!(model.source(), format!("{raw}\n>\n>"));
+        model.insert_text("后续", EditOrigin::Typing).unwrap();
+        assert_eq!(model.source(), format!("{raw}\n>\n> 后续"));
+    }
+
+    #[test]
     fn checking_a_task_retains_the_original_list_and_neighbors() {
         use markdown_editor::{BlockEditorModel, EditorCommand};
         let raw = "* [ ] 原文 [1]\n* __保留__";

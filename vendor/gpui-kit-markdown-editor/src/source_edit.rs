@@ -156,11 +156,21 @@ pub(super) fn plan(
                     ..
                 },
             ],
-        ) if doc.parent(*block) == Some(unit) => {
-            let (_, ix) = doc.index_in_parent(*block).unwrap();
+        ) if matches!(doc.kind(unit), Some(BlockKindData::List { .. })) => {
+            let mut path = Vec::new();
+            let mut current = *block;
+            while current != unit {
+                let (parent, ix) = doc.index_in_parent(current).unwrap();
+                path.push(ix);
+                current = parent;
+            }
             let root = markdown::to_mdast(raw, &markdown::ParseOptions::gfm()).expect("GFM");
-            if let Some(Node::List(list)) = root.children().and_then(|items| items.first())
-                && let Some(pos) = list.children.get(ix).and_then(Node::position)
+            if let Some(list) = root.children().and_then(|items| items.first())
+                && let Some(Node::ListItem(item)) = path
+                    .into_iter()
+                    .rev()
+                    .try_fold(list, |node, ix| node.children()?.get(ix))
+                && let Some(pos) = &item.position
             {
                 let line = &raw[pos.start.offset..pos.end.offset];
                 let rest = line
@@ -233,27 +243,88 @@ pub(super) fn plan(
     (0..raw.len(), serialize::block(doc, unit))
 }
 
-pub(super) fn split_offset(
+pub(super) fn join_paragraphs(doc: &EditorDocument, left: &mut String, mut right: String) {
+    // CommonMark does not recognize intraword underscore emphasis. Only
+    // change delimiters belonging to the mark touching the new word boundary.
+    let edge = if left.ends_with('_') && right.starts_with(char::is_alphanumeric) {
+        Some((&mut *left, false))
+    } else if right.starts_with('_') && left.ends_with(char::is_alphanumeric) {
+        Some((&mut right, true))
+    } else {
+        None
+    };
+    if let Some((text, opening)) = edge
+        && let Some(syntax) = inline_map(doc, text)
+        && let Some((_, outer)) = syntax.wrappers.iter().rev().find(|(_, span)| {
+            if opening {
+                span.start == 0
+            } else {
+                span.end == text.len()
+            }
+        })
+    {
+        let mark = &text[outer.clone()];
+        let width = mark
+            .bytes()
+            .take_while(|&b| b == b'_')
+            .count()
+            .min(mark.bytes().rev().take_while(|&b| b == b'_').count());
+        let stars = "*".repeat(width);
+        text.replace_range(outer.start..outer.start + width, &stars);
+        text.replace_range(outer.end - width..outer.end, &stars);
+    }
+    left.push_str(&right);
+}
+
+pub(super) fn split_paragraph(
     doc: &EditorDocument,
     id: BlockId,
     raw: &str,
     right: &InlineText,
-) -> Option<usize> {
+) -> Option<(String, String)> {
     let mut old = doc.inline(id)?.clone();
     let at = old.len();
     if at == 0 {
-        return Some(0);
+        return Some((String::new(), raw.to_owned()));
     }
-    if old.mark_before(at) == right.mark_after(0)
-        && right
-            .mark_after(0)
-            .is_some_and(|m| *m != Default::default())
-    {
-        return None;
+    if right.is_empty() {
+        return Some((raw.to_owned(), String::new()));
     }
     old.push(right.clone());
     let (point, _) = inline_edit(doc, id, raw, id, &old, at..at, &InlineText::new())?;
-    Some(point.start)
+    let (left, right) = raw.split_at(point.start);
+    let mut before = left.to_owned();
+    let mut after = right.to_owned();
+    // A split inside a mark must close and reopen the same delimiters.
+    // A shortcut label needs the original key on both sides of the cut.
+    if old
+        .mark_before(at)
+        .is_some_and(|m| *m != Default::default())
+        && old.mark_after(at).is_some_and(|m| *m != Default::default())
+    {
+        let syntax = inline_map(doc, raw)?;
+        let mut enclosing = syntax
+            .wrappers
+            .into_iter()
+            .filter(|(inner, _)| inner.start < point.start && point.start < inner.end);
+        if let Some((inner, outer)) = enclosing.next() {
+            if enclosing.next().is_some() {
+                return None;
+            }
+            let open = &raw[outer.start..inner.start];
+            let close = &raw[inner.end..outer.end];
+            if syntax.implicit_links.contains(&outer) {
+                let key = &raw[inner.clone()];
+                let suffix = format!("][{key}]");
+                before.push_str(&suffix);
+                after.replace_range(inner.end - point.start..outer.end - point.start, &suffix);
+            } else {
+                before.push_str(close);
+            }
+            after.insert_str(0, open);
+        }
+    }
+    Some((before, after))
 }
 
 fn inline_edit(
@@ -265,9 +336,6 @@ fn inline_edit(
     range: Range<usize>,
     insert: &InlineText,
 ) -> Option<(Range<usize>, String)> {
-    let plain = insert
-        .pieces()
-        .all(|(_, mark, atom)| *mark == Default::default() && atom.is_none());
     if unit == block && old.text() == raw {
         return Some((
             range.clone(),
@@ -275,6 +343,15 @@ fn inline_edit(
         ));
     }
     let kind = doc.kind(unit)?;
+    if old.is_empty()
+        && block != unit
+        && let Some((at, prefix)) = super::source_structure::empty_position(doc, unit, raw, block)
+    {
+        return Some((
+            at..at,
+            format!("{prefix}{}", serialize::inline_fragment(insert, true)),
+        ));
+    }
     if matches!(kind, BlockKindData::HtmlTable(_)) {
         let body = super::html_table_model::cell_body(doc, unit, block, raw)?;
         let (span, value) = inline_edit(doc, block, &raw[body.clone()], block, old, range, insert)?;
@@ -305,15 +382,10 @@ fn inline_edit(
         let (span, value) = inline_edit(doc, block, body, block, old, range, insert)?;
         return Some((offset + span.start..offset + span.end, value));
     }
-    let skip = match kind {
-        BlockKindData::Alert { .. } => raw.find(']')? + 1,
-        BlockKindData::Fold {
-            syntax: FoldSyntax::Alert { .. },
-            ..
-        } => raw.find(']')? + 2,
-        BlockKindData::Footnote { .. } => raw.find("]:")? + 2,
-        _ => 0,
-    };
+    locate_edit(doc, unit, raw, block, old, range, insert)
+}
+
+fn inline_map(doc: &EditorDocument, raw: &str) -> Option<InlineMap> {
     let mut offsets = super::source::ProjectionOffsets::default();
     let mut normalized = super::math::normalize_with_fence(raw, None, Some(&mut offsets));
     let unit_end = normalized.len();
@@ -363,6 +435,31 @@ fn inline_edit(
         *body = offsets.original(body.clone());
         *outer = offsets.original(outer.clone());
     }
+    Some(syntax)
+}
+
+fn locate_edit(
+    doc: &EditorDocument,
+    unit: BlockId,
+    raw: &str,
+    block: BlockId,
+    old: &InlineText,
+    range: Range<usize>,
+    insert: &InlineText,
+) -> Option<(Range<usize>, String)> {
+    let syntax = inline_map(doc, raw)?;
+    let plain = insert
+        .pieces()
+        .all(|(_, mark, atom)| *mark == Default::default() && atom.is_none());
+    let skip = match doc.kind(unit)? {
+        BlockKindData::Alert { .. } => raw.find(']')? + 1,
+        BlockKindData::Fold {
+            syntax: FoldSyntax::Alert { .. },
+            ..
+        } => raw.find(']')? + 2,
+        BlockKindData::Footnote { .. } => raw.find("]:")? + 2,
+        _ => 0,
+    };
     let mut leaves = Vec::new();
     fn collect(doc: &EditorDocument, id: BlockId, out: &mut Vec<BlockId>) {
         if doc.leaf_text(id).is_some() {
