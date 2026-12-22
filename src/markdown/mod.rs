@@ -7,6 +7,8 @@ pub(crate) const SOURCE_EDITOR_INNER_PADDING_X: f32 = 10.;
 
 pub(crate) mod extensions;
 pub(crate) mod frontmatter;
+#[cfg(test)]
+mod kernel_tests;
 pub(crate) mod links;
 mod pane;
 pub(crate) mod pdf;
