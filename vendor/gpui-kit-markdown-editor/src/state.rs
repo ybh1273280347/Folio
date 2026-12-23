@@ -7358,10 +7358,9 @@ impl BlockEditorState {
         if let Some(table) = self.model.cells_markdown() {
             return (table, CopyKind::Blocks);
         }
-        if let Some((parent, range)) = self.model.selected_blocks() {
-            let ids = &self.model.doc.children(parent)[range];
+        if let Some(ids) = self.model.selected_block_targets() {
             return (
-                super::serialize::join_blocks(&self.model.doc, ids),
+                super::serialize::join_blocks(&self.model.doc, &ids),
                 CopyKind::Blocks,
             );
         }
@@ -8419,7 +8418,8 @@ impl BlockEditorState {
         }
         let _ = self.run(EditorCommand::Outdent, cx);
     }
-    pub(crate) fn on_copy(&mut self, _: &Copy, _: &mut Window, cx: &mut Context<Self>) {
+    /// Copy the current selection to the clipboard with its editor metadata tag.
+    pub fn copy(&mut self, cx: &mut Context<Self>) {
         let (text, kind) = self.selected_text();
         if text.is_empty() {
             return;
@@ -8429,14 +8429,23 @@ impl BlockEditorState {
             None => ClipboardItem::new_string(text),
         });
     }
-    pub(crate) fn on_cut(&mut self, _: &Cut, window: &mut Window, cx: &mut Context<Self>) {
+
+    /// Cut the current selection to the clipboard and delete it.
+    pub fn cut(&mut self, cx: &mut Context<Self>) {
         self.end_composition();
-        self.on_copy(&Copy, window, cx);
+        self.copy(cx);
         self.edit(
             EditOrigin::Cut,
             |m| m.run(EditorCommand::DeleteSelection).map(|_| ()),
             cx,
         );
+    }
+
+    pub(crate) fn on_copy(&mut self, _: &Copy, _: &mut Window, cx: &mut Context<Self>) {
+        self.copy(cx);
+    }
+    pub(crate) fn on_cut(&mut self, _: &Cut, _: &mut Window, cx: &mut Context<Self>) {
+        self.cut(cx);
     }
     pub(crate) fn on_paste(&mut self, _: &Paste, _: &mut Window, cx: &mut Context<Self>) {
         if self.readonly {

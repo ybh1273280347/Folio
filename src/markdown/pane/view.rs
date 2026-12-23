@@ -1803,10 +1803,7 @@ impl Render for MarkdownPane {
                             .disabled(!has_selection)
                             .on_click(move |_, window, cx| {
                                 cut_editor.update(cx, |editor, cx| {
-                                    if let Some(text) = editor.selected_plain_text() {
-                                        cx.write_to_clipboard(ClipboardItem::new_string(text));
-                                    }
-                                    let _ = editor.run(EditorCommand::DeleteSelection, cx);
+                                    editor.cut(cx);
                                     editor.focus(window, cx);
                                 });
                             }),
@@ -1818,9 +1815,7 @@ impl Render for MarkdownPane {
                             .disabled(!has_selection)
                             .on_click(move |_, window, cx| {
                                 copy_editor.update(cx, |editor, cx| {
-                                    if let Some(text) = editor.selected_plain_text() {
-                                        cx.write_to_clipboard(ClipboardItem::new_string(text));
-                                    }
+                                    editor.copy(cx);
                                     editor.focus(window, cx);
                                 });
                             }),
