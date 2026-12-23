@@ -2418,7 +2418,9 @@ impl BlockEditorState {
                 && cached.case_sensitive == case_sensitive
                 && cached.whole_word == whole_word
         });
-        if reusable {
+        if !reusable {
+            cache.take();
+        } else {
             let cached = cache.as_mut().expect("search cache exists");
             if cached.revision != revision {
                 if cached.structure_revision == structure_revision

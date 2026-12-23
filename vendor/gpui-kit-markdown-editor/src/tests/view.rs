@@ -82,6 +82,19 @@ fn keys(cx: &mut VisualTestContext, keys: &str) {
 }
 
 #[gpui::test]
+fn search_refreshes_when_query_or_options_change(cx: &mut TestAppContext) {
+    let (editor, cx) = open(cx, "- **例 4.1.7 期望的尾概率表示**：若 $X$ 取值");
+    editor.update(cx, |e, cx| {
+        assert_eq!(e.search_occurrence("wei", 0, cx), (0, 0));
+        assert_eq!(e.search_occurrence("尾概率", 0, cx), (1, 1));
+        assert_eq!(e.selected_quote_and_occurrence().unwrap().0, "尾概率");
+        assert_eq!(e.search_occurrence_with("尾概率", 0, false, true, cx), (0, 0));
+        assert_eq!(e.replace_all_search_occurrences("期望", "数学期望", false, false, cx), 1);
+        assert!(e.source().contains("数学期望的尾概率表示"));
+    });
+}
+
+#[gpui::test]
 fn typing_and_enter_build_paragraphs(cx: &mut TestAppContext) {
     let (editor, cx) = open(cx, "");
     type_text(cx, "hello");
