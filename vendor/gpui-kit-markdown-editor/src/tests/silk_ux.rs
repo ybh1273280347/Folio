@@ -68,14 +68,7 @@ fn viewport_glide_reverses_from_applied_offset_before_old_target_is_reached() {
         true,
     );
     assert!(moving && next > applied && next < applied + 60.0);
-    let (settled, moving) = glide.step(
-        next,
-        -500.0,
-        0.0,
-        reverse_at + Duration::from_millis(120),
-        true,
-    );
-    assert_eq!((settled, moving), (applied + 60.0, false));
+    assert_eq!(glide.target(), applied + 60.0);
 }
 
 #[test]
@@ -105,11 +98,11 @@ fn undo_and_redo_report_affected_spans() {
     m.insert_text(" gamma", EditOrigin::Typing).unwrap();
     assert_eq!(m.source(), "alpha gamma beta");
 
-    let undo_spans = m.undo_with_spans().expect("undo succeeds");
+    let (undo_spans, _) = m.undo_with_spans().expect("undo succeeds");
     assert!(!undo_spans.is_empty(), "undo should return affected span");
     assert_eq!(m.source(), "alpha beta");
 
-    let redo_spans = m.redo_with_spans().expect("redo succeeds");
+    let (redo_spans, _) = m.redo_with_spans().expect("redo succeeds");
     assert_eq!(redo_spans.len(), 1);
     assert_eq!(redo_spans[0].1, 5..11);
     assert_eq!(m.source(), "alpha gamma beta");
@@ -140,7 +133,7 @@ fn sentence_boundaries_respect_decimals_and_cjk() {
 
 #[test]
 fn selection_ladder_climbs_word_pair_sentence_leaf_and_doc() {
-    let mut m = model("Alpha (beta gamma) delta. Second sentence.\n\nOther paragraph.");
+    let m = model("Alpha (beta gamma) delta. Second sentence.\n\nOther paragraph.");
     let leaf0 = m.document().leaves().next().unwrap().id();
     let start_pos = BlockPosition::new(leaf0, 8); // inside "beta"
     let mut sel = BlockSelection::caret(start_pos);

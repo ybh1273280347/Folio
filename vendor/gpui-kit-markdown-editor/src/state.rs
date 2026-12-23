@@ -36,13 +36,6 @@ use gpui_kit::base::text::{
 };
 
 pub(crate) const CONTEXT: &str = "BlockEditor";
-/// Side of the whole-table corner handle, in px.
-#[cfg(test)]
-pub(crate) const TABLE_HANDLE_SIZE: f32 = 14.;
-/// How far the handle sits up and left of the table frame's corner; the
-/// rest overlaps the corner cell's padding, which has no text.
-#[cfg(test)]
-pub(crate) const TABLE_HANDLE_OUTSET: f32 = 8.;
 
 actions!(
     block_editor,
@@ -7324,30 +7317,6 @@ impl BlockEditorState {
         }
         self.apply_marquee_selection(cx);
         cx.notify();
-    }
-
-    /// Whole-table handles: a square straddling each table frame's outer
-    /// top-left corner, clear of the column grips (above the cells) and the
-    /// row grips (left of the cells).
-    #[cfg(test)]
-    pub(crate) fn table_handles(&self) -> Vec<(BlockId, Bounds<Pixels>)> {
-        use gpui::{point, px, size};
-        self.frame
-            .borrow()
-            .grids
-            .iter()
-            .map(|g| {
-                let o = g.bounds.origin;
-                let s = px(TABLE_HANDLE_SIZE);
-                (
-                    g.table,
-                    Bounds::new(
-                        point(o.x - px(TABLE_HANDLE_OUTSET), o.y - px(TABLE_HANDLE_OUTSET)),
-                        size(s, s),
-                    ),
-                )
-            })
-            .collect()
     }
 
     /// The code block (by the strip left of its text, inside the block's padding)

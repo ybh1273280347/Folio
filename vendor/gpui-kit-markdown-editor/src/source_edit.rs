@@ -460,9 +460,6 @@ fn locate_edit(
     insert: &InlineText,
 ) -> Option<(Range<usize>, String)> {
     let syntax = inline_map(doc, raw)?;
-    let plain = insert
-        .pieces()
-        .all(|(_, mark, atom)| *mark == Default::default() && atom.is_none());
     let skip = match doc.kind(unit)? {
         BlockKindData::Alert { .. } => raw.find(']')? + 1,
         BlockKindData::Fold {
@@ -660,7 +657,9 @@ fn locate_edit(
             serialize::inline_fragment(&replaced, outer.start == 0),
         ));
     }
-    if range.is_empty() && plain && !same_left && !same_right {
+    // A new style at a run boundary owns its delimiters. Keep it outside
+    // the previous wrapper just as we do for unformatted text.
+    if range.is_empty() && !same_left && !same_right {
         for (inner, outer) in &syntax.wrappers {
             if start == inner.start {
                 edit = outer.start..outer.start;

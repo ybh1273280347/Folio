@@ -197,17 +197,6 @@ impl BlockEditorState {
         })
     }
 
-    /// Click on a grip (used by tests): open its compact action pill without
-    /// altering text selection.
-    #[cfg(test)]
-    pub(crate) fn click_table_grip(&mut self, at: Point<Pixels>, cx: &mut Context<Self>) -> bool {
-        let Some((table, line, grip)) = self.table_grip_hit(at) else {
-            return false;
-        };
-        self.open_table_menu(table, line, grip, cx);
-        true
-    }
-
     /// Open the compact action pill for `line` of `table` without selecting cell text.
     /// Markdown header row (`Row(0)`) has no pill actions (dragging still reorders it).
     pub fn open_table_menu(

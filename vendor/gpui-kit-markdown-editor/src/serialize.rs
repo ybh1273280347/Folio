@@ -23,11 +23,6 @@ pub(crate) fn editor_source_options() -> MarkdownSourceOptions {
     }
 }
 
-#[cfg_attr(not(test), allow(dead_code))]
-pub(crate) fn serialize(doc: &EditorDocument) -> String {
-    block(doc, doc.root)
-}
-
 pub(crate) fn join_blocks(doc: &EditorDocument, ids: &[BlockId]) -> String {
     if let Some((&first, rest)) = ids.split_first()
         && let Some(BlockKindData::FrontMatter { closing, .. }) = doc.kind(first)
