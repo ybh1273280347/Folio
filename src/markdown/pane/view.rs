@@ -1522,8 +1522,44 @@ impl Render for MarkdownPane {
 
         // Pane chrome: the badge stays put while the document scrolls and is
         // shared by both view modes, which report the same source text.
-        if self.char_count > 0 && !self.show_annotations_drawer {
-            content = content.child(crate::ui::char_count_badge(self.char_count));
+        if !self.show_annotations_drawer {
+            let editor = self.visual_editor.read(cx);
+            let mut formats = None;
+            if !self.source && !editor.is_readonly() && editor.focus_handle(cx).is_focused(window)
+                && editor.model().selection().is_collapsed()
+            {
+                let marks = editor.model().active_marks();
+                let mut icons = [
+                    (MarkKind::Bold, IconName::Bold),
+                    (MarkKind::Strikethrough, IconName::Strikethrough),
+                    (MarkKind::Italic, IconName::Italic),
+                    (MarkKind::Underline, IconName::Underline),
+                    (MarkKind::Code, IconName::Code),
+                ]
+                .into_iter()
+                .filter(|(kind, _)| marks.has(*kind))
+                .map(|(_, icon)| crate::ui::icon(icon).size(px(12.)))
+                .peekable();
+                if icons.peek().is_some() {
+                    let palette = crate::theme::palette();
+                    formats = Some(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(SPACING.inline_tight)
+                            .text_color(gpui_kit::rgb(palette.accent))
+                            .children(icons)
+                            .pr(SPACING.inline)
+                            .mr(SPACING.inline)
+                            .border_r_1()
+                            .border_color(gpui_kit::rgb(palette.border))
+                            .into_any_element(),
+                    );
+                }
+            }
+            if self.char_count > 0 || formats.is_some() {
+                content = content.child(crate::ui::char_count_badge(self.char_count, formats));
+            }
         }
 
         let visual_editor = self.visual_editor.clone();

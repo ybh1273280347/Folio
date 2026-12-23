@@ -339,7 +339,7 @@ impl ZoomHud {
 ///
 /// The pill is display-only: without a mouse handler it never takes clicks or
 /// scroll gestures away from the document behind it.
-pub fn char_count_badge(count: usize) -> impl IntoElement {
+pub fn char_count_badge(count: usize, prefix: Option<AnyElement>) -> impl IntoElement {
     let palette = crate::theme::palette();
     let mut bg = gpui_kit::rgb(palette.background);
     bg.a = 0.88;
@@ -350,6 +350,8 @@ pub fn char_count_badge(count: usize) -> impl IntoElement {
         .absolute()
         .bottom_2()
         .right_4()
+        .flex()
+        .items_center()
         .px(SPACING.inline)
         .py(SPACING.inline_tight)
         .rounded_full()
@@ -358,6 +360,7 @@ pub fn char_count_badge(count: usize) -> impl IntoElement {
         .border_color(border)
         .text_size(px(11.))
         .text_color(gpui_kit::rgb(palette.muted))
+        .children(prefix)
         .child(format!(
             "{} {}",
             group_digits(count),

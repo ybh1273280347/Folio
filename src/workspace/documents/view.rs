@@ -1731,7 +1731,7 @@ impl Workspace {
                     ),
             )
             .when(document.buffer.char_count() > 0, |area| {
-                area.child(crate::ui::char_count_badge(document.buffer.char_count()))
+                area.child(crate::ui::char_count_badge(document.buffer.char_count(), None))
             })
             .when_some(
                 zoom_hud_id.and_then(|hud_id| self.editor_zoom_hud.render(hud_id)),
