@@ -55,12 +55,18 @@ use hayro::hayro_syntax::{DecryptionError, LoadPdfError, Pdf};
 use image::{Frame, RgbaImage};
 
 #[cfg(feature = "markup")]
-use gpui::{ClickEvent, MouseMoveEvent, deferred};
+use gpui::{ClickEvent, MouseMoveEvent, PathBuilder, canvas, deferred};
 
+#[cfg(feature = "markup")]
+mod layout;
+#[cfg(feature = "markup")]
+mod silhouette;
 #[cfg(feature = "markup")]
 mod text;
 #[cfg(feature = "markup")]
-pub use text::{NormPoint, NormRect, PageText, Selection, extract_page_text};
+pub use silhouette::{RoundedCorner, SilhouetteContour, build_highlight_silhouette};
+#[cfg(feature = "markup")]
+pub use text::{DragCaret, NormPoint, NormRect, PageText, Selection, extract_page_text};
 
 /// PDF outline / table-of-contents + link extraction (always available — no deps).
 mod outline;
@@ -715,6 +721,88 @@ fn norm_rect_between(a: NormPoint, b: NormPoint) -> NormRect {
     }
 }
 
+/// In-progress pointer drag selection state (with column & line stickiness).
+#[cfg(feature = "markup")]
+#[derive(Clone, Copy, Debug)]
+struct DragSelection {
+    page: usize,
+    start_pt: NormPoint,
+    current_pt: NormPoint,
+    start_screen: gpui::Point<gpui::Pixels>,
+    current_screen: gpui::Point<gpui::Pixels>,
+    anchor_run: Option<usize>,
+    focus_run: Option<usize>,
+    preferred_block: Option<usize>,
+    previous_line: Option<usize>,
+}
+
+/// A completed text or box selection, ready for copy or markup actions.
+#[cfg(feature = "markup")]
+#[derive(Clone, Copy, Debug)]
+struct TextSelection {
+    page: usize,
+    start_pt: NormPoint,
+    end_pt: NormPoint,
+    is_box: bool,
+    run_range: Option<(usize, usize)>,
+}
+
+/// Paint closed rounded silhouette contours onto a GPUI `Window` via `PathBuilder`.
+#[cfg(feature = "markup")]
+fn paint_silhouette_contours(
+    origin: gpui::Point<gpui::Pixels>,
+    contours: &[SilhouetteContour],
+    fill: Hsla,
+    stroke: Option<Hsla>,
+    window: &mut Window,
+) {
+    if contours.is_empty() {
+        return;
+    }
+    let to_pt = |p: (f32, f32)| point(origin.x + px(p.0), origin.y + px(p.1));
+    let append_contours = |builder: &mut PathBuilder| {
+        for contour in contours {
+            let Some(first) = contour.corners.first() else {
+                continue;
+            };
+            builder.move_to(to_pt(first.before));
+            for c in &contour.corners {
+                let p0 = c.before;
+                let ctrl = c.vertex;
+                let p2 = c.after;
+                builder.line_to(to_pt(p0));
+                // Exact quadratic Bezier (p0, ctrl, p2) -> cubic Bezier (p0, c1, c2, p2).
+                let c1 = (
+                    p0.0 + (ctrl.0 - p0.0) * (2.0 / 3.0),
+                    p0.1 + (ctrl.1 - p0.1) * (2.0 / 3.0),
+                );
+                let c2 = (
+                    p2.0 + (ctrl.0 - p2.0) * (2.0 / 3.0),
+                    p2.1 + (ctrl.1 - p2.1) * (2.0 / 3.0),
+                );
+                builder.cubic_bezier_to(to_pt(p2), to_pt(c1), to_pt(c2));
+            }
+            builder.close();
+        }
+    };
+    if fill.a > 0.0 {
+        let mut fill_builder = PathBuilder::fill();
+        append_contours(&mut fill_builder);
+        if let Ok(path) = fill_builder.build() {
+            window.paint_path(path, fill);
+        }
+    }
+    if let Some(stroke_color) = stroke
+        && stroke_color.a > 0.0
+    {
+        let mut stroke_builder = PathBuilder::stroke(px(1.25));
+        append_contours(&mut stroke_builder);
+        if let Ok(path) = stroke_builder.build() {
+            window.paint_path(path, stroke_color);
+        }
+    }
+}
+
 /// Invoked from the load-failure pane's "Open in system viewer" button, so the
 /// host can hand the file to the OS default app — the viewer itself stays
 /// host-agnostic (no process spawning). Set via [`PdfView::set_on_open_external`];
@@ -889,18 +977,15 @@ pub struct PdfView {
     /// Called when an area drag finishes, so the host stores it (markup).
     #[cfg(feature = "markup")]
     on_create_area: Option<CreateAreaFn>,
-    /// In-progress drag selection: (page, start, current) in normalized coords.
+    /// In-progress drag selection (with sticky column/line tracking).
     #[cfg(feature = "markup")]
-    sel_drag: Option<(usize, NormPoint, NormPoint)>,
+    sel_drag: Option<DragSelection>,
     /// Whether the current drag (`sel_drag`) is a rectangular box selection (`⬚` or `Alt`+drag).
     #[cfg(feature = "markup")]
     box_drag: bool,
     /// A completed selection, available until dismissed or acted on.
     #[cfg(feature = "markup")]
-    text_sel: Option<(usize, NormPoint, NormPoint)>,
-    /// Whether `text_sel` was created via rectangular box selection (`⬚` or `Alt`+drag).
-    #[cfg(feature = "markup")]
-    text_sel_is_box: bool,
+    text_sel: Option<TextSelection>,
     /// Called when a drag-selection finishes, so the host stores the note (markup).
     #[cfg(feature = "markup")]
     on_create: Option<CreateHighlightFn>,
@@ -1081,10 +1166,7 @@ impl PdfView {
             #[cfg(feature = "markup")]
             on_canvas_badge: None,
             #[cfg(feature = "markup")]
-            #[cfg(feature = "markup")]
             text_sel: None,
-            #[cfg(feature = "markup")]
-            text_sel_is_box: false,
             #[cfg(feature = "markup")]
             area_mode: false,
             #[cfg(feature = "markup")]
@@ -1435,20 +1517,41 @@ impl PdfView {
         }
     }
 
+    #[cfg(feature = "markup")]
+    fn resolve_selection(
+        &self,
+        sel: TextSelection,
+        page_w: f32,
+        page_h: f32,
+    ) -> Option<(Selection, Vec<NormRect>)> {
+        let Some(TextSlot::Ready(pt)) = self.page_text.get(&sel.page) else {
+            return None;
+        };
+        if sel.is_box {
+            let s = pt.select_in_rect(norm_rect_between(sel.start_pt, sel.end_pt))?;
+            let obstacles = pt.obstacles_around(&s.rects);
+            return Some((s, obstacles));
+        }
+        if let Some((a_run, f_run)) = sel.run_range {
+            return pt.select_range_with_obstacles(a_run, f_run, page_w, page_h);
+        }
+        let c0 = pt.resolve_caret(sel.start_pt, None, None)?;
+        let c1 = pt.resolve_caret(sel.end_pt, Some(c0.block_id), Some(c0.line_id))?;
+        pt.select_range_with_obstacles(c0.run_index, c1.run_index, page_w, page_h)
+    }
+
     /// Toggle highlight on the active drag/box selection (Ctrl+Shift+H):
     /// clears overlapping highlights if any exist, otherwise applies the active color.
     #[cfg(feature = "markup")]
     pub fn toggle_highlight_selection(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        let Some((pg, a, b)) = self.text_sel else {
+        let Some(sel) = self.text_sel else {
             return false;
         };
-        let is_box = self.text_sel_is_box;
-        let box_rect = norm_rect_between(a, b);
-        let selection = match self.page_text.get(&pg) {
-            Some(TextSlot::Ready(text)) if is_box => text.select_in_rect(box_rect),
-            Some(TextSlot::Ready(text)) => text.select(a, b),
-            _ => None,
-        };
+        let pg = sel.page;
+        let is_box = sel.is_box;
+        let box_rect = norm_rect_between(sel.start_pt, sel.end_pt);
+        let (pw, ph) = self.dims.get(pg).copied().unwrap_or((612.0, 792.0));
+        let selection = self.resolve_selection(sel, pw, ph).map(|(s, _)| s);
         let erase_rects = selection.map_or_else(
             || if is_box { vec![box_rect] } else { Vec::new() },
             |s| s.rects,
@@ -1483,45 +1586,40 @@ impl PdfView {
             cx.notify();
         } else {
             let color = self.active_color_name();
-            self.create_from_drag(pg, a, b, is_box, color, false, window, cx);
+            self.create_from_selection(sel, color, false, window, cx);
         }
         true
     }
 
     #[cfg(feature = "markup")]
-    fn extract_selected_text(
-        &self,
-        pg: usize,
-        a: NormPoint,
-        b: NormPoint,
-        is_box: bool,
-    ) -> Option<String> {
-        let Some(TextSlot::Ready(pt)) = self.page_text.get(&pg) else {
+    fn extract_selected_text(&self, sel: TextSelection) -> Option<String> {
+        let Some(TextSlot::Ready(pt)) = self.page_text.get(&sel.page) else {
             return None;
         };
-        if is_box {
-            pt.selected_text_in_rect(norm_rect_between(a, b))
+        if sel.is_box {
+            pt.selected_text_in_rect(norm_rect_between(sel.start_pt, sel.end_pt))
+        } else if let Some((a_run, f_run)) = sel.run_range {
+            pt.selected_text_range(a_run, f_run)
         } else {
-            pt.selected_text(a, b)
+            pt.selected_text(sel.start_pt, sel.end_pt)
         }
     }
 
-    /// Create a highlight/annotation from drag endpoints `(a, b)` on `pg`.
-    /// When `is_box` is true, extracts effective content inside the dragged rectangle
+    /// Create a highlight/annotation from a completed [`TextSelection`].
+    /// When `sel.is_box` is true, extracts effective content inside the dragged rectangle
     /// via `PageText::select_in_rect` (and falls back to the rectangular box region if
     /// no text glyphs exist inside the rectangle).
     #[cfg(feature = "markup")]
-    fn create_from_drag(
+    fn create_from_selection(
         &mut self,
-        pg: usize,
-        a: NormPoint,
-        b: NormPoint,
-        is_box: bool,
+        sel: TextSelection,
         color_name: SharedString,
         open_comment: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let pg = sel.page;
+        let is_box = sel.is_box;
         let color_hsla = self
             .palette
             .iter()
@@ -1530,12 +1628,12 @@ impl PdfView {
             .unwrap_or_else(|| self.active_color_hsla());
 
         if is_box {
-            let region = norm_rect_between(a, b);
-            let sel = match self.page_text.get(&pg) {
+            let region = norm_rect_between(sel.start_pt, sel.end_pt);
+            let parsed = match self.page_text.get(&pg) {
                 Some(TextSlot::Ready(pt)) => pt.select_in_rect(region),
                 _ => None,
             };
-            let (quote, occurrence, rects) = match sel {
+            let (quote, occurrence, rects) = match parsed {
                 Some(s) => (s.quote, s.occurrence, s.rects),
                 None => (String::new(), 0, vec![region]),
             };
@@ -1571,17 +1669,14 @@ impl PdfView {
             return;
         }
 
-        let sel = match self.page_text.get(&pg) {
-            Some(TextSlot::Ready(pt)) => pt.select(a, b),
-            _ => None,
-        };
-        if let Some(sel) = sel {
+        let (pw, ph) = self.dims.get(pg).copied().unwrap_or((612.0, 792.0));
+        if let Some((parsed, _)) = self.resolve_selection(sel, pw, ph) {
             if let Some(cb) = self.on_create_annotation.clone() {
                 cb(
                     pg,
-                    sel.quote,
-                    sel.occurrence,
-                    sel.rects,
+                    parsed.quote,
+                    parsed.occurrence,
+                    parsed.rects,
                     None,
                     color_name,
                     open_comment,
@@ -1589,7 +1684,7 @@ impl PdfView {
                     cx,
                 );
             } else if let Some(cb) = self.on_create.clone() {
-                cb(pg, sel.quote, sel.occurrence, color_name, window, cx);
+                cb(pg, parsed.quote, parsed.occurrence, color_name, window, cx);
             } else {
                 self.highlights.push(Highlight {
                     has_note: false,
@@ -1597,11 +1692,11 @@ impl PdfView {
                     selected: false,
                     id: self.highlights.len() as u64 + 1,
                     page: pg,
-                    quote: sel.quote,
-                    occurrence: sel.occurrence,
+                    quote: parsed.quote,
+                    occurrence: parsed.occurrence,
                     color: color_hsla,
                     region: None,
-                    rects: sel.rects,
+                    rects: parsed.rects,
                 });
             }
         }
@@ -1913,6 +2008,30 @@ impl PdfView {
             }
         }
         None
+    }
+
+    /// Map a window-space point onto `target_page`, clamped to `0.0..=1.0`, so an active
+    /// drag never freezes when the pointer sweeps slightly into margins or outside the page edge.
+    #[cfg(feature = "markup")]
+    fn point_to_page_clamped(
+        &self,
+        pos: gpui::Point<gpui::Pixels>,
+        target_page: usize,
+    ) -> Option<NormPoint> {
+        let cb = self.scroll.bounds_for_item(target_page)?;
+        let h = f32::from(cb.size.height);
+        if h <= 0.0 {
+            return None;
+        }
+        let probe_x = f32::from(pos.x) - f32::from(self.scroll.offset().x);
+        let probe_y = f32::from(pos.y) - f32::from(self.scroll.offset().y);
+        let left = f32::from(cb.origin.x);
+        let top = f32::from(cb.origin.y);
+        let w = f32::from(cb.size.width).max(1.0);
+        Some(NormPoint {
+            x: ((probe_x - left) / w).clamp(0.0, 1.0),
+            y: ((probe_y - top) / h).clamp(0.0, 1.0),
+        })
     }
 
     /// Extract `page`'s text layer off-thread (cached), so its highlights can be
@@ -2807,8 +2926,8 @@ impl PdfView {
             #[cfg(not(feature = "search"))]
             let keep_all_text = false;
             if !keep_all_text {
-                let selected = self.text_sel.map(|(page, _, _)| page);
-                let dragging = self.sel_drag.map(|(page, _, _)| page);
+                let selected = self.text_sel.map(|s| s.page);
+                let dragging = self.sel_drag.map(|d| d.page);
                 self.page_text.retain(|&page, slot| {
                     matches!(slot, TextSlot::Loading)
                         || (keep_text_start..=keep_text_end).contains(&page)
@@ -3036,31 +3155,107 @@ impl Render for PdfView {
                             .child(format!("Page {}", i + 1)),
                     ),
             };
-            // Markup: overlay a translucent, clickable box on each line of every
-            // located quote on this page.
+            // Markup: paint text highlights as unified single-contour rounded silhouettes
+            // (eliminating overlap darkening across lines & equations) while keeping
+            // rectangular area highlights (`region`) as crisp rounded boxes.
             #[cfg(feature = "markup")]
             let slot = {
                 let mut slot = slot;
-                // Brighten + outline the page's highlights briefly after a jump from
-                // a note, so the clicked one is easy to spot.
                 let flashing = self.flash == Some(i);
+                let page_text_ready = match self.page_text.get(&i) {
+                    Some(TextSlot::Ready(pt)) => Some(pt),
+                    _ => None,
+                };
+                let page_line_em_px = page_text_ready.map(|pt| pt.median_em() * disp_h);
+
+                // Collect single-contour silhouettes for all text highlights on this page
+                // and paint them in one GPU canvas pass underneath clickable hit targets.
+                let mut hl_silhouettes: Vec<(Vec<SilhouetteContour>, Hsla, Option<Hsla>)> =
+                    Vec::new();
+                let mut resolved_highlights: Vec<(&Highlight, Vec<NormRect>, bool, Hsla, Option<Hsla>)> =
+                    Vec::new();
+
                 for h in self.highlights.iter().filter(|h| h.page == i) {
                     let fill = Hsla {
                         a: h.color.a * if flashing { 0.6 } else { 0.35 },
                         ..h.color
                     };
-                    // Pre-computed line rects (e.g. from box-content extraction) take
-                    // precedence; otherwise fall back to `region` or locating `quote`.
+                    let paint_fill = if flashing || h.selected {
+                        if h.color.a > 0.0 {
+                            Hsla {
+                                a: (fill.a + 0.14).min(0.58),
+                                ..fill
+                            }
+                        } else {
+                            style.accent_tint()
+                        }
+                    } else {
+                        fill
+                    };
+                    let paint_ring = if flashing || h.selected {
+                        Some(if h.color.a > 0.0 {
+                            Hsla { a: 0.78, ..h.color }
+                        } else {
+                            Hsla { a: 0.65, ..style.accent }
+                        })
+                    } else {
+                        None
+                    };
+
+                    let is_region = h.region.is_some();
                     let rects: Vec<NormRect> = if let Some(r) = h.region {
                         vec![r]
                     } else if !h.rects.is_empty() {
                         h.rects.clone()
                     } else {
-                        match self.page_text.get(&i) {
-                            Some(TextSlot::Ready(pt)) => pt.locate(&h.quote, h.occurrence),
-                            _ => Vec::new(),
-                        }
+                        page_text_ready
+                            .map(|pt| pt.locate(&h.quote, h.occurrence))
+                            .unwrap_or_default()
                     };
+                    if rects.is_empty() {
+                        continue;
+                    }
+                    if !is_region {
+                        let obstacles = page_text_ready
+                            .map(|pt| pt.obstacles_around(&rects))
+                            .unwrap_or_default();
+                        let contours = build_highlight_silhouette(
+                            &rects,
+                            page_width,
+                            disp_h,
+                            page_line_em_px,
+                            &obstacles,
+                        );
+                        if !contours.is_empty() {
+                            hl_silhouettes.push((contours, paint_fill, paint_ring));
+                        }
+                    }
+                    resolved_highlights.push((h, rects, is_region, paint_fill, paint_ring));
+                }
+
+                if !hl_silhouettes.is_empty() {
+                    let shapes = Arc::new(hl_silhouettes);
+                    slot = slot.child(
+                        canvas(
+                            |_, _, _| {},
+                            move |bounds, (), window, _| {
+                                for (contours, fill, stroke) in shapes.iter() {
+                                    paint_silhouette_contours(
+                                        bounds.origin,
+                                        contours,
+                                        *fill,
+                                        *stroke,
+                                        window,
+                                    );
+                                }
+                            },
+                        )
+                        .absolute()
+                        .inset_0(),
+                    );
+                }
+
+                for (h, rects, is_region, paint_fill, paint_ring) in resolved_highlights {
                     let rect_count = rects.len();
                     for (ri, r) in rects.into_iter().enumerate() {
                         let id = h.id;
@@ -3074,32 +3269,19 @@ impl Render for PdfView {
                             .top(px(r.y * disp_h))
                             .w(px(r.w * page_width))
                             .h(px(r.h * disp_h))
-                            .rounded(px(2.0))
-                            .bg(if flashing || h.selected {
-                                if h.color.a > 0.0 {
-                                    Hsla {
-                                        a: (fill.a + 0.14).min(0.58),
-                                        ..fill
-                                    }
-                                } else {
-                                    style.accent_tint()
-                                }
-                            } else {
-                                fill
-                            })
                             .cursor_pointer()
                             .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
                                 if let Some(cb) = this.on_highlight.clone() {
                                     cb(id, event.click_count() >= 2, window, cx);
                                 }
                             }));
-                        if flashing || h.selected {
-                            let ring = if h.color.a > 0.0 {
-                                Hsla { a: 0.78, ..h.color }
-                            } else {
-                                Hsla { a: 0.65, ..style.accent }
-                            };
-                            hl = hl.border_1().border_color(ring);
+                        // Region (box) highlights keep crisp rounded rectangles; text highlights
+                        // were already painted above as a single unified silhouette.
+                        if is_region {
+                            hl = hl.rounded(px(2.0)).bg(paint_fill);
+                            if let Some(ring) = paint_ring {
+                                hl = hl.border_1().border_color(ring);
+                            }
                         }
                         slot = slot.child(hl);
                         if ri + 1 == rect_count && (h.has_note || h.has_canvas) {
@@ -3170,26 +3352,38 @@ impl Render for PdfView {
                 // Live drag feedback + finished selection + Chrome-style floating action bar.
                 let active_sel = self
                     .sel_drag
-                    .map(|(pg, a, b)| (pg, a, b, self.box_drag, true))
-                    .or_else(|| {
-                        self.text_sel
-                            .map(|(pg, a, b)| (pg, a, b, self.text_sel_is_box, false))
-                    });
-                if let Some((pg, a, b, is_box, is_dragging)) = active_sel
-                    && pg == i
+                    .map(|d| {
+                        (
+                            TextSelection {
+                                page: d.page,
+                                start_pt: d.start_pt,
+                                end_pt: d.current_pt,
+                                is_box: self.box_drag,
+                                run_range: d.anchor_run.zip(d.focus_run),
+                            },
+                            true,
+                        )
+                    })
+                    .or_else(|| self.text_sel.map(|s| (s, false)));
+                if let Some((sel_state, is_dragging)) = active_sel
+                    && sel_state.page == i
                 {
-                    let box_rect = norm_rect_between(a, b);
-                    let selection = match self.page_text.get(&i) {
-                        Some(TextSlot::Ready(text)) if is_box => text.select_in_rect(box_rect),
-                        Some(TextSlot::Ready(text)) => text.select(a, b),
-                        _ => None,
+                    let is_box = sel_state.is_box;
+                    let box_rect = norm_rect_between(sel_state.start_pt, sel_state.end_pt);
+                    let resolved = self.resolve_selection(sel_state, page_width, disp_h);
+                    let has_text = resolved
+                        .as_ref()
+                        .is_some_and(|(selected, _)| !selected.quote.trim().is_empty());
+                    let occurrence = resolved
+                        .as_ref()
+                        .map_or(0, |(selected, _)| selected.occurrence);
+                    let (rects, obstacles) = match resolved {
+                        Some((selected, obstacles)) => (selected.rects, obstacles),
+                        None => (
+                            if is_box { vec![box_rect] } else { Vec::new() },
+                            Vec::new(),
+                        ),
                     };
-                    let has_text = selection.as_ref().is_some_and(|selected| !selected.quote.trim().is_empty());
-                    let occurrence = selection.as_ref().map_or(0, |selected| selected.occurrence);
-                    let rects = selection.map_or_else(
-                        || if is_box { vec![box_rect] } else { Vec::new() },
-                        |selected| selected.rects,
-                    );
                     if is_box {
                         slot = slot.child(
                             div()
@@ -3203,17 +3397,42 @@ impl Render for PdfView {
                                 .border_color(hsla(0.58, 0.9, 0.45, 0.85))
                                 .bg(hsla(0.58, 0.9, 0.55, 0.08)),
                         );
-                    }
-                    for r in &rects {
+                        for r in &rects {
+                            slot = slot.child(
+                                div()
+                                    .absolute()
+                                    .left(px(r.x * page_width))
+                                    .top(px(r.y * disp_h))
+                                    .w(px(r.w * page_width))
+                                    .h(px(r.h * disp_h))
+                                    .rounded(px(1.0))
+                                    .bg(hsla(0.58, 0.9, 0.55, 0.32)),
+                            );
+                        }
+                    } else if !rects.is_empty() {
+                        let contours = Arc::new(build_highlight_silhouette(
+                            &rects,
+                            page_width,
+                            disp_h,
+                            page_line_em_px,
+                            &obstacles,
+                        ));
+                        let sel_fill = hsla(0.58, 0.9, 0.55, 0.32);
                         slot = slot.child(
-                            div()
-                                .absolute()
-                                .left(px(r.x * page_width))
-                                .top(px(r.y * disp_h))
-                                .w(px(r.w * page_width))
-                                .h(px(r.h * disp_h))
-                                .rounded(px(1.0))
-                                .bg(hsla(0.58, 0.9, 0.55, 0.32)),
+                            canvas(
+                                |_, _, _| {},
+                                move |bounds, (), window, _| {
+                                    paint_silhouette_contours(
+                                        bounds.origin,
+                                        &contours,
+                                        sel_fill,
+                                        None,
+                                        window,
+                                    );
+                                },
+                            )
+                            .absolute()
+                            .inset_0(),
                         );
                     }
                     // A completed selection offers explicit actions without writing anything.
@@ -3301,11 +3520,8 @@ impl Render for PdfView {
                                         this.text_sel = None;
                                         this.palette_open = false;
                                         let color = this.active_color_name();
-                                        this.create_from_drag(
-                                            pg,
-                                            a,
-                                            b,
-                                            is_box,
+                                        this.create_from_selection(
+                                            sel_state,
                                             color,
                                             true,
                                             window,
@@ -3322,9 +3538,7 @@ impl Render for PdfView {
                                     .child(Icon::new(IconName::Copy).size(px(14.0)))
                                     .tooltip(self.tip("复制"))
                                     .on_click(cx.listener(move |this, _, _window, cx| {
-                                        if let Some(text) =
-                                            this.extract_selected_text(pg, a, b, is_box)
-                                        {
+                                        if let Some(text) = this.extract_selected_text(sel_state) {
                                             cx.write_to_clipboard(gpui::ClipboardItem::new_string(
                                                 text,
                                             ));
@@ -3344,8 +3558,7 @@ impl Render for PdfView {
                                 .child(Icon::new(IconName::Languages).size(px(14.0)))
                                 .tooltip(self.tip("翻译"))
                                 .on_click(cx.listener(move |this, _, window, cx| {
-                                    if let Some(text) =
-                                        this.extract_selected_text(pg, a, b, is_box)
+                                    if let Some(text) = this.extract_selected_text(sel_state)
                                         && !text.trim().is_empty()
                                     {
                                         translate(text, window, cx);
@@ -3365,8 +3578,7 @@ impl Render for PdfView {
                                 .child(Icon::new(IconName::Sparkles).size(px(14.0)))
                                 .tooltip(self.tip("问 AI"))
                                 .on_click(cx.listener(move |this, _, window, cx| {
-                                    if let Some(text) =
-                                        this.extract_selected_text(pg, a, b, is_box)
+                                    if let Some(text) = this.extract_selected_text(sel_state)
                                         && !text.trim().is_empty()
                                     {
                                         ask_ai(text, window, cx);
@@ -3390,10 +3602,10 @@ impl Render for PdfView {
                                 .tooltip(self.tip("添加到画布"))
                                 .on_click(cx.listener(move |this, _, window, cx| {
                                     let quote = this
-                                        .extract_selected_text(pg, a, b, is_box)
+                                        .extract_selected_text(sel_state)
                                         .unwrap_or_default();
                                     send_canvas(
-                                        pg,
+                                        sel_state.page,
                                         quote,
                                         occurrence,
                                         canvas_rects.clone(),
@@ -3464,11 +3676,8 @@ impl Render for PdfView {
                                             this.active_color = ci;
                                             this.text_sel = None;
                                             this.palette_open = false;
-                                            this.create_from_drag(
-                                                pg,
-                                                a,
-                                                b,
-                                                is_box,
+                                            this.create_from_selection(
+                                                sel_state,
                                                 cname.clone(),
                                                 false,
                                                 window,
@@ -3528,7 +3737,7 @@ impl Render for PdfView {
                                                             this.text_sel = None;
                                                             this.palette_open = false;
                                                             clear(
-                                                                pg,
+                                                                sel_state.page,
                                                                 erase_rects.clone(),
                                                                 erase_box,
                                                                 window,
@@ -3862,7 +4071,25 @@ impl Render for PdfView {
                             this.box_drag = this.area_mode || _ev.modifiers.alt || !on_text;
                             window.focus(&this.focus, cx);
                             this.ensure_page_text(pg, cx);
-                            this.sel_drag = Some((pg, n, n));
+                            let initial_caret = if !this.box_drag {
+                                match this.page_text.get(&pg) {
+                                    Some(TextSlot::Ready(pt)) => pt.resolve_caret(n, None, None),
+                                    _ => None,
+                                }
+                            } else {
+                                None
+                            };
+                            this.sel_drag = Some(DragSelection {
+                                page: pg,
+                                start_pt: n,
+                                current_pt: n,
+                                start_screen: _ev.position,
+                                current_screen: _ev.position,
+                                anchor_run: initial_caret.map(|c| c.run_index),
+                                focus_run: initial_caret.map(|c| c.run_index),
+                                preferred_block: initial_caret.map(|c| c.block_id),
+                                previous_line: initial_caret.map(|c| c.line_id),
+                            });
                         }
                         cx.notify();
                     }
@@ -3969,10 +4196,10 @@ impl Render for PdfView {
                 // ⌘⇧H: toggle highlight mode.
                 #[cfg(feature = "markup")]
                 if secondary && ev.keystroke.modifiers.shift && key == "h" {
-                    if let Some((pg, a, b)) = this.text_sel.take() {
+                    if let Some(sel) = this.text_sel.take() {
                         this.palette_open = false;
                         let color = this.active_color_name();
-                        this.create_from_drag(pg, a, b, this.text_sel_is_box, color, false, window, cx);
+                        this.create_from_selection(sel, color, false, window, cx);
                     }
                     return;
                 }
@@ -3989,18 +4216,11 @@ impl Render for PdfView {
                 #[cfg(feature = "markup")]
                 if secondary
                     && key == "c"
-                    && let Some((pg, a, b)) = this.text_sel
-                    && let Some(TextSlot::Ready(pt)) = this.page_text.get(&pg)
+                    && let Some(sel) = this.text_sel
+                    && let Some(text) = this.extract_selected_text(sel)
                 {
-                    let copied = if this.text_sel_is_box {
-                        pt.selected_text_in_rect(norm_rect_between(a, b))
-                    } else {
-                        pt.selected_text(a, b)
-                    };
-                    if let Some(text) = copied {
-                        cx.write_to_clipboard(gpui::ClipboardItem::new_string(text));
-                        return;
-                    }
+                    cx.write_to_clipboard(gpui::ClipboardItem::new_string(text));
+                    return;
                 }
                 match key {
                     "pagedown" => this.next_page(cx),
@@ -4034,13 +4254,31 @@ impl Render for PdfView {
                 }
                 #[cfg(feature = "markup")]
                 {
-                    let Some((pg, start, _)) = this.sel_drag else {
+                    let Some(mut drag) = this.sel_drag else {
                         return;
                     };
-                    if let Some((p, n)) = this.point_to_page(ev.position)
-                        && p == pg
-                    {
-                        this.sel_drag = Some((pg, start, n));
+                    if let Some(n) = this.point_to_page_clamped(ev.position, drag.page) {
+                        drag.current_pt = n;
+                        drag.current_screen = ev.position;
+                        if !this.box_drag
+                            && let Some(TextSlot::Ready(pt)) = this.page_text.get(&drag.page)
+                        {
+                            if drag.anchor_run.is_none()
+                                && let Some(anchor) = pt.resolve_caret(drag.start_pt, None, None)
+                            {
+                                drag.anchor_run = Some(anchor.run_index);
+                                drag.preferred_block = Some(anchor.block_id);
+                                drag.previous_line = Some(anchor.line_id);
+                            }
+                            if let Some(focus) =
+                                pt.resolve_caret(n, drag.preferred_block, drag.previous_line)
+                            {
+                                drag.focus_run = Some(focus.run_index);
+                                drag.preferred_block = Some(focus.block_id);
+                                drag.previous_line = Some(focus.line_id);
+                            }
+                        }
+                        this.sel_drag = Some(drag);
                         cx.notify();
                     }
                 }
@@ -4070,17 +4308,48 @@ impl Render for PdfView {
                     this.toc_drag = None;
                     #[cfg(feature = "markup")]
                     {
-                        let Some((pg, a, b)) = this.sel_drag.take() else {
+                        let Some(drag) = this.sel_drag.take() else {
                             return;
                         };
-                        const MIN_DRAG: f32 = 0.005;
-                        if (a.x - b.x).abs() < MIN_DRAG && (a.y - b.y).abs() < MIN_DRAG {
+                        let dx = f32::from(drag.current_screen.x - drag.start_screen.x);
+                        let dy = f32::from(drag.current_screen.y - drag.start_screen.y);
+                        if dx.hypot(dy) < 3.0 {
                             cx.notify();
                             return;
                         }
                         this.area_mode = false;
-                        this.text_sel = Some((pg, a, b));
-                        this.text_sel_is_box = this.box_drag;
+                        this.text_sel = Some(TextSelection {
+                            page: drag.page,
+                            start_pt: drag.start_pt,
+                            end_pt: drag.current_pt,
+                            is_box: this.box_drag,
+                            run_range: drag.anchor_run.zip(drag.focus_run),
+                        });
+                        cx.notify();
+                    }
+                }),
+            )
+            .on_mouse_up_out(
+                MouseButton::Left,
+                cx.listener(|this, _ev, _window, cx| {
+                    this.scrollbar_drag = None;
+                    this.thumbnail_scrollbar_drag = None;
+                    this.toc_scrollbar_drag = None;
+                    this.toc_drag = None;
+                    #[cfg(feature = "markup")]
+                    if let Some(drag) = this.sel_drag.take() {
+                        let dx = f32::from(drag.current_screen.x - drag.start_screen.x);
+                        let dy = f32::from(drag.current_screen.y - drag.start_screen.y);
+                        if dx.hypot(dy) >= 3.0 {
+                            this.area_mode = false;
+                            this.text_sel = Some(TextSelection {
+                                page: drag.page,
+                                start_pt: drag.start_pt,
+                                end_pt: drag.current_pt,
+                                is_box: this.box_drag,
+                                run_range: drag.anchor_run.zip(drag.focus_run),
+                            });
+                        }
                         cx.notify();
                     }
                 }),

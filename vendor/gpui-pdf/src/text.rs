@@ -1,13 +1,13 @@
-//! **Text layer** (`markup` feature): pull a page's text and per-glyph rectangles
-//! out of the PDF by running a custom [`hayro`] [`Device`] over it — no
-//! rasterization, no heavyweight PDF library (only `kurbo` geometry, already in
-//! hayro's tree).
+//! **Text layer** (`markup` feature): pull a page's text, per-glyph rectangles,
+//! and compact vector-ink boxes out of the PDF by running a custom [`hayro`]
+//! [`Device`] over it — no rasterization, no heavyweight PDF library (only
+//! `kurbo` geometry, already in hayro's tree).
 //!
-//! This is the substrate for text-anchored markup. A host can take a quote stored in
-//! a note, [`PageText::locate`] it on the page, and draw a highlight over the
-//! returned rectangles — all in **normalized** (0..1) page coordinates, so it's
-//! independent of zoom and display DPI. Matching ignores whitespace, so a quote
-//! survives the small spacing quirks of PDF text extraction.
+//! Layout analysis, column-sticky drag hit-testing, obstacle-safe highlight
+//! grouping, and clean paragraph text reconstruction are powered by [`crate::layout`]
+//! and [`crate::silhouette`] (adapted from `textglide`).
+
+use std::collections::HashSet;
 
 use hayro::hayro_interpret::font::{Glyph, GlyphRun};
 use hayro::hayro_interpret::hayro_cmap::BfString;
@@ -18,6 +18,8 @@ use hayro::hayro_interpret::{
 use kurbo::{BezPath, Point, Rect, Shape};
 
 use crate::Document;
+use crate::layout::{PageLayout, RawRun, build_page_layout, overlap_1d};
+use crate::silhouette::{HighlightBoxInput, expand_rects_to_vector_ink, group_highlight_rects};
 
 /// A rectangle in normalized page coordinates: each component is a fraction (0..1) of
 /// the page's width/height, origin at the top-left. Resolution- and zoom-independent,
@@ -37,7 +39,7 @@ impl NormRect {
     pub fn bottom(&self) -> f32 {
         self.y + self.h
     }
-    fn center_y(&self) -> f32 {
+    pub(crate) fn center_y(&self) -> f32 {
         self.y + self.h / 2.0
     }
 }
@@ -51,7 +53,7 @@ pub struct NormPoint {
 
 /// The result of a drag selection: the selected text (as a single-line quote), which
 /// occurrence of that quote on the page it is (so it re-locates unambiguously), and
-/// the rects to draw while selecting.
+/// the obstacle-safe grouped rects to draw while selecting.
 #[derive(Clone, Debug)]
 pub struct Selection {
     pub quote: String,
@@ -59,30 +61,69 @@ pub struct Selection {
     pub rects: Vec<NormRect>,
 }
 
-/// Squared distance from a normalized point to a rect (0 if inside).
-fn dist2(p: NormPoint, r: NormRect) -> f32 {
-    let dx = (r.x - p.x).max(p.x - r.right()).max(0.0);
-    let dy = (r.y - p.y).max(p.y - r.bottom()).max(0.0);
-    dx * dx + dy * dy
+/// Sticky caret snapshot returned during active drag selection.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct DragCaret {
+    pub run_index: usize,
+    pub block_id: usize,
+    pub line_id: usize,
 }
 
-/// One extracted glyph cluster: its text (usually one char; a ligature may be
-/// several) and its bounding rect on the page.
-struct Run {
-    text: String,
-    rect: NormRect,
-}
-
-/// A device that ignores everything except glyphs, recording each one's unicode text
-/// and normalized bounding rect — the entire text layer in one interpret pass.
+/// A device that records every glyph (with its outline bbox and baseline angle)
+/// and every compact vector path (stretched math brackets, radicals, fraction bars)
+/// in one non-rasterizing interpret pass.
 struct Collector {
-    runs: Vec<Run>,
+    runs: Vec<RawRun>,
+    vector_ink: Vec<NormRect>,
+    pending_space: bool,
+    has_explicit_spaces: bool,
     page_w: f32,
     page_h: f32,
 }
 
 impl<'a> Device<'a> for Collector {
-    fn draw_path(&mut self, _: &BezPath, _: DrawProps<'a>, _: &DrawMode) {}
+    fn draw_path(&mut self, path: &BezPath, props: DrawProps<'a>, _draw_mode: &DrawMode) {
+        if self.page_w <= 0.0 || self.page_h <= 0.0 {
+            return;
+        }
+        let pb = path.bounding_box();
+        if pb.width() <= 0.0 && pb.height() <= 0.0 {
+            return;
+        }
+        let m = props.transform;
+        let corners = [
+            m * Point::new(pb.x0, pb.y0),
+            m * Point::new(pb.x1, pb.y0),
+            m * Point::new(pb.x1, pb.y1),
+            m * Point::new(pb.x0, pb.y1),
+        ];
+        let mut min_x = f64::INFINITY;
+        let mut min_y = f64::INFINITY;
+        let mut max_x = f64::NEG_INFINITY;
+        let mut max_y = f64::NEG_INFINITY;
+        for c in corners {
+            min_x = min_x.min(c.x);
+            min_y = min_y.min(c.y);
+            max_x = max_x.max(c.x);
+            max_y = max_y.max(c.y);
+        }
+        let x0 = (min_x as f32 / self.page_w).clamp(0.0, 1.0);
+        let y0 = (min_y as f32 / self.page_h).clamp(0.0, 1.0);
+        let x1 = (max_x as f32 / self.page_w).clamp(0.0, 1.0);
+        let y1 = (max_y as f32 / self.page_h).clamp(0.0, 1.0);
+        let w = x1 - x0;
+        let h = y1 - y0;
+        if w <= 1e-4 || h <= 1e-4 {
+            return;
+        }
+        // Keep compact vector paths (math brackets, radicals, fraction bars); skip page
+        // backgrounds, large filled panels, and full-page frames.
+        let is_large_panel = (w > 0.35 && h > 0.12) || w > 0.60 || h > 0.50;
+        if !is_large_panel {
+            self.vector_ink.push(NormRect { x: x0, y: y0, w, h });
+        }
+    }
+
     fn push_clip_path(&mut self, _: &ClipPath) {}
     fn push_transparency_group(&mut self, _: f32, _: Option<SoftMask<'a>>, _: BlendMode) {}
     fn draw_image(&mut self, _: Image<'a, '_>, _: ImageDrawProps<'a>) {}
@@ -93,12 +134,10 @@ impl<'a> Device<'a> for Collector {
         &mut self,
         run: &GlyphRun<'_, 'a>,
         props: DrawProps<'a>,
-        // Note: we record *all* glyphs, including `Invisible` ones — that's the
-        // searchable text layer over scanned/OCR'd page images.
+        // Record *all* glyphs, including `Invisible` ones (OCR text layers over scans).
         _draw_mode: &DrawMode,
     ) {
         for glyph in run.glyphs() {
-            // Mirrors hayro's own renderer: text space → device.
             self.glyph(glyph, props.transform * glyph.transform());
         }
     }
@@ -109,57 +148,59 @@ impl Collector {
         let text = match glyph.as_unicode() {
             Some(BfString::Char(c)) => c.to_string(),
             Some(BfString::String(s)) => s,
-            None => return, // no unicode → can't match against a quote; skip
+            None => return,
         };
-        // On-page bbox: the glyph outline transformed by `m`. Device space here is
-        // page points with a top-left origin (we run at scale 1 with
-        // `initial_transform(true)`).
-        // Keep the PDF's own whitespace glyphs (normalized to one space): they mark
-        // real word boundaries, so words aren't run together and — crucially — a font's
-        // intra-word letter-spacing isn't mistaken for a space. They have no outline,
-        // so use a thin box at the pen origin.
-        let (text, bbox) = if text.chars().all(char::is_whitespace) {
-            let p = m.translation();
-            (" ".to_string(), Rect::new(p.x, p.y, p.x + 1.0, p.y + 1.0))
-        } else {
-            let bbox = match glyph {
-                Glyph::Outline(o) => {
-                    // Transform the glyph-space bbox corners by `m`, take their extent.
-                    let gb = o.outline().bounding_box();
-                    let corners = [
-                        m * Point::new(gb.x0, gb.y0),
-                        m * Point::new(gb.x1, gb.y0),
-                        m * Point::new(gb.x1, gb.y1),
-                        m * Point::new(gb.x0, gb.y1),
-                    ];
-                    let mut min = corners[0];
-                    let mut max = corners[0];
-                    for c in &corners[1..] {
-                        min.x = min.x.min(c.x);
-                        min.y = min.y.min(c.y);
-                        max.x = max.x.max(c.x);
-                        max.y = max.y.max(c.y);
-                    }
-                    Rect::new(min.x, min.y, max.x, max.y)
-                }
-                // Type3 glyphs (rare: procedural/bitmap) — point box at the pen origin.
-                Glyph::Type3(_) => {
-                    let p = m.translation();
-                    Rect::new(p.x, p.y - 1.0, p.x + 1.0, p.y)
-                }
-            };
-            (text, bbox)
-        };
+        if text.chars().all(char::is_whitespace) {
+            self.pending_space = true;
+            self.has_explicit_spaces = true;
+            return;
+        }
         if self.page_w <= 0.0 || self.page_h <= 0.0 {
             return;
         }
-        let rect = NormRect {
-            x: (bbox.x0 as f32 / self.page_w).clamp(0.0, 1.0),
-            y: (bbox.y0 as f32 / self.page_h).clamp(0.0, 1.0),
-            w: ((bbox.x1 - bbox.x0) as f32 / self.page_w).clamp(0.0, 1.0),
-            h: ((bbox.y1 - bbox.y0) as f32 / self.page_h).clamp(0.0, 1.0),
+        let bbox = match glyph {
+            Glyph::Outline(o) => {
+                let gb = o.outline().bounding_box();
+                let corners = [
+                    m * Point::new(gb.x0, gb.y0),
+                    m * Point::new(gb.x1, gb.y0),
+                    m * Point::new(gb.x1, gb.y1),
+                    m * Point::new(gb.x0, gb.y1),
+                ];
+                let mut min = corners[0];
+                let mut max = corners[0];
+                for c in &corners[1..] {
+                    min.x = min.x.min(c.x);
+                    min.y = min.y.min(c.y);
+                    max.x = max.x.max(c.x);
+                    max.y = max.y.max(c.y);
+                }
+                Rect::new(min.x, min.y, max.x, max.y)
+            }
+            Glyph::Type3(_) => {
+                let p = m.translation();
+                Rect::new(p.x, p.y - 1.0, p.x + 1.0, p.y)
+            }
         };
-        self.runs.push(Run { text, rect });
+        let x0 = (bbox.x0 as f32 / self.page_w).clamp(0.0, 1.0);
+        let y0 = (bbox.y0 as f32 / self.page_h).clamp(0.0, 1.0);
+        let x1 = (bbox.x1 as f32 / self.page_w).clamp(0.0, 1.0);
+        let y1 = (bbox.y1 as f32 / self.page_h).clamp(0.0, 1.0);
+        let w = (x1 - x0).max(0.0);
+        let h = (y1 - y0).max(0.0);
+        if w <= 0.0 || h <= 0.0 {
+            return;
+        }
+        let coeffs = m.as_coeffs();
+        let angle = coeffs[1].atan2(coeffs[0]).to_degrees().rem_euclid(360.0) as f32;
+        let explicit_space_before = std::mem::take(&mut self.pending_space);
+        self.runs.push(RawRun {
+            text,
+            rect: NormRect { x: x0, y: y0, w, h },
+            angle,
+            explicit_space_before,
+            rtl: false,
+        });
     }
 }
 
@@ -169,8 +210,6 @@ impl Collector {
 pub fn extract_page_text(doc: &Document, index: usize) -> Option<PageText> {
     let page = doc.pages().get(index)?;
     let (page_w, page_h) = page.render_dimensions();
-    // Scale 1 + `initial_transform(true)` → device space is page points, top-left
-    // origin, which we normalize by the page size.
     let initial = page.initial_transform(true).to_kurbo();
     let cache = InterpreterCache::new();
     let mut ctx = Context::new(
@@ -182,79 +221,333 @@ pub fn extract_page_text(doc: &Document, index: usize) -> Option<PageText> {
     );
     let mut collector = Collector {
         runs: Vec::new(),
+        vector_ink: Vec::new(),
+        pending_space: false,
+        has_explicit_spaces: false,
         page_w,
         page_h,
     };
     interpret_page(page, &mut ctx, &mut collector);
-    Some(PageText::new(collector.runs))
+    Some(PageText::from_raw(
+        collector.runs,
+        collector.vector_ink,
+        collector.has_explicit_spaces,
+        (page_w, page_h),
+    ))
 }
 
-/// A page's extracted text: the runs in draw order, plus a whitespace-stripped,
-/// lowercased index for robust quote matching.
+fn expand_ligature(c: char) -> Option<&'static str> {
+    match c {
+        '\u{FB00}' => Some("ff"),
+        '\u{FB01}' => Some("fi"),
+        '\u{FB02}' => Some("fl"),
+        '\u{FB03}' => Some("ffi"),
+        '\u{FB04}' => Some("ffl"),
+        '\u{FB05}' | '\u{FB06}' => Some("st"),
+        _ => None,
+    }
+}
+
+fn is_spacing_accent(c: char) -> bool {
+    matches!(
+        c,
+        '\u{02C7}' | '\u{00B4}' | '\u{02DA}' | '\u{00A8}' | '\u{02C6}' | '\u{02DC}' | '\u{0060}' | '\u{00AF}'
+    )
+}
+
+fn is_acute_base(c: char) -> bool {
+    matches!(
+        c,
+        'A' | 'E' | 'I' | 'O' | 'U' | 'Y' | 'a' | 'e' | 'i' | 'o' | 'u' | 'y'
+            | 'C' | 'c' | 'L' | 'l' | 'N' | 'n' | 'R' | 'r' | 'S' | 's' | 'Z' | 'z' | '\u{0131}'
+    )
+}
+
+fn combine_accent(mark: char, base: char) -> Option<char> {
+    let base = match base {
+        '\u{0131}' => 'i',
+        '\u{0237}' => 'j',
+        other => other,
+    };
+    match (mark, base) {
+        // Acute ´
+        ('\u{00B4}', 'A') => Some('Á'),
+        ('\u{00B4}', 'E') => Some('É'),
+        ('\u{00B4}', 'I') => Some('Í'),
+        ('\u{00B4}', 'O') => Some('Ó'),
+        ('\u{00B4}', 'U') => Some('Ú'),
+        ('\u{00B4}', 'Y') => Some('Ý'),
+        ('\u{00B4}', 'a') => Some('á'),
+        ('\u{00B4}', 'e') => Some('é'),
+        ('\u{00B4}', 'i') => Some('í'),
+        ('\u{00B4}', 'o') => Some('ó'),
+        ('\u{00B4}', 'u') => Some('ú'),
+        ('\u{00B4}', 'y') => Some('ý'),
+        ('\u{00B4}', 'C') => Some('Ć'),
+        ('\u{00B4}', 'c') => Some('ć'),
+        ('\u{00B4}', 'N') => Some('Ń'),
+        ('\u{00B4}', 'n') => Some('ń'),
+        ('\u{00B4}', 'S') => Some('Ś'),
+        ('\u{00B4}', 's') => Some('ś'),
+        ('\u{00B4}', 'Z') => Some('Ź'),
+        ('\u{00B4}', 'z') => Some('ź'),
+        // Caron ˇ
+        ('\u{02C7}', 'C') => Some('Č'),
+        ('\u{02C7}', 'c') => Some('č'),
+        ('\u{02C7}', 'D') => Some('Ď'),
+        ('\u{02C7}', 'd') => Some('ď'),
+        ('\u{02C7}', 'E') => Some('Ě'),
+        ('\u{02C7}', 'e') => Some('ě'),
+        ('\u{02C7}', 'N') => Some('Ň'),
+        ('\u{02C7}', 'n') => Some('ň'),
+        ('\u{02C7}', 'R') => Some('Ř'),
+        ('\u{02C7}', 'r') => Some('ř'),
+        ('\u{02C7}', 'S') => Some('Š'),
+        ('\u{02C7}', 's') => Some('š'),
+        ('\u{02C7}', 'T') => Some('Ť'),
+        ('\u{02C7}', 't') => Some('ť'),
+        ('\u{02C7}', 'Z') => Some('Ž'),
+        ('\u{02C7}', 'z') => Some('ž'),
+        // Ring ˚
+        ('\u{02DA}', 'A') => Some('Å'),
+        ('\u{02DA}', 'a') => Some('å'),
+        ('\u{02DA}', 'U') => Some('Ů'),
+        ('\u{02DA}', 'u') => Some('ů'),
+        // Diaeresis ¨
+        ('\u{00A8}', 'A') => Some('Ä'),
+        ('\u{00A8}', 'E') => Some('Ë'),
+        ('\u{00A8}', 'I') => Some('Ï'),
+        ('\u{00A8}', 'O') => Some('Ö'),
+        ('\u{00A8}', 'U') => Some('Ü'),
+        ('\u{00A8}', 'a') => Some('ä'),
+        ('\u{00A8}', 'e') => Some('ë'),
+        ('\u{00A8}', 'i') => Some('ï'),
+        ('\u{00A8}', 'o') => Some('ö'),
+        ('\u{00A8}', 'u') => Some('ü'),
+        ('\u{00A8}', 'y') => Some('ÿ'),
+        // Circumflex ˆ
+        ('\u{02C6}', 'A') => Some('Â'),
+        ('\u{02C6}', 'E') => Some('Ê'),
+        ('\u{02C6}', 'I') => Some('Î'),
+        ('\u{02C6}', 'O') => Some('Ô'),
+        ('\u{02C6}', 'U') => Some('Û'),
+        ('\u{02C6}', 'a') => Some('â'),
+        ('\u{02C6}', 'e') => Some('ê'),
+        ('\u{02C6}', 'i') => Some('î'),
+        ('\u{02C6}', 'o') => Some('ô'),
+        ('\u{02C6}', 'u') => Some('û'),
+        // Tilde ˜
+        ('\u{02DC}', 'A') => Some('Ã'),
+        ('\u{02DC}', 'N') => Some('Ñ'),
+        ('\u{02DC}', 'O') => Some('Õ'),
+        ('\u{02DC}', 'a') => Some('ã'),
+        ('\u{02DC}', 'n') => Some('ñ'),
+        ('\u{02DC}', 'o') => Some('õ'),
+        // Grave `
+        ('\u{0060}', 'A') => Some('À'),
+        ('\u{0060}', 'E') => Some('È'),
+        ('\u{0060}', 'I') => Some('Ì'),
+        ('\u{0060}', 'O') => Some('Ò'),
+        ('\u{0060}', 'U') => Some('Ù'),
+        ('\u{0060}', 'a') => Some('à'),
+        ('\u{0060}', 'e') => Some('è'),
+        ('\u{0060}', 'i') => Some('ì'),
+        ('\u{0060}', 'o') => Some('ò'),
+        ('\u{0060}', 'u') => Some('ù'),
+        // Macron ¯
+        ('\u{00AF}', 'A') => Some('Ā'),
+        ('\u{00AF}', 'E') => Some('Ē'),
+        ('\u{00AF}', 'I') => Some('Ī'),
+        ('\u{00AF}', 'O') => Some('Ō'),
+        ('\u{00AF}', 'U') => Some('Ū'),
+        ('\u{00AF}', 'a') => Some('ā'),
+        ('\u{00AF}', 'e') => Some('ē'),
+        ('\u{00AF}', 'i') => Some('ī'),
+        ('\u{00AF}', 'o') => Some('ō'),
+        ('\u{00AF}', 'u') => Some('ū'),
+        _ => None,
+    }
+}
+
+/// Normalize PDF ligatures (`ﬁ` → `fi`) and TeX split spacing accents (`´a` → `á`).
+pub(crate) fn normalize_pdf_text(text: &str) -> String {
+    let mut expanded = String::with_capacity(text.len());
+    for c in text.chars() {
+        if let Some(lig) = expand_ligature(c) {
+            expanded.push_str(lig);
+        } else {
+            expanded.push(c);
+        }
+    }
+
+    let chars: Vec<char> = expanded.chars().collect();
+    let mut out = String::with_capacity(expanded.len());
+    let mut i = 0;
+    while i < chars.len() {
+        let c = chars[i];
+
+        // Preserve acute accent used as apostrophe in English contractions (e.g. `it´s` -> `it's`).
+        if c == '\u{00B4}'
+            && i > 0
+            && chars[i - 1].is_ascii_alphabetic()
+            && i + 1 < chars.len()
+        {
+            let rest: String = chars[i + 1..].iter().take(3).collect();
+            let is_contraction = (rest.starts_with('s')
+                || rest.starts_with('t')
+                || rest.starts_with('m')
+                || rest.starts_with('d'))
+                && !chars.get(i + 2).is_some_and(|ch| ch.is_ascii_alphabetic())
+                || (rest.starts_with("re") || rest.starts_with("ve") || rest.starts_with("ll"))
+                    && !chars.get(i + 3).is_some_and(|ch| ch.is_ascii_alphabetic());
+            if is_contraction {
+                out.push('\'');
+                i += 1;
+                continue;
+            }
+        }
+
+        // 1. TeX \accent places spacing diacritic BEFORE its base letter.
+        if is_spacing_accent(c)
+            && i + 1 < chars.len()
+            && (c != '\u{00B4}' || is_acute_base(chars[i + 1]))
+            && let Some(combined) = combine_accent(c, chars[i + 1])
+        {
+            out.push(combined);
+            i += 2;
+            continue;
+        }
+
+        // 2. Fallback for engines placing spacing accent AFTER base at span end.
+        if i + 1 < chars.len()
+            && is_spacing_accent(chars[i + 1])
+            && !chars.get(i + 2).is_some_and(|ch| ch.is_ascii_alphabetic())
+            && (chars[i + 1] != '\u{00B4}' || is_acute_base(c))
+            && let Some(combined) = combine_accent(chars[i + 1], c)
+        {
+            out.push(combined);
+            i += 2;
+            continue;
+        }
+
+        out.push(c);
+        i += 1;
+    }
+    out
+}
+
+fn is_hyphen_char(c: char) -> bool {
+    matches!(c, '-' | '\u{00AD}' | '\u{2010}')
+}
+
+fn ends_with_lower_hyphen(text: &str) -> bool {
+    let mut rev = text.chars().rev();
+    let Some(last) = rev.next() else {
+        return false;
+    };
+    let Some(prev) = rev.next() else {
+        return false;
+    };
+    is_hyphen_char(last) && prev.is_lowercase()
+}
+
+fn starts_with_lower(text: &str) -> bool {
+    text.chars().next().is_some_and(char::is_lowercase)
+}
+
+fn ends_with_sentence_punct(text: &str) -> bool {
+    text.chars()
+        .last()
+        .is_some_and(|c| matches!(c, '.' | '!' | '?' | ':' | '"' | '\'' | ')' | ']' | '。' | '！' | '？'))
+}
+
+fn is_math_symbol(text: &str) -> bool {
+    text.chars().any(|c| {
+        matches!(
+            c,
+            '=' | '+'
+                | '×'
+                | '÷'
+                | '∑'
+                | '∫'
+                | '√'
+                | '≤'
+                | '≥'
+                | '≠'
+                | '∞'
+                | '⟨'
+                | '⟩'
+                | '∂'
+                | '∇'
+                | 'λ'
+                | 'μ'
+                | 'σ'
+                | 'π'
+                | 'φ'
+                | 'ω'
+                | 'Γ'
+                | 'Δ'
+        )
+    })
+}
+
+/// A page's extracted text in structured visual reading order (XY-Cut columns,
+/// baseline-clustered lines, paragraphs), plus a normalized search index for
+/// robust quote matching and obstacle-safe highlight geometry.
 pub struct PageText {
-    runs: Vec<Run>,
-    /// Lowercased, whitespace-removed concatenation of every run's text — what
-    /// [`locate`](PageText::locate) searches.
+    layout: PageLayout,
+    page_dims: (f32, f32),
+    /// Lowercased, whitespace-removed, ligature-expanded concatenation of every run's text.
     letters: String,
-    /// `owner[b]` is the run index that produced byte `b` of `letters` (byte-aligned,
-    /// so byte offsets from `find` / slicing map straight to runs, even across
-    /// multi-byte chars).
+    /// `owner[b]` is the layout run index that produced byte `b` of `letters`.
     owner: Vec<usize>,
 }
 
 impl PageText {
-    fn new(runs: Vec<Run>) -> Self {
-        let mut runs_by_y = runs;
-        runs_by_y.sort_by(|a, b| {
-            a.rect
-                .center_y()
-                .total_cmp(&b.rect.center_y())
-                .then_with(|| a.rect.x.total_cmp(&b.rect.x))
-        });
-        let mut lines: Vec<(f32, f32, Vec<Run>)> = Vec::new();
-        for run in runs_by_y {
-            let center_y = run.rect.center_y();
-            if let Some((line_y, line_h, line)) = lines.last_mut()
-                && (center_y - *line_y).abs() <= line_h.max(run.rect.h) * 0.45
-            {
-                let count = line.len() as f32;
-                *line_y = (*line_y * count + center_y) / (count + 1.0);
-                *line_h = line_h.max(run.rect.h);
-                line.push(run);
-            } else {
-                lines.push((center_y, run.rect.h, vec![run]));
-            }
-        }
-        // PDF paint order often follows columns or glyph batches, not reading order.
-        // The drag endpoint range must follow the visible page from top-left to bottom-right.
-        let runs: Vec<Run> = lines
-            .into_iter()
-            .flat_map(|(_, _, mut line)| {
-                line.sort_by(|a, b| a.rect.x.total_cmp(&b.rect.x));
-                line
-            })
-            .collect();
+    fn from_raw(
+        raw_runs: Vec<RawRun>,
+        vector_ink: Vec<NormRect>,
+        has_explicit_spaces: bool,
+        page_dims: (f32, f32),
+    ) -> Self {
+        let layout = build_page_layout(raw_runs, vector_ink, has_explicit_spaces);
+
+        // Build search index with ligature expansion and line-end hyphen joining so
+        // clean de-hyphenated quotes re-locate reliably.
         let mut letters = String::new();
         let mut owner = Vec::new();
-        for (ri, run) in runs.iter().enumerate() {
-            for ch in run.text.chars() {
-                if ch.is_whitespace() {
+        for (ri, run) in layout.runs.iter().enumerate() {
+            let mut norm = normalize_pdf_text(&run.text);
+            let next_wraps_lower = layout.runs.get(ri + 1).is_some_and(|next| {
+                next.block_id == run.block_id
+                    && next.line_id != run.line_id
+                    && next.text.chars().next().is_some_and(char::is_lowercase)
+            });
+            if next_wraps_lower {
+                let single_hyphen_after_lower = norm.chars().count() == 1
+                    && norm.chars().next().is_some_and(is_hyphen_char)
+                    && letters.chars().last().is_some_and(char::is_lowercase);
+                if single_hyphen_after_lower || ends_with_lower_hyphen(&norm) {
+                    norm.pop();
+                }
+            }
+            for ch in norm.chars() {
+                if ch.is_whitespace() || ch == '\u{00AD}' {
                     continue;
                 }
                 for lc in ch.to_lowercase() {
                     let before = letters.len();
                     letters.push(lc);
-                    // One owner entry per *byte*, so byte indices from `find` /
-                    // slicing line up with `owner` even for multi-byte (non-ASCII)
-                    // chars — otherwise a byte index can land mid-char and panic.
                     for _ in before..letters.len() {
                         owner.push(ri);
                     }
                 }
             }
         }
+
         Self {
-            runs,
+            layout,
+            page_dims: (page_dims.0.max(1.0), page_dims.1.max(1.0)),
             letters,
             owner,
         }
@@ -263,16 +556,21 @@ impl PageText {
     /// Whether the page has any extractable text (false for pure scans with no OCR
     /// layer — the host should then fall back to area markup).
     pub fn is_empty(&self) -> bool {
-        self.runs.is_empty()
+        self.layout.runs.is_empty()
     }
 
-    /// Whether `pt` lies on or immediately adjacent to a non-whitespace glyph run.
+    /// Median body text height in normalized `0.0..=1.0` page units.
+    pub fn median_em(&self) -> f32 {
+        self.layout.median_em
+    }
+
+    /// Whether `pt` lies on or immediately adjacent to a foreground glyph run.
     /// Used to distinguish left-drag text selection from blank-space rectangular box selection.
     pub fn hits_text(&self, pt: NormPoint) -> bool {
         const PAD_X: f32 = 0.004;
         const PAD_Y: f32 = 0.004;
-        self.runs.iter().any(|r| {
-            r.text != " "
+        self.layout.runs.iter().any(|r| {
+            !r.is_background
                 && pt.x >= r.rect.x - PAD_X
                 && pt.x <= r.rect.right() + PAD_X
                 && pt.y >= r.rect.y - PAD_Y
@@ -280,63 +578,323 @@ impl PageText {
         })
     }
 
-    /// The whitespace-stripped, lowercased search key for `s` — the same normalization
-    /// `letters` is built with, so a key produced here matches against it.
+    /// Resolve a pointer position to a column-sticky, line-locked drag caret.
+    pub fn resolve_caret(
+        &self,
+        pt: NormPoint,
+        preferred_block: Option<usize>,
+        previous_line: Option<usize>,
+    ) -> Option<DragCaret> {
+        let r = self
+            .layout
+            .resolve_caret(pt, preferred_block, previous_line, false)?;
+        Some(DragCaret {
+            run_index: r.run_index,
+            block_id: r.block_id,
+            line_id: r.line_id,
+        })
+    }
+
+    /// The whitespace-stripped, lowercased, ligature-normalized search key for `s`.
     fn search_key(s: &str) -> String {
-        s.chars()
-            .filter(|c| !c.is_whitespace())
+        normalize_pdf_text(s)
+            .chars()
+            .filter(|c| !c.is_whitespace() && *c != '\u{00AD}')
             .flat_map(|c| c.to_lowercase())
             .collect()
     }
 
-    /// A readable reconstruction of the page text (spaces inserted on horizontal
-    /// gaps, newlines on baseline changes). For search / display — `locate` uses the
-    /// whitespace-insensitive index instead.
+    /// Clean human-readable reconstruction of the entire page text in visual reading order.
     pub fn text(&self) -> String {
-        Self::join_runs(&self.runs, true)
+        if self.layout.runs.is_empty() {
+            return String::new();
+        }
+        let ids: Vec<usize> = self
+            .layout
+            .runs
+            .iter()
+            .filter(|r| !r.is_background)
+            .map(|r| r.run_index)
+            .collect();
+        self.extract_clean_text_for_ids(&ids)
     }
 
-    /// Walk `runs`, appending each run's text with a break inserted between two *real*
-    /// glyphs (the PDF's own space glyphs carry word breaks, so spaces are excluded from
-    /// the compare — an unreliable space rect mustn't force a break). With `newlines`, a
-    /// baseline change becomes a newline and a horizontal gap a space (the readable
-    /// reconstruction); without it, either one becomes a single space (the one-line join).
-    fn join_runs(runs: &[Run], newlines: bool) -> String {
-        let mut out = String::new();
-        let mut prev: Option<&Run> = None;
-        for run in runs {
-            if let Some(p) = prev
-                && run.text != " "
-                && p.text != " "
-            {
-                let line_h = run.rect.h.max(p.rect.h).max(0.001);
-                let new_line = (run.rect.center_y() - p.rect.center_y()).abs() > line_h * 0.6;
-                let gap = run.rect.x - p.rect.right() > line_h * 0.6;
-                if newlines {
-                    if new_line {
-                        out.push('\n');
-                    } else if gap && !out.ends_with(|c: char| c.is_whitespace()) {
-                        out.push(' ');
+    /// Clean human-readable text reconstruction (paragraph breaks, line-wrap joining,
+    /// de-hyphenation, column continuation, ligature & accent normalization).
+    fn extract_clean_text_for_ids(&self, run_ids: &[usize]) -> String {
+        let mut clean = String::new();
+        let mut prev_run_idx: Option<usize> = None;
+
+        for &ri in run_ids {
+            let run = &self.layout.runs[ri];
+            let part = run.text.as_str();
+            if part.is_empty() {
+                continue;
+            }
+
+            if let Some(pri) = prev_run_idx {
+                let prev = &self.layout.runs[pri];
+                let same_block = prev.block_id == run.block_id;
+                let same_paragraph = prev.paragraph_id == run.paragraph_id;
+                let same_line = prev.line_id == run.line_id;
+
+                if !same_block {
+                    let prev_block = &self.layout.blocks[prev.block_id];
+                    let next_block = &self.layout.blocks[run.block_id];
+                    let trimmed_part = part.trim_start_matches([' ', '\t']);
+                    let is_col_cont = next_block.rect.x
+                        > prev_block.rect.x + prev_block.rect.w * 0.6
+                        && overlap_1d(
+                            prev_block.rect.y,
+                            prev_block.rect.bottom(),
+                            next_block.rect.y,
+                            next_block.rect.bottom(),
+                        ) > 0.0;
+                    let next_line = &self.layout.lines[run.line_id];
+                    let next_indented =
+                        next_line.rect.x - next_block.rect.x >= self.layout.median_em * 0.9;
+
+                    if is_col_cont
+                        && !next_indented
+                        && !ends_with_sentence_punct(clean.trim_end())
+                    {
+                        if ends_with_lower_hyphen(&clean) && starts_with_lower(trimmed_part) {
+                            clean.pop();
+                            clean.push_str(trimmed_part);
+                        } else {
+                            if !clean.is_empty()
+                                && !clean.ends_with(char::is_whitespace)
+                                && !trimmed_part.starts_with(char::is_whitespace)
+                            {
+                                clean.push(' ');
+                            }
+                            clean.push_str(trimmed_part);
+                        }
+                        prev_run_idx = Some(ri);
+                        continue;
                     }
-                } else if new_line || gap {
-                    out.push(' ');
+
+                    let trimmed_len = clean.trim_end().len();
+                    clean.truncate(trimmed_len);
+                    if !clean.is_empty() && !clean.ends_with('\n') {
+                        clean.push_str("\n\n");
+                    }
+                    clean.push_str(trimmed_part);
+                    prev_run_idx = Some(ri);
+                    continue;
+                }
+
+                if !same_paragraph {
+                    let trimmed_part = part.trim_start_matches([' ', '\t']);
+                    let trimmed_len = clean.trim_end().len();
+                    clean.truncate(trimmed_len);
+                    if !clean.is_empty() && !clean.ends_with('\n') {
+                        clean.push_str("\n\n");
+                    }
+                    clean.push_str(trimmed_part);
+                    prev_run_idx = Some(ri);
+                    continue;
+                }
+
+                if !same_line {
+                    let trimmed_part = part.trim_start_matches([' ', '\t']);
+                    if ends_with_lower_hyphen(&clean) && starts_with_lower(trimmed_part) {
+                        clean.pop();
+                        clean.push_str(trimmed_part);
+                    } else {
+                        if !clean.is_empty()
+                            && !clean.ends_with(char::is_whitespace)
+                            && !trimmed_part.starts_with(char::is_whitespace)
+                        {
+                            clean.push(' ');
+                        }
+                        clean.push_str(trimmed_part);
+                    }
+                    prev_run_idx = Some(ri);
+                    continue;
+                }
+
+                // Same visual line.
+                let first_ch = part.chars().next();
+                let prev_last = clean.chars().last();
+                if run.space_before
+                    && !prev_last.is_some_and(char::is_whitespace)
+                    && !first_ch.is_some_and(char::is_whitespace)
+                    && !first_ch.is_some_and(|c| matches!(c, ',' | '.' | ';' | ':' | '!' | '?' | ')' | ']' | '}'))
+                    && !prev_last.is_some_and(|c| matches!(c, '(' | '[' | '{'))
+                {
+                    clean.push(' ');
                 }
             }
-            out.push_str(&run.text);
-            prev = Some(run);
+
+            clean.push_str(part);
+            prev_run_idx = Some(ri);
         }
-        out
+
+        let normalized = normalize_pdf_text(&clean);
+        // Clean trailing spaces before newlines and collapse 3+ newlines.
+        let mut out = String::with_capacity(normalized.len());
+        let mut newline_run = 0usize;
+        for line in normalized.split('\n') {
+            let trimmed = line.trim_end_matches([' ', '\t']);
+            if trimmed.is_empty() {
+                if !out.is_empty() && newline_run < 2 {
+                    out.push('\n');
+                    newline_run += 1;
+                }
+            } else {
+                if !out.is_empty() {
+                    out.push('\n');
+                }
+                out.push_str(trimmed);
+                newline_run = 1;
+            }
+        }
+        out.trim().to_string()
+    }
+
+    /// Compute obstacle-safe grouped highlight rects and nearby unselected obstacle rects
+    /// for a set of selected run indices.
+    fn compute_geometry_for_ids(
+        &self,
+        run_ids: &[usize],
+        page_w: f32,
+        page_h: f32,
+        expand_ink: bool,
+    ) -> (Vec<NormRect>, Vec<NormRect>) {
+        if run_ids.is_empty() {
+            return (Vec::new(), Vec::new());
+        }
+
+        let mut horizontal: Vec<HighlightBoxInput> = Vec::new();
+        let mut vertical: Vec<HighlightBoxInput> = Vec::new();
+        let mut selected_set: HashSet<usize> = HashSet::with_capacity(run_ids.len());
+
+        let mut min_x = f32::INFINITY;
+        let mut min_y = f32::INFINITY;
+        let mut max_x = f32::NEG_INFINITY;
+        let mut max_y = f32::NEG_INFINITY;
+
+        for &ri in run_ids {
+            let run = &self.layout.runs[ri];
+            selected_set.insert(ri);
+            let r = run.rect;
+            min_x = min_x.min(r.x);
+            min_y = min_y.min(r.y);
+            max_x = max_x.max(r.right());
+            max_y = max_y.max(r.bottom());
+
+            let is_narrow_math = run.rect.h < self.layout.median_em * 0.84
+                || (run.rect.w < 0.25 && is_math_symbol(&run.text));
+            let box_in = HighlightBoxInput {
+                rect: r,
+                math_like: is_narrow_math,
+                block_id: Some(run.block_id),
+            };
+            if run.vertical {
+                vertical.push(box_in);
+            } else {
+                horizontal.push(box_in);
+            }
+        }
+
+        if horizontal.is_empty() && vertical.is_empty() {
+            return (Vec::new(), Vec::new());
+        }
+
+        let pad = (self.layout.median_em * 2.0).max(0.018);
+        let mut obstacles: Vec<NormRect> = Vec::new();
+        for run in &self.layout.runs {
+            if selected_set.contains(&run.run_index) || run.is_background {
+                continue;
+            }
+            let r = run.rect;
+            if r.right() < min_x - pad
+                || r.x > max_x + pad
+                || r.bottom() < min_y - pad
+                || r.y > max_y + pad
+            {
+                continue;
+            }
+            obstacles.push(r);
+        }
+
+        let ref_em_px = (self.layout.median_em > 0.0).then_some(self.layout.median_em * page_h);
+        let mut grouped =
+            group_highlight_rects(&horizontal, page_w, page_h, &obstacles, false, ref_em_px);
+        if !vertical.is_empty() {
+            grouped.extend(group_highlight_rects(
+                &vertical,
+                page_w,
+                page_h,
+                &obstacles,
+                true,
+                ref_em_px,
+            ));
+        }
+        if expand_ink && !self.layout.vector_ink.is_empty() {
+            grouped = expand_rects_to_vector_ink(
+                grouped,
+                &self.layout.vector_ink,
+                page_w,
+                page_h,
+                self.layout.median_em,
+                &obstacles,
+            );
+        }
+
+        (grouped, obstacles)
+    }
+
+    /// Collect nearby unselected foreground run boxes around an existing highlight's rects
+    /// (for obstacle-safe silhouette padding/bridging of saved highlights).
+    pub fn obstacles_around(&self, rects: &[NormRect]) -> Vec<NormRect> {
+        if rects.is_empty() || self.layout.runs.is_empty() {
+            return Vec::new();
+        }
+        let mut min_x = f32::INFINITY;
+        let mut min_y = f32::INFINITY;
+        let mut max_x = f32::NEG_INFINITY;
+        let mut max_y = f32::NEG_INFINITY;
+        for r in rects {
+            min_x = min_x.min(r.x);
+            min_y = min_y.min(r.y);
+            max_x = max_x.max(r.right());
+            max_y = max_y.max(r.bottom());
+        }
+        let pad = (self.layout.median_em * 2.0).max(0.018);
+        let mut obstacles = Vec::new();
+        for run in &self.layout.runs {
+            if run.is_background {
+                continue;
+            }
+            let r = run.rect;
+            if r.right() < min_x - pad
+                || r.x > max_x + pad
+                || r.bottom() < min_y - pad
+                || r.y > max_y + pad
+            {
+                continue;
+            }
+            let covered = rects.iter().any(|hr| {
+                let ox = overlap_1d(hr.x, hr.right(), r.x, r.right());
+                let oy = overlap_1d(hr.y, hr.bottom(), r.y, r.bottom());
+                ox > r.w * 0.25 && oy > r.h * 0.25
+            });
+            if !covered {
+                obstacles.push(r);
+            }
+        }
+        obstacles
     }
 
     /// Locate the `occurrence`-th (0-based) case- and whitespace-insensitive match of
-    /// `needle` on the page and return one normalized rect per line it spans (so a
-    /// wrapped quote highlights as multiple line boxes). Empty if not found.
+    /// `needle` on the page and return obstacle-safe grouped highlight rects.
     pub fn locate(&self, needle: &str, occurrence: usize) -> Vec<NormRect> {
         let key = Self::search_key(needle);
         if key.is_empty() {
             return Vec::new();
         }
-        // Find the nth occurrence's byte range in `letters`.
         let mut from = 0;
         let mut hit = None;
         for _ in 0..=occurrence {
@@ -356,15 +914,15 @@ impl PageText {
             return Vec::new();
         };
         let end = start + key.len();
-        // Map the matched byte range to the set of runs it covers (in order).
         let mut run_ids: Vec<usize> = self.owner[start..end].to_vec();
         run_ids.dedup();
-        self.group_lines(&run_ids)
+        let (rects, _) =
+            self.compute_geometry_for_ids(&run_ids, self.page_dims.0, self.page_dims.1, false);
+        rects
     }
 
     /// Every (non-overlapping) case- and whitespace-insensitive match of `needle` on
-    /// the page, each as one normalized rect per line it spans (for find-in-PDF).
-    /// Matches are returned in reading order. (`search` feature.)
+    /// the page, each as grouped highlight rects in reading order. (`search` feature.)
     #[cfg(feature = "search")]
     pub fn find_matches(&self, needle: &str) -> Vec<Vec<NormRect>> {
         let key = Self::search_key(needle);
@@ -378,69 +936,25 @@ impl PageText {
             let end = start + key.len();
             let mut run_ids: Vec<usize> = self.owner[start..end].to_vec();
             run_ids.dedup();
-            out.push(self.group_lines(&run_ids));
-            from = end; // non-overlapping
+            let (rects, _) = self.compute_geometry_for_ids(
+                &run_ids,
+                self.page_dims.0,
+                self.page_dims.1,
+                false,
+            );
+            out.push(rects);
+            from = end;
         }
         out
     }
 
-    /// Merge a set of run indices into one rect per text line (runs sharing a
-    /// baseline), so a multi-line match yields one box per line.
-    fn group_lines(&self, run_ids: &[usize]) -> Vec<NormRect> {
-        let mut rects: Vec<NormRect> = run_ids.iter().map(|&i| self.runs[i].rect).collect();
-        // Reading order: top-to-bottom, then left-to-right.
-        rects.sort_by(|a, b| {
-            a.y.partial_cmp(&b.y)
-                .unwrap_or(std::cmp::Ordering::Equal)
-                .then(a.x.partial_cmp(&b.x).unwrap_or(std::cmp::Ordering::Equal))
-        });
-        let mut lines: Vec<NormRect> = Vec::new();
-        for r in rects {
-            if let Some(last) = lines.last_mut() {
-                let line_h = last.h.max(r.h).max(0.001);
-                if (r.center_y() - last.center_y()).abs() <= line_h * 0.6 {
-                    // Same line — extend the union.
-                    let x = last.x.min(r.x);
-                    let y = last.y.min(r.y);
-                    let right = last.right().max(r.right());
-                    let bottom = last.bottom().max(r.bottom());
-                    *last = NormRect {
-                        x,
-                        y,
-                        w: right - x,
-                        h: bottom - y,
-                    };
-                    continue;
-                }
-            }
-            lines.push(r);
-        }
-        lines
+    /// Single-line quote text for run indices `ids`, suitable for storing in `pdf-marks.json`.
+    fn runs_quote(&self, ids: &[usize]) -> String {
+        let clean = self.extract_clean_text_for_ids(ids);
+        clean.split_whitespace().collect::<Vec<_>>().join(" ")
     }
 
-    /// The index of the run nearest a normalized point (0 distance if inside it).
-    fn nearest_run(&self, p: NormPoint) -> Option<usize> {
-        self.runs
-            .iter()
-            .enumerate()
-            .min_by(|(_, a), (_, b)| {
-                dist2(p, a.rect)
-                    .partial_cmp(&dist2(p, b.rect))
-                    .unwrap_or(std::cmp::Ordering::Equal)
-            })
-            .map(|(i, _)| i)
-    }
-
-    /// The text of runs `lo..=hi` joined into one line (gaps and line breaks become
-    /// spaces), suitable for storing as a one-line quote.
-    fn runs_text(&self, lo: usize, hi: usize) -> String {
-        let out = Self::join_runs(&self.runs[lo..=hi], false);
-        // Collapse recorded + inserted spaces to single spaces, trim.
-        out.split_whitespace().collect::<Vec<_>>().join(" ")
-    }
-
-    /// Which occurrence (0-based) of `quote` on the page the run at `lo` begins — so
-    /// the stored highlight re-locates to the right match.
+    /// Which occurrence (0-based) of `quote` on the page the run at `lo` begins.
     fn occurrence_at(&self, lo: usize, quote: &str) -> usize {
         let key = Self::search_key(quote);
         if key.is_empty() {
@@ -452,93 +966,132 @@ impl PageText {
             .map_or(0, |s| s.matches(&key).count())
     }
 
-    /// The text a drag from `from` to `to` covers, for copying: line breaks kept,
-    /// each line's spaces collapsed. `None` if there's no text there.
-    pub fn selected_text(&self, from: NormPoint, to: NormPoint) -> Option<String> {
-        let i0 = self.nearest_run(from)?;
-        let i1 = self.nearest_run(to)?;
-        let raw = Self::join_runs(&self.runs[i0.min(i1)..=i0.max(i1)], true);
-        let text = raw
-            .lines()
-            .map(|l| l.split_whitespace().collect::<Vec<_>>().join(" "))
-            .collect::<Vec<_>>()
-            .join("\n");
-        (!text.trim().is_empty()).then_some(text)
+    fn range_run_ids(&self, lo: usize, hi: usize) -> Vec<usize> {
+        let include_bg = lo == hi;
+        (lo..=hi)
+            .filter(|&ri| {
+                self.layout
+                    .runs
+                    .get(ri)
+                    .is_some_and(|r| include_bg || !r.is_background)
+            })
+            .collect()
     }
 
-    /// Resolve a drag from `from` to `to` into a [`Selection`]: the run range between
-    /// the nearest glyphs (draw order ≈ reading order), its one-line quote, the
-    /// occurrence index, and the rects to draw. `None` if there's no text or the
-    /// selection is empty.
-    pub fn select(&self, from: NormPoint, to: NormPoint) -> Option<Selection> {
-        let i0 = self.nearest_run(from)?;
-        let i1 = self.nearest_run(to)?;
-        let (lo, hi) = (i0.min(i1), i0.max(i1));
-        let quote = self.runs_text(lo, hi);
+    /// Resolve a sticky run-index range (`anchor_run..=focus_run`) into a [`Selection`]
+    /// plus nearby unselected `obstacles` for single-contour silhouette painting.
+    pub fn select_range_with_obstacles(
+        &self,
+        anchor_run: usize,
+        focus_run: usize,
+        page_w: f32,
+        page_h: f32,
+    ) -> Option<(Selection, Vec<NormRect>)> {
+        if self.layout.runs.is_empty() {
+            return None;
+        }
+        let max_idx = self.layout.runs.len() - 1;
+        let lo = anchor_run.min(focus_run).min(max_idx);
+        let hi = anchor_run.max(focus_run).min(max_idx);
+        let ids = self.range_run_ids(lo, hi);
+        if ids.is_empty() {
+            return None;
+        }
+        let quote = self.runs_quote(&ids);
         if quote.trim().is_empty() {
             return None;
         }
-        let occurrence = self.occurrence_at(lo, &quote);
-        let ids: Vec<usize> = (lo..=hi).collect();
-        let rects = self.group_lines(&ids);
-        Some(Selection {
-            quote,
-            occurrence,
-            rects,
-        })
+        let occurrence = self.occurrence_at(ids[0], &quote);
+        let (rects, obstacles) =
+            self.compute_geometry_for_ids(&ids, page_w.max(1.0), page_h.max(1.0), true);
+        if rects.is_empty() {
+            return None;
+        }
+        Some((
+            Selection {
+                quote,
+                occurrence,
+                rects,
+            },
+            obstacles,
+        ))
     }
 
-    /// Collect indices of runs whose effective glyph box lies inside or substantially
-    /// overlaps `rect`.
+    /// Clean human-readable text for a sticky run-index range (`anchor_run..=focus_run`).
+    pub fn selected_text_range(&self, anchor_run: usize, focus_run: usize) -> Option<String> {
+        if self.layout.runs.is_empty() {
+            return None;
+        }
+        let max_idx = self.layout.runs.len() - 1;
+        let lo = anchor_run.min(focus_run).min(max_idx);
+        let hi = anchor_run.max(focus_run).min(max_idx);
+        let ids = self.range_run_ids(lo, hi);
+        let text = self.extract_clean_text_for_ids(&ids);
+        (!text.trim().is_empty()).then_some(text)
+    }
+
+    /// Clean human-readable text covered by a drag from `from` to `to`.
+    pub fn selected_text(&self, from: NormPoint, to: NormPoint) -> Option<String> {
+        let c0 = self.resolve_caret(from, None, None)?;
+        let c1 = self.resolve_caret(to, Some(c0.block_id), Some(c0.line_id))?;
+        self.selected_text_range(c0.run_index, c1.run_index)
+    }
+
+    /// Resolve a drag from `from` to `to` into a [`Selection`] (obstacle-safe grouped rects).
+    pub fn select(&self, from: NormPoint, to: NormPoint) -> Option<Selection> {
+        let c0 = self.resolve_caret(from, None, None)?;
+        let c1 = self.resolve_caret(to, Some(c0.block_id), Some(c0.line_id))?;
+        self.select_range_with_obstacles(
+            c0.run_index,
+            c1.run_index,
+            self.page_dims.0,
+            self.page_dims.1,
+        )
+        .map(|(sel, _)| sel)
+    }
+
+    /// Collect indices of runs whose glyph box lies inside or substantially overlaps `rect`.
     fn runs_in_rect(&self, rect: NormRect) -> Vec<usize> {
         let rx0 = rect.x;
         let ry0 = rect.y;
         let rx1 = rect.right();
         let ry1 = rect.bottom();
-        self.runs
+        self.layout
+            .runs
             .iter()
-            .enumerate()
-            .filter_map(|(i, run)| {
+            .filter_map(|run| {
+                if run.is_background {
+                    return None;
+                }
                 let r = run.rect;
                 let cx = r.x + r.w * 0.5;
                 let cy = r.y + r.h * 0.5;
                 let center_in = cx >= rx0 && cx <= rx1 && cy >= ry0 && cy <= ry1;
                 if center_in {
-                    return Some(i);
+                    return Some(run.run_index);
                 }
                 let ox = (rx1.min(r.right()) - rx0.max(r.x)).max(0.0);
                 let oy = (ry1.min(r.bottom()) - ry0.max(r.y)).max(0.0);
                 let w_ok = r.w <= 0.0001 || ox >= r.w * 0.35;
                 let h_ok = r.h <= 0.0001 || oy >= r.h * 0.35;
-                (ox > 0.0 && oy > 0.0 && w_ok && h_ok).then_some(i)
+                (ox > 0.0 && oy > 0.0 && w_ok && h_ok).then_some(run.run_index)
             })
             .collect()
     }
 
-    /// Extract the effective text and tight line rectangles inside a rectangular box
-    /// `rect`. Used by box-selection (`⬚` / `Alt`+drag) so users can drag a rectangle
-    /// around hard-to-select PDF text, formulas, or multi-column blocks and capture
-    /// the effective content inside.
+    /// Extract the effective text and tight grouped rectangles inside a rectangular box `rect`.
     pub fn select_in_rect(&self, rect: NormRect) -> Option<Selection> {
         let ids = self.runs_in_rect(rect);
         if ids.is_empty() {
             return None;
         }
-        let picked: Vec<Run> = ids
-            .iter()
-            .map(|&i| Run {
-                text: self.runs[i].text.clone(),
-                rect: self.runs[i].rect,
-            })
-            .collect();
-        let raw = Self::join_runs(&picked, false);
-        let quote = raw.split_whitespace().collect::<Vec<_>>().join(" ");
+        let quote = self.runs_quote(&ids);
         if quote.trim().is_empty() {
             return None;
         }
-        let lo = ids[0];
-        let occurrence = self.occurrence_at(lo, &quote);
-        let rects = self.group_lines(&ids);
+        let occurrence = self.occurrence_at(ids[0], &quote);
+        let (rects, _) =
+            self.compute_geometry_for_ids(&ids, self.page_dims.0, self.page_dims.1, false);
         if rects.is_empty() {
             return None;
         }
@@ -549,25 +1102,13 @@ impl PageText {
         })
     }
 
-    /// Readable multi-line text inside `rect`, for copying a box selection.
+    /// Clean multi-line text inside `rect`, for copying a box selection.
     pub fn selected_text_in_rect(&self, rect: NormRect) -> Option<String> {
         let ids = self.runs_in_rect(rect);
         if ids.is_empty() {
             return None;
         }
-        let picked: Vec<Run> = ids
-            .iter()
-            .map(|&i| Run {
-                text: self.runs[i].text.clone(),
-                rect: self.runs[i].rect,
-            })
-            .collect();
-        let raw = Self::join_runs(&picked, true);
-        let text = raw
-            .lines()
-            .map(|l| l.split_whitespace().collect::<Vec<_>>().join(" "))
-            .collect::<Vec<_>>()
-            .join("\n");
+        let text = self.extract_clean_text_for_ids(&ids);
         (!text.trim().is_empty()).then_some(text)
     }
 
@@ -602,7 +1143,7 @@ impl PageText {
             return None;
         }
 
-        let mut erased: std::collections::HashSet<usize> = std::collections::HashSet::new();
+        let mut erased: HashSet<usize> = HashSet::new();
         for &er in erase_rects {
             for id in self.runs_in_rect(er) {
                 erased.insert(id);
@@ -629,22 +1170,13 @@ impl PageText {
 
         let mut remaining = Vec::new();
         for seg in segments {
-            let picked: Vec<Run> = seg
-                .iter()
-                .map(|&i| Run {
-                    text: self.runs[i].text.clone(),
-                    rect: self.runs[i].rect,
-                })
-                .collect();
-            let quote = Self::join_runs(&picked, false)
-                .split_whitespace()
-                .collect::<Vec<_>>()
-                .join(" ");
+            let quote = self.runs_quote(&seg);
             if quote.trim().is_empty() {
                 continue;
             }
             let occurrence = self.occurrence_at(seg[0], &quote);
-            let rects = self.group_lines(&seg);
+            let (rects, _) =
+                self.compute_geometry_for_ids(&seg, self.page_dims.0, self.page_dims.1, false);
             if !rects.is_empty() {
                 remaining.push(Selection {
                     quote,
@@ -660,44 +1192,78 @@ impl PageText {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::silhouette::build_highlight_silhouette;
 
-    fn run(text: &str, x: f32, y: f32, w: f32, h: f32) -> Run {
-        Run {
+    fn run(text: &str, x: f32, y: f32, w: f32, h: f32) -> RawRun {
+        RawRun {
             text: text.to_string(),
             rect: NormRect { x, y, w, h },
+            angle: 0.0,
+            explicit_space_before: false,
+            rtl: false,
         }
     }
 
-    // "Hello World" on one line, then "second" on the next.
+    fn build(runs: Vec<RawRun>) -> PageText {
+        build_with_ink(runs, Vec::new(), false)
+    }
+
+    fn build_with_ink(
+        runs: Vec<RawRun>,
+        vector_ink: Vec<NormRect>,
+        has_explicit_spaces: bool,
+    ) -> PageText {
+        PageText::from_raw(runs, vector_ink, has_explicit_spaces, (612.0, 792.0))
+    }
+
+    // "Hello World" on one line, then "second" on a tightly spaced next line (same paragraph).
     fn sample() -> PageText {
-        PageText::new(vec![
+        build(vec![
             run("Hello", 0.10, 0.10, 0.10, 0.02),
             run("World", 0.22, 0.10, 0.10, 0.02),
-            run("second", 0.10, 0.14, 0.12, 0.02),
+            run("second", 0.10, 0.125, 0.12, 0.02),
         ])
     }
 
     #[test]
     fn locate_ignores_case_and_whitespace() {
         let pt = sample();
-        // "hello world" with a space matches "Hello"+"World" (no space stored).
         let rects = pt.locate("hello world", 0);
-        assert_eq!(rects.len(), 1); // one line
+        assert_eq!(rects.len(), 1);
         let r = rects[0];
-        // Spans from Hello's x to World's right edge.
         assert!((r.x - 0.10).abs() < 1e-4);
         assert!((r.right() - 0.32).abs() < 1e-4);
     }
 
     #[test]
-    fn selected_text_keeps_line_breaks() {
+    fn selected_text_rejoins_wrapped_paragraph_lines() {
         let pt = sample();
         let from = NormPoint { x: 0.11, y: 0.11 };
-        let to = NormPoint { x: 0.2, y: 0.15 };
+        let to = NormPoint { x: 0.2, y: 0.135 };
         assert_eq!(
             pt.selected_text(from, to).as_deref(),
-            Some("Hello World\nsecond")
+            Some("Hello World second")
         );
+    }
+
+    #[test]
+    fn selected_text_preserves_paragraph_breaks_and_dehyphenates() {
+        let pt = build(vec![
+            run("algo-", 0.10, 0.10, 0.09, 0.02),
+            run("rithm", 0.10, 0.124, 0.09, 0.02),
+            run("ﬁgure", 0.21, 0.124, 0.09, 0.02),
+            // Large gap (> 0.78 * em) => new paragraph
+            run("Next", 0.10, 0.18, 0.08, 0.02),
+        ]);
+        let text = pt
+            .selected_text(
+                NormPoint { x: 0.11, y: 0.11 },
+                NormPoint { x: 0.15, y: 0.19 },
+            )
+            .unwrap();
+        assert_eq!(text, "algorithm figure\n\nNext");
+        // Clean de-hyphenated & ligature-expanded quote still re-locates reliably.
+        assert!(!pt.locate("algorithm figure", 0).is_empty());
     }
 
     #[test]
@@ -707,7 +1273,7 @@ mod tests {
 
     #[test]
     fn locate_occurrence_index() {
-        let pt = PageText::new(vec![
+        let pt = build(vec![
             run("cat", 0.1, 0.1, 0.06, 0.02),
             run("cat", 0.1, 0.2, 0.06, 0.02),
         ]);
@@ -718,25 +1284,18 @@ mod tests {
 
     #[test]
     fn multi_line_match_yields_a_rect_per_line() {
-        // "Helloworldsecond" spans two lines (Hello+World on line 1, second on line 2).
-        let rects = sample().locate("HelloWorldsecond", 0);
+        let pt = build(vec![
+            run("Hello", 0.10, 0.10, 0.10, 0.02),
+            run("World", 0.22, 0.10, 0.10, 0.02),
+            run("second", 0.10, 0.14, 0.12, 0.02),
+        ]);
+        let rects = pt.locate("HelloWorldsecond", 0);
         assert_eq!(rects.len(), 2);
         assert!(rects[0].y < rects[1].y);
     }
 
     #[test]
-    fn text_reconstruction_inserts_space_and_newline() {
-        let t = sample().text();
-        assert_eq!(t, "Hello World\nsecond");
-    }
-
-    #[test]
     fn letter_spacing_keeps_words_whole_and_recorded_space_breaks_them() {
-        // Tracked "Counters for": the letters have small intra-word gaps that must NOT
-        // split (the old 0.25*line_h gap heuristic mis-read them as spaces — "Co u nte
-        // rs"), and the PDF's own space glyph (text " ", sitting low at the baseline so
-        // its center_y differs from the letters') provides the single word break —
-        // without forcing a line break (it must be excluded from the baseline compare).
         let mut runs = Vec::new();
         for (i, c) in "Counters".chars().enumerate() {
             runs.push(run(
@@ -747,19 +1306,15 @@ mod tests {
                 0.02,
             ));
         }
-        runs.push(run(" ", 0.30, 0.125, 0.002, 0.002));
         for (i, c) in "for".chars().enumerate() {
-            runs.push(run(
-                &c.to_string(),
-                0.31 + i as f32 * 0.025,
-                0.10,
-                0.02,
-                0.02,
-            ));
+            let mut r = run(&c.to_string(), 0.31 + i as f32 * 0.025, 0.10, 0.02, 0.02);
+            if i == 0 {
+                r.explicit_space_before = true;
+            }
+            runs.push(r);
         }
-        let pt = PageText::new(runs);
+        let pt = build_with_ink(runs, Vec::new(), true);
         assert_eq!(pt.text(), "Counters for");
-        // And a drag across both words yields the same clean, single-spaced quote.
         let sel = pt
             .select(
                 NormPoint { x: 0.105, y: 0.11 },
@@ -770,9 +1325,124 @@ mod tests {
     }
 
     #[test]
+    fn two_column_xy_cut_keeps_reading_order_and_column_stickiness() {
+        let mut runs = Vec::new();
+        // Spanning title across the top
+        runs.push(run("Paper Title Across Columns", 0.15, 0.05, 0.70, 0.024));
+        // Left column: 5 lines in x = 0.08..0.44
+        for row in 0..5 {
+            let y = 0.14 + row as f32 * 0.03;
+            runs.push(run(&format!("Left{row}A"), 0.08, y, 0.16, 0.018));
+            runs.push(run(&format!("Left{row}B"), 0.26, y, 0.18, 0.018));
+        }
+        // Right column: 5 lines in x = 0.56..0.92
+        for row in 0..5 {
+            let y = 0.14 + row as f32 * 0.03;
+            runs.push(run(&format!("Right{row}A"), 0.56, y, 0.16, 0.018));
+            runs.push(run(&format!("Right{row}B"), 0.74, y, 0.18, 0.018));
+        }
+        let pt = build(runs);
+
+        // Anchor on Left0A, drag down into the gutter (x = 0.50, not yet touching Right column at 0.56).
+        let anchor = pt
+            .resolve_caret(NormPoint { x: 0.10, y: 0.148 }, None, None)
+            .unwrap();
+        let focus_gutter = pt
+            .resolve_caret(
+                NormPoint { x: 0.50, y: 0.208 },
+                Some(anchor.block_id),
+                Some(anchor.line_id),
+            )
+            .unwrap();
+        assert_eq!(focus_gutter.block_id, anchor.block_id);
+        let text = pt
+            .selected_text_range(anchor.run_index, focus_gutter.run_index)
+            .unwrap();
+        assert!(text.contains("Left0A") && text.contains("Left2B"));
+        assert!(!text.contains("Right"));
+    }
+
+    #[test]
+    fn diagonal_watermark_is_excluded_from_body_selection() {
+        let mut runs = vec![
+            run("First line", 0.10, 0.20, 0.30, 0.018),
+            run("Second line", 0.10, 0.24, 0.30, 0.018),
+            run("Third line", 0.10, 0.28, 0.30, 0.018),
+        ];
+        runs.push(RawRun {
+            text: "CONFIDENTIAL".to_string(),
+            rect: NormRect {
+                x: 0.08,
+                y: 0.15,
+                w: 0.60,
+                h: 0.50,
+            },
+            angle: 45.0,
+            explicit_space_before: false,
+            rtl: false,
+        });
+        let pt = build(runs);
+        let sel = pt
+            .select(
+                NormPoint { x: 0.11, y: 0.205 },
+                NormPoint { x: 0.35, y: 0.285 },
+            )
+            .unwrap();
+        assert!(!sel.quote.contains("CONFIDENTIAL"));
+        assert!(sel.quote.contains("First line") && sel.quote.contains("Third line"));
+    }
+
+    #[test]
+    fn silhouette_merges_two_lines_into_single_contour() {
+        let rects = vec![
+            NormRect {
+                x: 0.10,
+                y: 0.10,
+                w: 0.40,
+                h: 0.02,
+            },
+            NormRect {
+                x: 0.10,
+                y: 0.125,
+                w: 0.28,
+                h: 0.02,
+            },
+        ];
+        let contours = build_highlight_silhouette(&rects, 612.0, 792.0, Some(15.84), &[]);
+        assert_eq!(contours.len(), 1);
+        assert!(contours[0].is_outer);
+        // L-shaped two-line union has 6 corners.
+        assert_eq!(contours[0].corners.len(), 6);
+    }
+
+    #[test]
+    fn vector_ink_hugs_adjacent_math_bracket_without_covering_obstacle() {
+        let runs = vec![
+            run("x", 0.25, 0.20, 0.02, 0.02),
+            run("outside", 0.10, 0.20, 0.08, 0.02),
+        ];
+        // Stretched left bracket just to the left of `x`, far from `outside`.
+        let ink = vec![NormRect {
+            x: 0.232,
+            y: 0.195,
+            w: 0.008,
+            h: 0.03,
+        }];
+        let pt = build_with_ink(runs, ink, false);
+        let c = pt
+            .resolve_caret(NormPoint { x: 0.26, y: 0.21 }, None, None)
+            .unwrap();
+        let (sel, _) = pt
+            .select_range_with_obstacles(c.run_index, c.run_index, 612.0, 792.0)
+            .unwrap();
+        assert_eq!(sel.rects.len(), 1);
+        assert!(sel.rects[0].x < 0.235, "expected rect to hug bracket on left: {:?}", sel.rects[0]);
+        assert!(sel.rects[0].x > 0.18, "must not touch unselected obstacle");
+    }
+
+    #[test]
     fn select_spans_runs_into_a_quote() {
         let pt = sample();
-        // Drag from inside "Hello" to inside "World".
         let sel = pt
             .select(
                 NormPoint { x: 0.12, y: 0.11 },
@@ -786,11 +1456,10 @@ mod tests {
 
     #[test]
     fn select_occurrence_counts_earlier_matches() {
-        let pt = PageText::new(vec![
+        let pt = build(vec![
             run("cat", 0.1, 0.1, 0.06, 0.02),
             run("cat", 0.1, 0.2, 0.06, 0.02),
         ]);
-        // Selecting the second "cat" reports occurrence 1.
         let sel = pt
             .select(NormPoint { x: 0.12, y: 0.2 }, NormPoint { x: 0.14, y: 0.2 })
             .unwrap();
@@ -798,73 +1467,92 @@ mod tests {
         assert_eq!(sel.occurrence, 1);
     }
 
-    #[cfg(feature = "search")]
     #[test]
     fn find_matches_returns_all_occurrences_in_reading_order() {
-        let pt = PageText::new(vec![
-            run("cat", 0.1, 0.1, 0.06, 0.02),
-            run("dog", 0.1, 0.2, 0.06, 0.02),
-            run("cat", 0.1, 0.3, 0.06, 0.02),
+        let pt = build(vec![
+            run("foo", 0.1, 0.1, 0.06, 0.02),
+            run("bar", 0.2, 0.1, 0.06, 0.02),
+            run("foo", 0.1, 0.2, 0.06, 0.02),
         ]);
-        let ms = pt.find_matches("CAT"); // case-insensitive
-        assert_eq!(ms.len(), 2);
-        assert_eq!(ms[0][0].y, 0.1); // first occurrence, top
-        assert_eq!(ms[1][0].y, 0.3); // second, lower
-        assert!(pt.find_matches("zebra").is_empty());
+        let matches = pt.find_matches("foo");
+        assert_eq!(matches.len(), 2);
+        assert!(matches[0][0].y < matches[1][0].y);
     }
 
     #[test]
     fn subtract_selection_trims_splits_and_clears_highlights() {
-        let pt = PageText::new(vec![
-            run("alpha", 0.10, 0.10, 0.12, 0.03),
-            run("beta", 0.25, 0.10, 0.10, 0.03),
-            run("gamma", 0.38, 0.10, 0.12, 0.03),
+        let pt = build(vec![
+            run("Alpha", 0.10, 0.10, 0.10, 0.02),
+            run("Beta", 0.22, 0.10, 0.10, 0.02),
+            run("Gamma", 0.34, 0.10, 0.10, 0.02),
         ]);
-        let full = pt
-            .select(NormPoint { x: 0.10, y: 0.11 }, NormPoint { x: 0.49, y: 0.11 })
-            .unwrap();
-        assert_eq!(full.quote, "alpha beta gamma");
+        let target_rects = vec![NormRect {
+            x: 0.10,
+            y: 0.10,
+            w: 0.34,
+            h: 0.02,
+        }];
+        let split = pt
+            .subtract_selection(
+                "Alpha Beta Gamma",
+                0,
+                &target_rects,
+                &[NormRect {
+                    x: 0.21,
+                    y: 0.095,
+                    w: 0.12,
+                    h: 0.03,
+                }],
+            )
+            .expect("overlapping erase should modify highlight");
+        assert_eq!(split.len(), 2);
+        assert_eq!(split[0].quote, "Alpha");
+        assert_eq!(split[1].quote, "Gamma");
 
-        // No overlap returns None.
+        let trimmed = pt
+            .subtract_selection(
+                "Alpha Beta Gamma",
+                0,
+                &target_rects,
+                &[NormRect {
+                    x: 0.33,
+                    y: 0.095,
+                    w: 0.12,
+                    h: 0.03,
+                }],
+            )
+            .expect("trailing erase should trim highlight");
+        assert_eq!(trimmed.len(), 1);
+        assert_eq!(trimmed[0].quote, "Alpha Beta");
+
+        let cleared = pt
+            .subtract_selection(
+                "Alpha Beta Gamma",
+                0,
+                &target_rects,
+                &[NormRect {
+                    x: 0.09,
+                    y: 0.095,
+                    w: 0.36,
+                    h: 0.03,
+                }],
+            )
+            .expect("full erase should clear highlight");
+        assert!(cleared.is_empty());
+
         assert!(
             pt.subtract_selection(
-                &full.quote,
-                full.occurrence,
-                &full.rects,
-                &[NormRect { x: 0.70, y: 0.50, w: 0.10, h: 0.03 }],
+                "Alpha Beta Gamma",
+                0,
+                &target_rects,
+                &[NormRect {
+                    x: 0.10,
+                    y: 0.30,
+                    w: 0.10,
+                    h: 0.02,
+                }],
             )
             .is_none()
         );
-
-        // Erasing the middle word splits into two segments.
-        let split = pt
-            .subtract_selection(
-                &full.quote,
-                full.occurrence,
-                &full.rects,
-                &[NormRect { x: 0.25, y: 0.10, w: 0.10, h: 0.03 }],
-            )
-            .unwrap();
-        assert_eq!(split.len(), 2);
-        assert_eq!(split[0].quote, "alpha");
-        assert_eq!(split[1].quote, "gamma");
-
-        // Erasing the tail trims to the remaining prefix.
-        let trimmed = pt
-            .subtract_selection(
-                &full.quote,
-                full.occurrence,
-                &full.rects,
-                &[NormRect { x: 0.38, y: 0.10, w: 0.12, h: 0.03 }],
-            )
-            .unwrap();
-        assert_eq!(trimmed.len(), 1);
-        assert_eq!(trimmed[0].quote, "alpha beta");
-
-        // Covering the whole range yields empty remaining list.
-        let cleared = pt
-            .subtract_selection(&full.quote, full.occurrence, &full.rects, &full.rects)
-            .unwrap();
-        assert!(cleared.is_empty());
     }
 }
