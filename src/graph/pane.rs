@@ -975,6 +975,29 @@ impl GraphPane {
         self.zoom_around(event.position, factor, cx);
     }
 
+    fn clear_hover_if_idle(&mut self, cx: &mut Context<Self>) {
+        if matches!(self.drag_mode, DragMode::None)
+            && self.linking_from.is_none()
+            && (self.hovered_node.is_some() || self.hovered_edge.is_some())
+        {
+            self.hovered_node = None;
+            self.hovered_edge = None;
+            cx.notify();
+        }
+    }
+
+    fn occlude_overlay(el: Stateful<Div>, cx: &mut Context<Self>) -> Stateful<Div> {
+        el.occlude()
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .on_mouse_down(MouseButton::Middle, |_, _, cx| cx.stop_propagation())
+            .on_scroll(|_, _, cx| cx.stop_propagation())
+            .on_hover(cx.listener(|pane, hovered: &bool, _, cx| {
+                if *hovered {
+                    pane.clear_hover_if_idle(cx);
+                }
+            }))
+    }
+
     fn node_color(&self, node: &GraphNode, palette: Palette) -> Rgba {
         let folder_palette = if palette.is_dark() {
             FOLDER_COLORS_DARK
@@ -1810,6 +1833,12 @@ impl Render for GraphPane {
                     pane.handle_mouse_up(event, cx);
                 }),
             )
+            .on_mouse_up_out(
+                MouseButton::Middle,
+                cx.listener(|pane, event: &MouseUpEvent, _, cx| {
+                    pane.handle_mouse_up(event, cx);
+                }),
+            )
             .folio_context_menu(move |mut menu, window, cx| {
                 let pos = window.mouse_position();
                 let (hit_node, hit_edge, has_local_focus, is_local_mode) =
@@ -2028,8 +2057,7 @@ impl Render for GraphPane {
                 .flex()
                 .flex_col()
                 .gap(SPACING.inline)
-                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                .child(
+                .child(Self::occlude_overlay(
                     div()
                         .id("graph-search-hud")
                         .h(px(34.))
@@ -2082,7 +2110,8 @@ impl Render for GraphPane {
                                     })),
                             )
                         }),
-                );
+                    cx,
+                ));
 
             let search_matches: Vec<(usize, String, String, Rgba)> = if has_search_query {
                 self.visible
@@ -2104,7 +2133,7 @@ impl Render for GraphPane {
             };
 
             let search_col = search_col.when(!search_matches.is_empty(), |col| {
-                col.child(
+                col.child(Self::occlude_overlay(
                     div()
                         .id("graph-search-results")
                         .w(px(286.))
@@ -2174,7 +2203,8 @@ impl Render for GraphPane {
                                         .child(rel_path),
                                 )
                         })),
-                )
+                    cx,
+                ))
             });
 
             let focus_center_info = self
@@ -2186,7 +2216,7 @@ impl Render for GraphPane {
 
             let search_col = search_col.when_some(focus_center_info, |col, (center_idx, center_name)| {
                 let depth = self.filter.focus_depth;
-                col.child(
+                col.child(Self::occlude_overlay(
                     div()
                         .id("graph-local-focus-pill")
                         .h(px(30.))
@@ -2276,7 +2306,8 @@ impl Render for GraphPane {
                                     pane.clear_local_focus(cx);
                                 })),
                         ),
-                )
+                    cx,
+                ))
             });
 
             viewport = viewport.child(search_col);
@@ -2360,6 +2391,13 @@ impl Render for GraphPane {
                 .items_center()
                 .justify_center()
                 .cursor_pointer()
+                .occlude()
+                .on_scroll(|_, _, cx| cx.stop_propagation())
+                .on_hover(cx.listener(|pane, hovered: &bool, _, cx| {
+                    if *hovered {
+                        pane.clear_hover_if_idle(cx);
+                    }
+                }))
                 .text_color(if view_open {
                     gpui_kit::rgb(palette.accent)
                 } else {
@@ -2400,8 +2438,6 @@ impl Render for GraphPane {
                 .flex_col()
                 .items_end()
                 .gap(SPACING.inline)
-                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                .on_scroll(|_, _, cx| cx.stop_propagation())
                 .child(trigger_btn);
 
             if view_open {
@@ -2594,7 +2630,7 @@ impl Render for GraphPane {
                         )
                     });
 
-                hud_col = hud_col.child(
+                hud_col = hud_col.child(Self::occlude_overlay(
                     div()
                         .id("graph-view-settings-popover")
                         .w(px(236.))
@@ -2672,14 +2708,15 @@ impl Render for GraphPane {
                         )
                         .child(div().h(px(1.)).w_full().bg(gpui_kit::rgb(palette.divider)))
                         .child(footer),
-                );
+                    cx,
+                ));
             }
 
             viewport = viewport.child(hud_col);
         }
 
         // Bottom-right zoom control pill matching CanvasPane.
-        viewport = viewport.child(
+        viewport = viewport.child(Self::occlude_overlay(
             div()
                 .id(if self.local_mode {
                     "local-graph-zoom-pill"
@@ -2699,7 +2736,6 @@ impl Render for GraphPane {
                 .flex()
                 .items_center()
                 .gap(SPACING.inline_tight)
-                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                 .child(
                     Button::new(if self.local_mode { "local-graph-zoom-out" } else { "graph-zoom-out" })
                         .ghost()
@@ -2779,7 +2815,8 @@ impl Render for GraphPane {
                         })
                         .child("100%"),
                 ),
-        );
+            cx,
+        ));
 
         viewport
     }
