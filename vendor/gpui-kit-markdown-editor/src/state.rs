@@ -241,8 +241,8 @@ pub(crate) fn init(cx: &mut App) {
         KeyBinding::new(platform_key!("cmd", "x"), Cut, ctx),
         KeyBinding::new(platform_key!("cmd", "v"), Paste, ctx),
         KeyBinding::new(platform_key!("cmd", "shift-v"), PastePlain, ctx),
-        // Composer overrides only; standalone Newline/ModifiedEnter keep
-        // Shift+Enter soft breaks and the platform secondary-Enter command.
+        KeyBinding::new("shift-enter", SoftBreak, Some("BlockEditor && table_cell")),
+        // In the composer Shift+Enter stays structural, even inside a table.
         KeyBinding::new(
             "shift-enter",
             StructuralEnter,
@@ -961,9 +961,13 @@ impl BlockEditorState {
             || self.is_image_resizing()
             || self.is_column_resizing()
             || self.is_table_interacting();
+        let in_cell = matches!(self.model.selection(), BlockSelection::Text { anchor, head }
+            if anchor.block == head.block && self.model.doc.kind(head.block).is_some_and(BlockKindData::is_table_cell));
         match (self.submit_policy == SubmitPolicy::Enter, cancelable) {
             (true, false) => "BlockEditor submit=enter",
             (true, true) => "BlockEditor submit=enter table_menu",
+            (false, false) if in_cell => "BlockEditor table_cell",
+            (false, true) if in_cell => "BlockEditor table_cell table_menu",
             (false, false) => CONTEXT,
             (false, true) => "BlockEditor table_menu",
         }
