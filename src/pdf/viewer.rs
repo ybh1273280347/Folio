@@ -32,7 +32,6 @@
 
 use std::collections::BTreeSet;
 use std::path::PathBuf;
-use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU8, Ordering};
 
@@ -387,9 +386,6 @@ impl OutlineMode {
     }
 }
 
-/// Callback invoked when the user toggles a bookmark on a 0-based page index.
-pub type ToggleBookmarkFn = Rc<dyn Fn(usize, bool, &mut Window, &mut App)>;
-
 #[derive(Clone, Debug)]
 struct PdfOutlineNode {
     index: usize,
@@ -449,9 +445,6 @@ const MIN_ZOOM: f32 = 0.5;
 const MAX_ZOOM: f32 = 3.0;
 /// Multiplicative step for one zoom-in / zoom-out.
 const ZOOM_STEP: f32 = 1.25;
-/// Smallest / largest render-quality multiplier the viewer honors.
-const MIN_QUALITY: f32 = 0.25;
-const MAX_QUALITY: f32 = 3.0;
 /// Cap on the rasterization scale, so high zoom on a Retina display can't mint
 /// enormous page bitmaps. Above this, pages soften slightly instead of ballooning.
 const MAX_RENDER_SCALE: f32 = 4.0;
@@ -471,62 +464,46 @@ struct Slot {
     failed_gen: Option<u64>,
 }
 
-/// Colors for the [`PdfView`] chrome. Map your theme onto this; [`PdfStyle::default`]
-/// is a neutral dark palette.
+/// Colors for [`PdfView`] chrome, projected directly from [`crate::theme::palette`].
 #[derive(Clone, Copy)]
-pub struct PdfStyle {
-    /// Chrome background (view rail and side drawers).
-    pub bg: Hsla,
-    /// Reading-stage pasteboard background behind PDF pages.
-    pub canvas_bg: Hsla,
-    /// Page and control outlines.
-    pub border: Hsla,
-    /// Panel separators, toolbar rules and outline guides.
-    pub divider: Hsla,
-    /// Background of an unrendered page slot (placeholder).
-    pub placeholder_bg: Hsla,
-    /// "Page N" / "Loading…" placeholder text.
-    pub placeholder_fg: Hsla,
-    /// Header filename and control text.
-    pub header_fg: Hsla,
-    /// Header "· N pages" / page counter text.
-    pub header_muted: Hsla,
-    /// Elevated paper surface for floating bars, popovers and tooltips.
-    pub surface: Hsla,
-    /// Crisp border for floating cards and popovers.
-    pub card_border: Hsla,
-    /// Neutral hover surface for controls.
-    pub hover: Hsla,
-    /// Neutral pressed surface for controls.
-    pub pressed: Hsla,
-    /// Brand accent color for active toggles and focus rings.
-    pub accent: Hsla,
-    /// Whether the active palette is dark.
-    pub is_dark: bool,
-}
-
-impl Default for PdfStyle {
-    fn default() -> Self {
-        Self {
-            bg: hsla(0.0, 0.0, 0.12, 1.0),
-            canvas_bg: hsla(0.0, 0.0, 0.09, 1.0),
-            border: hsla(0.0, 0.0, 1.0, 0.10),
-            divider: hsla(0.0, 0.0, 1.0, 0.10),
-            placeholder_bg: hsla(0.0, 0.0, 1.0, 0.04),
-            placeholder_fg: hsla(0.0, 0.0, 1.0, 0.40),
-            header_fg: hsla(0.0, 0.0, 1.0, 0.70),
-            header_muted: hsla(0.0, 0.0, 1.0, 0.40),
-            surface: hsla(0.0, 0.0, 0.16, 1.0),
-            card_border: hsla(0.0, 0.0, 1.0, 0.14),
-            hover: hsla(0.0, 0.0, 1.0, 0.08),
-            pressed: hsla(0.0, 0.0, 1.0, 0.14),
-            accent: hsla(0.61, 0.90, 0.62, 1.0),
-            is_dark: true,
-        }
-    }
+struct PdfStyle {
+    bg: Hsla,
+    canvas_bg: Hsla,
+    border: Hsla,
+    divider: Hsla,
+    placeholder_bg: Hsla,
+    placeholder_fg: Hsla,
+    header_fg: Hsla,
+    header_muted: Hsla,
+    surface: Hsla,
+    card_border: Hsla,
+    hover: Hsla,
+    pressed: Hsla,
+    accent: Hsla,
+    is_dark: bool,
 }
 
 impl PdfStyle {
+    fn current() -> Self {
+        let p = crate::theme::palette();
+        Self {
+            bg: gpui_kit::rgb(p.background).into(),
+            canvas_bg: p.island_canvas().into(),
+            border: p.subtle_border().into(),
+            divider: p.subtle_divider().into(),
+            placeholder_bg: gpui_kit::rgb(p.surface).into(),
+            placeholder_fg: gpui_kit::rgb(p.muted).into(),
+            header_fg: gpui_kit::rgb(p.text).into(),
+            header_muted: gpui_kit::rgb(p.muted).into(),
+            surface: p.elevated_surface().into(),
+            card_border: p.card_border().into(),
+            hover: gpui_kit::rgb(p.hover).into(),
+            pressed: gpui_kit::rgb(p.pressed).into(),
+            accent: gpui_kit::rgb(p.accent).into(),
+            is_dark: p.is_dark(),
+        }
+    }
+
     fn popover_shadow(self) -> Vec<BoxShadow> {
         vec![
             BoxShadow::new(
@@ -571,18 +548,6 @@ impl PdfStyle {
     }
 }
 
-/// Supplies the current [`PdfStyle`] at paint time. Because [`PdfView`] is a
-/// persistent entity (not rebuilt by its parent each frame), it reads its colors
-/// through this closure — returning fresh colors each call lets the viewer follow
-/// live theme changes (and differ per window) without the host pushing updates.
-pub type PdfStyleFn = Rc<dyn Fn() -> PdfStyle>;
-
-/// Supplies the current render-quality multiplier at paint time (1.0 = native DPI;
-/// < 1 is faster and softer, > 1 supersamples). Read like [`PdfStyleFn`], so a host
-/// setting change (e.g. a Settings slider) re-renders all open viewers — in every
-/// window — automatically. Clamped to a sane range internally.
-pub type PdfQualityFn = Rc<dyn Fn() -> f32>;
-
 /// A highlight to draw on the PDF, located by its quote. The host derives these from
 /// its own store (e.g. the markdown blocks that link this PDF) and hands them to the
 /// viewer via [`PdfView::set_highlights`]; the viewer finds the quote with the text
@@ -612,55 +577,6 @@ pub struct Highlight {
     /// effective content). When non-empty, drawn directly instead of re-locating `quote`.
     pub rects: Vec<NormRect>,
 }
-
-/// Invoked with the highlight ID and whether the click completes a double-click.
-pub type HighlightClickFn = Rc<dyn Fn(u64, bool, &mut Window, &mut gpui::App)>;
-
-/// Invoked with the highlight ID when its bottom-right canvas badge is clicked.
-pub type CanvasBadgeClickFn = Rc<dyn Fn(u64, &mut Window, &mut gpui::App)>;
-
-/// Invoked when the user finishes a drag-selection in "highlight mode": the page
-/// (0-based), the selected one-line quote, which occurrence of it on the page, and the
-/// label of the picked color (the opaque tag from [`set_highlight_palette`], for the
-/// host to store). The host turns this into a stored note. (`markup` feature.)
-pub type CreateHighlightFn =
-    Rc<dyn Fn(usize, String, usize, SharedString, &mut Window, &mut gpui::App)>;
-
-/// Invoked when a highlight or annotation is created (from text selection, box-content
-/// selection, or the Chrome-style floating selection pill): `(page, quote, occurrence,
-/// rects, region, color_name, open_comment, window, cx)`.
-pub type CreateAnnotationFn = Rc<
-    dyn Fn(
-        usize,
-        String,
-        usize,
-        Vec<NormRect>,
-        Option<NormRect>,
-        SharedString,
-        bool,
-        &mut Window,
-        &mut gpui::App,
-    ),
->;
-
-/// Invoked when the user finishes a box-drag in "area mode": the page (0-based), the
-/// dragged rect in normalized page coordinates, and the label of the picked color.
-/// The host stores it and hands it back as a [`Highlight`] with `region` set.
-/// (`markup` feature.)
-pub type CreateAreaFn = Rc<dyn Fn(usize, NormRect, SharedString, &mut Window, &mut gpui::App)>;
-
-/// Invoked when the user clicks the translate action on the selection pill. (`markup` feature.)
-pub type TranslateSelectionFn = Rc<dyn Fn(String, &mut Window, &mut gpui::App)>;
-
-/// Invoked when the user clears highlights over the current selection:
-/// `(page, erase_rects, box_rect, window, cx)`. (`markup` feature.)
-pub type ClearHighlightFn =
-    Rc<dyn Fn(usize, Vec<NormRect>, Option<NormRect>, &mut Window, &mut gpui::App)>;
-
-/// Invoked when the user sends the current selection to a canvas:
-/// `(page, quote, occurrence, rects, region, window, cx)`. (`markup` feature.)
-pub type SendToCanvasFn =
-    Rc<dyn Fn(usize, String, usize, Vec<NormRect>, Option<NormRect>, &mut Window, &mut gpui::App)>;
 
 fn rects_overlap(a: NormRect, b: NormRect) -> bool {
     let ox = a.right().min(b.right()) - a.x.max(b.x);
@@ -758,13 +674,7 @@ fn paint_silhouette_contours(
     }
 }
 
-/// Invoked from the load-failure pane's "Open in system viewer" button, so the
-/// host can hand the file to the OS default app — the viewer itself stays
-/// host-agnostic (no process spawning). Set via [`PdfView::set_on_open_external`];
-/// without it the pane shows no button.
-pub type OpenExternalFn = Rc<dyn Fn(&mut Window, &mut gpui::App)>;
-
-/// Cache state for a page's extracted text layer. (`markup` feature.)
+/// Cache state for a page's extracted text layer.
 enum TextSlot {
     Loading,
     Ready(PageText),
@@ -772,36 +682,56 @@ enum TextSlot {
 }
 
 /// One find-in-PDF match: the page it's on and one normalized rect per line it spans.
-/// (`search` feature.)
 struct SearchMatch {
     page: usize,
     rects: Vec<NormRect>,
 }
 
-/// A page-virtualized PDF viewer: a scrollable column of page slots, each sized from
-/// the PDF's page dimensions up front (so the scrollbar is correct for the whole
-/// document) but only rasterized while near the viewport. Pages scrolled away are
-/// freed — CPU pixel buffer *and* GPU atlas texture — so memory is bounded by what's
-/// on screen rather than the page count.
-///
-/// Built-in controls: a header with page navigation (‹ / ›, a click-to-edit page
-/// counter you can type a number into) and zoom (−, a percentage that resets to
-/// 100%, +); the keyboard shortcuts PageUp / PageDown / Home / End and ⌘=/⌘-/⌘0
-/// (when the viewer is focused — click it first); DPI-aware rasterization scaled by
-/// the host's [quality](PdfQualityFn) multiplier; and no blanking on zoom/quality
-/// changes (the old bitmap is shown, rescaled, until the crisp one lands).
-///
-/// Emitted when the view's lock state changes — encrypted-and-locked, unlocked, or a
-/// failed unlock — so a host rendering a password prompt around the viewer knows to
-/// re-render. (Fired only on these transitions, not on every redraw.)
+/// Events emitted by [`PdfView`] for [`super::PdfPane`] to handle.
 pub enum PdfEvent {
     LockChanged,
-    /// The file couldn't be read or parsed (see [`PdfView::load_error`]) —
-    /// terminal for this view; the viewer shows the message in place of the
-    /// loading placeholder. Also fired when a retry-unlock fails with a
-    /// non-password error (e.g. an unsupported encryption handler discovered
-    /// at unlock time), so a password prompt knows to stand down.
     LoadFailed,
+    HighlightClicked {
+        id: u64,
+        #[allow(dead_code)]
+        double_click: bool,
+        anchor: gpui::Point<gpui::Pixels>,
+    },
+    CanvasBadgeClicked {
+        id: u64,
+    },
+    CreateAnnotation {
+        page: usize,
+        quote: String,
+        occurrence: usize,
+        rects: Vec<NormRect>,
+        region: Option<NormRect>,
+        color: SharedString,
+        comment_anchor: Option<gpui::Point<gpui::Pixels>>,
+    },
+    ClearHighlights {
+        page: usize,
+        erase_rects: Vec<NormRect>,
+        box_rect: Option<NormRect>,
+    },
+    TranslateSelection {
+        text: String,
+        anchor: gpui::Point<gpui::Pixels>,
+    },
+    AskAi {
+        text: String,
+    },
+    SendToCanvas {
+        page: usize,
+        quote: String,
+        occurrence: usize,
+        rects: Vec<NormRect>,
+        region: Option<NormRect>,
+    },
+    BookmarkToggled {
+        page: usize,
+        bookmarked: bool,
+    },
 }
 
 /// Construct with [`PdfView::new`] inside `cx.new`; it loads and measures the file
@@ -811,8 +741,6 @@ pub enum PdfEvent {
 pub struct PdfView {
     #[allow(dead_code)]
     path: PathBuf,
-    style: PdfStyleFn,
-    quality: PdfQualityFn,
     /// The parsed PDF (shared with the background render tasks); `None` until the
     /// off-thread load finishes.
     pdf: Option<Arc<Document>>,
@@ -828,8 +756,6 @@ pub struct PdfView {
     /// A terminal read/parse failure — the viewer renders this message
     /// instead of sitting on "Loading PDF…" forever.
     load_error: Option<SharedString>,
-    /// Handler behind the failure pane's "Open in system viewer" button.
-    on_open_external: Option<OpenExternalFn>,
     /// `(width, height)` in points per page — drives page-slot sizing.
     dims: Vec<(f32, f32)>,
     /// Per-page render state; only pages near the viewport hold a bitmap.
@@ -843,7 +769,6 @@ pub struct PdfView {
     thumbnail_scrollbar_drag: Option<f32>,
     /// Bookmarked 0-based page indices, persisted by the host.
     bookmarks: BTreeSet<usize>,
-    on_toggle_bookmark: Option<ToggleBookmarkFn>,
     bookmark_scroll: ScrollHandle,
     bookmark_scrollbar_drag: Option<f32>,
     /// Shared-element sliding indicator state for the 3-tab sidebar header.
@@ -863,11 +788,8 @@ pub struct PdfView {
     fit_viewport: (f32, f32),
     /// On-screen zoom factor (1.0 = base width). Affects layout and render scale.
     zoom: f32,
-    /// The quality multiplier the pages were last rendered at; compared against the
-    /// `quality` source each frame to detect a host setting change.
-    last_quality: f32,
-    /// Bumped whenever the render scale changes (zoom or quality). Visible pages with
-    /// an older `image_gen` re-render; in-flight renders from an older generation are
+    /// Bumped whenever the render scale changes. Visible pages with an older
+    /// `image_gen` re-render; in-flight renders from an older generation are
     /// discarded so a stale-scale bitmap never lands.
     generation: u64,
     /// Painted bitmaps awaiting a `drop_image` (which needs a `Window`); drained at
@@ -898,32 +820,16 @@ pub struct PdfView {
     /// Per-page clickable link annotations (internal page jumps + external URIs),
     /// extracted once on load. Overlaid as transparent click targets on each page.
     links: Vec<Vec<PdfLink>>,
-    /// Highlights to draw (markup), provided by the host.
+    /// Highlights to draw, provided by the host.
     highlights: Vec<Highlight>,
     /// Per-page extracted text layer, built lazily for pages with highlights.
     page_text: std::collections::HashMap<usize, TextSlot>,
-    /// Click handler for a highlight (markup).
-    on_highlight: Option<HighlightClickFn>,
-    on_canvas_badge: Option<CanvasBadgeClickFn>,
-    /// The next page drag selects a rectangular region.
-    area_mode: bool,
-    /// Called when an area drag finishes, so the host stores it (markup).
-    on_create_area: Option<CreateAreaFn>,
     /// In-progress drag selection (with sticky column/line tracking).
     sel_drag: Option<DragSelection>,
-    /// Whether the current drag (`sel_drag`) is a rectangular box selection (`⬚` or `Alt`+drag).
+    /// Whether the current drag (`sel_drag`) is a rectangular box selection (`Alt`+drag or blank drag).
     box_drag: bool,
     /// A completed selection, available until dismissed or acted on.
     text_sel: Option<TextSelection>,
-    /// Called when a drag-selection finishes, so the host stores the note (markup).
-    on_create: Option<CreateHighlightFn>,
-    /// Rich annotation creation callback (quote + rects + color + open_comment).
-    on_create_annotation: Option<CreateAnnotationFn>,
-    /// Host action for translating the selected text from the floating selection pill.
-    on_translate: Option<TranslateSelectionFn>,
-    on_ask_ai: Option<TranslateSelectionFn>,
-    on_clear_highlight: Option<ClearHighlightFn>,
-    on_send_to_canvas: Option<SendToCanvasFn>,
     /// Host-supplied highlight colors `(label, fill)`; the picker shows these and the
     /// label is echoed back on create. Empty → a single default yellow.
     palette: Vec<(SharedString, Hsla)>,
@@ -937,7 +843,7 @@ pub struct PdfView {
     flash_gen: u64,
     /// A reveal requested before the document finished loading; applied once it does.
     pending_reveal: Option<usize>,
-    /// Whether the find-in-PDF bar is open. (`search` feature.)
+    /// Whether the find-in-PDF bar is open.
     search_open: bool,
     /// The current search query (edited in the find bar).
     search_query: String,
@@ -951,17 +857,15 @@ pub struct PdfView {
 
 impl PdfView {
     /// Create a viewer for `path`, kicking off the off-thread read + parse + measure.
-    /// `style` supplies chrome colors and `quality` the DPI multiplier, both read at
-    /// paint time (see [`PdfStyleFn`] / [`PdfQualityFn`]). Call inside
-    /// `cx.new(|cx| PdfView::new(path, style, quality, window, cx))`.
     pub fn new(
         path: PathBuf,
-        style: PdfStyleFn,
-        quality: PdfQualityFn,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let search_input = cx.new(|cx| InputState::new(window, cx).placeholder("查找 PDF"));
+        let search_input = cx.new(|cx| {
+            InputState::new(window, cx)
+                .placeholder(crate::i18n::media::PDF_SEARCH_PLACEHOLDER.get())
+        });
         let search_subscription = cx.subscribe(
             &search_input,
             |this, input, event: &InputEvent, cx| match event {
@@ -995,7 +899,7 @@ impl PdfView {
                 Err(e) => {
                     log::error!("read pdf: {e}");
                     let _ = this.update(cx, |this, cx| {
-                        this.fail_load(format!("Couldn’t read the file: {e}"), cx);
+                        this.fail_load(crate::i18n::media::pdf_err_read(&e), cx);
                     });
                     return;
                 }
@@ -1012,24 +916,20 @@ impl PdfView {
                     }
                     Err(LoadError::Other(e)) => {
                         log::error!("parse pdf: {e}");
-                        this.fail_load(format!("Couldn’t open the PDF: {e}"), cx);
+                        this.fail_load(crate::i18n::media::pdf_err_open(&e), cx);
                     }
                 }
             });
         })
         .detach();
 
-        let last_quality = quality().clamp(MIN_QUALITY, MAX_QUALITY);
         Self {
             path,
-            style,
-            quality,
             pdf: None,
             bytes: None,
             locked: false,
             unlock_failed: false,
             load_error: None,
-            on_open_external: None,
             dims: Vec::new(),
             pages: Vec::new(),
             page_rendering: false,
@@ -1038,7 +938,6 @@ impl PdfView {
             thumbnail_scroll: ScrollHandle::new(),
             thumbnail_scrollbar_drag: None,
             bookmarks: BTreeSet::new(),
-            on_toggle_bookmark: None,
             bookmark_scroll: ScrollHandle::new(),
             bookmark_scrollbar_drag: None,
             outline_tab_selection: SharedSelectionIndicator::default(),
@@ -1049,7 +948,6 @@ impl PdfView {
             fit: Some(FitMode::Page),
             fit_viewport: (0.0, 0.0),
             zoom: 1.0,
-            last_quality,
             generation: 0,
             pending_drops: Vec::new(),
             page_input: None,
@@ -1066,19 +964,9 @@ impl PdfView {
             links: Vec::new(),
             highlights: Vec::new(),
             page_text: std::collections::HashMap::new(),
-            on_highlight: None,
-            on_canvas_badge: None,
             text_sel: None,
-            area_mode: false,
-            on_create_area: None,
             sel_drag: None,
             box_drag: false,
-            on_create: None,
-            on_create_annotation: None,
-            on_translate: None,
-            on_ask_ai: None,
-            on_clear_highlight: None,
-            on_send_to_canvas: None,
             palette: Vec::new(),
             active_color: 0,
             palette_open: false,
@@ -1092,6 +980,12 @@ impl PdfView {
             matches: Vec::new(),
             current_match: None,
         }
+    }
+
+    pub fn refresh_locale(&self, window: &mut Window, cx: &mut Context<Self>) {
+        self.search_input.update(cx, |input, cx| {
+            input.set_placeholder(crate::i18n::media::PDF_SEARCH_PLACEHOLDER.get(), window, cx);
+        });
     }
 
     /// Store a freshly parsed document + its measurements and clear the lock — the
@@ -1230,64 +1124,12 @@ impl PdfView {
         self.load_error.as_ref()
     }
 
-    /// Set the handler behind the failure pane's "Open in system viewer"
-    /// button — a graceful hand-off for files hayro can't parse (unsupported
-    /// encryption handlers, exotic features). Without one, the pane shows
-    /// only the error text.
-    #[allow(dead_code)]
-    pub fn set_on_open_external(&mut self, f: OpenExternalFn) {
-        self.on_open_external = Some(f);
-    }
-
-    /// Set the highlights to draw — the host derives these from its own store (e.g.
-    /// the markdown blocks that link this PDF). Pages with highlights extract their
-    /// text layer lazily as they scroll into view, then each quote is located and
-    /// boxed. (`markup` feature.)
+    /// Set the highlights to draw — the host derives these from its own store and hands
+    /// them to the viewer. Pages with highlights extract their text layer lazily as they
+    /// scroll into view, then each quote is located and boxed.
     pub fn set_highlights(&mut self, highlights: Vec<Highlight>, cx: &mut Context<Self>) {
         self.highlights = highlights;
         cx.notify();
-    }
-
-    /// Set the handler invoked with a highlight's `id` when it's clicked (e.g. to jump
-    /// to the source note). (`markup` feature.)
-    pub fn set_on_highlight(&mut self, handler: HighlightClickFn) {
-        self.on_highlight = Some(handler);
-    }
-
-    /// Set the handler invoked when a highlight's bottom-right canvas icon is clicked.
-    pub fn set_on_canvas_badge(&mut self, handler: CanvasBadgeClickFn) {
-        self.on_canvas_badge = Some(handler);
-    }
-
-    /// Set the handler invoked when a drag-selection finishes. (`markup` feature.)
-    #[allow(dead_code)]
-    pub fn set_on_create_highlight(&mut self, handler: CreateHighlightFn) {
-        self.on_create = Some(handler);
-    }
-
-    /// Set the rich annotation handler invoked for both text and box-content annotations.
-    pub fn set_on_create_annotation(&mut self, handler: CreateAnnotationFn) {
-        self.on_create_annotation = Some(handler);
-    }
-
-    /// Add the host's selection translation action to the floating selection pill.
-    pub fn set_on_translate(&mut self, handler: TranslateSelectionFn) {
-        self.on_translate = Some(handler);
-    }
-
-    /// Add the host's Ask-AI action to the floating selection pill.
-    pub fn set_on_ask_ai(&mut self, handler: TranslateSelectionFn) {
-        self.on_ask_ai = Some(handler);
-    }
-
-    /// Invoked when the user clears highlights over the current selection.
-    pub fn set_on_clear_highlight(&mut self, handler: ClearHighlightFn) {
-        self.on_clear_highlight = Some(handler);
-    }
-
-    /// Invoked when the user sends the current selection directly to a canvas.
-    pub fn set_on_send_to_canvas(&mut self, handler: SendToCanvasFn) {
-        self.on_send_to_canvas = Some(handler);
     }
 
     /// Subtract `erase_rects` from a stored highlight on `page` using the page's text runs.
@@ -1368,9 +1210,11 @@ impl PdfView {
         self.text_sel = None;
         self.palette_open = false;
         if overlaps_existing {
-            if let Some(clear) = self.on_clear_highlight.clone() {
-                clear(pg, erase_rects, is_box.then_some(box_rect), window, cx);
-            }
+            cx.emit(PdfEvent::ClearHighlights {
+                page: pg,
+                erase_rects,
+                box_rect: is_box.then_some(box_rect),
+            });
             cx.notify();
         } else {
             let color = self.active_color_name();
@@ -1406,12 +1250,7 @@ impl PdfView {
     ) {
         let pg = sel.page;
         let is_box = sel.is_box;
-        let color_hsla = self
-            .palette
-            .iter()
-            .find(|(n, _)| *n == color_name)
-            .map(|(_, c)| *c)
-            .unwrap_or_else(|| self.active_color_hsla());
+        let comment_anchor = open_comment.then(|| window.mouse_position());
 
         if is_box {
             let region = norm_rect_between(sel.start_pt, sel.end_pt);
@@ -1423,89 +1262,36 @@ impl PdfView {
                 Some(s) => (s.quote, s.occurrence, s.rects),
                 None => (String::new(), 0, vec![region]),
             };
-            if let Some(cb) = self.on_create_annotation.clone() {
-                cb(
-                    pg,
-                    quote,
-                    occurrence,
-                    rects,
-                    Some(region),
-                    color_name,
-                    open_comment,
-                    window,
-                    cx,
-                );
-            } else if let Some(cb) = self.on_create_area.clone() {
-                cb(pg, region, color_name, window, cx);
-            } else {
-                self.highlights.push(Highlight {
-                    has_note: false,
-                    has_canvas: false,
-                    selected: false,
-                    id: self.highlights.len() as u64 + 1,
-                    page: pg,
-                    quote,
-                    occurrence,
-                    color: color_hsla,
-                    region: Some(region),
-                    rects,
-                });
-            }
+            cx.emit(PdfEvent::CreateAnnotation {
+                page: pg,
+                quote,
+                occurrence,
+                rects,
+                region: Some(region),
+                color: color_name,
+                comment_anchor,
+            });
             cx.notify();
             return;
         }
 
         let (pw, ph) = self.dims.get(pg).copied().unwrap_or((612.0, 792.0));
         if let Some((parsed, _)) = self.resolve_selection(sel, pw, ph) {
-            if let Some(cb) = self.on_create_annotation.clone() {
-                cb(
-                    pg,
-                    parsed.quote,
-                    parsed.occurrence,
-                    parsed.rects,
-                    None,
-                    color_name,
-                    open_comment,
-                    window,
-                    cx,
-                );
-            } else if let Some(cb) = self.on_create.clone() {
-                cb(pg, parsed.quote, parsed.occurrence, color_name, window, cx);
-            } else {
-                self.highlights.push(Highlight {
-                    has_note: false,
-                    has_canvas: false,
-                    selected: false,
-                    id: self.highlights.len() as u64 + 1,
-                    page: pg,
-                    quote: parsed.quote,
-                    occurrence: parsed.occurrence,
-                    color: color_hsla,
-                    region: None,
-                    rects: parsed.rects,
-                });
-            }
+            cx.emit(PdfEvent::CreateAnnotation {
+                page: pg,
+                quote: parsed.quote,
+                occurrence: parsed.occurrence,
+                rects: parsed.rects,
+                region: None,
+                color: color_name,
+                comment_anchor,
+            });
         }
         cx.notify();
     }
 
-    /// Arm or cancel rectangular selection for the next page drag.
-    #[allow(dead_code)]
-    pub fn toggle_area_mode(&mut self, cx: &mut Context<Self>) {
-        self.area_mode = !self.area_mode;
-        self.sel_drag = None;
-        cx.notify();
-    }
-
-    /// Set the handler invoked when an area (box) drag finishes. (`markup` feature.)
-    #[allow(dead_code)]
-    pub fn set_on_create_area(&mut self, f: CreateAreaFn, _cx: &mut Context<Self>) {
-        self.on_create_area = Some(f);
-    }
-
     /// Set the highlight colors the picker offers, as `(label, fill)` pairs. The label
-    /// is opaque to the viewer — it's echoed back via [`CreateHighlightFn`] so the host
-    /// can store it (and map it back to a fill for [`set_highlights`]). (`markup`.)
+    /// is opaque to the viewer — it's echoed back via [`PdfEvent::CreateAnnotation`].
     pub fn set_highlight_palette(
         &mut self,
         palette: Vec<(SharedString, Hsla)>,
@@ -2019,23 +1805,13 @@ impl PdfView {
         cx.notify();
     }
 
-    /// Set the handler invoked when a page bookmark is toggled.
-    pub fn set_on_toggle_bookmark(&mut self, handler: ToggleBookmarkFn) {
-        self.on_toggle_bookmark = Some(handler);
-    }
-
     /// Whether a 0-based page index is currently bookmarked.
     pub fn is_page_bookmarked(&self, page: usize) -> bool {
         self.bookmarks.contains(&page)
     }
 
     /// Toggle the bookmark on a 0-based page index and notify the host.
-    pub fn toggle_page_bookmark(
-        &mut self,
-        page: usize,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
+    pub fn toggle_page_bookmark(&mut self, page: usize, cx: &mut Context<Self>) {
         if page >= self.dims.len() {
             return;
         }
@@ -2045,9 +1821,7 @@ impl PdfView {
             self.bookmarks.insert(page);
             true
         };
-        if let Some(cb) = self.on_toggle_bookmark.clone() {
-            cb(page, bookmarked, window, cx);
-        }
+        cx.emit(PdfEvent::BookmarkToggled { page, bookmarked });
         if self.thumbnails_visible() {
             self.ensure_thumbnails(cx);
         }
@@ -2055,9 +1829,9 @@ impl PdfView {
     }
 
     /// Toggle the bookmark on the currently visible page.
-    pub fn toggle_current_page_bookmark(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub fn toggle_current_page_bookmark(&mut self, cx: &mut Context<Self>) {
         let page = self.current_page_index();
-        self.toggle_page_bookmark(page, window, cx);
+        self.toggle_page_bookmark(page, cx);
     }
 
     /// Switch the active left sidebar view and remember the choice.
@@ -2364,11 +2138,15 @@ impl PdfView {
                     })
             })
             .child(Icon::new(IconName::Bookmark).size(px(13.0)))
-            .tooltip(self.tip(if is_bookmarked { "取消书签" } else { "添加书签" }))
+            .tooltip(self.tip(if is_bookmarked {
+                crate::i18n::media::PDF_REMOVE_BOOKMARK.get()
+            } else {
+                crate::i18n::media::PDF_ADD_BOOKMARK.get()
+            }))
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-            .on_click(cx.listener(move |this, _, window, cx| {
+            .on_click(cx.listener(move |this, _, _window, cx| {
                 cx.stop_propagation();
-                this.toggle_page_bookmark(index, window, cx);
+                this.toggle_page_bookmark(index, cx);
             }));
 
         let page_badge = div()
@@ -2667,13 +2445,6 @@ impl PdfView {
             return; // not loaded yet (still reading/parsing)
         }
 
-        // A host quality change invalidates every bitmap (new scale), like a zoom.
-        let quality = (self.quality)().clamp(MIN_QUALITY, MAX_QUALITY);
-        if (quality - self.last_quality).abs() > 0.01 {
-            self.last_quality = quality;
-            self.generation = self.generation.wrapping_add(1);
-        }
-
         let page_width = self.page_width();
         let scale_factor = window.scale_factor();
         let scroll_y = f32::from(-self.scroll.offset().y);
@@ -2728,7 +2499,7 @@ impl PdfView {
         };
         self.page_rendering = true;
         let pdf = self.pdf.clone().expect("loaded PDF");
-        let scale = render_scale(page_width, scale_factor, quality, self.dims[i].0);
+        let scale = render_scale(page_width, scale_factor, 1.0, self.dims[i].0);
         cx.spawn(async move |this, cx| {
             let page = cx
                 .background_executor()
@@ -2774,7 +2545,7 @@ impl PdfView {
         icon: IconName,
         active: bool,
     ) -> gpui::Stateful<gpui::Div> {
-        let style = (self.style)();
+        let style = PdfStyle::current();
         let accent_tint = style.accent_tint();
         div()
             .id(id)
@@ -2804,10 +2575,9 @@ impl PdfView {
         &self,
         text: impl Into<SharedString>,
     ) -> impl Fn(&mut Window, &mut App) -> AnyView + 'static {
-        let style_fn = self.style.clone();
         let text: SharedString = platform_keys(&text.into()).into();
         move |_window, cx| {
-            let s = style_fn();
+            let s = PdfStyle::current();
             let text = text.clone();
             cx.new(move |_| Tip {
                 text,
@@ -2862,11 +2632,10 @@ impl Render for PdfView {
         if !waiting_for_initial_fit {
             self.ensure_window(window, cx);
         }
-        let style = (self.style)();
+        let style = PdfStyle::current();
 
         if let Some(err) = &self.load_error {
-            return load_failed(style, err.clone(), self.on_open_external.clone())
-                .into_any_element();
+            return load_failed(style, err.clone()).into_any_element();
         }
         if self.dims.is_empty() {
             return loading(style).into_any_element();
@@ -2917,7 +2686,7 @@ impl Render for PdfView {
                     .child(
                         div()
                             .text_color(style.placeholder_fg)
-                            .child(format!("Page {}", i + 1)),
+                            .child(crate::i18n::media::pdf_page_number(i + 1)),
                     ),
             };
             // Markup: paint text highlights as unified single-contour rounded silhouettes
@@ -3034,10 +2803,12 @@ impl Render for PdfView {
                             .w(px(r.w * page_width))
                             .h(px(r.h * disp_h))
                             .cursor_pointer()
-                            .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
-                                if let Some(cb) = this.on_highlight.clone() {
-                                    cb(id, event.click_count() >= 2, window, cx);
-                                }
+                            .on_click(cx.listener(move |_this, event: &ClickEvent, window, cx| {
+                                cx.emit(PdfEvent::HighlightClicked {
+                                    id,
+                                    double_click: event.click_count() >= 2,
+                                    anchor: window.mouse_position(),
+                                });
                             }));
                         // Region (box) highlights keep crisp rounded rectangles; text highlights
                         // were already painted above as a single unified silhouette.
@@ -3077,10 +2848,12 @@ impl Render for PdfView {
                                         .hover(move |s| s.text_color(hover_color))
                                         .child(Icon::new(IconName::MessageSquareText).size(px(12.)))
                                         .cursor_pointer()
-                                        .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
-                                            if let Some(cb) = this.on_highlight.clone() {
-                                                cb(id, event.click_count() >= 2, window, cx);
-                                            }
+                                        .on_click(cx.listener(move |_this, event: &ClickEvent, window, cx| {
+                                            cx.emit(PdfEvent::HighlightClicked {
+                                                id,
+                                                double_click: event.click_count() >= 2,
+                                                anchor: window.mouse_position(),
+                                            });
                                         })),
                                 );
                                 next_left += 15.;
@@ -3103,10 +2876,8 @@ impl Render for PdfView {
                                         .on_mouse_down(MouseButton::Left, |_, _, cx| {
                                             cx.stop_propagation();
                                         })
-                                        .on_click(cx.listener(move |this, _, window, cx| {
-                                            if let Some(cb) = this.on_canvas_badge.clone() {
-                                                cb(id, window, cx);
-                                            }
+                                        .on_click(cx.listener(move |_this, _, _window, cx| {
+                                            cx.emit(PdfEvent::CanvasBadgeClicked { id });
                                         })),
                                 );
                             }
@@ -3269,7 +3040,7 @@ impl Render for PdfView {
                                         .rounded(px(1.5))
                                         .bg(active_hl_color),
                                 )
-                                .tooltip(self.tip("荧光高亮"))
+                                .tooltip(self.tip(crate::i18n::media::PDF_HIGHLIGHT.get()))
                                 .on_click(cx.listener(|this, _, _, cx| {
                                     this.palette_open = !this.palette_open;
                                     cx.notify();
@@ -3279,7 +3050,7 @@ impl Render for PdfView {
                             .child(
                                 pill_btn(SharedString::from(format!("pdf-sel-comment-{i}")), false)
                                     .child(Icon::new(IconName::MessageSquarePlus).size(px(14.0)))
-                                    .tooltip(self.tip("添加批注"))
+                                    .tooltip(self.tip(crate::i18n::media::PDF_ADD_NOTE.get()))
                                     .on_click(cx.listener(move |this, _, window, cx| {
                                         this.text_sel = None;
                                         this.palette_open = false;
@@ -3300,7 +3071,7 @@ impl Render for PdfView {
                                         false,
                                     )
                                     .child(Icon::new(IconName::Copy).size(px(14.0)))
-                                    .tooltip(self.tip("复制"))
+                                    .tooltip(self.tip(crate::i18n::media::PDF_COPY.get()))
                                     .on_click(cx.listener(move |this, _, _window, cx| {
                                         if let Some(text) = this.extract_selected_text(sel_state) {
                                             cx.write_to_clipboard(gpui::ClipboardItem::new_string(
@@ -3313,39 +3084,40 @@ impl Render for PdfView {
                                     })),
                                 )
                             });
-                        if has_text && let Some(translate) = self.on_translate.clone() {
+                        if has_text {
                             pill = pill.child(
                                 pill_btn(
                                     SharedString::from(format!("pdf-sel-translate-{i}")),
                                     false,
                                 )
                                 .child(Icon::new(IconName::Languages).size(px(14.0)))
-                                .tooltip(self.tip("翻译"))
+                                .tooltip(self.tip(crate::i18n::media::TRANSLATE_TITLE.get()))
                                 .on_click(cx.listener(move |this, _, window, cx| {
                                     if let Some(text) = this.extract_selected_text(sel_state)
                                         && !text.trim().is_empty()
                                     {
-                                        translate(text, window, cx);
+                                        cx.emit(PdfEvent::TranslateSelection {
+                                            text,
+                                            anchor: window.mouse_position(),
+                                        });
                                     }
                                     this.text_sel = None;
                                     this.palette_open = false;
                                     cx.notify();
                                 })),
                             );
-                        }
-                        if has_text && let Some(ask_ai) = self.on_ask_ai.clone() {
                             pill = pill.child(
                                 pill_btn(
                                     SharedString::from(format!("pdf-sel-ask-ai-{i}")),
                                     false,
                                 )
                                 .child(Icon::new(IconName::Sparkles).size(px(14.0)))
-                                .tooltip(self.tip("问 AI"))
-                                .on_click(cx.listener(move |this, _, window, cx| {
+                                .tooltip(self.tip(crate::i18n::media::PDF_ASK_AI.get()))
+                                .on_click(cx.listener(move |this, _, _window, cx| {
                                     if let Some(text) = this.extract_selected_text(sel_state)
                                         && !text.trim().is_empty()
                                     {
-                                        ask_ai(text, window, cx);
+                                        cx.emit(PdfEvent::AskAi { text });
                                     }
                                     this.text_sel = None;
                                     this.palette_open = false;
@@ -3354,7 +3126,7 @@ impl Render for PdfView {
                             );
                         }
 
-                        if let Some(send_canvas) = self.on_send_to_canvas.clone() {
+                        {
                             let canvas_rects = rects.clone();
                             let canvas_region = is_box.then_some(box_rect);
                             pill = pill.child(
@@ -3363,20 +3135,18 @@ impl Render for PdfView {
                                     false,
                                 )
                                 .child(Icon::new(IconName::LayoutGrid).size(px(14.0)))
-                                .tooltip(self.tip("添加到画布"))
-                                .on_click(cx.listener(move |this, _, window, cx| {
+                                .tooltip(self.tip(crate::i18n::media::PDF_SEND_TO_CANVAS.get()))
+                                .on_click(cx.listener(move |this, _, _window, cx| {
                                     let quote = this
                                         .extract_selected_text(sel_state)
                                         .unwrap_or_default();
-                                    send_canvas(
-                                        sel_state.page,
+                                    cx.emit(PdfEvent::SendToCanvas {
+                                        page: sel_state.page,
                                         quote,
                                         occurrence,
-                                        canvas_rects.clone(),
-                                        canvas_region,
-                                        window,
-                                        cx,
-                                    );
+                                        rects: canvas_rects.clone(),
+                                        region: canvas_region,
+                                    });
                                     this.text_sel = None;
                                     this.palette_open = false;
                                     cx.notify();
@@ -3450,7 +3220,6 @@ impl Render for PdfView {
                                         })),
                                 );
                             }
-                            let clear_handler = self.on_clear_highlight.clone();
                             let tray = div()
                                 .id(SharedString::from(format!("pdf-sel-palette-{i}")))
                                 .px(px(9.0))
@@ -3478,40 +3247,36 @@ impl Render for PdfView {
                                                 .line_height(px(14.0))
                                                 .font_weight(FontWeight::MEDIUM)
                                                 .text_color(style.header_muted)
-                                                .child("荧光笔"),
+                                                .child(crate::i18n::media::PDF_HIGHLIGHTER.get()),
                                         )
-                                        .when_some(clear_handler, |row, clear| {
-                                            row.child(
-                                                div()
-                                                    .id(SharedString::from(format!(
-                                                        "pdf-sel-clear-{i}"
-                                                    )))
-                                                    .px(px(4.0))
-                                                    .py(px(1.0))
-                                                    .rounded(px(4.0))
-                                                    .hover(move |s| s.bg(style.hover))
-                                                    .active(move |s| s.bg(style.pressed))
-                                                    .text_size(px(11.0))
-                                                    .line_height(px(14.0))
-                                                    .text_color(style.header_muted)
-                                                    .cursor_pointer()
-                                                    .child("清除")
-                                                    .on_click(cx.listener(
-                                                        move |this, _, window, cx| {
-                                                            this.text_sel = None;
-                                                            this.palette_open = false;
-                                                            clear(
-                                                                sel_state.page,
-                                                                erase_rects.clone(),
-                                                                erase_box,
-                                                                window,
-                                                                cx,
-                                                            );
-                                                            cx.notify();
-                                                        },
-                                                    )),
-                                            )
-                                        }),
+                                        .child(
+                                            div()
+                                                .id(SharedString::from(format!(
+                                                    "pdf-sel-clear-{i}"
+                                                )))
+                                                .px(px(4.0))
+                                                .py(px(1.0))
+                                                .rounded(px(4.0))
+                                                .hover(move |s| s.bg(style.hover))
+                                                .active(move |s| s.bg(style.pressed))
+                                                .text_size(px(11.0))
+                                                .line_height(px(14.0))
+                                                .text_color(style.header_muted)
+                                                .cursor_pointer()
+                                                .child(crate::i18n::media::PDF_CLEAR.get())
+                                                .on_click(cx.listener(
+                                                    move |this, _, _window, cx| {
+                                                        this.text_sel = None;
+                                                        this.palette_open = false;
+                                                        cx.emit(PdfEvent::ClearHighlights {
+                                                            page: sel_state.page,
+                                                            erase_rects: erase_rects.clone(),
+                                                            box_rect: erase_box,
+                                                        });
+                                                        cx.notify();
+                                                    },
+                                                )),
+                                        ),
                                 )
                                 .child(swatches_row);
                             stack = stack.child(tray);
@@ -3644,7 +3409,7 @@ impl Render for PdfView {
                             .size(px(22.0))
                             .rounded(px(5.0))
                             .on_click(cx.listener(|this, _, _window, cx| this.prev_page(cx)))
-                            .tooltip(self.tip("上一页 (PageUp)")),
+                            .tooltip(self.tip(crate::i18n::media::PDF_PREV_PAGE.get())),
                     )
                     .child(
                         div()
@@ -3671,33 +3436,27 @@ impl Render for PdfView {
                                 window.focus(&this.focus, cx);
                                 cx.notify();
                             }))
-                            .tooltip(self.tip("点击输入页码跳转 · 滚轮翻页 (Enter 确认，Esc 取消)")),
+                            .tooltip(self.tip(crate::i18n::media::PDF_PAGE_JUMP_TIP.get())),
                     )
                     .child(
                         self.icon_control("pdf-next", IconName::ChevronRight, false)
                             .size(px(22.0))
                             .rounded(px(5.0))
                             .on_click(cx.listener(|this, _, _window, cx| this.next_page(cx)))
-                            .tooltip(self.tip("下一页 (PageDown)")),
+                            .tooltip(self.tip(crate::i18n::media::PDF_NEXT_PAGE.get())),
                     )
                     .child({
                         let bookmarked = !self.dims.is_empty() && self.is_page_bookmarked(current);
                         self.icon_control("pdf-toggle-bookmark", IconName::Bookmark, bookmarked)
                             .size(px(22.0))
                             .rounded(px(5.0))
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                this.toggle_current_page_bookmark(window, cx)
+                            .on_click(cx.listener(|this, _, _window, cx| {
+                                this.toggle_current_page_bookmark(cx)
                             }))
                             .tooltip(self.tip(if bookmarked {
-                                if cfg!(target_os = "macos") {
-                                    "取消当前页书签 (⌘D)"
-                                } else {
-                                    "取消当前页书签 (Ctrl+D)"
-                                }
-                            } else if cfg!(target_os = "macos") {
-                                "收藏当前页书签 (⌘D)"
+                                crate::i18n::media::PDF_UNBOOKMARK_PAGE.get()
                             } else {
-                                "收藏当前页书签 (Ctrl+D)"
+                                crate::i18n::media::PDF_BOOKMARK_PAGE.get()
                             }))
                     }),
             )
@@ -3707,7 +3466,7 @@ impl Render for PdfView {
                     .size(px(22.0))
                     .rounded(px(5.0))
                     .on_click(cx.listener(|this, _, _window, cx| this.zoom_out(cx)))
-                    .tooltip(self.tip("缩小 (⌘−)")),
+                    .tooltip(self.tip(crate::i18n::media::PDF_ZOOM_OUT.get())),
             )
             .child(
                 div()
@@ -3727,7 +3486,7 @@ impl Render for PdfView {
                     })
                     .hover(move |s| s.bg(style.hover).text_color(style.header_fg))
                     .on_click(cx.listener(|this, _, _window, cx| this.fit_page(cx)))
-                    .tooltip(self.tip("适应页面"))
+                    .tooltip(self.tip(crate::i18n::media::PDF_FIT_PAGE.get()))
                     .child(format!("{zoom_percent}%")),
             )
             .child(
@@ -3735,11 +3494,7 @@ impl Render for PdfView {
                     .size(px(22.0))
                     .rounded(px(5.0))
                     .on_click(cx.listener(|this, _, _window, cx| this.zoom_in(cx)))
-                    .tooltip(self.tip(if cfg!(target_os = "macos") {
-                        "放大 (⌘+)"
-                    } else {
-                        "放大 (Ctrl+=)"
-                    })),
+                    .tooltip(self.tip(crate::i18n::media::PDF_ZOOM_IN.get())),
             )
             .child(capsule_sep())
             .child(
@@ -3763,7 +3518,7 @@ impl Render for PdfView {
                             .hover(move |s| s.bg(style.hover))
                             .on_click(cx.listener(|this, _, _window, cx| this.reset_zoom(cx)))
                     })
-                    .tooltip(self.tip("实际大小 100% (⌘0)"))
+                    .tooltip(self.tip(crate::i18n::media::PDF_ACTUAL_SIZE.get()))
                     .child("100%"),
             );
 
@@ -3790,7 +3545,7 @@ impl Render for PdfView {
                                 Some(TextSlot::Ready(pt)) => pt.hits_text(n),
                                 _ => true,
                             };
-                            this.box_drag = this.area_mode || _ev.modifiers.alt || !on_text;
+                            this.box_drag = _ev.modifiers.alt || !on_text;
                             window.focus(&this.focus, cx);
                             this.ensure_page_text(pg, cx);
                             let initial_caret = if !this.box_drag {
@@ -3881,7 +3636,7 @@ impl Render for PdfView {
                 }
                 // ⌘D / Ctrl+D: toggle bookmark on current page.
                 if secondary && !ev.keystroke.modifiers.alt && !ev.keystroke.modifiers.shift && key == "d" {
-                    this.toggle_current_page_bookmark(window, cx);
+                    this.toggle_current_page_bookmark(cx);
                     return;
                 }
                 {
@@ -3920,8 +3675,7 @@ impl Render for PdfView {
                     }
                     return;
                 }
-                if key == "escape" && (this.area_mode || this.text_sel.is_some() || this.sel_drag.is_some()) {
-                    this.area_mode = false;
+                if key == "escape" && (this.text_sel.is_some() || this.sel_drag.is_some()) {
                     this.text_sel = None;
                     this.sel_drag = None;
                     this.palette_open = false;
@@ -4030,7 +3784,6 @@ impl Render for PdfView {
                             cx.notify();
                             return;
                         }
-                        this.area_mode = false;
                         this.text_sel = Some(TextSelection {
                             page: drag.page,
                             start_pt: drag.start_pt,
@@ -4053,7 +3806,6 @@ impl Render for PdfView {
                         let dx = f32::from(drag.current_screen.x - drag.start_screen.x);
                         let dy = f32::from(drag.current_screen.y - drag.start_screen.y);
                         if dx.hypot(dy) >= 3.0 {
-                            this.area_mode = false;
                             this.text_sel = Some(TextSelection {
                                 page: drag.page,
                                 start_pt: drag.start_pt,
@@ -4135,13 +3887,13 @@ impl Render for PdfView {
                         self.icon_control("pdf-find-prev", IconName::ChevronLeft, false)
                             .size(px(22.0))
                             .on_click(cx.listener(|this, _, _w, cx| this.prev_match(cx)))
-                            .tooltip(self.tip("Previous match (⇧⏎ / ⌘⇧G)")),
+                            .tooltip(self.tip(crate::i18n::media::PDF_PREV_MATCH.get())),
                     )
                     .child(
                         self.icon_control("pdf-find-next", IconName::ChevronRight, false)
                             .size(px(22.0))
                             .on_click(cx.listener(|this, _, _w, cx| this.next_match(cx)))
-                            .tooltip(self.tip("Next match (⏎ / ⌘G)")),
+                            .tooltip(self.tip(crate::i18n::media::PDF_NEXT_MATCH.get())),
                     )
                     .child(
                         self.icon_control("pdf-find-close", IconName::Close, false)
@@ -4149,7 +3901,7 @@ impl Render for PdfView {
                             .on_click(
                                 cx.listener(|this, _, window, cx| this.close_search(window, cx)),
                             )
-                            .tooltip(self.tip("Close (Esc)")),
+                            .tooltip(self.tip(crate::i18n::media::PDF_CLOSE_FIND.get())),
                     ),
             ))
         } else {
@@ -4281,12 +4033,20 @@ impl Render for PdfView {
                     .flex_col()
                     .gap(px(8.0))
                     .children(show_top.then(|| {
-                        make_jump_btn("pdf-scroll-top", IconName::ChevronUp, "回到顶部 (Home)")
-                            .on_click(cx.listener(|this, _, _window, cx| this.go_to_page(0, cx)))
+                        make_jump_btn(
+                            "pdf-scroll-top",
+                            IconName::ChevronUp,
+                            crate::i18n::media::PDF_SCROLL_TOP.get(),
+                        )
+                        .on_click(cx.listener(|this, _, _window, cx| this.go_to_page(0, cx)))
                     }))
                     .children(show_bottom.then(|| {
-                        make_jump_btn("pdf-scroll-bottom", IconName::ChevronDown, "直达底部")
-                            .on_click(cx.listener(|this, _, _window, cx| this.scroll_to_bottom(cx)))
+                        make_jump_btn(
+                            "pdf-scroll-bottom",
+                            IconName::ChevronDown,
+                            crate::i18n::media::PDF_SCROLL_BOTTOM.get(),
+                        )
+                        .on_click(cx.listener(|this, _, _window, cx| this.scroll_to_bottom(cx)))
                     }))
             })
         };
@@ -4310,7 +4070,11 @@ impl Render for PdfView {
                             .px(px(16.0))
                             .text_color(style.header_muted)
                             .child(Icon::new(IconName::ListTree).size(px(22.0)).opacity(0.45))
-                            .child(div().text_size(px(12.0)).child("当前文档无目录"))
+                            .child(
+                                div()
+                                    .text_size(px(12.0))
+                                    .child(crate::i18n::media::PDF_NO_OUTLINE.get()),
+                            )
                             .into_any_element()
                     } else {
                         let tree = build_outline_tree(&self.outline);
@@ -4409,7 +4173,11 @@ impl Render for PdfView {
                             .px(px(16.0))
                             .text_color(style.header_muted)
                             .child(Icon::new(IconName::Bookmark).size(px(22.0)).opacity(0.45))
-                            .child(div().text_size(px(12.0)).child("暂无书签"))
+                            .child(
+                                div()
+                                    .text_size(px(12.0))
+                                    .child(crate::i18n::media::PDF_NO_BOOKMARKS.get()),
+                            )
                             .into_any_element()
                     } else {
                         let rows = bookmarked_pages
@@ -4521,7 +4289,7 @@ impl Render for PdfView {
                                 .text_size(px(13.5))
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .text_color(style.header_fg)
-                                .child("全部页面"),
+                                .child(crate::i18n::media::PDF_TAB_ALL_PAGES.get()),
                         ),
                 )
                 .child(
@@ -4537,21 +4305,21 @@ impl Render for PdfView {
                             "pdf-outline-view-thumbs",
                             IconName::LayoutGrid,
                             OutlineMode::Thumbnails,
-                            "全部页面",
+                            crate::i18n::media::PDF_TAB_ALL_PAGES.get(),
                             cx,
                         ))
                         .child(make_tab(
                             "pdf-outline-view-bookmarks",
                             IconName::Bookmark,
                             OutlineMode::Bookmarks,
-                            "书签",
+                            crate::i18n::media::PDF_TAB_BOOKMARKS.get(),
                             cx,
                         ))
                         .child(make_tab(
                             "pdf-outline-view-dir",
                             IconName::ListTree,
                             OutlineMode::Directory,
-                            "文档大纲",
+                            crate::i18n::media::PDF_TAB_OUTLINE.get(),
                             cx,
                         ))
                         .child(indicator_layer),
@@ -4704,12 +4472,8 @@ impl Render for PdfView {
 }
 
 /// The terminal-failure pane: the file name stays in the tab; the pane says
-/// why the viewer is empty (instead of an eternal "Loading PDF…").
-fn load_failed(
-    style: PdfStyle,
-    err: SharedString,
-    open_external: Option<OpenExternalFn>,
-) -> impl IntoElement {
+/// why the viewer is empty (instead of an eternal loading indicator).
+fn load_failed(style: PdfStyle, err: SharedString) -> impl IntoElement {
     div()
         .size_full()
         .flex()
@@ -4721,7 +4485,7 @@ fn load_failed(
         .child(
             div()
                 .text_color(style.placeholder_fg)
-                .child("This PDF couldn’t be opened"),
+                .child(crate::i18n::media::PDF_OPEN_FAILED.get()),
         )
         .child(
             div()
@@ -4730,24 +4494,6 @@ fn load_failed(
                 .max_w(px(520.))
                 .child(err),
         )
-        // Graceful hand-off: the file may still open fine in the OS viewer
-        // (unsupported encryption handler, exotic features).
-        .children(open_external.map(|handler| {
-            div()
-                .id("pdf-open-external")
-                .mt(px(8.))
-                .px(px(10.))
-                .py(px(4.))
-                .rounded(px(5.))
-                .border_1()
-                .border_color(style.border)
-                .text_size(px(12.))
-                .text_color(style.header_fg)
-                .cursor_pointer()
-                .hover(|s| s.bg(style.placeholder_bg))
-                .child("Open in system viewer")
-                .on_click(move |_, window, cx| handler(window, cx))
-        }))
 }
 
 fn loading(style: PdfStyle) -> impl IntoElement {
@@ -4757,7 +4503,11 @@ fn loading(style: PdfStyle) -> impl IntoElement {
         .items_center()
         .justify_center()
         .bg(style.bg)
-        .child(div().text_color(style.placeholder_fg).child("Loading PDF…"))
+        .child(
+            div()
+                .text_color(style.placeholder_fg)
+                .child(crate::i18n::media::PDF_LOADING.get()),
+        )
 }
 
 /// A minimal themed tooltip view — gpui's `.tooltip()` takes any view, and we don't

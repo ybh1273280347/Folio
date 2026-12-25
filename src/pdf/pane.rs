@@ -12,8 +12,8 @@ use gpui_kit::base::{HandleEdge, StyledExt, resize_handle, text::MarkdownExtensi
 use gpui_kit::component::input::{InputEvent, TextareaState};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
-use super::{Highlight, NormRect, PdfStyle, PdfView};
-use std::{path::PathBuf, rc::Rc};
+use super::{Highlight, NormRect, PdfEvent, PdfView};
+use std::path::PathBuf;
 
 pub enum PdfPaneEvent {
     AskAi { path: PathBuf, text: String },
@@ -42,6 +42,7 @@ impl Render for PdfAnnotationsResizeDrag {
 pub struct PdfPane {
     path: PathBuf,
     view: Option<Entity<PdfView>>,
+    view_subscription: Option<Subscription>,
     visible: bool,
     annotations: Vec<AnnotationItem>,
     bookmarks: std::collections::BTreeSet<usize>,
@@ -183,6 +184,7 @@ impl PdfPane {
         let mut this = Self {
             path,
             view: None,
+            view_subscription: None,
             visible: true,
             annotations,
             bookmarks,
@@ -205,7 +207,7 @@ impl PdfPane {
             md_extensions,
             _subscriptions: vec![sub, drawer_sub, math_sub],
         };
-        this.view = Some(this.open_view(window, cx));
+        this.mount_view(window, cx);
         this
     }
 
@@ -308,227 +310,163 @@ impl PdfPane {
         view.update(cx, |v, cx| v.set_highlights(highlights, cx));
     }
 
-    fn open_view(&self, window: &mut Window, cx: &mut Context<Self>) -> Entity<PdfView> {
-        let style = Rc::new(|| {
-            let p = crate::theme::palette();
-            PdfStyle {
-                bg: gpui_kit::rgb(p.background).into(),
-                canvas_bg: p.island_canvas().into(),
-                border: p.subtle_border().into(),
-                divider: p.subtle_divider().into(),
-                placeholder_bg: gpui_kit::rgb(p.surface).into(),
-                placeholder_fg: gpui_kit::rgb(p.muted).into(),
-                header_fg: gpui_kit::rgb(p.text).into(),
-                header_muted: gpui_kit::rgb(p.muted).into(),
-                surface: p.elevated_surface().into(),
-                card_border: p.card_border().into(),
-                hover: gpui_kit::rgb(p.hover).into(),
-                pressed: gpui_kit::rgb(p.pressed).into(),
-                accent: gpui_kit::rgb(p.accent).into(),
-                is_dark: p.is_dark(),
-            }
-        });
+    fn mount_view(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let path = self.path.clone();
-        let view = cx.new(|cx| PdfView::new(path, style, Rc::new(|| 1.), window, cx));
+        let view = cx.new(|cx| PdfView::new(path, window, cx));
         let palette: Vec<(SharedString, Hsla)> = HIGHLIGHT_COLORS
             .iter()
             .map(|(id, _label, hex)| (SharedString::from(*id), gpui_kit::rgb(*hex).into()))
             .collect();
-        let weak = cx.entity().downgrade();
-        let weak_click = weak.clone();
-        let weak_translate = weak.clone();
-        let weak_ask_ai = weak.clone();
-        let weak_clear = weak.clone();
-        let weak_canvas = weak.clone();
-        let weak_canvas_badge = weak.clone();
-        let weak_bookmark = weak.clone();
         let pending_jump = self.pending_jump_page;
         let highlights = self.build_highlights();
         let bookmarks: Vec<usize> = self.bookmarks.iter().copied().collect();
         view.update(cx, |v, cx| {
             v.set_highlight_palette(palette, cx);
-            v.set_on_create_annotation(Rc::new(
-                move |page, quote, occurrence, rects, region, color, open_comment, window, cx| {
-                    let weak = weak.clone();
-                    let color = color.to_string();
-                    // Keep the action's window position across the deferred pane update.
-                    let comment_anchor = open_comment.then(|| window.mouse_position());
-                    window.defer(cx, move |window, cx| {
-                        if let Some(pane) = weak.upgrade() {
-                            pane.update(cx, |this, cx| {
-                                this.on_pdf_create_annotation(
-                                    page,
-                                    quote,
-                                    occurrence,
-                                    rects,
-                                    region,
-                                    color,
-                                    comment_anchor,
-                                    window,
-                                    cx,
-                                );
-                            });
-                        }
-                    });
-                },
-            ));
-            v.set_on_highlight(Rc::new(move |id, _double_click, window, cx| {
-                let weak_click = weak_click.clone();
-                let anchor = window.mouse_position();
-                window.defer(cx, move |window, cx| {
-                    if let Some(pane) = weak_click.upgrade() {
-                        pane.update(cx, |this, cx| {
-                            this.selected_annotation_id = Some(id);
-                            this.new_note = None;
-                            // Match Markdown: clicking a note opens the editor directly;
-                            // clicking a pure highlight opens the lightweight highlight card.
-                            if this.annotations.iter().any(|item| item.id == id && item.has_note()) {
-                                this.open_annotation_card(id, anchor, window, cx);
-                            } else {
-                                this.active_annotation = Some((id, anchor));
-                                this.editing_note = false;
-                                this.editing_drawer_annotation_id = None;
-                                this.annotation_list_focus.focus(window, cx);
-                                cx.notify();
-                            }
-                            this.sync_highlights(cx);
-                        });
-                    }
-                });
-            }));
-            v.set_on_translate(Rc::new(move |text, window, cx| {
-                let weak_translate = weak_translate.clone();
-                let anchor = window.mouse_position();
-                window.defer(cx, move |_, cx| {
-                    if let Some(pane) = weak_translate.upgrade() {
-                        pane.update(cx, |pane, cx| {
-                            crate::translate::TranslatePopover::open_and_translate(
-                                pane,
-                                text,
-                                Some(anchor),
-                                cx,
-                                |this| &mut this.translate,
-                            );
-                        });
-                    }
-                });
-            }));
-            v.set_on_ask_ai(Rc::new(move |text, window, cx| {
-                let weak_ask_ai = weak_ask_ai.clone();
-                window.defer(cx, move |_, cx| {
-                    if let Some(pane) = weak_ask_ai.upgrade() {
-                        pane.update(cx, |pane, cx| {
-                            let path = pane.path.clone();
-                            cx.emit(PdfPaneEvent::AskAi { path, text });
-                        });
-                    }
-                });
-            }));
-            v.set_on_clear_highlight(Rc::new(move |page, erase_rects, box_rect, window, cx| {
-                let weak_clear = weak_clear.clone();
-                window.defer(cx, move |_, cx| {
-                    if let Some(pane) = weak_clear.upgrade() {
-                        pane.update(cx, |pane, cx| {
-                            pane.clear_highlights_in_range(page, erase_rects, box_rect, cx);
-                        });
-                    }
-                });
-            }));
-            v.set_on_canvas_badge(Rc::new(move |id, window, cx| {
-                let weak_canvas_badge = weak_canvas_badge.clone();
-                window.defer(cx, move |_, cx| {
-                    if let Some(pane) = weak_canvas_badge.upgrade() {
-                        pane.update(cx, |pane, cx| {
-                            let key = format!("pdf_ann:{id}");
-                            if let Some(link) = pane.canvas_backlinks.iter().find(|link| link.anchor_ref == key) {
-                                cx.emit(PdfPaneEvent::OpenCanvasBacklink(link.clone()));
-                            }
-                        });
-                    }
-                });
-            }));
-            v.set_on_send_to_canvas(Rc::new(move |page, quote, occurrence, rects, region, window, cx| {
-                let weak_canvas = weak_canvas.clone();
-                window.defer(cx, move |_, cx| {
-                    if let Some(pane) = weak_canvas.upgrade() {
-                        pane.update(cx, |pane, cx| {
-                            let to_annotation_rect = |r: NormRect| AnnotationRect {
-                                x: r.x, y: r.y, w: r.w, h: r.h,
-                            };
-                            let mut mark = AnnotationItem {
-                                id: 0,
-                                file: String::new(),
-                                page,
-                                quote: quote.clone(),
-                                occurrence,
-                                color: "yellow".to_owned(),
-                                comment: String::new(),
-                                is_note: false,
-                                pinned: false,
-                                region: region.map(to_annotation_rect),
-                                rects: rects.into_iter().map(to_annotation_rect).collect(),
-                            };
-                            let mapped = mark.region.map_or_else(|| mark.rects.clone(), |r| vec![r]);
-                            // PDF marks identify text by its occurrence on the page and boxes by geometry.
-                            let annotation_id = if let Some(index) =
-                                annotations::pdf_mark_index(&pane.annotations, &mark)
-                            {
-                                pane.annotations[index].id
-                            } else {
-                                let mut id = 0;
-                                if !pane.save_marks(
-                                    |items| {
-                                        if let Some(index) = annotations::pdf_mark_index(items, &mark) {
-                                            id = items[index].id;
-                                        } else {
-                                            id = annotations::new_pdf_mark_id();
-                                            mark.id = id;
-                                            items.push(mark);
-                                        }
-                                        Ok(())
-                                    },
-                                    cx,
-                                ) {
-                                    return;
-                                }
-                                id
-                            };
-                            cx.emit(PdfPaneEvent::SendToCanvas {
-                                path: pane.path.clone(),
-                                annotation_id,
-                                page_1based: page + 1,
-                                quote,
-                                rects: mapped,
-                            });
-                        });
-                    }
-                });
-            }));
             v.set_highlights(highlights, cx);
             v.set_bookmarks(bookmarks, cx);
-            v.set_on_toggle_bookmark(Rc::new(move |page, bookmarked, window, cx| {
-                let weak = weak_bookmark.clone();
-                window.defer(cx, move |_window, cx| {
-                    if let Some(pane) = weak.upgrade() {
-                        pane.update(cx, |this, _cx| {
-                            if bookmarked {
-                                this.bookmarks.insert(page);
-                            } else {
-                                this.bookmarks.remove(&page);
-                            }
-                            let pages: Vec<usize> = this.bookmarks.iter().copied().collect();
-                            if let Err(err) = annotations::save_pdf_bookmarks(&this.path, &pages) {
-                                eprintln!("PDF bookmarks save failed: {err}");
-                            }
-                        });
-                    }
-                });
-            }));
             if let Some(page) = pending_jump {
                 v.flash_to_page(page, cx);
             }
         });
-        view
+        self.view_subscription = Some(cx.subscribe_in(
+            &view,
+            window,
+            |this, _, event: &PdfEvent, window, cx| this.handle_pdf_event(event, window, cx),
+        ));
+        self.view = Some(view);
+    }
+
+    fn handle_pdf_event(&mut self, event: &PdfEvent, window: &mut Window, cx: &mut Context<Self>) {
+        match event {
+            PdfEvent::LockChanged | PdfEvent::LoadFailed => {}
+            PdfEvent::CreateAnnotation {
+                page,
+                quote,
+                occurrence,
+                rects,
+                region,
+                color,
+                comment_anchor,
+            } => {
+                self.on_pdf_create_annotation(
+                    *page,
+                    quote.clone(),
+                    *occurrence,
+                    rects.clone(),
+                    *region,
+                    color.to_string(),
+                    *comment_anchor,
+                    window,
+                    cx,
+                );
+            }
+            PdfEvent::HighlightClicked { id, anchor, .. } => {
+                let id = *id;
+                let anchor = *anchor;
+                self.selected_annotation_id = Some(id);
+                self.new_note = None;
+                // Match Markdown: clicking a note opens the editor directly;
+                // clicking a pure highlight opens the lightweight highlight card.
+                if self.annotations.iter().any(|item| item.id == id && item.has_note()) {
+                    self.open_annotation_card(id, anchor, window, cx);
+                } else {
+                    self.active_annotation = Some((id, anchor));
+                    self.editing_note = false;
+                    self.editing_drawer_annotation_id = None;
+                    self.annotation_list_focus.focus(window, cx);
+                    cx.notify();
+                }
+                self.sync_highlights(cx);
+            }
+            PdfEvent::TranslateSelection { text, anchor } => {
+                crate::translate::TranslatePopover::open_and_translate(
+                    self,
+                    text.clone(),
+                    Some(*anchor),
+                    cx,
+                    |this| &mut this.translate,
+                );
+            }
+            PdfEvent::AskAi { text } => {
+                cx.emit(PdfPaneEvent::AskAi {
+                    path: self.path.clone(),
+                    text: text.clone(),
+                });
+            }
+            PdfEvent::ClearHighlights { page, erase_rects, box_rect } => {
+                self.clear_highlights_in_range(*page, erase_rects.clone(), *box_rect, cx);
+            }
+            PdfEvent::CanvasBadgeClicked { id } => {
+                let key = format!("pdf_ann:{id}");
+                if let Some(link) = self.canvas_backlinks.iter().find(|link| link.anchor_ref == key) {
+                    cx.emit(PdfPaneEvent::OpenCanvasBacklink(link.clone()));
+                }
+            }
+            PdfEvent::SendToCanvas { page, quote, occurrence, rects, region } => {
+                let to_annotation_rect = |r: NormRect| AnnotationRect {
+                    x: r.x,
+                    y: r.y,
+                    w: r.w,
+                    h: r.h,
+                };
+                let mut mark = AnnotationItem {
+                    id: 0,
+                    file: String::new(),
+                    page: *page,
+                    quote: quote.clone(),
+                    occurrence: *occurrence,
+                    color: "yellow".to_owned(),
+                    comment: String::new(),
+                    is_note: false,
+                    pinned: false,
+                    region: region.map(to_annotation_rect),
+                    rects: rects.iter().copied().map(to_annotation_rect).collect(),
+                };
+                let mapped = mark.region.map_or_else(|| mark.rects.clone(), |r| vec![r]);
+                // PDF marks identify text by its occurrence on the page and boxes by geometry.
+                let annotation_id = if let Some(index) =
+                    annotations::pdf_mark_index(&self.annotations, &mark)
+                {
+                    self.annotations[index].id
+                } else {
+                    let mut id = 0;
+                    if !self.save_marks(
+                        |items| {
+                            if let Some(index) = annotations::pdf_mark_index(items, &mark) {
+                                id = items[index].id;
+                            } else {
+                                id = annotations::new_pdf_mark_id();
+                                mark.id = id;
+                                items.push(mark);
+                            }
+                            Ok(())
+                        },
+                        cx,
+                    ) {
+                        return;
+                    }
+                    id
+                };
+                cx.emit(PdfPaneEvent::SendToCanvas {
+                    path: self.path.clone(),
+                    annotation_id,
+                    page_1based: *page + 1,
+                    quote: quote.clone(),
+                    rects: mapped,
+                });
+            }
+            PdfEvent::BookmarkToggled { page, bookmarked } => {
+                if *bookmarked {
+                    self.bookmarks.insert(*page);
+                } else {
+                    self.bookmarks.remove(page);
+                }
+                let pages: Vec<usize> = self.bookmarks.iter().copied().collect();
+                if let Err(err) = annotations::save_pdf_bookmarks(&self.path, &pages) {
+                    eprintln!("PDF bookmarks save failed: {err}");
+                }
+            }
+        }
     }
 
     fn on_pdf_create_annotation(
@@ -843,12 +781,13 @@ impl PdfPane {
         self.visible = visible;
         if visible {
             self.annotations = annotations::load_annotations(&self.path);
-            self.view = Some(self.open_view(window, cx));
+            self.mount_view(window, cx);
         } else {
             self.active_annotation = None;
             self.new_note = None;
             self.editing_drawer_annotation_id = None;
             self.translate.dismiss();
+            self.view_subscription = None;
             if let Some(view) = self.view.take() {
                 view.update(cx, |view, cx| view.release(window, cx));
             }
@@ -856,6 +795,7 @@ impl PdfPane {
     }
 
     pub fn release(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.view_subscription = None;
         if let Some(view) = self.view.take() {
             view.update(cx, |view, cx| view.release(window, cx));
         }
@@ -868,6 +808,9 @@ impl PdfPane {
         self.drawer_comment_input.update(cx, |input, cx| {
             input.set_placeholder(crate::i18n::media::PDF_ANN_PLACEHOLDER.get(), window, cx);
         });
+        if let Some(view) = &self.view {
+            view.update(cx, |view, cx| view.refresh_locale(window, cx));
+        }
     }
 
     fn render_active_annotation_popover(
