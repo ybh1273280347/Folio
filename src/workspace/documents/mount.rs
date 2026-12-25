@@ -1,0 +1,1000 @@
+//! Document pane mounting, event subscriptions, standalone prep, drag-drop opening, and teardown.
+
+use super::*;
+
+impl Workspace {
+    pub(super) fn html_root_dir(&self, full: &Path) -> PathBuf {
+        self.projects.directory()
+            .map(Project::root_path)
+            .unwrap_or_else(|| {
+                full.parent()
+                    .map(Path::to_path_buf)
+                    .unwrap_or_else(|| PathBuf::from("."))
+            })
+    }
+
+    pub(super) fn add_html_pane(
+        &mut self,
+        key: PaneKey,
+        file_path: PathBuf,
+        root_dir: PathBuf,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let is_reading = key.role == PaneRole::Reading;
+        let pane = cx.new(|cx| HtmlPane::new(file_path, root_dir, is_reading, cx));
+        let close_key = key.path.clone();
+        cx.subscribe_in(
+            &pane,
+            window,
+            move |app, pane, event: &HtmlPaneEvent, window, cx| match event {
+                HtmlPaneEvent::Close => {
+                    if app.documents.html_panes.get(&PaneKey::reading(&close_key)) == Some(pane) {
+                        app.close_reading_pane(&close_key, window, cx);
+                    } else {
+                        app.close_tab(&close_key, window, cx);
+                    }
+                }
+                HtmlPaneEvent::OpenExternal(url) => {
+                    cx.open_url(url);
+                }
+            },
+        )
+        .detach();
+        self.documents.html_panes.insert(key, pane);
+    }
+
+    pub(super) fn release_html_pane(&mut self, key: &PaneKey, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(pane) = self.documents.html_panes.remove(key) {
+            pane.update(cx, |pane, cx| pane.release(window, cx));
+        }
+    }
+
+    pub(in crate::workspace) fn release_all_html_panes(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        for (_, pane) in std::mem::take(&mut self.documents.html_panes) {
+            pane.update(cx, |pane, cx| pane.release(window, cx));
+        }
+    }
+
+    pub(super) fn add_drawio_pane(
+        &mut self,
+        key: PaneKey,
+        file_path: PathBuf,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let is_reading = key.role == PaneRole::Reading;
+        let pane = cx.new(|cx| DrawioPane::new(file_path, is_reading, cx));
+        let close_key = key.path.clone();
+        cx.subscribe_in(
+            &pane,
+            window,
+            move |app, pane, event: &DrawioPaneEvent, window, cx| match event {
+                DrawioPaneEvent::Close => {
+                    if app.documents.drawio_panes.get(&PaneKey::reading(&close_key)) == Some(pane) {
+                        app.close_reading_pane(&close_key, window, cx);
+                    } else {
+                        app.close_tab(&close_key, window, cx);
+                    }
+                }
+                DrawioPaneEvent::OpenExternal(url) => cx.open_url(url),
+                DrawioPaneEvent::Notice(message) => app.report(message.clone(), cx),
+                DrawioPaneEvent::Error(message) => app.report(message.clone(), cx),
+                DrawioPaneEvent::ToolResult { request_id, result } => {
+                    app.drawio_tool_result(request_id, result.clone(), cx)
+                }
+            },
+        )
+        .detach();
+        self.documents.drawio_panes.insert(key, pane);
+    }
+
+    pub(super) fn release_drawio_pane(&mut self, key: &PaneKey, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(pane) = self.documents.drawio_panes.remove(key) {
+            pane.update(cx, |pane, cx| pane.release(window, cx));
+        }
+    }
+
+    pub(in crate::workspace) fn release_all_drawio_panes(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        for (_, pane) in std::mem::take(&mut self.documents.drawio_panes) {
+            pane.update(cx, |pane, cx| pane.release(window, cx));
+        }
+    }
+
+    pub(super) fn release_pdf_pane(&mut self, key: &PaneKey, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(pane) = self.documents.pdf_panes.remove(key) {
+            pane.update(cx, |pane, cx| pane.release(window, cx));
+        }
+    }
+
+    pub(in crate::workspace) fn release_all_pdf_panes(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        for (_, pane) in std::mem::take(&mut self.documents.pdf_panes) {
+            pane.update(cx, |pane, cx| pane.release(window, cx));
+        }
+    }
+
+    pub(in crate::workspace) fn new_pdf_pane(
+        &self,
+        path: PathBuf,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Entity<PdfPane> {
+        let pane = cx.new(|cx| PdfPane::new(path, self.math.clone(), window, cx));
+        cx.subscribe_in(&pane, window, |app, _, event: &PdfPaneEvent, window, cx| match event {
+            PdfPaneEvent::AskAi { path, text } => {
+                let source = path
+                    .file_name()
+                    .map(|n| n.to_string_lossy().into_owned())
+                    .unwrap_or_else(|| "PDF".to_owned());
+                app.open_ai_with_selection(source, Some(path.clone()), text.clone(), window, cx);
+            }
+            PdfPaneEvent::SendToCanvas {
+                path,
+                annotation_id,
+                page_1based,
+                quote,
+                rects,
+            } => {
+                app.send_pdf_annotation_to_canvas(
+                    path,
+                    *annotation_id,
+                    *page_1based,
+                    quote.clone(),
+                    rects,
+                    window,
+                    cx,
+                );
+            }
+            PdfPaneEvent::OpenCanvasBacklink(link) => {
+                app.open_canvas_backlink(link, window, cx);
+            }
+            PdfPaneEvent::MarksSaved { path, items } => {
+                app.sync_document_annotations(path, items, cx);
+                app.schedule_rag_sync();
+            }
+            PdfPaneEvent::SaveFailed(error) => app.report(error, cx),
+        })
+        .detach();
+        pane
+    }
+
+    pub(in crate::workspace) fn document_path(&self, key: &str) -> PathBuf {
+        self.projects.directory()
+            .map(|project| project.root_path().join(key))
+            .unwrap_or_else(|| PathBuf::from(key))
+    }
+
+    pub(in crate::workspace) fn ask_ai_active(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let (path, role) = self.documents.focused_reading_document()
+            .map(|path| (path, PaneRole::Reading))
+            .unwrap_or((&self.documents.active, PaneRole::Tab));
+        if path.is_empty() {
+            return;
+        }
+        let full = self.document_path(path);
+        let source = full
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_else(|| crate::i18n::workspace::SOURCE_LABEL.get().to_owned());
+        let text = if let Some(md_pane) = self.documents.markdown_panes.get(&PaneKey::new(path, role)) {
+            md_pane.read(cx).selected_text_for_ai(cx)
+        } else {
+            let editor = match role {
+                PaneRole::Tab => self.documents.open.get(path).map(|document| &document.editor),
+                PaneRole::Reading => self.documents.reading_editors.get(path).map(|(editor, _)| editor),
+            };
+            editor.map(|editor| editor.read(cx).selected_text().to_string()).unwrap_or_default()
+        };
+        self.open_ai_with_selection(source, Some(full), text, window, cx);
+    }
+
+    pub(super) fn release_document_pane(&mut self, key: &PaneKey, window: &mut Window, cx: &mut Context<Self>) {
+        self.release_pdf_pane(key, window, cx);
+        self.release_html_pane(key, window, cx);
+        self.release_drawio_pane(key, window, cx);
+        if let Some(pane) = self.documents.image_panes.remove(key) {
+            pane.update(cx, |pane, cx| pane.release(window, cx));
+        }
+        if let Some(pane) = self.documents.markdown_panes.remove(key) {
+            pane.update(cx, |pane, cx| pane.release(window, cx));
+        }
+        self.documents.canvas_panes.remove(key);
+        self.documents.base_panes.remove(key);
+        if key.role == PaneRole::Reading {
+            self.documents.reading_editors.remove(&key.path);
+        }
+    }
+
+    /// The file tree calls this only after moving the file to trash succeeds.
+    pub(in crate::workspace) fn detach_removed_document(&mut self, path: &str, window: &mut Window, cx: &mut Context<Self>) {
+        self.documents.open.remove(path);
+        for role in [PaneRole::Tab, PaneRole::Reading] {
+            self.release_document_pane(&PaneKey::new(path, role), window, cx);
+        }
+        self.documents.reading_panes.retain(|pane| pane != path);
+        self.documents.reading_pane_initial_widths.remove(path);
+        self.documents.tabs.retain(|tab| tab != path);
+        self.documents.recent_tabs.retain(|tab| tab != path);
+        self.documents.tab_reorder.clear_for_path(path);
+        self.documents.canvas_changed.remove(path);
+        self.documents.base_changed.remove(path);
+        self.documents.clear_reading_focus_for(path);
+        if files::is_canvas(path) {
+            self.refresh_active_canvas_backlinks();
+            self.push_canvas_backlinks_to_open_panes(cx);
+        }
+        self.mark_database_dirty(cx);
+    }
+
+    pub(in crate::workspace) fn invalidate_document_tree(&mut self) {
+        self.documents.document_watch.invalidate_tree();
+    }
+
+    pub(in crate::workspace) fn refresh_all_files(&mut self, window: &mut Window, cx: &mut Context<Self>) -> io::Result<()> {
+        // Manual refresh reconciles all drafts, regardless of watcher event filtering.
+        self.documents.document_watch.invalidate_tree();
+        self.documents.document_watch.changed_at = None;
+        self.refresh_files(window, cx)
+    }
+
+    pub(in crate::workspace) fn clear_open_documents(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.tab_more_open = false;
+        self.tab_selection.reset();
+        self.documents.tab_reorder.reset();
+        self.documents.tab_reorder.anchors.borrow_mut().clear();
+        self.release_all_pdf_panes(window, cx);
+        self.release_all_html_panes(window, cx);
+        self.release_all_drawio_panes(window, cx);
+        for (_, pane) in std::mem::take(&mut self.documents.image_panes) {
+            pane.update(cx, |pane, cx| pane.release(window, cx));
+        }
+        self.documents.open.clear();
+        self.documents.reading_editors.clear();
+        self.documents.tabs.clear();
+        self.documents.recent_tabs.clear();
+        self.documents.active.clear();
+        self.documents.reading_panes.clear();
+        self.documents.reading_pane_initial_widths.clear();
+        for (_, pane) in std::mem::take(&mut self.documents.markdown_panes) {
+            pane.update(cx, |pane, cx| pane.release(window, cx));
+        }
+        self.documents.canvas_panes.clear();
+        self.documents.base_panes.clear();
+        self.documents.clear_reading_focus();
+        self.documents.canvas_changed.clear();
+        self.documents.base_changed.clear();
+    }
+
+    pub(in crate::workspace) fn prepare_standalone_file(&mut self, path: &Path) -> io::Result<ProjectFile> {
+        let full = dunce::canonicalize(path)?;
+        if !full.is_file() || !files::is_relevant(&full) {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                crate::i18n::workspace::ERR_SELECT_SUPPORTED_LOCAL_FILE.get(),
+            ));
+        }
+        self.watch_standalone_parent(full.parent().expect("canonical file has a parent"))?;
+        let key = full.to_string_lossy().into_owned();
+        Ok(ProjectFile {
+            kind: FileKind::for_open_path(&full),
+            path: key,
+        })
+    }
+
+    pub(in crate::workspace) fn watch_standalone_parent(&mut self, parent: &Path) -> io::Result<()> {
+        if self.documents.document_watch.transport.is_none() {
+            self.documents.document_watch = DocumentWatch::new(None)?;
+        }
+        if !self.documents.document_watch.parents.contains(parent) {
+            self.documents.document_watch.transport
+                .as_mut()
+                .expect("independent files have a watcher")
+                .0
+                .watch(parent, RecursiveMode::NonRecursive)
+                .map_err(io::Error::other)?;
+            self.documents.document_watch.parents.insert(parent.to_owned());
+        }
+        Ok(())
+    }
+
+    pub(in crate::workspace) fn open_standalone_file(
+        &mut self,
+        path: &Path,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> io::Result<()> {
+        let file = self.prepare_standalone_file(path)?;
+        self.open_file(&file, window, cx)
+    }
+
+    pub(super) fn resolve_dropped_files(
+        &mut self,
+        dragged: &crate::terminal::DraggedPaths,
+        split_only: bool,
+        cx: &mut Context<Self>,
+    ) -> Vec<ProjectFile> {
+        // A mixed selection contributes only supported files to the reading panes.
+        let paths = dragged.0.iter().filter(|path| {
+            !split_only || files::is_relevant(path)
+        });
+        if let Some(source_project) = dragged.1.as_deref() {
+            let Some(project) = self.projects.directory() else {
+                self.report(crate::i18n::workspace::ERR_SOURCE_PROJECT_CHANGED.get(), cx);
+                return Vec::new();
+            };
+            if project.id != source_project {
+                self.report(crate::i18n::workspace::ERR_SOURCE_PROJECT_CHANGED.get(), cx);
+                return Vec::new();
+            }
+            let root = project.root_path();
+            let mut resolved = Vec::new();
+            for path in paths {
+                // Tree drags construct paths by joining the same project root to the file key.
+                let Ok(relative) = path.strip_prefix(&root) else {
+                    self.report(crate::i18n::workspace::ERR_SOURCE_NOT_IN_PROJECT.get(), cx);
+                    continue;
+                };
+                if !path.is_file() {
+                    self.report(crate::i18n::workspace::err_file_not_found(path), cx);
+                    continue;
+                }
+                resolved.push(ProjectFile {
+                    kind: FileKind::for_open_path(path),
+                    path: relative.to_string_lossy().replace('\\', "/"),
+                });
+            }
+            return resolved;
+        }
+        let mut resolved = Vec::new();
+        for path in paths {
+            match self.prepare_standalone_file(path) {
+                Ok(file) => resolved.push(file),
+                Err(error) => self.report(error, cx),
+            }
+        }
+        resolved
+    }
+
+    pub(in crate::workspace) fn drop_files_to_main_tab(
+        &mut self,
+        dragged: &crate::terminal::DraggedPaths,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let files = self.resolve_dropped_files(dragged, false, cx);
+        for file in &files {
+            if let Err(error) = self.open_file(file, window, cx) {
+                self.report(error, cx);
+            }
+        }
+    }
+
+    pub(in crate::workspace) fn drop_files_to_split_pane(
+        &mut self,
+        dragged: &crate::terminal::DraggedPaths,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.zen_mode {
+            self.drop_files_to_main_tab(dragged, window, cx);
+            return;
+        }
+        let files = self.resolve_dropped_files(dragged, true, cx);
+        for file in &files {
+            self.open_reading_pane(file, window, cx);
+        }
+    }
+
+    pub(super) fn subscribe_editor(
+        &mut self,
+        path: String,
+        role: PaneRole,
+        editor: &Entity<EditorState>,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> Subscription {
+        cx.subscribe_in(editor, window, move |app, state, event: &InputEvent, window, cx| {
+            match event {
+                InputEvent::Focus => {
+                    app.documents.focused_markdown = None;
+                    app.documents.focused_reading_editor = (role == PaneRole::Reading).then(|| path.clone());
+                }
+                InputEvent::Change => {
+                    let text = state.read(cx).text();
+                    if text == app.documents.open[&path].buffer.text() {
+                        return;
+                    }
+                    app.edit_document(&path, text.to_string(), cx);
+                    let document = &app.documents.open[&path];
+                    let peer = match role {
+                        PaneRole::Tab => app.documents.reading_editors.get(&path).map(|(editor, _)| editor),
+                        PaneRole::Reading => Some(&document.editor),
+                    };
+                    // Publish to the peer before the next input event. set_value is silent.
+                    if let Some(peer) = peer {
+                        peer.update(cx, |editor, cx| editor.set_value(document.buffer.text(), window, cx));
+                    }
+                    cx.notify();
+                }
+                _ => {}
+            }
+        })
+    }
+    pub(in crate::workspace) fn open_file(
+        &mut self,
+        file: &ProjectFile,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> io::Result<()> {
+        self.open_file_with_focus(file, true, window, cx)
+    }
+
+    pub(in crate::workspace) fn open_file_with_focus(
+        &mut self,
+        file: &ProjectFile,
+        focus_editor: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> io::Result<()> {
+        self.tree.cancel_pending_selection(cx);
+        self.trash.dismiss();
+        self.graph.dismiss();
+        self.database.dismiss();
+        self.documents.clear_reading_focus();
+        let tab = PaneKey::tab(&file.path);
+        self.mount_document_pane(&tab, window, cx)?;
+        if !self.documents.tabs.contains(&file.path) {
+            self.documents.tabs.push(file.path.clone());
+        }
+        self.documents.active = file.path.clone();
+        self.documents.touch_recent_tab(&file.path);
+        self.sync_graph_active_document(&file.path, cx);
+        if self.projects.directory().is_none() {
+            self.mark_graph_dirty(cx);
+            self.mark_database_dirty(cx);
+        }
+        self.refresh_active_backlinks(cx);
+        if focus_editor {
+            if let Some(pane) = self.documents.markdown_panes.get(&tab) {
+                pane.update(cx, |pane, cx| pane.focus(window, cx));
+            } else if let Some(pane) = self.documents.canvas_panes.get(&tab) {
+                pane.update(cx, |pane, cx| pane.focus(window, cx));
+            } else if let Some(pane) = self.documents.base_panes.get(&tab) {
+                pane.update(cx, |pane, cx| pane.focus(window, cx));
+            } else if let Some(document) = self.documents.open.get(&file.path) {
+                document.editor.update(cx, |editor, cx| editor.focus(window, cx));
+            }
+        }
+        if let Err(error) = self.remember_session() {
+            self.report(error, cx);
+        }
+        cx.notify();
+        Ok(())
+    }
+
+    pub(in crate::workspace) fn open_kb_location(
+        &mut self,
+        rel_path: &str,
+        page_1based: Option<usize>,
+        hit: Option<&SearchHit>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(canonical_root) = self.canonical_project_root() else {
+            return;
+        };
+        let clean = rel_path.strip_suffix("#annotations").unwrap_or(rel_path);
+        let abs = canonical_root.join(clean.replace('/', "\\"));
+        let Ok(resolved) = dunce::canonicalize(&abs) else {
+            self.report(crate::i18n::workspace::err_file_not_found(&abs), cx);
+            return;
+        };
+        if !resolved.is_file() || !files::is_relevant(&resolved) {
+            self.report(crate::i18n::workspace::err_unsupported_open(&resolved), cx);
+            return;
+        }
+        let Ok(relative) = resolved.strip_prefix(&canonical_root) else {
+            return;
+        };
+        if self.right_panel.is_maximized() {
+            self.right_panel.restore_size();
+        }
+        let key_path = relative.to_string_lossy().replace('\\', "/");
+        let file = ProjectFile {
+            kind: FileKind::for_open_path(&resolved),
+            path: key_path.clone(),
+        };
+        if let Err(error) = self.open_file(&file, window, cx) {
+            self.report(error, cx);
+            return;
+        }
+        let pane_key = PaneKey::tab(&key_path);
+        if let Some(page) = page_1based
+            && let Some(pdf) = self.documents.pdf_panes.get(&pane_key).cloned()
+        {
+            pdf.update(cx, |pane, cx| pane.jump_to_page(page, cx));
+        } else if let Some(hit) = hit {
+            if let Some(md) = self.documents.markdown_panes.get(&pane_key) {
+                md.update(cx, |pane, cx| pane.jump_to_kb_hit(hit, window, cx));
+            } else if let Some(line) = hit.line_start {
+                self.jump_to_document_hit(&key_path, line, hit, window, cx);
+            }
+        }
+        cx.notify();
+    }
+
+    pub(super) fn jump_to_document_hit(
+        &mut self,
+        path: &str,
+        line_1based: usize,
+        hit: &SearchHit,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(document) = self.documents.open.get_mut(path) else {
+            return;
+        };
+        let line0 = line_1based.saturating_sub(1);
+        let mut highlight_range = None;
+        document.editor.update(cx, |editor, cx| {
+            let text = editor.value().to_string();
+            highlight_range = hit.source_keyword(&text)
+                .or_else(|| files::line_byte_range(&text, line0));
+            let Some(range) = &highlight_range else {
+                return;
+            };
+            let point = editor.text().offset_to_point(range.start);
+            editor.set_cursor_position(editor.text().offset_to_position(range.start), window, cx);
+            if let Some(line_height) = editor.line_height() {
+                let row = editor
+                    .display_map()
+                    .buffer_pos_to_display_pos(BufferPoint::new(point.row, point.column))
+                    .row;
+                let mut offset = editor.scroll_offset();
+                offset.y = editor.input_bounds().size.height * 0.25 - line_height * row;
+                editor.set_scroll_offset(offset, cx);
+            }
+        });
+        if let Some(range) = highlight_range {
+            document.line_highlight.set(
+                vec![RangeDecoration::new(range)
+                    .with_style(RangeDecorationStyle::Fill)
+                    .with_color(gpui_kit::base::Theme::global(cx).tokens.colors.selection)],
+                cx,
+            );
+            let key = path.to_owned();
+            document.line_highlight_timer = cx.spawn(async move |this, cx| {
+                cx.background_executor()
+                    .timer(Duration::from_millis(1400))
+                    .await;
+                let _ = this.update(cx, |app, cx| {
+                    if let Some(doc) = app.documents.open.get(&key) {
+                        doc.line_highlight.clear(cx);
+                    }
+                });
+            });
+        }
+    }
+
+    pub(super) fn mount_viewer_pane(
+        &mut self,
+        key: &PaneKey,
+        kind: FileKind,
+        full: PathBuf,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match kind {
+            FileKind::Pdf if !self.documents.pdf_panes.contains_key(key) => {
+                let pane = self.new_pdf_pane(full, window, cx);
+                let links = self.canvas_backlinks_for_source(&key.path, cx);
+                pane.update(cx, |pane, cx| pane.set_canvas_backlinks(links, cx));
+                self.documents.pdf_panes.insert(key.clone(), pane);
+            }
+            FileKind::Html if !self.documents.html_panes.contains_key(key) => {
+                let root = self.html_root_dir(&full);
+                self.add_html_pane(key.clone(), full, root, window, cx);
+            }
+            FileKind::Drawio if !self.documents.drawio_panes.contains_key(key) => {
+                self.add_drawio_pane(key.clone(), full, window, cx);
+            }
+            FileKind::Image if !self.documents.image_panes.contains_key(key) => {
+                self.documents.image_panes.insert(
+                    key.clone(), cx.new(|cx| crate::image::ImagePane::new(full, cx)),
+                );
+            }
+            _ => {}
+        }
+    }
+
+    pub(super) fn mount_document_pane(
+        &mut self,
+        key: &PaneKey,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> io::Result<()> {
+        let path = &key.path;
+        let full = self.document_path(path);
+        let kind = FileKind::for_open_path(Path::new(path));
+        if !kind.is_text() {
+            self.mount_viewer_pane(key, kind, full, window, cx);
+            return Ok(());
+        }
+        if !self.documents.open.contains_key(path) {
+            let disk = if self.projects.directory().is_some() {
+                files::read_document(
+                    &self.projects.directory().expect("project was checked").root_path(),
+                    path,
+                )?
+            } else {
+                files::read_document_at(&full)?
+            };
+            if self.projects.directory().is_none() {
+                self.sync_markdown_links_from_text(path, &disk.text, cx);
+            }
+            if kind == FileKind::Markdown {
+                self.sync_tags_from_markdown_text(path, &disk.text, cx);
+            }
+            let language = files::editor_language(Path::new(path), kind);
+            let editor = cx.new(|cx| {
+                EditorState::new(window, cx)
+                    .language(language)
+                    .line_number(self.settings.show_line_numbers)
+                    .searchable(true)
+                    .context_menu(false)
+                    .default_value(
+                        if kind != FileKind::Text {
+                            String::new()
+                        } else {
+                            disk.text.clone()
+                        },
+                    )
+            });
+            let line_highlight = editor.update(cx, |editor, cx| {
+                editor.create_range_decorations_collection(Vec::new(), cx)
+            });
+            let subscription = self.subscribe_editor(path.clone(), PaneRole::Tab, &editor, window, cx);
+            self.documents.open.insert(
+                path.clone(),
+                OpenDocument {
+                    path: full.clone(),
+                    buffer: DocumentBuffer::from_disk(disk),
+                    editor,
+                    line_highlight,
+                    line_highlight_timer: Task::ready(()),
+                    last_edit: Instant::now(),
+                    subscription,
+                },
+            );
+        }
+        if kind == FileKind::Markdown
+            && !self.documents.markdown_panes.contains_key(key)
+        {
+            self.add_markdown_pane(path, key.role == PaneRole::Reading, window, cx);
+        }
+        if kind == FileKind::Canvas && !self.documents.canvas_panes.contains_key(key) {
+            self.add_canvas_pane(path, key.role == PaneRole::Reading, window, cx);
+        }
+        if kind == FileKind::Base && !self.documents.base_panes.contains_key(key) {
+            self.add_base_pane(path, key.role == PaneRole::Reading, window, cx);
+        }
+        if kind == FileKind::Text
+            && key.role == PaneRole::Reading
+            && !self.documents.reading_editors.contains_key(path)
+        {
+            let text = self.documents.open[path].buffer.text().to_owned();
+            let language = files::editor_language(Path::new(path), kind);
+            let editor = cx.new(|cx| {
+                EditorState::new(window, cx)
+                    .language(language)
+                    .line_number(self.settings.show_line_numbers)
+                    .searchable(true)
+                    .context_menu(false)
+                    .default_value(text)
+            });
+            let subscription = self.subscribe_editor(path.clone(), PaneRole::Reading, &editor, window, cx);
+            self.documents
+                .reading_editors
+                .insert(path.clone(), (editor, subscription));
+        }
+        Ok(())
+    }
+
+    pub(super) fn add_canvas_pane(
+        &mut self,
+        path: &str,
+        reading: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let text = self.documents.open[path].buffer.text().to_owned();
+        let full = self.documents.open[path].path.clone();
+        let math = self.math.clone();
+        let pane = cx.new(|cx| CanvasPane::new(&text, full, math, window, cx));
+        cx.subscribe_in(&pane, window, move |app, pane, event: &CanvasEvent, window, cx| {
+            let full = pane.read(cx).file_path().to_path_buf();
+            let Some(file) = app
+                .documents
+                .open
+                .iter()
+                .find(|(_, doc)| doc.path == full)
+                .map(|(k, _)| k.clone())
+            else {
+                return;
+            };
+            match event {
+                CanvasEvent::Change(next_text) => {
+                    if pane.read(cx).is_current_draft(next_text) {
+                        app.edit_canvas_document(&file, next_text.clone(), cx);
+                    }
+                }
+                CanvasEvent::Focus => {
+                    app.documents.clear_reading_focus();
+                }
+                CanvasEvent::FilesChanged => {
+                    if let Err(error) = app.refresh_files(window, cx) {
+                        app.report(error, cx);
+                    }
+                }
+                CanvasEvent::Notice(message) => {
+                    app.report(message.clone(), cx);
+                }
+                CanvasEvent::JumpToAnchor {
+                    anchor,
+                    fallback_file,
+                    fallback_subpath,
+                } => {
+                    app.jump_from_canvas_anchor(
+                        &full,
+                        anchor.as_ref(),
+                        fallback_file.as_deref(),
+                        fallback_subpath.as_deref(),
+                        window,
+                        cx,
+                    );
+                }
+                CanvasEvent::DropExcerpt { drag, world_pos } => {
+                    let mut anchor = drag.anchor.clone();
+                    let rel_path = if let Some(root) = app.canonical_project_root()
+                        && let Ok(canon_src) = dunce::canonicalize(&drag.source_full_path)
+                        && let Ok(rel) = canon_src.strip_prefix(&root)
+                    {
+                        rel.to_string_lossy().replace('\\', "/")
+                    } else {
+                        drag.source_full_path.to_string_lossy().replace('\\', "/")
+                    };
+                    anchor.set_target_path(rel_path);
+                    let note = if anchor.excerpt_text().is_some() {
+                        String::new()
+                    } else {
+                        drag.preview.clone()
+                    };
+                    pane.update(cx, |pane, cx| {
+                        pane.add_anchor_node(note, anchor, Some(*world_pos), cx);
+                    });
+                    let canvas_name = full
+                        .file_name()
+                        .map(|n| n.to_string_lossy().into_owned())
+                        .unwrap_or_else(|| file.clone());
+                    app.report(crate::i18n::canvas::toast_added_to_canvas(&canvas_name), cx);
+                }
+            }
+            cx.notify();
+        })
+        .detach();
+        self.documents.canvas_panes.insert(
+            PaneKey::new(path, if reading { PaneRole::Reading } else { PaneRole::Tab }),
+            pane,
+        );
+        let saved_text = self.documents.open[path].buffer.saved().text.clone();
+        self.sync_canvas_index_from_text(path, &saved_text, cx);
+    }
+
+    pub(super) fn add_base_pane(
+        &mut self,
+        path: &str,
+        reading: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let text = self.documents.open[path].buffer.text().to_owned();
+        let full = self.documents.open[path].path.clone();
+        let pane = cx.new(|cx| DatabasePane::new_file(&text, full, window, cx));
+        self.subscribe_base_pane(&pane, window, cx);
+        self.ensure_project_property_schemas_loaded(cx);
+        self.publish_database_snapshot(&pane, cx);
+        self.documents.base_panes.insert(
+            PaneKey::new(path, if reading { PaneRole::Reading } else { PaneRole::Tab }),
+            pane,
+        );
+        self.schedule_database_refresh(cx);
+    }
+
+    pub(super) fn add_markdown_pane(
+        &mut self,
+        path: &str,
+        reading: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        // Restored and newly opened tabs and reading panes all typeset the mounted document here.
+        self.ensure_project_property_schemas_loaded(cx);
+        let text = self.documents.open[path].buffer.text().to_owned();
+        let full = self.documents.open[path].path.clone();
+        let project_root = self.projects.directory().map(Project::root_path);
+        let settings = self.settings.clone();
+        let math = self.math.clone();
+        let workspace = cx.weak_entity();
+        let tag_workspace = cx.weak_entity();
+        let schema_list_ws = cx.weak_entity();
+        let schema_upsert_ws = cx.weak_entity();
+        let pane = cx.new(|cx| {
+            MarkdownPane::new(text, full, settings, math, reading, window, cx)
+                .with_project_files(project_root, Box::new(move |cx| {
+                    // Completion uses the same file listing as the sidebar.
+                    workspace.upgrade().map_or(&[], |app| app.read(cx).tree.files())
+                }))
+                .with_tag_colors(std::sync::Arc::new(move |tag_name, cx| {
+                    let app = tag_workspace.upgrade()?;
+                    let key = crate::tags::name_key(tag_name);
+                    let tags = &app.read(cx).tags.snapshot().tags;
+                    // Store snapshots order tags by the same normalized name key.
+                    let index = tags
+                        .binary_search_by(|tag| crate::tags::name_key(&tag.name).cmp(&key))
+                        .ok()?;
+                    let (_, bg, fg) = crate::ui::TAG_COLORS
+                        .get(tags[index].color as usize)
+                        .copied()
+                        .unwrap_or(crate::ui::TAG_COLORS[0]);
+                    Some((bg, fg))
+                }))
+                .with_property_schemas(crate::markdown::frontmatter::PropertySchemaBridge {
+                    list: std::sync::Arc::new(move |cx| {
+                        schema_list_ws
+                            .upgrade()
+                            .map(|app| app.read(cx).project_property_schemas())
+                            .unwrap_or_default()
+                    }),
+                    upsert: std::sync::Arc::new(move |schema, cx| {
+                        let ws = schema_upsert_ws.clone();
+                        cx.defer(move |cx| {
+                            let _ = ws.update(cx, |app, cx| {
+                                app.upsert_project_property_schema(schema, cx);
+                            });
+                        });
+                    }),
+                })
+        });
+        if self.has_visible_background() {
+            pane.update(cx, |pane, cx| pane.set_backdrop_visible(true, cx));
+        }
+        if self.zen_mode {
+            pane.update(cx, |pane, cx| pane.set_zen_mode(true, cx));
+        }
+        cx.subscribe_in(&pane, window, move |app, pane, event: &MarkdownEvent, window, cx| {
+            // Resolve identity from the live pane; a rename keeps this subscription alive.
+            let full = pane.read(cx).path().to_path_buf();
+            let file = app.documents.open.iter().find(|(_, doc)| doc.path == full)
+                .expect("Markdown pane owns open document").0.clone();
+            let peer_role = if reading { PaneRole::Tab } else { PaneRole::Reading };
+            match event {
+                MarkdownEvent::RenameTitle { title, focus_editor } => {
+                    let name = format!("{title}.md");
+                    if title.is_empty() {
+                        app.report(crate::i18n::workspace::ERR_EMPTY_TITLE.get(), cx);
+                    } else if let Err(error) = app.rename_document(&file, &name, window, cx) {
+                        app.report(error, cx);
+                    } else if *focus_editor {
+                        pane.update(cx, |pane, cx| pane.focus(window, cx));
+                    }
+                }
+
+                MarkdownEvent::FootnoteEditFailed => {
+                    app.report(crate::i18n::markdown::FOOTNOTE_EDIT_FAILED.get(), cx);
+                }
+                MarkdownEvent::Change(text) => {
+                    app.edit_document(&file, text.clone(), cx);
+                    if let Some(peer) = app.documents.markdown_panes.get(&PaneKey::new(&file, peer_role)) {
+                        peer.update(cx, |pane, cx| pane.sync(text, None, window, cx));
+                    }
+                }
+                MarkdownEvent::ChangeSnapshot(snapshot) => {
+                    app.edit_document_snapshot(&file, snapshot.clone(), cx);
+                    if let Some(peer) = app.documents.markdown_panes.get(&PaneKey::new(&file, peer_role)) {
+                        peer.update(cx, |pane, cx| pane.sync_snapshot(snapshot.clone(), window, cx));
+                    }
+                }
+                MarkdownEvent::PickTags => {
+                    app.pick_markdown_tags(file, window, cx);
+                }
+                MarkdownEvent::DeleteAnnotation(id) => {
+                    let result = dunce::canonicalize(&full).map_err(Failure::from)
+                        .and_then(|path| app.delete_document_annotation(&path, *id, window, cx));
+                    if let Err(error) = result {
+                        app.report(error.0["error"]["message"].as_str().expect("annotation error message"), cx);
+                    }
+                }
+                MarkdownEvent::SetAnnotationPinned { id, pinned } => {
+                    let result = (|| -> Result<(), Failure> {
+                        let mut items = annotations::try_load_annotations(&full)?;
+                        let item = items.iter_mut().find(|item| item.id == *id).ok_or_else(|| {
+                            Failure::new("annotation_not_found", crate::i18n::tags::ERR_ANN_ID_NOT_FOUND.get())
+                        })?;
+                        item.pinned = *pinned;
+                        annotations::save_annotations(&full, &items)?;
+                        app.sync_document_annotations(&full, &items, cx);
+                        Ok(())
+                    })();
+                    if let Err(error) = result {
+                        app.report(error.0["error"]["message"].as_str().expect("annotation error message"), cx);
+                    }
+                }
+                MarkdownEvent::Focus => {
+                    app.documents.focused_reading_editor = None;
+                    app.documents.focused_markdown = reading.then(|| file.clone());
+                }
+                MarkdownEvent::Zoom(size) => {
+                    let mut settings = app.settings.clone();
+                    settings.markdown_font_size = *size;
+                    app.apply_settings(settings, window, cx);
+                }
+                MarkdownEvent::OpenLink(url) => {
+                    app.open_markdown_link(&full, url, window, cx);
+                }
+                MarkdownEvent::AskAi(text) => {
+                    let source = full
+                        .file_name()
+                        .map(|n| n.to_string_lossy().into_owned())
+                        .unwrap_or_else(|| file.clone());
+                    app.open_ai_with_selection(source, Some(full.clone()), text.clone(), window, cx);
+                }
+                MarkdownEvent::SendToCanvas {
+                    quote,
+                    occurrence,
+                    heading_path,
+                    line_hint,
+                } => {
+                    app.send_markdown_selection_to_canvas(
+                        &file,
+                        quote.clone(),
+                        *occurrence,
+                        heading_path.clone(),
+                        *line_hint,
+                        window,
+                        cx,
+                    );
+                }
+                MarkdownEvent::OpenCanvasBacklink(link) => {
+                    app.open_canvas_backlink(link, window, cx);
+                }
+                MarkdownEvent::FilesChanged => {
+                    if let Err(error) = app.refresh_files(window, cx) {
+                        app.report(error, cx);
+                    }
+                }
+                MarkdownEvent::UpdateTextColorPresets(presets) => {
+                    let mut settings = app.settings.clone();
+                    settings.text_color_presets.clone_from(presets);
+                    app.apply_settings(settings, window, cx);
+                }
+                MarkdownEvent::OpenMermaidLightbox { tree, image } => {
+                    app.open_svg_lightbox(tree.clone(), image.clone(), window, cx);
+                }
+                MarkdownEvent::OpenImageLightbox { doc_dir, uri } => {
+                    app.open_image_lightbox(doc_dir.clone(), uri.clone(), window, cx);
+                }
+                MarkdownEvent::OpenTableLightbox { markdown } => {
+                    app.open_table_lightbox(markdown.clone(), window, cx);
+                }
+            }
+            cx.notify();
+        })
+        .detach();
+        let links = self.canvas_backlinks_for_source(path, cx);
+        pane.update(cx, |pane, cx| pane.set_canvas_backlinks(links, cx));
+        self.documents.markdown_panes.insert(
+            PaneKey::new(path, if reading { PaneRole::Reading } else { PaneRole::Tab }),
+            pane,
+        );
+    }
+}
