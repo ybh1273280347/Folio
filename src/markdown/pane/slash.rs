@@ -909,23 +909,28 @@ impl MarkdownPane {
                                             .child(slash_command_title(cmd)),
                                     ),
                             )
-                            .when_some(cmd.id.strip_prefix("emoji:"), |row, shortcode| {
-                                row.child(
-                                    div()
-                                        .text_size(px(11.))
-                                        .font_family("Consolas")
-                                        .min_w(px(24.))
-                                        .px(SPACING.inset_compact)
-                                        .py(SPACING.inline_tight)
-                                        .rounded_full()
-                                        .flex()
-                                        .items_center()
-                                        .justify_center()
-                                        .bg(if selected { pressed_bg } else { hover_bg })
-                                        .text_color(if selected { text_fg } else { muted_fg })
-                                        .child(shortcode),
-                                )
-                            })
+                            .when_some(
+                                cmd.id
+                                    .strip_prefix("emoji:")
+                                    .or_else(|| (!cmd.hint.is_empty()).then_some(cmd.hint)),
+                                |row, badge| {
+                                    row.child(
+                                        div()
+                                            .text_size(px(11.))
+                                            .font_family("Consolas")
+                                            .min_w(px(24.))
+                                            .px(SPACING.inset_compact)
+                                            .py(SPACING.inline_tight)
+                                            .rounded_full()
+                                            .flex()
+                                            .items_center()
+                                            .justify_center()
+                                            .bg(if selected { pressed_bg } else { hover_bg })
+                                            .text_color(if selected { text_fg } else { muted_fg })
+                                            .child(badge),
+                                    )
+                                },
+                            )
                             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                             .on_click(cx.listener(move |pane, _, window, cx| {
                                 pane.execute_slash_command(cmd_id, token_len, window, cx);

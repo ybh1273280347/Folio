@@ -127,14 +127,18 @@ impl MarkdownPane {
                 crate::ui::hide_window_tooltip(window, cx);
                 return;
             }
-            if self.block_menu_submenu != BlockMenuSubmenu::None
+            let protected = self.block_menu_submenu != BlockMenuSubmenu::None
                 && !self.block_menu_submenu_hovered
-                && let (Some(tri), Some(pos)) = (self.block_menu_safe_triangle, self.mouse_pos)
-                && tri.protects(pos, self.pointer_velocity.last_position())
-            {
-                return;
-            }
-            let delay = if self.block_menu_submenu != BlockMenuSubmenu::None {
+                && self.block_menu_safe_triangle.is_some_and(|tri| {
+                    self.mouse_pos.is_some_and(|pos| {
+                        tri.protects(pos, self.pointer_velocity.last_position())
+                    })
+                });
+            let delay = if protected {
+                self.pointer_velocity
+                    .swap_dwell_ms(Instant::now())
+                    .max(folio_ui::SUBMENU_OPEN_DELAY_MS)
+            } else if self.block_menu_submenu != BlockMenuSubmenu::None {
                 self.pointer_velocity.swap_dwell_ms(Instant::now())
             } else {
                 folio_ui::SUBMENU_OPEN_DELAY_MS
@@ -147,6 +151,7 @@ impl MarkdownPane {
                     let _ = this.update_in(cx, |pane, window, cx| {
                         if !pane.block_menu_submenu_clock.is_current(token)
                             || pane.block_menu_hovered_trigger != kind
+                            || pane.block_menu_submenu_hovered
                             || pane.block_menu_for.is_none()
                         {
                             return;
@@ -160,6 +165,11 @@ impl MarkdownPane {
                 self.block_menu_hovered_trigger = BlockMenuSubmenu::None;
             }
             if self.block_menu_submenu == kind {
+                // If GPUI already dispatched hover-enter on another submenu trigger
+                // in the same frame, keep that trigger's pending switch timer intact.
+                if self.block_menu_hovered_trigger != BlockMenuSubmenu::None {
+                    return;
+                }
                 if !self.block_menu_submenu_hovered && self.color_hex_editing.is_none() {
                     if let (Some(pos), Some(bounds)) = (
                         self.mouse_pos,
@@ -168,7 +178,7 @@ impl MarkdownPane {
                         self.block_menu_safe_triangle =
                             SafeTriangle::from_panel(pos, bounds, 12.0);
                     }
-                    self.schedule_block_menu_submenu_close(cx);
+                    self.schedule_block_menu_submenu_close(window, cx);
                 }
             } else if self.block_menu_hovered_trigger == BlockMenuSubmenu::None {
                 self.block_menu_submenu_clock.cancel();
@@ -179,6 +189,7 @@ impl MarkdownPane {
     pub(super) fn on_block_menu_submenu_hover(
         &mut self,
         hovered: bool,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         self.block_menu_submenu_hovered = hovered;
@@ -189,7 +200,7 @@ impl MarkdownPane {
             && self.block_menu_hovered_trigger != self.block_menu_submenu
             && self.color_hex_editing.is_none()
         {
-            self.schedule_block_menu_submenu_close(cx);
+            self.schedule_block_menu_submenu_close(window, cx);
         }
     }
 
@@ -235,13 +246,17 @@ impl MarkdownPane {
         });
     }
 
-    fn schedule_block_menu_submenu_close(&mut self, cx: &mut Context<Self>) {
+    fn schedule_block_menu_submenu_close(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         self.block_menu_submenu_clock.arm(|token| {
-            cx.spawn(async move |this, cx| {
+            cx.spawn_in(window, async move |this, cx| {
                 cx.background_executor()
                     .timer(Duration::from_millis(folio_ui::SUBMENU_LEAVE_GRACE_MS))
                     .await;
-                let _ = this.update(cx, |pane, cx| {
+                let _ = this.update_in(cx, |pane, window, cx| {
                     if !pane.block_menu_submenu_clock.is_current(token) {
                         return;
                     }
@@ -251,6 +266,11 @@ impl MarkdownPane {
                     {
                         return;
                     }
+                    let next_trigger = pane.block_menu_hovered_trigger;
+                    if next_trigger != BlockMenuSubmenu::None && pane.block_menu_for.is_some() {
+                        pane.open_block_menu_submenu(next_trigger, window, cx);
+                        return;
+                    }
                     let still_protected = pane.block_menu_safe_triangle.is_some_and(|tri| {
                         pane.mouse_pos.is_some_and(|pos| {
                             tri.protects(pos, pane.pointer_velocity.last_position())
@@ -258,7 +278,7 @@ impl MarkdownPane {
                     });
                     if still_protected {
                         pane.block_menu_safe_triangle = None;
-                        pane.schedule_block_menu_submenu_close(cx);
+                        pane.schedule_block_menu_submenu_close(window, cx);
                         return;
                     }
                     pane.dismiss_block_menu_submenu(cx);
@@ -478,7 +498,11 @@ impl MarkdownPane {
             let card_padding = SPACING.inline_tight;
             let row_gap = SPACING.inline_tight;
             let primary_w = button_size + card_padding * 2. + px(2.);
-            let submenu_w = px(236.);
+            let submenu_w = match active_submenu {
+                BlockMenuSubmenu::Turn => px(164.),
+                BlockMenuSubmenu::Color => px(196.),
+                BlockMenuSubmenu::None => px(180.),
+            };
             let gap_w = SPACING.inline;
             let extra_buttons = u8::from(can_turn)
                 + u8::from(can_color)
@@ -821,23 +845,23 @@ impl MarkdownPane {
                 }
             };
 
+            let sub_max_h = (pane_size.height - px(24.)).clamp(px(180.), px(520.));
             let active_submenu_card = submenu_sample.and_then(|sample| {
-                let sub_max_h = (pane_size.height - px(48.)).clamp(px(180.), px(440.));
                 match active_submenu {
                     BlockMenuSubmenu::Turn if can_turn => {
-                        let turn_items: &[(&str, BlockTurnTarget, IconName, &str)] = &[
-                            (crate::i18n::markdown::BLOCK_TEXT.get(), BlockTurnTarget::Paragraph, IconName::Type, "T"),
-                            (crate::i18n::markdown::BLOCK_H1.get(), BlockTurnTarget::Heading { level: 1 }, IconName::Heading1, "#"),
-                            (crate::i18n::markdown::BLOCK_H2.get(), BlockTurnTarget::Heading { level: 2 }, IconName::Heading2, "##"),
-                            (crate::i18n::markdown::BLOCK_H3.get(), BlockTurnTarget::Heading { level: 3 }, IconName::Heading3, "###"),
-                            (crate::i18n::markdown::BLOCK_H4.get(), BlockTurnTarget::Heading { level: 4 }, IconName::Heading4, "####"),
-                            (crate::i18n::markdown::BLOCK_BULLET.get(), BlockTurnTarget::BulletList, IconName::List, "-"),
-                            (crate::i18n::markdown::BLOCK_ORDERED.get(), BlockTurnTarget::OrderedList, IconName::ListOrdered, "1."),
-                            (crate::i18n::markdown::BLOCK_TODO.get(), BlockTurnTarget::TaskList, IconName::ListTodo, "[]"),
-                            (crate::i18n::markdown::BLOCK_QUOTE.get(), BlockTurnTarget::Blockquote, IconName::TextQuote, ">"),
-                            (crate::i18n::markdown::BLOCK_CODE.get(), BlockTurnTarget::CodeBlock, IconName::CodeXml, "```"),
+                        let turn_items: &[(&str, BlockTurnTarget, IconName)] = &[
+                            (crate::i18n::markdown::BLOCK_TEXT.get(), BlockTurnTarget::Paragraph, IconName::Type),
+                            (crate::i18n::markdown::BLOCK_H1.get(), BlockTurnTarget::Heading { level: 1 }, IconName::Heading1),
+                            (crate::i18n::markdown::BLOCK_H2.get(), BlockTurnTarget::Heading { level: 2 }, IconName::Heading2),
+                            (crate::i18n::markdown::BLOCK_H3.get(), BlockTurnTarget::Heading { level: 3 }, IconName::Heading3),
+                            (crate::i18n::markdown::BLOCK_H4.get(), BlockTurnTarget::Heading { level: 4 }, IconName::Heading4),
+                            (crate::i18n::markdown::BLOCK_BULLET.get(), BlockTurnTarget::BulletList, IconName::List),
+                            (crate::i18n::markdown::BLOCK_ORDERED.get(), BlockTurnTarget::OrderedList, IconName::ListOrdered),
+                            (crate::i18n::markdown::BLOCK_TODO.get(), BlockTurnTarget::TaskList, IconName::ListTodo),
+                            (crate::i18n::markdown::BLOCK_QUOTE.get(), BlockTurnTarget::Blockquote, IconName::TextQuote),
+                            (crate::i18n::markdown::BLOCK_CODE.get(), BlockTurnTarget::CodeBlock, IconName::CodeXml),
                         ];
-                        let rows = turn_items.iter().enumerate().map(|(ix, (label, to, ic, hint))| {
+                        let rows = turn_items.iter().enumerate().map(|(ix, (label, to, ic))| {
                             let is_current = current_turn == Some(*to);
                             let target_kind = *to;
                             div()
@@ -845,8 +869,8 @@ impl MarkdownPane {
                                 .flex()
                                 .items_center()
                                 .justify_between()
-                                .px(SPACING.inset)
-                                .h(px(34.))
+                                .px(SPACING.inline)
+                                .h(px(30.))
                                 .rounded(RADIUS.control)
                                 .cursor_pointer()
                                 .when(is_current, move |s| {
@@ -863,13 +887,13 @@ impl MarkdownPane {
                                         .gap(SPACING.inline)
                                         .child(
                                             div()
-                                                .w(px(20.))
-                                                .h(px(20.))
+                                                .w(px(18.))
+                                                .h(px(18.))
                                                 .flex()
                                                 .items_center()
                                                 .justify_center()
                                                 .text_color(if is_current { text_fg } else { muted_fg })
-                                                .child(crate::ui::icon(*ic).w(px(15.)).h(px(15.))),
+                                                .child(crate::ui::icon(*ic).w(px(14.)).h(px(14.))),
                                         )
                                         .child(
                                             div()
@@ -878,27 +902,13 @@ impl MarkdownPane {
                                                 .child(*label),
                                         ),
                                 )
-                                .child(if is_current {
-                                    crate::ui::icon(IconName::Check)
-                                        .w(px(14.))
-                                        .h(px(14.))
-                                        .text_color(accent_fg)
-                                        .into_any_element()
-                                } else {
-                                    div()
-                                        .text_size(px(11.))
-                                        .font_family("Consolas")
-                                        .min_w(px(24.))
-                                        .px(SPACING.inset_compact)
-                                        .py(SPACING.inline_tight)
-                                        .rounded_full()
-                                        .flex()
-                                        .items_center()
-                                        .justify_center()
-                                        .bg(hover_bg)
-                                        .text_color(muted_fg)
-                                        .child(*hint)
-                                        .into_any_element()
+                                .when(is_current, |el| {
+                                    el.child(
+                                        crate::ui::icon(IconName::Check)
+                                            .w(px(14.))
+                                            .h(px(14.))
+                                            .text_color(accent_fg),
+                                    )
                                 })
                                 .on_click(cx.listener(move |pane, _, window, cx| {
                                     pane.block_menu_for = None;
@@ -932,10 +942,10 @@ impl MarkdownPane {
                                             .overflow_y_scroll()
                                             .track_scroll(&submenu_scroll)
                                             .on_scroll(|_, _, cx| cx.stop_propagation())
-                                            .pr(px(10.))
+                                            .pr(px(8.))
                                             .flex()
                                             .flex_col()
-                                            .gap(SPACING.inline_tight)
+                                            .gap(px(2.))
                                             .children(rows),
                                     )
                                     .child(
@@ -945,7 +955,8 @@ impl MarkdownPane {
                                             .child(crate::ui::scrollbar_vertical_popover(&submenu_scroll)),
                                     ),
                             );
-                        Some((card, sample))
+                        let est_h = (px(turn_items.len() as f32 * 32. + 10.)).min(sub_max_h + px(10.));
+                        Some((card, sample, est_h))
                     }
                     BlockMenuSubmenu::Color if can_color => {
                         let card = self.render_block_color_submenu(
@@ -956,7 +967,23 @@ impl MarkdownPane {
                             &color_scroll,
                             cx,
                         );
-                        Some((card, sample))
+                        let mut est = 10.0
+                            + 24.0
+                            + (1 + self.settings.text_color_presets.len()) as f32 * 30.0
+                            + 10.0
+                            + 22.0
+                            + (1 + HIGHLIGHT_COLORS.len()) as f32 * 30.0;
+                        if self.recent_block_color.is_some() {
+                            est += 62.0;
+                        }
+                        if self.color_preset_editing {
+                            est += 30.0;
+                        }
+                        if self.color_hex_editing.is_some() {
+                            est += 36.0;
+                        }
+                        let est_h = px(est).min(sub_max_h + px(10.));
+                        Some((card, sample, est_h))
                     }
                     _ => None,
                 }
@@ -980,11 +1007,17 @@ impl MarkdownPane {
                 .into_any_element(),
             ];
 
-            if let Some((sub, sample)) = active_submenu_card {
-                let sub_h = (pane_size.height - px(32.)).clamp(px(196.), px(456.));
-                let sub_y = primary_y.min(
-                    (pane_size.height - sub_h - SPACING.inline).max(SPACING.inline),
-                );
+            if let Some((sub, sample, sub_h)) = active_submenu_card {
+                let trigger_index = match active_submenu {
+                    BlockMenuSubmenu::Color if can_turn => 1.0,
+                    _ => 0.0,
+                };
+                let trigger_center_y = primary_y
+                    + card_padding
+                    + button_size * 0.5
+                    + (button_size + row_gap) * trigger_index;
+                let max_sub_y = (pane_size.height - sub_h - SPACING.inline).max(SPACING.inline);
+                let sub_y = (trigger_center_y - sub_h * 0.5).clamp(SPACING.inline, max_sub_y);
                 let fits_right =
                     menu_x + primary_w + gap_w + submenu_w
                         <= pane_size.width - SPACING.inline;
@@ -1029,8 +1062,8 @@ impl MarkdownPane {
                             .when(fits_right, |el| el.pl(gap_w))
                             .when(!fits_right, |el| el.pr(gap_w))
                             .occlude()
-                            .on_hover(cx.listener(|pane, hovered: &bool, _, cx| {
-                                pane.on_block_menu_submenu_hover(*hovered, cx);
+                            .on_hover(cx.listener(|pane, hovered: &bool, window, cx| {
+                                pane.on_block_menu_submenu_hover(*hovered, window, cx);
                             }))
                             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                             .on_scroll(|_, _, cx| cx.stop_propagation())
@@ -1070,8 +1103,8 @@ impl MarkdownPane {
             let tint_border = if active { fg.opacity(0.45) } else { border_col };
             let badge_bg = if active { fg.opacity(0.10) } else { surface_bg };
             div()
-                .w(px(22.))
-                .h(px(22.))
+                .w(px(20.))
+                .h(px(20.))
                 .rounded(px(5.))
                 .border_1()
                 .border_color(tint_border)
@@ -1079,7 +1112,7 @@ impl MarkdownPane {
                 .flex()
                 .items_center()
                 .justify_center()
-                .text_size(px(12.))
+                .text_size(px(11.5))
                 .font_weight(FontWeight::SEMIBOLD)
                 .text_color(fg)
                 .child("A")
@@ -1087,8 +1120,8 @@ impl MarkdownPane {
 
         let bg_badge = |fill: Hsla, ring: Hsla| {
             div()
-                .w(px(22.))
-                .h(px(22.))
+                .w(px(20.))
+                .h(px(20.))
                 .rounded(px(5.))
                 .border_1()
                 .border_color(ring)
@@ -1101,7 +1134,7 @@ impl MarkdownPane {
             .overflow_y_scroll()
             .track_scroll(scroll_handle)
             .on_scroll(|_, _, cx| cx.stop_propagation())
-            .pr(px(10.))
+            .pr(px(8.))
             .flex()
             .flex_col()
             .gap(px(2.));
@@ -1156,7 +1189,7 @@ impl MarkdownPane {
                         .items_center()
                         .justify_between()
                         .px(SPACING.inline)
-                        .h(px(30.))
+                        .h(px(28.))
                         .rounded(RADIUS.control)
                         .cursor_pointer()
                         .hover(move |s| s.bg(hover_bg))
@@ -1167,13 +1200,13 @@ impl MarkdownPane {
                                 .items_center()
                                 .gap(SPACING.inline)
                                 .child(badge)
-                                .child(div().text_size(px(13.)).text_color(text_fg).child(label)),
+                                .child(div().text_size(px(12.5)).text_color(text_fg).child(label)),
                         )
                         .child(
                             div()
                                 .text_size(px(11.))
                                 .text_color(muted_fg)
-                                .child("Ctrl+Shift+H"),
+                                .child("Ctrl+⇧+H"),
                         )
                         .on_click(cx.listener(move |pane, _, window, cx| {
                             pane.apply_recent_block_color(target_id, recent_action.clone(), cx);
@@ -1260,7 +1293,7 @@ impl MarkdownPane {
                 .items_center()
                 .justify_between()
                 .px(SPACING.inline)
-                .h(px(30.))
+                .h(px(28.))
                 .rounded(RADIUS.control)
                 .cursor_pointer()
                 .hover(move |s| s.bg(hover_bg))
@@ -1273,7 +1306,7 @@ impl MarkdownPane {
                         .child(a_badge(text_fg, false))
                         .child(
                             div()
-                                .text_size(px(13.))
+                                .text_size(px(12.5))
                                 .text_color(text_fg)
                                 .child(crate::i18n::markdown::BLOCK_COLOR_DEFAULT_TEXT.get()),
                         ),
@@ -1308,7 +1341,7 @@ impl MarkdownPane {
                 .items_center()
                 .justify_between()
                 .px(SPACING.inline)
-                .h(px(30.))
+                .h(px(28.))
                 .rounded(RADIUS.control)
                 .cursor_pointer()
                 .hover(move |s| s.bg(hover_bg))
@@ -1319,7 +1352,7 @@ impl MarkdownPane {
                         .items_center()
                         .gap(SPACING.inline)
                         .child(a_badge(resolved_fg, is_selected))
-                        .child(div().text_size(px(13.)).text_color(text_fg).child(label)),
+                        .child(div().text_size(px(12.5)).text_color(text_fg).child(label)),
                 );
             if editing_presets {
                 row = row.child(
@@ -1517,7 +1550,7 @@ impl MarkdownPane {
                     .items_center()
                     .justify_between()
                     .px(SPACING.inline)
-                    .h(px(30.))
+                    .h(px(28.))
                     .rounded(RADIUS.control)
                     .cursor_pointer()
                     .hover(move |s| s.bg(hover_bg))
@@ -1530,7 +1563,7 @@ impl MarkdownPane {
                             .child(bg_badge(surface_bg, border_col))
                             .child(
                                 div()
-                                    .text_size(px(13.))
+                                    .text_size(px(12.5))
                                     .text_color(text_fg)
                                     .child(crate::i18n::markdown::BLOCK_COLOR_DEFAULT_BG.get()),
                             ),
@@ -1564,7 +1597,7 @@ impl MarkdownPane {
                     .items_center()
                     .justify_between()
                     .px(SPACING.inline)
-                    .h(px(30.))
+                    .h(px(28.))
                     .rounded(RADIUS.control)
                     .cursor_pointer()
                     .hover(move |s| s.bg(hover_bg))
@@ -1577,7 +1610,7 @@ impl MarkdownPane {
                             .child(bg_badge(fill, ring))
                             .child(
                                 div()
-                                    .text_size(px(13.))
+                                    .text_size(px(12.5))
                                     .text_color(text_fg)
                                     .child(bg_color_label(name)),
                             ),
