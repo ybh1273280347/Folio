@@ -265,10 +265,37 @@ impl ChatPane {
             .min_w_0()
             .gap(SPACING.inline)
             .children(items.iter().enumerate().take(visible).map(|(index, q)| {
+                let group = SharedString::from(format!("draft-question-{index}"));
                 card(q, palette, typo)
                     .id(("question", index))
+                    .relative()
+                    .group(group.clone())
                     .cursor_pointer()
                     .on_click(cx.listener(move |pane, _, _, cx| pane.locate_question(index, cx)))
+                    .child(
+                        div()
+                            .id(("remove-draft-question", index))
+                            .absolute()
+                            .top(px(-5.))
+                            .right(px(-5.))
+                            .size(px(16.))
+                            .rounded_full()
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .bg(gpui_kit::rgb(0x686868))
+                            .text_color(gpui_kit::rgb(0xffffff))
+                            .opacity(0.)
+                            .group_hover(group, |s| s.opacity(1.))
+                            .hover(|s| s.opacity(1.).bg(gpui_kit::rgb(0x484848)))
+                            .cursor_pointer()
+                            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                            .on_click(cx.listener(move |pane, _, _, cx| {
+                                cx.stop_propagation();
+                                pane.remove_question(index, cx);
+                            }))
+                            .child(crate::ui::icon(IconName::Close).size(px(10.))),
+                    )
             }))
             .child(
                 div()
@@ -463,16 +490,20 @@ impl ChatPane {
                                 .hover(move |s| s.bg(gpui_kit::rgb(palette.hover)))
                                 .child(crate::ui::icon(IconName::Trash).size(px(14.)))
                                 .on_click(cx.listener(move |pane, _, _, cx| {
-                                    Rc::make_mut(&mut pane.questions).remove(index);
-                                    if pane.questions.is_empty() {
-                                        pane.question_overflow = None;
-                                    }
-                                    cx.emit(AiPaneEvent::QuestionsChanged);
-                                    cx.notify();
+                                    pane.remove_question(index, cx);
                                 })),
                         ),
                 )
             })
+    }
+
+    fn remove_question(&mut self, index: usize, cx: &mut Context<Self>) {
+        Rc::make_mut(&mut self.questions).remove(index);
+        if self.questions.is_empty() {
+            self.question_overflow = None;
+        }
+        cx.emit(AiPaneEvent::QuestionsChanged);
+        cx.notify();
     }
 
     fn locate_question(&mut self, index: usize, cx: &mut Context<Self>) {
