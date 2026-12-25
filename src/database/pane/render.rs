@@ -432,7 +432,44 @@ impl Render for DatabasePane {
                                 cx.stop_propagation();
                                 this.toggle_find_bar(window, cx);
                             })),
-                    ),
+                    )
+                    .child({
+                        let is_fullscreen = self.fullscreen;
+                        div()
+                            .id("db-btn-fullscreen")
+                            .size(px(26.))
+                            .rounded(RADIUS.chip)
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .cursor_pointer()
+                            .when(is_fullscreen, |d| d.bg(palette.accent_alpha(0.11)))
+                            .when(!is_fullscreen, |d| {
+                                d.hover(move |s| s.bg(gpui_kit::rgb(palette.hover)))
+                            })
+                            .active(move |s| s.bg(gpui_kit::rgb(palette.pressed)))
+                            .child(
+                                crate::ui::icon(if is_fullscreen {
+                                    IconName::Close
+                                } else {
+                                    IconName::Maximize2
+                                })
+                                .size(px(13.5))
+                                .text_color(if is_fullscreen { accent } else { muted }),
+                            )
+                            .folio_tooltip(
+                                "db-toolbar",
+                                if is_fullscreen {
+                                    i18n_db::BTN_EXIT_FULLSCREEN.get()
+                                } else {
+                                    i18n_db::BTN_FULLSCREEN.get()
+                                },
+                            )
+                            .on_click(cx.listener(|_, _, _, cx| {
+                                cx.stop_propagation();
+                                cx.emit(DatabaseEvent::ToggleFullscreen);
+                            }))
+                    }),
             );
 
         // 3. Table Content + Floating Find Bar + Floating Batch Bar

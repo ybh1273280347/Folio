@@ -25,6 +25,7 @@ use crate::{
 #[derive(Default)]
 pub(super) struct DatabaseViews {
     instant: Option<Entity<DatabasePane>>,
+    fullscreen: Option<Entity<DatabasePane>>,
     open: bool,
     scope_key: String,
     rows_current: bool,
@@ -43,6 +44,34 @@ impl DatabaseViews {
         self.open
     }
 
+    pub(super) fn is_fullscreen(&self) -> bool {
+        self.fullscreen.is_some()
+    }
+
+    pub(super) fn is_fullscreen_pane(&self, pane: &Entity<DatabasePane>) -> bool {
+        self.fullscreen
+            .as_ref()
+            .is_some_and(|active| active.entity_id() == pane.entity_id())
+    }
+
+    pub(super) fn fullscreen_has_escape_target(&self, cx: &App) -> bool {
+        self.fullscreen
+            .as_ref()
+            .is_some_and(|pane| pane.read(cx).has_escape_target())
+    }
+
+    pub(super) fn close_fullscreen(&mut self, cx: &mut App) {
+        if let Some(pane) = self.fullscreen.take() {
+            pane.update(cx, |pane, cx| pane.set_fullscreen(false, cx));
+        }
+    }
+
+    pub(super) fn detach_fullscreen_if(&mut self, pane: &Entity<DatabasePane>, cx: &mut App) {
+        if self.is_fullscreen_pane(pane) {
+            self.close_fullscreen(cx);
+        }
+    }
+
     pub(super) fn dismiss(&mut self) {
         self.open = false;
     }
@@ -50,6 +79,7 @@ impl DatabaseViews {
     pub(super) fn render_instant(&self) -> Option<AnyElement> {
         self.instant
             .as_ref()
+            .filter(|pane| !self.is_fullscreen_pane(pane))
             .map(|pane| pane.clone().into_any_element())
     }
 
@@ -276,8 +306,8 @@ impl Workspace {
             let pane = cx.new(|cx| {
                 DatabasePane::new_instant(scope_key, scope_label, normalized_folder, doc, window, cx)
             });
-            cx.subscribe_in(&pane, window, move |app, _, event: &DatabaseEvent, window, cx| {
-                app.handle_database_event(event, None, None, window, cx);
+            cx.subscribe_in(&pane, window, move |app, pane, event: &DatabaseEvent, window, cx| {
+                app.handle_database_event(event, None, Some(&pane), window, cx);
             })
             .detach();
             pane.update(cx, |pane, cx| pane.focus(window, cx));
@@ -304,6 +334,9 @@ impl Workspace {
         if !self.database.open {
             return;
         }
+        if let Some(instant) = self.database.instant.clone() {
+            self.database.detach_fullscreen_if(&instant, cx);
+        }
         self.database.dismiss();
         if self.promote_first_reading_pane_if_tabs_empty(true, window, cx) {
             if let Err(error) = self.remember_session() {
@@ -315,7 +348,81 @@ impl Workspace {
         cx.notify();
     }
 
+    pub(super) fn close_database_fullscreen(&mut self, cx: &mut Context<Self>) {
+        if self.database.is_fullscreen() {
+            self.database.close_fullscreen(cx);
+            cx.notify();
+        }
+    }
+
+    pub(super) fn toggle_database_fullscreen(
+        &mut self,
+        pane: Entity<DatabasePane>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.database.is_fullscreen_pane(&pane) {
+            self.database.close_fullscreen(cx);
+        } else {
+            self.close_image_lightbox(window, cx);
+            self.close_table_lightbox(window, cx);
+            self.database.close_fullscreen(cx);
+            pane.update(cx, |p, cx| {
+                p.set_fullscreen(true, cx);
+                p.focus(window, cx);
+            });
+            self.database.fullscreen = Some(pane);
+        }
+        cx.notify();
+    }
+
+    pub(super) fn render_database_fullscreen(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let pane = self.database.fullscreen.clone()?;
+        let palette = crate::theme::palette();
+        let backdrop = if palette.is_dark() {
+            rgba(0x09090bcc)
+        } else {
+            rgba(0x18181bb3)
+        };
+        let card = div()
+            .id("db-fullscreen-card")
+            .size_full()
+            .overflow_hidden()
+            .rounded(crate::ui::RADIUS.dialog)
+            .bg(crate::theme::color(palette.surface))
+            .border_1()
+            .border_color(palette.card_border())
+            .shadow(palette.modal_shadow())
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
+            .on_scroll(|_, _, cx| cx.stop_propagation())
+            .child(pane);
+
+        Some(
+            div()
+                .id("db-fullscreen-stage")
+                .occlude()
+                .absolute()
+                .inset_0()
+                .overflow_hidden()
+                .bg(backdrop)
+                .px(px(28.))
+                .py(px(24.))
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(|app, _, _, cx| {
+                        app.close_database_fullscreen(cx);
+                    }),
+                )
+                .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
+                .on_scroll(|_, _, cx| cx.stop_propagation())
+                .child(card)
+                .into_any_element(),
+        )
+    }
+
     pub(super) fn reset_database_after_project_switch(&mut self, cx: &mut Context<Self>) {
+        self.database.close_fullscreen(cx);
         self.database.dismiss();
         self.database.scope_key.clear();
         self.database.instant = None;
@@ -439,6 +546,7 @@ impl Workspace {
                 path,
                 in_reading_pane,
             } => {
+                self.database.close_fullscreen(cx);
                 self.open_document_from_database(path, *in_reading_pane, window, cx);
             }
             DatabaseEvent::CreateFile {
@@ -501,6 +609,11 @@ impl Workspace {
             DatabaseEvent::RequestRefresh => {
                 self.database.rows_current = false;
                 self.refresh_database_data(cx);
+            }
+            DatabaseEvent::ToggleFullscreen => {
+                if let Some(pane) = source_pane.cloned() {
+                    self.toggle_database_fullscreen(pane, window, cx);
+                }
             }
             DatabaseEvent::Focus => {
                 self.documents.clear_reading_focus();

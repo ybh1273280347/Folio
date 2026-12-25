@@ -44,7 +44,8 @@ impl Render for Workspace {
             || self.tree.name_dialog_open()
             || self.dialogs.blocks_workspace()
             || self.image_lightbox.is_some()
-            || self.table_lightbox.is_some();
+            || self.table_lightbox.is_some()
+            || self.database.is_fullscreen();
         let right_panel_visible = self.right_panel.is_open();
         let maximized = right_panel_visible && self.right_panel.is_maximized();
         let has_active_drag = cx.has_active_drag();
@@ -522,6 +523,7 @@ impl Render for Workspace {
                     || app.tree.name_dialog_open()
                     || app.image_lightbox.is_some()
                     || app.table_lightbox.is_some()
+                    || app.database.is_fullscreen()
                 {
                     cx.propagate();
                     return;
@@ -540,6 +542,7 @@ impl Render for Workspace {
                 app.close_preferences();
                 app.close_image_lightbox(window, cx);
                 app.close_table_lightbox(window, cx);
+                app.close_database_fullscreen(cx);
                 app.close_project_menu(cx);
                 app.dismiss_trash_overlay(cx);
                 app.documents.clear_pending_canvas_insert();
@@ -1128,6 +1131,9 @@ impl Render for Workspace {
         app = app.children(self.render_preferences_overlay(window, cx));
         app.children(self.render_project_menu_popover(window, cx))
             .children(self.render_trash_popover(window, cx))
+            .when_some(self.render_database_fullscreen(cx), |app, overlay| {
+                app.child(deferred(overlay).with_priority(8))
+            })
             .when_some(self.render_dialog(window, cx), |app, dialog| {
                 app.child(deferred(dialog).with_priority(10))
             })

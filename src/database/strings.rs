@@ -11,6 +11,8 @@ pub const BTN_SAVE_AS_BASE: BiText = BiText::new("保存为 .base", "Save as .ba
 
 pub const SEARCH_PLACEHOLDER: BiText = BiText::new("搜索文档或属性…", "Search documents or properties…");
 pub const BTN_SEARCH_TOOLTIP: BiText = BiText::new("表内搜索 (Ctrl+F)", "Find in Table (Ctrl+F)");
+pub const BTN_FULLSCREEN: BiText = BiText::new("全屏查看", "Fullscreen");
+pub const BTN_EXIT_FULLSCREEN: BiText = BiText::new("退出全屏 (Esc)", "Exit Fullscreen (Esc)");
 pub const FIND_NO_RESULTS: BiText = BiText::new("无结果", "No matches");
 pub const BTN_REFRESH: BiText = BiText::new("刷新数据", "Refresh");
 pub const BTN_FILTER: BiText = BiText::new("筛选", "Filter");

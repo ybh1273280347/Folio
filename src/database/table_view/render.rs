@@ -1396,7 +1396,7 @@ impl DatabasePane {
                             .child(body),
                     ),
             )
-            .with_priority(3)
+            .with_priority(gpui_kit::base::POPUP_PRIORITY - 2)
         });
         let col_drop_target: Option<Bounds<Pixels>> = self
             .col_drag
@@ -1450,7 +1450,7 @@ impl DatabasePane {
                 .absolute()
                 .inset_0(),
             )
-            .with_priority(4)
+            .with_priority(gpui_kit::base::POPUP_PRIORITY - 1)
         });
 
         div()

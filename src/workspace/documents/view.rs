@@ -1829,14 +1829,11 @@ impl Workspace {
                         .child(canvas.clone()),
                 );
             } else if let Some(base) = self.documents.base_panes.get(&PaneKey::tab(&self.documents.active)) {
-                content = content.child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .min_h_0()
-                        .overflow_hidden()
-                        .child(base.clone()),
-                );
+                let mut slot = div().flex_1().min_w_0().min_h_0().overflow_hidden();
+                if !self.database.is_fullscreen_pane(base) {
+                    slot = slot.child(base.clone());
+                }
+                content = content.child(slot);
             } else {
                 content = content.child(self.render_code_editor_surface(
                     SharedString::from("code-editor-surface"),

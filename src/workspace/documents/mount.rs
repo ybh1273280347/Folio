@@ -199,7 +199,9 @@ impl Workspace {
             pane.update(cx, |pane, cx| pane.release(window, cx));
         }
         self.documents.canvas_panes.remove(key);
-        self.documents.base_panes.remove(key);
+        if let Some(pane) = self.documents.base_panes.remove(key) {
+            self.database.detach_fullscreen_if(&pane, cx);
+        }
         if key.role == PaneRole::Reading {
             self.documents.reading_editors.remove(&key.path);
         }
@@ -259,6 +261,7 @@ impl Workspace {
             pane.update(cx, |pane, cx| pane.release(window, cx));
         }
         self.documents.canvas_panes.clear();
+        self.database.close_fullscreen(cx);
         self.documents.base_panes.clear();
         self.documents.clear_reading_focus();
         self.documents.canvas_changed.clear();

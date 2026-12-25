@@ -110,6 +110,7 @@ pub struct DatabasePane {
     pub(crate) pane_width: Rc<Cell<f32>>,
     pub(crate) last_measured_view_w: f32,
     pub(crate) last_measured_pane_w: f32,
+    pub(crate) fullscreen: bool,
     pub(crate) focus_handle: FocusHandle,
 }
 
@@ -633,8 +634,30 @@ impl DatabasePane {
             pane_width: Rc::new(Cell::new(0.0)),
             last_measured_view_w: 0.0,
             last_measured_pane_w: 0.0,
+            fullscreen: false,
             focus_handle: cx.focus_handle(),
         }
+    }
+
+    pub fn set_fullscreen(&mut self, fullscreen: bool, cx: &mut Context<Self>) {
+        if self.fullscreen == fullscreen {
+            return;
+        }
+        self.fullscreen = fullscreen;
+        self.close_overlay(None, cx);
+        cx.notify();
+    }
+
+    /// True while the pane has an active popover, inline edit, search bar, column drag,
+    /// or row selection that should consume `Escape` before closing fullscreen.
+    pub fn has_escape_target(&self) -> bool {
+        self.col_drag.is_some()
+            || self.editing_cell.is_some()
+            || self.dropdown.is_some()
+            || self.overlay != ActiveOverlay::None
+            || self.new_note_active
+            || self.find_open
+            || !self.selected_rows.is_empty()
     }
 
     pub fn set_instant_scope(

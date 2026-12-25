@@ -265,6 +265,18 @@ impl Workspace {
                             cx.stop_propagation();
                             return;
                         }
+                        if key == "escape"
+                            && app.database.is_fullscreen()
+                            && !app.show_preferences
+                            && !app.dialogs.blocks_workspace()
+                            && !app.tree.name_dialog_open()
+                            && !crate::ui::has_open_context_menu()
+                            && !app.database.fullscreen_has_escape_target(cx)
+                        {
+                            app.close_database_fullscreen(cx);
+                            cx.stop_propagation();
+                            return;
+                        }
                         if key == "escape" && app.is_project_menu_open() {
                             app.close_project_menu(cx);
                             cx.stop_propagation();

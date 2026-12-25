@@ -132,6 +132,7 @@ pub enum DatabaseEvent {
         focus_table: bool,
     },
     RequestRefresh,
+    ToggleFullscreen,
     Focus,
 }
 

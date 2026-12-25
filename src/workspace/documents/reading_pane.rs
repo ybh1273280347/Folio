@@ -384,7 +384,11 @@ impl Workspace {
         } else if let Some(canvas) = canvas {
             pane = pane.child(div().flex_1().min_h_0().child(canvas.clone()));
         } else if let Some(base) = base {
-            pane = pane.child(div().flex_1().min_h_0().child(base.clone()));
+            let mut slot = div().flex_1().min_h_0();
+            if !self.database.is_fullscreen_pane(base) {
+                slot = slot.child(base.clone());
+            }
+            pane = pane.child(slot);
         } else if let (Some(editor), Some(document)) = (reading_editor, document) {
             if let Some(banner) = self.render_document_status_banner(path, document, cx) {
                 pane = pane.child(banner);
