@@ -9,4 +9,4 @@ mod viewer;
 
 pub use pane::{PdfPane, PdfPaneEvent};
 pub use text::{NormRect, Selection, extract_page_text};
-pub use viewer::{Document, Highlight, PdfStyle, PdfView, page_dims, parse, render_page};
+pub use viewer::{Document, Highlight, PdfEvent, PdfView, page_dims, parse, render_page};

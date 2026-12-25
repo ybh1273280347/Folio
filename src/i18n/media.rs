@@ -169,13 +169,65 @@ pub fn err_baidu_code(code: &str, msg: &str) -> String {
     }
 }
 
-// PDF annotations (src/pdf.rs)
+// PDF viewer & annotations (src/pdf/)
 pub const PDF_ANN_PLACEHOLDER: BiText = BiText::new("输入 PDF 批注内容（回车保存）…", "Enter PDF annotation (Enter to save)…");
 pub const PDF_CLEAR_HIGHLIGHT: BiText = BiText::new("清除荧光", "Clear highlight");
 pub const PDF_ADD_NOTE: BiText = BiText::new("添加批注", "Add note");
 pub const PDF_DELETE_NOTE: BiText = BiText::new("删除批注", "Delete note");
 pub const PDF_ANN_EMPTY: BiText = BiText::new("暂无批注", "No annotations");
 pub const PDF_ANN_REGION_LABEL: BiText = BiText::new("框选区域", "Selected region");
+pub const PDF_SEARCH_PLACEHOLDER: BiText = BiText::new("查找 PDF", "Find in PDF");
+pub const PDF_HIGHLIGHT: BiText = BiText::new("荧光高亮", "Highlight");
+pub const PDF_HIGHLIGHTER: BiText = BiText::new("荧光笔", "Highlighter");
+pub const PDF_CLEAR: BiText = BiText::new("清除", "Clear");
+pub const PDF_COPY: BiText = BiText::new("复制", "Copy");
+pub const PDF_ASK_AI: BiText = BiText::new("问 AI", "Ask AI");
+pub const PDF_SEND_TO_CANVAS: BiText = BiText::new("添加到画布", "Add to Canvas");
+pub const PDF_ADD_BOOKMARK: BiText = BiText::new("添加书签", "Add bookmark");
+pub const PDF_REMOVE_BOOKMARK: BiText = BiText::new("取消书签", "Remove bookmark");
+pub const PDF_BOOKMARK_PAGE: BiText = BiText::new("收藏当前页书签 (⌘D)", "Bookmark page (⌘D)");
+pub const PDF_UNBOOKMARK_PAGE: BiText = BiText::new("取消当前页书签 (⌘D)", "Remove page bookmark (⌘D)");
+pub const PDF_PREV_PAGE: BiText = BiText::new("上一页 (PageUp)", "Previous page (PageUp)");
+pub const PDF_NEXT_PAGE: BiText = BiText::new("下一页 (PageDown)", "Next page (PageDown)");
+pub const PDF_PAGE_JUMP_TIP: BiText = BiText::new(
+    "点击输入页码跳转 · 滚轮翻页 (Enter 确认，Esc 取消)",
+    "Click to enter page · Scroll to flip (Enter to jump, Esc to cancel)",
+);
+pub const PDF_ZOOM_OUT: BiText = BiText::new("缩小 (⌘−)", "Zoom out (⌘−)");
+pub const PDF_FIT_PAGE: BiText = BiText::new("适应页面", "Fit page");
+pub const PDF_ZOOM_IN: BiText = BiText::new("放大 (⌘+)", "Zoom in (⌘+)");
+pub const PDF_ACTUAL_SIZE: BiText = BiText::new("实际大小 100% (⌘0)", "Actual size 100% (⌘0)");
+pub const PDF_PREV_MATCH: BiText = BiText::new("上一处匹配 (⇧⏎ / ⌘⇧G)", "Previous match (⇧⏎ / ⌘⇧G)");
+pub const PDF_NEXT_MATCH: BiText = BiText::new("下一处匹配 (⏎ / ⌘G)", "Next match (⏎ / ⌘G)");
+pub const PDF_CLOSE_FIND: BiText = BiText::new("关闭 (Esc)", "Close (Esc)");
+pub const PDF_SCROLL_TOP: BiText = BiText::new("回到顶部 (Home)", "Back to top (Home)");
+pub const PDF_SCROLL_BOTTOM: BiText = BiText::new("直达底部", "Jump to bottom");
+pub const PDF_NO_OUTLINE: BiText = BiText::new("当前文档无目录", "No outline available");
+pub const PDF_NO_BOOKMARKS: BiText = BiText::new("暂无书签", "No bookmarks yet");
+pub const PDF_TAB_ALL_PAGES: BiText = BiText::new("全部页面", "All Pages");
+pub const PDF_TAB_BOOKMARKS: BiText = BiText::new("书签", "Bookmarks");
+pub const PDF_TAB_OUTLINE: BiText = BiText::new("文档大纲", "Outline");
+pub const PDF_OPEN_FAILED: BiText = BiText::new("无法打开此 PDF", "This PDF couldn't be opened");
+pub const PDF_LOADING: BiText = BiText::new("正在加载 PDF…", "Loading PDF…");
+
+pub fn pdf_page_number(page: usize) -> String {
+    match locale() {
+        Locale::ZhCn => format!("第 {page} 页"),
+        Locale::En => format!("Page {page}"),
+    }
+}
+pub fn pdf_err_read(err: &dyn std::fmt::Display) -> String {
+    match locale() {
+        Locale::ZhCn => format!("无法读取文件：{err}"),
+        Locale::En => format!("Couldn't read the file: {err}"),
+    }
+}
+pub fn pdf_err_open(err: &dyn std::fmt::Display) -> String {
+    match locale() {
+        Locale::ZhCn => format!("无法打开 PDF：{err}"),
+        Locale::En => format!("Couldn't open the PDF: {err}"),
+    }
+}
 
 pub fn pdf_ann_count(count: usize) -> String {
     match locale() {
