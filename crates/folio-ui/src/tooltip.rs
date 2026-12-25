@@ -28,10 +28,10 @@ use std::{
 use gpui::{
     AnyTooltip, AnyView, App, AppContext as _, Bounds, BoxShadow, Context, DispatchPhase, Div,
     ElementId, EmptyView, Entity, FocusHandle, Global, GlobalElementId, Hitbox, HitboxBehavior,
-    Hsla, InteractiveElement, IntoElement, KeyDownEvent, LongPressEvent, MouseDownEvent,
-    MouseMoveEvent, ParentElement, Pixels, Render, Role, ScrollEvent, SharedString, Stateful,
-    StatefulInteractiveElement, Styled, TouchPhase, WeakEntity, Window, WindowId, canvas, deferred,
-    div, px,
+    Hsla, InteractiveElement, IntoElement, KeyDownEvent, LongPressEvent, ModifiersChangedEvent,
+    MouseDownEvent, MouseMoveEvent, ParentElement, Pixels, Render, Role, ScrollEvent, SharedString,
+    Stateful, StatefulInteractiveElement, Styled, TouchPhase, WeakEntity, Window, WindowId, canvas,
+    deferred, div, px,
 };
 use gpui_kit::{
     base::{Placement, Root, RootPlugin, TooltipPositioner},
@@ -40,7 +40,7 @@ use gpui_kit::{
 
 use crate::{
     HoverIntentClock, LABEL_ENTER_MS, LABEL_EXIT_MS, LABEL_OPEN_DELAY_MS, LABEL_WARM_WINDOW_MS,
-    RADIUS, SPACING,
+    RADIUS, SPACING, is_instant_hover_modifier,
 };
 
 const FOLIO_TOOLTIP_PRIORITY: usize = 220;
@@ -224,6 +224,8 @@ struct FolioTooltipHost {
     long_press_trigger: Option<GlobalElementId>,
     /// Nested stack of currently hovered triggers (innermost/latest on top).
     hovered_stack: Vec<HoveredTrigger>,
+    /// Trigger currently waiting on a cold open timer (flushed immediately on Ctrl press).
+    pending_trigger: Option<HoveredTrigger>,
     clock: HoverIntentClock,
     native_placeholder: Option<AnyView>,
 }
@@ -244,6 +246,7 @@ impl FolioTooltipHost {
             focus_trigger: None,
             long_press_trigger: None,
             hovered_stack: Vec::new(),
+            pending_trigger: None,
             clock: HoverIntentClock::new(),
             native_placeholder: None,
         }
@@ -338,6 +341,7 @@ impl FolioTooltipHost {
         if same_group_visible {
             // Already visible in this group: move and change text in place with zero flicker.
             self.clock.cancel();
+            self.pending_trigger = None;
             self.text = entry.text;
             self.bounds = entry.bounds;
             self.placement = entry.placement;
@@ -348,10 +352,11 @@ impl FolioTooltipHost {
             return;
         }
 
-        if same_group_warm {
-            // Within the group warm window: show immediately.
+        if same_group_warm || is_instant_hover_modifier(window.modifiers()) {
+            // Within the group warm window or Ctrl+hover instant trigger: show immediately.
             self.clock.cancel();
-            let was_fading_out = self.opacity > 0.05;
+            self.pending_trigger = None;
+            let was_fading_out = same_group_warm && self.opacity > 0.05;
             self.active_group = entry.group;
             self.text = entry.text;
             self.bounds = entry.bounds;
@@ -377,6 +382,7 @@ impl FolioTooltipHost {
             cx.notify();
         }
 
+        self.pending_trigger = Some(entry.clone());
         let expected_trigger = entry.id;
         let group = entry.group;
         let text = entry.text;
@@ -397,6 +403,7 @@ impl FolioTooltipHost {
                     if host.suppressed_trigger.as_ref() == Some(&expected_trigger) {
                         return;
                     }
+                    host.pending_trigger = None;
                     let latest = host
                         .hovered_stack
                         .iter()
@@ -415,9 +422,38 @@ impl FolioTooltipHost {
         });
     }
 
+    fn flush_pending_instant(&mut self, window: &Window, cx: &mut Context<Self>) {
+        let Some(pending) = self.pending_trigger.clone() else {
+            return;
+        };
+        if self.open
+            || self.active_trigger.as_ref() != Some(&pending.id)
+            || self.suppressed_trigger.as_ref() == Some(&pending.id)
+            || !pending.hitbox.is_hovered(window)
+        {
+            return;
+        }
+        self.clock.cancel();
+        self.pending_trigger = None;
+        let latest = self
+            .hovered_stack
+            .iter()
+            .rev()
+            .find(|e| e.id == pending.id);
+        self.active_group = pending.group;
+        self.text = latest.map(|e| e.text.clone()).unwrap_or(pending.text);
+        self.bounds = latest.map(|e| e.bounds).unwrap_or(pending.bounds);
+        self.placement = pending.placement;
+        self.open = true;
+        self.warm_group = None;
+        self.start_fade(1.0, LABEL_ENTER_MS, Instant::now());
+        cx.notify();
+    }
+
     fn finish_leave(&mut self, cx: &mut Context<Self>) {
         let now = Instant::now();
         self.clock.cancel();
+        self.pending_trigger = None;
         self.active_trigger = None;
         if self.open {
             if !self.active_group.is_empty() {
@@ -502,6 +538,7 @@ impl FolioTooltipHost {
 
     fn on_press(&mut self, trigger: GlobalElementId, cx: &mut Context<Self>) {
         self.clock.cancel();
+        self.pending_trigger = None;
         self.suppressed_trigger = Some(trigger);
         self.warm_group = None;
         let changed = self.open || self.opacity > 0.0 || self.fade.is_some();
@@ -678,10 +715,11 @@ impl Render for FolioTooltipPlugin {
             window.request_animation_frame();
         }
 
-        // Window-level listeners: scroll/Escape dismissal and stale-hover pruning.
+        // Window-level listeners: scroll/Escape dismissal, stale-hover pruning, and Ctrl instant flush.
         let host_scroll = self.host.downgrade();
         let host_escape = self.host.downgrade();
         let host_move = self.host.downgrade();
+        let host_mods = self.host.downgrade();
         let watcher = canvas(
             |_, _, _| {},
             move |_, (), window, _| {
@@ -708,6 +746,15 @@ impl Render for FolioTooltipPlugin {
                         && let Some(host) = host_escape.upgrade()
                     {
                         host.update(cx, |h, cx| h.hide_soft(cx));
+                    }
+                });
+                let host_mods = host_mods.clone();
+                window.on_key_event(move |event: &ModifiersChangedEvent, phase, window, cx| {
+                    if phase == DispatchPhase::Capture
+                        && is_instant_hover_modifier(event.modifiers)
+                        && let Some(host) = host_mods.upgrade()
+                    {
+                        host.update(cx, |h, cx| h.flush_pending_instant(window, cx));
                     }
                 });
             },

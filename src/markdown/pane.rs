@@ -1112,7 +1112,8 @@ impl MarkdownPane {
                     pane.handle_link_click(url.as_ref(), window, cx);
                 }
                 BlockEditorEvent::LinkHovered { url } => {
-                    pane.handle_link_hovered(url.clone(), cx);
+                    let instant = crate::ui::is_instant_hover_modifier(window.modifiers());
+                    pane.handle_link_hovered(url.clone(), instant, cx);
                 }
                 BlockEditorEvent::ImageActivated { url, .. } => {
                     pane.dismiss_link_hover(cx);

@@ -1010,6 +1010,25 @@ impl Render for MarkdownPane {
             .on_modifiers_changed(cx.listener(|pane, ev: &ModifiersChangedEvent, _, cx| {
                 pane.on_modifiers_changed(ev.modifiers, cx);
             }))
+            .child({
+                let pane_weak = cx.entity().downgrade();
+                crate::ui::on_instant_hover_press(move |window, cx| {
+                    if let Some(pane) = pane_weak.upgrade() {
+                        pane.update(cx, |pane, cx| {
+                            pane.flush_pending_link_hover(cx);
+                            pane.flush_pending_outline_peek(window, cx);
+                            if pane.block_menu_for.is_some()
+                                && pane.block_menu_hovered_trigger != BlockMenuSubmenu::None
+                                && pane.block_menu_submenu != pane.block_menu_hovered_trigger
+                                && !pane.block_menu_submenu_hovered
+                            {
+                                let kind = pane.block_menu_hovered_trigger;
+                                pane.open_block_menu_submenu(kind, window, cx);
+                            }
+                        });
+                    }
+                })
+            })
             .on_action(cx.listener(|pane, _: &FindInDocument, window, cx| {
                 pane.open_search(window, cx);
             }))

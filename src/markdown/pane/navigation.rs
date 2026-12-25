@@ -208,6 +208,14 @@ impl MarkdownPane {
                 crate::ui::hide_window_tooltip(window, cx);
                 return;
             }
+            if crate::ui::is_instant_hover_modifier(window.modifiers()) {
+                self.outline_peek_timer = Task::ready(());
+                self.outline_peek_open = true;
+                self.sync_active_heading(cx);
+                crate::ui::hide_window_tooltip(window, cx);
+                cx.notify();
+                return;
+            }
             self.outline_peek_timer = cx.spawn_in(window, async move |this, cx| {
                 cx.background_executor()
                     .timer(std::time::Duration::from_millis(outline::PEEK_OPEN_DELAY_MS))
@@ -227,6 +235,16 @@ impl MarkdownPane {
             }
         } else {
             self.outline_peek_timer = Task::ready(());
+        }
+    }
+
+    pub(super) fn flush_pending_outline_peek(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.outline_peek_trigger_hovered && !self.outline_peek_open && self.can_peek_outline() {
+            self.outline_peek_timer = Task::ready(());
+            self.outline_peek_open = true;
+            self.sync_active_heading(cx);
+            crate::ui::hide_window_tooltip(window, cx);
+            cx.notify();
         }
     }
 

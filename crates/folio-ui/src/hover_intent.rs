@@ -3,7 +3,42 @@
 
 use std::time::{Duration, Instant};
 
-use gpui::{Bounds, Pixels, Point, Task, point, px};
+use gpui::{
+    App, Bounds, DispatchPhase, IntoElement, Modifiers, ModifiersChangedEvent, Pixels, Point,
+    Styled as _, Task, Window, canvas, point, px,
+};
+
+/// Returns `true` when the instant-hover modifier (`Ctrl` on Windows/Linux,
+/// `Cmd`/`Ctrl` on macOS) is held without `Alt` (avoiding Windows `AltGr` = `Ctrl+Alt`).
+pub fn is_instant_hover_modifier(modifiers: Modifiers) -> bool {
+    (modifiers.control || modifiers.platform) && !modifiers.alt
+}
+
+/// Zero-layout window-level listener that invokes `on_press` whenever the
+/// instant-hover modifier (`Ctrl`) is pressed, even if the hosting pane does
+/// not currently hold keyboard focus.
+pub fn on_instant_hover_press(
+    on_press: impl Fn(&mut Window, &mut App) + 'static,
+) -> impl IntoElement {
+    let on_press = std::rc::Rc::new(on_press);
+    canvas(
+        |_, _, _| {},
+        move |_, (), window, _| {
+            let on_press = on_press.clone();
+            window.on_key_event(
+                move |event: &ModifiersChangedEvent, phase, window, cx| {
+                    if phase == DispatchPhase::Capture
+                        && is_instant_hover_modifier(event.modifiers)
+                    {
+                        on_press(window, cx);
+                    }
+                },
+            );
+        },
+    )
+    .absolute()
+    .size_0()
+}
 
 /// Rolling time window used to compute pointer velocity.
 pub const VELOCITY_WINDOW_MS: u64 = 90;
@@ -414,5 +449,15 @@ mod tests {
         assert!(active_reduced);
         assert_eq!(pos_reduced, point(px(100.), px(50.)));
         assert!(op_reduced < 1.0);
+    }
+
+    #[test]
+    fn instant_hover_modifier_matches_ctrl_and_ignores_alt_gr() {
+        let mut mods = Modifiers::default();
+        assert!(!is_instant_hover_modifier(mods));
+        mods.control = true;
+        assert!(is_instant_hover_modifier(mods));
+        mods.alt = true;
+        assert!(!is_instant_hover_modifier(mods));
     }
 }

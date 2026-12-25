@@ -25,16 +25,18 @@ impl ChatPane {
         &mut self,
         idx: usize,
         pos: Point<Pixels>,
+        instant: bool,
         cx: &mut Context<Self>,
     ) {
         let now = std::time::Instant::now();
         self.minimap_velocity.record(pos, now);
         self.minimap_pending_index = Some(idx);
 
-        if self.minimap_dragging {
+        if self.minimap_dragging || instant {
             self.minimap_clock.cancel();
             self.minimap_hover_index = Some(idx);
             self.minimap_display_index = Some(idx);
+            self.minimap_warm_until = None;
             return;
         }
 
@@ -99,6 +101,23 @@ impl ChatPane {
                 });
             })
         });
+    }
+
+    fn flush_pending_minimap(&mut self, cx: &mut Context<Self>) {
+        if !self.minimap_rail_hovered || self.minimap_dragging {
+            return;
+        }
+        let Some(idx) = self.minimap_pending_index else {
+            return;
+        };
+        if self.minimap_hover_index == Some(idx) {
+            return;
+        }
+        self.minimap_clock.cancel();
+        self.minimap_hover_index = Some(idx);
+        self.minimap_display_index = Some(idx);
+        self.minimap_warm_until = None;
+        cx.notify();
     }
 
     fn schedule_minimap_leave(&mut self, cx: &mut Context<Self>) {
@@ -402,13 +421,22 @@ impl ChatPane {
                 }
                 let idx = minimap_index_from_y(ev.position.y, rail_bounds_move.get(), count);
                 let mark_changed = pane.minimap_pending_index != Some(idx);
-                pane.on_minimap_pointer_index(idx, ev.position, cx);
+                let instant = crate::ui::is_instant_hover_modifier(ev.modifiers);
+                pane.on_minimap_pointer_index(idx, ev.position, instant, cx);
                 if pane.minimap_dragging {
                     pane.smooth_scroll_to_item(turn_items_move[idx], cx);
-                } else if mark_changed {
+                } else if mark_changed || instant {
                     cx.notify();
                 }
             }))
+            .child({
+                let pane_weak = cx.entity().downgrade();
+                crate::ui::on_instant_hover_press(move |_, cx| {
+                    if let Some(pane) = pane_weak.upgrade() {
+                        pane.update(cx, |pane, cx| pane.flush_pending_minimap(cx));
+                    }
+                })
+            })
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(move |pane, ev: &MouseDownEvent, _, cx| {

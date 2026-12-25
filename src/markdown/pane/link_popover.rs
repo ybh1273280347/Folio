@@ -148,6 +148,7 @@ impl MarkdownPane {
     pub(super) fn handle_link_hovered(
         &mut self,
         url: Option<SharedString>,
+        instant: bool,
         cx: &mut Context<Self>,
     ) {
         if self.source || self.link_edit.is_some() {
@@ -217,15 +218,22 @@ impl MarkdownPane {
             return;
         }
 
+        if instant {
+            self.link_hover_clock.cancel();
+            self.link_hover_pending = None;
+            self.open_or_swap_link_hover(info, cx);
+            return;
+        }
+
         self.link_hover_pending = Some(info.clone());
 
         if is_open {
             // Another trigger takes over an already-open card/preview only after the
-            // pointer slows down on it (~60 ms when slow, ~120 ms after fast travel).
+            // pointer slows down on it (~45 ms when slow, ~90 ms after fast travel).
             let dwell_ms = self.pointer_velocity.swap_dwell_ms(now);
             self.schedule_link_hover_swap(info, dwell_ms, cx);
         } else {
-            // Cold open: wait 700 ms (card) or 900 ms (preview); entering another link
+            // Cold open: wait 420 ms (card) or 550 ms (preview); entering another link
             // cancels and restarts the wait cleanly on the single clock.
             let delay_ms = self.link_open_delay_ms(&info);
             self.link_hover_clock.arm(|token| {
@@ -255,6 +263,22 @@ impl MarkdownPane {
                 })
             });
         }
+    }
+
+    pub(super) fn flush_pending_link_hover(&mut self, cx: &mut Context<Self>) {
+        let Some(pending) = self.link_hover_pending.clone() else {
+            return;
+        };
+        if self.source
+            || self.link_edit.is_some()
+            || self.is_link_popover_hovered()
+            || self.visual_editor.read(cx).selection_window_bounds().is_some()
+        {
+            return;
+        }
+        self.link_hover_clock.cancel();
+        self.link_hover_pending = None;
+        self.open_or_swap_link_hover(pending, cx);
     }
 
     fn schedule_link_hover_swap(

@@ -893,12 +893,18 @@ impl Render for FolioMenu {
                                                     menu.selected_index = Some(ix);
                                                     cx.notify();
                                                 }
-                                                let delay = if menu.open_submenu.is_some() {
-                                                    menu.pointer_velocity.swap_dwell_ms(now)
+                                                if folio_ui::is_instant_hover_modifier(
+                                                    window.modifiers(),
+                                                ) {
+                                                    menu.open_submenu_now(ix, cx);
                                                 } else {
-                                                    folio_ui::SUBMENU_OPEN_DELAY_MS
-                                                };
-                                                menu.schedule_submenu_open(ix, delay, window, cx);
+                                                    let delay = if menu.open_submenu.is_some() {
+                                                        menu.pointer_velocity.swap_dwell_ms(now)
+                                                    } else {
+                                                        folio_ui::SUBMENU_OPEN_DELAY_MS
+                                                    };
+                                                    menu.schedule_submenu_open(ix, delay, window, cx);
+                                                }
                                             }
                                         } else {
                                             menu.submenu_trigger_hovered = None;
@@ -1097,7 +1103,22 @@ impl Render for FolioMenu {
                 )
                 .absolute()
                 .inset_0(),
-            );
+            )
+            .child({
+                let menu_weak = cx.entity().downgrade();
+                folio_ui::on_instant_hover_press(move |_, cx| {
+                    if let Some(menu) = menu_weak.upgrade() {
+                        menu.update(cx, |menu, cx| {
+                            if let Some(ix) = menu.submenu_pending
+                                && menu.submenu_trigger_hovered == Some(ix)
+                                && menu.open_submenu != Some(ix)
+                            {
+                                menu.open_submenu_now(ix, cx);
+                            }
+                        });
+                    }
+                })
+            });
 
         let submenu_open = self.open && self.open_submenu.is_some();
         if let Some(ix) = self.open_submenu {

@@ -929,7 +929,8 @@ impl GraphPane {
                     self.hovered_node = hit_node;
                     self.hovered_edge = hit_edge;
                     if edge_changed {
-                        self.update_edge_badge_intent(hit_edge, cx);
+                        let instant = crate::ui::is_instant_hover_modifier(event.modifiers);
+                        self.update_edge_badge_intent(hit_edge, instant, cx);
                     }
                     cx.notify();
                 }
@@ -987,11 +988,17 @@ impl GraphPane {
         self.zoom_around(event.position, factor, cx);
     }
 
-    fn update_edge_badge_intent(&mut self, edge: Option<usize>, cx: &mut Context<Self>) {
+    fn update_edge_badge_intent(
+        &mut self,
+        edge: Option<usize>,
+        instant: bool,
+        cx: &mut Context<Self>,
+    ) {
         let now = Instant::now();
         match edge {
             Some(ei) => {
-                let warm = self.edge_badge_shown.is_some()
+                let warm = instant
+                    || self.edge_badge_shown.is_some()
                     || self.edge_badge_warm_until.is_some_and(|until| now <= until);
                 if warm {
                     self.edge_badge_clock.cancel();
@@ -1029,6 +1036,20 @@ impl GraphPane {
         }
     }
 
+    pub(super) fn flush_pending_edge_badge(&mut self, cx: &mut Context<Self>) {
+        let Some(ei) = self.hovered_edge else {
+            return;
+        };
+        if self.edge_badge_shown == Some(ei) {
+            return;
+        }
+        self.edge_badge_clock.cancel();
+        self.edge_badge_shown = Some(ei);
+        self.edge_badge_display = Some(ei);
+        self.edge_badge_warm_until = None;
+        cx.notify();
+    }
+
     fn clear_hover_if_idle(&mut self, cx: &mut Context<Self>) {
         if matches!(self.drag_mode, DragMode::None)
             && self.linking_from.is_none()
@@ -1036,7 +1057,7 @@ impl GraphPane {
         {
             self.hovered_node = None;
             self.hovered_edge = None;
-            self.update_edge_badge_intent(None, cx);
+            self.update_edge_badge_intent(None, false, cx);
             cx.notify();
         }
     }
