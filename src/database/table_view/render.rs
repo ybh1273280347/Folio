@@ -1,12 +1,12 @@
 //! Virtualized table grid rendering (header, grouped rows, stat footer, horizontal scrollbar, column drag).
 
-use std::{cell::Cell, rc::Rc};
+use std::rc::Rc;
 
 use crate::ui::FolioTooltipExt as _;
 
 use gpui::{
     Bounds, BoxShadow, DispatchPhase, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
-    Pixels, ScrollDelta, ScrollEvent, canvas, hsla,
+    Pixels, ScrollDelta, ScrollEvent, canvas, hsla, linear_color_stop, linear_gradient,
 };
 use gpui_kit::{
     assets::IconName,
@@ -20,7 +20,7 @@ use gpui_kit::{
     *,
 };
 
-use super::{ADD_PROP_W, GROUP_GAP_H, HSCROLL_LANE_H, MIN_COL_W, TableEntry};
+use super::{ADD_PROP_W, GROUP_GAP_H, MIN_COL_W, TableEntry, frozen_seam_progress};
 use crate::{
     database::{
         cell_editor::{column_icon, column_label, render_colored_pill},
@@ -30,7 +30,7 @@ use crate::{
     },
     i18n::database as i18n_db,
     theme::palette as active_palette,
-    ui::{RADIUS, SPACING, scrollbar_vertical},
+    ui::{RADIUS, SPACING, scrollbar_horizontal_handle, scrollbar_vertical},
 };
 
 impl DatabasePane {
@@ -58,11 +58,13 @@ impl DatabasePane {
 
         let cols = self.visible_table_columns();
         let viewport_w = self.measured_viewport_width();
-        let (freeze_first, frozen_w, scroll_start, total_scroll_w, avail_scroll_w, max_hx) =
+        let (freeze_first, frozen_w, scroll_start, _total_scroll_w, avail_scroll_w, max_hx) =
             self.compute_table_layout(&cols, viewport_w);
         let scroll_cols = &cols[scroll_start..];
-        self.hx = self.hx.clamp(0.0, max_hx);
-        let hx = self.hx;
+        let has_vscroll = self.table_scroll.max_offset().y > px(0.5);
+        let hscroll_right_inset = if has_vscroll { 16.0 } else { 0.0 };
+        let track_viewport_w = (avail_scroll_w - hscroll_right_inset).max(1.0);
+        let hx = self.hscroll.sync_layout(max_hx, track_viewport_w);
 
         let now = std::time::Instant::now();
         let reduce_motion = cx.reduce_motion();
@@ -217,15 +219,18 @@ impl DatabasePane {
         let viewport_top = (scroll_y - overscan).max(0.0);
         let viewport_bottom = scroll_y + viewport_h + overscan;
 
-        let frozen_seam_shadow = |show: bool| -> Vec<BoxShadow> {
-            if !show {
-                return Vec::new();
-            }
-            vec![
-                BoxShadow::new(px(3.), px(0.), hsla(0., 0., 0., if dark { 0.28 } else { 0.06 }))
-                    .blur_radius(px(6.)),
-            ]
+        let seam_progress = if freeze_first {
+            frozen_seam_progress(hx)
+        } else {
+            0.0
         };
+        let frozen_border_color = Rgba {
+            r: col_line.r + (divider.r - col_line.r) * seam_progress,
+            g: col_line.g + (divider.g - col_line.g) * seam_progress,
+            b: col_line.b + (divider.b - col_line.b) * seam_progress,
+            a: col_line.a + (divider.a - col_line.a) * seam_progress,
+        };
+        let seam_alpha = seam_progress * if dark { 0.24 } else { 0.055 };
 
         let render_header_cell = |col: &ColumnConfig,
                                   idx: usize,
@@ -286,8 +291,8 @@ impl DatabasePane {
                 .flex_shrink_0()
                 .px(SPACING.inset)
                 .border_r_1()
-                .border_color(if is_last_frozen && hx > 0.5 {
-                    divider
+                .border_color(if is_last_frozen {
+                    frozen_border_color
                 } else {
                     col_line
                 })
@@ -601,7 +606,6 @@ impl DatabasePane {
                         .h_full()
                         .flex_shrink_0()
                         .bg(header_bg)
-                        .shadow(frozen_seam_shadow(hx > 0.5))
                         .child(render_header_cell(&cols[0], 0, frozen_w, true, cx)),
                 )
             })
@@ -858,8 +862,7 @@ impl DatabasePane {
                                 .bg(bg)
                                 .group_hover(row_group_name.clone(), move |s| s.bg(row_hover_bg))
                                 .border_r_1()
-                                .border_color(if hx > 0.5 { divider } else { col_line })
-                                .shadow(frozen_seam_shadow(hx > 0.5))
+                                .border_color(frozen_border_color)
                                 .child(
                                     div()
                                         .size_full()
@@ -1124,11 +1127,15 @@ impl DatabasePane {
                 .child(i18n_db::BTN_NEW_NOTE.get())
         };
         body_list = body_list.child(new_note_row);
+        if max_hx > 0.5 {
+            body_list = body_list.child(div().w_full().h(px(12.)).flex_shrink_0());
+        }
 
         // Stat Footer Row
         let render_stat_cell = |col: &ColumnConfig,
                                 idx: usize,
                                 col_w: f32,
+                                is_last_frozen: bool,
                                 cx: &mut Context<Self>|
          -> AnyElement {
             let stat_val = self.query_result.stats.get(&col.key).cloned();
@@ -1145,7 +1152,11 @@ impl DatabasePane {
                 .flex_shrink_0()
                 .px(SPACING.inset)
                 .border_r_1()
-                .border_color(col_line)
+                .border_color(if is_last_frozen {
+                    frozen_border_color
+                } else {
+                    col_line
+                })
                 .flex()
                 .items_center()
                 .cursor_pointer()
@@ -1183,8 +1194,7 @@ impl DatabasePane {
                         .h_full()
                         .flex_shrink_0()
                         .bg(header_bg)
-                        .shadow(frozen_seam_shadow(hx > 0.5))
-                        .child(render_stat_cell(&cols[0], 0, frozen_w, cx)),
+                        .child(render_stat_cell(&cols[0], 0, frozen_w, true, cx)),
                 )
             })
             .child(
@@ -1200,131 +1210,26 @@ impl DatabasePane {
                             } else {
                                 col.width.max(MIN_COL_W)
                             };
-                            render_stat_cell(col, i + scroll_start, w, cx)
+                            render_stat_cell(col, i + scroll_start, w, false, cx)
                         })),
                 ),
             );
 
-        // Interactive Horizontal Scrollbar (visible whenever columns overflow horizontally)
-        let hscroll_bar = (max_hx > 1.0).then(|| {
-            let track_pad_x = f32::from(SPACING.inline);
-            let track_w = (avail_scroll_w - track_pad_x * 2.0).max(40.0);
-            let thumb_w = (track_w * (avail_scroll_w / total_scroll_w)).clamp(36.0, track_w);
-            let travel = (track_w - thumb_w).max(0.0);
-            let thumb_x = if max_hx > 0.0 {
-                travel * (hx / max_hx)
-            } else {
-                0.0
-            };
-            let hx_per_px = if travel > 0.5 { max_hx / travel } else { 0.0 };
-            let dragging_thumb = self.hscroll_drag.is_some();
-            let track_bounds: Rc<Cell<Bounds<Pixels>>> = Rc::new(Cell::new(Bounds::default()));
-            let track_bounds_set = track_bounds.clone();
-            let track_bounds_click = track_bounds.clone();
-
+        let frozen_seam_overlay = (seam_alpha > 0.002).then(|| {
             div()
-                .id("db-hscroll-lane")
-                .h(px(HSCROLL_LANE_H))
-                .w_full()
-                .flex_shrink_0()
-                .bg(header_bg)
-                .border_t_1()
-                .border_color(palette.subtle_divider())
-                .flex()
-                .items_center()
-                .when(freeze_first, |row| {
-                    row.child(
-                        div()
-                            .w(px(frozen_w))
-                            .h_full()
-                            .flex_shrink_0()
-                            .border_r_1()
-                            .border_color(col_line),
-                    )
-                })
-                .child(
-                    div()
-                        .id("db-hscroll-track-wrap")
-                        .flex_1()
-                        .min_w_0()
-                        .h_full()
-                        .px(SPACING.inline)
-                        .flex()
-                        .items_center()
-                        .child(
-                            div()
-                                .id("db-hscroll-track")
-                                .relative()
-                                .w_full()
-                                .h(px(HSCROLL_LANE_H))
-                                .flex()
-                                .items_center()
-                                .cursor_pointer()
-                                .child(
-                                    canvas(
-                                        move |bounds, _, _| track_bounds_set.set(bounds),
-                                        |_, _, _, _| {},
-                                    )
-                                    .absolute()
-                                    .inset_0(),
-                                )
-                                .on_mouse_down(
-                                    MouseButton::Left,
-                                    cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
-                                        cx.stop_propagation();
-                                        let b = track_bounds_click.get();
-                                        let local_x = f32::from(ev.position.x - b.origin.x);
-                                        let bw = f32::from(b.size.width).max(1.0);
-                                        let target_left = (local_x - thumb_w * 0.5).clamp(0.0, (bw - thumb_w).max(0.0));
-                                        let norm = if bw > thumb_w {
-                                            target_left / (bw - thumb_w)
-                                        } else {
-                                            0.0
-                                        };
-                                        this.hx = (norm * max_hx).clamp(0.0, max_hx);
-                                        this.hscroll_drag = Some((
-                                            f32::from(ev.position.x),
-                                            this.hx,
-                                            hx_per_px,
-                                            max_hx,
-                                        ));
-                                        cx.notify();
-                                    }),
-                                )
-                                .child(
-                                    div()
-                                        .id("db-hscroll-thumb")
-                                        .absolute()
-                                        .left(px(thumb_x))
-                                        .w(px(thumb_w))
-                                        .h(px(6.))
-                                        .rounded_full()
-                                        .bg(if dragging_thumb {
-                                            palette.scroll_thumb_active()
-                                        } else {
-                                            palette.scroll_thumb()
-                                        })
-                                        .hover(move |s| s.h(px(8.)).bg(palette.scroll_thumb_hover()))
-                                        .on_mouse_down(
-                                            MouseButton::Left,
-                                            cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
-                                                cx.stop_propagation();
-                                                this.hscroll_drag = Some((
-                                                    f32::from(ev.position.x),
-                                                    this.hx,
-                                                    hx_per_px,
-                                                    max_hx,
-                                                ));
-                                                cx.notify();
-                                            }),
-                                        ),
-                                ),
-                        ),
-                )
+                .absolute()
+                .top_0()
+                .bottom_0()
+                .left(px(frozen_w))
+                .w(px(12.))
+                .bg(linear_gradient(
+                    90.,
+                    linear_color_stop(hsla(0., 0., 0., seam_alpha), 0.),
+                    linear_color_stop(hsla(0., 0., 0., 0.), 1.),
+                ))
         });
 
-        let dragging_any =
-            self.col_resize.is_some() || self.hscroll_drag.is_some() || self.col_drag.is_some();
+        let dragging_any = self.col_resize.is_some() || self.col_drag.is_some();
         let viewport_cell = self.viewport_size.clone();
         let table_bounds_cell = self.table_bounds.clone();
         let last_view_w = self.last_measured_view_w;
@@ -1534,8 +1439,7 @@ impl DatabasePane {
                 } else {
                     0.0
                 };
-                if horiz.abs() > 0.01 && max_hx > 0.0 {
-                    this.hx = (this.hx - horiz).clamp(0.0, max_hx);
+                if horiz.abs() > 0.01 && max_hx > 0.0 && this.hscroll.scroll_by(-horiz, max_hx) {
                     cx.notify();
                 }
             }))
@@ -1554,12 +1458,26 @@ impl DatabasePane {
                             .overflow_y_scroll()
                             .child(body_list),
                     )
-                    .child(scrollbar_vertical(&self.table_scroll)),
+                    .child(scrollbar_vertical(&self.table_scroll))
+                    .child(
+                        div()
+                            .absolute()
+                            .top_0()
+                            .bottom_0()
+                            .left(px(frozen_w))
+                            .right(px(hscroll_right_inset))
+                            .child(
+                                scrollbar_horizontal_handle(Rc::new(self.hscroll.clone()))
+                                    .id("db-table-hscroll")
+                                    .viewport_from_layout()
+                                    .always_visible(true),
+                            ),
+                    ),
             )
-            .when_some(hscroll_bar, |root, bar| root.child(bar))
+            .child(footer_row)
+            .children(frozen_seam_overlay)
             .children(col_drag_preview)
             .children(col_drop_indicator_overlay)
-            .child(footer_row)
             .when(dragging_any, |root| {
                 let move_entity = cx.weak_entity();
                 let up_entity = cx.weak_entity();
@@ -1574,7 +1492,6 @@ impl DatabasePane {
                                     let _ = move_entity.update(cx, |this, cx| {
                                         let mx = f32::from(ev.position.x);
                                         this.update_column_resize(mx, cx);
-                                        this.update_hscroll_drag(mx, cx);
                                         this.update_column_drag(ev.position, cx);
                                     });
                                 }
@@ -1583,7 +1500,6 @@ impl DatabasePane {
                                 if phase == DispatchPhase::Capture {
                                     let _ = up_entity.update(cx, |this, cx| {
                                         this.finish_column_resize(cx);
-                                        this.finish_hscroll_drag(cx);
                                         this.finish_column_drag(cx);
                                     });
                                 }

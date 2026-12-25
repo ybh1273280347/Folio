@@ -303,6 +303,7 @@ pub struct Scrollbar {
     sticky: Option<StickyViewport>,
     viewport_bounds: Option<Bounds<Pixels>>,
     use_layout_bounds: bool,
+    always_visible: bool,
     theme: Option<ScrollbarTheme>,
     variant: ScrollbarVariant,
 }
@@ -310,13 +311,19 @@ pub struct Scrollbar {
 impl Scrollbar {
     #[track_caller]
     pub fn new(handle: &ScrollHandle) -> Self {
+        Self::with_handle(Rc::new(handle.clone()))
+    }
+
+    #[track_caller]
+    pub fn with_handle(handle: Rc<dyn ScrollbarHandle>) -> Self {
         Self {
             id: ElementId::CodeLocation(*Location::caller()),
             axis: ScrollbarAxis::Vertical,
-            handle: Some(Rc::new(handle.clone())),
+            handle: Some(handle),
             sticky: None,
             viewport_bounds: None,
             use_layout_bounds: false,
+            always_visible: false,
             theme: None,
             variant: ScrollbarVariant::Standard,
         }
@@ -332,6 +339,11 @@ impl Scrollbar {
         Self::new(handle).axis(ScrollbarAxis::Horizontal)
     }
 
+    #[track_caller]
+    pub fn horizontal_handle(handle: Rc<dyn ScrollbarHandle>) -> Self {
+        Self::with_handle(handle).axis(ScrollbarAxis::Horizontal)
+    }
+
     /// A single overlay horizontal bar driven by a [`StickyViewport`]'s active
     /// wide block. Render it after the scroll content inside a relative parent.
     #[track_caller]
@@ -343,6 +355,7 @@ impl Scrollbar {
             sticky: Some(sticky.clone()),
             viewport_bounds: None,
             use_layout_bounds: false,
+            always_visible: false,
             theme: None,
             variant: ScrollbarVariant::Standard,
         }
@@ -376,6 +389,13 @@ impl Scrollbar {
 
     pub fn viewport_from_layout(mut self) -> Self {
         self.use_layout_bounds = true;
+        self
+    }
+
+    /// Keep the scrollbar visible at rest while the viewport overflows, while
+    /// preserving hover and drag thickness/opacity transitions.
+    pub fn always_visible(mut self, always: bool) -> Self {
+        self.always_visible = always;
         self
     }
 
@@ -539,26 +559,31 @@ impl Element for Scrollbar {
         let hovered = hit_zone.contains(&pointer) && !pointer_blocked;
 
         // Advance page animation before reading the scroll position.
-        let page_running = {
+        let (page_running, page_moved) = {
             let anim = state.take_page_anim();
             if let Some(anim) = anim {
                 let elapsed = now.saturating_duration_since(anim.started);
                 let progress =
                     (elapsed.as_secs_f32() / PAGE_DURATION.as_secs_f32()).clamp(0.0, 1.0);
                 if progress >= 1.0 {
-                    set_axis_offset(&anim.handle, anim.axis, anim.to, handle.offset());
-                    false
+                    let moved = set_axis_offset(&anim.handle, anim.axis, anim.to, handle.offset());
+                    (false, moved)
                 } else {
                     let eased = ease_out_cubic(progress);
                     let value = anim.from + (anim.to - anim.from) * eased;
-                    set_axis_offset(&anim.handle, anim.axis, value, anim.handle.offset());
+                    let moved =
+                        set_axis_offset(&anim.handle, anim.axis, value, anim.handle.offset());
                     state.put_page_anim(anim);
-                    true
+                    (true, moved)
                 }
             } else {
-                false
+                (false, false)
             }
         };
+        if page_moved {
+            let current_view = window.current_view();
+            window.defer(cx, move |_, cx| cx.notify(current_view));
+        }
         let current_offset = handle.offset();
 
         let mut inner = state.get();
@@ -597,9 +622,10 @@ impl Element for Scrollbar {
             .last_scroll_time
             .map(|time| now.saturating_duration_since(time));
         let scroll_active = idle_elapsed.is_some_and(|elapsed| elapsed < IDLE_HOLD);
-        let visible_target = hovered || dragging || page_active || scroll_active || is_sticky;
+        let pinned_visible = is_sticky || self.always_visible;
+        let visible_target = hovered || dragging || page_active || scroll_active || pinned_visible;
         let opacity_now = inner.visibility.current;
-        let (opacity, visibility_running) = if is_sticky {
+        let (opacity, visibility_running) = if pinned_visible {
             inner.visibility.snap(1.0);
             (1.0, false)
         } else {
@@ -806,7 +832,7 @@ impl Element for Scrollbar {
 
         // Schedule the idle fade exactly once per scroll burst.
         if scroll_active
-            && !is_sticky
+            && !pinned_visible
             && !hovered
             && !dragging
             && !page_active

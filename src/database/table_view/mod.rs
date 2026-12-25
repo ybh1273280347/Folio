@@ -2,8 +2,11 @@
 
 mod render;
 
+use std::{cell::Cell, rc::Rc};
+
 use gpui_kit::{
     assets::IconName,
+    base::ScrollbarHandle,
     component::input::Input,
     prelude::FluentBuilder,
     *,
@@ -22,9 +25,88 @@ use crate::{
 pub(super) const ADD_PROP_W: f32 = 112.0;
 pub(super) const MIN_COL_W: f32 = 84.0;
 pub(super) const FREEZE_MIN_VIEWPORT_W: f32 = 420.0;
-pub(super) const HSCROLL_LANE_H: f32 = 14.0;
+pub(super) const FROZEN_SEAM_RAMP_PX: f32 = 24.0;
 pub(super) const GROUP_GAP_H: f32 = 16.0;
 pub(super) const COL_DRAG_SLOP: f32 = 5.0;
+
+#[derive(Clone, Copy, Default)]
+struct TableHScrollState {
+    hx: f32,
+    max_hx: f32,
+    track_viewport_w: f32,
+}
+
+/// Shared horizontal scroll state bridged directly into `folio_ui::Scrollbar`.
+#[derive(Clone, Default)]
+pub(crate) struct TableHScrollHandle {
+    state: Rc<Cell<TableHScrollState>>,
+}
+
+impl TableHScrollHandle {
+    pub(crate) fn new() -> Self {
+        Self::default()
+    }
+
+    pub(crate) fn hx(&self) -> f32 {
+        self.state.get().hx
+    }
+
+    pub(crate) fn set_hx_clamped(&self, hx: f32, max_hx: f32) {
+        let mut s = self.state.get();
+        let max_hx = max_hx.max(0.0);
+        s.max_hx = max_hx;
+        s.hx = hx.clamp(0.0, max_hx);
+        self.state.set(s);
+    }
+
+    pub(crate) fn sync_layout(&self, max_hx: f32, track_viewport_w: f32) -> f32 {
+        let mut s = self.state.get();
+        let max_hx = max_hx.max(0.0);
+        s.max_hx = max_hx;
+        s.track_viewport_w = track_viewport_w.max(0.0);
+        s.hx = s.hx.clamp(0.0, max_hx);
+        self.state.set(s);
+        s.hx
+    }
+
+    pub(crate) fn scroll_by(&self, delta_x: f32, max_hx: f32) -> bool {
+        let mut s = self.state.get();
+        let max_hx = max_hx.max(0.0);
+        let next = (s.hx + delta_x).clamp(0.0, max_hx);
+        let changed = (next - s.hx).abs() > 0.01;
+        s.max_hx = max_hx;
+        s.hx = next;
+        self.state.set(s);
+        changed
+    }
+}
+
+impl ScrollbarHandle for TableHScrollHandle {
+    fn viewport_bounds(&self) -> gpui::Bounds<Pixels> {
+        gpui::Bounds::default()
+    }
+
+    fn offset(&self) -> gpui::Point<Pixels> {
+        gpui::point(px(-self.state.get().hx), px(0.))
+    }
+
+    fn set_offset(&self, offset: gpui::Point<Pixels>) {
+        let mut s = self.state.get();
+        s.hx = (-f32::from(offset.x)).clamp(0.0, s.max_hx.max(0.0));
+        self.state.set(s);
+    }
+
+    fn content_size(&self) -> gpui::Size<Pixels> {
+        let s = self.state.get();
+        gpui::size(px(s.track_viewport_w + s.max_hx), px(0.))
+    }
+}
+
+/// Smooth ease-out reveal ratio (`0.0..=1.0`) for the frozen-column seam as `hx` grows.
+pub(super) fn frozen_seam_progress(hx: f32) -> f32 {
+    let t = (hx / FROZEN_SEAM_RAMP_PX).clamp(0.0, 1.0);
+    1.0 - (1.0 - t) * (1.0 - t)
+}
 
 pub(super) enum TableEntry<'a> {
     GroupSpacer,
@@ -132,12 +214,13 @@ impl DatabasePane {
             x += col.width.max(MIN_COL_W);
         }
         let w = cols[col_idx].width.max(MIN_COL_W);
-        if x < self.hx {
-            self.hx = x;
-        } else if x + w > self.hx + avail_scroll_w {
-            self.hx = x + w - avail_scroll_w;
+        let mut next_hx = self.hscroll.hx();
+        if x < next_hx {
+            next_hx = x;
+        } else if x + w > next_hx + avail_scroll_w {
+            next_hx = x + w - avail_scroll_w;
         }
-        self.hx = self.hx.clamp(0.0, max_hx);
+        self.hscroll.set_hx_clamped(next_hx, max_hx);
     }
 
     pub(crate) fn reveal_row(&mut self, flat_row_idx: usize, db_type: DbType) {
@@ -267,23 +350,6 @@ impl DatabasePane {
                 ))
                 .into_any_element(),
         )
-    }
-
-    pub(crate) fn update_hscroll_drag(&mut self, mouse_x: f32, cx: &mut Context<Self>) {
-        let Some((start_x, start_hx, per_px, max_hx)) = self.hscroll_drag else {
-            return;
-        };
-        let next_hx = (start_hx + (mouse_x - start_x) * per_px).clamp(0.0, max_hx);
-        if (next_hx - self.hx).abs() > 0.1 {
-            self.hx = next_hx;
-            cx.notify();
-        }
-    }
-
-    pub(crate) fn finish_hscroll_drag(&mut self, cx: &mut Context<Self>) {
-        if self.hscroll_drag.take().is_some() {
-            cx.notify();
-        }
     }
 
     pub(crate) fn update_column_resize(&mut self, mouse_x: f32, cx: &mut Context<Self>) {
@@ -428,5 +494,43 @@ impl DatabasePane {
             started_at: now,
         });
         cx.notify();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use gpui_kit::{base::ScrollbarHandle, point, px};
+
+    use super::{FROZEN_SEAM_RAMP_PX, TableHScrollHandle, frozen_seam_progress};
+
+    #[test]
+    fn frozen_seam_progress_ramps_smoothly_and_saturates() {
+        assert_eq!(frozen_seam_progress(-4.0), 0.0);
+        assert_eq!(frozen_seam_progress(0.0), 0.0);
+        let early = frozen_seam_progress(4.0);
+        let mid = frozen_seam_progress(12.0);
+        assert!(early > 0.0 && early < mid && mid < 1.0);
+        assert_eq!(frozen_seam_progress(FROZEN_SEAM_RAMP_PX), 1.0);
+        assert_eq!(frozen_seam_progress(FROZEN_SEAM_RAMP_PX * 3.0), 1.0);
+    }
+
+    #[test]
+    fn hscroll_handle_clamps_and_roundtrips_scrollbar_offsets() {
+        let handle = TableHScrollHandle::new();
+        assert_eq!(handle.sync_layout(200.0, 500.0), 0.0);
+        assert_eq!(f32::from(handle.content_size().width), 700.0);
+
+        handle.set_offset(point(px(-125.0), px(0.)));
+        assert_eq!(handle.hx(), 125.0);
+        assert_eq!(f32::from(handle.offset().x), -125.0);
+
+        handle.set_offset(point(px(-999.0), px(0.)));
+        assert_eq!(handle.hx(), 200.0);
+
+        handle.set_offset(point(px(40.0), px(0.)));
+        assert_eq!(handle.hx(), 0.0);
+
+        assert!(handle.scroll_by(80.0, 200.0));
+        assert_eq!(handle.sync_layout(50.0, 500.0), 50.0);
     }
 }

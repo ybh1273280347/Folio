@@ -51,6 +51,14 @@ pub fn scrollbar_horizontal(handle: &ScrollHandle) -> Scrollbar {
     Scrollbar::horizontal(handle).theme(scrollbar_theme())
 }
 
+/// Shared overlay horizontal scrollbar backed by a custom [`ScrollbarHandle`].
+#[track_caller]
+pub fn scrollbar_horizontal_handle(
+    handle: std::rc::Rc<dyn gpui_kit::base::ScrollbarHandle>,
+) -> Scrollbar {
+    Scrollbar::horizontal_handle(handle).theme(scrollbar_theme())
+}
+
 /// Wraps a scrollable element with the shared overlay scrollbar. The caller
 /// keeps ownership of the actual `overflow_*_scroll` + `track_scroll`.
 #[track_caller]

@@ -330,25 +330,6 @@ impl Palette {
         }
     }
 
-    /// Subtle translucent scrollbar thumb matching the active mode.
-    pub fn scroll_thumb(self) -> Rgba {
-        let mut c = mix(self.surface, self.muted, if self.is_dark() { 0.36 } else { 0.30 });
-        c.a = if self.is_dark() { 0.78 } else { 0.72 };
-        c
-    }
-
-    pub fn scroll_thumb_hover(self) -> Rgba {
-        let mut c = mix(self.surface, self.muted, if self.is_dark() { 0.56 } else { 0.52 });
-        c.a = if self.is_dark() { 0.88 } else { 0.84 };
-        c
-    }
-
-    pub fn scroll_thumb_active(self) -> Rgba {
-        let mut c = mix(self.surface, self.muted, if self.is_dark() { 0.72 } else { 0.68 });
-        c.a = 0.92;
-        c
-    }
-
     /// Clean, modern card surface token derived from theme `surface` (near-white in light mode).
     pub fn paper_surface(self) -> Rgba {
         rgb(self.surface)

@@ -32,8 +32,8 @@ pub use motion::{MotionPresence, MotionSample, MotionSpec};
 pub use overlay::*;
 pub(crate) use surface::PANEL_RADIUS;
 pub use surface::{
-    popover_card, scroll_with_bar, scrollbar_horizontal, scrollbar_theme, scrollbar_vertical,
-    scrollbar_vertical_popover,
+    popover_card, scroll_with_bar, scrollbar_horizontal, scrollbar_horizontal_handle,
+    scrollbar_theme, scrollbar_vertical, scrollbar_vertical_popover,
 };
 
 use crate::theme::color as rgb;
