@@ -216,3 +216,233 @@ impl MarkdownPane {
         cx.notify();
     }
 }
+
+impl super::MarkdownPane {
+    pub(super) fn render_search_bar(
+        &self,
+        window: &mut gpui_kit::Window,
+        cx: &mut gpui_kit::Context<Self>,
+    ) -> gpui_kit::AnyElement {
+        use super::*;
+                        let palette = crate::theme::palette();
+                        let query = self.search_input.read(cx).value().to_string();
+                        let count_label = self.search.count_label(&query);
+                        let right_offset = px(16.);
+                        let active_bg = gpui_kit::rgb(palette.accent).opacity(if palette.is_dark() {
+                            0.22
+                        } else {
+                            0.14
+                        });
+                        let active_text = gpui_kit::rgb(palette.accent);
+                        let muted_text = gpui_kit::rgb(palette.muted);
+                        let case_on = self.search.case_sensitive();
+                        let word_on = self.search.whole_word();
+                        let replace_on = self.search.replacing();
+                        let replace_open = replace_on && !self.reading;
+                        let replace_sample = crate::ui::sample_disclosure(
+                            ("md-search-replace-fold", cx.entity_id().as_u64() as usize),
+                            replace_open,
+                            window,
+                            cx,
+                        );
+                        let replace_rendered = replace_open || replace_sample.open > 0.001;
+
+                        let search_card = div()
+                            .id("md-search-bar")
+                            .px(SPACING.inset_compact)
+                            .py(SPACING.stack_tight)
+                            .rounded(RADIUS.card)
+                            .bg(palette.elevated_surface())
+                            .border_1()
+                            .border_color(palette.card_border())
+                            .shadow_md()
+                            .flex()
+                            .flex_col()
+                            .gap(SPACING.inline)
+                            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap(SPACING.inline_tight)
+                                    .child(
+                                        div()
+                                            .w(px(230.))
+                                            .h(px(26.))
+                                            .px(SPACING.inset_compact)
+                                            .rounded(RADIUS.chip)
+                                            .bg(gpui_kit::rgb(palette.background))
+                                            .border_1()
+                                            .border_color(gpui_kit::rgb(palette.border))
+                                            .flex()
+                                            .items_center()
+                                            .gap(SPACING.inline_tight)
+                                            .child(
+                                                Input::new(&self.search_input)
+                                                    .appearance(false)
+                                                    .bordered(false)
+                                                    .xsmall()
+                                                    .h(px(22.))
+                                                    .text_size(px(12.))
+                                                    .flex_1()
+                                                    .min_w_0(),
+                                            )
+                                            .child(
+                                                crate::ui::control("toggle-md-case", IconName::CaseSensitive)
+                                                    .size(px(20.))
+                                                    .rounded(RADIUS.chip)
+                                                    .when(case_on, |s| s.bg(active_bg).text_color(active_text))
+                                                    .tooltip(|window, cx| {
+                                                        Tooltip::new(crate::i18n::markdown::FIND_CASE_SENSITIVE.get()).build(window, cx)
+                                                    })
+                                                    .on_click(cx.listener(|pane, _, _, cx| {
+                                                        pane.toggle_search_case(cx);
+                                                    })),
+                                            )
+                                            .child(
+                                                crate::ui::control("toggle-md-word", IconName::WholeWord)
+                                                    .size(px(20.))
+                                                    .rounded(RADIUS.chip)
+                                                    .when(word_on, |s| s.bg(active_bg).text_color(active_text))
+                                                    .tooltip(|window, cx| {
+                                                        Tooltip::new(crate::i18n::markdown::FIND_WHOLE_WORD.get()).build(window, cx)
+                                                    })
+                                                    .on_click(cx.listener(|pane, _, _, cx| {
+                                                        pane.toggle_search_word(cx);
+                                                    })),
+                                            ),
+                                    )
+                                    .when(!self.reading, |row| {
+                                        row.child(
+                                            crate::ui::control("toggle-md-replace", IconName::Replace)
+                                                .size(px(22.))
+                                                .when(replace_on, |s| s.bg(active_bg).text_color(active_text))
+                                                .tooltip(|window, cx| {
+                                                    Tooltip::new(crate::i18n::markdown::FIND_TOGGLE_REPLACE.get()).build(window, cx)
+                                                })
+                                                .on_click(cx.listener(|pane, _, window, cx| {
+                                                    pane.toggle_replace(window, cx);
+                                                })),
+                                        )
+                                    })
+                                    .child(
+                                        div()
+                                            .w(px(1.))
+                                            .h(px(14.))
+                                            .mx(SPACING.inline_tight)
+                                            .bg(gpui_kit::rgb(palette.divider)),
+                                    )
+                                    .child(
+                                        crate::ui::control("prev-md-search", IconName::ChevronLeft)
+                                            .size(px(20.))
+                                            .tooltip(|window, cx| {
+                                                Tooltip::new(crate::i18n::markdown::FIND_PREV.get()).build(window, cx)
+                                            })
+                                            .on_click(cx.listener(|pane, _, _, cx| {
+                                                let q = pane.search_input.read(cx).value().to_string();
+                                                pane.step_search(&q, -1, cx);
+                                                cx.notify();
+                                            })),
+                                    )
+                                    .child(
+                                        crate::ui::control("next-md-search", IconName::ChevronRight)
+                                            .size(px(20.))
+                                            .tooltip(|window, cx| {
+                                                Tooltip::new(crate::i18n::markdown::FIND_NEXT.get()).build(window, cx)
+                                            })
+                                            .on_click(cx.listener(|pane, _, _, cx| {
+                                                let q = pane.search_input.read(cx).value().to_string();
+                                                pane.step_search(&q, 1, cx);
+                                                cx.notify();
+                                            })),
+                                    )
+                                    .when_some(count_label, |row, label| {
+                                        row.child(
+                                            div()
+                                                .px(SPACING.inline_tight)
+                                                .text_size(px(11.))
+                                                .text_color(muted_text)
+                                                .flex_shrink_0()
+                                                .child(label),
+                                        )
+                                    })
+                                    .child(
+                                        crate::ui::control("close-md-search", IconName::Close)
+                                            .size(px(20.))
+                                            .tooltip(|window, cx| {
+                                                Tooltip::new(crate::i18n::markdown::FIND_CLOSE.get()).build(window, cx)
+                                            })
+                                            .on_click(cx.listener(|pane, _, window, cx| {
+                                                pane.close_search(window, cx);
+                                            })),
+                                    ),
+                            )
+                            .when(replace_rendered, |col| {
+                                let replace_row = div()
+                                    .flex()
+                                    .items_center()
+                                    .gap(SPACING.inline_tight)
+                                    .child(
+                                        div()
+                                            .w(px(230.))
+                                            .h(px(26.))
+                                            .px(SPACING.inset_compact)
+                                            .rounded(RADIUS.chip)
+                                            .bg(gpui_kit::rgb(palette.background))
+                                            .border_1()
+                                            .border_color(gpui_kit::rgb(palette.border))
+                                            .flex()
+                                            .items_center()
+                                            .child(
+                                                Input::new(&self.replace_input)
+                                                    .appearance(false)
+                                                    .bordered(false)
+                                                    .xsmall()
+                                                    .h(px(22.))
+                                                    .text_size(px(12.))
+                                                    .flex_1()
+                                                    .min_w_0(),
+                                            ),
+                                    )
+                                    .child(
+                                        crate::ui::control("replace-md-one", IconName::Replace)
+                                            .size(px(22.))
+                                            .tooltip(|window, cx| {
+                                                Tooltip::new(crate::i18n::markdown::REPLACE_ONE.get()).build(window, cx)
+                                            })
+                                            .on_click(cx.listener(|pane, _, _, cx| {
+                                                pane.replace_current(cx);
+                                            })),
+                                    )
+                                    .child(
+                                        crate::ui::control("replace-md-all", IconName::ReplaceAll)
+                                            .size(px(22.))
+                                            .tooltip(|window, cx| {
+                                                Tooltip::new(crate::i18n::markdown::REPLACE_ALL.get()).build(window, cx)
+                                            })
+                                            .on_click(cx.listener(|pane, _, _, cx| {
+                                                pane.replace_all(cx);
+                                            })),
+                                    );
+                                col.child(crate::ui::disclosure_body(
+                                    ("md-search-replace-body", cx.entity_id().as_u64() as usize),
+                                    replace_open,
+                                    replace_sample,
+                                    replace_row,
+                                    window,
+                                    cx,
+                                ))
+                            });
+
+                        div()
+                            .absolute()
+                            .top_2p5()
+                            .right(right_offset)
+                            .child(crate::ui::popover_enter(
+                                search_card,
+                                "md-search-bar-enter",
+                                crate::ui::PopoverDirection::Down,
+                            ))
+                            .into_any_element()
+    }
+}
