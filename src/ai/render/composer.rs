@@ -168,7 +168,7 @@ impl ChatPane {
                     .gap(SPACING.inline_tight)
                     .when(!self.questions.is_empty(), |card| {
                         if self.editing_question.is_some() {
-                            return card.child(question_input(&self.question_input, cx.listener(|pane, _, window, cx| {
+                            return card.child(question_input(&self.question_input, cx, cx.listener(|pane, _, window, cx| {
                                 pane.confirm_question(window, cx);
                             })));
                         }

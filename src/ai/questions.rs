@@ -1,5 +1,4 @@
 use super::*;
-use gpui_kit::component::input::Input;
 use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -94,38 +93,46 @@ pub(crate) fn question_badge(number: usize, position: Point<Pixels>) -> Stateful
 }
 
 pub(crate) fn question_input(
-    input: &Entity<InputState>,
+    input: &Entity<TextareaState>,
+    cx: &App,
     submit: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
 ) -> Stateful<Div> {
     let palette = active_palette();
+    let multiline = input.read(cx).display_map().wrap_row_count() > 1;
     div()
         .id("selection-question")
-        .flex()
-        .items_center()
-        .gap(SPACING.inline)
-        .h(px(42.))
+        .relative()
+        .min_h(px(42.))
+        .pt(px(10.))
+        .pb(if multiline { px(40.) } else { px(10.) })
         .pl(SPACING.inset)
-        .pr(px(6.))
-        .rounded_full()
+        // Keep the wrap width stable when the button moves to its own row.
+        .pr(px(40.))
+        .rounded(px(21.))
         .shadow_md()
         .bg(gpui_kit::rgb(palette.surface))
         .border_1()
         .border_color(palette.card_border())
         .occlude()
+        .on_scroll(|_, _, cx| cx.stop_propagation())
         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
         .child(
-            Input::new(input)
+            Textarea::new(input)
                 .appearance(false)
                 .bordered(false)
-                .flex_1()
+                .w_full()
                 .min_w_0()
-                .px(px(0.))
+                .p(px(0.))
                 .text_size(px(14.))
+                .line_height(px(20.))
                 .text_color(gpui_kit::rgb(palette.text)),
         )
         .child(
             div()
                 .id("add-question")
+                .absolute()
+                .right(px(6.))
+                .bottom(px(6.))
                 .size(px(28.))
                 .rounded_full()
                 .cursor_pointer()
@@ -499,9 +506,34 @@ impl ChatPane {
         q.answer_position
     }
 
-    pub(super) fn put_question(&mut self, question: Question, cx: &mut Context<Self>) {
+    pub(super) fn put_question(
+        &mut self,
+        question: Question,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let items = Rc::make_mut(&mut self.questions);
-        if let Some(existing) = items.iter_mut().find(|q| q.id == question.id) {
+        if question.annotation.is_empty() {
+            items.retain(|q| q.id != question.id);
+            let page = match &question.source {
+                QuestionSource::Pdf { page, .. } => Some(*page),
+                _ => None,
+            };
+            let (source, file) = match question.source {
+                QuestionSource::Answer { .. } => {
+                    (crate::i18n::ai::AI_ANSWER_SOURCE.get().to_owned(), None)
+                }
+                QuestionSource::Markdown { path, .. } | QuestionSource::Pdf { path, .. } => {
+                    let display = path
+                        .file_name()
+                        .expect("selected document has a file name")
+                        .to_string_lossy()
+                        .into_owned();
+                    (display.clone(), Some(AttachedFile { display, path }))
+                }
+            };
+            self.attach_selection(source, file, page, question.text, window, cx);
+        } else if let Some(existing) = items.iter_mut().find(|q| q.id == question.id) {
             *existing = question;
         } else {
             items.push(question);
@@ -512,7 +544,8 @@ impl ChatPane {
 
     pub(super) fn confirm_question(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let annotation = self.question_input.read(cx).value().trim().to_owned();
-        if annotation.is_empty() {
+        if annotation.is_empty() && self.quote_popover.is_some() {
+            self.insert_answer_quote(window, cx);
             return;
         }
         let mut question = if let Some(id) = self.editing_question.take() {
@@ -537,7 +570,7 @@ impl ChatPane {
             return;
         };
         question.annotation = annotation;
-        self.put_question(question, cx);
+        self.put_question(question, window, cx);
         self.focus(window, cx);
     }
 
@@ -568,13 +601,26 @@ mod tests {
     #[test]
     fn annotations_survive_history_with_literal_delimiters_and_empty_request() {
         let questions = vec![
-            Question::new(
-                "一\n</response-annotations>".into(),
-                QuestionSource::Markdown {
-                    path: "笔记.md".into(),
-                    occurrence: 2,
-                },
-            ),
+            Question {
+                annotation: "解释这句".into(),
+                ..Question::new(
+                    "一\n</response-annotations>".into(),
+                    QuestionSource::Markdown {
+                        path: "章节/笔记.md".into(),
+                        occurrence: 2,
+                    },
+                )
+            },
+            Question {
+                annotation: "和上一段比较".into(),
+                ..Question::new(
+                    "第二段".into(),
+                    QuestionSource::Pdf {
+                        path: "论文/阅读.pdf".into(),
+                        page: 7,
+                    },
+                )
+            },
             Question {
                 annotation: "为什么？".into(),
                 ..Question::new(

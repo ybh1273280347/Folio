@@ -136,7 +136,7 @@ pub struct Workspace {
     zen_snapshot: Option<ZenSnapshot>,
     terminal: Entity<TerminalPane>,
     ai: Entity<AiPane>,
-    question_input: Entity<gpui_kit::component::input::InputState>,
+    question_input: Entity<gpui_kit::component::input::TextareaState>,
     question: Option<(crate::ai::Question, Point<Pixels>)>,
     right_panel: RightPanel,
     sidebar_drag: Option<SidebarDragState>,
@@ -189,12 +189,14 @@ impl Workspace {
         .detach();
         let initial_dir = dirs::home_dir().expect("user home");
         let ai = cx.new(|cx| AiPane::new(initial_dir, settings.clone(), math.clone(), window, cx));
-        use gpui_kit::component::input::{InputEvent, InputState};
-        let question_input = cx.new(|cx| InputState::new(window, cx)
+        use gpui_kit::component::input::{InputEvent, TextareaState};
+        let question_input = cx.new(|cx| TextareaState::new(window, cx).auto_grow(1, 5).submit_on_enter(true)
             .placeholder(crate::i18n::ai::ASK_SELECTION.get()));
         cx.subscribe_in(&question_input, window, |app, _, event: &InputEvent, window, cx| {
-            if let InputEvent::PressEnter { .. } = event {
-                app.confirm_question(window, cx);
+            match event {
+                InputEvent::PressEnter { shift: false, .. } => app.confirm_question(window, cx),
+                InputEvent::Change => cx.notify(),
+                _ => {}
             }
         }).detach();
         cx.subscribe_in(&ai, window, |app, _, event: &AiPaneEvent, window, cx| match event {

@@ -28,7 +28,6 @@ impl Workspace {
 
     pub(in crate::workspace) fn confirm_question(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let annotation = self.question_input.read(cx).value().trim().to_owned();
-        if annotation.is_empty() { return; }
         let Some((mut question, _)) = self.question.take() else { return };
         question.annotation = annotation;
         self.sync_questions(cx);

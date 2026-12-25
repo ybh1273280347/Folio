@@ -164,11 +164,13 @@ impl ChatPane {
             },
         );
 
-        let question_input = cx.new(|cx| InputState::new(window, cx)
+        let question_input = cx.new(|cx| TextareaState::new(window, cx).auto_grow(1, 5).submit_on_enter(true)
             .placeholder(crate::i18n::ai::ASK_SELECTION.get()));
         let sub_question = cx.subscribe_in(&question_input, window, |pane, _, event: &InputEvent, window, cx| {
-            if let InputEvent::PressEnter { .. } = event {
-                pane.confirm_question(window, cx);
+            match event {
+                InputEvent::PressEnter { shift: false, .. } => pane.confirm_question(window, cx),
+                InputEvent::Change => cx.notify(),
+                _ => {}
             }
         });
         let pane = Self {
@@ -176,6 +178,7 @@ impl ChatPane {
             answer_views: RefCell::default(),
             submitted_questions: Vec::new(),
             question_input,
+            question_bounds: Rc::default(),
             editing_question: None,
             question_overflow: None,
             question_scroll: ScrollHandle::new(),
@@ -609,18 +612,6 @@ impl ChatPane {
         }
     }
 
-    pub(super) fn quote_popover_bounds(&self, pending: &AnswerQuotePopover) -> Bounds<Pixels> {
-        let bounds = self.quote_bounds.get();
-        let width = px(320.).min((bounds.size.width - px(8.)).max(px(0.)));
-        let height = px(42.);
-        let x = (pending.position.x - bounds.left()).max(px(4.))
-            .min((bounds.size.width - width - px(4.)).max(px(0.)));
-        let above = pending.position.y - bounds.top() - height - px(32.);
-        let y = if above >= px(4.) { above } else { pending.position.y - bounds.top() + px(20.) };
-        let y = y.max(px(4.)).min((bounds.size.height - height - px(4.)).max(px(0.)));
-        Bounds::new(point(bounds.left() + x, bounds.top() + y), size(width, height))
-    }
-
     pub(super) fn insert_answer_quote(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(pending) = self.quote_popover.take() else { return };
         if pending.scroll_offset == self.scroll.offset() {
@@ -642,14 +633,19 @@ impl ChatPane {
 
     pub(super) fn render_quote_popover(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let pending = self.quote_popover.as_ref()?;
-        let bounds = self.quote_popover_bounds(pending);
-        let origin = self.quote_bounds.get().origin;
-        Some(deferred(
-            question_input(&self.question_input, cx.listener(|pane, _, window, cx| pane.confirm_question(window, cx)))
+        let bounds = self.quote_bounds.get();
+        let width = px(320.).min((bounds.size.width - px(8.)).max(px(0.)));
+        let x = pending.position.x.min(bounds.right() - width - px(4.)).max(bounds.left() + px(4.));
+        let above = pending.position.y - bounds.top() > px(188.);
+        let y = if above { pending.position.y - px(32.) } else { pending.end.y + px(24.) };
+        let measured = self.question_bounds.clone();
+        Some(deferred(anchored().position(point(x, y))
+            .anchor(if above { Anchor::BottomLeft } else { Anchor::TopLeft })
+            .snap_to_window_with_margin(SPACING.inline)
+            .child(question_input(&self.question_input, cx, cx.listener(|pane, _, window, cx| pane.confirm_question(window, cx)))
                 .folio_tooltip("ai-selection", format!("{}  Ctrl+L", crate::i18n::ai::QUOTE_SELECTION.get()))
-                .absolute()
-                .left(bounds.left() - origin.x).top(bounds.top() - origin.y)
-                .w(bounds.size.width),
+                .w(width)
+                .child(canvas(move |bounds, _, _| measured.set(bounds), |_, (), _, _| {}).absolute().inset_0())),
         ).with_priority(4).into_any_element())
     }
 
@@ -723,12 +719,19 @@ impl ChatPane {
         &mut self,
         source: String,
         file: Option<AttachedFile>,
+        page: Option<usize>,
         text: String,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         let trimmed = text.trim();
         if !trimmed.is_empty() {
+            let mut source = file.as_ref().map_or(source, |file| {
+                path_for_prompt(&self.session.borrow().cwd, &file.path)
+            });
+            if let Some(page) = page {
+                source.push_str(&format!("#page={page}"));
+            }
             self.insert_quote(SelectionQuote {
                 source,
                 text: trimmed.to_owned(),

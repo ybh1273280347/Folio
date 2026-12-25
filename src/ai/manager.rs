@@ -769,7 +769,7 @@ impl AiPane {
         let pending = self.pending_questions.remove(&identity.0).unwrap_or_default();
         if let Some(tab) = self.sessions.get(&identity) {
             for q in pending {
-                tab.view.update(cx, |view, cx| view.put_question(q, cx));
+                tab.view.update(cx, |view, cx| view.put_question(q, window, cx));
             }
             let restarted = tab.state.borrow_mut().reconnect(host);
             if restarted {
@@ -777,7 +777,7 @@ impl AiPane {
             }
             if let Some((source, file, text)) = self.pending_selections.remove(&identity.0) {
                 tab.view.update(cx, |view, cx| {
-                    view.attach_selection(source, file, text, window, cx)
+                    view.attach_selection(source, file, None, text, window, cx)
                 });
             }
             return;
@@ -800,7 +800,7 @@ impl AiPane {
         });
         if let Some((source, file, text)) = self.pending_selections.remove(&identity.0) {
             view.update(cx, |view, cx| {
-                view.attach_selection(source, file, text, window, cx)
+                view.attach_selection(source, file, None, text, window, cx)
             });
         }
         let subscription = cx.subscribe(&view, |_, _, event: &AiPaneEvent, cx| match event {
@@ -826,7 +826,7 @@ impl AiPane {
         });
         let observe = cx.observe(&view, |_, _, cx| cx.notify());
         for q in pending {
-            view.update(cx, |view, cx| view.put_question(q, cx));
+            view.update(cx, |view, cx| view.put_question(q, window, cx));
         }
         self.sessions.insert(identity, SessionTab { view, state, _subscriptions: [subscription, observe] });
     }

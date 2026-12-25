@@ -212,7 +212,7 @@ impl Render for ChatPane {
             self.quote_popover = None;
         }
         let quote_bounds = self.quote_bounds.clone();
-        let popover_bounds = self.quote_popover.as_ref().map(|quote| self.quote_popover_bounds(quote));
+        let popover_bounds = self.question_bounds.clone();
         let quote_view = cx.entity().downgrade();
 
         div()
@@ -228,7 +228,7 @@ impl Render for ChatPane {
             .capture_any_mouse_down(cx.listener(move |pane, event: &MouseDownEvent, _, cx| {
                 pane.quote_drag = None;
                 // Capture also sees scrollbar/button presses that stop bubbling inside the pane.
-                if !popover_bounds.is_some_and(|bounds| bounds.contains(&event.position)) {
+                if !popover_bounds.get().contains(&event.position) {
                     pane.dismiss_quote(cx);
                 }
             }))
@@ -874,7 +874,7 @@ impl Render for ChatPane {
                     if phase.capture() && bounds.contains(&event.position) {
                         let _ = view.update(cx, |pane, cx| {
                             // Scrolling moves the visible popover, but an active selection can continue.
-                            if pane.quote_popover.take().is_some() {
+                            if !pane.question_bounds.get().contains(&event.position) && pane.quote_popover.take().is_some() {
                                 cx.notify();
                             }
                         });
