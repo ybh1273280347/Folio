@@ -108,6 +108,23 @@ pub(super) fn frozen_seam_progress(hx: f32) -> f32 {
     1.0 - (1.0 - t) * (1.0 - t)
 }
 
+/// Extract horizontal scroll delta and whether vertical scrolling must be suppressed.
+/// Holding Shift always suppresses vertical scrolling even at horizontal scroll limits.
+pub(super) fn resolve_horizontal_wheel(delta: gpui::ScrollDelta, shift: bool) -> (f32, bool) {
+    let (dx, dy) = match delta {
+        gpui::ScrollDelta::Pixels(d) => (f32::from(d.x), f32::from(d.y)),
+        gpui::ScrollDelta::Lines(l) => (l.x * 36.0, l.y * 36.0),
+    };
+    if shift {
+        let horiz = if dx.abs() > 0.01 { dx } else { dy };
+        (horiz, true)
+    } else if dx.abs() > 0.01 {
+        (dx, dy.abs() <= 0.01)
+    } else {
+        (0.0, false)
+    }
+}
+
 pub(super) enum TableEntry<'a> {
     GroupSpacer,
     GroupHeader {
@@ -499,9 +516,43 @@ impl DatabasePane {
 
 #[cfg(test)]
 mod tests {
-    use gpui_kit::{base::ScrollbarHandle, point, px};
+    use gpui_kit::{ScrollDelta, base::ScrollbarHandle, point, px};
 
-    use super::{FROZEN_SEAM_RAMP_PX, TableHScrollHandle, frozen_seam_progress};
+    use super::{
+        FROZEN_SEAM_RAMP_PX, TableHScrollHandle, frozen_seam_progress, resolve_horizontal_wheel,
+    };
+
+    #[test]
+    fn resolve_horizontal_wheel_suppresses_vertical_on_shift() {
+        let (h, stop) =
+            resolve_horizontal_wheel(ScrollDelta::Lines(point(0.0, -3.0)), true);
+        assert_eq!(h, -108.0);
+        assert!(stop);
+
+        let (h, stop) =
+            resolve_horizontal_wheel(ScrollDelta::Lines(point(0.0, 0.0)), true);
+        assert_eq!(h, 0.0);
+        assert!(stop);
+
+        let (h, stop) =
+            resolve_horizontal_wheel(ScrollDelta::Lines(point(0.0, -3.0)), false);
+        assert_eq!(h, 0.0);
+        assert!(!stop);
+
+        let (h, stop) = resolve_horizontal_wheel(
+            ScrollDelta::Pixels(point(px(-20.0), px(0.0))),
+            false,
+        );
+        assert_eq!(h, -20.0);
+        assert!(stop);
+
+        let (h, stop) = resolve_horizontal_wheel(
+            ScrollDelta::Pixels(point(px(-20.0), px(-12.0))),
+            false,
+        );
+        assert_eq!(h, -20.0);
+        assert!(!stop);
+    }
 
     #[test]
     fn frozen_seam_progress_ramps_smoothly_and_saturates() {

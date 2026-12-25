@@ -6,7 +6,7 @@ use crate::ui::FolioTooltipExt as _;
 
 use gpui::{
     Bounds, BoxShadow, DispatchPhase, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
-    Pixels, ScrollDelta, ScrollEvent, canvas, hsla, linear_color_stop, linear_gradient,
+    Pixels, ScrollEvent, canvas, hsla, linear_color_stop, linear_gradient,
 };
 use gpui_kit::{
     assets::IconName,
@@ -20,7 +20,9 @@ use gpui_kit::{
     *,
 };
 
-use super::{ADD_PROP_W, GROUP_GAP_H, MIN_COL_W, TableEntry, frozen_seam_progress};
+use super::{
+    ADD_PROP_W, GROUP_GAP_H, MIN_COL_W, TableEntry, frozen_seam_progress, resolve_horizontal_wheel,
+};
 use crate::{
     database::{
         cell_editor::{column_icon, column_label, render_colored_pill},
@@ -591,6 +593,7 @@ impl DatabasePane {
 
         // Table Header Row
         let header_row = div()
+            .id("db-table-header")
             .h(px(header_h))
             .w_full()
             .flex_shrink_0()
@@ -599,6 +602,15 @@ impl DatabasePane {
             .border_color(divider)
             .flex()
             .items_center()
+            .on_scroll(cx.listener(move |this, ev: &ScrollEvent, _, cx| {
+                let (horiz, stop) = resolve_horizontal_wheel(ev.delta, ev.modifiers.shift);
+                if horiz.abs() > 0.01 && max_hx > 0.0 && this.hscroll.scroll_by(-horiz, max_hx) {
+                    cx.notify();
+                }
+                if stop {
+                    cx.stop_propagation();
+                }
+            }))
             .when(freeze_first, |row| {
                 row.child(
                     div()
@@ -657,7 +669,21 @@ impl DatabasePane {
             );
 
         // Table Body (virtualized)
-        let mut body_list = div().w_full().flex().flex_col();
+        let mut body_list = div()
+            .id("db-table-body-list")
+            .w_full()
+            .min_h_full()
+            .flex()
+            .flex_col()
+            .on_scroll(cx.listener(move |this, ev: &ScrollEvent, _, cx| {
+                let (horiz, stop) = resolve_horizontal_wheel(ev.delta, ev.modifiers.shift);
+                if horiz.abs() > 0.01 && max_hx > 0.0 && this.hscroll.scroll_by(-horiz, max_hx) {
+                    cx.notify();
+                }
+                if stop {
+                    cx.stop_propagation();
+                }
+            }));
         if entries.is_empty() {
             body_list = body_list.child(
                 div()
@@ -1179,6 +1205,7 @@ impl DatabasePane {
         };
 
         let footer_row = div()
+            .id("db-table-footer")
             .h(px(footer_h))
             .w_full()
             .flex_shrink_0()
@@ -1187,6 +1214,15 @@ impl DatabasePane {
             .border_color(divider)
             .flex()
             .items_center()
+            .on_scroll(cx.listener(move |this, ev: &ScrollEvent, _, cx| {
+                let (horiz, stop) = resolve_horizontal_wheel(ev.delta, ev.modifiers.shift);
+                if horiz.abs() > 0.01 && max_hx > 0.0 && this.hscroll.scroll_by(-horiz, max_hx) {
+                    cx.notify();
+                }
+                if stop {
+                    cx.stop_propagation();
+                }
+            }))
             .when(freeze_first, |row| {
                 row.child(
                     div()
@@ -1427,22 +1463,6 @@ impl DatabasePane {
             .flex_col()
             .overflow_hidden()
             .child(measure_table)
-            .on_scroll(cx.listener(move |this, ev: &ScrollEvent, _, cx| {
-                let (dx, dy) = match ev.delta {
-                    ScrollDelta::Pixels(d) => (f32::from(d.x), f32::from(d.y)),
-                    ScrollDelta::Lines(l) => (l.x * 36.0, l.y * 36.0),
-                };
-                let horiz = if dx.abs() > 0.01 {
-                    dx
-                } else if ev.modifiers.shift {
-                    dy
-                } else {
-                    0.0
-                };
-                if horiz.abs() > 0.01 && max_hx > 0.0 && this.hscroll.scroll_by(-horiz, max_hx) {
-                    cx.notify();
-                }
-            }))
             .child(header_row)
             .child(
                 div()
@@ -1456,6 +1476,7 @@ impl DatabasePane {
                             .track_scroll(&self.table_scroll)
                             .size_full()
                             .overflow_y_scroll()
+                            .restrict_scroll_to_axis()
                             .child(body_list),
                     )
                     .child(scrollbar_vertical(&self.table_scroll))
