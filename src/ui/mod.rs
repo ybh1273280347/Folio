@@ -17,7 +17,11 @@ pub use approval::*;
 pub use assets::{Assets, file_icon};
 pub use confirmation::confirmation_modal;
 pub use controls::*;
-pub use folio_ui::{RADIUS, SPACING, SharedSelectionIndicator, ToggleSwitch, ToggleSwitchColors};
+pub use folio_ui::{
+    FolioTooltipExt, HoverIntentClock, InPlaceSwap, PointerVelocityTracker, RADIUS, SPACING,
+    SafeTriangle, SharedSelectionIndicator, ToggleSwitch, ToggleSwitchColors, TruncationProbe,
+    hide_window_tooltip, measure_text_truncation, with_folio_tooltip,
+};
 pub use input::{SearchField, TextAreaField, TextField};
 pub use menu::{
     FolioContextMenuExt, FolioDropdownMenuExt, FolioMenu, FolioMenuItem, has_open_context_menu,
@@ -28,13 +32,14 @@ pub use overlay::*;
 pub(crate) use surface::PANEL_RADIUS;
 pub use surface::{
     popover_card, scroll_with_bar, scrollbar_horizontal, scrollbar_theme, scrollbar_vertical,
-    scrollbar_vertical_popover, tooltip,
+    scrollbar_vertical_popover,
 };
 
 use crate::theme::color as rgb;
 use gpui_kit::*;
 
 pub fn init(cx: &mut App) {
+    folio_ui::init_tooltips(cx);
     menu::init(cx);
 }
 

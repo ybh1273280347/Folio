@@ -1,6 +1,7 @@
 //! Reading split-pane opening, closing, width persistence, and rendering.
 
 use super::*;
+use crate::ui::FolioTooltipExt as _;
 
 impl Workspace {
     pub(in crate::workspace) fn open_reading_pane(
@@ -128,15 +129,24 @@ impl Workspace {
 
         if let Some(md_pane) = markdown {
             let outline_open = md_pane.read(cx).is_outline_open();
+            let outline_peeking = md_pane.read(cx).is_outline_peek_open();
             let outline_pane = md_pane.clone();
             let hover_pane = md_pane.clone();
+            let outline_tip = if outline_open {
+                crate::i18n::workspace::TOOLTIP_COLLAPSE_OUTLINE.get()
+            } else {
+                crate::i18n::workspace::TOOLTIP_EXPAND_OUTLINE.get()
+            };
             titlebar = titlebar.child(
                 div()
                     .id(SharedString::from(format!("reading-md-outline-hover-{path}")))
-                    .on_hover(move |hovered, _, cx| {
+                    .on_hover(move |hovered, window, cx| {
                         hover_pane.update(cx, |pane, cx| {
-                            pane.on_outline_peek_trigger_hover(*hovered, cx);
+                            pane.on_outline_peek_trigger_hover(*hovered, window, cx);
                         });
+                    })
+                    .when(!outline_peeking, |el| {
+                        el.folio_tooltip("reading-bar", outline_tip)
                     })
                     .child(
                         Button::new(SharedString::from(format!("reading-md-outline-{path}")))
@@ -148,11 +158,7 @@ impl Workspace {
                             .rounded(RADIUS.chip)
                             .when(outline_open, |b| b.bg(gpui_kit::rgb(palette.selection)))
                             .icon(crate::ui::icon(IconName::ListTree).size(px(15.)))
-                            .tooltip(if outline_open {
-                                crate::i18n::workspace::TOOLTIP_COLLAPSE_OUTLINE.get()
-                            } else {
-                                crate::i18n::workspace::TOOLTIP_EXPAND_OUTLINE.get()
-                            })
+                            .accessibility_label(outline_tip)
                             .on_click(move |_, window, cx| {
                                 outline_pane.update(cx, |pane, cx| {
                                     pane.dismiss_outline_peek(cx);
@@ -167,7 +173,15 @@ impl Workspace {
         } else if let Some(pdf_pane) = pdf {
             let outline_open = pdf_pane.read(cx).is_outline_open(cx);
             let outline_pane = pdf_pane.clone();
-            titlebar = titlebar.child(
+            let pdf_tip = if outline_open {
+                crate::i18n::workspace::TOOLTIP_COLLAPSE_OUTLINE.get()
+            } else {
+                crate::i18n::workspace::TOOLTIP_EXPAND_OUTLINE.get()
+            };
+            titlebar = titlebar.child(crate::ui::with_folio_tooltip(
+                SharedString::from(format!("reading-pdf-outline-tip-{path}")),
+                "reading-bar",
+                pdf_tip,
                 Button::new(SharedString::from(format!("reading-pdf-outline-{path}")))
                     .ghost()
                     .compact()
@@ -177,16 +191,12 @@ impl Workspace {
                     .rounded(RADIUS.chip)
                     .when(outline_open, |b| b.bg(gpui_kit::rgb(palette.selection)))
                     .icon(crate::ui::icon(IconName::ListTree).size(px(15.)))
-                    .tooltip(if outline_open {
-                        crate::i18n::workspace::TOOLTIP_COLLAPSE_OUTLINE.get()
-                    } else {
-                        crate::i18n::workspace::TOOLTIP_EXPAND_OUTLINE.get()
-                    })
+                    .accessibility_label(pdf_tip)
                     .on_click(cx.listener(move |_, _, window, cx| {
                         outline_pane.update(cx, |pane, cx| pane.toggle_outline(window, cx));
                         cx.notify();
                     })),
-            );
+            ));
         } else if let Some(html_pane) = html {
             let back_pane = html_pane.clone();
             let fwd_pane = html_pane.clone();
@@ -199,12 +209,7 @@ impl Workspace {
                         26.,
                         15.,
                     )
-                    .tooltip(|window, cx| {
-                        gpui_kit::component::tooltip::Tooltip::new(
-                            crate::i18n::media::HTML_BACK.get(),
-                        )
-                        .build(window, cx)
-                    })
+                    .folio_tooltip("reading-bar", crate::i18n::media::HTML_BACK.get())
                     .on_click(move |_, _, cx| {
                         back_pane.update(cx, |pane, cx| pane.go_back(cx));
                     }),
@@ -216,12 +221,7 @@ impl Workspace {
                         26.,
                         15.,
                     )
-                    .tooltip(|window, cx| {
-                        gpui_kit::component::tooltip::Tooltip::new(
-                            crate::i18n::media::HTML_FORWARD.get(),
-                        )
-                        .build(window, cx)
-                    })
+                    .folio_tooltip("reading-bar", crate::i18n::media::HTML_FORWARD.get())
                     .on_click(move |_, _, cx| {
                         fwd_pane.update(cx, |pane, cx| pane.go_forward(cx));
                     }),
@@ -233,12 +233,7 @@ impl Workspace {
                         26.,
                         15.,
                     )
-                    .tooltip(|window, cx| {
-                        gpui_kit::component::tooltip::Tooltip::new(
-                            crate::i18n::media::HTML_REFRESH.get(),
-                        )
-                        .build(window, cx)
-                    })
+                    .folio_tooltip("reading-bar", crate::i18n::media::HTML_REFRESH.get())
                     .on_click(move |_, window, cx| {
                         reload_pane.update(cx, |pane, cx| pane.reload(window, cx));
                     }),
@@ -265,20 +260,24 @@ impl Workspace {
             })
             .text_color(gpui_kit::rgb(palette.text))
             .font_medium()
-            .tooltip(move |window, cx| {
-                gpui_kit::component::tooltip::Tooltip::new(tooltip_path.clone()).build(window, cx)
+            .map(|pill| {
+                let probe =
+                    crate::ui::TruncationProbe::with_fallback(tooltip_path != filename);
+                pill.folio_tooltip_when("reading-bar", tooltip_path.clone(), probe.clone())
+                    .child(crate::ui::file_icon(path, false, false))
+                    .child(
+                        div()
+                            .relative()
+                            .flex_1()
+                            .min_w_0()
+                            .text_size(px(12.5))
+                            .whitespace_nowrap()
+                            .overflow_hidden()
+                            .text_ellipsis()
+                            .child(filename.clone())
+                            .child(crate::ui::measure_text_truncation(filename, probe)),
+                    )
             })
-            .child(crate::ui::file_icon(path, false, false))
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .text_size(px(12.5))
-                    .whitespace_nowrap()
-                    .overflow_hidden()
-                    .text_ellipsis()
-                    .child(filename),
-            )
             .when_some(html_status, |pill, status| {
                 pill.child(
                     div()
@@ -289,7 +288,10 @@ impl Workspace {
                         .child(format!("· {status}")),
                 )
             })
-            .child(
+            .child(crate::ui::with_folio_tooltip(
+                SharedString::from(format!("close-reading-tip-{path}")),
+                "reading-bar",
+                crate::i18n::workspace::TOOLTIP_CLOSE_TAB.get(),
                 Button::new(SharedString::from(format!("close-reading-{path}")))
                     .ghost()
                     .compact()
@@ -298,12 +300,12 @@ impl Workspace {
                     .h(px(18.))
                     .flex_shrink_0()
                     .icon(crate::ui::icon(IconName::Close).size(px(12.)))
-                    .tooltip(crate::i18n::workspace::TOOLTIP_CLOSE_TAB.get())
+                    .accessibility_label(crate::i18n::workspace::TOOLTIP_CLOSE_TAB.get())
                     .on_click(cx.listener(move |app, _, window, cx| {
                         cx.stop_propagation();
                         app.close_reading_pane(&close, window, cx);
                     })),
-            );
+            ));
 
         titlebar = titlebar.child(tab_pill).child(div().flex_1().min_w(px(4.)));
 
@@ -345,12 +347,7 @@ impl Workspace {
                     26.,
                     15.,
                 )
-                .tooltip(|window, cx| {
-                    gpui_kit::component::tooltip::Tooltip::new(
-                        crate::i18n::media::HTML_OPEN_BROWSER.get(),
-                    )
-                    .build(window, cx)
-                })
+                .folio_tooltip("reading-bar", crate::i18n::media::HTML_OPEN_BROWSER.get())
                 .on_click(move |_, _, cx| {
                     ext_pane.update(cx, |pane, cx| pane.open_external(cx));
                 }),

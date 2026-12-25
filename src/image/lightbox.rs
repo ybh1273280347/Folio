@@ -15,12 +15,13 @@ use gpui_kit::{
     component::{
         Sizable,
         button::{Button, ButtonVariants},
-        tooltip::Tooltip,
     },
     div, img, point,
     prelude::FluentBuilder,
     px, *,
 };
+
+use crate::ui::FolioTooltipExt as _;
 
 use super::{
     clipboard::{extract_svg_text, resolve_markdown_image_path},
@@ -710,7 +711,10 @@ impl Render for ImageLightbox {
                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                 .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
                 .on_scroll(|_, _, cx| cx.stop_propagation())
-                .child(
+                .child(crate::ui::with_folio_tooltip(
+                    "image-lightbox-close-tip",
+                    "image-lightbox",
+                    crate::i18n::media::LIGHTBOX_CLOSE.get(),
                     Button::new("image-lightbox-close")
                         .ghost()
                         .compact()
@@ -718,11 +722,11 @@ impl Render for ImageLightbox {
                         .h(px(28.))
                         .w(px(28.))
                         .icon(crate::ui::icon(IconName::Close))
-                        .tooltip(crate::i18n::media::LIGHTBOX_CLOSE.get())
+                        .accessibility_label(crate::i18n::media::LIGHTBOX_CLOSE.get())
                         .on_click(cx.listener(|_, _, _, cx| {
                             cx.emit(LightboxClose);
                         })),
-                ),
+                )),
         );
 
         if has_image {
@@ -745,7 +749,10 @@ impl Render for ImageLightbox {
                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                 .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
                 .on_scroll(|_, _, cx| cx.stop_propagation())
-                .child(
+                .child(crate::ui::with_folio_tooltip(
+                    "lightbox-zoom-out-tip",
+                    "image-lightbox",
+                    crate::i18n::media::IMG_TOOLTIP_ZOOM_OUT,
                     Button::new("lightbox-zoom-out")
                         .ghost()
                         .compact()
@@ -754,11 +761,11 @@ impl Render for ImageLightbox {
                         .w(px(22.))
                         .rounded(RADIUS.chip)
                         .icon(crate::ui::icon(IconName::Minus))
-                        .tooltip(crate::i18n::media::IMG_TOOLTIP_ZOOM_OUT)
+                        .accessibility_label(crate::i18n::media::IMG_TOOLTIP_ZOOM_OUT)
                         .on_click(cx.listener(|view, _, _, cx| {
                             view.zoom_by(1.0 / ZOOM_STEP, None, cx);
                         })),
-                )
+                ))
                 .child(
                     div()
                         .id("lightbox-zoom-fit")
@@ -771,16 +778,16 @@ impl Render for ImageLightbox {
                         .text_xs()
                         .text_color(crate::theme::color(palette.muted))
                         .hover(|s| s.bg(crate::theme::color(palette.hover)))
-                        .tooltip(|window, cx| {
-                            Tooltip::new(crate::i18n::media::IMG_TOOLTIP_FIT.get())
-                                .build(window, cx)
-                        })
+                        .folio_tooltip("image-lightbox", crate::i18n::media::IMG_TOOLTIP_FIT.get())
                         .on_click(cx.listener(|view, _, _, cx| {
                             view.reset_fit(cx);
                         }))
                         .child(format!("{percent}%")),
                 )
-                .child(
+                .child(crate::ui::with_folio_tooltip(
+                    "lightbox-zoom-in-tip",
+                    "image-lightbox",
+                    crate::i18n::media::IMG_TOOLTIP_ZOOM_IN,
                     Button::new("lightbox-zoom-in")
                         .ghost()
                         .compact()
@@ -789,11 +796,11 @@ impl Render for ImageLightbox {
                         .w(px(22.))
                         .rounded(RADIUS.chip)
                         .icon(crate::ui::icon(IconName::Plus))
-                        .tooltip(crate::i18n::media::IMG_TOOLTIP_ZOOM_IN)
+                        .accessibility_label(crate::i18n::media::IMG_TOOLTIP_ZOOM_IN)
                         .on_click(cx.listener(|view, _, _, cx| {
                             view.zoom_by(ZOOM_STEP, None, cx);
                         })),
-                )
+                ))
                 .child(
                     div()
                         .w(px(1.))
@@ -822,10 +829,7 @@ impl Render for ImageLightbox {
                                     view.set_actual_size(None, cx);
                                 }))
                         })
-                        .tooltip(|window, cx| {
-                            Tooltip::new(crate::i18n::media::IMG_TOOLTIP_ACTUAL.get())
-                                .build(window, cx)
-                        })
+                        .folio_tooltip("image-lightbox", crate::i18n::media::IMG_TOOLTIP_ACTUAL.get())
                         .child(crate::i18n::media::IMG_ACTUAL_SIZE.get()),
                 );
             stage = stage.child(hud);

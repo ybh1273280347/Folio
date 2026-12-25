@@ -3,7 +3,7 @@
 //! virtual host mapping (`SetVirtualHostNameToFolderMapping`).
 use super::{apply_virtual_host_mapping, finish_child_webview, new_base_builder, parent_window_handle, set_child_visible};
 use crate::theme::color as rgb;
-use crate::ui;
+use crate::ui::{self, FolioTooltipExt as _};
 use gpui::{EventEmitter, FocusHandle, Focusable, Subscription};
 use gpui_kit::assets::IconName;
 use gpui_kit::base::StyledExt;
@@ -361,27 +361,21 @@ impl Render for HtmlPane {
                 .border_color(gpui_kit::rgb(crate::theme::palette().divider))
                 .child(
                     ui::control("html-back", IconName::ChevronLeft)
-                        .tooltip(|window, cx| {
-                            gpui_kit::component::tooltip::Tooltip::new(crate::i18n::media::HTML_BACK.get()).build(window, cx)
-                        })
+                        .folio_tooltip("html-toolbar", crate::i18n::media::HTML_BACK.get())
                         .on_click(cx.listener(|pane, _, _, cx| {
                             pane.go_back(cx);
                         })),
                 )
                 .child(
                     ui::control("html-forward", IconName::ChevronRight)
-                        .tooltip(|window, cx| {
-                            gpui_kit::component::tooltip::Tooltip::new(crate::i18n::media::HTML_FORWARD.get()).build(window, cx)
-                        })
+                        .folio_tooltip("html-toolbar", crate::i18n::media::HTML_FORWARD.get())
                         .on_click(cx.listener(|pane, _, _, cx| {
                             pane.go_forward(cx);
                         })),
                 )
                 .child(
                     ui::control("html-reload", IconName::RotateCcw)
-                        .tooltip(|window, cx| {
-                            gpui_kit::component::tooltip::Tooltip::new(crate::i18n::media::HTML_REFRESH.get()).build(window, cx)
-                        })
+                        .folio_tooltip("html-toolbar", crate::i18n::media::HTML_REFRESH.get())
                         .on_click(cx.listener(|pane, _, window, cx| {
                             pane.reload(window, cx);
                         })),
@@ -412,19 +406,14 @@ impl Render for HtmlPane {
                 )
                 .child(
                     ui::control("html-external", IconName::ExternalLink)
-                        .tooltip(|window, cx| {
-                            gpui_kit::component::tooltip::Tooltip::new(crate::i18n::media::HTML_OPEN_BROWSER.get())
-                                .build(window, cx)
-                        })
+                        .folio_tooltip("html-toolbar", crate::i18n::media::HTML_OPEN_BROWSER.get())
                         .on_click(cx.listener(|pane, _, _, cx| {
                             pane.open_in_external_browser(cx);
                         })),
                 )
                 .child(
                     ui::control("html-close", IconName::Close)
-                        .tooltip(|window, cx| {
-                            gpui_kit::component::tooltip::Tooltip::new(crate::i18n::media::HTML_CLOSE_TAB.get()).build(window, cx)
-                        })
+                        .folio_tooltip("html-toolbar", crate::i18n::media::HTML_CLOSE_TAB.get())
                         .on_click(cx.listener(|_, _, _, cx| {
                             cx.emit(HtmlPaneEvent::Close);
                         })),

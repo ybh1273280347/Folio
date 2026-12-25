@@ -133,42 +133,51 @@ impl RenderOnce for EditorToolbar {
         let marks_disabled = readonly || !in_text || in_code_block;
 
         let state = self.state.clone();
-        let style = Button::new(("md-toolbar-style", id))
-            .ghost()
-            .small()
-            .label(style_label(kind))
-            .dropdown_caret(true)
-            // Fixed width (fits "Normal text" / "Heading 6" + caret) so
-            // changing style never shifts the rest of the bar.
-            .w(rems(STYLE_TRIGGER_WIDTH))
-            .tooltip("Paragraph style")
-            .disabled(readonly || !in_text)
-            .dropdown_menu(move |mut menu, _, _| {
-                for (label, target) in STYLES {
-                    let state = state.clone();
-                    let target = *target;
-                    menu = menu.item(
-                        PopupMenuItem::new(*label)
-                            .checked(kind == Some(target))
-                            .on_click(move |_, window, cx| {
-                                run(&state, EditorCommand::SetBlockKind(target), window, cx)
-                            }),
-                    );
-                }
-                menu
-            });
+        let style = folio_ui::with_folio_tooltip(
+            ("md-toolbar-style-tip", id),
+            "md-editor-toolbar",
+            "Paragraph style",
+            Button::new(("md-toolbar-style", id))
+                .ghost()
+                .small()
+                .label(style_label(kind))
+                .dropdown_caret(true)
+                // Fixed width (fits "Normal text" / "Heading 6" + caret) so
+                // changing style never shifts the rest of the bar.
+                .w(rems(STYLE_TRIGGER_WIDTH))
+                .accessibility_label("Paragraph style")
+                .disabled(readonly || !in_text)
+                .dropdown_menu(move |mut menu, _, _| {
+                    for (label, target) in STYLES {
+                        let state = state.clone();
+                        let target = *target;
+                        menu = menu.item(
+                            PopupMenuItem::new(*label)
+                                .checked(kind == Some(target))
+                                .on_click(move |_, window, cx| {
+                                    run(&state, EditorCommand::SetBlockKind(target), window, cx)
+                                }),
+                        );
+                    }
+                    menu
+                }),
+        );
 
         let mark = |name: &'static str, tip: String, mark: MarkKind, on: bool, svg: &[u8]| {
             let state = self.state.clone();
-            Toggle::new((name, id))
-                .ghost()
-                .checked(on)
-                .tooltip(tip)
-                .disabled(marks_disabled)
-                .icon(icon(svg))
-                .on_click(move |_, window, cx| {
-                    run(&state, EditorCommand::ToggleMark(mark), window, cx)
-                })
+            folio_ui::with_folio_tooltip(
+                gpui::SharedString::from(format!("{name}-tip-{}", id.as_u64())),
+                "md-editor-toolbar",
+                tip,
+                Toggle::new((name, id))
+                    .ghost()
+                    .checked(on)
+                    .disabled(marks_disabled)
+                    .icon(icon(svg))
+                    .on_click(move |_, window, cx| {
+                        run(&state, EditorCommand::ToggleMark(mark), window, cx)
+                    }),
+            )
         };
         let bold = mark(
             "md-toolbar-bold",
@@ -203,27 +212,36 @@ impl RenderOnce for EditorToolbar {
         // shown (disabled when they would do nothing) so the bar never
         // reflows as the caret moves.
         let state = self.state.clone();
-        let quote = Toggle::new(("md-toolbar-quote", id))
-            .ghost()
-            .checked(in_quote)
-            .tooltip("Quote")
-            .disabled(readonly || !(in_quote || quotable))
-            .icon(icon(ICON_QUOTE))
-            .on_click(move |_, window, cx| {
-                run(&state, EditorCommand::ToggleBlockquote, window, cx)
-            });
+        let quote = folio_ui::with_folio_tooltip(
+            ("md-toolbar-quote-tip", id),
+            "md-editor-toolbar",
+            "Quote",
+            Toggle::new(("md-toolbar-quote", id))
+                .ghost()
+                .checked(in_quote)
+                .disabled(readonly || !(in_quote || quotable))
+                .icon(icon(ICON_QUOTE))
+                .on_click(move |_, window, cx| {
+                    run(&state, EditorCommand::ToggleBlockquote, window, cx)
+                }),
+        );
         let step = |name: &'static str,
                     tip: &'static str,
                     svg: &[u8],
                     enabled: bool,
                     command: EditorCommand| {
             let state = self.state.clone();
-            Button::new((name, id))
-                .ghost()
-                .icon(icon(svg))
-                .tooltip(tip)
-                .disabled(readonly || !enabled)
-                .on_click(move |_, window, cx| run(&state, command.clone(), window, cx))
+            folio_ui::with_folio_tooltip(
+                gpui::SharedString::from(format!("{name}-tip-{}", id.as_u64())),
+                "md-editor-toolbar",
+                tip,
+                Button::new((name, id))
+                    .ghost()
+                    .icon(icon(svg))
+                    .accessibility_label(tip)
+                    .disabled(readonly || !enabled)
+                    .on_click(move |_, window, cx| run(&state, command.clone(), window, cx)),
+            )
         };
         let outdent = step(
             "md-toolbar-outdent",
@@ -241,54 +259,59 @@ impl RenderOnce for EditorToolbar {
         );
 
         let state = self.state.clone();
-        let insert = Button::new(("md-toolbar-insert", id))
-            .ghost()
-            .small()
-            .label("Insert")
-            .dropdown_caret(true)
-            .tooltip("Insert")
-            .disabled(readonly)
-            .dropdown_menu(move |menu, _, _| {
-                let item = |label: &'static str, command: EditorCommand| {
-                    let state = state.clone();
-                    PopupMenuItem::new(label)
-                        .on_click(move |_, window, cx| run(&state, command.clone(), window, cx))
-                };
-                menu.item(item(
-                    "Table",
-                    EditorCommand::InsertTable { rows: 3, cols: 3 },
-                ))
-                .item(item(
-                    "Code block",
-                    EditorCommand::SetCodeBlock { lang: None },
-                ))
-                .item(item(
-                    "Horizontal rule",
-                    EditorCommand::InsertBlock(BlockKind::HorizontalRule),
-                ))
-                .separator()
-                .item(item(
-                    "Bulleted list",
-                    EditorCommand::ToggleList { ordered: false },
-                ))
-                .item(item(
-                    "Numbered list",
-                    EditorCommand::ToggleList { ordered: true },
-                ))
-                .item(item("Task list", EditorCommand::ToggleTask))
-            });
+        let insert = folio_ui::with_folio_tooltip(
+            ("md-toolbar-insert-tip", id),
+            "md-editor-toolbar",
+            "Insert",
+            Button::new(("md-toolbar-insert", id))
+                .ghost()
+                .small()
+                .label("Insert")
+                .dropdown_caret(true)
+                .accessibility_label("Insert")
+                .disabled(readonly)
+                .dropdown_menu(move |menu, _, _| {
+                    let item = |label: &'static str, command: EditorCommand| {
+                        let state = state.clone();
+                        PopupMenuItem::new(label)
+                            .on_click(move |_, window, cx| run(&state, command.clone(), window, cx))
+                    };
+                    menu.item(item(
+                        "Table",
+                        EditorCommand::InsertTable { rows: 3, cols: 3 },
+                    ))
+                    .item(item(
+                        "Code block",
+                        EditorCommand::SetCodeBlock { lang: None },
+                    ))
+                    .item(item(
+                        "Horizontal rule",
+                        EditorCommand::InsertBlock(BlockKind::HorizontalRule),
+                    ))
+                    .separator()
+                    .item(item(
+                        "Bulleted list",
+                        EditorCommand::ToggleList { ordered: false },
+                    ))
+                    .item(item(
+                        "Numbered list",
+                        EditorCommand::ToggleList { ordered: true },
+                    ))
+                    .item(item("Task list", EditorCommand::ToggleTask))
+                }),
+        );
 
         Toolbar::new(("md-toolbar", id))
             .content(style)
             .content(Separator::vertical().h_4())
-            .child(bold)
-            .child(italic)
-            .child(strike)
-            .child(code)
+            .content(bold)
+            .content(italic)
+            .content(strike)
+            .content(code)
             .content(Separator::vertical().h_4())
-            .child(quote)
-            .child(outdent)
-            .child(indent)
+            .content(quote)
+            .content(outdent)
+            .content(indent)
             .content(Separator::vertical().h_4())
             .content(insert)
             .into_any_element()

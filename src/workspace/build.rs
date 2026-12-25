@@ -3,7 +3,7 @@
 mod log;
 
 use crate::{build::{BuildResult, BuildStatus, compiler}, markdown::MarkdownPane, pdf::PdfPane};
-use crate::ui::{RADIUS, SPACING};
+use crate::ui::{RADIUS, SPACING, with_folio_tooltip};
 use gpui_kit::{
     AnyElement, App, Context, Entity, IntoElement, ParentElement,
     StatefulInteractiveElement, Styled, Window, assets::IconName, div, px,
@@ -338,7 +338,10 @@ impl Workspace {
                 .text_color(gpui_kit::rgb(palette.text))
                 .child(crate::ui::icon(IconName::FileText).size(px(14.)))
                 .child(title)
-                .child(
+                .child(with_folio_tooltip(
+                    "close-build-preview-tip",
+                    "build-preview-bar",
+                    crate::i18n::workspace::TOOLTIP_CLOSE_TAB.get(),
                     Button::new("close-build-preview")
                         .ghost()
                         .compact()
@@ -347,12 +350,12 @@ impl Workspace {
                         .h(px(18.))
                         .flex_shrink_0()
                         .icon(crate::ui::icon(IconName::Close).size(px(12.)))
-                        .tooltip(crate::i18n::workspace::TOOLTIP_CLOSE_TAB.get())
+                        .accessibility_label(crate::i18n::workspace::TOOLTIP_CLOSE_TAB.get())
                         .on_click(cx.listener(|app, _, _, cx| {
                             app.build.panels.preview = false;
                             cx.notify();
                         })),
-                )
+                ))
         };
         if let Some(pane) = &self.build.preview {
             let path = pane.read(cx).path().to_owned();

@@ -4,13 +4,13 @@ use std::{
     sync::{Arc, LazyLock},
 };
 
+use crate::ui::FolioTooltipExt as _;
 use gpui_kit::{
     assets::IconName,
     base::text::{
         MarkdownNode, MarkdownParseContext, MarkdownPlugin,
         editor_host::{CodeBlock, Span},
     },
-    component::tooltip::Tooltip,
     prelude::FluentBuilder,
     *,
 };
@@ -325,9 +325,7 @@ impl MermaidRenderer {
                     .text_color(crate::theme::color(palette.text))
             })
             .cursor_pointer()
-            .tooltip(|window, cx| {
-                Tooltip::new(crate::i18n::media::MERMAID_VIEW_FULLSIZE.get()).build(window, cx)
-            })
+            .folio_tooltip("mermaid-card", crate::i18n::media::MERMAID_VIEW_FULLSIZE.get())
             .on_mouse_down(MouseButton::Left, move |_, _, cx| {
                 cx.stop_propagation();
                 let _ = expand_weak.update(cx, |renderer, cx| renderer.open_lightbox(id, cx));

@@ -62,10 +62,16 @@ impl ChatPane {
                             cx.notify();
                         }
                         cx.stop_propagation();
-                    } else if pane.minimap_hover_index.is_some() || pane.minimap_rail_hovered {
+                    } else if pane.minimap_hover_index.is_some()
+                        || pane.minimap_pending_index.is_some()
+                        || pane.minimap_rail_hovered
+                    {
+                        pane.minimap_clock.cancel();
                         pane.minimap_hover_index = None;
+                        pane.minimap_pending_index = None;
                         pane.minimap_rail_hovered = false;
                         pane.minimap_dragging = false;
+                        pane.minimap_warm_until = None;
                         cx.notify();
                         cx.stop_propagation();
                     } else if pane.quote_popover.is_some() {
@@ -176,9 +182,15 @@ impl ChatPane {
             toast_task: Task::ready(()),
             toast_anim_gen: 0,
             minimap_hover_index: None,
+            minimap_pending_index: None,
+            minimap_display_index: None,
             minimap_rail_hovered: false,
             minimap_dragging: false,
             minimap_rail_bounds: Rc::new(Cell::new(Bounds::default())),
+            minimap_clock: crate::ui::HoverIntentClock::new(),
+            minimap_presence: std::cell::RefCell::new(crate::ui::MotionPresence::default()),
+            minimap_velocity: crate::ui::PointerVelocityTracker::new(),
+            minimap_warm_until: None,
             model_popover_open: false,
             model_popover_anim_gen: 0,
             model_search_input,

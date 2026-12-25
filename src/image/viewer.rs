@@ -13,13 +13,15 @@ use gpui_kit::{
     component::{
         Sizable,
         button::{Button, ButtonVariants},
-        tooltip::Tooltip,
     },
     div, img, point,
     prelude::FluentBuilder, px, *,
 };
 
-use crate::{theme::color as rgb, ui::{FolioContextMenuExt, RADIUS, SPACING}};
+use crate::{
+    theme::color as rgb,
+    ui::{FolioContextMenuExt, FolioTooltipExt as _, RADIUS, SPACING},
+};
 use super::viewport::{self, WHEEL_ZOOM_STEP, ZoomMode};
 
 const MUTED: u32 = 0x787774;
@@ -572,7 +574,10 @@ impl Render for ImagePane {
                 .cursor_default()
                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                 .on_scroll(|_, _, cx| cx.stop_propagation())
-                .child(
+                .child(crate::ui::with_folio_tooltip(
+                    "image-zoom-out-tip",
+                    "image-zoom",
+                    crate::i18n::media::IMG_TOOLTIP_ZOOM_OUT,
                     Button::new("image-zoom-out")
                         .ghost()
                         .compact()
@@ -581,11 +586,11 @@ impl Render for ImagePane {
                         .w(px(22.))
                         .rounded(RADIUS.chip)
                         .icon(crate::ui::icon(IconName::Minus))
-                        .tooltip(crate::i18n::media::IMG_TOOLTIP_ZOOM_OUT)
+                        .accessibility_label(crate::i18n::media::IMG_TOOLTIP_ZOOM_OUT)
                         .on_click(cx.listener(|pane, _, _, cx| {
                             pane.zoom_by(1.0 / ZOOM_STEP, None, cx);
                         })),
-                )
+                ))
                 .child(
                     div()
                         .id("image-zoom-fit")
@@ -598,16 +603,16 @@ impl Render for ImagePane {
                         .text_xs()
                         .text_color(gpui_kit::rgb(palette.muted))
                         .hover(|s| s.bg(gpui_kit::rgb(palette.hover)))
-                        .tooltip(|window, cx| {
-                            Tooltip::new(crate::i18n::media::IMG_TOOLTIP_FIT.get())
-                                .build(window, cx)
-                        })
+                        .folio_tooltip("image-zoom", crate::i18n::media::IMG_TOOLTIP_FIT.get())
                         .on_click(cx.listener(|pane, _, _, cx| {
                             pane.reset_fit(cx);
                         }))
                         .child(format!("{percent}%")),
                 )
-                .child(
+                .child(crate::ui::with_folio_tooltip(
+                    "image-zoom-in-tip",
+                    "image-zoom",
+                    crate::i18n::media::IMG_TOOLTIP_ZOOM_IN,
                     Button::new("image-zoom-in")
                         .ghost()
                         .compact()
@@ -616,11 +621,11 @@ impl Render for ImagePane {
                         .w(px(22.))
                         .rounded(RADIUS.chip)
                         .icon(crate::ui::icon(IconName::Plus))
-                        .tooltip(crate::i18n::media::IMG_TOOLTIP_ZOOM_IN)
+                        .accessibility_label(crate::i18n::media::IMG_TOOLTIP_ZOOM_IN)
                         .on_click(cx.listener(|pane, _, _, cx| {
                             pane.zoom_by(ZOOM_STEP, None, cx);
                         })),
-                )
+                ))
                 .child(div().w(px(1.)).h(px(14.)).bg(gpui_kit::rgb(palette.divider)))
                 .child(
                     div()
@@ -644,10 +649,7 @@ impl Render for ImagePane {
                                     pane.set_actual_size(None, cx);
                                 }))
                         })
-                        .tooltip(|window, cx| {
-                            Tooltip::new(crate::i18n::media::IMG_TOOLTIP_ACTUAL.get())
-                                .build(window, cx)
-                        })
+                        .folio_tooltip("image-zoom", crate::i18n::media::IMG_TOOLTIP_ACTUAL.get())
                         .child(crate::i18n::media::IMG_ACTUAL_SIZE.get()),
                 );
 

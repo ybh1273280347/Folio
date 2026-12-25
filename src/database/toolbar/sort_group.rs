@@ -19,7 +19,7 @@ use crate::{
     },
     i18n::database as i18n_db,
     theme::palette as active_palette,
-    ui::{RADIUS, SPACING, popover_card},
+    ui::{FolioTooltipExt, RADIUS, SPACING, popover_card},
 };
 
 impl DatabasePane {
@@ -304,9 +304,7 @@ impl DatabasePane {
                         .when(!sorts.is_empty(), |row| {
                             row.child(
                                 crate::ui::control_sized("db-sort-clear", IconName::Trash, 24., 13.)
-                                    .tooltip(|w, cx| {
-                                        crate::ui::tooltip(i18n_db::BTN_CLEAR_SORTS.get(), w, cx)
-                                    })
+                                    .folio_tooltip("db-popover", i18n_db::BTN_CLEAR_SORTS.get())
                                     .on_click(cx.listener(|this, _, _, cx| {
                                         this.dropdown = None;
                                         this.document.active_view_mut().sorts.clear();
@@ -461,9 +459,7 @@ impl DatabasePane {
                                     24.,
                                     13.,
                                 )
-                                .tooltip(|w, cx| {
-                                    crate::ui::tooltip(i18n_db::BTN_COLLAPSE_ALL.get(), w, cx)
-                                })
+                                .folio_tooltip("db-popover", i18n_db::BTN_COLLAPSE_ALL.get())
                                 .on_click(cx.listener(|this, _, _, cx| {
                                     let keys: Vec<String> = this
                                         .query_result
@@ -483,9 +479,7 @@ impl DatabasePane {
                                     24.,
                                     13.,
                                 )
-                                .tooltip(|w, cx| {
-                                    crate::ui::tooltip(i18n_db::BTN_EXPAND_ALL.get(), w, cx)
-                                })
+                                .folio_tooltip("db-popover", i18n_db::BTN_EXPAND_ALL.get())
                                 .on_click(cx.listener(|this, _, _, cx| {
                                     this.document.active_view_mut().collapsed_groups.clear();
                                     this.emit_document_change(cx);

@@ -8,7 +8,7 @@ use crate::web_view::{
 };
 use crate::files::is_drawio_svg;
 use crate::theme::color as rgb;
-use crate::ui;
+use crate::ui::{self, FolioTooltipExt as _};
 use gpui::{EventEmitter, FocusHandle, Focusable};
 use gpui_kit::assets::IconName;
 use gpui_kit::base::StyledExt;
@@ -809,12 +809,7 @@ impl Render for DrawioPane {
         if !self.is_reading {
             toolbar = toolbar.child(
                 ui::control("drawio-close", IconName::Close)
-                    .tooltip(|window, cx| {
-                        gpui_kit::component::tooltip::Tooltip::new(
-                            crate::i18n::media::HTML_CLOSE_TAB.get(),
-                        )
-                        .build(window, cx)
-                    })
+                    .folio_tooltip("drawio-bar", crate::i18n::media::HTML_CLOSE_TAB.get())
                     .on_click(cx.listener(|_, _, _, cx| {
                         cx.emit(DrawioPaneEvent::Close);
                     })),

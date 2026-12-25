@@ -445,10 +445,7 @@ impl ChatPane {
                                                         s.bg(gpui_kit::rgb(palette.hover))
                                                     })
                                                 })
-                                                .tooltip(move |window, cx| {
-                                                    Tooltip::new(full_name.clone())
-                                                        .build(window, cx)
-                                                })
+                                                .folio_tooltip("ai-model-list", full_name.clone())
                                                 .on_click(cx.listener(move |pane, _, _, cx| {
                                                     if let Some(client) =
                                                         &pane.session.borrow().client

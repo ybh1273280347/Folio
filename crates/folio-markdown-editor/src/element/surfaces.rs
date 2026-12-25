@@ -221,15 +221,22 @@ pub(crate) fn content_fold_button_sized(
     icon_size: Pixels,
 ) -> AnyElement {
     let open = state.read(cx).is_fold_open(block);
+    let fold_tip = format!("{}{label}", if open { "折叠" } else { "展开" });
     let state = state.clone();
     div()
         .on_mouse_down(MouseButton::Left, move |_, _, cx| {
             cx.stop_propagation();
             state.update(cx, |state, cx| state.toggle_content_fold(block, cx));
         })
-        .child(
+        .child(folio_ui::with_folio_tooltip(
+            ("content-fold-tip", block.as_u64() as usize),
+            "md-code-tools",
+            fold_tip.clone(),
             Button::new(("content-fold", block.as_u64() as usize))
-                .ghost().compact().w(size).h(size)
+                .ghost()
+                .compact()
+                .w(size)
+                .h(size)
                 .icon(fold_chevron_icon(
                     ElementId::from(("editor-content-fold-chevron", block.as_u64() as usize)),
                     open,
@@ -239,8 +246,8 @@ pub(crate) fn content_fold_button_sized(
                     window,
                     cx,
                 ))
-                .tooltip(format!("{}{label}", if open { "折叠" } else { "展开" })),
-        )
+                .accessibility_label(fold_tip),
+        ))
         .into_any_element()
 }
 

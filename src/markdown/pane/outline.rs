@@ -1,9 +1,9 @@
 //! Shared Markdown outline panel: heading sanitization, collapsible tree,
 //! active-section tracking, and smooth left-side docked / narrow-overlay layout.
 use super::{MarkdownPane, OutlineHeading};
-use crate::ui::{RADIUS, SPACING};
+use crate::ui::{FolioTooltipExt as _, RADIUS, SPACING};
 use gpui_kit::{
-    assets::IconName, base::StyledExt, component::tooltip::Tooltip, prelude::FluentBuilder, *,
+    assets::IconName, base::StyledExt, prelude::FluentBuilder, *,
 };
 use std::collections::BTreeSet;
 use std::time::Duration;
@@ -14,9 +14,8 @@ pub(super) const MAX_WIDTH: f32 = 480.0;
 pub(super) const AUTO_OPEN_WIDTH: f32 = 1080.0;
 pub(super) const OVERLAY_WIDTH: f32 = 940.0;
 pub(super) const ANIMATION_MS: u64 = 200;
-pub(super) const PEEK_OPEN_DELAY_MS: u64 = 70;
-pub(super) const PEEK_CLOSE_DELAY_MS: u64 = 130;
-const PEEK_ANIMATION_MS: u64 = 140;
+pub(super) const PEEK_OPEN_DELAY_MS: u64 = folio_ui::PEEK_OPEN_DELAY_MS;
+pub(super) const PEEK_CLOSE_DELAY_MS: u64 = folio_ui::PEEK_LEAVE_GRACE_MS;
 const ROW_PX: f32 = 6.0;
 const CHEVRON_SLOT_W: f32 = 14.0;
 const ROW_GAP: f32 = 4.0;
@@ -757,16 +756,24 @@ fn render_nodes(
                     row.child(div().w(px(CHEVRON_SLOT_W)).h(line_height).flex_shrink_0())
                 }
             })
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .whitespace_nowrap()
-                    .overflow_hidden()
-                    .text_ellipsis()
-                    .child(node.title.clone()),
-            )
-            .tooltip(move |window, cx| Tooltip::new(full_title.clone()).build(window, cx))
+            .map(|row| {
+                let title_truncated = crate::ui::TruncationProbe::new();
+                row.folio_tooltip_when("md-outline", full_title.clone(), title_truncated.clone())
+                    .child(
+                        div()
+                            .relative()
+                            .flex_1()
+                            .min_w_0()
+                            .whitespace_nowrap()
+                            .overflow_hidden()
+                            .text_ellipsis()
+                            .child(node.title.clone())
+                            .child(crate::ui::measure_text_truncation(
+                                node.title.clone(),
+                                title_truncated,
+                            )),
+                    )
+            })
             .on_click(cx.listener(move |pane, _, window, cx| {
                 pane.on_outline_heading_click(index, window, cx);
             }));
@@ -943,20 +950,22 @@ pub(super) fn render_peek(
     cx: &mut Context<MarkdownPane>,
 ) -> Option<AnyElement> {
     let peek_active = pane.outline_peek_open && pane.can_peek_outline();
-    let peek_policy = gpui_kit::base::Transition::new(Duration::from_millis(PEEK_ANIMATION_MS))
-        .easing(gpui_kit::base::Easing::EaseOut);
-    let peek_progress = gpui_kit::base::transition_with_status(
-        format!("md-outline-peek-motion-{}", cx.entity_id().as_u64()),
-        if peek_active { 1.0_f32 } else { 0.0_f32 },
-        peek_policy,
-        window,
-        cx,
-    )
-    .value
-    .clamp(0.0, 1.0);
-    if !peek_active && peek_progress <= 0.001 {
-        return None;
-    }
+    let sample = {
+        let mut presence = pane.outline_peek_presence.borrow_mut();
+        if !presence.should_render(peek_active) {
+            return None;
+        }
+        let s = crate::ui::sample_presence(
+            &mut presence,
+            peek_active,
+            crate::ui::motion::HOVER_PREVIEW,
+            window,
+        );
+        if !peek_active && !s.active && s.raw <= 0.0 {
+            return None;
+        }
+        s
+    };
 
     let palette = crate::theme::palette();
     let mut peek_bg: Hsla = palette.elevated_surface().into();
@@ -972,7 +981,11 @@ pub(super) fn render_peek(
     } else {
         hsla(0., 0., 0., 0.09)
     };
-    let slide = -10.0 * (1.0 - peek_progress);
+    let slide = if cx.reduce_motion() {
+        0.0
+    } else {
+        -8.0 * (1.0 - sample.geometry)
+    };
     let width = pane.floating_outline_panel_width();
     let panel = render_panel_body(pane, false, window, cx);
 
@@ -980,12 +993,12 @@ pub(super) fn render_peek(
         div()
             .id("md-outline-peek-overlay")
             .absolute()
-            .top_0()
+            .top(px(-6.))
             .bottom(SPACING.inset)
             .left(px(f32::from(SPACING.inline) + slide))
             .w(px(width))
-            .pt(SPACING.stack_tight)
-            .opacity(peek_progress)
+            .pt(px(10.))
+            .opacity(sample.opacity.clamp(0.0, 1.0))
             .on_hover(cx.listener(|pane, hovered, _, cx| {
                 pane.on_outline_peek_bridge_hover(*hovered, cx);
             }))

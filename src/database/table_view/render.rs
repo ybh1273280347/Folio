@@ -2,6 +2,8 @@
 
 use std::{cell::Cell, rc::Rc};
 
+use crate::ui::FolioTooltipExt as _;
+
 use gpui::{
     Bounds, BoxShadow, DispatchPhase, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
     Pixels, ScrollDelta, ScrollEvent, canvas, hsla,
@@ -398,9 +400,7 @@ impl DatabasePane {
                                     .items_center()
                                     .justify_center()
                                     .cursor_pointer()
-                                    .tooltip(|w, cx| {
-                                        crate::ui::tooltip(i18n_db::TOOLTIP_SELECT_ALL.get(), w, cx)
-                                    })
+                                    .folio_tooltip("db-table", i18n_db::TOOLTIP_SELECT_ALL.get())
                                     .on_mouse_down(MouseButton::Left, |_, _, cx| {
                                         cx.stop_propagation();
                                     })
@@ -455,9 +455,7 @@ impl DatabasePane {
                         )
                         .relative()
                         .child(self.anchor_marker("db-th-manage-tags"))
-                        .tooltip(|w, cx| {
-                            crate::ui::tooltip(i18n_db::BTN_MANAGE_TAGS.get(), w, cx)
-                        })
+                        .folio_tooltip("db-table", i18n_db::BTN_MANAGE_TAGS.get())
                         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                         .on_click(cx.listener(|this, _, window, cx| {
                             cx.stop_propagation();

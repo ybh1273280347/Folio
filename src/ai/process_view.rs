@@ -432,7 +432,7 @@ pub(super) fn render_file_edit_row(
                         .whitespace_nowrap()
                         .overflow_hidden()
                         .text_ellipsis()
-                        .tooltip(move |window, cx| Tooltip::new(file_path.clone()).build(window, cx))
+                        .folio_tooltip("ai-process", file_path.clone())
                         .hover(move |s| s.underline().border_color(ps.fg_secondary))
                         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                         .on_click(on_open_file)
@@ -724,7 +724,7 @@ impl RenderOnce for AiCopyButton {
                 .w(AI_COPY_ICON_SIZE)
                 .h(AI_COPY_ICON_SIZE),
             )
-            .tooltip(move |window, cx| Tooltip::new(tip).build(window, cx))
+            .folio_tooltip("ai-process", tip)
             .on_click(move |_, _, cx| {
                 cx.write_to_clipboard(gpui::ClipboardItem::new_string(text.to_string()));
                 feedback.update(cx, |feedback, cx| {

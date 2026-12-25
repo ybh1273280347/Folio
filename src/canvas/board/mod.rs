@@ -27,7 +27,7 @@ use folio_canvas::{
 };
 use gpui::{
     AnyElement, Bounds, EventEmitter, FocusHandle, Focusable, KeyBinding, MouseButton, Pixels,
-    Point, Subscription, Task, Window, actions, canvas, px,
+    Point, Subscription, Window, actions, canvas, px,
 };
 use gpui_kit::{
     assets::IconName,
@@ -212,9 +212,6 @@ pub struct CanvasPane {
     link_dialog: Option<LinkDialogState>,
     pub(super) context_menu: Option<(Point<Pixels>, WPoint)>,
     pub(super) more_menu_open: bool,
-    pub(super) more_trigger_hovered: bool,
-    pub(super) more_popover_hovered: bool,
-    pub(super) more_dismiss_task: Option<Task<()>>,
     pub(super) stroke_palette_open: bool,
     pub(super) bg_palette_open: bool,
     pub(super) opacity_track_bounds: Rc<Cell<Bounds<Pixels>>>,
@@ -238,7 +235,15 @@ pub struct CanvasPane {
     pub(super) md_extensions: MarkdownExtensions,
     _math_sub: Subscription,
     pub(super) normalized_md_cache: RefCell<HashMap<String, SharedString>>,
+    pub(super) pointer_velocity: crate::ui::PointerVelocityTracker,
+    pub(super) last_mouse_pos: Option<Point<Pixels>>,
     excerpt_preview: Option<ExcerptPreviewState>,
+    excerpt_preview_pending: Option<ElementId>,
+    excerpt_preview_clock: crate::ui::HoverIntentClock,
+    excerpt_preview_bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
+    excerpt_preview_safe_triangle: Option<crate::ui::SafeTriangle>,
+    excerpt_preview_swap: Option<crate::ui::InPlaceSwap>,
+    excerpt_preview_last_origin: Option<Point<Pixels>>,
 }
 
 impl Focusable for CanvasPane {
@@ -327,9 +332,6 @@ impl CanvasPane {
             link_dialog: None,
             context_menu: None,
             more_menu_open: false,
-            more_trigger_hovered: false,
-            more_popover_hovered: false,
-            more_dismiss_task: None,
             stroke_palette_open: false,
             bg_palette_open: false,
             opacity_track_bounds: Rc::new(Cell::new(Bounds::default())),
@@ -350,7 +352,15 @@ impl CanvasPane {
             md_extensions,
             _math_sub: math_sub,
             normalized_md_cache: RefCell::new(HashMap::new()),
+            pointer_velocity: crate::ui::PointerVelocityTracker::new(),
+            last_mouse_pos: None,
             excerpt_preview: None,
+            excerpt_preview_pending: None,
+            excerpt_preview_clock: crate::ui::HoverIntentClock::new(),
+            excerpt_preview_bounds: Rc::new(Cell::new(None)),
+            excerpt_preview_safe_triangle: None,
+            excerpt_preview_swap: None,
+            excerpt_preview_last_origin: None,
         }
     }
 

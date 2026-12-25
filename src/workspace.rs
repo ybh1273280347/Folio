@@ -37,7 +37,8 @@ use crate::{
     model::{AppSettings, Engine, TERMINAL_PANEL_WIDTH, WorkspaceLocation},
 };
 use crate::ui::{
-    FolioDropdownMenuExt, FolioMenuItem, PANEL_RADIUS, RADIUS, SharedSelectionIndicator, SPACING,
+    FolioDropdownMenuExt, FolioMenuItem, FolioTooltipExt, PANEL_RADIUS, RADIUS,
+    SharedSelectionIndicator, SPACING, with_folio_tooltip,
 };
 use gpui_kit::{
     assets::IconName,
@@ -84,8 +85,8 @@ const SIDEBAR_MIN_WIDTH: f32 = 170.0;
 const SIDEBAR_MAX_WIDTH: f32 = 520.0;
 const SIDEBAR_COLLAPSE_THRESHOLD: f32 = 110.0;
 const RIGHT_PANEL_COLLAPSE_OFFSET: f32 = SIDEBAR_MIN_WIDTH - SIDEBAR_COLLAPSE_THRESHOLD;
-const SIDEBAR_PEEK_OPEN_DELAY_MS: u64 = 70;
-const SIDEBAR_PEEK_CLOSE_DELAY_MS: u64 = 130;
+const SIDEBAR_PEEK_OPEN_DELAY_MS: u64 = folio_ui::PEEK_OPEN_DELAY_MS;
+const SIDEBAR_PEEK_CLOSE_DELAY_MS: u64 = folio_ui::PEEK_LEAVE_GRACE_MS;
 const NETWORK_REAP_INTERVAL: Duration = Duration::from_secs(15);
 
 #[derive(Clone, Copy)]
@@ -147,6 +148,7 @@ pub struct Workspace {
     sidebar_peek_close_scheduled: bool,
     sidebar_peek_locked_cached: bool,
     sidebar_peek_timer: Task<()>,
+    sidebar_peek_presence: crate::ui::MotionPresence,
     log_drag: Option<(f32, f32)>,
     resize_save_task: Task<()>,
     last_network_reap: Instant,
@@ -325,6 +327,7 @@ impl Workspace {
             sidebar_peek_close_scheduled: false,
             sidebar_peek_locked_cached: false,
             sidebar_peek_timer: Task::ready(()),
+            sidebar_peek_presence: crate::ui::MotionPresence::default(),
             log_drag: None,
             resize_save_task: Task::ready(()),
             last_network_reap: Instant::now(),
@@ -438,7 +441,12 @@ impl Workspace {
         }
     }
 
-    pub(super) fn on_sidebar_peek_trigger_hover(&mut self, hovered: bool, cx: &mut Context<Self>) {
+    pub(super) fn on_sidebar_peek_trigger_hover(
+        &mut self,
+        hovered: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         self.sidebar_peek_trigger_hovered = hovered;
         if hovered {
             if !self.can_peek_sidebar() {
@@ -447,15 +455,17 @@ impl Workspace {
             self.sidebar_peek_close_scheduled = false;
             if self.sidebar_peek_open {
                 self.sidebar_peek_timer = Task::ready(());
+                crate::ui::hide_window_tooltip(window, cx);
                 return;
             }
-            self.sidebar_peek_timer = cx.spawn(async move |this, cx| {
+            self.sidebar_peek_timer = cx.spawn_in(window, async move |this, cx| {
                 cx.background_executor()
                     .timer(Duration::from_millis(SIDEBAR_PEEK_OPEN_DELAY_MS))
                     .await;
-                let _ = this.update(cx, |app, cx| {
+                let _ = this.update_in(cx, |app, window, cx| {
                     if app.sidebar_peek_trigger_hovered && app.can_peek_sidebar() {
                         app.sidebar_peek_open = true;
+                        crate::ui::hide_window_tooltip(window, cx);
                         cx.notify();
                     }
                 });

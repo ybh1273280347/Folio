@@ -247,10 +247,16 @@ pub struct FolioMenu {
     items: Vec<FolioMenuItem>,
     selected_index: Option<usize>,
     open_submenu: Option<usize>,
+    submenu_render_ix: Option<usize>,
+    submenu_pending: Option<usize>,
     submenu_selected_index: Option<usize>,
     submenu_hovered: bool,
     submenu_trigger_hovered: Option<usize>,
-    submenu_close_generation: u64,
+    submenu_clock: super::HoverIntentClock,
+    submenu_safe_triangle: Option<super::SafeTriangle>,
+    submenu_presence: super::MotionPresence,
+    pointer_velocity: super::PointerVelocityTracker,
+    last_pointer: Option<Point<Pixels>>,
     card_bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
     submenu_row_bounds: Rc<RefCell<HashMap<usize, Bounds<Pixels>>>>,
     submenu_bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
@@ -284,10 +290,16 @@ impl FolioMenu {
             items: Vec::new(),
             selected_index: None,
             open_submenu: None,
+            submenu_render_ix: None,
+            submenu_pending: None,
             submenu_selected_index: None,
             submenu_hovered: false,
             submenu_trigger_hovered: None,
-            submenu_close_generation: 0,
+            submenu_clock: super::HoverIntentClock::new(),
+            submenu_safe_triangle: None,
+            submenu_presence: super::MotionPresence::default(),
+            pointer_velocity: super::PointerVelocityTracker::new(),
+            last_pointer: None,
             card_bounds: Rc::new(Cell::new(None)),
             submenu_row_bounds: Rc::new(RefCell::new(HashMap::new())),
             submenu_bounds: Rc::new(Cell::new(None)),
@@ -321,40 +333,100 @@ impl FolioMenu {
 
     fn clear_submenu_state(&mut self) {
         self.open_submenu = None;
+        self.submenu_render_ix = None;
+        self.submenu_pending = None;
         self.submenu_selected_index = None;
         self.submenu_hovered = false;
         self.submenu_trigger_hovered = None;
-        self.submenu_close_generation = self.submenu_close_generation.wrapping_add(1);
+        self.submenu_clock.cancel();
+        self.submenu_safe_triangle = None;
+        self.submenu_presence.snap(false);
         self.submenu_bounds.set(None);
     }
 
-    fn schedule_submenu_close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.submenu_close_generation = self.submenu_close_generation.wrapping_add(1);
-        let generation = self.submenu_close_generation;
-        cx.spawn_in(window, async move |this, cx| {
-            cx.background_executor()
-                .timer(std::time::Duration::from_millis(140))
-                .await;
-            let _ = this.update(cx, |menu, cx| {
-                if menu.submenu_close_generation != generation {
-                    return;
-                }
-                let trigger_still_hovered = menu.open_submenu.is_some()
-                    && menu.submenu_trigger_hovered == menu.open_submenu;
-                if menu.submenu_hovered || trigger_still_hovered {
-                    return;
-                }
-                if let Some(closed_ix) = menu.open_submenu.take() {
-                    menu.submenu_selected_index = None;
-                    menu.submenu_bounds.set(None);
-                    if menu.selected_index == Some(closed_ix) {
-                        menu.selected_index = None;
+    fn open_submenu_now(&mut self, ix: usize, cx: &mut Context<Self>) {
+        self.submenu_pending = None;
+        self.submenu_safe_triangle = None;
+        self.submenu_clock.cancel();
+        let changed = self.selected_index != Some(ix) || self.open_submenu != Some(ix);
+        self.selected_index = Some(ix);
+        if self.open_submenu != Some(ix) {
+            self.open_submenu = Some(ix);
+            self.submenu_render_ix = Some(ix);
+            self.submenu_selected_index = None;
+            self.submenu_hovered = false;
+            self.submenu_bounds.set(None);
+        }
+        if changed {
+            cx.notify();
+        }
+    }
+
+    fn schedule_submenu_open(&mut self, ix: usize, delay_ms: u64, window: &mut Window, cx: &mut Context<Self>) {
+        self.submenu_pending = Some(ix);
+        self.submenu_clock.arm(|token| {
+            cx.spawn_in(window, async move |this, cx| {
+                cx.background_executor()
+                    .timer(std::time::Duration::from_millis(delay_ms))
+                    .await;
+                let _ = this.update_in(cx, |menu, window, cx| {
+                    if !menu.submenu_clock.is_current(token)
+                        || menu.submenu_pending != Some(ix)
+                        || menu.submenu_trigger_hovered != Some(ix)
+                    {
+                        return;
                     }
-                    cx.notify();
-                }
-            });
-        })
-        .detach();
+                    // When switching from an already-open submenu, require pointer slowdown.
+                    if menu.open_submenu.is_some()
+                        && menu.pointer_velocity.is_fast(std::time::Instant::now())
+                    {
+                        menu.schedule_submenu_open(ix, folio_ui::SWAP_SLOW_DWELL_MS, window, cx);
+                        return;
+                    }
+                    menu.open_submenu_now(ix, cx);
+                });
+            })
+        });
+    }
+
+    fn schedule_submenu_close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.submenu_clock.arm(|token| {
+            cx.spawn_in(window, async move |this, cx| {
+                cx.background_executor()
+                    .timer(std::time::Duration::from_millis(
+                        folio_ui::SUBMENU_LEAVE_GRACE_MS,
+                    ))
+                    .await;
+                let _ = this.update_in(cx, |menu, window, cx| {
+                    if !menu.submenu_clock.is_current(token) {
+                        return;
+                    }
+                    let trigger_still_hovered = menu.open_submenu.is_some()
+                        && menu.submenu_trigger_hovered == menu.open_submenu;
+                    if menu.submenu_hovered || trigger_still_hovered {
+                        return;
+                    }
+                    let still_protected = menu.submenu_safe_triangle.is_some_and(|tri| {
+                        menu.last_pointer.is_some_and(|pos| {
+                            tri.protects(pos, menu.pointer_velocity.last_position())
+                        })
+                    });
+                    if still_protected {
+                        menu.submenu_safe_triangle = None;
+                        menu.schedule_submenu_close(window, cx);
+                        return;
+                    }
+                    menu.submenu_safe_triangle = None;
+                    if let Some(closed_ix) = menu.open_submenu.take() {
+                        menu.submenu_selected_index = None;
+                        if menu.selected_index == Some(closed_ix) {
+                            menu.selected_index = None;
+                        }
+                        cx.notify();
+                    }
+                });
+            })
+        });
     }
 
     pub fn motion_visible(&self) -> bool {
@@ -522,8 +594,10 @@ impl FolioMenu {
             return;
         }
         self.open_submenu = Some(ix);
+        self.submenu_render_ix = Some(ix);
         self.submenu_selected_index = next_clickable_index(&sub.items, None);
-        self.submenu_close_generation = self.submenu_close_generation.wrapping_add(1);
+        self.submenu_safe_triangle = None;
+        self.submenu_clock.cancel();
         cx.notify();
     }
 
@@ -535,7 +609,8 @@ impl FolioMenu {
         self.open_submenu = None;
         self.submenu_selected_index = None;
         self.submenu_hovered = false;
-        self.submenu_bounds.set(None);
+        self.submenu_safe_triangle = None;
+        self.submenu_clock.cancel();
         cx.notify();
     }
 
@@ -568,7 +643,9 @@ impl FolioMenu {
         if let Some(sub) = &entry.submenu {
             self.selected_index = Some(ix);
             self.open_submenu = Some(ix);
-            self.submenu_close_generation = self.submenu_close_generation.wrapping_add(1);
+            self.submenu_render_ix = Some(ix);
+            self.submenu_safe_triangle = None;
+            self.submenu_clock.cancel();
             if window.last_input_was_keyboard() {
                 self.submenu_selected_index = next_clickable_index(&sub.items, None);
             }
@@ -788,31 +865,54 @@ impl Render for FolioMenu {
                         .when(!disabled, |row| {
                             row.cursor_pointer()
                                 .on_hover(cx.listener(move |menu, hovered, window, cx| {
+                                    let now = std::time::Instant::now();
                                     if *hovered {
+                                        let protected = menu.open_submenu.is_some()
+                                            && menu.submenu_safe_triangle.is_some_and(|tri| {
+                                                menu.last_pointer.is_some_and(|pos| {
+                                                    tri.protects(
+                                                        pos,
+                                                        menu.pointer_velocity.last_position(),
+                                                    )
+                                                })
+                                            });
                                         if has_submenu {
                                             menu.submenu_trigger_hovered = Some(ix);
-                                            menu.submenu_close_generation =
-                                                menu.submenu_close_generation.wrapping_add(1);
-                                            let changed = menu.selected_index != Some(ix)
-                                                || menu.open_submenu != Some(ix);
-                                            menu.selected_index = Some(ix);
-                                            if menu.open_submenu != Some(ix) {
-                                                menu.open_submenu = Some(ix);
-                                                menu.submenu_selected_index = None;
-                                                menu.submenu_hovered = false;
-                                                menu.submenu_bounds.set(None);
-                                            }
-                                            if changed {
-                                                cx.notify();
+                                            if menu.open_submenu == Some(ix) {
+                                                menu.submenu_safe_triangle = None;
+                                                menu.submenu_clock.cancel();
+                                                if menu.selected_index != Some(ix) {
+                                                    menu.selected_index = Some(ix);
+                                                    cx.notify();
+                                                }
+                                            } else if protected {
+                                                // Moving diagonally toward an already-open submenu.
+                                                return;
+                                            } else {
+                                                if menu.selected_index != Some(ix) {
+                                                    menu.selected_index = Some(ix);
+                                                    cx.notify();
+                                                }
+                                                let delay = if menu.open_submenu.is_some() {
+                                                    menu.pointer_velocity.swap_dwell_ms(now)
+                                                } else {
+                                                    folio_ui::SUBMENU_OPEN_DELAY_MS
+                                                };
+                                                menu.schedule_submenu_open(ix, delay, window, cx);
                                             }
                                         } else {
                                             menu.submenu_trigger_hovered = None;
+                                            menu.submenu_pending = None;
+                                            if protected {
+                                                // Diagonal path from trigger row toward lower submenu items.
+                                                return;
+                                            }
                                             let changed = menu.selected_index != Some(ix);
                                             menu.selected_index = Some(ix);
                                             if menu.open_submenu.is_some() {
-                                                // Use the short grace timer so diagonal travel from
-                                                // the trigger row toward lower submenu items stays open.
                                                 menu.schedule_submenu_close(window, cx);
+                                            } else {
+                                                menu.submenu_clock.cancel();
                                             }
                                             if changed {
                                                 cx.notify();
@@ -822,7 +922,22 @@ impl Render for FolioMenu {
                                         if menu.submenu_trigger_hovered == Some(ix) {
                                             menu.submenu_trigger_hovered = None;
                                         }
+                                        if menu.submenu_pending == Some(ix) {
+                                            menu.submenu_pending = None;
+                                            if menu.open_submenu.is_none() {
+                                                menu.submenu_clock.cancel();
+                                            }
+                                        }
                                         if menu.open_submenu == Some(ix) {
+                                            if !menu.submenu_hovered
+                                                && let (Some(pos), Some(bounds)) =
+                                                    (menu.last_pointer, menu.submenu_bounds.get())
+                                            {
+                                                menu.submenu_safe_triangle =
+                                                    super::SafeTriangle::from_panel(
+                                                        pos, bounds, 12.0,
+                                                    );
+                                            }
                                             menu.schedule_submenu_close(window, cx);
                                         } else if menu.selected_index == Some(ix)
                                             && !window.last_input_was_keyboard()
@@ -957,6 +1072,11 @@ impl Render for FolioMenu {
             .on_action(cx.listener(Self::dismiss))
             .on_mouse_down_out(cx.listener(Self::on_mouse_down_out))
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .on_mouse_move(cx.listener(|menu, ev: &MouseMoveEvent, _, _| {
+                menu.last_pointer = Some(ev.position);
+                menu.pointer_velocity
+                    .record(ev.position, std::time::Instant::now());
+            }))
             .child(list)
             .when(scrollable, |el| {
                 el.child(
@@ -979,8 +1099,27 @@ impl Render for FolioMenu {
                 .inset_0(),
             );
 
+        let submenu_open = self.open && self.open_submenu.is_some();
+        if let Some(ix) = self.open_submenu {
+            self.submenu_render_ix = Some(ix);
+        }
+        let submenu_sample = if self.submenu_presence.should_render(submenu_open) {
+            let s = sample_presence(&mut self.submenu_presence, submenu_open, motion::SUBMENU, window);
+            if submenu_open || s.active || s.raw > 0.0 {
+                Some(s)
+            } else {
+                self.submenu_render_ix = None;
+                self.submenu_bounds.set(None);
+                None
+            }
+        } else {
+            self.submenu_render_ix = None;
+            None
+        };
+
         let submenu_el = if self.open
-            && let Some(parent_ix) = self.open_submenu
+            && let Some(sub_sample) = submenu_sample
+            && let Some(parent_ix) = self.open_submenu.or(self.submenu_render_ix)
             && let Some(sub) = self.items.get(parent_ix).and_then(FolioMenuItem::submenu_ref)
             && !sub.items.is_empty()
         {
@@ -1191,8 +1330,8 @@ impl Render for FolioMenu {
                     .on_hover(cx.listener(move |menu, hovered, window, cx| {
                         menu.submenu_hovered = *hovered;
                         if *hovered {
-                            menu.submenu_close_generation =
-                                menu.submenu_close_generation.wrapping_add(1);
+                            menu.submenu_safe_triangle = None;
+                            menu.submenu_clock.cancel();
                             if menu.selected_index != Some(parent_ix) {
                                 menu.selected_index = Some(parent_ix);
                                 cx.notify();
@@ -1209,10 +1348,12 @@ impl Render for FolioMenu {
                     }))
                     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                     .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
-                    .child(super::submenu_enter(
+                    .child(super::popover_pose_motion(
                         sub_card,
-                        ("folio-submenu-enter", parent_ix),
                         direction,
+                        4.0,
+                        sub_sample,
+                        cx.reduce_motion(),
                     ))
                     .child(
                         canvas(

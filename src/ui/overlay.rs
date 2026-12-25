@@ -166,15 +166,17 @@ fn apply_popover_pose<E: Styled>(
     element.opacity(opacity.clamp(0.0, 1.0))
 }
 
-/// Apply a sampled pose for an anchored overlay. Pair with [`sample_presence`]
-/// so opening and closing both continue from the current position.
-pub fn popover_pose<E: Styled>(
+/// Apply a sampled pose that drops spatial travel when `reduce_motion` is active,
+/// keeping a pure fade-in / fade-out transition.
+pub fn popover_pose_motion<E: Styled>(
     element: E,
     direction: PopoverDirection,
     distance: f32,
     sample: MotionSample,
+    reduce_motion: bool,
 ) -> E {
-    apply_popover_pose(element, direction, distance, sample.geometry, sample.opacity)
+    let travel = if reduce_motion { 0.0 } else { distance };
+    apply_popover_pose(element, direction, travel, sample.geometry, sample.opacity)
 }
 
 fn popover_enter_with<E: Styled + IntoElement + 'static>(
@@ -199,32 +201,13 @@ fn popover_enter_with<E: Styled + IntoElement + 'static>(
 
 /// Anchored menu / card entrance: 6px directional travel, geometry 360ms and
 /// opacity settling around 170ms. Callers that own presence state should prefer
-/// [`popover_pose`] with [`sample_presence`] so exits can reverse in place.
+/// [`popover_pose_motion`] with [`sample_presence`] so exits can reverse in place.
 pub fn popover_enter<E: Styled + IntoElement + 'static>(
     element: E,
     id: impl Into<ElementId>,
     direction: PopoverDirection,
 ) -> AnimationElement<E> {
     popover_enter_with(element, id, direction, 6.0, motion::POPOVER)
-}
-
-/// Hover-triggered preview cards: 4px travel over 140ms with opacity complete
-/// by 100ms and no overshoot.
-pub fn hover_popover_enter<E: Styled + IntoElement + 'static>(
-    element: E,
-    id: impl Into<ElementId>,
-    direction: PopoverDirection,
-) -> AnimationElement<E> {
-    popover_enter_with(element, id, direction, 4.0, motion::HOVER_CARD)
-}
-
-/// Sideways flyout / submenu entrance with an 8px travel along the opening axis.
-pub fn submenu_enter<E: Styled + IntoElement + 'static>(
-    element: E,
-    id: impl Into<ElementId>,
-    direction: PopoverDirection,
-) -> AnimationElement<E> {
-    popover_enter_with(element, id, direction, 8.0, motion::SUBMENU)
 }
 
 /// Sample a presence and request the next frame only while it is moving.

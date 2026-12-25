@@ -22,7 +22,9 @@ use gpui_kit::{
 use super::{NameAction, SidebarTarget, TreeDropHover};
 use crate::{
     files,
-    ui::{FolioDropdownMenuExt, FolioMenuItem, RADIUS, SPACING},
+    ui::{
+        FolioDropdownMenuExt, FolioMenuItem, FolioTooltipExt, RADIUS, SPACING, with_folio_tooltip,
+    },
     workspace::{
         CopyFilePath, DeleteFileTreeItem, FindFile, PasteToFileTree, Workspace, button,
         dialogs::{Dialog, DialogButtons},
@@ -656,12 +658,10 @@ impl Workspace {
                     .gap(SPACING.inline_tight)
                     .child(crate::ui::icon(IconName::Plus).w(px(12.)).h(px(12.)))
                     .child(crate::ui::icon(IconName::NotebookPen).w(px(13.)).h(px(13.)))
-                    .tooltip(|window, cx| {
-                        gpui_kit::component::tooltip::Tooltip::new(
-                            crate::i18n::workspace::MENU_NEW_MARKDOWN.get(),
-                        )
-                        .build(window, cx)
-                    })
+                    .folio_tooltip(
+                        "file-tree-tools",
+                        crate::i18n::workspace::MENU_NEW_MARKDOWN.get(),
+                    )
                     .on_click(move |_, window, cx| {
                         md_app.update(cx, |app, cx| {
                             if let Err(error) = app.new_markdown(window, cx) {
@@ -671,7 +671,10 @@ impl Workspace {
                     }),
             )
             .child(div().w(px(1.)).h(px(14.)).bg(gpui_kit::rgb(crate::theme::palette().divider)))
-            .child(
+            .child(with_folio_tooltip(
+                "new-file-menu-tip",
+                "file-tree-tools",
+                crate::i18n::workspace::TOOLTIP_NEW_FILE_MENU.get(),
                 Button::new("new-file-menu")
                     .ghost()
                     .compact()
@@ -680,7 +683,7 @@ impl Workspace {
                     .h(px(27.))
                     .rounded_l_none()
                     .icon(crate::ui::icon(IconName::ChevronDown).size(px(12.)))
-                    .tooltip(crate::i18n::workspace::TOOLTIP_NEW_FILE_MENU.get())
+                    .accessibility_label(crate::i18n::workspace::TOOLTIP_NEW_FILE_MENU.get())
                     .folio_dropdown_menu(move |menu, _, cx| {
                         let app = menu_app.read(cx);
                         Self::populate_new_menu(
@@ -690,7 +693,7 @@ impl Workspace {
                             app.projects.directory().is_some(),
                         )
                     }),
-            )
+            ))
             .into_any_element()
     }
 

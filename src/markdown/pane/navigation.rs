@@ -188,7 +188,16 @@ impl MarkdownPane {
         }
     }
 
-    pub fn on_outline_peek_trigger_hover(&mut self, hovered: bool, cx: &mut Context<Self>) {
+    pub fn is_outline_peek_open(&self) -> bool {
+        self.outline_peek_open && self.can_peek_outline()
+    }
+
+    pub fn on_outline_peek_trigger_hover(
+        &mut self,
+        hovered: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         self.outline_peek_trigger_hovered = hovered;
         if hovered {
             if !self.can_peek_outline() {
@@ -196,16 +205,18 @@ impl MarkdownPane {
             }
             if self.outline_peek_open {
                 self.outline_peek_timer = Task::ready(());
+                crate::ui::hide_window_tooltip(window, cx);
                 return;
             }
-            self.outline_peek_timer = cx.spawn(async move |this, cx| {
+            self.outline_peek_timer = cx.spawn_in(window, async move |this, cx| {
                 cx.background_executor()
                     .timer(std::time::Duration::from_millis(outline::PEEK_OPEN_DELAY_MS))
                     .await;
-                let _ = this.update(cx, |pane, cx| {
+                let _ = this.update_in(cx, |pane, window, cx| {
                     if pane.outline_peek_trigger_hovered && pane.can_peek_outline() {
                         pane.outline_peek_open = true;
                         pane.sync_active_heading(cx);
+                        crate::ui::hide_window_tooltip(window, cx);
                         cx.notify();
                     }
                 });

@@ -1,6 +1,7 @@
 //! Markdown highlights, inline annotation popover, and right-side annotations drawer.
 
 use super::*;
+use crate::ui::FolioTooltipExt as _;
 
 impl MarkdownPane {
     pub(super) fn apply_highlight_color(&mut self, color_name: &str, cx: &mut Context<Self>) {
@@ -213,9 +214,7 @@ impl MarkdownPane {
                                         24.,
                                         13.5,
                                     )
-                                    .tooltip(|window, cx| {
-                                        crate::ui::tooltip("发送到画布", window, cx)
-                                    })
+                                    .folio_tooltip("md-annotations", "发送到画布")
                                     .on_click(cx.listener(move |pane, _, _, cx| {
                                         let (heading_path, line_hint) =
                                             pane.active_heading_context();
@@ -241,13 +240,10 @@ impl MarkdownPane {
                                                 .text_color(gpui_kit::rgb(palette.danger))
                                         },
                                     )
-                                    .tooltip(|window, cx| {
-                                        crate::ui::tooltip(
-                                            crate::i18n::media::PDF_CLEAR_HIGHLIGHT.get(),
-                                            window,
-                                            cx,
-                                        )
-                                    })
+                                    .folio_tooltip(
+                                        "md-annotations",
+                                        crate::i18n::media::PDF_CLEAR_HIGHLIGHT.get(),
+                                    )
                                     .on_click(cx.listener(move |_, _, _, cx| {
                                         cx.emit(MarkdownEvent::DeleteAnnotation(id));
                                     })),
@@ -506,9 +502,7 @@ impl MarkdownPane {
                                     24.,
                                     13.5,
                                 )
-                                .tooltip(|window, cx| {
-                                    crate::ui::tooltip("发送到画布（支持直接拖入画布）", window, cx)
-                                })
+                                .folio_tooltip("md-annotations", "发送到画布（支持直接拖入画布）")
                                 .on_drag(
                                     crate::canvas::CanvasExcerptDrag {
                                         source_full_path: self.path.clone(),
@@ -548,13 +542,10 @@ impl MarkdownPane {
                                             .text_color(gpui_kit::rgb(palette.danger))
                                     },
                                 )
-                                .tooltip(|window, cx| {
-                                    crate::ui::tooltip(
-                                        crate::i18n::media::PDF_CLEAR_HIGHLIGHT.get(),
-                                        window,
-                                        cx,
-                                    )
-                                })
+                                .folio_tooltip(
+                                    "md-annotations",
+                                    crate::i18n::media::PDF_CLEAR_HIGHLIGHT.get(),
+                                )
                                 .on_click(cx.listener(|pane, _, _, cx| {
                                     pane.active_highlight_span = None;
                                     pane.clear_highlight(cx);
@@ -768,9 +759,7 @@ impl MarkdownPane {
                                                         .text_color(gpui_kit::rgb(palette.accent))
                                                         .bg(palette.accent_alpha(0.12))
                                                 })
-                                                .tooltip(move |window, cx| {
-                                                    crate::ui::tooltip(pin_tip, window, cx)
-                                                })
+                                                .folio_tooltip("md-annotations", pin_tip)
                                                 .on_mouse_down(MouseButton::Left, |_, _, cx| {
                                                     cx.stop_propagation()
                                                 })
@@ -789,13 +778,10 @@ impl MarkdownPane {
                                                     22.,
                                                     12.,
                                                 )
-                                                .tooltip(|window, cx| {
-                                                    crate::ui::tooltip(
-                                                        crate::i18n::common::EDIT.get(),
-                                                        window,
-                                                        cx,
-                                                    )
-                                                })
+                                                .folio_tooltip(
+                                                    "md-annotations",
+                                                    crate::i18n::common::EDIT.get(),
+                                                )
                                                 .on_mouse_down(MouseButton::Left, |_, _, cx| {
                                                     cx.stop_propagation()
                                                 })

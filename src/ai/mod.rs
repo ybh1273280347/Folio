@@ -45,6 +45,7 @@ use gpui::{
     ClipboardEntry, EntityInputHandler, ExternalPaths, ImageFormat, MouseButton, ObjectFit,
     ScrollEvent, ScrollHandle, Subscription,
 };
+use crate::ui::{FolioTooltipExt as _, with_folio_tooltip};
 use gpui_kit::{
     assets::IconName,
     base::{
@@ -106,9 +107,15 @@ struct ChatPane {
     toast_task: Task<()>,
     toast_anim_gen: u64,
     minimap_hover_index: Option<usize>,
+    minimap_pending_index: Option<usize>,
+    minimap_display_index: Option<usize>,
     minimap_rail_hovered: bool,
     minimap_dragging: bool,
     minimap_rail_bounds: Rc<Cell<Bounds<Pixels>>>,
+    minimap_clock: crate::ui::HoverIntentClock,
+    minimap_presence: std::cell::RefCell<crate::ui::MotionPresence>,
+    minimap_velocity: crate::ui::PointerVelocityTracker,
+    minimap_warm_until: Option<std::time::Instant>,
     model_popover_open: bool,
     model_popover_anim_gen: u64,
     model_search_input: Entity<InputState>,

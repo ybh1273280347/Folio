@@ -650,7 +650,17 @@ pub fn apply_settings(settings: &crate::model::AppSettings, cx: &mut App) {
     ACTIVE_UI_FONT.with(|cell| {
         *cell.borrow_mut() = (ui_font_str.clone(), settings.cjk_fallback_font.clone());
     });
-    let ui_font = ui_font_str.into();
+    let ui_font: SharedString = ui_font_str.into();
+    folio_ui::set_tooltip_theme(
+        folio_ui::FolioTooltipTheme {
+            bg: settings.theme.palette.elevated_surface().into(),
+            fg: rgb(settings.theme.palette.text).into(),
+            border: settings.theme.palette.card_border().into(),
+            shadow: settings.theme.palette.popover_shadow(),
+            font_family: Some(ui_font.clone()),
+        },
+        cx,
+    );
     Theme::update(cx, |theme| {
         // Native Diff reads the component monospace font at row layout time.
         theme.font_family = ui_font;
@@ -702,6 +712,16 @@ fn apply(palette: Palette, cx: &mut App) {
     let elevated: Hsla = palette.elevated_surface().into();
     let link: Hsla = palette.link_color().into();
     let selection_alpha = if palette.is_dark() { 0.28 } else { 0.20 };
+    folio_ui::set_tooltip_theme(
+        folio_ui::FolioTooltipTheme {
+            bg: elevated,
+            fg: rgb(palette.text).into(),
+            border: card_border,
+            shadow: palette.popover_shadow(),
+            font_family: Some(saved_font.clone()),
+        },
+        cx,
+    );
     Theme::update(cx, |theme| {
         theme.font_family = saved_font;
         let c = &mut theme.colors;

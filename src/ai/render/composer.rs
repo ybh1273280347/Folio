@@ -176,7 +176,7 @@ impl ChatPane {
                         card.child(
                             div()
                                 .id("ai-folded-prompt")
-                                .tooltip(|window, cx| Tooltip::new(crate::i18n::ai::PASTED_TEXT.get()).build(window, cx))
+                                .folio_tooltip("ai-composer", crate::i18n::ai::PASTED_TEXT.get())
                                 .w_full()
                                 .max_w(px(240.))
                                 .flex()
@@ -440,18 +440,23 @@ impl ChatPane {
                                     .flex()
                                     .items_center()
                                     .gap(SPACING.inline_tight)
-                                    .child(
+                                    .child(with_folio_tooltip(
+                                        "ai-pick-files-tip",
+                                        "ai-composer",
+                                        crate::i18n::ai::TOOLTIP_ATTACH_FILE.get(),
                                         Button::new("ai-pick-files")
                                             .custom(subtle_btn(cx))
                                             .compact()
                                             .w(px(26.))
                                             .h(px(26.))
                                             .icon(crate::ui::icon(IconName::Plus))
-                                            .tooltip(crate::i18n::ai::TOOLTIP_ATTACH_FILE.get())
+                                            .accessibility_label(
+                                                crate::i18n::ai::TOOLTIP_ATTACH_FILE.get(),
+                                            )
                                             .on_click(cx.listener(|pane, _, window, cx| {
                                                 pane.pick_files(window, cx);
                                             })),
-                                    )
+                                    ))
                                     .child({
                                         let has_file = self.active_file.is_some();
                                         let active_ctx = has_file && self.attach_active_file;
@@ -479,9 +484,7 @@ impl ChatPane {
                                                 })
                                             })
                                             .when(!has_file, |el| el.opacity(0.42))
-                                            .tooltip(move |window, cx| {
-                                                Tooltip::new(ctx_tip.clone()).build(window, cx)
-                                            })
+                                            .folio_tooltip("ai-composer", ctx_tip.clone())
                                             .on_click(cx.listener(|pane, _, _, cx| {
                                                 if pane.active_file.is_some() {
                                                     pane.attach_active_file =
@@ -518,9 +521,7 @@ impl ChatPane {
                                                 palette.muted
                                             }))
                                             .hover(move |s| s.bg(gpui_kit::rgb(palette.hover)))
-                                            .tooltip(move |window, cx| {
-                                                Tooltip::new(perm_tip.clone()).build(window, cx)
-                                            })
+                                            .folio_tooltip("ai-composer", perm_tip.clone())
                                             .on_click(cx.listener(|pane, _, _, cx| {
                                                 let mut session = pane.session.borrow_mut();
                                                 session.auto_approve_shell =
@@ -576,10 +577,7 @@ impl ChatPane {
                                             .hover(move |s| s.bg(hover_bg))
                                             .when(!open, |el| {
                                                 el.when_some(full_model_name, |el, name| {
-                                                    el.tooltip(move |window, cx| {
-                                                        Tooltip::new(name.clone())
-                                                            .build(window, cx)
-                                                    })
+                                                    el.folio_tooltip("ai-composer", name)
                                                 })
                                             })
                                             .on_mouse_down(MouseButton::Left, |_, _, cx| {

@@ -24,7 +24,9 @@ use crate::{
         SearchHit,
         pipeline::{KbSearchSnapshots, clean_heading_text},
     },
-    ui::{FolioDropdownMenuExt, FolioMenuItem, RADIUS, SPACING},
+    ui::{
+        FolioDropdownMenuExt, FolioMenuItem, FolioTooltipExt, RADIUS, SPACING, with_folio_tooltip,
+    },
     workspace::{Workspace, panels::RightPanelView},
 };
 
@@ -223,14 +225,17 @@ impl Workspace {
                     .items_center()
                     .gap(SPACING.inline)
                     .min_w_0()
-                    .child(
+                    .child(with_folio_tooltip(
+                        "kb-back-to-hub-tip",
+                        "right-panel-header",
+                        crate::i18n::common::BACK_TO_HUB.get(),
                         crate::ui::panel_toolbar_button("kb-back-to-hub", palette, cx)
                             .icon(crate::ui::icon(IconName::ChevronLeft).size(px(15.)))
-                            .tooltip(crate::i18n::common::BACK_TO_HUB.get())
+                            .accessibility_label(crate::i18n::common::BACK_TO_HUB.get())
                             .on_click(cx.listener(|app, _, window, cx| {
                                 app.open_right_panel(RightPanelView::Hub, window, cx);
                             })),
-                    )
+                    ))
                     .child(
                         crate::ui::icon(IconName::Library)
                             .w(px(15.))
@@ -273,23 +278,30 @@ impl Workspace {
                         } else {
                             crate::ui::icon(IconName::BookOpenText).size(px(15.)).into_any_element()
                         };
-                        bar.child(
+                        let sync_tip = if syncing {
+                            rp::BADGE_SYNCING.get()
+                        } else {
+                            rp::KB_SYNC_TOOLTIP.get()
+                        };
+                        bar.child(with_folio_tooltip(
+                            "kb-sync-now-tip",
+                            "right-panel-header",
+                            sync_tip,
                             crate::ui::panel_toolbar_button("kb-sync-now", palette, cx)
                                 .disabled(syncing)
-                                .tooltip(if syncing {
-                                    rp::BADGE_SYNCING.get()
-                                } else {
-                                    rp::KB_SYNC_TOOLTIP.get()
-                                })
+                                .accessibility_label(sync_tip)
                                 .on_click(cx.listener(|app, _, _, cx| {
                                     app.run_kb_sync(false, None, Vec::new(), cx);
                                 }))
                                 .child(sync_icon),
-                        )
-                        .child(
+                        ))
+                        .child(with_folio_tooltip(
+                            "kb-open-pdf-manager-tip",
+                            "right-panel-header",
+                            rp::KB_PDF_MANAGER_TOOLTIP.get(),
                             crate::ui::panel_toolbar_button("kb-open-pdf-manager", palette, cx)
                                 .relative()
-                                .tooltip(rp::KB_PDF_MANAGER_TOOLTIP.get())
+                                .accessibility_label(rp::KB_PDF_MANAGER_TOOLTIP.get())
                                 .on_click(cx.listener(|app, _, _, cx| {
                                     app.right_panel.kb.pdf_manager_open = true;
                                     app.refresh_kb_snapshot(cx);
@@ -308,12 +320,15 @@ impl Workspace {
                                             .bg(gpui_kit::rgb(0xef4444)),
                                     )
                                 }),
-                        )
-                        .child(
+                        ))
+                        .child(with_folio_tooltip(
+                            "kb-more-menu-tip",
+                            "right-panel-header",
+                            rp::KB_MENU_TOOLTIP.get(),
                             crate::ui::panel_toolbar_button("kb-more-menu", palette, cx)
                                 .disabled(syncing)
                                 .icon(crate::ui::icon(IconName::Ellipsis).size(px(15.)))
-                                .tooltip(rp::KB_MENU_TOOLTIP.get())
+                                .accessibility_label(rp::KB_MENU_TOOLTIP.get())
                                 .folio_dropdown_menu_with_anchor(Anchor::TopRight, move |menu, _, _| {
                                     let rebuild_app = app_menu.clone();
                                     let disable_app = app_menu.clone();
@@ -339,17 +354,20 @@ impl Workspace {
                                                 }),
                                         )
                                 }),
-                        )
+                        ))
                     })
-                    .child(
+                    .child(with_folio_tooltip(
+                        "kb-maximize-tip",
+                        "right-panel-header",
+                        crate::i18n::ai::MAXIMIZE_RESTORE.get(),
                         crate::ui::panel_toolbar_button("kb-maximize", palette, cx)
                             .icon(crate::ui::icon(IconName::Maximize2).size(px(15.)))
-                            .tooltip(crate::i18n::ai::MAXIMIZE_RESTORE.get())
+                            .accessibility_label(crate::i18n::ai::MAXIMIZE_RESTORE.get())
                             .on_click(cx.listener(|app, _, _, cx| {
                                 app.right_panel.toggle_maximized();
                                 cx.notify();
                             })),
-                    ),
+                    )),
             );
 
         let body = if !is_project {
@@ -966,12 +984,7 @@ impl Workspace {
                                                     .id(SharedString::from(format!("kb-acc-{group_idx}")))
                                                     .mt(px(1.))
                                                     .text_color(gpui_kit::rgb(spine_hex))
-                                                    .tooltip(|window, cx| {
-                                                        gpui_kit::component::tooltip::Tooltip::new(
-                                                            rp::KB_ACCURATE_BADGE.get(),
-                                                        )
-                                                        .build(window, cx)
-                                                    })
+                                                    .folio_tooltip("kb-results", rp::KB_ACCURATE_BADGE.get())
                                                     .child(
                                                         crate::ui::icon(IconName::Sparkles)
                                                             .w(px(11.))
@@ -1008,12 +1021,7 @@ impl Workspace {
                                                 .text_size(px(t.micro))
                                                 .font_medium()
                                                 .text_color(ribbon_fg)
-                                                .tooltip(move |window, cx| {
-                                                    gpui_kit::component::tooltip::Tooltip::new(
-                                                        tip_text.clone(),
-                                                    )
-                                                    .build(window, cx)
-                                                })
+                                                .folio_tooltip("kb-results", tip_text.clone())
                                                 .child(total_hits.to_string());
                                             if extra_count > 0 {
                                                 let chevron = crate::ui::icon(IconName::ChevronDown)

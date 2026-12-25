@@ -142,18 +142,23 @@ impl Render for Workspace {
             1.0
         };
 
-        let peek_policy = Transition::new(Duration::from_millis(140)).easing(Easing::EaseOut);
         let peek_active = !sidebar_rendered && self.sidebar_peek_open && self.can_peek_sidebar();
-        let peek_progress = transition_with_status(
-            "workspace-left-sidebar-peek-motion",
-            if peek_active { 1.0_f32 } else { 0.0_f32 },
-            peek_policy,
-            window,
-            cx,
-        )
-        .value
-        .clamp(0.0, 1.0);
-        let peek_rendered = !sidebar_rendered && (peek_active || peek_progress > 0.001);
+        let reduce_motion = cx.reduce_motion();
+        let peek_sample = if !sidebar_rendered && self.sidebar_peek_presence.should_render(peek_active) {
+            Some(crate::ui::sample_presence(
+                &mut self.sidebar_peek_presence,
+                peek_active,
+                crate::ui::motion::HOVER_PREVIEW,
+                window,
+            ))
+        } else {
+            None
+        };
+        let peek_rendered =
+            !sidebar_rendered && peek_sample.is_some_and(|s| peek_active || s.active || s.raw > 0.0);
+        let (peek_progress, peek_opacity) = peek_sample
+            .map(|s| (s.geometry, s.opacity))
+            .unwrap_or((0.0, 0.0));
 
         let right_progress = transition_with_status(
             "workspace-right-panel-motion",
@@ -531,6 +536,7 @@ impl Render for Workspace {
             .on_action(cx.listener(Self::compile))
             .on_action(cx.listener(Self::find_file))
             .on_action(cx.listener(|app, _: &Dismiss, window, cx| {
+                app.dismiss_sidebar_peek(cx);
                 app.close_preferences();
                 app.close_image_lightbox(window, cx);
                 app.close_table_lightbox(window, cx);
@@ -592,8 +598,8 @@ impl Render for Workspace {
                             .h_full()
                             .flex()
                             .items_center()
-                            .on_hover(cx.listener(|app, hovered, _, cx| {
-                                app.on_sidebar_peek_trigger_hover(*hovered, cx);
+                            .on_hover(cx.listener(|app, hovered, window, cx| {
+                                app.on_sidebar_peek_trigger_hover(*hovered, window, cx);
                             }))
                             .child(
                                 titlebar_control(
@@ -609,9 +615,8 @@ impl Render for Workspace {
                                 .when(sidebar_visible, |c| {
                                     c.bg(shell_active).text_color(shell_text)
                                 })
-                                .tooltip(move |window, cx| {
-                                    gpui_kit::component::tooltip::Tooltip::new(sidebar_tip.clone())
-                                        .build(window, cx)
+                                .when(!peek_active, |c| {
+                                    c.folio_tooltip("workspace-titlebar", sidebar_tip.clone())
                                 })
                                 .on_click(cx.listener(|app, _, _, cx| {
                                     app.dismiss_sidebar_peek(cx);
@@ -639,25 +644,24 @@ impl Render for Workspace {
                                 .px(SPACING.inset_compact)
                                 .text_size(px(12.5))
                                 .text_color(rgb(0x4b7b59))
-                                .tooltip({
-                                    let target = self
-                                        .compile_target()
-                                        .unwrap_or_else(|| crate::i18n::workspace::MAIN_FILE_FALLBACK.get())
-                                        .to_owned();
-                                    move |window, cx| {
-                                        gpui_kit::component::tooltip::Tooltip::new(
-                                            crate::i18n::workspace::tooltip_compile_target(&target),
-                                        )
-                                        .build(window, cx)
-                                    }
-                                })
+                                .folio_tooltip(
+                                    "workspace-titlebar",
+                                    crate::i18n::workspace::tooltip_compile_target(
+                                        self.compile_target().unwrap_or_else(|| {
+                                            crate::i18n::workspace::MAIN_FILE_FALLBACK.get()
+                                        }),
+                                    ),
+                                )
                                 .on_click(cx.listener(|app, _, window, cx| {
                                     app.compile(&Compile, window, cx)
                                 })),
                         )
                     })
                     .when(self.projects.active_id().is_some(), |header| {
-                        header.child(
+                        header.child(with_folio_tooltip(
+                            "compile-settings-tip",
+                            "workspace-titlebar",
+                            crate::i18n::workspace::TOOLTIP_BUILD_SETTINGS.get(),
                             Button::new("compile-settings")
                                 .ghost()
                                 .compact()
@@ -666,7 +670,9 @@ impl Render for Workspace {
                                 .h(px(28.))
                                 .rounded(RADIUS.chip)
                                 .icon(crate::ui::icon(IconName::SlidersHorizontal).size(px(15.)))
-                                .tooltip(crate::i18n::workspace::TOOLTIP_BUILD_SETTINGS.get())
+                                .accessibility_label(
+                                    crate::i18n::workspace::TOOLTIP_BUILD_SETTINGS.get(),
+                                )
                                 .folio_dropdown_menu(move |menu, _, _| {
                                     let menu =
                                         [Engine::Xelatex, Engine::Pdflatex, Engine::Lualatex]
@@ -707,7 +713,7 @@ impl Render for Workspace {
                                         },
                                     )
                                 }),
-                        )
+                        ))
                     })
                     .child(
                         div()
@@ -742,8 +748,9 @@ impl Render for Workspace {
                                 c.bg(shell_active)
                                     .text_color(shell_text)
                             })
-                            .tooltip(move |window, cx| {
-                                let label = if preview_open {
+                            .folio_tooltip(
+                                "workspace-titlebar",
+                                if preview_open {
                                     format!(
                                         "{} ({})",
                                         crate::i18n::right_panel::ACTION_PDF_PREVIEW.get(),
@@ -751,9 +758,8 @@ impl Render for Workspace {
                                     )
                                 } else {
                                     crate::i18n::right_panel::ACTION_PDF_PREVIEW.get().to_owned()
-                                };
-                                gpui_kit::component::tooltip::Tooltip::new(label).build(window, cx)
-                            })
+                                },
+                            )
                             .on_click(cx.listener(|app, _, _, cx| {
                                 app.build.toggle_preview();
                                 cx.notify();
@@ -777,8 +783,9 @@ impl Render for Workspace {
                                         .bg(gpui_kit::rgb(palette.danger)),
                                 )
                             })
-                            .tooltip(move |window, cx| {
-                                let label = if logs_open {
+                            .folio_tooltip(
+                                "workspace-titlebar",
+                                if logs_open {
                                     format!(
                                         "{} ({})",
                                         crate::i18n::right_panel::ACTION_BUILD_LOGS.get(),
@@ -792,9 +799,8 @@ impl Render for Workspace {
                                     )
                                 } else {
                                     crate::i18n::right_panel::ACTION_BUILD_LOGS.get().to_owned()
-                                };
-                                gpui_kit::component::tooltip::Tooltip::new(label).build(window, cx)
-                            })
+                                },
+                            )
                             .on_click(cx.listener(|app, _, _, cx| {
                                 app.build.toggle_logs();
                                 cx.notify();
@@ -813,14 +819,14 @@ impl Render for Workspace {
                                 c.bg(shell_active)
                                     .text_color(shell_text)
                             })
-                            .tooltip(move |window, cx| {
-                                gpui_kit::component::tooltip::Tooltip::new(if right_panel_visible {
+                            .folio_tooltip(
+                                "workspace-titlebar",
+                                if right_panel_visible {
                                     crate::i18n::workspace::TOOLTIP_COLLAPSE_RIGHT_HUB.get()
                                 } else {
                                     crate::i18n::workspace::TOOLTIP_EXPAND_RIGHT_HUB.get()
-                                })
-                                .build(window, cx)
-                            })
+                                },
+                            )
                             .on_click(cx.listener(|app, _, window, cx| {
                                 if app.right_panel.is_open() {
                                     app.close_right_panel(window, cx);
@@ -993,16 +999,21 @@ impl Render for Workspace {
                             } else {
                                 hsla(0., 0., 0., 0.09)
                             };
-                            let slide = -10.0 * (1.0 - peek_progress);
+                            let slide = if reduce_motion {
+                                0.0
+                            } else {
+                                -8.0 * (1.0 - peek_progress)
+                            };
                             row.child(
                                 div()
                                     .id("sidebar-peek-overlay")
                                     .absolute()
-                                    .top_0()
+                                    .top(px(-6.))
+                                    .pt(px(6.))
                                     .bottom(SPACING.inline_tight)
                                     .left(px(f32::from(SPACING.inline_tight) + slide))
                                     .w(px(sidebar_target_w))
-                                    .opacity(peek_progress)
+                                    .opacity(peek_opacity.clamp(0.0, 1.0))
                                     .on_hover(cx.listener(|app, hovered, _, cx| {
                                         app.on_sidebar_peek_bridge_hover(*hovered, cx);
                                     }))

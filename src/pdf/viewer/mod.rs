@@ -9,7 +9,6 @@ pub use raster::{Document, page_dims, parse, render_page};
 #[cfg(test)]
 use raster::is_pdf;
 use raster::{LoadError, Prepared, prepare, render_page_rehydratable};
-use render::Tip;
 use search_selection::{
     DragSelection, TextSelection, norm_rect_between, paint_silhouette_contours,
 };
@@ -21,7 +20,7 @@ use std::sync::atomic::{AtomicU8, Ordering};
 
 use gpui_kit::gpui;
 use gpui::{
-    Animation, AnimationExt as _, AnyView, App, AppContext, Bounds, BoxShadow, Context, Entity,
+    Animation, AnimationExt as _, AppContext, Bounds, BoxShadow, Context, Entity,
     EventEmitter, FocusHandle, FontWeight, Hsla, InteractiveElement, IntoElement, KeyDownEvent,
     MouseButton, MouseDownEvent, ParentElement, Render, RenderImage, ScrollHandle, SharedString,
     StatefulInteractiveElement, Styled, Subscription, Window, div, hsla, img, point,
@@ -1462,24 +1461,9 @@ impl PdfView {
             .child(Icon::new(icon).size(px(14.0)))
     }
 
-    /// Build a `.tooltip(..)` closure for a header control.
-    fn tip(
-        &self,
-        text: impl Into<SharedString>,
-    ) -> impl Fn(&mut Window, &mut App) -> AnyView + 'static {
-        let text: SharedString = platform_keys(&text.into()).into();
-        move |_window, cx| {
-            let s = PdfStyle::current();
-            let text = text.clone();
-            cx.new(move |_| Tip {
-                text,
-                fg: s.header_fg,
-                bg: s.surface,
-                border: s.card_border,
-                shadow: s.popover_shadow(),
-            })
-            .into()
-        }
+    /// Normalize shortcut symbols in tooltip labels for the current platform.
+    fn tip_text(&self, text: impl Into<SharedString>) -> SharedString {
+        platform_keys(&text.into()).into()
     }
 }
 

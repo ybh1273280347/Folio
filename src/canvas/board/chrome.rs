@@ -3,8 +3,6 @@
 //! - Left contextual style panel with i18n section headers, 3 fill styles, corner rounding, opacity slider, layers, and actions
 //! - Bottom-right Folio standard viewport zoom capsule `[ - N% + | 100% ]`
 
-use std::time::Duration;
-
 use folio_canvas::render::rough::color_u32;
 use folio_canvas::render::{HANDWRITTEN_FONT, SYSTEM_FONT};
 use folio_canvas::style::{
@@ -15,14 +13,13 @@ use folio_canvas::{ActiveTool, Brush, CornerStyle, ElementKind, FillStyle, LineT
 use gpui::{Hsla, MouseButton, canvas, px};
 use gpui_kit::{
     assets::IconName,
-    component::tooltip::Tooltip,
     prelude::FluentBuilder,
     *,
 };
 
 use crate::i18n::canvas as i18n_canvas;
 use crate::theme::palette as active_palette;
-use crate::ui::{RADIUS, SPACING};
+use crate::ui::{FolioTooltipExt as _, RADIUS, SPACING};
 
 use super::icons;
 use super::{CanvasEvent, CanvasPane};
@@ -40,54 +37,11 @@ impl CanvasPane {
             .on_scroll(|_, _, cx| cx.stop_propagation())
     }
 
-    // --- Hover-to-open More(⋮) secondary menu state -----------------------
-
-    pub(super) fn set_more_trigger_hovered(&mut self, hovered: bool, cx: &mut Context<Self>) {
-        if self.link_dialog.is_some() {
-            return;
-        }
-        self.more_trigger_hovered = hovered;
-        if hovered {
-            self.more_menu_open = true;
-            self.more_dismiss_task = None;
-            cx.notify();
-        } else if !self.more_popover_hovered {
-            self.schedule_more_menu_dismiss(cx);
-        }
-    }
-
-    pub(super) fn set_more_popover_hovered(&mut self, hovered: bool, cx: &mut Context<Self>) {
-        self.more_popover_hovered = hovered;
-        if hovered {
-            self.more_menu_open = true;
-            self.more_dismiss_task = None;
-            cx.notify();
-        } else if !self.more_trigger_hovered {
-            self.schedule_more_menu_dismiss(cx);
-        }
-    }
-
-    fn schedule_more_menu_dismiss(&mut self, cx: &mut Context<Self>) {
-        self.more_dismiss_task = Some(cx.spawn(async move |this, cx| {
-            cx.background_executor()
-                .timer(Duration::from_millis(240))
-                .await;
-            let _ = this.update(cx, |pane, cx| {
-                if !pane.more_trigger_hovered && !pane.more_popover_hovered && pane.more_menu_open {
-                    pane.more_menu_open = false;
-                    pane.more_dismiss_task = None;
-                    cx.notify();
-                }
-            });
-        }));
-    }
+    // --- Click-to-open More(⋮) secondary action menu ----------------------
 
     pub(super) fn close_more_menu(&mut self, cx: &mut Context<Self>) {
         if self.more_menu_open {
             self.more_menu_open = false;
-            self.more_trigger_hovered = false;
-            self.more_popover_hovered = false;
-            self.more_dismiss_task = None;
             cx.notify();
         }
     }
@@ -136,7 +90,7 @@ impl CanvasPane {
                     .cursor_pointer()
                     .when(locked, |d| d.bg(sel_bg))
                     .when(!locked, |d| d.hover(move |s| s.bg(hover_bg)))
-                    .tooltip(|window, cx| Tooltip::new(i18n_canvas::TOOL_LOCK.get()).build(window, cx))
+                    .folio_tooltip("canvas-tools", i18n_canvas::TOOL_LOCK.get())
                     .on_click(cx.listener(|pane, _, _, cx| {
                         pane.tool_locked = !pane.tool_locked;
                         cx.notify();
@@ -169,7 +123,7 @@ impl CanvasPane {
                     .cursor_pointer()
                     .when(active, |d| d.bg(sel_bg))
                     .when(!active, |d| d.hover(move |s| s.bg(hover_bg)))
-                    .tooltip(move |window, cx| Tooltip::new(tip).build(window, cx))
+                    .folio_tooltip("canvas-tools", tip)
                     .on_click(cx.listener(move |pane, _, window, cx| {
                         pane.set_tool(tool, window, cx);
                     }))
@@ -202,7 +156,7 @@ impl CanvasPane {
                 .justify_center()
                 .cursor_pointer()
                 .hover(move |s| s.bg(hover_bg))
-                .tooltip(|window, cx| Tooltip::new(i18n_canvas::TOOL_NOTE.get()).build(window, cx))
+                .folio_tooltip("canvas-tools", i18n_canvas::TOOL_NOTE.get())
                 .on_click(cx.listener(|pane, _, _, cx| {
                     let center = pane.viewport_center_world();
                     cx.emit(CanvasEvent::RequestNotePicker {
@@ -237,9 +191,7 @@ impl CanvasPane {
                 .cursor_pointer()
                 .when(eraser_active, |d| d.bg(sel_bg))
                 .when(!eraser_active, |d| d.hover(move |s| s.bg(hover_bg)))
-                .tooltip(|window, cx| {
-                    Tooltip::new(i18n_canvas::TOOL_ERASER.get()).build(window, cx)
-                })
+                .folio_tooltip("canvas-tools", i18n_canvas::TOOL_ERASER.get())
                 .on_click(cx.listener(|pane, _, window, cx| {
                     pane.set_tool(ActiveTool::Eraser, window, cx);
                 }))
@@ -298,13 +250,19 @@ impl CanvasPane {
                     .justify_center()
                     .cursor_pointer()
                     .when(more_open, |d| d.bg(sel_bg))
-                    .when(!more_open, |d| d.hover(move |s| s.bg(hover_bg)))
-                    .on_hover(cx.listener(|pane, hovered: &bool, _, cx| {
-                        pane.set_more_trigger_hovered(*hovered, cx);
-                    }))
-                    .on_click(cx.listener(|pane, _, _, cx| {
+                    .when(!more_open, |d| {
+                        d.hover(move |s| s.bg(hover_bg))
+                            .folio_tooltip("canvas-tools", "更多工具")
+                    })
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    .on_click(cx.listener(|pane, _, window, cx| {
+                        if pane.link_dialog.is_some() {
+                            return;
+                        }
                         pane.more_menu_open = !pane.more_menu_open;
-                        pane.more_dismiss_task = None;
+                        if pane.more_menu_open {
+                            crate::ui::hide_window_tooltip(window, cx);
+                        }
                         cx.notify();
                     }))
                     .child(icons::more_dots_icon(if more_open {
@@ -314,74 +272,74 @@ impl CanvasPane {
                     })),
             )
             .when(more_open, |wrap| {
+                let menu_card = div()
+                    .min_w(px(188.))
+                    .p(px(5.))
+                    .rounded(RADIUS.card)
+                    .bg(palette.elevated_surface())
+                    .border_1()
+                    .border_color(palette.card_border())
+                    .shadow(palette.modal_shadow())
+                    .flex()
+                    .flex_col()
+                    .gap(px(2.))
+                    .occlude()
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
+                    .on_scroll(|_, _, cx| cx.stop_propagation())
+                    .child(
+                        more_menu_item(
+                            "canvas-more-image",
+                            IconName::Image,
+                            i18n_canvas::MORE_INSERT_IMAGE.get(),
+                        )
+                        .on_click(cx.listener(|pane, _, window, cx| {
+                            pane.close_more_menu(cx);
+                            pane.insert_image_dialog(window, cx);
+                        })),
+                    )
+                    .child(
+                        more_menu_item(
+                            "canvas-more-link-card",
+                            IconName::ExternalLink,
+                            i18n_canvas::MORE_INSERT_LINK_CARD.get(),
+                        )
+                        .on_click(cx.listener(|pane, _, window, cx| {
+                            let center = pane.viewport_center_world();
+                            pane.open_create_link_card_dialog(center, window, cx);
+                        })),
+                    )
+                    .child(
+                        more_menu_item(
+                            "canvas-more-note",
+                            IconName::FileText,
+                            i18n_canvas::MORE_INSERT_NOTE.get(),
+                        )
+                        .on_click(cx.listener(|pane, _, _, cx| {
+                            pane.close_more_menu(cx);
+                            let center = pane.viewport_center_world();
+                            cx.emit(CanvasEvent::RequestNotePicker {
+                                world_pos: (center.x as f32, center.y as f32),
+                            });
+                        })),
+                    );
+                let animated = if cx.reduce_motion() {
+                    menu_card.into_any_element()
+                } else {
+                    crate::ui::popover_enter(
+                        menu_card,
+                        "canvas-more-menu-enter",
+                        crate::ui::PopoverDirection::Right,
+                    )
+                    .into_any_element()
+                };
                 wrap.child(
-                    // Opens to the right of the toolbar, top-aligned with the toolbar capsule,
-                    // with a zero-gap hover corridor. Occlude ONLY at this outer bridge wrapper
-                    // (never on the inner card), because GPUI hit-testing runs child-to-parent
-                    // and a child `.occlude()` blocks its own parent's `on_hover`.
                     div()
-                        .id("canvas-more-popover-bridge")
+                        .id("canvas-more-popover")
                         .absolute()
-                        .left(px(32.))
+                        .left(px(40.))
                         .top(px(-5.))
-                        .pl(px(12.))
-                        .pb(px(8.))
-                        .occlude()
-                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                        .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
-                        .on_scroll(|_, _, cx| cx.stop_propagation())
-                        .on_hover(cx.listener(|pane, hovered: &bool, _, cx| {
-                            pane.set_more_popover_hovered(*hovered, cx);
-                        }))
-                        .child(
-                            div()
-                                .min_w(px(188.))
-                                .p(px(5.))
-                                .rounded(RADIUS.card)
-                                .bg(palette.elevated_surface())
-                                .border_1()
-                                .border_color(palette.card_border())
-                                .shadow(palette.modal_shadow())
-                                .flex()
-                                .flex_col()
-                                .gap(px(2.))
-                                .child(
-                                    more_menu_item(
-                                        "canvas-more-image",
-                                        IconName::Image,
-                                        i18n_canvas::MORE_INSERT_IMAGE.get(),
-                                    )
-                                    .on_click(cx.listener(|pane, _, window, cx| {
-                                        pane.close_more_menu(cx);
-                                        pane.insert_image_dialog(window, cx);
-                                    })),
-                                )
-                                .child(
-                                    more_menu_item(
-                                        "canvas-more-link-card",
-                                        IconName::ExternalLink,
-                                        i18n_canvas::MORE_INSERT_LINK_CARD.get(),
-                                    )
-                                    .on_click(cx.listener(|pane, _, window, cx| {
-                                        let center = pane.viewport_center_world();
-                                        pane.open_create_link_card_dialog(center, window, cx);
-                                    })),
-                                )
-                                .child(
-                                    more_menu_item(
-                                        "canvas-more-note",
-                                        IconName::FileText,
-                                        i18n_canvas::MORE_INSERT_NOTE.get(),
-                                    )
-                                    .on_click(cx.listener(|pane, _, _, cx| {
-                                        pane.close_more_menu(cx);
-                                        let center = pane.viewport_center_world();
-                                        cx.emit(CanvasEvent::RequestNotePicker {
-                                            world_pos: (center.x as f32, center.y as f32),
-                                        });
-                                    })),
-                                ),
-                        ),
+                        .child(animated),
                 )
             });
 
@@ -569,7 +527,7 @@ impl CanvasPane {
                 .items_center()
                 .justify_center()
                 .cursor_pointer()
-                .tooltip(|w, cx| Tooltip::new(i18n_canvas::MORE_COLORS.get()).build(w, cx))
+                .folio_tooltip("canvas-style", i18n_canvas::MORE_COLORS.get())
                 .on_click(cx.listener(|pane, _, _, cx| {
                     pane.stroke_palette_open = !pane.stroke_palette_open;
                     pane.bg_palette_open = false;
@@ -611,7 +569,7 @@ impl CanvasPane {
                             .items_center()
                             .justify_center()
                             .cursor_pointer()
-                            .tooltip(|w, cx| Tooltip::new(i18n_canvas::STROKE_NONE.get()).build(w, cx))
+                            .folio_tooltip("canvas-style", i18n_canvas::STROKE_NONE.get())
                             .on_click(cx.listener(|pane, _, _, cx| {
                                 pane.apply_style_to_selection(|s| s.stroke_none = true, cx);
                             }))
@@ -666,9 +624,7 @@ impl CanvasPane {
                     .justify_center()
                     .cursor_pointer()
                     .when(bg_opt.is_none(), |d| {
-                        d.tooltip(|w, cx| {
-                            Tooltip::new(i18n_canvas::BG_TRANSPARENT.get()).build(w, cx)
-                        })
+                        d.folio_tooltip("canvas-style", i18n_canvas::BG_TRANSPARENT.get())
                     })
                     .on_click(cx.listener(move |pane, _, _, cx| {
                         pane.apply_style_to_selection(|s| s.background = bg_opt, cx);
@@ -696,7 +652,7 @@ impl CanvasPane {
                 .items_center()
                 .justify_center()
                 .cursor_pointer()
-                .tooltip(|w, cx| Tooltip::new(i18n_canvas::MORE_COLORS.get()).build(w, cx))
+                .folio_tooltip("canvas-style", i18n_canvas::MORE_COLORS.get())
                 .on_click(cx.listener(|pane, _, _, cx| {
                     pane.bg_palette_open = !pane.bg_palette_open;
                     pane.stroke_palette_open = false;
@@ -758,7 +714,7 @@ impl CanvasPane {
                 };
                 row = row.child(
                     icon_tile(SharedString::from(format!("style-fill-{fs:?}")), active)
-                        .tooltip(move |w, cx| Tooltip::new(tip).build(w, cx))
+                        .folio_tooltip("canvas-style", tip)
                         .on_click(cx.listener(move |pane, _, _, cx| {
                             pane.apply_style_to_selection(|s| s.fill_style = fs, cx);
                         }))
@@ -813,7 +769,7 @@ impl CanvasPane {
                 };
                 ss_row = ss_row.child(
                     icon_tile(SharedString::from(format!("style-stroke-s-{ss:?}")), active)
-                        .tooltip(move |w, cx| Tooltip::new(tip).build(w, cx))
+                        .folio_tooltip("canvas-style", tip)
                         .on_click(cx.listener(move |pane, _, _, cx| {
                             pane.apply_style_to_selection(|s| s.stroke_style = ss, cx);
                         }))
@@ -829,9 +785,7 @@ impl CanvasPane {
                     .child(div().w(px(1.)).h(px(16.)).bg(palette.divider()))
                     .child(
                         icon_tile("style-line-straight".into(), !is_curved)
-                            .tooltip(|w, cx| {
-                                Tooltip::new(i18n_canvas::LINE_STRAIGHT.get()).build(w, cx)
-                            })
+                            .folio_tooltip("canvas-style", i18n_canvas::LINE_STRAIGHT.get())
                             .on_click(cx.listener(|pane, _, _, cx| {
                                 pane.apply_style_to_selection(
                                     |s| s.line_type = LineType::Straight,
@@ -845,9 +799,7 @@ impl CanvasPane {
                     )
                     .child(
                         icon_tile("style-line-curved".into(), is_curved)
-                            .tooltip(|w, cx| {
-                                Tooltip::new(i18n_canvas::LINE_CURVED.get()).build(w, cx)
-                            })
+                            .folio_tooltip("canvas-style", i18n_canvas::LINE_CURVED.get())
                             .on_click(cx.listener(|pane, _, _, cx| {
                                 pane.apply_style_to_selection(
                                     |s| s.line_type = LineType::Curved,
@@ -879,7 +831,7 @@ impl CanvasPane {
                 };
                 r_row = r_row.child(
                     icon_tile(SharedString::from(format!("style-rough-{idx}")), active)
-                        .tooltip(move |w, cx| Tooltip::new(tip).build(w, cx))
+                        .folio_tooltip("canvas-style", tip)
                         .on_click(cx.listener(move |pane, _, _, cx| {
                             pane.apply_style_to_selection(|s| s.roughness = rough, cx);
                         }))
@@ -910,7 +862,7 @@ impl CanvasPane {
                 };
                 e_row = e_row.child(
                     icon_tile(SharedString::from(format!("style-edge-{cs:?}")), active)
-                        .tooltip(move |w, cx| Tooltip::new(tip).build(w, cx))
+                        .folio_tooltip("canvas-style", tip)
                         .on_click(cx.listener(move |pane, _, _, cx| {
                             pane.apply_style_to_selection(|s| s.corner_style = cs, cx);
                         }))
@@ -956,7 +908,7 @@ impl CanvasPane {
                         .font_family(HANDWRITTEN_FONT)
                         .text_size(px(13.5))
                         .text_color(if is_hand { accent } else { text_color })
-                        .tooltip(|w, cx| Tooltip::new(i18n_canvas::FONT_HAND.get()).build(w, cx))
+                        .folio_tooltip("canvas-style", i18n_canvas::FONT_HAND.get())
                         .on_click(cx.listener(|pane, _, window, cx| {
                             pane.set_font_family(HANDWRITTEN_FONT, window, cx);
                         }))
@@ -967,7 +919,7 @@ impl CanvasPane {
                         .w(px(34.))
                         .text_size(px(13.5))
                         .text_color(if !is_hand { accent } else { text_color })
-                        .tooltip(|w, cx| Tooltip::new(i18n_canvas::FONT_UI.get()).build(w, cx))
+                        .folio_tooltip("canvas-style", i18n_canvas::FONT_UI.get())
                         .on_click(cx.listener(|pane, _, window, cx| {
                             pane.set_font_family(SYSTEM_FONT, window, cx);
                         }))
@@ -1189,7 +1141,7 @@ impl CanvasPane {
                     .flex()
                     .items_center()
                     .justify_center()
-                    .tooltip(move |w, cx| Tooltip::new(tip).build(w, cx))
+                    .folio_tooltip("canvas-style", tip)
                     .when(enabled, |d| d.cursor_pointer().hover(move |s| s.bg(hover_bg)))
                     .child(icons::layer_icon(kind, col))
             };
@@ -1269,10 +1221,7 @@ impl CanvasPane {
                             .gap(px(6.))
                             .child(
                                 icon_tile("action-duplicate".into(), false)
-                                    .tooltip(|w, cx| {
-                                        Tooltip::new(i18n_canvas::ACTION_DUPLICATE.get())
-                                            .build(w, cx)
-                                    })
+                                    .folio_tooltip("canvas-style", i18n_canvas::ACTION_DUPLICATE.get())
                                     .on_click(cx.listener(|pane, _, _, cx| {
                                         pane.duplicate_selection(cx);
                                     }))
@@ -1280,9 +1229,7 @@ impl CanvasPane {
                             )
                             .child(
                                 icon_tile("action-delete".into(), false)
-                                    .tooltip(|w, cx| {
-                                        Tooltip::new(i18n_canvas::ACTION_DELETE.get()).build(w, cx)
-                                    })
+                                    .folio_tooltip("canvas-style", i18n_canvas::ACTION_DELETE.get())
                                     .on_click(cx.listener(|pane, _, _, cx| {
                                         pane.delete_selection(cx);
                                     }))
@@ -1291,10 +1238,7 @@ impl CanvasPane {
                             .when_some(single_id, |row, eid| {
                                 row.child(
                                     icon_tile("action-link".into(), has_link)
-                                        .tooltip(|w, cx| {
-                                            Tooltip::new(i18n_canvas::ACTION_LINK.get())
-                                                .build(w, cx)
-                                        })
+                                        .folio_tooltip("canvas-style", i18n_canvas::ACTION_LINK.get())
                                         .on_click(cx.listener(move |pane, _, window, cx| {
                                             pane.open_attach_link_dialog(eid, window, cx);
                                         }))
@@ -1354,7 +1298,7 @@ impl CanvasPane {
                     .cursor_pointer()
                     .text_color(text_color)
                     .hover(move |s| s.bg(hover_bg))
-                    .tooltip(|w, cx| Tooltip::new(i18n_canvas::ZOOM_OUT.get()).build(w, cx))
+                    .folio_tooltip("canvas-zoom", i18n_canvas::ZOOM_OUT.get())
                     .on_click(cx.listener(|pane, _, _, cx| pane.zoom_step(1.0 / 1.15, cx)))
                     .child(crate::ui::icon(IconName::Minus).size(px(12.5))),
             )
@@ -1372,7 +1316,7 @@ impl CanvasPane {
                     .text_size(px(11.5))
                     .text_color(text_color)
                     .hover(move |s| s.bg(hover_bg))
-                    .tooltip(|w, cx| Tooltip::new(i18n_canvas::ZOOM_FIT.get()).build(w, cx))
+                    .folio_tooltip("canvas-zoom", i18n_canvas::ZOOM_FIT.get())
                     .on_click(cx.listener(|pane, _, _, cx| pane.fit_view(cx)))
                     .child(format!("{percent}%")),
             )
@@ -1388,7 +1332,7 @@ impl CanvasPane {
                     .cursor_pointer()
                     .text_color(text_color)
                     .hover(move |s| s.bg(hover_bg))
-                    .tooltip(|w, cx| Tooltip::new(i18n_canvas::ZOOM_IN.get()).build(w, cx))
+                    .folio_tooltip("canvas-zoom", i18n_canvas::ZOOM_IN.get())
                     .on_click(cx.listener(|pane, _, _, cx| pane.zoom_step(1.15, cx)))
                     .child(crate::ui::icon(IconName::Plus).size(px(12.5))),
             )
@@ -1413,7 +1357,7 @@ impl CanvasPane {
                             .hover(move |s| s.bg(hover_bg))
                             .on_click(cx.listener(|pane, _, _, cx| pane.reset_zoom_100(cx)))
                     })
-                    .tooltip(|w, cx| Tooltip::new(i18n_canvas::ZOOM_100.get()).build(w, cx))
+                    .folio_tooltip("canvas-zoom", i18n_canvas::ZOOM_100.get())
                     .child("100%"),
             );
 

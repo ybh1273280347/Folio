@@ -532,37 +532,46 @@ impl Render for TerminalPane {
         });
         let current = self.sessions.iter().find(|tab| Some(tab.id) == self.active);
         let pane_entity = cx.entity();
-        let new_menu_btn = crate::ui::panel_toolbar_button("new-terminal", palette, cx)
-            .icon(crate::ui::icon(IconName::Plus).size(px(15.)))
-            .tooltip(crate::i18n::media::TERM_NEW_OR_AGENT.get())
-            .folio_dropdown_menu_with_anchor(Anchor::TopRight, move |menu, _, _| {
-                let pane_term = pane_entity.clone();
-                let mut menu = menu
-                    .min_w(px(196.))
-                    .item(
-                        FolioMenuItem::new(crate::i18n::media::TERM_MENU_SHELL.get())
-                            .icon(IconName::Terminal)
-                            .shortcut("Shell")
-                            .on_click(move |_, window, cx| {
-                                pane_term.update(cx, |pane, cx| pane.new_session(window, cx));
-                            }),
-                    )
-                    .separator()
-                    .label(crate::i18n::media::TERM_MENU_START_AGENT.get());
-                for (idx, harness) in AiHarness::ALL.into_iter().enumerate() {
-                    let pane_h = pane_entity.clone();
-                    let index_label = (idx + 1).to_string();
-                    menu = menu.item(
-                        FolioMenuItem::new(harness.label())
-                            .custom_icon(move |_, _| img(harness.icon_path()).w(px(14.)).h(px(14.)))
-                            .shortcut(index_label)
-                            .on_click(move |_, window, cx| {
-                                pane_h.update(cx, |pane, cx| pane.new_harness_session(harness, window, cx));
-                            }),
-                    );
-                }
-                menu
-            });
+        let new_menu_btn = crate::ui::with_folio_tooltip(
+            "new-terminal-tip",
+            "terminal-bar",
+            crate::i18n::media::TERM_NEW_OR_AGENT.get(),
+            crate::ui::panel_toolbar_button("new-terminal", palette, cx)
+                .icon(crate::ui::icon(IconName::Plus).size(px(15.)))
+                .accessibility_label(crate::i18n::media::TERM_NEW_OR_AGENT.get())
+                .folio_dropdown_menu_with_anchor(Anchor::TopRight, move |menu, _, _| {
+                    let pane_term = pane_entity.clone();
+                    let mut menu = menu
+                        .min_w(px(196.))
+                        .item(
+                            FolioMenuItem::new(crate::i18n::media::TERM_MENU_SHELL.get())
+                                .icon(IconName::Terminal)
+                                .shortcut("Shell")
+                                .on_click(move |_, window, cx| {
+                                    pane_term.update(cx, |pane, cx| pane.new_session(window, cx));
+                                }),
+                        )
+                        .separator()
+                        .label(crate::i18n::media::TERM_MENU_START_AGENT.get());
+                    for (idx, harness) in AiHarness::ALL.into_iter().enumerate() {
+                        let pane_h = pane_entity.clone();
+                        let index_label = (idx + 1).to_string();
+                        menu = menu.item(
+                            FolioMenuItem::new(harness.label())
+                                .custom_icon(move |_, _| {
+                                    img(harness.icon_path()).w(px(14.)).h(px(14.))
+                                })
+                                .shortcut(index_label)
+                                .on_click(move |_, window, cx| {
+                                    pane_h.update(cx, |pane, cx| {
+                                        pane.new_harness_session(harness, window, cx)
+                                    });
+                                }),
+                        );
+                    }
+                    menu
+                }),
+        );
         div()
             .id("folio-terminal")
             .on_drop(cx.listener(|pane, paths: &DraggedPaths, window, cx| pane.drop_paths(&paths.0, window, cx)))
@@ -590,14 +599,17 @@ impl Render for TerminalPane {
                     .gap(SPACING.inline_tight)
                     .border_b_1()
                     .border_color(gpui_kit::rgb(palette.divider))
-                    .child(
+                    .child(crate::ui::with_folio_tooltip(
+                        "terminal-back-to-hub-tip",
+                        "terminal-bar",
+                        crate::i18n::common::BACK_TO_HUB.get(),
                         crate::ui::panel_toolbar_button("terminal-back-to-hub", palette, cx)
                             .icon(crate::ui::icon(IconName::ChevronLeft).size(px(15.)))
-                            .tooltip(crate::i18n::common::BACK_TO_HUB.get())
+                            .accessibility_label(crate::i18n::common::BACK_TO_HUB.get())
                             .on_click(cx.listener(|_, _, _, cx| {
                                 cx.emit(TerminalPaneEvent::BackToHub)
                             })),
-                    )
+                    ))
                     .child(
                         div()
                             .id("terminal-tabs")
