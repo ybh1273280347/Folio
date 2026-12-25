@@ -58,11 +58,11 @@ $manifest = Get-Content -LiteralPath $cargoTomlPath -Raw
 $lock = Get-Content -LiteralPath $cargoLockPath -Raw
 $maintenance = Get-Content -LiteralPath $maintenancePath -Raw
 
-$editor = Get-PathDependency 'gpui-kit-markdown-editor' $manifest
+$editor = Get-PathDependency 'folio-markdown-editor' $manifest
 $xterm = Get-GitDependency 'gpui_xterm' $manifest
 $kit = Get-GitDependency 'gpui-kit' $manifest
 
-Assert-Condition ($editor.Path -eq 'vendor/gpui-kit-markdown-editor') 'Markdown editor must use the local vendored path vendor/gpui-kit-markdown-editor.'
+Assert-Condition ($editor.Path -eq 'crates/folio-markdown-editor') 'Markdown editor must use the internal crate path crates/folio-markdown-editor.'
 Assert-Condition ($xterm.Url -eq 'https://github.com/ybh1273280347/gpui_xterm.git') 'xterm must come from the Folio Git Fork.'
 Assert-Condition ($kit.Url -eq 'https://github.com/ybh1273280347/gpui-kit.git') 'gpui-kit must come from the Folio Git Fork.'
 
@@ -92,15 +92,17 @@ foreach ($packageName in $runtimePackages) {
     Assert-Condition ($runtimePatch.Url -eq 'https://github.com/ybh1273280347/gpui.git') "$packageName must use the Folio GPUI runtime Fork."
 }
 
-Assert-Condition (Test-Path -LiteralPath (Join-Path $projectRoot 'vendor\gpui-kit-markdown-editor\Cargo.toml')) 'The vendored Markdown editor crate must exist under vendor/gpui-kit-markdown-editor.'
+Assert-Condition (Test-Path -LiteralPath (Join-Path $projectRoot 'crates\folio-markdown-editor\Cargo.toml')) 'The internal Markdown editor crate must exist under crates/folio-markdown-editor.'
+Assert-Condition (-not (Test-Path -LiteralPath (Join-Path $projectRoot 'vendor\gpui-kit-markdown-editor'))) 'The retired vendor/gpui-kit-markdown-editor directory must stay deleted.'
+Assert-Condition (-not (Test-Path -LiteralPath (Join-Path $projectRoot 'vendor\gpui-pdf'))) 'The retired vendor/gpui-pdf directory must stay deleted.'
 Assert-Condition (-not (Test-Path -LiteralPath (Join-Path $projectRoot 'vendor\gpui-xterm'))) 'The xterm local snapshot must stay deleted.'
 Assert-Condition ($manifest -notmatch 'path\s*=\s*["'']vendor[\\/]gpui-xterm') 'Cargo.toml must not restore a local xterm path dependency.'
-Assert-Condition ($manifest -notmatch 'path\s*=\s*["'']vendor[\\/]gpui-(pre|pre-windows|base|component)') 'Cargo.toml must not patch old GPUI snapshots.'
+Assert-Condition ($manifest -notmatch 'path\s*=\s*["'']vendor[\\/]gpui-(pre|pre-windows|base|component|pdf|kit-markdown-editor)') 'Cargo.toml must not reference retired vendor crates.'
 foreach ($snapshot in 'gpui-pre', 'gpui-pre-windows', 'gpui-base', 'gpui-component') {
     Assert-Condition (-not (Test-Path -LiteralPath (Join-Path $projectRoot "vendor\$snapshot"))) "Retired snapshot vendor/$snapshot must stay deleted."
 }
-Assert-Condition (-not $lock.Contains('source = "git+https://github.com/ybh1273280347/gpui-kit-markdown-editor.git')) 'Cargo.lock must lock gpui-kit-markdown-editor as a local path dependency.'
-Assert-Condition ($maintenance.Contains('vendor/gpui-kit-markdown-editor')) 'GPUI-1.0-MAINTENANCE.md must record vendor/gpui-kit-markdown-editor as locally vendored.'
+Assert-Condition (-not $lock.Contains('source = "git+https://github.com/ybh1273280347/gpui-kit-markdown-editor.git')) 'Cargo.lock must lock folio-markdown-editor as a local path dependency.'
+Assert-Condition ($maintenance.Contains('crates/folio-markdown-editor')) 'GPUI-1.0-MAINTENANCE.md must record crates/folio-markdown-editor as an internal crate.'
 
 foreach ($dependency in @($xterm, $kit)) {
     $source = 'source = "git+' + $dependency.Url + '?rev=' + $dependency.Revision + '#'

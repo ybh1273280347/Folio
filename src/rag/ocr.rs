@@ -456,7 +456,7 @@ pub fn process_single_pdf_with_progress(
 }
 
 fn pdf_total_pages(bytes: Arc<Vec<u8>>) -> Option<usize> {
-    gpui_pdf::parse(bytes)
+    crate::pdf::parse(bytes)
         .ok()
         .map(|doc| doc.pages().len())
 }

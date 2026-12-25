@@ -19,7 +19,7 @@
 //! # use std::rc::Rc;
 //! # use std::path::PathBuf;
 //! # use gpui::AppContext;
-//! # use gpui_pdf::{PdfView, PdfStyle};
+//! # use crate::pdf::{PdfView, PdfStyle};
 //! # fn demo(cx: &mut gpui::App, path: PathBuf) {
 //! let view = cx.new(|cx| {
 //!     PdfView::new(path, Rc::new(PdfStyle::default), Rc::new(|| 1.0), window, cx)
@@ -36,6 +36,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU8, Ordering};
 
+use gpui_kit::gpui;
 use gpui::{
     Animation, AnimationExt as _, AnyView, App, AppContext, Bounds, BoxShadow, Context, Entity,
     EventEmitter, FocusHandle, FontWeight, Hsla, InteractiveElement, IntoElement, KeyDownEvent,
@@ -45,7 +46,6 @@ use gpui::{
 };
 use gpui_kit::{assets::IconName, component::Icon};
 use folio_ui::SharedSelectionIndicator;
-#[cfg(feature = "search")]
 use gpui_kit::component::{
     Sizable,
     input::{Input, InputEvent, InputState},
@@ -54,28 +54,11 @@ use hayro::hayro_interpret::InterpreterSettings;
 use hayro::hayro_syntax::{DecryptionError, LoadPdfError, Pdf};
 use image::{Frame, RgbaImage};
 
-#[cfg(feature = "markup")]
 use gpui::{ClickEvent, MouseMoveEvent, PathBuilder, canvas, deferred};
 
-#[cfg(feature = "markup")]
-mod layout;
-#[cfg(feature = "markup")]
-mod silhouette;
-#[cfg(feature = "markup")]
-mod text;
-#[cfg(feature = "markup")]
-pub use silhouette::{RoundedCorner, SilhouetteContour, build_highlight_silhouette};
-#[cfg(feature = "markup")]
-pub use text::{DragCaret, NormPoint, NormRect, PageText, Selection, extract_page_text};
-
-/// PDF outline / table-of-contents + link extraction (always available — no deps).
-mod outline;
-pub use outline::{LinkTarget, OutlineItem, PdfLink, outline, page_links};
-
-#[cfg(feature = "forms")]
-mod forms;
-#[cfg(feature = "forms")]
-pub use forms::{FieldKind, FormField, form_fields, normalize_form_appearances, set_form_value};
+use super::outline::{LinkTarget, OutlineItem, PdfLink};
+use super::silhouette::{SilhouetteContour, build_highlight_silhouette};
+use super::text::{NormPoint, NormRect, PageText, Selection, extract_page_text};
 
 // ─────────────────────────────── Low-level primitives ───────────────────────────────
 
@@ -109,13 +92,6 @@ pub fn parse_with_password(
     bytes: Arc<Vec<u8>>,
     password: &str,
 ) -> Result<Arc<Document>, LoadError> {
-    // Form display correctness: give every form widget a directly-renderable
-    // appearance stream before hayro sees the bytes (see `forms`). A no-op
-    // (or an encrypted/unparseable file) keeps the original bytes.
-    #[cfg(feature = "forms")]
-    let bytes = normalize_form_appearances(&bytes)
-        .map(Arc::new)
-        .unwrap_or(bytes);
     match Pdf::new_with_password(bytes, password) {
         Ok(pdf) => Ok(Arc::new(pdf)),
         Err(LoadPdfError::Decryption(DecryptionError::PasswordProtected)) => Err(LoadError::Locked),
@@ -124,35 +100,27 @@ pub fn parse_with_password(
 }
 
 /// Everything [`PdfView`] needs to display a document: the parsed doc, per-page
-/// sizes, the outline, per-page links — and, under `forms`, the form fields.
+/// sizes, the outline, and per-page links.
 struct Prepared {
     doc: Arc<Document>,
     dims: Vec<(f32, f32)>,
     toc: Vec<OutlineItem>,
     links: Vec<Vec<PdfLink>>,
-    /// Enumerated from the ORIGINAL bytes (not the display-normalized ones), so
-    /// values/rects match what [`set_form_value`] will rewrite on disk.
-    #[cfg(feature = "forms")]
-    fields: Vec<FormField>,
 }
 
 /// Parse `bytes` with `password` and measure it — the off-thread half of a load,
 /// shared by the initial open, a password [`PdfView::unlock`], and
 /// [`PdfView::replace_bytes`].
 fn prepare(bytes: Arc<Vec<u8>>, password: &str) -> Result<Prepared, LoadError> {
-    #[cfg(feature = "forms")]
-    let fields = form_fields(&bytes);
     let doc = parse_with_password(bytes, password)?;
     let dims = page_dims(&doc);
-    let toc = crate::outline::outline(&doc);
-    let links = crate::outline::page_links(&doc);
+    let toc = super::outline::outline(&doc);
+    let links = super::outline::page_links(&doc);
     Ok(Prepared {
         doc,
         dims,
         toc,
         links,
-        #[cfg(feature = "forms")]
-        fields,
     })
 }
 
@@ -209,6 +177,7 @@ fn render_page_rehydratable(
 }
 
 /// True if a link/image `src` points at a PDF (by extension, case-insensitive).
+#[allow(dead_code)]
 pub fn is_pdf(src: &str) -> bool {
     let src = src.trim_end();
     // A URL query (`report.pdf?v=2`) doesn't change what the file is; `#`
@@ -618,7 +587,6 @@ pub type PdfQualityFn = Rc<dyn Fn() -> f32>;
 /// its own store (e.g. the markdown blocks that link this PDF) and hands them to the
 /// viewer via [`PdfView::set_highlights`]; the viewer finds the quote with the text
 /// layer and draws a translucent box over each line it spans. (`markup` feature.)
-#[cfg(feature = "markup")]
 #[derive(Clone)]
 pub struct Highlight {
     /// A note can share this anchor with an independently removable fill.
@@ -646,25 +614,21 @@ pub struct Highlight {
 }
 
 /// Invoked with the highlight ID and whether the click completes a double-click.
-#[cfg(feature = "markup")]
 pub type HighlightClickFn = Rc<dyn Fn(u64, bool, &mut Window, &mut gpui::App)>;
 
 /// Invoked with the highlight ID when its bottom-right canvas badge is clicked.
-#[cfg(feature = "markup")]
 pub type CanvasBadgeClickFn = Rc<dyn Fn(u64, &mut Window, &mut gpui::App)>;
 
 /// Invoked when the user finishes a drag-selection in "highlight mode": the page
 /// (0-based), the selected one-line quote, which occurrence of it on the page, and the
 /// label of the picked color (the opaque tag from [`set_highlight_palette`], for the
 /// host to store). The host turns this into a stored note. (`markup` feature.)
-#[cfg(feature = "markup")]
 pub type CreateHighlightFn =
     Rc<dyn Fn(usize, String, usize, SharedString, &mut Window, &mut gpui::App)>;
 
 /// Invoked when a highlight or annotation is created (from text selection, box-content
 /// selection, or the Chrome-style floating selection pill): `(page, quote, occurrence,
 /// rects, region, color_name, open_comment, window, cx)`.
-#[cfg(feature = "markup")]
 pub type CreateAnnotationFn = Rc<
     dyn Fn(
         usize,
@@ -683,26 +647,21 @@ pub type CreateAnnotationFn = Rc<
 /// dragged rect in normalized page coordinates, and the label of the picked color.
 /// The host stores it and hands it back as a [`Highlight`] with `region` set.
 /// (`markup` feature.)
-#[cfg(feature = "markup")]
 pub type CreateAreaFn = Rc<dyn Fn(usize, NormRect, SharedString, &mut Window, &mut gpui::App)>;
 
 /// Invoked when the user clicks the translate action on the selection pill. (`markup` feature.)
-#[cfg(feature = "markup")]
 pub type TranslateSelectionFn = Rc<dyn Fn(String, &mut Window, &mut gpui::App)>;
 
 /// Invoked when the user clears highlights over the current selection:
 /// `(page, erase_rects, box_rect, window, cx)`. (`markup` feature.)
-#[cfg(feature = "markup")]
 pub type ClearHighlightFn =
     Rc<dyn Fn(usize, Vec<NormRect>, Option<NormRect>, &mut Window, &mut gpui::App)>;
 
 /// Invoked when the user sends the current selection to a canvas:
 /// `(page, quote, occurrence, rects, region, window, cx)`. (`markup` feature.)
-#[cfg(feature = "markup")]
 pub type SendToCanvasFn =
     Rc<dyn Fn(usize, String, usize, Vec<NormRect>, Option<NormRect>, &mut Window, &mut gpui::App)>;
 
-#[cfg(feature = "markup")]
 fn rects_overlap(a: NormRect, b: NormRect) -> bool {
     let ox = a.right().min(b.right()) - a.x.max(b.x);
     let oy = a.bottom().min(b.bottom()) - a.y.max(b.y);
@@ -711,7 +670,6 @@ fn rects_overlap(a: NormRect, b: NormRect) -> bool {
 
 /// The normalized rect spanned by two drag endpoints, in either direction.
 /// (`markup` feature.)
-#[cfg(feature = "markup")]
 fn norm_rect_between(a: NormPoint, b: NormPoint) -> NormRect {
     NormRect {
         x: a.x.min(b.x),
@@ -722,7 +680,6 @@ fn norm_rect_between(a: NormPoint, b: NormPoint) -> NormRect {
 }
 
 /// In-progress pointer drag selection state (with column & line stickiness).
-#[cfg(feature = "markup")]
 #[derive(Clone, Copy, Debug)]
 struct DragSelection {
     page: usize,
@@ -737,7 +694,6 @@ struct DragSelection {
 }
 
 /// A completed text or box selection, ready for copy or markup actions.
-#[cfg(feature = "markup")]
 #[derive(Clone, Copy, Debug)]
 struct TextSelection {
     page: usize,
@@ -748,7 +704,6 @@ struct TextSelection {
 }
 
 /// Paint closed rounded silhouette contours onto a GPUI `Window` via `PathBuilder`.
-#[cfg(feature = "markup")]
 fn paint_silhouette_contours(
     origin: gpui::Point<gpui::Pixels>,
     contours: &[SilhouetteContour],
@@ -810,7 +765,6 @@ fn paint_silhouette_contours(
 pub type OpenExternalFn = Rc<dyn Fn(&mut Window, &mut gpui::App)>;
 
 /// Cache state for a page's extracted text layer. (`markup` feature.)
-#[cfg(feature = "markup")]
 enum TextSlot {
     Loading,
     Ready(PageText),
@@ -819,7 +773,6 @@ enum TextSlot {
 
 /// One find-in-PDF match: the page it's on and one normalized rect per line it spans.
 /// (`search` feature.)
-#[cfg(feature = "search")]
 struct SearchMatch {
     page: usize,
     rects: Vec<NormRect>,
@@ -849,16 +802,6 @@ pub enum PdfEvent {
     /// non-password error (e.g. an unsupported encryption handler discovered
     /// at unlock time), so a password prompt knows to stand down.
     LoadFailed,
-    /// A form-field widget was clicked (`forms` feature): the field's
-    /// description and its current window-space bounds — everything a host
-    /// needs to toggle a checkbox or seat a text input right over the widget,
-    /// write through [`set_form_value`], persist, and call
-    /// [`PdfView::replace_bytes`].
-    #[cfg(feature = "forms")]
-    FieldClicked {
-        field: FormField,
-        bounds: Bounds<Pixels>,
-    },
 }
 
 /// Construct with [`PdfView::new`] inside `cx.new`; it loads and measures the file
@@ -955,86 +898,54 @@ pub struct PdfView {
     /// Per-page clickable link annotations (internal page jumps + external URIs),
     /// extracted once on load. Overlaid as transparent click targets on each page.
     links: Vec<Vec<PdfLink>>,
-    /// Form-field widgets (`forms` feature), enumerated on load from the
-    /// original bytes. Overlaid like `links`; a click emits
-    /// [`PdfEvent::FieldClicked`].
-    #[cfg(feature = "forms")]
-    form_fields: Vec<FormField>,
     /// Highlights to draw (markup), provided by the host.
-    #[cfg(feature = "markup")]
     highlights: Vec<Highlight>,
     /// Per-page extracted text layer, built lazily for pages with highlights.
-    #[cfg(feature = "markup")]
     page_text: std::collections::HashMap<usize, TextSlot>,
     /// Click handler for a highlight (markup).
-    #[cfg(feature = "markup")]
     on_highlight: Option<HighlightClickFn>,
-    #[cfg(feature = "markup")]
     on_canvas_badge: Option<CanvasBadgeClickFn>,
     /// The next page drag selects a rectangular region.
-    #[cfg(feature = "markup")]
     area_mode: bool,
     /// Called when an area drag finishes, so the host stores it (markup).
-    #[cfg(feature = "markup")]
     on_create_area: Option<CreateAreaFn>,
     /// In-progress drag selection (with sticky column/line tracking).
-    #[cfg(feature = "markup")]
     sel_drag: Option<DragSelection>,
     /// Whether the current drag (`sel_drag`) is a rectangular box selection (`⬚` or `Alt`+drag).
-    #[cfg(feature = "markup")]
     box_drag: bool,
     /// A completed selection, available until dismissed or acted on.
-    #[cfg(feature = "markup")]
     text_sel: Option<TextSelection>,
     /// Called when a drag-selection finishes, so the host stores the note (markup).
-    #[cfg(feature = "markup")]
     on_create: Option<CreateHighlightFn>,
     /// Rich annotation creation callback (quote + rects + color + open_comment).
-    #[cfg(feature = "markup")]
     on_create_annotation: Option<CreateAnnotationFn>,
     /// Host action for translating the selected text from the floating selection pill.
-    #[cfg(feature = "markup")]
     on_translate: Option<TranslateSelectionFn>,
-    #[cfg(feature = "markup")]
     on_ask_ai: Option<TranslateSelectionFn>,
-    #[cfg(feature = "markup")]
     on_clear_highlight: Option<ClearHighlightFn>,
-    #[cfg(feature = "markup")]
     on_send_to_canvas: Option<SendToCanvasFn>,
     /// Host-supplied highlight colors `(label, fill)`; the picker shows these and the
     /// label is echoed back on create. Empty → a single default yellow.
-    #[cfg(feature = "markup")]
     palette: Vec<(SharedString, Hsla)>,
     /// Index into `palette` for new highlights.
-    #[cfg(feature = "markup")]
     active_color: usize,
     /// Whether the color picker dropdown is showing.
-    #[cfg(feature = "markup")]
     palette_open: bool,
     /// Page whose highlights are briefly flashing (after a jump from a note), if any.
-    #[cfg(feature = "markup")]
     flash: Option<usize>,
     /// Bumped on each reveal; the deferred clear no-ops if a newer flash superseded it.
-    #[cfg(feature = "markup")]
     flash_gen: u64,
     /// A reveal requested before the document finished loading; applied once it does.
-    #[cfg(feature = "markup")]
     pending_reveal: Option<usize>,
     /// Whether the find-in-PDF bar is open. (`search` feature.)
-    #[cfg(feature = "search")]
     search_open: bool,
     /// The current search query (edited in the find bar).
-    #[cfg(feature = "search")]
     search_query: String,
-    #[cfg(feature = "search")]
     search_input: Entity<InputState>,
-    #[cfg(feature = "search")]
     _search_subscription: Subscription,
     /// Matches across the document, in reading order (page, then top-to-bottom).
-    #[cfg(feature = "search")]
     matches: Vec<SearchMatch>,
     /// Index into `matches` of the focused match (the one ↑/↓/Enter cycle through).
-    #[cfg(feature = "search")]
     current_match: Option<usize>,
 }
 
@@ -1050,9 +961,7 @@ impl PdfView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        #[cfg(feature = "search")]
         let search_input = cx.new(|cx| InputState::new(window, cx).placeholder("查找 PDF"));
-        #[cfg(feature = "search")]
         let search_subscription = cx.subscribe(
             &search_input,
             |this, input, event: &InputEvent, cx| match event {
@@ -1155,61 +1064,32 @@ impl PdfView {
             toc_width: 196.0,
             toc_drag: None,
             links: Vec::new(),
-            #[cfg(feature = "forms")]
-            form_fields: Vec::new(),
-            #[cfg(feature = "markup")]
             highlights: Vec::new(),
-            #[cfg(feature = "markup")]
             page_text: std::collections::HashMap::new(),
-            #[cfg(feature = "markup")]
             on_highlight: None,
-            #[cfg(feature = "markup")]
             on_canvas_badge: None,
-            #[cfg(feature = "markup")]
             text_sel: None,
-            #[cfg(feature = "markup")]
             area_mode: false,
-            #[cfg(feature = "markup")]
             on_create_area: None,
-            #[cfg(feature = "markup")]
             sel_drag: None,
-            #[cfg(feature = "markup")]
             box_drag: false,
-            #[cfg(feature = "markup")]
             on_create: None,
-            #[cfg(feature = "markup")]
             on_create_annotation: None,
-            #[cfg(feature = "markup")]
             on_translate: None,
-            #[cfg(feature = "markup")]
             on_ask_ai: None,
-            #[cfg(feature = "markup")]
             on_clear_highlight: None,
-            #[cfg(feature = "markup")]
             on_send_to_canvas: None,
-            #[cfg(feature = "markup")]
             palette: Vec::new(),
-            #[cfg(feature = "markup")]
             active_color: 0,
-            #[cfg(feature = "markup")]
             palette_open: false,
-            #[cfg(feature = "markup")]
             flash: None,
-            #[cfg(feature = "markup")]
             flash_gen: 0,
-            #[cfg(feature = "markup")]
             pending_reveal: None,
-            #[cfg(feature = "search")]
             search_open: false,
-            #[cfg(feature = "search")]
             search_query: String::new(),
-            #[cfg(feature = "search")]
             search_input,
-            #[cfg(feature = "search")]
             _search_subscription: search_subscription,
-            #[cfg(feature = "search")]
             matches: Vec::new(),
-            #[cfg(feature = "search")]
             current_match: None,
         }
     }
@@ -1229,10 +1109,6 @@ impl PdfView {
             .extend(std::mem::take(&mut self.thumbnails).into_iter().flatten());
         self.thumbnails = vec![None; n];
         self.thumbnail_loading = vec![false; n];
-        #[cfg(feature = "forms")]
-        {
-            self.form_fields = prepared.fields;
-        }
         // Page slots: on the initial load, empty ones (the next render's
         // `ensure_window` rasterizes the visible window). On a replace_bytes
         // reload, KEEP the old bitmaps and bump the generation instead — the
@@ -1247,13 +1123,11 @@ impl PdfView {
             }
         }
         // Stale text layers would locate highlights against the old bytes.
-        #[cfg(feature = "markup")]
         {
             self.page_text.clear();
             self.sel_drag = None;
             self.text_sel = None;
         }
-        #[cfg(feature = "search")]
         if self.search_open && !self.search_query.trim().is_empty() {
             self.ensure_all_text(cx);
             self.recompute_matches(true, cx);
@@ -1269,94 +1143,14 @@ impl PdfView {
         cx.emit(PdfEvent::LockChanged);
         cx.notify();
         // A note→PDF jump that arrived before the document loaded: apply it now.
-        #[cfg(feature = "markup")]
         if let Some(p) = self.pending_reveal.take() {
             self.flash_to_page(p, cx);
         }
     }
 
-    /// A field's window-space bounds right now, from its page-normalized rect
-    /// — the inverse of `point_to_page`'s mapping (`bounds_for_item` is in the
-    /// scroll element's unscrolled frame; y shifts by the scroll offset).
-    /// `None` before the page has laid out. (`forms` feature.)
-    #[cfg(feature = "forms")]
-    fn field_screen_bounds(
-        &self,
-        page: usize,
-        nrect: (f32, f32, f32, f32),
-    ) -> Option<Bounds<Pixels>> {
-        let cb = self.scroll.bounds_for_item(page)?;
-        let (nx, ny, nw, nh) = nrect;
-        let w = f32::from(cb.size.width);
-        let h = f32::from(cb.size.height);
-        if w <= 0.0 || h <= 0.0 {
-            return None;
-        }
-        Some(Bounds::new(
-            point(
-                cb.origin.x + px(nx * w),
-                cb.origin.y + self.scroll.offset().y + px(ny * h),
-            ),
-            gpui::size(px(nw * w), px(nh * h)),
-        ))
-    }
-
-    /// The document's form fields, as enumerated at load — for a host driving
-    /// field-to-field navigation (Tab order is the enumeration order: page,
-    /// then document order). (`forms` feature.)
-    #[cfg(feature = "forms")]
-    pub fn form_fields(&self) -> &[FormField] {
-        &self.form_fields
-    }
-
-    /// Scroll so `field`'s widget is comfortably on-screen, then return its
-    /// fresh window-space bounds — what a host needs to seat an input on a
-    /// field reached by Tab rather than by click. `None` before layout.
-    /// (`forms` feature.)
-    #[cfg(feature = "forms")]
-    pub fn reveal_field(
-        &mut self,
-        field: &FormField,
-        cx: &mut Context<Self>,
-    ) -> Option<Bounds<Pixels>> {
-        let (pw, ph) = *self.dims.get(field.page)?;
-        if pw <= 0.0 || ph <= 0.0 {
-            return None;
-        }
-        let (x0, y0, x1, y1) = field.rect;
-        let nrect = (x0 / pw, 1.0 - y1 / ph, (x1 - x0) / pw, (y1 - y0) / ph);
-        let cb = self.scroll.bounds_for_item(field.page)?;
-        let vp = self.scroll.bounds();
-        // Window-space y of the field at the current offset (bounds_for_item is
-        // the unscrolled frame; window y = frame y + offset — see point_to_page).
-        let field_top = f32::from(cb.origin.y) + nrect.1 * f32::from(cb.size.height);
-        let field_h = nrect.3 * f32::from(cb.size.height);
-        let off = f32::from(self.scroll.offset().y);
-        let (vp_top, vp_bot) = (
-            f32::from(vp.origin.y),
-            f32::from(vp.origin.y) + f32::from(vp.size.height),
-        );
-        const MARGIN: f32 = 56.0;
-        let win_y = field_top + off;
-        let mut new_off = off;
-        if win_y < vp_top + MARGIN {
-            new_off = vp_top + MARGIN - field_top;
-        } else if win_y + field_h > vp_bot - MARGIN {
-            new_off = vp_bot - MARGIN - field_h - field_top;
-        }
-        let max = f32::from(self.scroll.max_offset().y);
-        let new_off = new_off.clamp(-max.max(0.0), 0.0);
-        if (new_off - off).abs() > 0.5 {
-            self.scroll
-                .set_offset(point(self.scroll.offset().x, px(new_off)));
-            cx.notify();
-        }
-        self.field_screen_bounds(field.page, nrect)
-    }
-
-    /// Swap in a new version of the document — e.g. after a form-field write
-    /// rewrote the file — keeping the scroll position, zoom, and view state.
+    /// Swap in a new version of the document — keeping the scroll position, zoom, and view state.
     /// Re-parses off-thread; pages re-render as they come back on screen.
+    #[allow(dead_code)]
     pub fn replace_bytes(&mut self, bytes: Vec<u8>, cx: &mut Context<Self>) {
         let bytes = Arc::new(bytes);
         self.bytes = Some(bytes.clone());
@@ -1375,11 +1169,13 @@ impl PdfView {
 
     /// Whether the PDF is encrypted and awaiting a password — the host should show a
     /// prompt and call [`PdfView::unlock`] rather than rendering the viewer.
+    #[allow(dead_code)]
     pub fn is_locked(&self) -> bool {
         self.locked
     }
 
     /// Whether the most recent [`PdfView::unlock`] used a wrong password.
+    #[allow(dead_code)]
     pub fn unlock_failed(&self) -> bool {
         self.unlock_failed
     }
@@ -1388,6 +1184,7 @@ impl PdfView {
     /// the bytes already read. Success renders the viewer; a wrong password sets
     /// [`PdfView::unlock_failed`] and leaves it locked. Emits [`PdfEvent::LockChanged`]
     /// either way so a host's password prompt can react.
+    #[allow(dead_code)]
     pub fn unlock(&mut self, password: String, cx: &mut Context<Self>) {
         let Some(bytes) = self.bytes.clone() else {
             return;
@@ -1428,6 +1225,7 @@ impl PdfView {
     }
 
     /// The terminal read/parse failure shown in place of the viewer, if any.
+    #[allow(dead_code)]
     pub fn load_error(&self) -> Option<&SharedString> {
         self.load_error.as_ref()
     }
@@ -1436,6 +1234,7 @@ impl PdfView {
     /// button — a graceful hand-off for files hayro can't parse (unsupported
     /// encryption handlers, exotic features). Without one, the pane shows
     /// only the error text.
+    #[allow(dead_code)]
     pub fn set_on_open_external(&mut self, f: OpenExternalFn) {
         self.on_open_external = Some(f);
     }
@@ -1444,7 +1243,6 @@ impl PdfView {
     /// the markdown blocks that link this PDF). Pages with highlights extract their
     /// text layer lazily as they scroll into view, then each quote is located and
     /// boxed. (`markup` feature.)
-    #[cfg(feature = "markup")]
     pub fn set_highlights(&mut self, highlights: Vec<Highlight>, cx: &mut Context<Self>) {
         self.highlights = highlights;
         cx.notify();
@@ -1452,55 +1250,47 @@ impl PdfView {
 
     /// Set the handler invoked with a highlight's `id` when it's clicked (e.g. to jump
     /// to the source note). (`markup` feature.)
-    #[cfg(feature = "markup")]
     pub fn set_on_highlight(&mut self, handler: HighlightClickFn) {
         self.on_highlight = Some(handler);
     }
 
     /// Set the handler invoked when a highlight's bottom-right canvas icon is clicked.
-    #[cfg(feature = "markup")]
     pub fn set_on_canvas_badge(&mut self, handler: CanvasBadgeClickFn) {
         self.on_canvas_badge = Some(handler);
     }
 
     /// Set the handler invoked when a drag-selection finishes. (`markup` feature.)
-    #[cfg(feature = "markup")]
+    #[allow(dead_code)]
     pub fn set_on_create_highlight(&mut self, handler: CreateHighlightFn) {
         self.on_create = Some(handler);
     }
 
     /// Set the rich annotation handler invoked for both text and box-content annotations.
-    #[cfg(feature = "markup")]
     pub fn set_on_create_annotation(&mut self, handler: CreateAnnotationFn) {
         self.on_create_annotation = Some(handler);
     }
 
     /// Add the host's selection translation action to the floating selection pill.
-    #[cfg(feature = "markup")]
     pub fn set_on_translate(&mut self, handler: TranslateSelectionFn) {
         self.on_translate = Some(handler);
     }
 
     /// Add the host's Ask-AI action to the floating selection pill.
-    #[cfg(feature = "markup")]
     pub fn set_on_ask_ai(&mut self, handler: TranslateSelectionFn) {
         self.on_ask_ai = Some(handler);
     }
 
     /// Invoked when the user clears highlights over the current selection.
-    #[cfg(feature = "markup")]
     pub fn set_on_clear_highlight(&mut self, handler: ClearHighlightFn) {
         self.on_clear_highlight = Some(handler);
     }
 
     /// Invoked when the user sends the current selection directly to a canvas.
-    #[cfg(feature = "markup")]
     pub fn set_on_send_to_canvas(&mut self, handler: SendToCanvasFn) {
         self.on_send_to_canvas = Some(handler);
     }
 
     /// Subtract `erase_rects` from a stored highlight on `page` using the page's text runs.
-    #[cfg(feature = "markup")]
     pub fn subtract_highlight_range(
         &self,
         page: usize,
@@ -1517,7 +1307,6 @@ impl PdfView {
         }
     }
 
-    #[cfg(feature = "markup")]
     fn resolve_selection(
         &self,
         sel: TextSelection,
@@ -1542,7 +1331,6 @@ impl PdfView {
 
     /// Toggle highlight on the active drag/box selection (Ctrl+Shift+H):
     /// clears overlapping highlights if any exist, otherwise applies the active color.
-    #[cfg(feature = "markup")]
     pub fn toggle_highlight_selection(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
         let Some(sel) = self.text_sel else {
             return false;
@@ -1591,7 +1379,6 @@ impl PdfView {
         true
     }
 
-    #[cfg(feature = "markup")]
     fn extract_selected_text(&self, sel: TextSelection) -> Option<String> {
         let Some(TextSlot::Ready(pt)) = self.page_text.get(&sel.page) else {
             return None;
@@ -1609,7 +1396,6 @@ impl PdfView {
     /// When `sel.is_box` is true, extracts effective content inside the dragged rectangle
     /// via `PageText::select_in_rect` (and falls back to the rectangular box region if
     /// no text glyphs exist inside the rectangle).
-    #[cfg(feature = "markup")]
     fn create_from_selection(
         &mut self,
         sel: TextSelection,
@@ -1704,7 +1490,7 @@ impl PdfView {
     }
 
     /// Arm or cancel rectangular selection for the next page drag.
-    #[cfg(feature = "markup")]
+    #[allow(dead_code)]
     pub fn toggle_area_mode(&mut self, cx: &mut Context<Self>) {
         self.area_mode = !self.area_mode;
         self.sel_drag = None;
@@ -1712,7 +1498,7 @@ impl PdfView {
     }
 
     /// Set the handler invoked when an area (box) drag finishes. (`markup` feature.)
-    #[cfg(feature = "markup")]
+    #[allow(dead_code)]
     pub fn set_on_create_area(&mut self, f: CreateAreaFn, _cx: &mut Context<Self>) {
         self.on_create_area = Some(f);
     }
@@ -1720,7 +1506,6 @@ impl PdfView {
     /// Set the highlight colors the picker offers, as `(label, fill)` pairs. The label
     /// is opaque to the viewer — it's echoed back via [`CreateHighlightFn`] so the host
     /// can store it (and map it back to a fill for [`set_highlights`]). (`markup`.)
-    #[cfg(feature = "markup")]
     pub fn set_highlight_palette(
         &mut self,
         palette: Vec<(SharedString, Hsla)>,
@@ -1734,7 +1519,6 @@ impl PdfView {
     }
 
     /// The fill of the currently-selected palette color (default yellow if unset).
-    #[cfg(feature = "markup")]
     fn active_color_hsla(&self) -> Hsla {
         self.palette
             .get(self.active_color)
@@ -1743,7 +1527,6 @@ impl PdfView {
     }
 
     /// The label of the currently-selected palette color (empty if unset).
-    #[cfg(feature = "markup")]
     fn active_color_name(&self) -> SharedString {
         self.palette
             .get(self.active_color)
@@ -1754,7 +1537,6 @@ impl PdfView {
     /// Bring the requested highlight near the top of the viewport and briefly
     /// flash the page's highlights. Legacy highlights can resolve through the
     /// text layer once it is ready. (`markup` feature.)
-    #[cfg(feature = "markup")]
     pub fn reveal_highlight(&mut self, page: usize, id: u64, cx: &mut Context<Self>) {
         if self.dims.is_empty() {
             // The document is still loading; apply the jump once it's measured.
@@ -1808,7 +1590,6 @@ impl PdfView {
 
     /// Toggle the find bar. On open, extract every page's text (off-thread, cached)
     /// and compute matches; on close, drop them. (`search` feature.)
-    #[cfg(feature = "search")]
     pub fn toggle_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.search_open = !self.search_open;
         if self.search_open {
@@ -1830,7 +1611,6 @@ impl PdfView {
     }
 
     /// Close the find bar and clear matches. (`search` feature.)
-    #[cfg(feature = "search")]
     pub fn close_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.search_open = false;
         self.matches.clear();
@@ -1841,7 +1621,6 @@ impl PdfView {
 
     /// Re-run the search after the query changed: recompute matches and jump to the
     /// first one. (`search` feature.)
-    #[cfg(feature = "search")]
     fn on_search_query_changed(&mut self, cx: &mut Context<Self>) {
         if !self.search_query.trim().is_empty() {
             self.ensure_all_text(cx);
@@ -1854,7 +1633,6 @@ impl PdfView {
 
     /// Kick off text extraction for every page (idempotent, cached), so a search sees
     /// pages that were never scrolled into view. (`search` feature.)
-    #[cfg(feature = "search")]
     fn ensure_all_text(&mut self, cx: &mut Context<Self>) {
         for p in 0..self.dims.len() {
             self.ensure_page_text(p, cx);
@@ -1864,7 +1642,6 @@ impl PdfView {
     /// Rebuild the match list from every page whose text is ready. With
     /// `reset_current`, focus the first match; otherwise keep the focused match (by
     /// page + position) across the rebuild, so a mid-sweep refresh doesn't jump. (`search`.)
-    #[cfg(feature = "search")]
     fn recompute_matches(&mut self, reset_current: bool, cx: &mut Context<Self>) {
         let prev = if reset_current {
             None
@@ -1911,7 +1688,6 @@ impl PdfView {
     /// the find bar (or editing the query) starts from the page being read rather than
     /// the start of the document. Wraps to the first match if none are below. Matches
     /// are in reading order, so the first one past the fold is just `position`. (`search`.)
-    #[cfg(feature = "search")]
     fn match_from_viewport(&self) -> Option<usize> {
         if self.matches.is_empty() {
             return None;
@@ -1927,7 +1703,6 @@ impl PdfView {
     }
 
     /// Focus the next match (wrapping) and scroll to it. (`search` feature.)
-    #[cfg(feature = "search")]
     pub fn next_match(&mut self, cx: &mut Context<Self>) {
         if self.matches.is_empty() {
             return;
@@ -1939,7 +1714,6 @@ impl PdfView {
     }
 
     /// Focus the previous match (wrapping) and scroll to it. (`search` feature.)
-    #[cfg(feature = "search")]
     pub fn prev_match(&mut self, cx: &mut Context<Self>) {
         if self.matches.is_empty() {
             return;
@@ -1953,7 +1727,6 @@ impl PdfView {
     /// Bring match `idx` into view — but only scroll if it isn't already comfortably
     /// visible, so starting a search on the page you're reading doesn't yank it around.
     /// When it does scroll, the match lands a little below the viewport top. (`search`.)
-    #[cfg(feature = "search")]
     fn goto_match(&mut self, idx: usize, cx: &mut Context<Self>) {
         if self.dims.is_empty() {
             return;
@@ -1985,7 +1758,6 @@ impl PdfView {
     /// couple of text rows off the cursor. `bounds_for_item` is in the scroll element's
     /// unscrolled frame, so the cursor is shifted by the scroll offset to match.
     /// (`markup` feature.)
-    #[cfg(feature = "markup")]
     fn point_to_page(&self, pos: gpui::Point<gpui::Pixels>) -> Option<(usize, NormPoint)> {
         let probe_x = f32::from(pos.x) - f32::from(self.scroll.offset().x);
         let probe = f32::from(pos.y) - f32::from(self.scroll.offset().y);
@@ -2012,7 +1784,6 @@ impl PdfView {
 
     /// Map a window-space point onto `target_page`, clamped to `0.0..=1.0`, so an active
     /// drag never freezes when the pointer sweeps slightly into margins or outside the page edge.
-    #[cfg(feature = "markup")]
     fn point_to_page_clamped(
         &self,
         pos: gpui::Point<gpui::Pixels>,
@@ -2036,7 +1807,6 @@ impl PdfView {
 
     /// Extract `page`'s text layer off-thread (cached), so its highlights can be
     /// located on the next frame. (`markup` feature.)
-    #[cfg(feature = "markup")]
     fn ensure_page_text(&mut self, page: usize, cx: &mut Context<Self>) {
         if self.page_text.contains_key(&page) {
             return;
@@ -2066,7 +1836,6 @@ impl PdfView {
                 // If a search is running and this was the last page to extract, fold in
                 // its matches (keeping the focused one). Doing it once at the end keeps
                 // the whole-document sweep from re-searching on every page.
-                #[cfg(feature = "search")]
                 if this.search_open
                     && !this.search_query.trim().is_empty()
                     && !this
@@ -2108,6 +1877,7 @@ impl PdfView {
     /// old window's textures are released now; the kept bitmaps re-upload
     /// wherever the view next paints, so its pages appear there immediately,
     /// with scroll, zoom, and (for an encrypted file) the unlocked state intact.
+    #[allow(dead_code)]
     pub fn detach_textures(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         for arc in std::mem::take(&mut self.pending_drops) {
             cx.drop_image(arc, Some(window));
@@ -2316,7 +2086,6 @@ impl PdfView {
     }
 
     /// Whether the find-in-PDF bar is currently open.
-    #[cfg(feature = "search")]
     pub fn is_search_open(&self) -> bool {
         self.search_open
     }
@@ -2917,14 +2686,10 @@ impl PdfView {
         // highlight mode, *every* visible page, so a drag can select text even on a
         // page that has no highlights yet. Before the early-out below, so an
         // already-rendered page still gets its text extracted.
-        #[cfg(feature = "markup")]
         {
             let keep_text_start = start.saturating_sub(2);
             let keep_text_end = end.saturating_add(2);
-            #[cfg(feature = "search")]
             let keep_all_text = self.search_open && !self.search_query.trim().is_empty();
-            #[cfg(not(feature = "search"))]
-            let keep_all_text = false;
             if !keep_all_text {
                 let selected = self.text_sel.map(|s| s.page);
                 let dragging = self.sel_drag.map(|d| d.page);
@@ -3158,7 +2923,6 @@ impl Render for PdfView {
             // Markup: paint text highlights as unified single-contour rounded silhouettes
             // (eliminating overlap darkening across lines & equations) while keeping
             // rectangular area highlights (`region`) as crisp rounded boxes.
-            #[cfg(feature = "markup")]
             let slot = {
                 let mut slot = slot;
                 let flashing = self.flash == Some(i);
@@ -3757,7 +3521,6 @@ impl Render for PdfView {
                     }
                 }
                 // Find-in-PDF: box every match on this page; emphasize the focused one.
-                #[cfg(feature = "search")]
                 for (mi, m) in self.matches.iter().enumerate() {
                     if m.page != i {
                         continue;
@@ -3806,46 +3569,6 @@ impl Render for PdfView {
                     );
                 }
             }
-            // Form-field widgets (forms): transparent click targets like links,
-            // with a faint hover so a fillable field reads as interactive. A
-            // click emits FieldClicked with the widget's live window bounds —
-            // the host toggles/seats an input and writes via set_form_value.
-            #[cfg(feature = "forms")]
-            {
-                let (pw_pt, ph_pt) = self.dims[i];
-                for (fi, field) in self.form_fields.iter().enumerate() {
-                    if field.page != i || pw_pt <= 0.0 || ph_pt <= 0.0 {
-                        continue;
-                    }
-                    let (x0, y0, x1, y1) = field.rect;
-                    let (nx, ny) = (x0 / pw_pt, 1.0 - y1 / ph_pt);
-                    let (nw, nh) = ((x1 - x0) / pw_pt, (y1 - y0) / ph_pt);
-                    let f = field.clone();
-                    slot = slot.child(
-                        div()
-                            .id(SharedString::from(format!("pdf-field-{i}-{fi}")))
-                            .absolute()
-                            .left(px(nx * page_width))
-                            .top(px(ny * disp_h))
-                            .w(px(nw * page_width))
-                            .h(px(nh * disp_h))
-                            .rounded(px(2.0))
-                            .cursor_pointer()
-                            .hover(|h| h.bg(hsla(0.25, 0.8, 0.5, 0.12)))
-                            .on_click(cx.listener(move |this, _, _window, cx| {
-                                if let Some(bounds) =
-                                    this.field_screen_bounds(f.page, (nx, ny, nw, nh))
-                                {
-                                    cx.emit(PdfEvent::FieldClicked {
-                                        field: f.clone(),
-                                        bounds,
-                                    });
-                                }
-                            })),
-                    );
-                }
-            }
-            #[cfg(feature = "markup")]
             let slot = if self.flash == Some(i) {
                 slot.child(
                     div()
@@ -4059,7 +3782,6 @@ impl Render for PdfView {
                         this.page_input = None;
                         cx.notify();
                     }
-                    #[cfg(feature = "markup")]
                     {
                         this.text_sel = None;
                         this.palette_open = false;
@@ -4093,8 +3815,6 @@ impl Render for PdfView {
                         }
                         cx.notify();
                     }
-                    #[cfg(not(feature = "markup"))]
-                    window.focus(&this.focus, cx);
                 }),
             )
             .on_mouse_down(
@@ -4103,7 +3823,6 @@ impl Render for PdfView {
                     if this.page_input.is_some() {
                         this.page_input = None;
                     }
-                    #[cfg(feature = "markup")]
                     {
                         this.text_sel = None;
                         this.palette_open = false;
@@ -4165,7 +3884,6 @@ impl Render for PdfView {
                     this.toggle_current_page_bookmark(window, cx);
                     return;
                 }
-                #[cfg(feature = "search")]
                 {
                     // ⌘F toggles the find bar; ⌘G / ⌘⇧G step matches (bar open or not).
                     if secondary && key == "f" {
@@ -4194,7 +3912,6 @@ impl Render for PdfView {
                     }
                 }
                 // ⌘⇧H: toggle highlight mode.
-                #[cfg(feature = "markup")]
                 if secondary && ev.keystroke.modifiers.shift && key == "h" {
                     if let Some(sel) = this.text_sel.take() {
                         this.palette_open = false;
@@ -4203,7 +3920,6 @@ impl Render for PdfView {
                     }
                     return;
                 }
-                #[cfg(feature = "markup")]
                 if key == "escape" && (this.area_mode || this.text_sel.is_some() || this.sel_drag.is_some()) {
                     this.area_mode = false;
                     this.text_sel = None;
@@ -4213,7 +3929,6 @@ impl Render for PdfView {
                     return;
                 }
                 // ⌘C: copy the selected text (or box-extracted text).
-                #[cfg(feature = "markup")]
                 if secondary
                     && key == "c"
                     && let Some(sel) = this.text_sel
@@ -4252,7 +3967,6 @@ impl Render for PdfView {
                     cx.notify();
                     return;
                 }
-                #[cfg(feature = "markup")]
                 {
                     let Some(mut drag) = this.sel_drag else {
                         return;
@@ -4306,7 +4020,6 @@ impl Render for PdfView {
                     this.thumbnail_scrollbar_drag = None;
                     this.toc_scrollbar_drag = None;
                     this.toc_drag = None;
-                    #[cfg(feature = "markup")]
                     {
                         let Some(drag) = this.sel_drag.take() else {
                             return;
@@ -4336,7 +4049,6 @@ impl Render for PdfView {
                     this.thumbnail_scrollbar_drag = None;
                     this.toc_scrollbar_drag = None;
                     this.toc_drag = None;
-                    #[cfg(feature = "markup")]
                     if let Some(drag) = this.sel_drag.take() {
                         let dx = f32::from(drag.current_screen.x - drag.start_screen.x);
                         let dy = f32::from(drag.current_screen.y - drag.start_screen.y);
@@ -4357,7 +4069,6 @@ impl Render for PdfView {
 
         // Find bar overlay (search): a floating bar with the query, match count, and
         // prev/next/close. Deferred so it paints over the page area below the header.
-        #[cfg(feature = "search")]
         let root = if self.search_open {
             let count = if self.search_query.trim().is_empty() {
                 // Empty query: the field already shows the "Find…" placeholder, so the

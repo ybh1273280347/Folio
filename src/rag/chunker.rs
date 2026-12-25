@@ -86,7 +86,7 @@ pub fn extract_and_chunk_pdf_with_pages(
     Ok((doc, pages))
 }
 
-/// Extract per-page markdown from raw PDF bytes using `pdf_inspector`, falling back to `gpui_pdf`.
+/// Extract per-page markdown from raw PDF bytes using `pdf_inspector`, falling back to `crate::pdf`.
 pub fn extract_pdf_pages(
     rel_path: &str,
     bytes: &[u8],
@@ -177,14 +177,14 @@ fn extract_pdf_pages_gpui(
     rel_path: &str,
     bytes: &[u8],
 ) -> Result<Vec<crate::rag::PdfPageMarkdown>, String> {
-    let document = gpui_pdf::parse(Arc::new(bytes.to_vec()))
+    let document = crate::pdf::parse(Arc::new(bytes.to_vec()))
         .map_err(|err| format!("PDF 解析失败 ({rel_path}): {err:?}"))?;
     let page_count = document.pages().len();
     let mut non_ws_chars = 0usize;
     let mut raw_pages = Vec::with_capacity(page_count);
 
     for idx in 0..page_count {
-        let text = gpui_pdf::extract_page_text(&document, idx)
+        let text = crate::pdf::extract_page_text(&document, idx)
             .map(|page| page.text())
             .unwrap_or_default();
         let trimmed = text.trim().to_owned();

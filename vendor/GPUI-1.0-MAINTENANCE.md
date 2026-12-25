@@ -11,8 +11,8 @@ Folio 不再把所有 `vendor/` 目录当成同一种依赖维护。
 | `gpui-kit`、`gpui-base`、`gpui-component`、assets 与宏 | 上游共享代码，Folio 只保留少量兼容补丁 | 使用 [Folio gpui-kit Fork](https://github.com/ybh1273280347/gpui-kit)。上游同步先更新基线，再重放 Folio 兼容提交。 |
 | `gpui` runtime | Folio 必须维护的核心 Fork | 定制提交统一合入 [Folio gpui Fork 的 folio/v0.3.0 分支](https://github.com/ybh1273280347/gpui/tree/folio/v0.3.0)。绘制捕获、矢量 SVG、字形与图片记录、外部文本拖入、Windows 文本系统和帧调度属于这个 Fork 的生命周期边界。 |
 | `gpui-pre-windows` 的 Folio 改动 | `gpui` runtime 的 Windows 平台实现 | 随 GPUI Fork 的平台代码一起提交。不要再在 Folio 主仓库保留一个独立的旧 `gpui-pre-windows` 快照。 |
-| `gpui-kit-markdown-editor` | Folio 自有编辑器 | 已从 [Folio editor Fork](https://github.com/ybh1273280347/gpui-kit-markdown-editor) 的 `folio/1.0`（收编基线提交 `d8b28b3`）收编到主仓库 `vendor/gpui-kit-markdown-editor`，以本地 `path` 依赖直接维护，避免高频深度定制反复走 GitHub I/O。它承载真实 Markdown 文档模型、编辑事务、投影、视口裁剪、表格、脚注、批注定位和 Folio 交互，只消费 `gpui-kit` 的公开 host API。 |
-| `gpui-pdf` | Folio 自有产品模块 | 选区、批注、导航、书签、页面虚拟化和 Folio 视觉语言均由 Folio 维护。稳定后并入 `src/pdf` 的渲染层。它不再跟随上游 Zorite 版本号同步。 |
+| `folio-markdown-editor` | Folio 自有编辑器 | 已从 [Folio editor Fork](https://github.com/ybh1273280347/gpui-kit-markdown-editor) 的 `folio/1.0`（收编基线提交 `d8b28b3`）收编为内部工作区 crate `crates/folio-markdown-editor`（库名保留 `markdown_editor`），随主仓库直接维护。它承载真实 Markdown 文档模型、编辑事务、投影、视口裁剪、表格、脚注、批注定位和 Folio 交互，只消费 `gpui-kit` 的公开 host API 与 `folio-ui`。 |
+| `src/pdf/`（原 `gpui-pdf`） | Folio 自有产品模块 | 已并入主程序 `src/pdf/`（移除未启用的表单模块），选区、批注、导航、书签、页面虚拟化和 Folio 视觉语言均由 Folio 直接维护，不再作为独立 vendor crate。 |
 | `gpui-xterm` | 外部独立组件，Folio 有宿主适配 | 使用 [Folio xterm Fork](https://github.com/ybh1273280347/gpui_xterm) 的 `folio/1.0` 分支，当前提交是 `72e33d1`。通过上游 commit 加 Folio adapter 提交维护，升级只处理终端协议、GPUI Kit API 和宿主输入边界。 |
 | `latex-rust` | 外部独立组件 | 与 GPUI Kit 同步无关，按自身上游版本维护。 |
 
@@ -32,8 +32,8 @@ Folio 不再把所有 `vendor/` 目录当成同一种依赖维护。
 Folio application
 ├── gpui-kit Fork, 1.0 family and small host compatibility patch
 ├── gpui Fork, 0.3.0 runtime and Folio rendering/platform patch queue
-├── gpui-kit-markdown-editor, vendored Folio-owned document editor (vendor/gpui-kit-markdown-editor)
-├── gpui-pdf, Folio-owned PDF product module
+├── folio-markdown-editor, internal Folio-owned document editor (crates/folio-markdown-editor)
+├── src/pdf/, Folio-owned PDF pane and renderer module
 └── gpui-xterm Fork, independent component with a small host adapter
 ```
 
@@ -69,9 +69,9 @@ upstream tag
 
 主仓库当前固定使用以下来源与 Git revision。
 
-- `gpui-kit` Fork `2447cd92`
-- `gpui` runtime Fork `cc3aac0e`
-- `gpui-kit-markdown-editor` 本地 vendored crate：`vendor/gpui-kit-markdown-editor`（收编自 `folio/1.0` `@ d8b28b3`）
+- `gpui-kit` Fork `c86b958f`
+- `gpui` runtime Fork `c42be9a4`
+- `folio-markdown-editor` 内部 crate：`crates/folio-markdown-editor`（收编自 `folio/1.0` `@ d8b28b3`）
 - xterm Fork `72e33d1`
 
 `cargo check --locked --bin folio-gpui-prototype -j 2` 已通过，验证范围覆盖 GPUI workspace、GPUI Kit 1.0、Markdown editor、xterm、PDF 和 Folio application 的编译链接。`gpui` Fork 已把矢量绘制捕获、路径边界、图片字节复制、外部文本事件、Windows OLE 文本读取和 DirectWrite 字体导出放回 runtime 生命周期。`gpui-kit` Fork 已提供 Markdown AST、编辑器 host、输入框兼容入口、内联对象兼容入口和平滑光标设置入口。

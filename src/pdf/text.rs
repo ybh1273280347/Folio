@@ -4,8 +4,8 @@
 //! `kurbo` geometry, already in hayro's tree).
 //!
 //! Layout analysis, column-sticky drag hit-testing, obstacle-safe highlight
-//! grouping, and clean paragraph text reconstruction are powered by [`crate::layout`]
-//! and [`crate::silhouette`] (adapted from `textglide`).
+//! grouping, and clean paragraph text reconstruction are powered by [`super::layout`]
+//! and [`super::silhouette`] (adapted from `textglide`).
 
 use std::collections::HashSet;
 
@@ -17,9 +17,9 @@ use hayro::hayro_interpret::{
 };
 use kurbo::{BezPath, Point, Rect, Shape};
 
-use crate::Document;
-use crate::layout::{PageLayout, RawRun, build_page_layout, overlap_1d};
-use crate::silhouette::{HighlightBoxInput, expand_rects_to_vector_ink, group_highlight_rects};
+use super::Document;
+use super::layout::{PageLayout, RawRun, build_page_layout, overlap_1d};
+use super::silhouette::{HighlightBoxInput, expand_rects_to_vector_ink, group_highlight_rects};
 
 /// A rectangle in normalized page coordinates: each component is a fraction (0..1) of
 /// the page's width/height, origin at the top-left. Resolution- and zoom-independent,
@@ -922,8 +922,7 @@ impl PageText {
     }
 
     /// Every (non-overlapping) case- and whitespace-insensitive match of `needle` on
-    /// the page, each as grouped highlight rects in reading order. (`search` feature.)
-    #[cfg(feature = "search")]
+    /// the page, each as grouped highlight rects in reading order.
     pub fn find_matches(&self, needle: &str) -> Vec<Vec<NormRect>> {
         let key = Self::search_key(needle);
         if key.is_empty() {
@@ -1038,6 +1037,7 @@ impl PageText {
     }
 
     /// Resolve a drag from `from` to `to` into a [`Selection`] (obstacle-safe grouped rects).
+    #[allow(dead_code)]
     pub fn select(&self, from: NormPoint, to: NormPoint) -> Option<Selection> {
         let c0 = self.resolve_caret(from, None, None)?;
         let c1 = self.resolve_caret(to, Some(c0.block_id), Some(c0.line_id))?;
@@ -1192,7 +1192,7 @@ impl PageText {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::silhouette::build_highlight_silhouette;
+    use super::super::silhouette::build_highlight_silhouette;
 
     fn run(text: &str, x: f32, y: f32, w: f32, h: f32) -> RawRun {
         RawRun {
