@@ -166,6 +166,38 @@ impl Render for MarkdownPane {
                     .render("md-translate", None, None, Some(pane_size), window, cx, |this| {
                         &mut this.translate
                     });
+            let mut question_marks = Vec::new();
+            if !self.source && !self.questions.is_empty() {
+                let editor = self.visual_editor.read(cx);
+                let revision = editor.model().revision();
+                if self.question_ranges.as_ref().is_none_or(|(rev, _)| *rev != revision) {
+                    let ranges = self.questions.iter().enumerate().filter_map(|(index, q)| {
+                        let crate::ai::QuestionSource::Markdown { path, occurrence } = &q.source else { return None };
+                        if path != &self.path { return None; }
+                        Some((index, editor.model().quote_selection(&q.text, *occurrence, false)?))
+                    }).collect();
+                    self.question_ranges = Some((revision, ranges));
+                }
+                for (index, selection) in &self.question_ranges.as_ref().unwrap().1 {
+                    let index = *index;
+                    let rects = editor.text_range_window_rects(selection);
+                    for rect in &rects {
+                        let pos = rect.origin - pane_origin;
+                        question_marks.push(div().absolute().left(pos.x).top(pos.y)
+                            .w(rect.size.width).h(rect.size.height)
+                            .bg(gpui::hsla(0.58, 0.9, 0.55, 0.22)).into_any_element());
+                    }
+                    if let Some(end) = rects.last() {
+                        let pos = point((end.right() - pane_origin.x).min(pane_size.width - px(22.)),
+                            end.top() - pane_origin.y - px(18.));
+                        question_marks.push(crate::ai::question_badge(index + 1, pos)
+                            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                            .on_click(cx.listener(move |pane, _, window, cx| {
+                                cx.emit(MarkdownEvent::Question(pane.questions[index].clone(), window.mouse_position()));
+                            })).into_any_element());
+                    }
+                }
+            }
             let note_badges: Vec<AnyElement> =
                 if !self.source && (!self.annotations.is_empty() || !self.canvas_backlinks.is_empty())
                 {
@@ -697,6 +729,7 @@ impl Render for MarkdownPane {
                     })
                     .children(block_handle)
                     .children(note_badges)
+                    .children(question_marks)
                     .children(floating_toolbar)
                     .children(slash_menu)
                     .children(annotation_popover)

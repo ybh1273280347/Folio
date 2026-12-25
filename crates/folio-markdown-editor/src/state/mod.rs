@@ -1953,6 +1953,19 @@ impl BlockEditorState {
         out
     }
 
+    /// Visible rows of a transient text range, without changing focus or the live selection.
+    pub fn text_range_window_rects(&self, selection: &BlockSelection) -> Vec<Bounds<Pixels>> {
+        let Ok(range) = self.model.doc.resolve_selection(selection) else { return Vec::new() };
+        let frame = self.frame.borrow();
+        let mut rows = Vec::new();
+        for (block, lo, hi) in self.model.text_ranges(range) {
+            if let Some(leaf) = frame.leaf(block) {
+                rows.extend(leaf.range_rects(lo..hi));
+            }
+        }
+        rows
+    }
+
     pub fn highlighted_end_bounds(&self, end: BlockPosition) -> Option<Bounds<Pixels>> {
         let bounds = self.frame.borrow().caret_bounds(end, self.style.caret_width())?;
         self.model.doc.inline(end.block)?.mark_before(end.offset)?.highlight?;

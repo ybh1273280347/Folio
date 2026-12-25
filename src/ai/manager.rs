@@ -70,7 +70,12 @@ impl HistoryEntry {
             .map(|s| single_line_text(s, None))
             .filter(|s| !s.is_empty())
             .unwrap_or_else(|| {
-                let preview = single_line_text(&self.preview, Some(48));
+                let preview = self.preview.split_once("<response-annotations>\n")
+                    .and_then(|(_, data)| data.lines().next())
+                    .and_then(|line| serde_json::from_str::<Vec<Question>>(line).ok())
+                    .and_then(|questions| questions.into_iter().next())
+                    .map(|q| single_line_text(&q.annotation, Some(48)))
+                    .unwrap_or_else(|| single_line_text(&self.preview, Some(48)));
                 if preview.is_empty() {
                     crate::i18n::ai::NEW_SESSION.get().into()
                 } else {
@@ -112,6 +117,7 @@ pub struct AiPane {
     deleted: HashMap<String, String>,
     attached: Option<AttachedFile>,
     pending_selections: HashMap<String, (String, Option<AttachedFile>, String)>,
+    pending_questions: HashMap<String, Vec<Question>>,
     opened: bool,
     polling: bool,
     _poll: Task<()>,
@@ -206,6 +212,7 @@ impl AiPane {
             deleted: HashMap::new(),
             attached: None,
             pending_selections: HashMap::new(),
+            pending_questions: HashMap::new(),
             opened: false,
             polling: false,
             _poll: Task::ready(()),
@@ -718,6 +725,17 @@ impl AiPane {
             }
         }
     }
+    pub(crate) fn questions(&self, cx: &App) -> Option<Rc<Vec<Question>>> {
+        let project = self.project();
+        let id = self.store.projects.get(&project)?.active.clone()?;
+        Some(self.sessions.get(&(project, id))?.view.read(cx).questions.clone())
+    }
+
+    pub(crate) fn attach_question(&mut self, question: Question, window: &mut Window, cx: &mut Context<Self>) {
+        self.pending_questions.entry(self.project()).or_default().push(question);
+        self.open(window, cx);
+    }
+
     pub fn attach_selection(
         &mut self,
         source: String,
@@ -748,7 +766,11 @@ impl AiPane {
         }
         self.ensure_polling(cx);
         let host = self.host.clone().expect("connected host");
+        let pending = self.pending_questions.remove(&identity.0).unwrap_or_default();
         if let Some(tab) = self.sessions.get(&identity) {
+            for q in pending {
+                tab.view.update(cx, |view, cx| view.put_question(q, cx));
+            }
             let restarted = tab.state.borrow_mut().reconnect(host);
             if restarted {
                 tab.view.update(cx, |view, cx| view.open(window, cx));
@@ -782,6 +804,8 @@ impl AiPane {
             });
         }
         let subscription = cx.subscribe(&view, |_, _, event: &AiPaneEvent, cx| match event {
+            AiPaneEvent::QuestionsChanged => cx.emit(AiPaneEvent::QuestionsChanged),
+            AiPaneEvent::LocateQuestion(question) => cx.emit(AiPaneEvent::LocateQuestion(question.clone())),
             AiPaneEvent::WorkspaceTool(_) =>
                 unreachable!("workspace tool requests use the project control route"),
             AiPaneEvent::UndoTags(items) => cx.emit(AiPaneEvent::UndoTags(items.clone())),
@@ -801,6 +825,9 @@ impl AiPane {
             }
         });
         let observe = cx.observe(&view, |_, _, cx| cx.notify());
+        for q in pending {
+            view.update(cx, |view, cx| view.put_question(q, cx));
+        }
         self.sessions.insert(identity, SessionTab { view, state, _subscriptions: [subscription, observe] });
     }
 
@@ -1403,9 +1430,13 @@ impl Render for AiPane {
         if self.displayed_view != displayed_view {
             // A background conversation keeps its draft, but must retire its transient selection UI.
             if let Some(tab) = self.displayed_view.as_ref().and_then(|key| self.sessions.get(key)) {
-                tab.view.update(cx, |view, cx| view.dismiss_quote(cx));
+                tab.view.update(cx, |view, cx| {
+                    view.question_overflow = None;
+                    view.dismiss_quote(cx);
+                });
             }
             self.displayed_view = displayed_view;
+            cx.emit(AiPaneEvent::QuestionsChanged);
         }
         let active_entry = active.as_ref().and_then(|id| {
             self.histories

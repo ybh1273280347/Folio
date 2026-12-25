@@ -16,7 +16,7 @@ use super::{Highlight, NormRect, PdfEvent, PdfView};
 use std::path::PathBuf;
 
 pub enum PdfPaneEvent {
-    AskAi { path: PathBuf, text: String },
+    AskAi(crate::ai::Question, Point<Pixels>),
     MarksSaved { path: PathBuf, items: Vec<AnnotationItem> },
     SaveFailed(String),
     SendToCanvas {
@@ -42,6 +42,7 @@ impl Render for PdfAnnotationsResizeDrag {
 pub struct PdfPane {
     path: PathBuf,
     view: Option<Entity<PdfView>>,
+    questions: std::rc::Rc<Vec<crate::ai::Question>>,
     view_subscription: Option<Subscription>,
     visible: bool,
     annotations: Vec<AnnotationItem>,
@@ -68,6 +69,16 @@ pub struct PdfPane {
 
 impl PdfPane {
     pub fn path(&self) -> &std::path::Path { &self.path }
+
+    pub(crate) fn set_questions(&mut self, questions: std::rc::Rc<Vec<crate::ai::Question>>, cx: &mut Context<Self>) {
+        self.questions = questions;
+        if let Some(view) = &self.view {
+            view.update(cx, |v, cx| {
+                v.questions = self.questions.clone();
+                cx.notify();
+            });
+        }
+    }
 
     pub fn is_outline_open(&self, cx: &App) -> bool {
         self.view.as_ref().is_some_and(|v| v.read(cx).is_outline_open())
@@ -184,6 +195,7 @@ impl PdfPane {
         let mut this = Self {
             path,
             view: None,
+            questions: Default::default(),
             view_subscription: None,
             visible: true,
             annotations,
@@ -321,6 +333,7 @@ impl PdfPane {
         let highlights = self.build_highlights();
         let bookmarks: Vec<usize> = self.bookmarks.iter().copied().collect();
         view.update(cx, |v, cx| {
+            v.questions = self.questions.clone();
             v.set_highlight_palette(palette, cx);
             v.set_highlights(highlights, cx);
             v.set_bookmarks(bookmarks, cx);
@@ -387,11 +400,8 @@ impl PdfPane {
                     |this| &mut this.translate,
                 );
             }
-            PdfEvent::AskAi { text } => {
-                cx.emit(PdfPaneEvent::AskAi {
-                    path: self.path.clone(),
-                    text: text.clone(),
-                });
+            PdfEvent::AskAi(question, anchor) => {
+                cx.emit(PdfPaneEvent::AskAi(question.clone(), *anchor));
             }
             PdfEvent::ClearHighlights { page, erase_rects, box_rect } => {
                 self.clear_highlights_in_range(*page, erase_rects.clone(), *box_rect, cx);

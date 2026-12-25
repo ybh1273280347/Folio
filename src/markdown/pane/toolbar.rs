@@ -472,10 +472,23 @@ impl MarkdownPane {
             }
             11 => {
                 self.clear_toolbar_nav();
-                if let Some(text) = self.visual_editor.read(cx).selected_plain_text()
+                let editor = self.visual_editor.read(cx);
+                if let Some((text, occurrence)) = editor.selected_quote_and_occurrence()
+                    .or_else(|| editor.selected_plain_text().map(|s| (s, 0)))
                     && !text.trim().is_empty()
+                    && let Some(bounds) = editor.selection_window_bounds()
                 {
-                    cx.emit(MarkdownEvent::AskAi(text));
+                    self.toolbar_ready = false;
+                    let question = crate::ai::Question::new(text, crate::ai::QuestionSource::Markdown {
+                        path: self.path.clone(), occurrence,
+                    });
+                    if let BlockSelection::Text { head, .. } = *editor.model().selection() {
+                        self.visual_editor.update(cx, |editor, cx| {
+                            editor.set_selection(BlockSelection::caret(head), cx).expect("current selection endpoint");
+                        });
+                    }
+                    cx.emit(MarkdownEvent::Question(question, bounds.origin));
+                    cx.notify();
                 }
             }
             12 => {
@@ -522,7 +535,10 @@ impl MarkdownPane {
         let rel_x = (sel_bounds.center().x - pane_origin.x - toolbar_w / 2.)
             .max(px(12.))
             .min((pane_size.width - toolbar_w - px(12.)).max(px(12.)));
-        let raw_y = sel_bounds.origin.y - pane_origin.y - px(48.);
+        let has_question = self.question_ranges.as_ref().is_some_and(|(_, ranges)| {
+            ranges.iter().any(|(_, selection)| selection == editor.model().selection())
+        });
+        let raw_y = sel_bounds.origin.y - pane_origin.y - if has_question { px(68.) } else { px(48.) };
         let placed_above = raw_y >= px(8.);
         let rel_y = if placed_above {
             raw_y
@@ -792,13 +808,7 @@ impl MarkdownPane {
                 false,
                 crate::ui::icon(IconName::Sparkles).into_any_element(),
                 Box::new(cx.listener(move |pane, _, window, cx| {
-                    pane.clear_toolbar_nav();
-                    if let Some(text) = pane.visual_editor.read(cx).selected_plain_text()
-                        && !text.trim().is_empty()
-                    {
-                        cx.emit(MarkdownEvent::AskAi(text));
-                    }
-                    pane.defer_focus_visual(window, cx);
+                    pane.activate_toolbar_item(11, window, cx);
                 })),
             ))
             // 11. Send to Canvas (添加到画布)

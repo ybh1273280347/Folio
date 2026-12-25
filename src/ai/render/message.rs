@@ -117,7 +117,6 @@ impl ChatPane {
 
     pub(super) fn render_markdown_block(
         &self,
-        id: SharedString,
         text: &markdown_editor::StreamingMath,
         msg_idx: usize,
         part_idx: usize,
@@ -146,7 +145,40 @@ impl ChatPane {
         });
         let chat = cx.entity().downgrade();
         let chat_for_table = chat.clone();
-        let mut tv = TextView::markdown(id, normalized)
+        let mut views = self.answer_views.borrow_mut();
+        let view = views.entry((msg_idx, part_idx)).or_insert_with(|| questions::AnswerView {
+            state: cx.new(|cx| TextViewState::markdown(&normalized, cx).hit_testable(true)),
+            text: normalized.clone(),
+            ranges: Vec::new(),
+        });
+        if view.text.as_ptr() != normalized.as_ptr() || view.text.len() != normalized.len() {
+            view.state.update(cx, |state, cx| {
+                if let Some(motion) = &stream_motion {
+                    state.set_motion(motion.clone());
+                }
+                state.set_text(&normalized, cx);
+            });
+            view.text = normalized;
+        }
+        let mut ranges = self.questions.iter().filter_map(|q| match &q.source {
+            QuestionSource::Answer { message_id, part, range } if (*message_id, *part) == (msg_idx, part_idx) => range.clone(),
+            _ => None,
+        }).collect::<Vec<_>>();
+        if let Some(pending) = &self.quote_popover
+            && (pending.message, pending.part) == (msg_idx, part_idx)
+        {
+            ranges.extend(pending.range.clone());
+        }
+        if ranges != view.ranges {
+            view.state.update(cx, |state, cx| {
+                let text = state.rendered_text();
+                let highlights = ranges.iter().filter_map(|range| text.range_for_source(range.clone()))
+                    .map(|range| RangeHighlight::new(range, gpui::hsla(0.58, 0.9, 0.55, 0.26)));
+                state.set_range_highlights(highlights, cx).expect("ranges were mapped from this rendered text");
+            });
+            view.ranges = ranges;
+        }
+        let mut tv = TextView::new(&view.state)
             .selectable(true)
             .markdown_extensions(self.md_extensions.clone());
         if let Some(motion) = stream_motion {
@@ -156,11 +188,11 @@ impl ChatPane {
             .id(SharedString::from(format!(
                 "ai-quote-source-{msg_idx}-{part_idx}"
             )))
-            .capture_any_mouse_down(cx.listener(|pane, event: &MouseDownEvent, _, _| {
+            .capture_any_mouse_down(cx.listener(move |pane, event: &MouseDownEvent, _, _| {
                 if event.button == MouseButton::Left {
                     // Streaming must not scroll the paragraph away while a selection is being made.
                     pane.stick_to_bottom = false;
-                    pane.quote_drag = Some(event.position);
+                    pane.quote_drag = Some((event.position, msg_idx, part_idx));
                 }
             }))
             .font_family(ui_font.clone())
@@ -562,9 +594,6 @@ impl ChatPane {
                             .pt(SPACING.inline_tight)
                             .pb(SPACING.inline_tight)
                             .child(self.render_markdown_block(
-                                SharedString::from(format!(
-                                    "ai-assistant-mid-{msg_idx}-{part_idx}"
-                                )),
                                 text,
                                 msg_idx,
                                 part_idx,
@@ -588,7 +617,6 @@ impl ChatPane {
                 _ => unreachable!("final text part"),
             };
             self.render_markdown_block(
-                SharedString::from(format!("ai-assistant-md-{m_idx}-{p_idx}")),
                 text,
                 m_idx,
                 p_idx,

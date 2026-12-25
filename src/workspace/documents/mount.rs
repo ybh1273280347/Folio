@@ -3,6 +3,40 @@
 use super::*;
 
 impl Workspace {
+    pub(in crate::workspace) fn sync_questions(&self, cx: &mut Context<Self>) {
+        let mut questions = self.ai.read(cx).questions(cx).unwrap_or_default();
+        if let Some((pending, _)) = &self.question && pending.annotation.is_empty() {
+            Rc::make_mut(&mut questions).push(pending.clone());
+        }
+        for pane in self.documents.markdown_panes.values() {
+            pane.update(cx, |pane, cx| pane.set_questions(questions.clone(), cx));
+        }
+        for pane in self.documents.pdf_panes.values() {
+            pane.update(cx, |pane, cx| pane.set_questions(questions.clone(), cx));
+        }
+    }
+
+    fn ask_question(&mut self, question: crate::ai::Question, anchor: Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
+        self.question_input.update(cx, |input, cx| {
+            input.set_value(question.annotation.clone(), window, cx);
+            input.focus(window, cx);
+        });
+        self.question = Some((question, anchor));
+        self.sync_questions(cx);
+        cx.notify();
+    }
+
+    pub(in crate::workspace) fn confirm_question(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let annotation = self.question_input.read(cx).value().trim().to_owned();
+        if annotation.is_empty() { return; }
+        let Some((mut question, _)) = self.question.take() else { return };
+        question.annotation = annotation;
+        self.sync_questions(cx);
+        self.open_right_panel(crate::workspace::RightPanelView::Ai, window, cx);
+        self.ai.update(cx, |pane, cx| pane.attach_question(question, window, cx));
+        cx.notify();
+    }
+
     pub(super) fn html_root_dir(&self, full: &Path) -> PathBuf {
         self.projects.directory()
             .map(Project::root_path)
@@ -120,13 +154,12 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) -> Entity<PdfPane> {
         let pane = cx.new(|cx| PdfPane::new(path, self.math.clone(), window, cx));
+        if let Some(questions) = self.ai.read(cx).questions(cx) {
+            pane.update(cx, |pane, cx| pane.set_questions(questions, cx));
+        }
         cx.subscribe_in(&pane, window, |app, _, event: &PdfPaneEvent, window, cx| match event {
-            PdfPaneEvent::AskAi { path, text } => {
-                let source = path
-                    .file_name()
-                    .map(|n| n.to_string_lossy().into_owned())
-                    .unwrap_or_else(|| "PDF".to_owned());
-                app.open_ai_with_selection(source, Some(path.clone()), text.clone(), window, cx);
+            PdfPaneEvent::AskAi(question, anchor) => {
+                app.ask_question(question.clone(), *anchor, window, cx);
             }
             PdfPaneEvent::SendToCanvas {
                 path,
@@ -884,6 +917,9 @@ impl Workspace {
         if self.zen_mode {
             pane.update(cx, |pane, cx| pane.set_zen_mode(true, cx));
         }
+        if let Some(questions) = self.ai.read(cx).questions(cx) {
+            pane.update(cx, |pane, cx| pane.set_questions(questions, cx));
+        }
         cx.subscribe_in(&pane, window, move |app, pane, event: &MarkdownEvent, window, cx| {
             // Resolve identity from the live pane; a rename keeps this subscription alive.
             let full = pane.read(cx).path().to_path_buf();
@@ -953,6 +989,9 @@ impl Workspace {
                 }
                 MarkdownEvent::OpenLink(url) => {
                     app.open_markdown_link(&full, url, window, cx);
+                }
+                MarkdownEvent::Question(question, anchor) => {
+                    app.ask_question(question.clone(), *anchor, window, cx);
                 }
                 MarkdownEvent::AskAi(text) => {
                     let source = full
