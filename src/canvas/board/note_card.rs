@@ -1,9 +1,11 @@
-//! Folio-styled rendering of `ElementKind::NoteCard` elements with source badges,
-//! hover preview triggers, jump-to-source links, and inline note editing.
+//! Folio-styled rendering of `NoteCard`, `LinkCard`, and attached `ElementLink` top-right badges.
+//!
+//! Navigation and hover previews are strictly scoped to the top-right trigger icon on all cards
+//! and linked elements so dragging or clicking the header/body never causes accidental navigation.
 
 use std::path::Path;
 
-use folio_canvas::{Element, ElementKind, KnowledgeAnchor, WBounds, WPoint};
+use folio_canvas::{Element, ElementKind, ElementLink, KnowledgeAnchor, WBounds, WPoint};
 use gpui::{Hsla, MouseButton, point};
 use gpui_kit::{
     assets::IconName,
@@ -19,7 +21,7 @@ use crate::ui::{RADIUS, SPACING};
 use super::{CanvasEvent, CanvasPane};
 
 impl CanvasPane {
-    pub(super) fn render_note_cards(
+    pub(super) fn render_cards_and_link_badges(
         &self,
         viewport: Bounds<Pixels>,
         cx: &mut Context<Self>,
@@ -35,17 +37,41 @@ impl CanvasPane {
             (vh + 320.0) / self.camera.zoom,
         );
 
-        let mut cards = Vec::new();
+        let mut layers = Vec::new();
         for el in &self.scene.elements {
-            let ElementKind::NoteCard { anchor, note, file } = &el.kind else {
-                continue;
-            };
             if !el.bounds.intersects(&view_world) {
                 continue;
             }
-            cards.push(self.render_single_note_card(el, anchor, note.as_deref(), file.as_deref(), zoom, palette, cx));
+            match &el.kind {
+                ElementKind::NoteCard { anchor, note, file } => {
+                    layers.push(self.render_single_note_card(
+                        el,
+                        anchor,
+                        note.as_deref(),
+                        file.as_deref(),
+                        zoom,
+                        palette,
+                        cx,
+                    ));
+                }
+                ElementKind::LinkCard { url, title, note } => {
+                    layers.push(self.render_single_link_card(
+                        el,
+                        url,
+                        title.as_deref(),
+                        note.as_deref(),
+                        zoom,
+                        palette,
+                        cx,
+                    ));
+                }
+                _ => {}
+            }
+            if let Some(link) = &el.link {
+                layers.push(self.render_element_link_badge(el, link, palette, cx));
+            }
         }
-        cards
+        layers
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -61,6 +87,7 @@ impl CanvasPane {
     ) -> AnyElement {
         let id = el.id;
         let selected = self.selection.contains(&id);
+        let dimmed = self.is_pending_erase(id);
         let editing_note = self
             .note_card_editor
             .as_ref()
@@ -73,15 +100,7 @@ impl CanvasPane {
         let sw = f32::from(self.camera.scale(el.bounds.w)).max(24.0);
         let sh = f32::from(self.camera.scale(el.bounds.h)).max(24.0);
 
-        let card_bg: Hsla = if let Some(bg_u32) = el.style.background {
-            let base: Hsla = palette.elevated_surface().into();
-            let tint = folio_canvas::render::rough::color_u32(bg_u32, 1.0);
-            let mix = if palette.is_dark() { 0.18 } else { 0.34 };
-            base.blend(tint.alpha(mix))
-        } else {
-            palette.elevated_surface().into()
-        };
-
+        let card_bg: Hsla = card_background(el, palette);
         let border_color: Hsla = if selected {
             gpui_kit::rgb(palette.accent).into()
         } else {
@@ -90,7 +109,6 @@ impl CanvasPane {
 
         let (kind_key, file_name, badge_detail) = note_card_badge_parts(anchor);
         let badge_label = i18n_canvas::anchor_kind_label(kind_key);
-        let has_excerpt = anchor.excerpt_text().is_some();
         let excerpt_preview_text = anchor.excerpt_text().map(|e| {
             e.lines()
                 .map(str::trim)
@@ -104,10 +122,6 @@ impl CanvasPane {
             .filter(|s| !s.is_empty())
             .map(str::to_owned);
 
-        let jump_anchor = Some(anchor.clone());
-        let jump_file = file.map(str::to_owned);
-        let jump_subpath = anchor.to_subpath();
-
         let show_content = zoom >= 0.35;
         let pad_x = (12.0 * zoom).clamp(6.0, 16.0);
         let pad_y = (9.0 * zoom).clamp(4.0, 12.0);
@@ -115,24 +129,9 @@ impl CanvasPane {
         let note_font = (13.0 * zoom).clamp(10.0, 17.0);
         let body_font = (12.5 * zoom).clamp(9.5, 16.0);
         let radius = (10.0 * zoom).clamp(4.0, 14.0);
-
-        let shadow = if palette.is_dark() {
-            vec![gpui::BoxShadow {
-                color: gpui::rgba(0x00000044).into(),
-                offset: point(px(0.), px(4.)),
-                blur_radius: px(14.),
-                spread_radius: px(-2.),
-                inset: false,
-            }]
-        } else {
-            vec![gpui::BoxShadow {
-                color: gpui::rgba(0x00000014).into(),
-                offset: point(px(0.), px(3.)),
-                blur_radius: px(12.),
-                spread_radius: px(-2.),
-                inset: false,
-            }]
-        };
+        let icon_btn_sz = (22.0 * zoom).clamp(16.0, 26.0);
+        let hover_bg: Hsla = gpui_kit::rgb(palette.hover).into();
+        let eff_opacity = (el.style.opacity * if dimmed { 0.22 } else { 1.0 }).clamp(0.05, 1.0);
 
         div()
             .id(SharedString::from(format!("folio-note-card-{id}")))
@@ -145,23 +144,18 @@ impl CanvasPane {
             .bg(card_bg)
             .border_1()
             .border_color(border_color)
-            .shadow(shadow)
+            .shadow(card_shadow(palette))
+            .opacity(eff_opacity)
             .overflow_hidden()
             .flex()
             .flex_col()
-            .when(has_excerpt && self.drag.is_idle(), |card| {
-                card.on_hover(cx.listener(move |pane, hovered: &bool, _, cx| {
-                    if pane.drag.is_idle() && pane.tool == folio_canvas::ActiveTool::Select {
-                        pane.set_excerpt_trigger_hovered(id, *hovered, cx);
-                    }
-                }))
-            })
             .when(show_content, |card| {
                 card.px(px(pad_x))
                     .py(px(pad_y))
                     .gap(px((6.0 * zoom).clamp(3.0, 8.0)))
                     .child(
-                        // Header row: kind badge + clickable source file jump button
+                        // Header row: left badge & title are non-navigating (select/drag safely);
+                        // ONLY the top-right icon triggers hover preview & click navigation.
                         div()
                             .w_full()
                             .flex()
@@ -170,24 +164,11 @@ impl CanvasPane {
                             .gap(SPACING.inline_tight)
                             .child(
                                 div()
-                                    .id(SharedString::from(format!("folio-note-jump-{id}")))
                                     .flex_1()
                                     .min_w_0()
                                     .flex()
                                     .items_center()
                                     .gap(px((5.0 * zoom).clamp(3.0, 6.0)))
-                                    .cursor_pointer()
-                                    .on_mouse_down(MouseButton::Left, |_, _, cx| {
-                                        cx.stop_propagation();
-                                    })
-                                    .on_click(cx.listener(move |pane, _, _, cx| {
-                                        pane.dismiss_excerpt_preview(cx);
-                                        cx.emit(CanvasEvent::JumpToAnchor {
-                                            anchor: jump_anchor.clone(),
-                                            fallback_file: jump_file.clone(),
-                                            fallback_subpath: jump_subpath.clone(),
-                                        });
-                                    }))
                                     .child(
                                         div()
                                             .px(px((5.0 * zoom).clamp(3.0, 6.0)))
@@ -207,9 +188,6 @@ impl CanvasPane {
                                             .truncate()
                                             .text_size(px(header_font))
                                             .text_color(gpui_kit::rgb(palette.muted))
-                                            .hover(move |s| {
-                                                s.text_color(gpui_kit::rgb(palette.accent))
-                                            })
                                             .child(if let Some(detail) = badge_detail {
                                                 format!("{file_name} · {detail}")
                                             } else {
@@ -220,10 +198,25 @@ impl CanvasPane {
                             .child(
                                 div()
                                     .id(SharedString::from(format!("folio-note-open-icon-{id}")))
+                                    .w(px(icon_btn_sz))
+                                    .h(px(icon_btn_sz))
+                                    .rounded(RADIUS.chip)
                                     .flex_shrink_0()
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
                                     .cursor_pointer()
                                     .text_color(gpui_kit::rgb(palette.muted))
-                                    .hover(move |s| s.text_color(gpui_kit::rgb(palette.accent)))
+                                    .hover(move |s| {
+                                        s.bg(hover_bg).text_color(gpui_kit::rgb(palette.accent))
+                                    })
+                                    .on_hover(cx.listener(move |pane, hovered: &bool, _, cx| {
+                                        if pane.drag.is_idle()
+                                            && pane.tool == folio_canvas::ActiveTool::Select
+                                        {
+                                            pane.set_excerpt_trigger_hovered(id, *hovered, cx);
+                                        }
+                                    }))
                                     .on_mouse_down(MouseButton::Left, |_, _, cx| {
                                         cx.stop_propagation();
                                     })
@@ -242,7 +235,7 @@ impl CanvasPane {
                                     })
                                     .child(
                                         crate::ui::icon(IconName::ExternalLink)
-                                            .size(px((11.5 * zoom).clamp(9.0, 14.0))),
+                                            .size(px((12.0 * zoom).clamp(9.0, 14.0))),
                                     ),
                             ),
                     )
@@ -292,6 +285,311 @@ impl CanvasPane {
             })
             .into_any_element()
     }
+
+    #[allow(clippy::too_many_arguments)]
+    fn render_single_link_card(
+        &self,
+        el: &Element,
+        url: &str,
+        title: Option<&str>,
+        note: Option<&str>,
+        zoom: f32,
+        palette: crate::theme::Palette,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let id = el.id;
+        let selected = self.selection.contains(&id);
+        let dimmed = self.is_pending_erase(id);
+        let editing_note = self
+            .note_card_editor
+            .as_ref()
+            .filter(|(eid, _)| *eid == id)
+            .map(|(_, input)| input.clone());
+
+        let local_tl = self
+            .camera
+            .world_to_screen(WPoint::new(el.bounds.x, el.bounds.y), point(px(0.0), px(0.0)));
+        let sw = f32::from(self.camera.scale(el.bounds.w)).max(24.0);
+        let sh = f32::from(self.camera.scale(el.bounds.h)).max(24.0);
+
+        let card_bg = card_background(el, palette);
+        let border_color: Hsla = if selected {
+            gpui_kit::rgb(palette.accent).into()
+        } else {
+            palette.card_border().into()
+        };
+
+        let host = extract_url_host(url);
+        let header_title = title
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or(host)
+            .to_owned();
+        let user_note = note
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned);
+        let url_owned = url.to_owned();
+        let url_display = url.to_owned();
+
+        let show_content = zoom >= 0.35;
+        let pad_x = (12.0 * zoom).clamp(6.0, 16.0);
+        let pad_y = (9.0 * zoom).clamp(4.0, 12.0);
+        let header_font = (11.5 * zoom).clamp(9.0, 14.0);
+        let note_font = (13.0 * zoom).clamp(10.0, 17.0);
+        let url_font = (11.5 * zoom).clamp(8.5, 13.5);
+        let radius = (10.0 * zoom).clamp(4.0, 14.0);
+        let icon_btn_sz = (22.0 * zoom).clamp(16.0, 26.0);
+        let hover_bg: Hsla = gpui_kit::rgb(palette.hover).into();
+        let eff_opacity = (el.style.opacity * if dimmed { 0.22 } else { 1.0 }).clamp(0.05, 1.0);
+
+        div()
+            .id(SharedString::from(format!("folio-link-card-{id}")))
+            .absolute()
+            .left(local_tl.x)
+            .top(local_tl.y)
+            .w(px(sw))
+            .h(px(sh))
+            .rounded(px(radius))
+            .bg(card_bg)
+            .border_1()
+            .border_color(border_color)
+            .shadow(card_shadow(palette))
+            .opacity(eff_opacity)
+            .overflow_hidden()
+            .flex()
+            .flex_col()
+            .when(show_content, |card| {
+                card.px(px(pad_x))
+                    .py(px(pad_y))
+                    .gap(px((5.0 * zoom).clamp(3.0, 7.0)))
+                    .child(
+                        div()
+                            .w_full()
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .gap(SPACING.inline_tight)
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .flex()
+                                    .items_center()
+                                    .gap(px((5.0 * zoom).clamp(3.0, 6.0)))
+                                    .child(
+                                        div()
+                                            .px(px((5.0 * zoom).clamp(3.0, 6.0)))
+                                            .py(px((1.5 * zoom).clamp(1.0, 2.5)))
+                                            .rounded(RADIUS.chip)
+                                            .bg(gpui_kit::rgb(palette.selection))
+                                            .text_size(px((header_font - 1.0).max(8.5)))
+                                            .font_weight(FontWeight::SEMIBOLD)
+                                            .text_color(gpui_kit::rgb(palette.accent))
+                                            .flex_shrink_0()
+                                            .child(i18n_canvas::anchor_kind_label("link")),
+                                    )
+                                    .child(
+                                        div()
+                                            .flex_1()
+                                            .min_w_0()
+                                            .truncate()
+                                            .text_size(px(header_font))
+                                            .font_weight(FontWeight::MEDIUM)
+                                            .text_color(gpui_kit::rgb(palette.text))
+                                            .child(header_title),
+                                    ),
+                            )
+                            .child(
+                                // ONLY top-right icon triggers hover preview & external open.
+                                div()
+                                    .id(SharedString::from(format!("folio-link-open-icon-{id}")))
+                                    .w(px(icon_btn_sz))
+                                    .h(px(icon_btn_sz))
+                                    .rounded(RADIUS.chip)
+                                    .flex_shrink_0()
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .cursor_pointer()
+                                    .text_color(gpui_kit::rgb(palette.muted))
+                                    .hover(move |s| {
+                                        s.bg(hover_bg).text_color(gpui_kit::rgb(palette.accent))
+                                    })
+                                    .on_hover(cx.listener(move |pane, hovered: &bool, _, cx| {
+                                        if pane.drag.is_idle()
+                                            && pane.tool == folio_canvas::ActiveTool::Select
+                                        {
+                                            pane.set_excerpt_trigger_hovered(id, *hovered, cx);
+                                        }
+                                    }))
+                                    .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                                        cx.stop_propagation();
+                                    })
+                                    .on_click(cx.listener(move |pane, _, _, cx| {
+                                        pane.dismiss_excerpt_preview(cx);
+                                        cx.emit(CanvasEvent::OpenExternalUrl(url_owned.clone()));
+                                    }))
+                                    .child(
+                                        crate::ui::icon(IconName::ExternalLink)
+                                            .size(px((12.0 * zoom).clamp(9.0, 14.0))),
+                                    ),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .w_full()
+                            .truncate()
+                            .text_size(px(url_font))
+                            .text_color(gpui_kit::rgb(palette.muted))
+                            .child(url_display),
+                    )
+                    .when_some(editing_note, |card, input_state| {
+                        card.child(
+                            div()
+                                .w_full()
+                                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                                .child(
+                                    Input::new(&input_state)
+                                        .appearance(false)
+                                        .cleanable(false)
+                                        .text_size(px(note_font)),
+                                ),
+                        )
+                    })
+                    .when(
+                        self.note_card_editor
+                            .as_ref()
+                            .is_none_or(|(eid, _)| *eid != id),
+                        |card| {
+                            card.when_some(user_note, |card, note_text| {
+                                card.child(
+                                    div()
+                                        .flex_1()
+                                        .min_h_0()
+                                        .overflow_hidden()
+                                        .text_size(px(note_font))
+                                        .line_height(relative(1.45))
+                                        .text_color(gpui_kit::rgb(palette.text))
+                                        .child(note_text),
+                                )
+                            })
+                        },
+                    )
+            })
+            .into_any_element()
+    }
+
+    /// Floating top-right link icon attached to any shape, text, image, or card (matching Image 6).
+    fn render_element_link_badge(
+        &self,
+        el: &Element,
+        link: &ElementLink,
+        palette: crate::theme::Palette,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let id = el.id;
+        let dimmed = self.is_pending_erase(id);
+        let top_right = self.camera.world_to_screen(
+            WPoint::new(el.bounds.right(), el.bounds.y),
+            point(px(0.0), px(0.0)),
+        );
+        let accent: Hsla = gpui_kit::rgb(palette.accent).into();
+        let hover_bg: Hsla = gpui_kit::rgb(palette.selection).into();
+        let link_clone = link.clone();
+        let icon_name = match link {
+            ElementLink::External { .. } => IconName::ExternalLink,
+            ElementLink::Document { .. } => IconName::FileText,
+        };
+
+        div()
+            .id(SharedString::from(format!("folio-el-link-badge-{id}")))
+            .absolute()
+            .left(top_right.x + px(4.0))
+            .top(top_right.y - px(6.0))
+            .w(px(22.0))
+            .h(px(22.0))
+            .rounded(RADIUS.chip)
+            .bg(palette.elevated_surface())
+            .border_1()
+            .border_color(palette.card_border())
+            .shadow_xs()
+            .flex()
+            .items_center()
+            .justify_center()
+            .cursor_pointer()
+            .opacity(if dimmed { 0.22 } else { 1.0 })
+            .text_color(accent)
+            .hover(move |s| s.bg(hover_bg))
+            .on_hover(cx.listener(move |pane, hovered: &bool, _, cx| {
+                if pane.drag.is_idle() && pane.tool == folio_canvas::ActiveTool::Select {
+                    pane.set_excerpt_trigger_hovered(id, *hovered, cx);
+                }
+            }))
+            .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                cx.stop_propagation();
+            })
+            .on_click(cx.listener(move |pane, _, _, cx| {
+                pane.dismiss_excerpt_preview(cx);
+                match &link_clone {
+                    ElementLink::External { url, .. } => {
+                        cx.emit(CanvasEvent::OpenExternalUrl(url.clone()));
+                    }
+                    ElementLink::Document { anchor } => {
+                        cx.emit(CanvasEvent::JumpToAnchor {
+                            anchor: Some(anchor.clone()),
+                            fallback_file: Some(anchor.target_path().to_owned()),
+                            fallback_subpath: anchor.to_subpath(),
+                        });
+                    }
+                }
+            }))
+            .child(crate::ui::icon(icon_name).size(px(12.5)))
+            .into_any_element()
+    }
+}
+
+fn card_background(el: &Element, palette: crate::theme::Palette) -> Hsla {
+    if let Some(bg_u32) = el.style.background {
+        let base: Hsla = palette.elevated_surface().into();
+        let tint = folio_canvas::render::rough::color_u32(bg_u32, 1.0);
+        let mix = if palette.is_dark() { 0.18 } else { 0.34 };
+        base.blend(tint.alpha(mix))
+    } else {
+        palette.elevated_surface().into()
+    }
+}
+
+fn card_shadow(palette: crate::theme::Palette) -> Vec<gpui::BoxShadow> {
+    if palette.is_dark() {
+        vec![gpui::BoxShadow {
+            color: gpui::rgba(0x00000044).into(),
+            offset: point(px(0.), px(4.)),
+            blur_radius: px(14.),
+            spread_radius: px(-2.),
+            inset: false,
+        }]
+    } else {
+        vec![gpui::BoxShadow {
+            color: gpui::rgba(0x00000014).into(),
+            offset: point(px(0.), px(3.)),
+            blur_radius: px(12.),
+            spread_radius: px(-2.),
+            inset: false,
+        }]
+    }
+}
+
+pub(super) fn extract_url_host(url: &str) -> &str {
+    let without_scheme = url
+        .strip_prefix("https://")
+        .or_else(|| url.strip_prefix("http://"))
+        .unwrap_or(url);
+    without_scheme
+        .split(['/', '?', '#'])
+        .next()
+        .filter(|s| !s.is_empty())
+        .unwrap_or(url)
 }
 
 fn note_card_badge_parts(anchor: &KnowledgeAnchor) -> (&'static str, String, Option<String>) {
@@ -302,9 +600,11 @@ fn note_card_badge_parts(anchor: &KnowledgeAnchor) -> (&'static str, String, Opt
         .to_owned();
     match anchor {
         KnowledgeAnchor::MarkdownFile { .. } => ("doc", file_name, None),
-        KnowledgeAnchor::MarkdownHeading { heading, .. } => {
-            ("section", file_name, (!heading.trim().is_empty()).then(|| heading.clone()))
-        }
+        KnowledgeAnchor::MarkdownHeading { heading, .. } => (
+            "section",
+            file_name,
+            (!heading.trim().is_empty()).then(|| heading.clone()),
+        ),
         KnowledgeAnchor::MarkdownQuote { heading_path, .. } => {
             ("quote", file_name, heading_path.last().cloned())
         }
@@ -313,9 +613,7 @@ fn note_card_badge_parts(anchor: &KnowledgeAnchor) -> (&'static str, String, Opt
             ("pdf-annot", file_name, Some(format!("P.{page}")))
         }
         KnowledgeAnchor::KbChunk { page, heading, .. } => {
-            let detail = page
-                .map(|p| format!("P.{p}"))
-                .or_else(|| heading.clone());
+            let detail = page.map(|p| format!("P.{p}")).or_else(|| heading.clone());
             ("kb", file_name, detail)
         }
     }

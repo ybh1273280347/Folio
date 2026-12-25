@@ -145,12 +145,14 @@ impl CanvasPane {
     fn char_index_for_screen(&self, screen: Point<Pixels>, window: &Window) -> Option<usize> {
         let ed = self.editing.as_ref()?;
         let el = self.scene.get(ed.element_id)?;
+        let font_cfg = self.canvas_font_config();
         let text = ed.session.text();
         let color = gpui::hsla(0., 0., 0., 1.);
         let shaped = self.text_cache.shaped(
             &text,
             ed.font_size,
             &ed.font_family,
+            &font_cfg,
             ed.wrap_width,
             color,
             &self.camera,
@@ -186,6 +188,7 @@ impl CanvasPane {
             _ if self.space_pressed => CursorStyle::OpenHand,
             _ if self.editing.is_some() => CursorStyle::IBeam,
             _ => match self.tool {
+                ActiveTool::Hand => CursorStyle::OpenHand,
                 ActiveTool::Select => {
                     if self.hover_point.is_some() {
                         CursorStyle::Crosshair
@@ -239,16 +242,20 @@ impl CanvasPane {
         cx.emit(CanvasEvent::Focus);
         self.focus_handle.focus(window, cx);
         self.context_menu = None;
+        self.stroke_palette_open = false;
+        self.bg_palette_open = false;
+        self.close_more_menu(cx);
         self.dismiss_excerpt_preview(cx);
 
         if self.note_card_editor.is_some() {
             self.commit_note_card_edit(true, window, cx);
         }
 
-        // Right-drag, middle-drag, or Space + Left-drag pans the viewport.
+        // Right-drag, middle-drag, Space + Left-drag, or Hand tool pans the viewport.
         if button == MouseButton::Right
             || button == MouseButton::Middle
-            || (button == MouseButton::Left && self.space_pressed)
+            || (button == MouseButton::Left
+                && (self.space_pressed || self.tool == ActiveTool::Hand))
         {
             if self.editing.is_some() {
                 self.commit_text_edit(window, cx);
@@ -297,6 +304,7 @@ impl CanvasPane {
         };
 
         match effective_tool {
+            ActiveTool::Hand => {}
             ActiveTool::Select => self.mouse_down_select(event, world, window, cx),
             ActiveTool::Rectangle
             | ActiveTool::Diamond
@@ -337,14 +345,16 @@ impl CanvasPane {
             }
             ActiveTool::Eraser => {
                 self.selection.clear();
-                let tol = 8.0 / self.camera.zoom;
-                let mut removed_any = false;
-                if let Some(hit) = self.scene.hit_test(world, tol) {
-                    self.history.record(&self.scene);
-                    self.remove_element_with_label(hit);
-                    removed_any = true;
+                let mut pending = std::collections::HashSet::new();
+                if !event.modifiers.alt
+                    && let Some(hit) = self.resolve_eraser_hit(world)
+                {
+                    pending.insert(hit);
                 }
-                self.drag = DragState::Erasing { removed_any };
+                self.drag = DragState::Erasing {
+                    pending,
+                    trail: vec![world],
+                };
                 cx.notify();
             }
         }
@@ -437,7 +447,7 @@ impl CanvasPane {
                         } else if el.is_container() {
                             self.begin_edit_bound_label(id, window, cx);
                             return;
-                        } else if el.is_note_card() {
+                        } else if el.is_card() {
                             self.begin_edit_note_card(id, window, cx);
                             return;
                         }
@@ -490,6 +500,10 @@ impl CanvasPane {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.dragging_opacity {
+            self.update_opacity_from_point(event.position, cx);
+            return;
+        }
         let origin = self.viewport_bounds.get().origin;
         let world = self.camera.screen_to_world(event.position, origin);
 
@@ -726,16 +740,39 @@ impl CanvasPane {
                 self.selection = sel;
                 cx.notify();
             }
-            DragState::Erasing { removed_any } => {
-                let tol = 8.0 / self.camera.zoom;
-                if let Some(hit) = self.scene.hit_test(world, tol) {
-                    if !*removed_any {
-                        self.history.record(&self.scene);
-                        *removed_any = true;
-                    }
-                    self.remove_element_with_label(hit);
-                    cx.notify();
+            DragState::Erasing { pending, trail } => {
+                let prev = trail.last().copied().unwrap_or(world);
+                trail.push(world);
+                if trail.len() > 36 {
+                    let excess = trail.len() - 36;
+                    trail.drain(0..excess);
                 }
+                // Sample along the segment from previous cursor position to avoid skipping thin strokes.
+                let tol = 8.0 / self.camera.zoom;
+                let dist = prev.distance(world);
+                let steps = ((dist / (tol * 0.75).max(1.0)).ceil() as usize).clamp(1, 24);
+                let unmark = event.modifiers.alt;
+                for s in 1..=steps {
+                    let t = s as f64 / steps as f64;
+                    let sample = WPoint::new(
+                        prev.x + (world.x - prev.x) * t,
+                        prev.y + (world.y - prev.y) * t,
+                    );
+                    if let Some(hit) = self.scene.hit_test(sample, tol) {
+                        let resolved = self
+                            .scene
+                            .get(hit)
+                            .and_then(|e| e.container_id())
+                            .filter(|cid| self.scene.get(*cid).is_some())
+                            .unwrap_or(hit);
+                        if unmark {
+                            pending.remove(&resolved);
+                        } else {
+                            pending.insert(resolved);
+                        }
+                    }
+                }
+                cx.notify();
             }
         }
     }
@@ -747,6 +784,10 @@ impl CanvasPane {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.dragging_opacity {
+            self.finish_opacity_drag(cx);
+            return;
+        }
         let drag = std::mem::take(&mut self.drag);
         self.hover_bind_target = None;
         let mut mutated = false;
@@ -819,8 +860,15 @@ impl CanvasPane {
             DragState::Marquee { .. } => {
                 self.sync_style_from_selection();
             }
-            DragState::Erasing { removed_any } => {
-                mutated = removed_any;
+            DragState::Erasing { pending, .. } => {
+                if !pending.is_empty() {
+                    self.history.record(&self.scene);
+                    let ids: Vec<ElementId> = pending.into_iter().collect();
+                    for id in ids {
+                        self.remove_element_with_label(id);
+                    }
+                    mutated = true;
+                }
             }
         }
 
@@ -840,7 +888,7 @@ impl CanvasPane {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.note_card_editor.is_some() {
+        if self.note_card_editor.is_some() || self.link_dialog.is_some() {
             return;
         }
         if self.editing.is_some() {
@@ -849,6 +897,14 @@ impl CanvasPane {
         }
 
         let mods = &event.keystroke.modifiers;
+        if event.keystroke.key == "escape" && matches!(self.drag, DragState::Erasing { .. }) {
+            // Abort eraser preview without deleting any pending elements.
+            self.drag = DragState::Idle;
+            refresh_cursor(window, self.cursor_style());
+            cx.stop_propagation();
+            cx.notify();
+            return;
+        }
         if event.keystroke.key == "space" && !mods.control && !mods.alt && !mods.platform {
             self.space_pressed = true;
             refresh_cursor(window, self.cursor_style());
@@ -857,8 +913,22 @@ impl CanvasPane {
         }
 
         // Single-key tool switching when no modifier keys are held.
+        // Switching tool while sweeping the eraser aborts pending erasures without deleting!
         if !mods.control && !mods.alt && !mods.platform && !mods.shift {
+            if event.keystroke.key == "n" {
+                if matches!(self.drag, DragState::Erasing { .. }) {
+                    self.drag = DragState::Idle;
+                }
+                let center = self.viewport_center_world();
+                cx.emit(CanvasEvent::RequestNotePicker {
+                    world_pos: (center.x as f32, center.y as f32),
+                });
+                cx.stop_propagation();
+                cx.notify();
+                return;
+            }
             let next_tool = match event.keystroke.key.as_str() {
+                "h" => Some(ActiveTool::Hand),
                 "v" => Some(ActiveTool::Select),
                 "r" => Some(ActiveTool::Rectangle),
                 "d" => Some(ActiveTool::Diamond),
@@ -871,6 +941,9 @@ impl CanvasPane {
                 _ => None,
             };
             if let Some(tool) = next_tool {
+                if matches!(self.drag, DragState::Erasing { .. }) {
+                    self.drag = DragState::Idle;
+                }
                 self.set_tool(tool, window, cx);
                 cx.stop_propagation();
             }
@@ -1000,6 +1073,18 @@ impl CanvasPane {
     }
 
     // --- Helper builders -------------------------------------------------
+
+    fn resolve_eraser_hit(&self, world: WPoint) -> Option<ElementId> {
+        let tol = 8.0 / self.camera.zoom;
+        let hit = self.scene.hit_test(world, tol)?;
+        Some(
+            self.scene
+                .get(hit)
+                .and_then(|e| e.container_id())
+                .filter(|cid| self.scene.get(*cid).is_some())
+                .unwrap_or(hit),
+        )
+    }
 
     fn find_snap_target(
         &self,
@@ -1226,12 +1311,14 @@ impl CanvasPane {
             cx.notify();
             return;
         }
+        let font_cfg = self.canvas_font_config();
         let (mut w, h) = measure_text(
             &text,
             ed.font_size,
             ed.wrap_width,
             ed.min_height,
             &ed.font_family,
+            &font_cfg,
             window,
         );
         if ed.container_id.is_none()

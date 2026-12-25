@@ -1,16 +1,18 @@
-//! Folio-styled floating chrome overlays:
-//! - Top-center floating tool capsule
-//! - Left contextual style panel (no texture settings)
+//! Folio-styled Excalidraw-aligned floating chrome overlays:
+//! - Top-center floating tool capsule (`Lock | Hand Select Shapes ... Note Eraser | More` with hover-expand secondary menu)
+//! - Left contextual style panel with i18n section headers, 3 fill styles, corner rounding, opacity slider, layers, and actions
 //! - Bottom-right Folio standard viewport zoom capsule `[ - N% + | 100% ]`
+
+use std::time::Duration;
 
 use folio_canvas::render::rough::color_u32;
 use folio_canvas::render::{HANDWRITTEN_FONT, SYSTEM_FONT};
 use folio_canvas::style::{
-    BG_COLORS, FILL_STYLES, ROUGHNESS_LEVELS, STROKE_COLORS, STROKE_WIDTHS, TEXT_SIZES,
-    apply_fill_style,
+    BG_COLORS, CORNER_STYLES, EXTENDED_BG_COLORS, EXTENDED_STROKE_COLORS, FILL_STYLES,
+    ROUGHNESS_LEVELS, STROKE_COLORS, STROKE_COLORS_DARK, STROKE_STYLES, STROKE_WIDTHS, TEXT_SIZES,
 };
-use folio_canvas::{ActiveTool, Brush, ElementKind, LineType, StrokeStyle, TextAlign};
-use gpui::{Hsla, MouseButton};
+use folio_canvas::{ActiveTool, Brush, CornerStyle, ElementKind, FillStyle, LineType, StrokeStyle, TextAlign};
+use gpui::{Hsla, MouseButton, canvas, px};
 use gpui_kit::{
     assets::IconName,
     component::tooltip::Tooltip,
@@ -18,23 +20,12 @@ use gpui_kit::{
     *,
 };
 
+use crate::i18n::canvas as i18n_canvas;
 use crate::theme::palette as active_palette;
 use crate::ui::{RADIUS, SPACING};
 
 use super::icons;
 use super::{CanvasEvent, CanvasPane};
-
-const TOOLS_ORDERED: [(ActiveTool, &str); 9] = [
-    (ActiveTool::Select, "选择 (V)"),
-    (ActiveTool::Rectangle, "矩形 (R)"),
-    (ActiveTool::Diamond, "菱形 (D)"),
-    (ActiveTool::Ellipse, "椭圆 (O)"),
-    (ActiveTool::Arrow, "箭头 (A)"),
-    (ActiveTool::Line, "直线 (L)"),
-    (ActiveTool::Pen, "画笔 (P)"),
-    (ActiveTool::Text, "文本 (T)"),
-    (ActiveTool::Eraser, "橡皮 (E)"),
-];
 
 impl CanvasPane {
     fn floating_shell(palette: crate::theme::Palette) -> Div {
@@ -48,7 +39,56 @@ impl CanvasPane {
             .on_scroll(|_, _, cx| cx.stop_propagation())
     }
 
-    /// Top-center floating tool capsule (悬浮顶部居中).
+    // --- Hover-to-open More(⋮) secondary menu state -----------------------
+
+    pub(super) fn set_more_trigger_hovered(&mut self, hovered: bool, cx: &mut Context<Self>) {
+        self.more_trigger_hovered = hovered;
+        if hovered {
+            self.more_menu_open = true;
+            self.more_dismiss_task = None;
+            cx.notify();
+        } else if !self.more_popover_hovered {
+            self.schedule_more_menu_dismiss(cx);
+        }
+    }
+
+    pub(super) fn set_more_popover_hovered(&mut self, hovered: bool, cx: &mut Context<Self>) {
+        self.more_popover_hovered = hovered;
+        if hovered {
+            self.more_menu_open = true;
+            self.more_dismiss_task = None;
+            cx.notify();
+        } else if !self.more_trigger_hovered {
+            self.schedule_more_menu_dismiss(cx);
+        }
+    }
+
+    fn schedule_more_menu_dismiss(&mut self, cx: &mut Context<Self>) {
+        self.more_dismiss_task = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor()
+                .timer(Duration::from_millis(180))
+                .await;
+            let _ = this.update(cx, |pane, cx| {
+                if !pane.more_trigger_hovered && !pane.more_popover_hovered && pane.more_menu_open {
+                    pane.more_menu_open = false;
+                    pane.more_dismiss_task = None;
+                    cx.notify();
+                }
+            });
+        }));
+    }
+
+    pub(super) fn close_more_menu(&mut self, cx: &mut Context<Self>) {
+        if self.more_menu_open {
+            self.more_menu_open = false;
+            self.more_trigger_hovered = false;
+            self.more_popover_hovered = false;
+            self.more_dismiss_task = None;
+            cx.notify();
+        }
+    }
+
+    /// Top-center floating tool capsule aligned with Image 4.
     pub(super) fn render_top_tool_capsule(&self, cx: &mut Context<Self>) -> AnyElement {
         let palette = active_palette();
         let accent: Hsla = gpui_kit::rgb(palette.accent).into();
@@ -57,22 +97,67 @@ impl CanvasPane {
         let sel_bg: Hsla = gpui_kit::rgb(palette.selection).into();
         let hover_bg: Hsla = gpui_kit::rgb(palette.hover).into();
 
+        let locked = self.tool_locked;
+        let more_open = self.more_menu_open;
+
+        let main_tools: [(ActiveTool, &str, Option<&str>); 9] = [
+            (ActiveTool::Hand, i18n_canvas::TOOL_HAND.get(), None),
+            (ActiveTool::Select, i18n_canvas::TOOL_SELECT.get(), Some("V")),
+            (ActiveTool::Rectangle, i18n_canvas::TOOL_RECT.get(), Some("R")),
+            (ActiveTool::Diamond, i18n_canvas::TOOL_DIAMOND.get(), Some("D")),
+            (ActiveTool::Ellipse, i18n_canvas::TOOL_ELLIPSE.get(), Some("O")),
+            (ActiveTool::Arrow, i18n_canvas::TOOL_ARROW.get(), Some("A")),
+            (ActiveTool::Line, i18n_canvas::TOOL_LINE.get(), Some("L")),
+            (ActiveTool::Pen, i18n_canvas::TOOL_PEN.get(), Some("P")),
+            (ActiveTool::Text, i18n_canvas::TOOL_TEXT.get(), Some("T")),
+        ];
+
         let mut bar = Self::floating_shell(palette)
-            .px(SPACING.stack_tight)
-            .py(SPACING.inline_tight)
+            .px(px(6.))
+            .py(px(4.))
             .rounded(RADIUS.card)
             .flex()
             .items_center()
-            .gap(px(2.));
+            .gap(px(2.))
+            // Left: Lock toggle
+            .child(
+                div()
+                    .id("canvas-tool-lock")
+                    .w(px(32.))
+                    .h(px(32.))
+                    .rounded(RADIUS.control)
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .cursor_pointer()
+                    .when(locked, |d| d.bg(sel_bg))
+                    .when(!locked, |d| d.hover(move |s| s.bg(hover_bg)))
+                    .tooltip(|window, cx| Tooltip::new(i18n_canvas::TOOL_LOCK.get()).build(window, cx))
+                    .on_click(cx.listener(|pane, _, _, cx| {
+                        pane.tool_locked = !pane.tool_locked;
+                        cx.notify();
+                    }))
+                    .child(icons::lock_icon(
+                        locked,
+                        if locked { accent } else { text_color },
+                    )),
+            )
+            .child(div().w(px(1.)).h(px(20.)).mx(px(3.)).bg(palette.divider()));
 
-        for (tool, tip) in TOOLS_ORDERED {
+        for (tool, tip, badge) in main_tools {
             let active = self.tool == tool;
             let icon_color = if active { accent } else { text_color };
+            let badge_color = if active {
+                accent.alpha(0.85)
+            } else {
+                muted_color.alpha(0.75)
+            };
             bar = bar.child(
                 div()
                     .id(SharedString::from(format!("canvas-tool-{tool:?}")))
-                    .w(px(28.))
-                    .h(px(28.))
+                    .relative()
+                    .w(px(34.))
+                    .h(px(34.))
                     .rounded(RADIUS.control)
                     .flex()
                     .items_center()
@@ -84,97 +169,213 @@ impl CanvasPane {
                     .on_click(cx.listener(move |pane, _, window, cx| {
                         pane.set_tool(tool, window, cx);
                     }))
-                    .child(icons::tool_icon(tool, icon_color)),
+                    .child(icons::tool_icon(tool, icon_color))
+                    .when_some(badge, |btn, key_label| {
+                        btn.child(
+                            div()
+                                .absolute()
+                                .right(px(3.))
+                                .bottom(px(1.))
+                                .text_size(px(9.))
+                                .line_height(px(10.))
+                                .text_color(badge_color)
+                                .child(key_label),
+                        )
+                    }),
             );
         }
 
-        // Divider + lock tool toggle
-        let locked = self.tool_locked;
-        bar = bar
+        // Note reference button (N) matching Image 4
+        bar = bar.child(
+            div()
+                .id("canvas-tool-note")
+                .relative()
+                .w(px(34.))
+                .h(px(34.))
+                .rounded(RADIUS.control)
+                .flex()
+                .items_center()
+                .justify_center()
+                .cursor_pointer()
+                .hover(move |s| s.bg(hover_bg))
+                .tooltip(|window, cx| Tooltip::new(i18n_canvas::TOOL_NOTE.get()).build(window, cx))
+                .on_click(cx.listener(|pane, _, _, cx| {
+                    let center = pane.viewport_center_world();
+                    cx.emit(CanvasEvent::RequestNotePicker {
+                        world_pos: (center.x as f32, center.y as f32),
+                    });
+                }))
+                .child(icons::note_tool_icon(text_color))
+                .child(
+                    div()
+                        .absolute()
+                        .right(px(3.))
+                        .bottom(px(1.))
+                        .text_size(px(9.))
+                        .line_height(px(10.))
+                        .text_color(muted_color.alpha(0.75))
+                        .child("N"),
+                ),
+        );
+
+        // Eraser tool (E)
+        let eraser_active = self.tool == ActiveTool::Eraser;
+        bar = bar.child(
+            div()
+                .id("canvas-tool-Eraser")
+                .relative()
+                .w(px(34.))
+                .h(px(34.))
+                .rounded(RADIUS.control)
+                .flex()
+                .items_center()
+                .justify_center()
+                .cursor_pointer()
+                .when(eraser_active, |d| d.bg(sel_bg))
+                .when(!eraser_active, |d| d.hover(move |s| s.bg(hover_bg)))
+                .tooltip(|window, cx| {
+                    Tooltip::new(i18n_canvas::TOOL_ERASER.get()).build(window, cx)
+                })
+                .on_click(cx.listener(|pane, _, window, cx| {
+                    pane.set_tool(ActiveTool::Eraser, window, cx);
+                }))
+                .child(icons::tool_icon(
+                    ActiveTool::Eraser,
+                    if eraser_active { accent } else { text_color },
+                ))
+                .child(
+                    div()
+                        .absolute()
+                        .right(px(3.))
+                        .bottom(px(1.))
+                        .text_size(px(9.))
+                        .line_height(px(10.))
+                        .text_color(if eraser_active {
+                            accent.alpha(0.85)
+                        } else {
+                            muted_color.alpha(0.75)
+                        })
+                        .child("E"),
+                ),
+        );
+
+        // Right divider + More (⋮) with hover-expand secondary floating popover
+        let more_menu_item = |id: &'static str, icon_name: IconName, label: &'static str| {
+            div()
+                .id(id)
+                .px(SPACING.inset_compact)
+                .py(px(6.))
+                .rounded(RADIUS.chip)
+                .flex()
+                .items_center()
+                .gap(SPACING.inline)
+                .cursor_pointer()
+                .text_size(px(12.5))
+                .text_color(text_color)
+                .hover(move |s| s.bg(hover_bg))
+                .child(
+                    crate::ui::icon(icon_name)
+                        .size(px(13.5))
+                        .text_color(accent),
+                )
+                .child(label)
+        };
+
+        let more_wrapper = div()
+            .relative()
             .child(
                 div()
-                    .w(px(1.))
-                    .h(px(16.))
-                    .mx(px(3.))
-                    .bg(palette.divider()),
-            )
-            .child(
-                div()
-                    .id("canvas-tool-lock")
-                    .w(px(26.))
-                    .h(px(28.))
+                    .id("canvas-tool-more")
+                    .w(px(32.))
+                    .h(px(34.))
                     .rounded(RADIUS.control)
                     .flex()
                     .items_center()
                     .justify_center()
                     .cursor_pointer()
-                    .when(locked, |d| d.bg(sel_bg))
-                    .when(!locked, |d| d.hover(move |s| s.bg(hover_bg)))
+                    .when(more_open, |d| d.bg(sel_bg))
+                    .when(!more_open, |d| d.hover(move |s| s.bg(hover_bg)))
                     .tooltip(|window, cx| {
-                        Tooltip::new("锁定当前工具（绘制后不自动回退选择）").build(window, cx)
+                        Tooltip::new(i18n_canvas::TOOL_MORE.get()).build(window, cx)
                     })
+                    .on_hover(cx.listener(|pane, hovered: &bool, _, cx| {
+                        pane.set_more_trigger_hovered(*hovered, cx);
+                    }))
                     .on_click(cx.listener(|pane, _, _, cx| {
-                        pane.tool_locked = !pane.tool_locked;
+                        pane.more_menu_open = !pane.more_menu_open;
+                        pane.more_dismiss_task = None;
                         cx.notify();
                     }))
-                    .child(icons::lock_icon(locked, if locked { accent } else { muted_color })),
+                    .child(icons::more_dots_icon(if more_open {
+                        accent
+                    } else {
+                        text_color
+                    })),
             )
-            .child(
-                div()
-                    .w(px(1.))
-                    .h(px(16.))
-                    .mx(px(3.))
-                    .bg(palette.divider()),
-            )
-            // Insert note reference button
-            .child(
-                div()
-                    .id("canvas-insert-note")
-                    .h(px(28.))
-                    .px(SPACING.inline)
-                    .rounded(RADIUS.control)
-                    .flex()
-                    .items_center()
-                    .gap(SPACING.inline_tight)
-                    .cursor_pointer()
-                    .text_size(px(12.))
-                    .text_color(text_color)
-                    .hover(move |s| s.bg(hover_bg))
-                    .tooltip(|window, cx| {
-                        Tooltip::new("引用项目中的笔记或 PDF 到画布").build(window, cx)
-                    })
-                    .on_click(cx.listener(|pane, _, _, cx| {
-                        let center = pane.viewport_center_world();
-                        cx.emit(CanvasEvent::RequestNotePicker {
-                            world_pos: (center.x as f32, center.y as f32),
-                        });
-                    }))
-                    .child(
-                        crate::ui::icon(IconName::FileText)
-                            .size(px(13.5))
-                            .text_color(accent),
-                    )
-                    .child("引用笔记"),
-            )
-            // Insert image button
-            .child(
-                div()
-                    .id("canvas-insert-image")
-                    .w(px(28.))
-                    .h(px(28.))
-                    .rounded(RADIUS.control)
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .cursor_pointer()
-                    .text_color(text_color)
-                    .hover(move |s| s.bg(hover_bg))
-                    .tooltip(|window, cx| Tooltip::new("插入本地图片").build(window, cx))
-                    .on_click(cx.listener(|pane, _, window, cx| {
-                        pane.insert_image_dialog(window, cx);
-                    }))
-                    .child(crate::ui::icon(IconName::Image).size(px(14.))),
-            );
+            .when(more_open, |wrap| {
+                wrap.child(
+                    // Invisible top padding acts as a smooth hover bridge between ⋮ and the dropdown.
+                    div()
+                        .id("canvas-more-popover-bridge")
+                        .absolute()
+                        .top(px(32.))
+                        .right_0()
+                        .pt(px(8.))
+                        .on_hover(cx.listener(|pane, hovered: &bool, _, cx| {
+                            pane.set_more_popover_hovered(*hovered, cx);
+                        }))
+                        .child(
+                            Self::floating_shell(palette)
+                                .min_w(px(184.))
+                                .p(px(5.))
+                                .rounded(RADIUS.card)
+                                .flex()
+                                .flex_col()
+                                .gap(px(2.))
+                                .occlude()
+                                .child(
+                                    more_menu_item(
+                                        "canvas-more-image",
+                                        IconName::Image,
+                                        i18n_canvas::MORE_INSERT_IMAGE.get(),
+                                    )
+                                    .on_click(cx.listener(|pane, _, window, cx| {
+                                        pane.close_more_menu(cx);
+                                        pane.insert_image_dialog(window, cx);
+                                    })),
+                                )
+                                .child(
+                                    more_menu_item(
+                                        "canvas-more-link-card",
+                                        IconName::ExternalLink,
+                                        i18n_canvas::MORE_INSERT_LINK_CARD.get(),
+                                    )
+                                    .on_click(cx.listener(|pane, _, window, cx| {
+                                        let center = pane.viewport_center_world();
+                                        pane.open_create_link_card_dialog(center, window, cx);
+                                    })),
+                                )
+                                .child(
+                                    more_menu_item(
+                                        "canvas-more-note",
+                                        IconName::FileText,
+                                        i18n_canvas::MORE_INSERT_NOTE.get(),
+                                    )
+                                    .on_click(cx.listener(|pane, _, _, cx| {
+                                        pane.close_more_menu(cx);
+                                        let center = pane.viewport_center_world();
+                                        cx.emit(CanvasEvent::RequestNotePicker {
+                                            world_pos: (center.x as f32, center.y as f32),
+                                        });
+                                    })),
+                                ),
+                        ),
+                )
+            });
+
+        bar = bar
+            .child(div().w(px(1.)).h(px(20.)).mx(px(3.)).bg(palette.divider()))
+            .child(more_wrapper);
 
         div()
             .absolute()
@@ -187,7 +388,7 @@ impl CanvasPane {
             .into_any_element()
     }
 
-    /// Left contextual style panel (no texture setting), matching the confirmed style layout.
+    /// Left contextual style panel aligned with Image 3, with i18n section headers.
     pub(super) fn render_style_panel(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let text_tool = self.tool == ActiveTool::Text;
         let show = self.tool.is_drawing() || text_tool || !self.selection.is_empty();
@@ -196,24 +397,29 @@ impl CanvasPane {
         }
 
         let palette = active_palette();
+        let is_dark = palette.is_dark();
         let accent: Hsla = gpui_kit::rgb(palette.accent).into();
         let text_color: Hsla = gpui_kit::rgb(palette.text).into();
         let muted_color: Hsla = gpui_kit::rgb(palette.muted).into();
         let sel_bg: Hsla = gpui_kit::rgb(palette.selection).into();
         let hover_bg: Hsla = gpui_kit::rgb(palette.hover).into();
         let border_col: Hsla = palette.card_border().into();
-        let surface_bg: Hsla = palette.elevated_surface().into();
+        let subtle_btn_bg: Hsla = if is_dark {
+            gpui::rgba(0xffffff0c).into()
+        } else {
+            gpui::rgba(0x00000008).into()
+        };
 
         let only_text = !self.selection.is_empty()
             && self
                 .selection
                 .iter()
                 .all(|id| self.scene.get(*id).is_some_and(|e| e.is_text()));
-        let only_note_cards = !self.selection.is_empty()
+        let only_cards = !self.selection.is_empty()
             && self
                 .selection
                 .iter()
-                .all(|id| self.scene.get(*id).is_some_and(|e| e.is_note_card()));
+                .all(|id| self.scene.get(*id).is_some_and(|e| e.is_card()));
         let container_tool = self.tool.is_shape();
         let single_container = self.selection.len() == 1
             && self
@@ -236,6 +442,20 @@ impl CanvasPane {
                 .get(*id)
                 .is_some_and(|e| matches!(e.kind, ElementKind::Freedraw { .. }))
         });
+        let has_corner_target = matches!(
+            self.tool,
+            ActiveTool::Rectangle | ActiveTool::Diamond | ActiveTool::Line | ActiveTool::Arrow
+        ) || self.selection.iter().any(|id| {
+            self.scene.get(*id).is_some_and(|e| {
+                matches!(
+                    e.kind,
+                    ElementKind::Rectangle
+                        | ElementKind::Diamond
+                        | ElementKind::Line { .. }
+                        | ElementKind::Arrow { .. }
+                )
+            })
+        });
         let linear_only_sel = !self.selection.is_empty()
             && self.selection.iter().all(|id| {
                 self.scene.get(*id).is_some_and(|e| {
@@ -248,50 +468,56 @@ impl CanvasPane {
                 })
             });
 
-        let show_stroke_row = !only_note_cards;
+        let show_stroke_row = !only_cards;
         let show_bg_row = !text_tool
             && !only_text
             && !(linear_tool && self.selection.is_empty())
             && !linear_only_sel;
-        let show_fill_style_row = show_bg_row && !only_note_cards;
-        let show_stroke_width_and_rough = !text_tool && !only_text && !only_note_cards;
-        let show_line_options =
+        let show_fill_style_row = show_bg_row && !only_cards;
+        let show_stroke_props = !text_tool && !only_text && !only_cards;
+        let show_line_curve =
             matches!(self.tool, ActiveTool::Line | ActiveTool::Arrow) || has_line_or_arrow_sel;
         let show_brush_options = self.tool == ActiveTool::Pen || has_pen_sel;
 
+        let section_title = |label: &'static str| {
+            div()
+                .text_size(px(11.))
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(muted_color)
+                .child(label)
+        };
+
+        let icon_tile = |id: SharedString, active: bool| {
+            div()
+                .id(id)
+                .w(px(30.))
+                .h(px(28.))
+                .rounded(RADIUS.control)
+                .bg(if active { sel_bg } else { subtle_btn_bg })
+                .flex()
+                .items_center()
+                .justify_center()
+                .cursor_pointer()
+                .when(!active, |d| d.hover(move |s| s.bg(hover_bg)))
+        };
+
         let mut panel = Self::floating_shell(palette)
-            .p(SPACING.inset_compact)
+            .w(px(208.))
+            .p(px(12.))
             .rounded(RADIUS.card)
             .flex()
             .flex_col()
-            .gap(SPACING.stack_tight);
+            .gap(px(10.));
 
-        // Row 1: Stroke colors (no-stroke + 6 colors)
+        // 1. Stroke (5 presets + divider + active swatch toggle for extended colors & no-stroke)
         if show_stroke_row {
-            let mut row = div().flex().items_center().gap(px(4.));
-            if !only_text && !text_tool {
-                let active = self.style.stroke_none;
-                row = row.child(
-                    div()
-                        .id("style-stroke-none")
-                        .w(px(22.))
-                        .h(px(22.))
-                        .rounded(RADIUS.chip)
-                        .bg(palette.elevated_surface())
-                        .border_1()
-                        .border_color(if active { accent } else { border_col })
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .cursor_pointer()
-                        .tooltip(|w, cx| Tooltip::new("无描边").build(w, cx))
-                        .on_click(cx.listener(|pane, _, _, cx| {
-                            pane.apply_style_to_selection(|s| s.stroke_none = true, cx);
-                        }))
-                        .child(icons::no_fill_icon(muted_color)),
-                );
-            }
-            for &color in &STROKE_COLORS {
+            let presets = if is_dark {
+                &STROKE_COLORS_DARK
+            } else {
+                &STROKE_COLORS
+            };
+            let mut row = div().flex().items_center().gap(px(5.));
+            for &color in presets {
                 let active = !self.style.stroke_none && self.style.stroke == color;
                 row = row.child(
                     div()
@@ -315,12 +541,103 @@ impl CanvasPane {
                         })),
                 );
             }
-            panel = panel.child(row);
+
+            let cur_stroke_btn = div()
+                .id("style-stroke-current")
+                .w(px(24.))
+                .h(px(24.))
+                .rounded(RADIUS.chip)
+                .border_1()
+                .border_color(if self.stroke_palette_open {
+                    accent
+                } else {
+                    border_col
+                })
+                .flex()
+                .items_center()
+                .justify_center()
+                .cursor_pointer()
+                .tooltip(|w, cx| Tooltip::new(i18n_canvas::MORE_COLORS.get()).build(w, cx))
+                .on_click(cx.listener(|pane, _, _, cx| {
+                    pane.stroke_palette_open = !pane.stroke_palette_open;
+                    pane.bg_palette_open = false;
+                    cx.notify();
+                }));
+            let cur_stroke_btn = if self.style.stroke_none {
+                cur_stroke_btn
+                    .bg(palette.elevated_surface())
+                    .child(icons::no_fill_icon(muted_color))
+            } else {
+                cur_stroke_btn.bg(color_u32(self.style.stroke, 1.0))
+            };
+
+            row = row
+                .child(div().w(px(1.)).h(px(18.)).mx(px(2.)).bg(palette.divider()))
+                .child(cur_stroke_btn);
+
+            let mut section = div()
+                .flex()
+                .flex_col()
+                .gap(px(5.))
+                .child(section_title(i18n_canvas::SEC_STROKE.get()))
+                .child(row);
+
+            if self.stroke_palette_open {
+                let mut ext = div().flex().flex_wrap().items_center().gap(px(4.)).pt(px(2.));
+                if !only_text && !text_tool {
+                    let none_active = self.style.stroke_none;
+                    ext = ext.child(
+                        div()
+                            .id("style-stroke-none-ext")
+                            .w(px(20.))
+                            .h(px(20.))
+                            .rounded(RADIUS.chip)
+                            .bg(palette.elevated_surface())
+                            .border_1()
+                            .border_color(if none_active { accent } else { border_col })
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .cursor_pointer()
+                            .tooltip(|w, cx| Tooltip::new(i18n_canvas::STROKE_NONE.get()).build(w, cx))
+                            .on_click(cx.listener(|pane, _, _, cx| {
+                                pane.apply_style_to_selection(|s| s.stroke_none = true, cx);
+                            }))
+                            .child(icons::no_fill_icon(muted_color)),
+                    );
+                }
+                for &color in &EXTENDED_STROKE_COLORS {
+                    let active = !self.style.stroke_none && self.style.stroke == color;
+                    ext = ext.child(
+                        div()
+                            .id(SharedString::from(format!("style-stroke-ext-{color:06x}")))
+                            .w(px(20.))
+                            .h(px(20.))
+                            .rounded(RADIUS.chip)
+                            .bg(color_u32(color, 1.0))
+                            .border_1()
+                            .border_color(if active { accent } else { border_col })
+                            .when(active, |d| d.border_2())
+                            .cursor_pointer()
+                            .on_click(cx.listener(move |pane, _, _, cx| {
+                                pane.apply_style_to_selection(
+                                    |s| {
+                                        s.stroke_none = false;
+                                        s.stroke = color;
+                                    },
+                                    cx,
+                                );
+                            })),
+                    );
+                }
+                section = section.child(ext);
+            }
+            panel = panel.child(section);
         }
 
-        // Row 2: Fill colors (none + 4 pastel swatches)
+        // 2. Background (checkerboard transparent + 4 pastel presets + divider + active swatch)
         if show_bg_row {
-            let mut row = div().flex().items_center().gap(px(4.));
+            let mut row = div().flex().items_center().gap(px(5.));
             for (idx, &bg_opt) in BG_COLORS.iter().enumerate() {
                 let active = self.style.background == bg_opt;
                 let swatch = div()
@@ -328,6 +645,7 @@ impl CanvasPane {
                     .w(px(22.))
                     .h(px(22.))
                     .rounded(RADIUS.chip)
+                    .overflow_hidden()
                     .border_1()
                     .border_color(if active { accent } else { border_col })
                     .when(active, |d| d.border_2())
@@ -335,171 +653,126 @@ impl CanvasPane {
                     .items_center()
                     .justify_center()
                     .cursor_pointer()
+                    .when(bg_opt.is_none(), |d| {
+                        d.tooltip(|w, cx| {
+                            Tooltip::new(i18n_canvas::BG_TRANSPARENT.get()).build(w, cx)
+                        })
+                    })
                     .on_click(cx.listener(move |pane, _, _, cx| {
                         pane.apply_style_to_selection(|s| s.background = bg_opt, cx);
                     }));
                 let swatch = match bg_opt {
                     Some(c) => swatch.bg(color_u32(c, 1.0)),
-                    None => swatch
-                        .bg(palette.elevated_surface())
-                        .child(icons::no_fill_icon(muted_color)),
+                    None => swatch.child(icons::checkerboard_swatch(22.0, is_dark)),
                 };
                 row = row.child(swatch);
             }
-            panel = panel.child(row);
-        }
 
-        // Row 3: Fill styles (纹 / 密 / 实 / 彩 / 渐)
-        if show_fill_style_row {
-            let mut row = div().flex().items_center().gap(px(4.));
-            for &(fs, label) in &FILL_STYLES {
-                let active = self.style.fill_style == fs;
-                row = row.child(
-                    div()
-                        .id(SharedString::from(format!("style-fill-{fs:?}")))
-                        .w(px(28.))
-                        .h(px(26.))
-                        .rounded(RADIUS.control)
-                        .border_1()
-                        .border_color(if active { accent.alpha(0.35) } else { border_col })
-                        .bg(if active { sel_bg } else { surface_bg })
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .cursor_pointer()
-                        .text_size(px(12.))
-                        .text_color(if active { accent } else { text_color })
-                        .when(!active, |d| d.hover(move |s| s.bg(hover_bg)))
-                        .on_click(cx.listener(move |pane, _, _, cx| {
-                            pane.apply_style_to_selection(|s| apply_fill_style(s, fs), cx);
-                        }))
-                        .child(label),
-                );
-            }
-            panel = panel.child(row);
-        }
-
-        // Row 4: Font size (4 levels: S / M / L / XL)
-        if show_text_options {
-            let mut row = div().flex().items_center().gap(px(4.));
-            for (idx, &(world_sz, glyph_px)) in TEXT_SIZES.iter().enumerate() {
-                let active = (self.font_size - world_sz).abs() < 2.0;
-                row = row.child(
-                    div()
-                        .id(SharedString::from(format!("style-font-sz-{idx}")))
-                        .w(px(28.))
-                        .h(px(28.))
-                        .rounded(RADIUS.control)
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .cursor_pointer()
-                        .when(active, |d| d.bg(sel_bg))
-                        .when(!active, |d| d.hover(move |s| s.bg(hover_bg)))
-                        .text_size(px(glyph_px))
-                        .text_color(if active { accent } else { text_color })
-                        .on_click(cx.listener(move |pane, _, window, cx| {
-                            pane.set_font_size(world_sz, window, cx);
-                        }))
-                        .child("A"),
-                );
-            }
-            panel = panel.child(row);
-
-            // Row 5: Font family (Handwritten Excalifont+Xiaolai vs Regular System)
-            let is_hand = self.font_family == HANDWRITTEN_FONT;
-            let row = div()
+            let cur_bg_btn = div()
+                .id("style-bg-current")
+                .w(px(24.))
+                .h(px(24.))
+                .rounded(RADIUS.chip)
+                .overflow_hidden()
+                .border_1()
+                .border_color(if self.bg_palette_open {
+                    accent
+                } else {
+                    border_col
+                })
                 .flex()
                 .items_center()
-                .gap(px(4.))
-                .child(
-                    div()
-                        .id("style-font-hand")
-                        .w(px(32.))
-                        .h(px(28.))
-                        .rounded(RADIUS.control)
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .cursor_pointer()
-                        .when(is_hand, |d| d.bg(sel_bg))
-                        .when(!is_hand, |d| d.hover(move |s| s.bg(hover_bg)))
-                        .font_family(HANDWRITTEN_FONT)
-                        .text_size(px(14.))
-                        .text_color(if is_hand { accent } else { text_color })
-                        .tooltip(|w, cx| Tooltip::new("手写体 (Excalifont / 小赖)").build(w, cx))
-                        .on_click(cx.listener(|pane, _, window, cx| {
-                            pane.set_font_family(HANDWRITTEN_FONT, window, cx);
-                        }))
-                        .child("Aa"),
-                )
-                .child(
-                    div()
-                        .id("style-font-sys")
-                        .w(px(32.))
-                        .h(px(28.))
-                        .rounded(RADIUS.control)
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .cursor_pointer()
-                        .when(!is_hand, |d| d.bg(sel_bg))
-                        .when(is_hand, |d| d.hover(move |s| s.bg(hover_bg)))
-                        .text_size(px(14.))
-                        .text_color(if !is_hand { accent } else { text_color })
-                        .tooltip(|w, cx| Tooltip::new("常规无衬线体").build(w, cx))
-                        .on_click(cx.listener(|pane, _, window, cx| {
-                            pane.set_font_family(SYSTEM_FONT, window, cx);
-                        }))
-                        .child("Aa"),
-                );
-            panel = panel.child(row);
+                .justify_center()
+                .cursor_pointer()
+                .tooltip(|w, cx| Tooltip::new(i18n_canvas::MORE_COLORS.get()).build(w, cx))
+                .on_click(cx.listener(|pane, _, _, cx| {
+                    pane.bg_palette_open = !pane.bg_palette_open;
+                    pane.stroke_palette_open = false;
+                    cx.notify();
+                }));
+            let cur_bg_btn = match self.style.background {
+                Some(c) => cur_bg_btn.bg(color_u32(c, 1.0)),
+                None => cur_bg_btn.child(icons::checkerboard_swatch(24.0, is_dark)),
+            };
 
-            // Row 6: Text alignment (Left / Center / Right)
-            let mut align_row = div().flex().items_center().gap(px(4.));
-            for (idx, align) in [TextAlign::Left, TextAlign::Center, TextAlign::Right]
-                .into_iter()
-                .enumerate()
-            {
-                let active = self.text_align == align;
-                align_row = align_row.child(
-                    div()
-                        .id(SharedString::from(format!("style-align-{idx}")))
-                        .w(px(28.))
-                        .h(px(28.))
-                        .rounded(RADIUS.control)
-                        .flex()
-                        .items_center()
-                        .justify_center()
+            row = row
+                .child(div().w(px(1.)).h(px(18.)).mx(px(2.)).bg(palette.divider()))
+                .child(cur_bg_btn);
+
+            let mut section = div()
+                .flex()
+                .flex_col()
+                .gap(px(5.))
+                .child(section_title(i18n_canvas::SEC_BACKGROUND.get()))
+                .child(row);
+
+            if self.bg_palette_open {
+                let mut ext = div().flex().flex_wrap().items_center().gap(px(4.)).pt(px(2.));
+                for (idx, &bg_opt) in EXTENDED_BG_COLORS.iter().enumerate() {
+                    let active = self.style.background == bg_opt;
+                    let sw = div()
+                        .id(SharedString::from(format!("style-bg-ext-{idx}")))
+                        .w(px(20.))
+                        .h(px(20.))
+                        .rounded(RADIUS.chip)
+                        .overflow_hidden()
+                        .border_1()
+                        .border_color(if active { accent } else { border_col })
+                        .when(active, |d| d.border_2())
                         .cursor_pointer()
-                        .when(active, |d| d.bg(sel_bg))
-                        .when(!active, |d| d.hover(move |s| s.bg(hover_bg)))
-                        .on_click(cx.listener(move |pane, _, window, cx| {
-                            pane.set_text_align(align, window, cx);
-                        }))
-                        .child(icons::align_icon(idx, if active { accent } else { text_color })),
-                );
+                        .on_click(cx.listener(move |pane, _, _, cx| {
+                            pane.apply_style_to_selection(|s| s.background = bg_opt, cx);
+                        }));
+                    let sw = match bg_opt {
+                        Some(c) => sw.bg(color_u32(c, 1.0)),
+                        None => sw.child(icons::checkerboard_swatch(20.0, is_dark)),
+                    };
+                    ext = ext.child(sw);
+                }
+                section = section.child(ext);
             }
-            panel = panel.child(align_row);
+            panel = panel.child(section);
         }
 
-        // Row 7: Stroke width (3 levels) + Row 8: Roughness (3 levels)
-        if show_stroke_width_and_rough {
-            let mut w_row = div().flex().items_center().gap(px(4.));
+        // 3. Fill (3 Excalidraw icons: Hachure 条纹 / CrossHatch 网格 / Solid 实心)
+        if show_fill_style_row {
+            let mut row = div().flex().items_center().gap(px(6.));
+            for &fs in &FILL_STYLES {
+                let active = self.style.fill_style == fs;
+                let tip = match fs {
+                    FillStyle::Hachure => i18n_canvas::FILL_HACHURE.get(),
+                    FillStyle::CrossHatch => i18n_canvas::FILL_CROSSHATCH.get(),
+                    FillStyle::Solid => i18n_canvas::FILL_SOLID.get(),
+                };
+                row = row.child(
+                    icon_tile(SharedString::from(format!("style-fill-{fs:?}")), active)
+                        .tooltip(move |w, cx| Tooltip::new(tip).build(w, cx))
+                        .on_click(cx.listener(move |pane, _, _, cx| {
+                            pane.apply_style_to_selection(|s| s.fill_style = fs, cx);
+                        }))
+                        .child(icons::fill_style_icon(
+                            fs,
+                            if active { accent } else { text_color },
+                        )),
+                );
+            }
+            panel = panel.child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(5.))
+                    .child(section_title(i18n_canvas::SEC_FILL.get()))
+                    .child(row),
+            );
+        }
+
+        // 4. Stroke width + 5. Stroke style (Solid / Dashed / Dotted) + 6. Sloppiness
+        if show_stroke_props {
+            let mut w_row = div().flex().items_center().gap(px(6.));
             for (idx, &(sw, bar_px)) in STROKE_WIDTHS.iter().enumerate() {
                 let active = (self.style.stroke_width - sw).abs() < 0.3;
                 w_row = w_row.child(
-                    div()
-                        .id(SharedString::from(format!("style-width-{idx}")))
-                        .w(px(28.))
-                        .h(px(28.))
-                        .rounded(RADIUS.control)
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .cursor_pointer()
-                        .when(active, |d| d.bg(sel_bg))
-                        .when(!active, |d| d.hover(move |s| s.bg(hover_bg)))
+                    icon_tile(SharedString::from(format!("style-width-{idx}")), active)
                         .on_click(cx.listener(move |pane, _, _, cx| {
                             pane.apply_style_to_selection(|s| s.stroke_width = sw, cx);
                         }))
@@ -509,28 +782,91 @@ impl CanvasPane {
                         )),
                 );
             }
-            panel = panel.child(w_row);
+            panel = panel.child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(5.))
+                    .child(section_title(i18n_canvas::SEC_STROKE_WIDTH.get()))
+                    .child(w_row),
+            );
 
-            let mut r_row = div().flex().items_center().gap(px(4.));
+            let mut ss_row = div().flex().items_center().gap(px(6.));
+            for &ss in &STROKE_STYLES {
+                let active = self.style.stroke_style == ss;
+                let tip = match ss {
+                    StrokeStyle::Solid => i18n_canvas::STYLE_SOLID.get(),
+                    StrokeStyle::Dashed => i18n_canvas::STYLE_DASHED.get(),
+                    StrokeStyle::Dotted => i18n_canvas::STYLE_DOTTED.get(),
+                };
+                ss_row = ss_row.child(
+                    icon_tile(SharedString::from(format!("style-stroke-s-{ss:?}")), active)
+                        .tooltip(move |w, cx| Tooltip::new(tip).build(w, cx))
+                        .on_click(cx.listener(move |pane, _, _, cx| {
+                            pane.apply_style_to_selection(|s| s.stroke_style = ss, cx);
+                        }))
+                        .child(icons::stroke_style_icon(
+                            ss,
+                            if active { accent } else { text_color },
+                        )),
+                );
+            }
+            if show_line_curve {
+                let is_curved = self.style.line_type == LineType::Curved;
+                ss_row = ss_row
+                    .child(div().w(px(1.)).h(px(16.)).bg(palette.divider()))
+                    .child(
+                        icon_tile("style-line-straight".into(), !is_curved)
+                            .tooltip(|w, cx| {
+                                Tooltip::new(i18n_canvas::LINE_STRAIGHT.get()).build(w, cx)
+                            })
+                            .on_click(cx.listener(|pane, _, _, cx| {
+                                pane.apply_style_to_selection(
+                                    |s| s.line_type = LineType::Straight,
+                                    cx,
+                                );
+                            }))
+                            .child(icons::line_type_icon(
+                                false,
+                                if !is_curved { accent } else { text_color },
+                            )),
+                    )
+                    .child(
+                        icon_tile("style-line-curved".into(), is_curved)
+                            .tooltip(|w, cx| {
+                                Tooltip::new(i18n_canvas::LINE_CURVED.get()).build(w, cx)
+                            })
+                            .on_click(cx.listener(|pane, _, _, cx| {
+                                pane.apply_style_to_selection(
+                                    |s| s.line_type = LineType::Curved,
+                                    cx,
+                                );
+                            }))
+                            .child(icons::line_type_icon(
+                                true,
+                                if is_curved { accent } else { text_color },
+                            )),
+                    );
+            }
+            panel = panel.child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(5.))
+                    .child(section_title(i18n_canvas::SEC_STROKE_STYLE.get()))
+                    .child(ss_row),
+            );
+
+            let mut r_row = div().flex().items_center().gap(px(6.));
             for (idx, &rough) in ROUGHNESS_LEVELS.iter().enumerate() {
                 let active = (self.style.roughness - rough).abs() < 0.25;
                 let tip = match idx {
-                    0 => "干净直线",
-                    1 => "轻度手绘",
-                    _ => "重度手绘",
+                    0 => i18n_canvas::ROUGH_CLEAN.get(),
+                    1 => i18n_canvas::ROUGH_ARTIST.get(),
+                    _ => i18n_canvas::ROUGH_CARTOONIST.get(),
                 };
                 r_row = r_row.child(
-                    div()
-                        .id(SharedString::from(format!("style-rough-{idx}")))
-                        .w(px(28.))
-                        .h(px(28.))
-                        .rounded(RADIUS.control)
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .cursor_pointer()
-                        .when(active, |d| d.bg(sel_bg))
-                        .when(!active, |d| d.hover(move |s| s.bg(hover_bg)))
+                    icon_tile(SharedString::from(format!("style-rough-{idx}")), active)
                         .tooltip(move |w, cx| Tooltip::new(tip).build(w, cx))
                         .on_click(cx.listener(move |pane, _, _, cx| {
                             pane.apply_style_to_selection(|s| s.roughness = rough, cx);
@@ -541,127 +877,156 @@ impl CanvasPane {
                         )),
                 );
             }
-            panel = panel.child(r_row);
+            panel = panel.child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(5.))
+                    .child(section_title(i18n_canvas::SEC_SLOPPINESS.get()))
+                    .child(r_row),
+            );
         }
 
-        // Contextual row: Line / Arrow stroke style (solid/dashed) & line type (straight/curved)
-        if show_line_options {
-            let is_dashed = self.style.stroke_style == StrokeStyle::Dashed;
-            let is_curved = self.style.line_type == LineType::Curved;
-            let row = div()
-                .flex()
-                .items_center()
-                .gap(px(4.))
-                .child(
-                    div()
-                        .id("style-line-solid")
-                        .w(px(28.))
-                        .h(px(26.))
-                        .rounded(RADIUS.control)
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .cursor_pointer()
-                        .when(!is_dashed, |d| d.bg(sel_bg))
-                        .when(is_dashed, |d| d.hover(move |s| s.bg(hover_bg)))
-                        .tooltip(|w, cx| Tooltip::new("实线").build(w, cx))
-                        .on_click(cx.listener(|pane, _, _, cx| {
-                            pane.apply_style_to_selection(|s| s.stroke_style = StrokeStyle::Solid, cx);
+        // 7. Edges (Sharp / Rounded) matching Image 2 & Image 3
+        if has_corner_target && !only_cards {
+            let mut e_row = div().flex().items_center().gap(px(6.));
+            for &cs in &CORNER_STYLES {
+                let active = self.style.corner_style == cs;
+                let tip = match cs {
+                    CornerStyle::Sharp => i18n_canvas::EDGE_SHARP.get(),
+                    CornerStyle::Rounded => i18n_canvas::EDGE_ROUNDED.get(),
+                };
+                e_row = e_row.child(
+                    icon_tile(SharedString::from(format!("style-edge-{cs:?}")), active)
+                        .tooltip(move |w, cx| Tooltip::new(tip).build(w, cx))
+                        .on_click(cx.listener(move |pane, _, _, cx| {
+                            pane.apply_style_to_selection(|s| s.corner_style = cs, cx);
                         }))
-                        .child(icons::stroke_style_icon(
-                            false,
-                            if !is_dashed { accent } else { text_color },
-                        )),
-                )
-                .child(
-                    div()
-                        .id("style-line-dashed")
-                        .w(px(28.))
-                        .h(px(26.))
-                        .rounded(RADIUS.control)
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .cursor_pointer()
-                        .when(is_dashed, |d| d.bg(sel_bg))
-                        .when(!is_dashed, |d| d.hover(move |s| s.bg(hover_bg)))
-                        .tooltip(|w, cx| Tooltip::new("虚线").build(w, cx))
-                        .on_click(cx.listener(|pane, _, _, cx| {
-                            pane.apply_style_to_selection(|s| s.stroke_style = StrokeStyle::Dashed, cx);
-                        }))
-                        .child(icons::stroke_style_icon(
-                            true,
-                            if is_dashed { accent } else { text_color },
-                        )),
-                )
-                .child(div().w(px(1.)).h(px(14.)).mx(px(1.)).bg(palette.divider()))
-                .child(
-                    div()
-                        .id("style-line-straight")
-                        .w(px(28.))
-                        .h(px(26.))
-                        .rounded(RADIUS.control)
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .cursor_pointer()
-                        .when(!is_curved, |d| d.bg(sel_bg))
-                        .when(is_curved, |d| d.hover(move |s| s.bg(hover_bg)))
-                        .tooltip(|w, cx| Tooltip::new("折线").build(w, cx))
-                        .on_click(cx.listener(|pane, _, _, cx| {
-                            pane.apply_style_to_selection(|s| s.line_type = LineType::Straight, cx);
-                        }))
-                        .child(icons::line_type_icon(
-                            false,
-                            if !is_curved { accent } else { text_color },
-                        )),
-                )
-                .child(
-                    div()
-                        .id("style-line-curved")
-                        .w(px(28.))
-                        .h(px(26.))
-                        .rounded(RADIUS.control)
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .cursor_pointer()
-                        .when(is_curved, |d| d.bg(sel_bg))
-                        .when(!is_curved, |d| d.hover(move |s| s.bg(hover_bg)))
-                        .tooltip(|w, cx| Tooltip::new("平滑曲线").build(w, cx))
-                        .on_click(cx.listener(|pane, _, _, cx| {
-                            pane.apply_style_to_selection(|s| s.line_type = LineType::Curved, cx);
-                        }))
-                        .child(icons::line_type_icon(
-                            true,
-                            if is_curved { accent } else { text_color },
+                        .child(icons::corner_style_icon(
+                            cs,
+                            if active { accent } else { text_color },
                         )),
                 );
-            panel = panel.child(row);
+            }
+            panel = panel.child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(5.))
+                    .child(section_title(i18n_canvas::SEC_EDGES.get()))
+                    .child(e_row),
+            );
         }
 
-        // Contextual row: Pen brush variants (钢笔 / 铅笔 / 飞白)
+        // 8. Text properties (Font size / Font family / Alignment) when relevant
+        if show_text_options {
+            let mut sz_row = div().flex().items_center().gap(px(5.));
+            for (idx, &(world_sz, glyph_px)) in TEXT_SIZES.iter().enumerate() {
+                let active = (self.font_size - world_sz).abs() < 2.0;
+                sz_row = sz_row.child(
+                    icon_tile(SharedString::from(format!("style-font-sz-{idx}")), active)
+                        .text_size(px(glyph_px))
+                        .text_color(if active { accent } else { text_color })
+                        .on_click(cx.listener(move |pane, _, window, cx| {
+                            pane.set_font_size(world_sz, window, cx);
+                        }))
+                        .child("A"),
+                );
+            }
+            let is_hand = self.font_family == HANDWRITTEN_FONT;
+            let fam_row = div()
+                .flex()
+                .items_center()
+                .gap(px(5.))
+                .child(
+                    icon_tile("style-font-hand".into(), is_hand)
+                        .w(px(34.))
+                        .font_family(HANDWRITTEN_FONT)
+                        .text_size(px(13.5))
+                        .text_color(if is_hand { accent } else { text_color })
+                        .tooltip(|w, cx| Tooltip::new(i18n_canvas::FONT_HAND.get()).build(w, cx))
+                        .on_click(cx.listener(|pane, _, window, cx| {
+                            pane.set_font_family(HANDWRITTEN_FONT, window, cx);
+                        }))
+                        .child("Aa"),
+                )
+                .child(
+                    icon_tile("style-font-sys".into(), !is_hand)
+                        .w(px(34.))
+                        .text_size(px(13.5))
+                        .text_color(if !is_hand { accent } else { text_color })
+                        .tooltip(|w, cx| Tooltip::new(i18n_canvas::FONT_UI.get()).build(w, cx))
+                        .on_click(cx.listener(|pane, _, window, cx| {
+                            pane.set_font_family(SYSTEM_FONT, window, cx);
+                        }))
+                        .child("Aa"),
+                );
+            let mut align_row = div().flex().items_center().gap(px(5.));
+            for (idx, align) in [TextAlign::Left, TextAlign::Center, TextAlign::Right]
+                .into_iter()
+                .enumerate()
+            {
+                let active = self.text_align == align;
+                align_row = align_row.child(
+                    icon_tile(SharedString::from(format!("style-align-{idx}")), active)
+                        .on_click(cx.listener(move |pane, _, window, cx| {
+                            pane.set_text_align(align, window, cx);
+                        }))
+                        .child(icons::align_icon(
+                            idx,
+                            if active { accent } else { text_color },
+                        )),
+                );
+            }
+            panel = panel
+                .child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap(px(5.))
+                        .child(section_title(i18n_canvas::SEC_FONT_SIZE.get()))
+                        .child(sz_row),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap(px(5.))
+                        .child(section_title(i18n_canvas::SEC_FONT_FAMILY.get()))
+                        .child(fam_row),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap(px(5.))
+                        .child(section_title(i18n_canvas::SEC_TEXT_ALIGN.get()))
+                        .child(align_row),
+                );
+        }
+
+        // Pen brush variants
         if show_brush_options {
-            let mut row = div().flex().items_center().gap(px(4.));
+            let mut b_row = div().flex().items_center().gap(px(5.));
             for (label, brush_opt) in [
-                ("钢笔", None),
-                ("铅笔", Some(Brush::Pencil)),
-                ("飞白", Some(Brush::DryBrush)),
+                (i18n_canvas::BRUSH_INK.get(), None),
+                (i18n_canvas::BRUSH_PENCIL.get(), Some(Brush::Pencil)),
+                (i18n_canvas::BRUSH_DRY.get(), Some(Brush::DryBrush)),
             ] {
                 let active = self.style.brush == brush_opt;
-                row = row.child(
+                b_row = b_row.child(
                     div()
-                        .id(SharedString::from(format!("style-brush-{label}")))
-                        .px(SPACING.inset_compact)
-                        .h(px(24.))
+                        .id(SharedString::from(format!("style-brush-{brush_opt:?}")))
+                        .px(px(8.))
+                        .h(px(26.))
                         .rounded(RADIUS.control)
+                        .bg(if active { sel_bg } else { subtle_btn_bg })
                         .flex()
                         .items_center()
                         .justify_center()
                         .cursor_pointer()
                         .text_size(px(11.5))
                         .text_color(if active { accent } else { text_color })
-                        .when(active, |d| d.bg(sel_bg))
                         .when(!active, |d| d.hover(move |s| s.bg(hover_bg)))
                         .on_click(cx.listener(move |pane, _, _, cx| {
                             pane.apply_style_to_selection(|s| s.brush = brush_opt, cx);
@@ -669,55 +1034,282 @@ impl CanvasPane {
                         .child(label),
                 );
             }
-            panel = panel.child(row);
+            panel = panel.child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(5.))
+                    .child(section_title(i18n_canvas::SEC_BRUSH.get()))
+                    .child(b_row),
+            );
         }
 
-        // Contextual row: Z-order layer controls when elements are selected
+        // 9. Opacity slider (0 - 100) matching Image 3
+        {
+            let pct = (self.style.opacity.clamp(0.0, 1.0) * 100.0).round() as u32;
+            let frac = (pct as f32 / 100.0).clamp(0.0, 1.0);
+            let track_cell = self.opacity_track_bounds.clone();
+            let track_bg: Hsla = if is_dark {
+                gpui::rgba(0xffffff22).into()
+            } else {
+                gpui::rgba(0x00000018).into()
+            };
+            let fill_col = accent.alpha(0.55);
+            let thumb_col: Hsla = if is_dark {
+                gpui::rgba(0xedededff).into()
+            } else {
+                gpui::rgba(0x2c2c2cff).into()
+            };
+
+            let slider = div()
+                .id("style-opacity-slider")
+                .relative()
+                .w_full()
+                .h(px(18.))
+                .cursor_pointer()
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(|pane, event: &gpui::MouseDownEvent, _, cx| {
+                        pane.begin_opacity_drag(event.position, cx);
+                        cx.stop_propagation();
+                    }),
+                )
+                .child(
+                    canvas(
+                        move |bounds, _, _| {
+                            track_cell.set(bounds);
+                        },
+                        move |bounds, _, window, _| {
+                            let h = px(4.0);
+                            let cy = bounds.origin.y + bounds.size.height * 0.5;
+                            let track_rect = Bounds {
+                                origin: gpui::point(bounds.origin.x, cy - h * 0.5),
+                                size: gpui::size(bounds.size.width, h),
+                            };
+                            window.paint_quad(gpui::quad(
+                                track_rect,
+                                px(2.0),
+                                track_bg,
+                                px(0.0),
+                                track_bg,
+                                gpui::BorderStyle::Solid,
+                            ));
+                            let fill_w = bounds.size.width * frac;
+                            if fill_w > px(0.5) {
+                                window.paint_quad(gpui::quad(
+                                    Bounds {
+                                        origin: track_rect.origin,
+                                        size: gpui::size(fill_w, h),
+                                    },
+                                    px(2.0),
+                                    fill_col,
+                                    px(0.0),
+                                    fill_col,
+                                    gpui::BorderStyle::Solid,
+                                ));
+                            }
+                            let r = px(6.5);
+                            let tx = bounds.origin.x + fill_w;
+                            window.paint_quad(gpui::quad(
+                                Bounds {
+                                    origin: gpui::point(tx - r, cy - r),
+                                    size: gpui::size(r * 2.0, r * 2.0),
+                                },
+                                r,
+                                thumb_col,
+                                px(0.0),
+                                thumb_col,
+                                gpui::BorderStyle::Solid,
+                            ));
+                        },
+                    )
+                    .size_full(),
+                );
+
+            panel = panel.child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(4.))
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .child(section_title(i18n_canvas::SEC_OPACITY.get()))
+                            .child(
+                                div()
+                                    .text_size(px(11.))
+                                    .text_color(muted_color)
+                                    .child(format!("{pct}")),
+                            ),
+                    )
+                    .child(slider)
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .text_size(px(10.5))
+                            .text_color(muted_color)
+                            .child("0")
+                            .child("100"),
+                    ),
+            );
+        }
+
+        // 10. Layers + 11. Actions (when selection is non-empty, matching Image 3)
         if !self.selection.is_empty() {
             let can_up = self.scene.can_forward(&self.selection);
             let can_down = self.scene.can_backward(&self.selection);
-            let layer_btn = |id: &'static str, label: &'static str, enabled: bool| {
+            let layer_btn = |id: &'static str, kind: usize, tip: &'static str, enabled: bool| {
+                let col = if enabled {
+                    text_color
+                } else {
+                    muted_color.alpha(0.38)
+                };
                 div()
                     .id(id)
-                    .px(px(6.))
-                    .h(px(24.))
-                    .rounded(RADIUS.chip)
+                    .w(px(30.))
+                    .h(px(28.))
+                    .rounded(RADIUS.control)
+                    .bg(subtle_btn_bg)
                     .flex()
                     .items_center()
                     .justify_center()
-                    .text_size(px(11.))
-                    .text_color(if enabled { text_color } else { muted_color.alpha(0.45) })
+                    .tooltip(move |w, cx| Tooltip::new(tip).build(w, cx))
                     .when(enabled, |d| d.cursor_pointer().hover(move |s| s.bg(hover_bg)))
-                    .child(label)
+                    .child(icons::layer_icon(kind, col))
             };
-            panel = panel
-                .child(div().w_full().h(px(1.)).bg(palette.divider()))
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap(px(2.))
-                        .child(layer_btn("layer-front", "置顶", can_up).when(can_up, |d| {
-                            d.on_click(cx.listener(|pane, _, _, cx| pane.move_selection_to_front(cx)))
-                        }))
-                        .child(layer_btn("layer-up", "上移", can_up).when(can_up, |d| {
-                            d.on_click(cx.listener(|pane, _, _, cx| pane.bring_selection_forward(cx)))
-                        }))
-                        .child(layer_btn("layer-down", "下移", can_down).when(can_down, |d| {
-                            d.on_click(cx.listener(|pane, _, _, cx| pane.send_selection_backward(cx)))
-                        }))
-                        .child(layer_btn("layer-back", "置底", can_down).when(can_down, |d| {
-                            d.on_click(cx.listener(|pane, _, _, cx| pane.send_selection_to_back(cx)))
-                        })),
-                );
+
+            panel = panel.child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(5.))
+                    .child(section_title(i18n_canvas::SEC_LAYERS.get()))
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(6.))
+                            .child(
+                                layer_btn("layer-back", 0, i18n_canvas::LAYER_BACK.get(), can_down)
+                                    .when(can_down, |d| {
+                                        d.on_click(cx.listener(|pane, _, _, cx| {
+                                            pane.send_selection_to_back(cx);
+                                        }))
+                                    }),
+                            )
+                            .child(
+                                layer_btn(
+                                    "layer-down",
+                                    1,
+                                    i18n_canvas::LAYER_BACKWARD.get(),
+                                    can_down,
+                                )
+                                .when(can_down, |d| {
+                                    d.on_click(cx.listener(|pane, _, _, cx| {
+                                        pane.send_selection_backward(cx);
+                                    }))
+                                }),
+                            )
+                            .child(
+                                layer_btn(
+                                    "layer-up",
+                                    2,
+                                    i18n_canvas::LAYER_FORWARD.get(),
+                                    can_up,
+                                )
+                                .when(can_up, |d| {
+                                    d.on_click(cx.listener(|pane, _, _, cx| {
+                                        pane.bring_selection_forward(cx);
+                                    }))
+                                }),
+                            )
+                            .child(
+                                layer_btn("layer-front", 3, i18n_canvas::LAYER_FRONT.get(), can_up)
+                                    .when(can_up, |d| {
+                                        d.on_click(cx.listener(|pane, _, _, cx| {
+                                            pane.move_selection_to_front(cx);
+                                        }))
+                                    }),
+                            ),
+                    ),
+            );
+
+            // Actions: Duplicate, Delete, Attach Link (matching Image 3)
+            let single_id = (self.selection.len() == 1).then(|| self.selection[0]);
+            let has_link = single_id
+                .and_then(|id| self.scene.get(id))
+                .is_some_and(|e| e.link.is_some());
+
+            panel = panel.child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(5.))
+                    .child(section_title(i18n_canvas::SEC_ACTIONS.get()))
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(6.))
+                            .child(
+                                icon_tile("action-duplicate".into(), false)
+                                    .tooltip(|w, cx| {
+                                        Tooltip::new(i18n_canvas::ACTION_DUPLICATE.get())
+                                            .build(w, cx)
+                                    })
+                                    .on_click(cx.listener(|pane, _, _, cx| {
+                                        pane.duplicate_selection(cx);
+                                    }))
+                                    .child(icons::action_icon(0, text_color)),
+                            )
+                            .child(
+                                icon_tile("action-delete".into(), false)
+                                    .tooltip(|w, cx| {
+                                        Tooltip::new(i18n_canvas::ACTION_DELETE.get()).build(w, cx)
+                                    })
+                                    .on_click(cx.listener(|pane, _, _, cx| {
+                                        pane.delete_selection(cx);
+                                    }))
+                                    .child(icons::action_icon(1, text_color)),
+                            )
+                            .when_some(single_id, |row, eid| {
+                                row.child(
+                                    icon_tile("action-link".into(), has_link)
+                                        .tooltip(|w, cx| {
+                                            Tooltip::new(i18n_canvas::ACTION_LINK.get())
+                                                .build(w, cx)
+                                        })
+                                        .on_click(cx.listener(move |pane, _, window, cx| {
+                                            pane.open_attach_link_dialog(eid, window, cx);
+                                        }))
+                                        .child(icons::action_icon(
+                                            2,
+                                            if has_link { accent } else { text_color },
+                                        )),
+                                )
+                            }),
+                    ),
+            );
         }
+
+        let max_h = (f32::from(self.viewport_bounds.get().size.height) - 84.0).max(220.0);
 
         Some(
             div()
                 .absolute()
                 .left(SPACING.inset)
-                .top(px(60.))
-                .child(panel)
+                .top(px(62.))
+                .child(
+                    div()
+                        .id("canvas-style-panel-scroll")
+                        .max_h(px(max_h))
+                        .overflow_y_scroll()
+                        .child(panel),
+                )
                 .into_any_element(),
         )
     }
@@ -750,7 +1342,7 @@ impl CanvasPane {
                     .cursor_pointer()
                     .text_color(text_color)
                     .hover(move |s| s.bg(hover_bg))
-                    .tooltip(|w, cx| Tooltip::new("缩小 (Ctrl+-)").build(w, cx))
+                    .tooltip(|w, cx| Tooltip::new(i18n_canvas::ZOOM_OUT.get()).build(w, cx))
                     .on_click(cx.listener(|pane, _, _, cx| pane.zoom_step(1.0 / 1.15, cx)))
                     .child(crate::ui::icon(IconName::Minus).size(px(12.5))),
             )
@@ -768,7 +1360,7 @@ impl CanvasPane {
                     .text_size(px(11.5))
                     .text_color(text_color)
                     .hover(move |s| s.bg(hover_bg))
-                    .tooltip(|w, cx| Tooltip::new("适应全部内容 (Ctrl+0)").build(w, cx))
+                    .tooltip(|w, cx| Tooltip::new(i18n_canvas::ZOOM_FIT.get()).build(w, cx))
                     .on_click(cx.listener(|pane, _, _, cx| pane.fit_view(cx)))
                     .child(format!("{percent}%")),
             )
@@ -784,17 +1376,11 @@ impl CanvasPane {
                     .cursor_pointer()
                     .text_color(text_color)
                     .hover(move |s| s.bg(hover_bg))
-                    .tooltip(|w, cx| Tooltip::new("放大 (Ctrl+=)").build(w, cx))
+                    .tooltip(|w, cx| Tooltip::new(i18n_canvas::ZOOM_IN.get()).build(w, cx))
                     .on_click(cx.listener(|pane, _, _, cx| pane.zoom_step(1.15, cx)))
                     .child(crate::ui::icon(IconName::Plus).size(px(12.5))),
             )
-            .child(
-                div()
-                    .w(px(1.))
-                    .h(px(14.))
-                    .mx(px(2.))
-                    .bg(palette.divider()),
-            )
+            .child(div().w(px(1.)).h(px(14.)).mx(px(2.)).bg(palette.divider()))
             .child(
                 div()
                     .id("canvas-zoom-100")
@@ -815,7 +1401,7 @@ impl CanvasPane {
                             .hover(move |s| s.bg(hover_bg))
                             .on_click(cx.listener(|pane, _, _, cx| pane.reset_zoom_100(cx)))
                     })
-                    .tooltip(|w, cx| Tooltip::new("复位 100%").build(w, cx))
+                    .tooltip(|w, cx| Tooltip::new(i18n_canvas::ZOOM_100.get()).build(w, cx))
                     .child("100%"),
             );
 

@@ -1,9 +1,12 @@
-//! Hover preview popover for NoteCard elements with full Markdown + LaTeX rendering.
+//! Hover preview popovers triggered strictly from the top-right action icon on:
+//! - `NoteCard` (rich Markdown + LaTeX excerpt popover, or compact document pill)
+//! - `LinkCard` & `ElementLink::External` (Excalidraw-style high-contrast dark URL pill)
+//! - `ElementLink::Document` (excerpt preview or compact document pill)
 
 use std::path::Path;
 use std::time::Duration;
 
-use folio_canvas::{ElementId, ElementKind, KnowledgeAnchor, WPoint};
+use folio_canvas::{ElementId, ElementKind, ElementLink, KnowledgeAnchor, WPoint};
 use gpui::{Hsla, MouseButton, ScrollEvent, linear_color_stop, linear_gradient, point};
 use gpui_kit::{
     assets::IconName,
@@ -12,6 +15,7 @@ use gpui_kit::{
     *,
 };
 
+use crate::i18n::canvas as i18n_canvas;
 use crate::theme::palette as active_palette;
 use crate::ui::{RADIUS, SPACING};
 
@@ -160,17 +164,46 @@ impl CanvasPane {
             let state = self.excerpt_preview.as_ref()?;
             (state.element_id, state.copied, state.scroll.clone())
         };
-        let el = self.scene.get(element_id)?;
-        let ElementKind::NoteCard { anchor, note, file } = &el.kind else {
-            return None;
+        let el = self.scene.get(element_id)?.clone();
+
+        // 1. External URL pill (LinkCard or ElementLink::External) -> Excalidraw-style dark tooltip (Image 6).
+        let external_url = match &el.kind {
+            ElementKind::LinkCard { url, .. } => Some(url.clone()),
+            _ => el
+                .link
+                .as_ref()
+                .and_then(|l| l.external_url())
+                .map(str::to_owned),
         };
-        let excerpt = anchor.excerpt_text()?;
+        if let Some(url) = external_url {
+            return Some(self.render_external_url_pill(&el, url, sample, cx));
+        }
+
+        // 2. Document anchor (NoteCard or ElementLink::Document).
+        let (anchor, note, file) = match &el.kind {
+            ElementKind::NoteCard { anchor, note, file } => {
+                (anchor.clone(), note.clone(), file.clone())
+            }
+            _ => match &el.link {
+                Some(ElementLink::Document { anchor }) => (
+                    anchor.clone(),
+                    None,
+                    Some(anchor.target_path().to_owned()),
+                ),
+                _ => return None,
+            },
+        };
+
+        let Some(excerpt) = anchor.excerpt_text().map(str::to_owned) else {
+            return Some(self.render_document_pill(&el, &anchor, file, sample, cx));
+        };
+
         let user_note = note
             .as_deref()
             .map(str::trim)
             .filter(|s| !s.is_empty())
             .map(str::to_owned);
-        let normalized = self.normalized_excerpt_markdown(excerpt);
+        let normalized = self.normalized_excerpt_markdown(&excerpt);
         let palette = active_palette();
 
         let viewport = self.viewport_bounds.get();
@@ -204,14 +237,14 @@ impl CanvasPane {
                 .file_name()
                 .map(|n| n.to_string_lossy().into_owned())
                 .unwrap_or_else(|| anchor.target_path().to_owned());
-            match anchor {
+            match &anchor {
                 KnowledgeAnchor::PdfAnnotation { page, .. }
                 | KnowledgeAnchor::PdfPage { page, .. } => format!("{name} · P.{page}"),
                 _ => name,
             }
         };
         let jump_anchor = Some(anchor.clone());
-        let jump_file = file.clone();
+        let jump_file = file;
         let jump_subpath = anchor.to_subpath();
 
         let card_bg: Hsla = palette.elevated_surface().into();
@@ -234,7 +267,7 @@ impl CanvasPane {
 
         let body_size = px(14.0);
         let style = canvas_excerpt_markdown_style(body_size, cx);
-        let excerpt_for_copy = excerpt.to_owned();
+        let excerpt_for_copy = excerpt;
         let jump_anchor_btn = jump_anchor.clone();
         let jump_file_btn = jump_file.clone();
         let jump_subpath_btn = jump_subpath.clone();
@@ -464,6 +497,154 @@ impl CanvasPane {
                 ))
                 .into_any_element(),
         )
+    }
+
+    /// Excalidraw-style crisp dark URL pill hovering above the top-right link icon (Image 6).
+    fn render_external_url_pill(
+        &self,
+        el: &folio_canvas::Element,
+        url: String,
+        sample: crate::ui::MotionSample,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let viewport = self.viewport_bounds.get();
+        let vw = f32::from(viewport.size.width).max(200.0);
+        let top_right = self.camera.world_to_screen(
+            WPoint::new(el.bounds.right(), el.bounds.y),
+            point(px(0.0), px(0.0)),
+        );
+        let est_w = (url.chars().count() as f32 * 7.2 + 28.0).clamp(140.0, 420.0);
+        let left = (f32::from(top_right.x) - est_w * 0.5).clamp(12.0, (vw - est_w - 12.0).max(12.0));
+        let top = (f32::from(top_right.y) - 42.0).max(12.0);
+        let url_click = url.clone();
+
+        let pill = div()
+            .id("canvas-link-url-pill")
+            .max_w(px(420.))
+            .px(px(12.))
+            .py(px(6.))
+            .rounded(RADIUS.control)
+            .bg(gpui::rgba(0x111111f2))
+            .border_1()
+            .border_color(gpui::rgba(0xffffff22))
+            .shadow_md()
+            .text_size(px(12.5))
+            .text_color(gpui::rgba(0xffffffff))
+            .cursor_pointer()
+            .truncate()
+            .occlude()
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .on_hover(cx.listener(|pane, hovered: &bool, _, cx| {
+                pane.set_excerpt_card_hovered(*hovered, cx);
+            }))
+            .on_click(cx.listener(move |pane, _, _, cx| {
+                pane.dismiss_excerpt_preview(cx);
+                cx.emit(CanvasEvent::OpenExternalUrl(url_click.clone()));
+            }))
+            .child(url);
+
+        div()
+            .absolute()
+            .left(px(left))
+            .top(px(top))
+            .child(crate::ui::popover_pose(
+                pill,
+                crate::ui::PopoverDirection::Up,
+                4.0,
+                sample,
+            ))
+            .into_any_element()
+    }
+
+    /// Compact elevated document pill when hovering top-right icon of a file-level document link / NoteCard.
+    fn render_document_pill(
+        &self,
+        el: &folio_canvas::Element,
+        anchor: &KnowledgeAnchor,
+        file: Option<String>,
+        sample: crate::ui::MotionSample,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let palette = active_palette();
+        let viewport = self.viewport_bounds.get();
+        let vw = f32::from(viewport.size.width).max(200.0);
+        let top_right = self.camera.world_to_screen(
+            WPoint::new(el.bounds.right(), el.bounds.y),
+            point(px(0.0), px(0.0)),
+        );
+        let target_path = anchor.target_path().to_owned();
+        let est_w = (target_path.chars().count() as f32 * 7.2 + 72.0).clamp(160.0, 360.0);
+        let left = (f32::from(top_right.x) - est_w * 0.5).clamp(12.0, (vw - est_w - 12.0).max(12.0));
+        let top = (f32::from(top_right.y) - 52.0).max(12.0);
+        let jump_anchor = Some(anchor.clone());
+        let jump_subpath = anchor.to_subpath();
+
+        let pill = div()
+            .id("canvas-doc-link-pill")
+            .max_w(px(360.))
+            .px(SPACING.inset)
+            .py(SPACING.stack_tight)
+            .rounded(RADIUS.control)
+            .bg(palette.elevated_surface())
+            .border_1()
+            .border_color(palette.card_border())
+            .shadow(palette.modal_shadow())
+            .flex()
+            .flex_col()
+            .gap(px(2.))
+            .cursor_pointer()
+            .occlude()
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .on_hover(cx.listener(|pane, hovered: &bool, _, cx| {
+                pane.set_excerpt_card_hovered(*hovered, cx);
+            }))
+            .on_click(cx.listener(move |pane, _, _, cx| {
+                pane.dismiss_excerpt_preview(cx);
+                cx.emit(CanvasEvent::JumpToAnchor {
+                    anchor: jump_anchor.clone(),
+                    fallback_file: file.clone(),
+                    fallback_subpath: jump_subpath.clone(),
+                });
+            }))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(SPACING.inline_tight)
+                    .child(
+                        crate::ui::icon(IconName::FileText)
+                            .size(px(12.5))
+                            .text_color(gpui_kit::rgb(palette.accent)),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .text_size(px(12.5))
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(gpui_kit::rgb(palette.text))
+                            .child(target_path),
+                    ),
+            )
+            .child(
+                div()
+                    .text_size(px(11.))
+                    .text_color(gpui_kit::rgb(palette.muted))
+                    .child(i18n_canvas::DOC_OPEN_HINT.get()),
+            );
+
+        div()
+            .absolute()
+            .left(px(left))
+            .top(px(top))
+            .child(crate::ui::popover_pose(
+                pill,
+                crate::ui::PopoverDirection::Up,
+                4.0,
+                sample,
+            ))
+            .into_any_element()
     }
 }
 

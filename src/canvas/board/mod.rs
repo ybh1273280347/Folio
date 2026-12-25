@@ -3,6 +3,7 @@
 mod chrome;
 mod icons;
 mod input;
+mod link_dialog;
 mod note_card;
 mod paint;
 mod preview;
@@ -17,18 +18,16 @@ use folio_canvas::assets::{ImageCache, probe_image_dimensions};
 use folio_canvas::export::{ExportFormat, ExportOptions, export_to_file};
 use folio_canvas::platform::{init_pen_input, refresh_cursor};
 use folio_canvas::render::cache::{RenderCache, TextCache};
-use folio_canvas::render::rough::PaintOp;
-use folio_canvas::render::wash::WashCache;
-use folio_canvas::render::{Handle, SYSTEM_FONT, measure_text};
+use folio_canvas::render::{CanvasFontConfig, Handle, SYSTEM_FONT, measure_text};
 use folio_canvas::style::fit_image;
 use folio_canvas::{
-    ActiveTool, Camera, DEFAULT_FONT_SIZE, DragState, Element, ElementId, ElementKind,
+    ActiveTool, Camera, DEFAULT_FONT_SIZE, DragState, Element, ElementId, ElementKind, ElementLink,
     ElementStyle, History, KnowledgeAnchor, PointTarget, Scene, SceneFile, TextAlign,
     TextEditSession, WBounds, WPoint,
 };
 use gpui::{
     AnyElement, Bounds, EventEmitter, FocusHandle, Focusable, KeyBinding, MouseButton, Pixels,
-    Point, Subscription, Window, actions, canvas, px,
+    Point, Subscription, Task, Window, actions, canvas, px,
 };
 use gpui_kit::{
     assets::IconName,
@@ -43,6 +42,7 @@ use crate::theme::palette as active_palette;
 use crate::ui::{RADIUS, SPACING};
 use gpui_kit::base::text::MarkdownExtensions;
 
+use link_dialog::{LinkDialogState, is_http_url};
 use paint::{BoardPaint, paint_text_item, place_label};
 use preview::ExcerptPreviewState;
 
@@ -56,6 +56,7 @@ actions!(
         CanvasCopy,
         CanvasPaste,
         CanvasDuplicate,
+        CanvasEditLink,
         CanvasFitView,
         CanvasZoomIn,
         CanvasZoomOut,
@@ -74,6 +75,7 @@ pub fn bind_shortcuts(cx: &mut App) {
         KeyBinding::new("ctrl-c", CanvasCopy, Some("FolioCanvas")),
         KeyBinding::new("ctrl-v", CanvasPaste, Some("FolioCanvas")),
         KeyBinding::new("ctrl-d", CanvasDuplicate, Some("FolioCanvas")),
+        KeyBinding::new("ctrl-k", CanvasEditLink, Some("FolioCanvas")),
         KeyBinding::new("ctrl-0", CanvasFitView, Some("FolioCanvas")),
         KeyBinding::new("ctrl-=", CanvasZoomIn, Some("FolioCanvas")),
         KeyBinding::new("ctrl--", CanvasZoomOut, Some("FolioCanvas")),
@@ -152,12 +154,16 @@ pub enum CanvasEvent {
         fallback_file: Option<String>,
         fallback_subpath: Option<String>,
     },
+    OpenExternalUrl(String),
     DropExcerpt {
         drag: CanvasExcerptDrag,
         world_pos: (f32, f32),
     },
     RequestNotePicker {
         world_pos: (f32, f32),
+    },
+    RequestDocumentLinkPicker {
+        element_id: ElementId,
     },
 }
 
@@ -202,9 +208,20 @@ pub struct CanvasPane {
     pub(super) editing: Option<EditingState>,
     pub(super) note_card_editor: Option<(ElementId, Entity<InputState>)>,
     note_card_editor_sub: Option<Subscription>,
+    link_dialog: Option<LinkDialogState>,
     pub(super) context_menu: Option<(Point<Pixels>, WPoint)>,
+    pub(super) more_menu_open: bool,
+    pub(super) more_trigger_hovered: bool,
+    pub(super) more_popover_hovered: bool,
+    pub(super) more_dismiss_task: Option<Task<()>>,
+    pub(super) stroke_palette_open: bool,
+    pub(super) bg_palette_open: bool,
+    pub(super) opacity_track_bounds: Rc<Cell<Bounds<Pixels>>>,
+    pub(super) dragging_opacity: bool,
+    pub(super) opacity_recorded: bool,
     pub(super) last_click: Option<(Instant, Point<Pixels>, Option<ElementId>)>,
     clipboard_elements: Vec<Element>,
+    clipboard_text_snapshot: Option<String>,
 
     pending_measure: Vec<ElementId>,
     pending_focus_id: Option<ElementId>,
@@ -215,7 +232,6 @@ pub struct CanvasPane {
 
     pub(super) render_cache: RenderCache,
     pub(super) text_cache: TextCache,
-    pub(super) wash_cache: WashCache,
     pub(super) image_cache: ImageCache,
 
     pub(super) md_extensions: MarkdownExtensions,
@@ -306,9 +322,20 @@ impl CanvasPane {
             editing: None,
             note_card_editor: None,
             note_card_editor_sub: None,
+            link_dialog: None,
             context_menu: None,
+            more_menu_open: false,
+            more_trigger_hovered: false,
+            more_popover_hovered: false,
+            more_dismiss_task: None,
+            stroke_palette_open: false,
+            bg_palette_open: false,
+            opacity_track_bounds: Rc::new(Cell::new(Bounds::default())),
+            dragging_opacity: false,
+            opacity_recorded: false,
             last_click: None,
             clipboard_elements: Vec::new(),
+            clipboard_text_snapshot: None,
             pending_measure,
             pending_focus_id: None,
             needs_initial_fit: needs_fit,
@@ -317,7 +344,6 @@ impl CanvasPane {
             focus_handle: cx.focus_handle(),
             render_cache: RenderCache::new(),
             text_cache: TextCache::new(),
-            wash_cache: WashCache::new(),
             image_cache: ImageCache::new(),
             md_extensions,
             _math_sub: math_sub,
@@ -343,7 +369,24 @@ impl CanvasPane {
 
     #[allow(dead_code)]
     pub fn is_editing(&self) -> bool {
-        self.editing.is_some() || self.note_card_editor.is_some() || !self.drag.is_idle()
+        self.editing.is_some()
+            || self.note_card_editor.is_some()
+            || self.link_dialog.is_some()
+            || !self.drag.is_idle()
+    }
+
+    pub fn canvas_font_config(&self) -> CanvasFontConfig {
+        let (ui_font, cjk_fallback) = crate::theme::ui_font_pair();
+        CanvasFontConfig {
+            ui_font,
+            cjk_fallback,
+        }
+    }
+
+    /// Clear shaped text cache and re-measure when interface/fallback font settings change.
+    pub fn refresh_typography(&mut self, cx: &mut Context<Self>) {
+        self.text_cache.clear();
+        cx.notify();
     }
 
     pub fn is_current_draft(&self, text: &str) -> bool {
@@ -490,6 +533,7 @@ impl CanvasPane {
         let palette = active_palette();
         let default_bg = if palette.is_dark() { 0x1e1d1b } else { 0xf7f7f5 };
         let dark_mode = palette.is_dark();
+        let font_cfg = self.canvas_font_config();
         let pane = cx.entity();
 
         cx.spawn_in(window, async move |_, cx| {
@@ -506,6 +550,7 @@ impl CanvasPane {
                         default_bg,
                         dark_mode,
                         selected: &selected,
+                        font_cfg: &font_cfg,
                     };
                     export_to_file(&scene, bg, &opts, format, &dest, &usvg_opts)
                         .map(|_| dest)
@@ -598,12 +643,14 @@ impl CanvasPane {
     }
 
     pub fn paste_clipboard(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        // 1. If we have copied canvas elements inside this pane, paste duplicates.
-        if !self.clipboard_elements.is_empty() {
+        let sys_item = cx.read_from_clipboard();
+        let sys_text = sys_item.as_ref().and_then(|item| item.text());
+        // If external clipboard changed since our internal element copy, prefer the new external clipboard.
+        if !self.clipboard_elements.is_empty() && sys_text == self.clipboard_text_snapshot {
             self.paste_copied_elements(cx);
             return;
         }
-        let Some(item) = cx.read_from_clipboard() else {
+        let Some(item) = sys_item else {
             return;
         };
         // 2. Clipboard images -> save into paste folder next to canvas.
@@ -624,16 +671,37 @@ impl CanvasPane {
             }
             Ok(_) => {}
         }
-        // 3. Plain text -> insert as a standalone Text element at viewport center.
-        if let Some(text) = item.text().filter(|t| !t.trim().is_empty()) {
+        // 3. External URL -> attach to single selected non-card element, or create a LinkCard!
+        if let Some(text) = sys_text.filter(|t| !t.trim().is_empty()) {
+            let trimmed = text.trim();
+            if is_http_url(trimmed) {
+                if self.selection.len() == 1
+                    && let Some(el) = self.scene.get(self.selection[0])
+                    && !el.is_card()
+                {
+                    let target_id = el.id;
+                    self.set_element_link(
+                        target_id,
+                        Some(ElementLink::external(trimmed.to_owned(), None)),
+                        cx,
+                    );
+                    return;
+                }
+                self.add_link_card(trimmed.to_owned(), None, None, None, cx);
+                return;
+            }
+
+            // 4. Plain text -> insert as a standalone Text element at viewport center.
             self.history.record(&self.scene);
             let center = self.viewport_center_world();
+            let font_cfg = self.canvas_font_config();
             let (w, h) = measure_text(
                 &text,
                 self.font_size,
                 Some(420.0),
                 None,
                 &self.font_family,
+                &font_cfg,
                 window,
             );
             let mut style = self.style.clone();
@@ -672,9 +740,51 @@ impl CanvasPane {
         if self.editing.is_some() {
             self.commit_text_edit(window, cx);
         }
+        if matches!(self.drag, DragState::Erasing { .. }) {
+            self.drag = DragState::Idle;
+        }
         self.tool = tool;
         self.context_menu = None;
         refresh_cursor(window, self.cursor_style());
+        cx.notify();
+    }
+
+    pub(super) fn begin_opacity_drag(&mut self, pos: Point<Pixels>, cx: &mut Context<Self>) {
+        self.dragging_opacity = true;
+        self.opacity_recorded = false;
+        self.update_opacity_from_point(pos, cx);
+    }
+
+    pub(super) fn update_opacity_from_point(&mut self, pos: Point<Pixels>, cx: &mut Context<Self>) {
+        let track = self.opacity_track_bounds.get();
+        let w = f32::from(track.size.width).max(1.0);
+        let frac = ((f32::from(pos.x - track.origin.x)) / w).clamp(0.0, 1.0);
+        // Snap to 5% increments for clean values while staying smooth.
+        let snapped = ((frac * 20.0).round() / 20.0).clamp(0.05, 1.0);
+        if (self.style.opacity - snapped).abs() < 0.001 {
+            return;
+        }
+        self.style.opacity = snapped;
+        if !self.selection.is_empty() {
+            if !self.opacity_recorded {
+                self.history.record(&self.scene);
+                self.opacity_recorded = true;
+            }
+            for id in &self.selection {
+                if let Some(el) = self.scene.get_mut(*id) {
+                    el.style.opacity = snapped;
+                }
+            }
+        }
+        cx.notify();
+    }
+
+    pub(super) fn finish_opacity_drag(&mut self, cx: &mut Context<Self>) {
+        self.dragging_opacity = false;
+        if self.opacity_recorded {
+            self.opacity_recorded = false;
+            self.emit_change(cx);
+        }
         cx.notify();
     }
 
@@ -782,6 +892,7 @@ impl CanvasPane {
             return;
         }
         self.history.record(&self.scene);
+        let font_cfg = self.canvas_font_config();
         for tid in target_ids {
             let cid = self.scene.get(tid).and_then(|e| e.container_id());
             let cb = cid.and_then(|c| self.scene.get(c)).map(|c| c.bounds);
@@ -803,6 +914,7 @@ impl CanvasPane {
                     *wrap_width,
                     *min_height,
                     font_family,
+                    &font_cfg,
                     window,
                 );
                 if cid.is_none()
@@ -828,7 +940,8 @@ impl CanvasPane {
         cx: &mut Context<Self>,
     ) {
         let initial = match self.scene.get(id).map(|e| &e.kind) {
-            Some(ElementKind::NoteCard { note, .. }) => note.clone().unwrap_or_default(),
+            Some(ElementKind::NoteCard { note, .. })
+            | Some(ElementKind::LinkCard { note, .. }) => note.clone().unwrap_or_default(),
             _ => return,
         };
         let input = cx.new(|cx| {
@@ -860,15 +973,21 @@ impl CanvasPane {
         if save {
             let val = input.read(cx).value().trim().to_owned();
             let next_note = (!val.is_empty()).then_some(val);
-            if let Some(el) = self.scene.get(id)
-                && let ElementKind::NoteCard { note, .. } = &el.kind
-                && *note != next_note
-            {
+            let changed = match self.scene.get(id).map(|e| &e.kind) {
+                Some(ElementKind::NoteCard { note, .. })
+                | Some(ElementKind::LinkCard { note, .. }) => *note != next_note,
+                _ => false,
+            };
+            if changed {
                 self.history.record(&self.scene);
-                if let Some(el) = self.scene.get_mut(id)
-                    && let ElementKind::NoteCard { note, .. } = &mut el.kind
-                {
-                    *note = next_note;
+                if let Some(el) = self.scene.get_mut(id) {
+                    match &mut el.kind {
+                        ElementKind::NoteCard { note, .. }
+                        | ElementKind::LinkCard { note, .. } => {
+                            *note = next_note;
+                        }
+                        _ => {}
+                    }
                 }
                 self.emit_change(cx);
             }
@@ -927,6 +1046,7 @@ impl CanvasPane {
         }
         if !copied.is_empty() {
             self.clipboard_elements = copied;
+            self.clipboard_text_snapshot = cx.read_from_clipboard().and_then(|i| i.text());
             cx.notify();
         }
     }
@@ -1104,53 +1224,85 @@ impl CanvasPane {
             .gap(px(2.))
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .when(has_sel, |m| {
-                m.child(item("ctx-dup", "创建副本 (Ctrl+D)", false).on_click(cx.listener(
-                    |pane, _, _, cx| {
-                        pane.context_menu = None;
-                        pane.duplicate_selection(cx);
-                    },
-                )))
-                .child(item("ctx-front", "置于顶层", false).on_click(cx.listener(
-                    |pane, _, _, cx| {
-                        pane.context_menu = None;
-                        pane.move_selection_to_front(cx);
-                    },
-                )))
-                .child(item("ctx-back", "置于底层", false).on_click(cx.listener(
-                    |pane, _, _, cx| {
-                        pane.context_menu = None;
-                        pane.send_selection_to_back(cx);
-                    },
-                )))
-                .child(item("ctx-del", "删除 (Delete)", true).on_click(cx.listener(
-                    |pane, _, _, cx| {
-                        pane.context_menu = None;
-                        pane.delete_selection(cx);
-                    },
-                )))
+                let single_id = (self.selection.len() == 1).then(|| self.selection[0]);
+                m.child(
+                    item("ctx-dup", i18n_canvas::ACTION_DUPLICATE.get(), false).on_click(
+                        cx.listener(|pane, _, _, cx| {
+                            pane.context_menu = None;
+                            pane.duplicate_selection(cx);
+                        }),
+                    ),
+                )
+                .when_some(single_id, |m, eid| {
+                    m.child(
+                        item("ctx-link", i18n_canvas::CTX_LINK.get(), false).on_click(
+                            cx.listener(move |pane, _, window, cx| {
+                                pane.context_menu = None;
+                                pane.open_attach_link_dialog(eid, window, cx);
+                            }),
+                        ),
+                    )
+                })
+                .child(
+                    item("ctx-front", i18n_canvas::LAYER_FRONT.get(), false).on_click(
+                        cx.listener(|pane, _, _, cx| {
+                            pane.context_menu = None;
+                            pane.move_selection_to_front(cx);
+                        }),
+                    ),
+                )
+                .child(
+                    item("ctx-back", i18n_canvas::LAYER_BACK.get(), false).on_click(
+                        cx.listener(|pane, _, _, cx| {
+                            pane.context_menu = None;
+                            pane.send_selection_to_back(cx);
+                        }),
+                    ),
+                )
+                .child(
+                    item("ctx-del", i18n_canvas::ACTION_DELETE.get(), true).on_click(
+                        cx.listener(|pane, _, _, cx| {
+                            pane.context_menu = None;
+                            pane.delete_selection(cx);
+                        }),
+                    ),
+                )
                 .child(div().w_full().h(px(1.)).my(px(2.)).bg(palette.divider()))
             })
-            .child(item("ctx-note", "在此处引用笔记…", false).on_click(cx.listener(
-                move |pane, _, _, cx| {
-                    pane.context_menu = None;
-                    cx.emit(CanvasEvent::RequestNotePicker {
-                        world_pos: (world.x as f32, world.y as f32),
-                    });
-                    cx.notify();
-                },
-            )))
-            .child(item("ctx-img", "插入本地图片…", false).on_click(cx.listener(
-                |pane, _, window, cx| {
-                    pane.context_menu = None;
-                    pane.insert_image_dialog(window, cx);
-                },
-            )))
-            .child(item("ctx-fit", "适应全部内容 (Ctrl+0)", false).on_click(cx.listener(
-                |pane, _, _, cx| {
-                    pane.context_menu = None;
-                    pane.fit_view(cx);
-                },
-            )));
+            .child(
+                item("ctx-note", i18n_canvas::CTX_NOTE.get(), false).on_click(cx.listener(
+                    move |pane, _, _, cx| {
+                        pane.context_menu = None;
+                        cx.emit(CanvasEvent::RequestNotePicker {
+                            world_pos: (world.x as f32, world.y as f32),
+                        });
+                        cx.notify();
+                    },
+                )),
+            )
+            .child(
+                item("ctx-link-card", i18n_canvas::CTX_LINK_CARD.get(), false).on_click(
+                    cx.listener(move |pane, _, window, cx| {
+                        pane.open_create_link_card_dialog(world, window, cx);
+                    }),
+                ),
+            )
+            .child(
+                item("ctx-img", i18n_canvas::CTX_IMAGE.get(), false).on_click(cx.listener(
+                    |pane, _, window, cx| {
+                        pane.context_menu = None;
+                        pane.insert_image_dialog(window, cx);
+                    },
+                )),
+            )
+            .child(
+                item("ctx-fit", i18n_canvas::CTX_FIT.get(), false).on_click(cx.listener(
+                    |pane, _, _, cx| {
+                        pane.context_menu = None;
+                        pane.fit_view(cx);
+                    },
+                )),
+            );
 
         Some(menu.into_any_element())
     }
@@ -1161,6 +1313,7 @@ impl Render for CanvasPane {
         // Measure freshly-loaded texts that lacked initial dimensions.
         if !self.pending_measure.is_empty() {
             let pending = std::mem::take(&mut self.pending_measure);
+            let font_cfg = self.canvas_font_config();
             for id in pending {
                 let info = self.scene.get(id).and_then(|el| match &el.kind {
                     ElementKind::Text {
@@ -1186,8 +1339,15 @@ impl Render for CanvasPane {
                 if let Some((text, font_size, font_family, wrap_width, min_height, cid, align)) =
                     info
                 {
-                    let (mut w, h) =
-                        measure_text(&text, font_size, wrap_width, min_height, &font_family, window);
+                    let (mut w, h) = measure_text(
+                        &text,
+                        font_size,
+                        wrap_width,
+                        min_height,
+                        &font_family,
+                        &font_cfg,
+                        window,
+                    );
                     if cid.is_none()
                         && let Some(ww) = wrap_width
                     {
@@ -1250,34 +1410,21 @@ impl Render for CanvasPane {
                         0,
                         false,
                     );
-                }
-                for op in paint.paths {
-                    match op {
-                        PaintOp::Path(rp) => window.paint_path(rp.path, rp.color),
-                        PaintOp::Wash(wash) => match wash.image {
-                            Some((b, image)) => {
-                                let _ = window.paint_image(
-                                    b,
-                                    b,
-                                    gpui::Corners::all(px(0.0)),
-                                    image.image.clone(),
-                                    0,
-                                    false,
-                                );
-                            }
-                            None => {
-                                for rp in wash.fallback {
-                                    window.paint_path(rp.path, rp.color);
-                                }
-                            }
-                        },
+                    if item.dimmed {
+                        window.paint_quad(gpui::fill(item.bounds, gpui::rgba(0xffffffb8)));
                     }
                 }
-                for img in paint.wash_stale {
-                    let _ = window.drop_image(img);
+                for rp in paint.paths {
+                    window.paint_path(rp.path, rp.color);
                 }
                 for item in &paint.texts {
                     paint_text_item(item, window, cx);
+                }
+                if let Some(trail) = paint.eraser_trail {
+                    window.paint_path(trail.path, trail.color);
+                }
+                if let Some(dot) = paint.eraser_dot {
+                    window.paint_quad(dot);
                 }
                 if let Some(ed) = &paint.editing {
                     if let Some(q) = &ed.frame_quad {
@@ -1317,12 +1464,13 @@ impl Render for CanvasPane {
         )
         .size_full();
 
-        let note_cards = self.render_note_cards(viewport_now, cx);
+        let cards_and_links = self.render_cards_and_link_badges(viewport_now, cx);
         let top_tools = self.render_top_tool_capsule(cx);
         let style_panel = self.render_style_panel(cx);
         let zoom_capsule = self.render_zoom_capsule(cx);
         let context_menu = self.render_context_menu(cx);
         let excerpt_preview = self.render_excerpt_preview_popover(window, cx);
+        let link_dialog = self.render_link_dialog(cx);
         let parse_error = self.parse_error.clone();
 
         div()
@@ -1334,60 +1482,96 @@ impl Render for CanvasPane {
             .overflow_hidden()
             .bg(palette.island_canvas())
             .cursor(cursor)
-            .key_context(if is_editing || self.note_card_editor.is_some() {
-                "FolioCanvasEditing"
-            } else {
-                "FolioCanvas"
-            })
+            .key_context(
+                if is_editing || self.note_card_editor.is_some() || self.link_dialog.is_some() {
+                    "FolioCanvasEditing"
+                } else {
+                    "FolioCanvas"
+                },
+            )
             .track_focus(&self.focus_handle)
             .on_action(cx.listener(|pane, _: &CanvasUndo, _, cx| {
-                if pane.editing.is_some() || pane.note_card_editor.is_some() {
+                if pane.editing.is_some()
+                    || pane.note_card_editor.is_some()
+                    || pane.link_dialog.is_some()
+                {
                     cx.propagate();
                     return;
                 }
                 pane.undo(cx);
             }))
             .on_action(cx.listener(|pane, _: &CanvasRedo, _, cx| {
-                if pane.editing.is_some() || pane.note_card_editor.is_some() {
+                if pane.editing.is_some()
+                    || pane.note_card_editor.is_some()
+                    || pane.link_dialog.is_some()
+                {
                     cx.propagate();
                     return;
                 }
                 pane.redo(cx);
             }))
             .on_action(cx.listener(|pane, _: &CanvasDelete, _, cx| {
-                if pane.editing.is_some() || pane.note_card_editor.is_some() {
+                if pane.editing.is_some()
+                    || pane.note_card_editor.is_some()
+                    || pane.link_dialog.is_some()
+                {
                     cx.propagate();
                     return;
                 }
                 pane.delete_selection(cx);
             }))
             .on_action(cx.listener(|pane, _: &CanvasSelectAll, _, cx| {
-                if pane.editing.is_some() || pane.note_card_editor.is_some() {
+                if pane.editing.is_some()
+                    || pane.note_card_editor.is_some()
+                    || pane.link_dialog.is_some()
+                {
                     cx.propagate();
                     return;
                 }
                 pane.select_all(cx);
             }))
             .on_action(cx.listener(|pane, _: &CanvasCopy, _, cx| {
-                if pane.editing.is_some() || pane.note_card_editor.is_some() {
+                if pane.editing.is_some()
+                    || pane.note_card_editor.is_some()
+                    || pane.link_dialog.is_some()
+                {
                     cx.propagate();
                     return;
                 }
                 pane.copy_selection(cx);
             }))
             .on_action(cx.listener(|pane, _: &CanvasPaste, window, cx| {
-                if pane.editing.is_some() || pane.note_card_editor.is_some() {
+                if pane.editing.is_some()
+                    || pane.note_card_editor.is_some()
+                    || pane.link_dialog.is_some()
+                {
                     cx.propagate();
                     return;
                 }
                 pane.paste_clipboard(window, cx);
             }))
             .on_action(cx.listener(|pane, _: &CanvasDuplicate, _, cx| {
-                if pane.editing.is_some() || pane.note_card_editor.is_some() {
+                if pane.editing.is_some()
+                    || pane.note_card_editor.is_some()
+                    || pane.link_dialog.is_some()
+                {
                     cx.propagate();
                     return;
                 }
                 pane.duplicate_selection(cx);
+            }))
+            .on_action(cx.listener(|pane, _: &CanvasEditLink, window, cx| {
+                if pane.editing.is_some()
+                    || pane.note_card_editor.is_some()
+                    || pane.link_dialog.is_some()
+                {
+                    cx.propagate();
+                    return;
+                }
+                if pane.selection.len() == 1 {
+                    let eid = pane.selection[0];
+                    pane.open_attach_link_dialog(eid, window, cx);
+                }
             }))
             .on_action(cx.listener(|pane, _: &CanvasFitView, _, cx| {
                 pane.fit_view(cx);
@@ -1399,10 +1583,19 @@ impl Render for CanvasPane {
                 pane.zoom_step(1.0 / 1.15, cx);
             }))
             .on_action(cx.listener(|pane, _: &CanvasEscape, window, cx| {
-                if pane.note_card_editor.is_some() {
+                if pane.link_dialog.is_some() {
+                    pane.close_link_dialog(window, cx);
+                } else if matches!(pane.drag, DragState::Erasing { .. }) {
+                    // Abort eraser preview without deleting pending items.
+                    pane.drag = DragState::Idle;
+                    refresh_cursor(window, pane.cursor_style());
+                    cx.notify();
+                } else if pane.note_card_editor.is_some() {
                     pane.commit_note_card_edit(true, window, cx);
                 } else if pane.editing.is_some() {
                     pane.commit_text_edit(window, cx);
+                } else if pane.more_menu_open {
+                    pane.close_more_menu(cx);
                 } else if pane.context_menu.is_some() {
                     pane.context_menu = None;
                     cx.notify();
@@ -1496,17 +1689,18 @@ impl Render for CanvasPane {
             )
             // Layer 1: Vector/raster/text canvas
             .child(board_canvas)
-            // Layer 2: Folio NoteCard elements
-            .children(note_cards)
+            // Layer 2: Folio NoteCards, LinkCards & attached top-right link badges
+            .children(cards_and_links)
             // Layer 3: Top-center floating tool capsule
             .child(top_tools)
             // Layer 4: Left contextual style panel
             .when_some(style_panel, |root, panel| root.child(panel))
             // Layer 5: Bottom-right standard viewport zoom capsule
             .child(zoom_capsule)
-            // Layer 6: Context menu & hover excerpt preview
+            // Layer 6: Context menu, hover preview & link dialog
             .when_some(context_menu, |root, menu| root.child(menu))
             .when_some(excerpt_preview, |root, pop| root.child(pop))
+            .when_some(link_dialog, |root, dlg| root.child(dlg))
             // Parse error banner
             .when_some(parse_error, |root, err| {
                 root.child(

@@ -1,25 +1,26 @@
-//! GPUI canvas painting pipeline: dot grid, images, rough paths, async watercolor washes,
+//! GPUI canvas painting pipeline: dot grid, images, rough paths, eraser preview trail,
 //! shaped text, IME inline editing overlay, selection handles, and arrow snap halos.
 
 use std::sync::Arc;
 
-use folio_canvas::render::rough::{PaintOp, color_u32, ops_for_element, paint_world_geom};
-use folio_canvas::render::wash::WashDraw;
-use folio_canvas::render::{
-    ShapedTextLine, dot_grid, handle_rects, point_handle_rects,
+use folio_canvas::render::rough::{
+    ReadyPath, color_u32, ops_for_element, paint_world_geom_with_opacity,
 };
+use folio_canvas::render::{ShapedTextLine, dot_grid, handle_rects, point_handle_rects};
 use folio_canvas::{
     DragState, Element, ElementKind, LineType, PointTarget, TextAlign, WBounds, WPoint,
 };
 use gpui::{
-    BorderStyle, Bounds, Hsla, PaintQuad, Pixels, Point, RenderImage, Window, fill, outline,
-    point, px, quad, size,
+    BorderStyle, Bounds, Hsla, PaintQuad, PathBuilder, Pixels, Point, RenderImage, Window, fill,
+    outline, point, px, quad, size,
 };
 use gpui_kit::*;
 
 use crate::theme::palette as active_palette;
 
 use super::{CanvasPane, EditingState};
+
+const ERASER_PREVIEW_OPACITY: f32 = 0.22;
 
 pub(super) struct TextPaintItem {
     pub(super) lines: Arc<Vec<ShapedTextLine>>,
@@ -41,20 +42,22 @@ pub(super) struct EditingPaint {
 pub(super) struct ImagePaintItem {
     pub(super) bounds: Bounds<Pixels>,
     pub(super) image: Arc<RenderImage>,
+    pub(super) dimmed: bool,
 }
 
 pub(super) struct BoardPaint {
     pub(super) background: PaintQuad,
     pub(super) grid: Vec<PaintQuad>,
     pub(super) images: Vec<ImagePaintItem>,
-    pub(super) paths: Vec<PaintOp>,
-    pub(super) wash_stale: Vec<Arc<RenderImage>>,
+    pub(super) paths: Vec<ReadyPath>,
     pub(super) texts: Vec<TextPaintItem>,
     pub(super) editing: Option<EditingPaint>,
     pub(super) snap_halo: Option<PaintQuad>,
     pub(super) selection_outline: Option<PaintQuad>,
     pub(super) handles: Vec<PaintQuad>,
     pub(super) marquee: Option<PaintQuad>,
+    pub(super) eraser_trail: Option<ReadyPath>,
+    pub(super) eraser_dot: Option<PaintQuad>,
 }
 
 pub(super) fn line_offsets(
@@ -139,23 +142,6 @@ impl CanvasPane {
         Some((el.id, point_handle_rects(&screen_pts, curved)))
     }
 
-    fn resolve_wash(
-        &self,
-        el: &Element,
-        mut wash: folio_canvas::render::rough::WashOp,
-        scale: f64,
-    ) -> PaintOp {
-        let image = match self.wash_cache.image(el, scale) {
-            WashDraw::Ready(image) => Some(image),
-            WashDraw::Pending(older) => older,
-        };
-        if let Some(image) = image {
-            let rect = image.world_rect((el.bounds.x, el.bounds.y));
-            wash.image = Some((self.world_bounds_to_screen(rect), image));
-        }
-        PaintOp::Wash(wash)
-    }
-
     pub(super) fn effective_stroke_u32(&self, el: &Element, is_dark: bool) -> u32 {
         if el.style.stroke_none {
             return if is_dark { 0xeceae6 } else { 0x1e1e1e };
@@ -165,16 +151,30 @@ impl CanvasPane {
             if is_dark && el.style.stroke == 0x1e1e1e {
                 return 0xeceae6;
             }
-            if !is_dark && el.style.stroke == 0xffffff {
+            if !is_dark && (el.style.stroke == 0xffffff || el.style.stroke == 0xf1f3f5) {
                 return 0x1e1e1e;
             }
         }
         el.style.stroke
     }
 
+    pub(super) fn is_pending_erase(&self, id: folio_canvas::ElementId) -> bool {
+        let DragState::Erasing { pending, .. } = &self.drag else {
+            return false;
+        };
+        if pending.contains(&id) {
+            return true;
+        }
+        self.scene
+            .get(id)
+            .and_then(|e| e.container_id())
+            .is_some_and(|cid| pending.contains(&cid))
+    }
+
     pub(super) fn build_paint(&self, viewport: Bounds<Pixels>, window: &Window) -> BoardPaint {
         let palette = active_palette();
         let is_dark = palette.is_dark();
+        let font_cfg = self.canvas_font_config();
         let origin = viewport.origin;
         let margin = px(120.0);
         let view_world_tl = self.camera.screen_to_world(
@@ -209,14 +209,6 @@ impl CanvasPane {
         let mut images = Vec::new();
         let mut texts = Vec::new();
 
-        self.wash_cache.retain_scene(&self.scene);
-        let wash_scale = self.camera.zoom * f64::from(window.scale_factor());
-        let washed = self.wash_cache.work(|el| self.render_cache.geometry(el));
-        if washed || self.wash_cache.busy() {
-            window.request_animation_frame();
-        }
-        let wash_stale = self.wash_cache.take_stale();
-
         let canvas_dir = self
             .file_path
             .parent()
@@ -229,20 +221,28 @@ impl CanvasPane {
             if Some(el.id) == editing_id {
                 continue;
             }
+            let pending_erase = self.is_pending_erase(el.id);
+            let opacity_scale = if pending_erase {
+                ERASER_PREVIEW_OPACITY
+            } else {
+                1.0
+            };
             match &el.kind {
-                ElementKind::NoteCard { .. } => {
-                    // Rendered in the NoteCard GPUI layer on top of the canvas.
+                ElementKind::NoteCard { .. } | ElementKind::LinkCard { .. } => {
+                    // Rendered in the Folio GPUI card layer on top of the canvas.
                 }
                 ElementKind::Text {
                     text, font_size, ..
                 } => {
                     let stroke = self.effective_stroke_u32(el, is_dark);
-                    let color = color_u32(stroke, el.style.opacity);
-                    let bg = el.style.background.map(|c| color_u32(c, el.style.opacity));
+                    let eff_op = (el.style.opacity * opacity_scale).clamp(0.0, 1.0);
+                    let color = color_u32(stroke, eff_op);
+                    let bg = el.style.background.map(|c| color_u32(c, eff_op));
                     let shaped = self.text_cache.shaped(
                         text,
                         *font_size,
                         el.font_family(),
+                        &font_cfg,
                         el.wrap_width(),
                         color,
                         &self.camera,
@@ -283,6 +283,7 @@ impl CanvasPane {
                                 ),
                             },
                             image: img,
+                            dimmed: pending_erase,
                         });
                     }
                 }
@@ -296,13 +297,13 @@ impl CanvasPane {
                         el
                     };
                     let geom = self.render_cache.geometry(paint_el);
-                    for op in paint_world_geom(&geom, paint_el, &self.camera, origin) {
-                        let op = match op {
-                            PaintOp::Wash(wash) => self.resolve_wash(paint_el, wash, wash_scale),
-                            other => other,
-                        };
-                        paths.push(op);
-                    }
+                    paths.extend(paint_world_geom_with_opacity(
+                        &geom,
+                        paint_el,
+                        &self.camera,
+                        origin,
+                        opacity_scale,
+                    ));
                 }
             }
         }
@@ -320,9 +321,45 @@ impl CanvasPane {
             paths.extend(ops_for_element(paint_el, &self.camera, origin));
         }
 
+        // Eraser trail + cursor dot (Excalidraw-style visual preview while sweeping).
+        let (eraser_trail, eraser_dot) = if let DragState::Erasing { trail, .. } = &self.drag {
+            let trail_col: Hsla = Hsla::from(gpui_kit::rgb(palette.muted)).alpha(0.32);
+            let trail_path = if trail.len() >= 2 {
+                let mut builder = PathBuilder::stroke(px(4.0));
+                builder.move_to(self.camera.world_to_screen(trail[0], origin));
+                for p in trail.iter().skip(1) {
+                    builder.line_to(self.camera.world_to_screen(*p, origin));
+                }
+                builder.build().ok().map(|path| ReadyPath {
+                    path,
+                    color: trail_col.into(),
+                })
+            } else {
+                None
+            };
+            let dot = trail.last().map(|&last| {
+                let sp = self.camera.world_to_screen(last, origin);
+                let r = px(6.0);
+                quad(
+                    Bounds {
+                        origin: point(sp.x - r, sp.y - r),
+                        size: size(r * 2.0, r * 2.0),
+                    },
+                    r,
+                    Hsla::from(gpui_kit::rgb(palette.muted)).alpha(0.55),
+                    px(1.0),
+                    Hsla::from(gpui_kit::rgb(palette.muted)).alpha(0.75),
+                    BorderStyle::Solid,
+                )
+            });
+            (trail_path, dot)
+        } else {
+            (None, None)
+        };
+
         let sel_color: Hsla = gpui_kit::rgb(palette.accent).into();
 
-        // Snap halo when an arrow/line endpoint approaches a bindable shape or NoteCard.
+        // Snap halo when an arrow/line endpoint approaches a bindable shape or card.
         let snap_halo = self.hover_bind_target.map(|(_, wp)| {
             let sp = self.camera.world_to_screen(wp, origin);
             let r = px(6.0);
@@ -350,7 +387,7 @@ impl CanvasPane {
                     .iter()
                     .filter_map(|id| self.scene.get(*id))
                     .map(|el| {
-                        if el.is_note_card() {
+                        if el.is_card() {
                             2.0
                         } else {
                             f64::from(el.style.roughness) + el.style.stroke_width * 0.5
@@ -442,13 +479,14 @@ impl CanvasPane {
             grid,
             images,
             paths,
-            wash_stale,
             texts,
             editing,
             snap_halo,
             selection_outline,
             handles: handle_quads,
             marquee,
+            eraser_trail,
+            eraser_dot,
         }
     }
 
@@ -495,12 +533,17 @@ impl CanvasPane {
         window: &Window,
     ) -> Option<(Point<Pixels>, Pixels)> {
         let palette = active_palette();
+        let font_cfg = self.canvas_font_config();
         let text = ed.session.text();
-        let color = color_u32(self.effective_stroke_u32(el, palette.is_dark()), el.style.opacity);
+        let color = color_u32(
+            self.effective_stroke_u32(el, palette.is_dark()),
+            el.style.opacity,
+        );
         let shaped = self.text_cache.shaped(
             &text,
             ed.font_size,
             &ed.font_family,
+            &font_cfg,
             ed.wrap_width,
             color,
             &self.camera,
@@ -548,6 +591,7 @@ impl CanvasPane {
     ) -> Option<EditingPaint> {
         let ed = self.editing.as_ref()?;
         let el = self.scene.get(ed.element_id)?;
+        let font_cfg = self.canvas_font_config();
         let text = ed.session.text();
         let stroke = self.effective_stroke_u32(el, is_dark);
         let color = color_u32(stroke, el.style.opacity);
@@ -555,6 +599,7 @@ impl CanvasPane {
             &text,
             ed.font_size,
             &ed.font_family,
+            &font_cfg,
             ed.wrap_width,
             color,
             &self.camera,
