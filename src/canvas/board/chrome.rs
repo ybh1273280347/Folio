@@ -316,7 +316,9 @@ impl CanvasPane {
             .when(more_open, |wrap| {
                 wrap.child(
                     // Opens to the right of the toolbar, top-aligned with the toolbar capsule,
-                    // with a zero-gap hover corridor overlapping the right edge of ⋮.
+                    // with a zero-gap hover corridor. Occlude ONLY at this outer bridge wrapper
+                    // (never on the inner card), because GPUI hit-testing runs child-to-parent
+                    // and a child `.occlude()` blocks its own parent's `on_hover`.
                     div()
                         .id("canvas-more-popover-bridge")
                         .absolute()
@@ -325,14 +327,21 @@ impl CanvasPane {
                         .pl(px(12.))
                         .pb(px(8.))
                         .occlude()
+                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                        .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
+                        .on_scroll(|_, _, cx| cx.stop_propagation())
                         .on_hover(cx.listener(|pane, hovered: &bool, _, cx| {
                             pane.set_more_popover_hovered(*hovered, cx);
                         }))
                         .child(
-                            Self::floating_shell(palette)
+                            div()
                                 .min_w(px(188.))
                                 .p(px(5.))
                                 .rounded(RADIUS.card)
+                                .bg(palette.elevated_surface())
+                                .border_1()
+                                .border_color(palette.card_border())
+                                .shadow(palette.modal_shadow())
                                 .flex()
                                 .flex_col()
                                 .gap(px(2.))
