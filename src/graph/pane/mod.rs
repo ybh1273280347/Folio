@@ -6,7 +6,7 @@ mod geometry;
 mod render;
 
 use geometry::{
-    compute_edge_screen_curve, fnv_hash, mix_color, point_to_cubic_bezier_dist, with_alpha,
+    Camera, compute_edge_screen_curve, fnv_hash, mix_color, point_to_cubic_bezier_dist, with_alpha,
 };
 
 use super::{
@@ -17,7 +17,6 @@ use super::{
     },
 };
 use crate::{
-    canvas::interaction::Camera,
     files,
     i18n::graph as i18n_graph,
     markdown::links::format_root_link_url,

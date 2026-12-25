@@ -104,6 +104,10 @@ fn main() {
         canvas::bind_shortcuts(cx);
         let initial_settings = storage::load_settings().expect(i18n::workspace::ERR_LOAD_SETTINGS.get());
         math_layout::register_font(initial_settings.math_font, cx);
+        let canvas_font_dirs = folio_canvas::fonts::standard_font_dirs(Some(
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("resources/fonts").as_path(),
+        ));
+        folio_canvas::fonts::register_fonts(&canvas_font_dirs, cx);
         i18n::apply_settings(&initial_settings);
         #[cfg(windows)]
         set_taskbar_menu(cx);

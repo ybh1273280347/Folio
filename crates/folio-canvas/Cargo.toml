@@ -1,0 +1,38 @@
+[package]
+name = "folio-canvas"
+version = "0.1.0"
+edition = "2024"
+publish = false
+license = "AGPL-3.0-or-later"
+description = "Folio infinite whiteboard engine derived from boundless (AGPL-3.0), integrated with Folio knowledge anchors and UI."
+
+[dependencies]
+base64 = "0.22.1"
+euclid = "0.22"
+folio-ui = { path = "../folio-ui" }
+gpui = "0.3"
+gpui-kit = { version = "1.0.0", default-features = false, features = ["gpui-pre", "component", "assets"] }
+image = "0.25.10"
+krilla = { version = "0.8.2", default-features = false, features = ["raster-images"] }
+krilla-svg = "0.8.1"
+kurbo = "0.11"
+resvg = "0.47.0"
+ropey = "1.6.1"
+rough_piet = "0.13"
+roughr = "0.12"
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+usvg = { version = "0.47.0", features = ["system-fonts", "text"] }
+uuid = { version = "1", features = ["v4", "serde"] }
+
+[target.'cfg(windows)'.dependencies]
+raw-window-handle = "0.6"
+windows = { version = "0.62.2", features = [
+    "Win32_Foundation",
+    "Win32_System_Diagnostics_Debug",
+    "Win32_System_Kernel",
+    "Win32_UI_Input_KeyboardAndMouse",
+    "Win32_UI_Input_Pointer",
+    "Win32_UI_Shell",
+    "Win32_UI_WindowsAndMessaging",
+] }

@@ -1,0 +1,635 @@
+//! Whole-canvas and selection export to SVG, PNG (via `resvg`), and PDF (via `krilla`).
+
+use base64::Engine as _;
+use roughr::core::OpSetType;
+use std::collections::HashSet;
+use std::fmt::Write as _;
+use std::fs;
+use std::path::Path;
+
+use crate::render::rough::{WorldGeom, darken, lighten, world_geometry};
+use crate::render::wash::rasterize_rgba;
+use crate::render::{HANDWRITTEN_CJK_FONT, HANDWRITTEN_FONT, SYSTEM_FONT};
+use crate::scene::{
+    Element, ElementId, ElementKind, FillStyle, LINE_HEIGHT, Scene, StrokeStyle, TextAlign,
+};
+
+const EXPORT_PAD: f64 = 32.0;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ExportFormat {
+    Svg,
+    Png,
+    Pdf,
+}
+
+impl ExportFormat {
+    pub fn ext(self) -> &'static str {
+        match self {
+            Self::Svg => "svg",
+            Self::Png => "png",
+            Self::Pdf => "pdf",
+        }
+    }
+}
+
+pub struct ExportOptions<'a> {
+    pub canvas_dir: &'a Path,
+    pub default_bg: u32,
+    pub dark_mode: bool,
+    pub selected: &'a [ElementId],
+}
+
+/// Collect elements to export: selected elements (plus their bound labels) or the whole scene.
+pub fn collect_export_elements<'a>(scene: &'a Scene, selected: &[ElementId]) -> Vec<&'a Element> {
+    if selected.is_empty() {
+        return scene.elements.iter().collect();
+    }
+    let mut keep: HashSet<ElementId> = selected.iter().copied().collect();
+    // Include bound labels whose container is selected, and containers whose label is selected.
+    for el in &scene.elements {
+        if let Some(cid) = el.container_id() {
+            if keep.contains(&cid) {
+                keep.insert(el.id);
+            } else if keep.contains(&el.id) {
+                keep.insert(cid);
+            }
+        }
+    }
+    scene
+        .elements
+        .iter()
+        .filter(|el| keep.contains(&el.id))
+        .collect()
+}
+
+pub fn render_svg(
+    scene: &Scene,
+    background: Option<u32>,
+    opts: &ExportOptions<'_>,
+) -> Result<String, String> {
+    let elements = collect_export_elements(scene, opts.selected);
+    if elements.is_empty() {
+        return Err("画布中没有可导出的内容。".to_owned());
+    }
+
+    let mut bounds = elements[0].bounds;
+    for el in elements.iter().skip(1) {
+        bounds = bounds.union(&el.bounds);
+    }
+    let min_x = bounds.x - EXPORT_PAD;
+    let min_y = bounds.y - EXPORT_PAD;
+    let width = (bounds.w + EXPORT_PAD * 2.0).max(64.0);
+    let height = (bounds.h + EXPORT_PAD * 2.0).max(64.0);
+    let bg_color = background.unwrap_or(opts.default_bg);
+
+    let mut defs = String::new();
+    let mut body = String::new();
+    let mut grad_idx = 0usize;
+
+    let _ = writeln!(
+        body,
+        r#"  <rect x="{min_x:.2}" y="{min_y:.2}" width="{width:.2}" height="{height:.2}" fill="{}"/>"#,
+        hex_color(bg_color)
+    );
+
+    for el in elements {
+        match &el.kind {
+            ElementKind::Image { asset } => {
+                if let Some(uri) = load_image_data_uri(opts.canvas_dir, asset) {
+                    let b = &el.bounds;
+                    let _ = writeln!(
+                        body,
+                        r#"  <image x="{:.2}" y="{:.2}" width="{:.2}" height="{:.2}" href="{}" preserveAspectRatio="none"/>"#,
+                        b.x, b.y, b.w, b.h, uri
+                    );
+                }
+            }
+            ElementKind::NoteCard { anchor, note, .. } => {
+                write_note_card_svg(&mut body, el, anchor, note.as_deref(), opts.dark_mode);
+            }
+            ElementKind::Text {
+                text,
+                font_size,
+                font_family,
+                text_align,
+                ..
+            } => {
+                write_text_svg(
+                    &mut body,
+                    el,
+                    text,
+                    *font_size,
+                    font_family,
+                    *text_align,
+                );
+            }
+            _ => {
+                write_vector_svg(
+                    &mut defs,
+                    &mut body,
+                    el,
+                    &mut grad_idx,
+                );
+            }
+        }
+    }
+
+    let mut svg = String::with_capacity(defs.len() + body.len() + 256);
+    let _ = writeln!(
+        svg,
+        r#"<svg xmlns="http://www.w3.org/2000/svg" width="{width:.2}" height="{height:.2}" viewBox="{min_x:.2} {min_y:.2} {width:.2} {height:.2}">"#
+    );
+    if !defs.is_empty() {
+        svg.push_str("  <defs>\n");
+        svg.push_str(&defs);
+        svg.push_str("  </defs>\n");
+    }
+    svg.push_str(&body);
+    svg.push_str("</svg>\n");
+    Ok(svg)
+}
+
+pub fn export_to_file(
+    scene: &Scene,
+    background: Option<u32>,
+    opts: &ExportOptions<'_>,
+    format: ExportFormat,
+    output_path: &Path,
+    usvg_options: &usvg::Options<'_>,
+) -> Result<(), String> {
+    let svg = render_svg(scene, background, opts)?;
+    match format {
+        ExportFormat::Svg => fs::write(output_path, svg).map_err(|e| e.to_string()),
+        ExportFormat::Png => {
+            let png = svg_to_png(&svg, usvg_options)?;
+            fs::write(output_path, png).map_err(|e| e.to_string())
+        }
+        ExportFormat::Pdf => {
+            let pdf = svg_to_pdf(&svg, usvg_options)?;
+            fs::write(output_path, pdf).map_err(|e| e.to_string())
+        }
+    }
+}
+
+pub fn svg_to_png(svg: &str, usvg_options: &usvg::Options<'_>) -> Result<Vec<u8>, String> {
+    let tree = usvg::Tree::from_str(svg, usvg_options).map_err(|e| format!("SVG parse: {e}"))?;
+    let size = tree.size();
+    let max_dim = 4096.0f32;
+    let scale = (2.0f32).min(max_dim / size.width().max(size.height()).max(1.0));
+    let pw = (size.width() * scale).ceil().clamp(1.0, max_dim) as u32;
+    let ph = (size.height() * scale).ceil().clamp(1.0, max_dim) as u32;
+    let mut pixmap =
+        resvg::tiny_skia::Pixmap::new(pw, ph).ok_or_else(|| "Pixmap allocation failed".to_owned())?;
+    resvg::render(
+        &tree,
+        resvg::tiny_skia::Transform::from_scale(scale, scale),
+        &mut pixmap.as_mut(),
+    );
+    pixmap.encode_png().map_err(|e| format!("PNG encode: {e}"))
+}
+
+pub fn svg_to_pdf(svg: &str, usvg_options: &usvg::Options<'_>) -> Result<Vec<u8>, String> {
+    let tree = usvg::Tree::from_str(svg, usvg_options).map_err(|e| format!("SVG parse: {e}"))?;
+    let size = tree.size();
+    let page_w = size.width().max(1.0);
+    let page_h = size.height().max(1.0);
+    let mut doc = krilla::Document::new();
+    let krilla_size = krilla::geom::Size::from_wh(page_w, page_h)
+        .ok_or_else(|| "Invalid PDF page size".to_owned())?;
+    let settings = krilla::page::PageSettings::new(krilla_size);
+    let mut page = doc.start_page_with(settings);
+    let mut surface = page.surface();
+    krilla_svg::SurfaceExt::draw_svg(
+        &mut surface,
+        &tree,
+        krilla_size,
+        krilla_svg::SvgSettings::default(),
+    );
+    surface.finish();
+    page.finish();
+    doc.finish().map_err(|e| format!("PDF finish: {e:?}"))
+}
+
+fn write_vector_svg(defs: &mut String, body: &mut String, el: &Element, grad_idx: &mut usize) {
+    let geom = world_geometry(el);
+    let style = &el.style;
+    let opacity = style.opacity.clamp(0.0, 1.0);
+    let stroke_hex = hex_color(style.stroke);
+    let stroke_visible = !style.stroke_none;
+    let dashed = style.stroke_style == StrokeStyle::Dashed;
+
+    match &geom {
+        WorldGeom::Empty => {}
+        WorldGeom::Rough(sets) => {
+            let mut wash_emitted = false;
+            for set in sets {
+                match set.op_set_type {
+                    OpSetType::FillPath => {
+                        if style.fill_style == FillStyle::Watercolor {
+                            if !wash_emitted {
+                                wash_emitted = true;
+                                if let Some(bg) = style.background
+                                    && let Some((rgba, rect)) = rasterize_rgba(
+                                        &geom,
+                                        bg,
+                                        el.seed,
+                                        2.0,
+                                        (el.bounds.x, el.bounds.y),
+                                    )
+                                    && let Some(uri) = encode_rgba_png_data_uri(&rgba)
+                                {
+                                    let _ = writeln!(
+                                        body,
+                                        r#"  <image x="{:.2}" y="{:.2}" width="{:.2}" height="{:.2}" href="{uri}" preserveAspectRatio="none"/>"#,
+                                        el.bounds.x + rect.x,
+                                        el.bounds.y + rect.y,
+                                        rect.w,
+                                        rect.h
+                                    );
+                                    continue;
+                                }
+                            } else {
+                                continue;
+                            }
+                        }
+                        let d = bez_to_svg_d(&set.ops);
+                        if d.is_empty() {
+                            continue;
+                        }
+                        let fill_attr = match (style.background, style.fill_style) {
+                            (Some(bg), FillStyle::Gradient) => {
+                                let id = format!("fc-grad-{}", *grad_idx);
+                                *grad_idx += 1;
+                                let top = hex_color(lighten(bg, 0.35));
+                                let bot = hex_color(darken(bg, 0.35));
+                                let _ = writeln!(
+                                    defs,
+                                    r#"    <linearGradient id="{id}" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stop-color="{top}"/><stop offset="100%" stop-color="{bot}"/></linearGradient>"#
+                                );
+                                format!("url(#{id})")
+                            }
+                            (Some(bg), _) => hex_color(bg),
+                            (None, _) => stroke_hex.clone(),
+                        };
+                        let _ = writeln!(
+                            body,
+                            r#"  <path d="{d}" fill="{fill_attr}" fill-opacity="{opacity:.3}" fill-rule="nonzero" stroke="none"/>"#
+                        );
+                    }
+                    OpSetType::FillSketch => {
+                        let d = bez_to_svg_d(&set.ops);
+                        if d.is_empty() {
+                            continue;
+                        }
+                        let color_hex = style.background.map(hex_color).unwrap_or_else(|| stroke_hex.clone());
+                        let w = set
+                            .paint
+                            .as_ref()
+                            .and_then(|p| p.width)
+                            .unwrap_or(style.stroke_width * 0.5)
+                            .max(0.5);
+                        let _ = writeln!(
+                            body,
+                            r#"  <path d="{d}" fill="none" stroke="{color_hex}" stroke-opacity="{opacity:.3}" stroke-width="{w:.2}" stroke-linecap="round" stroke-linejoin="round"/>"#
+                        );
+                    }
+                    OpSetType::Path => {
+                        if !stroke_visible {
+                            continue;
+                        }
+                        let d = bez_to_svg_d(&set.ops);
+                        if d.is_empty() {
+                            continue;
+                        }
+                        let w = set
+                            .paint
+                            .as_ref()
+                            .and_then(|p| p.width)
+                            .unwrap_or(style.stroke_width)
+                            .max(0.5);
+                        let dash_attr = if dashed {
+                            r#" stroke-dasharray="12 8""#
+                        } else {
+                            ""
+                        };
+                        let _ = writeln!(
+                            body,
+                            r#"  <path d="{d}" fill="none" stroke="{stroke_hex}" stroke-opacity="{opacity:.3}" stroke-width="{w:.2}" stroke-linecap="round" stroke-linejoin="round"{dash_attr}/>"#
+                        );
+                    }
+                }
+            }
+        }
+        WorldGeom::Sampled(passes) => {
+            if !stroke_visible {
+                return;
+            }
+            for pass in passes {
+                if pass.points.len() < 2 {
+                    continue;
+                }
+                let mut d = String::new();
+                for (i, p) in pass.points.iter().enumerate() {
+                    let cmd = if i == 0 { 'M' } else { 'L' };
+                    let _ = write!(d, "{cmd}{:.2} {:.2} ", p.x, p.y);
+                }
+                let w = pass
+                    .paint
+                    .as_ref()
+                    .and_then(|p| p.width)
+                    .unwrap_or(style.stroke_width)
+                    .max(0.5);
+                let _ = writeln!(
+                    body,
+                    r#"  <path d="{}" fill="none" stroke="{stroke_hex}" stroke-opacity="{opacity:.3}" stroke-width="{w:.2}" stroke-linecap="round" stroke-linejoin="round"/>"#,
+                    d.trim_end()
+                );
+            }
+        }
+        WorldGeom::Outline(pts) => {
+            if pts.len() < 3 || !stroke_visible {
+                return;
+            }
+            let mut d = String::new();
+            for (i, p) in pts.iter().enumerate() {
+                let cmd = if i == 0 { 'M' } else { 'L' };
+                let _ = write!(d, "{cmd}{:.2} {:.2} ", p.x, p.y);
+            }
+            d.push('Z');
+            let _ = writeln!(
+                body,
+                r#"  <path d="{d}" fill="{stroke_hex}" fill-opacity="{opacity:.3}" fill-rule="nonzero" stroke="none"/>"#
+            );
+        }
+    }
+}
+
+fn write_text_svg(
+    body: &mut String,
+    el: &Element,
+    text: &str,
+    font_size: f64,
+    font_family: &str,
+    text_align: TextAlign,
+) {
+    let color = if el.style.stroke_none {
+        0x1e1e1e
+    } else {
+        el.style.stroke
+    };
+    let fill_hex = hex_color(color);
+    let opacity = el.style.opacity.clamp(0.0, 1.0);
+    let family_attr = svg_font_family(font_family);
+    let line_h = font_size * LINE_HEIGHT;
+    let (anchor, x) = match text_align {
+        TextAlign::Left => ("start", el.bounds.x),
+        TextAlign::Center => ("middle", el.bounds.x + el.bounds.w * 0.5),
+        TextAlign::Right => ("end", el.bounds.right()),
+    };
+    for (idx, line) in text.split('\n').enumerate() {
+        let y = el.bounds.y + (idx as f64 + 0.82) * line_h;
+        let _ = writeln!(
+            body,
+            r#"  <text x="{x:.2}" y="{y:.2}" fill="{fill_hex}" fill-opacity="{opacity:.3}" font-family="{}" font-size="{font_size:.2}px" text-anchor="{anchor}">{}</text>"#,
+            escape_xml(&family_attr),
+            escape_xml(line)
+        );
+    }
+}
+
+fn write_note_card_svg(
+    body: &mut String,
+    el: &Element,
+    anchor: &crate::anchor::KnowledgeAnchor,
+    note: Option<&str>,
+    dark_mode: bool,
+) {
+    let b = &el.bounds;
+    let card_bg = el
+        .style
+        .background
+        .map(hex_color)
+        .unwrap_or_else(|| if dark_mode { "#262523".into() } else { "#ffffff".into() });
+    let border = if dark_mode { "#3d3b37" } else { "#dcdad5" };
+    let text_color = if dark_mode { "#eceae6" } else { "#1e1e1e" };
+    let muted_color = if dark_mode { "#a09d96" } else { "#6b7280" };
+    let accent = if dark_mode { "#5b93e6" } else { "#1a5fd7" };
+
+    let _ = writeln!(
+        body,
+        r#"  <rect x="{:.2}" y="{:.2}" width="{:.2}" height="{:.2}" rx="10" ry="10" fill="{card_bg}" stroke="{border}" stroke-width="1"/>"#,
+        b.x, b.y, b.w, b.h
+    );
+
+    let file_name = Path::new(anchor.target_path())
+        .file_name()
+        .and_then(|s| s.to_str())
+        .unwrap_or(anchor.target_path());
+    let badge = format!("{} · {file_name}", anchor.kind_label().to_uppercase());
+    let mut y = b.y + 22.0;
+    let _ = writeln!(
+        body,
+        r#"  <text x="{:.2}" y="{y:.2}" fill="{accent}" font-family="Microsoft YaHei, Segoe UI, sans-serif" font-size="11px" font-weight="600">{}</text>"#,
+        b.x + 14.0,
+        escape_xml(&badge)
+    );
+    y += 10.0;
+    let max_chars = ((b.w - 28.0) / 8.0).max(10.0) as usize;
+    if let Some(n) = note.map(str::trim).filter(|s| !s.is_empty()) {
+        for line in wrap_simple(n, max_chars).into_iter().take(3) {
+            y += 18.0;
+            if y > b.bottom() - 10.0 {
+                break;
+            }
+            let _ = writeln!(
+                body,
+                r#"  <text x="{:.2}" y="{y:.2}" fill="{text_color}" font-family="Microsoft YaHei, Segoe UI, sans-serif" font-size="13px" font-weight="600">{}</text>"#,
+                b.x + 14.0,
+                escape_xml(&line)
+            );
+        }
+        y += 6.0;
+    }
+    if let Some(excerpt) = anchor.excerpt_text() {
+        for line in wrap_simple(excerpt, max_chars) {
+            y += 18.0;
+            if y > b.bottom() - 10.0 {
+                break;
+            }
+            let _ = writeln!(
+                body,
+                r#"  <text x="{:.2}" y="{y:.2}" fill="{muted_color}" font-family="Microsoft YaHei, Segoe UI, sans-serif" font-size="12.5px">{}</text>"#,
+                b.x + 14.0,
+                escape_xml(&line)
+            );
+        }
+    }
+}
+
+fn wrap_simple(text: &str, max_units: usize) -> Vec<String> {
+    let mut out = Vec::new();
+    for raw in text.lines() {
+        let mut cur = String::new();
+        let mut units = 0usize;
+        for ch in raw.chars() {
+            let w = if ch.is_ascii() { 1 } else { 2 };
+            if units + w > max_units && !cur.is_empty() {
+                out.push(std::mem::take(&mut cur));
+                units = 0;
+            }
+            cur.push(ch);
+            units += w;
+        }
+        if !cur.is_empty() {
+            out.push(cur);
+        }
+    }
+    out
+}
+
+fn svg_font_family(font_family: &str) -> String {
+    if font_family == HANDWRITTEN_FONT {
+        format!("{HANDWRITTEN_FONT}, {HANDWRITTEN_CJK_FONT}, KaiTi, Microsoft YaHei, sans-serif")
+    } else if font_family == SYSTEM_FONT {
+        "Microsoft YaHei, Segoe UI, Arial, sans-serif".to_owned()
+    } else {
+        format!("{font_family}, Microsoft YaHei, sans-serif")
+    }
+}
+
+fn bez_to_svg_d(bez: &kurbo::BezPath) -> String {
+    let mut d = String::new();
+    for el in bez.elements() {
+        match *el {
+            kurbo::PathEl::MoveTo(p) => {
+                let _ = write!(d, "M{:.2} {:.2} ", p.x, p.y);
+            }
+            kurbo::PathEl::LineTo(p) => {
+                let _ = write!(d, "L{:.2} {:.2} ", p.x, p.y);
+            }
+            kurbo::PathEl::QuadTo(c, p) => {
+                let _ = write!(d, "Q{:.2} {:.2} {:.2} {:.2} ", c.x, c.y, p.x, p.y);
+            }
+            kurbo::PathEl::CurveTo(c1, c2, p) => {
+                let _ = write!(
+                    d,
+                    "C{:.2} {:.2} {:.2} {:.2} {:.2} {:.2} ",
+                    c1.x, c1.y, c2.x, c2.y, p.x, p.y
+                );
+            }
+            kurbo::PathEl::ClosePath => d.push_str("Z "),
+        }
+    }
+    d.trim_end().to_owned()
+}
+
+fn hex_color(rgb: u32) -> String {
+    format!("#{:06x}", rgb & 0x00ff_ffff)
+}
+
+fn escape_xml(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for ch in s.chars() {
+        match ch {
+            '&' => out.push_str("&amp;"),
+            '<' => out.push_str("&lt;"),
+            '>' => out.push_str("&gt;"),
+            '"' => out.push_str("&quot;"),
+            '\'' => out.push_str("&apos;"),
+            _ => out.push(ch),
+        }
+    }
+    out
+}
+
+fn encode_rgba_png_data_uri(rgba: &image::RgbaImage) -> Option<String> {
+    let mut bytes = Vec::new();
+    let encoder = image::codecs::png::PngEncoder::new(std::io::Cursor::new(&mut bytes));
+    image::ImageEncoder::write_image(
+        encoder,
+        rgba.as_raw(),
+        rgba.width(),
+        rgba.height(),
+        image::ExtendedColorType::Rgba8,
+    )
+    .ok()?;
+    let b64 = base64::engine::general_purpose::STANDARD.encode(bytes);
+    Some(format!("data:image/png;base64,{b64}"))
+}
+
+fn load_image_data_uri(canvas_dir: &Path, rel_or_abs: &str) -> Option<String> {
+    let path = {
+        let p = Path::new(rel_or_abs);
+        if p.is_absolute() {
+            p.to_path_buf()
+        } else {
+            canvas_dir.join(rel_or_abs)
+        }
+    };
+    let bytes = fs::read(&path).ok()?;
+    let ext = path
+        .extension()
+        .and_then(|s| s.to_str())
+        .map(|s| s.to_ascii_lowercase())
+        .unwrap_or_default();
+    let mime = match ext.as_str() {
+        "png" => "image/png",
+        "jpg" | "jpeg" => "image/jpeg",
+        "webp" => "image/webp",
+        "gif" => "image/gif",
+        "svg" => "image/svg+xml",
+        _ => return None,
+    };
+    let b64 = base64::engine::general_purpose::STANDARD.encode(bytes);
+    Some(format!("data:{mime};base64,{b64}"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::anchor::KnowledgeAnchor;
+    use crate::scene::{ElementStyle, WPoint};
+
+    #[test]
+    fn exports_svg_png_and_pdf_for_shapes_and_note_cards() {
+        let mut scene = Scene::new();
+        scene.add(Element::new(
+            ElementKind::Rectangle,
+            WBounds::new(10.0, 20.0, 140.0, 80.0),
+            ElementStyle {
+                background: Some(0xa5d8ff),
+                fill_style: FillStyle::Gradient,
+                ..Default::default()
+            },
+        ));
+        scene.add(Element::new_note_card(
+            WPoint::new(200.0, 20.0),
+            KnowledgeAnchor::MarkdownQuote {
+                path: "notes/demo.md".into(),
+                quote: "Folio boundless export check".into(),
+                occurrence: 0,
+                heading_path: vec![],
+                line_hint: Some(1),
+            },
+            Some("Note".into()),
+            ElementStyle::default(),
+        ));
+        let opts = ExportOptions {
+            canvas_dir: Path::new("."),
+            default_bg: 0xf7f7f5,
+            dark_mode: false,
+            selected: &[],
+        };
+        let svg = render_svg(&scene, None, &opts).unwrap();
+        assert!(svg.contains("<svg "));
+        assert!(svg.contains("linearGradient"));
+        assert!(svg.contains("demo.md"));
+
+        let usvg_opts = usvg::Options::default();
+        let png = svg_to_png(&svg, &usvg_opts).unwrap();
+        assert!(png.starts_with(b"\x89PNG"));
+        let pdf = svg_to_pdf(&svg, &usvg_opts).unwrap();
+        assert!(pdf.starts_with(b"%PDF-"));
+    }
+}

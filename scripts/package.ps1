@@ -41,10 +41,17 @@ Copy-Item -LiteralPath (Join-Path $projectDirectory 'vendor\latex-rust\NOTICE') 
 Copy-Item -LiteralPath (Join-Path $projectDirectory 'resources\licenses\GPUI-KIT-MARKDOWN-EDITOR-LICENSE-APACHE.txt') -Destination (Join-Path $destination 'Markdown-Editor-LICENSE-APACHE.txt')
 Copy-Item -LiteralPath (Join-Path $projectDirectory 'resources\licenses\GPUI-XTERM-LICENSE-MIT.txt') -Destination (Join-Path $destination 'GPUI-Xterm-LICENSE-MIT.txt')
 Copy-Item -LiteralPath (Join-Path $projectDirectory 'resources\licenses\GPUI-PDF-LICENSE-MIT.txt') -Destination (Join-Path $destination 'GPUI-PDF-LICENSE.txt')
+Copy-Item -LiteralPath (Join-Path $projectDirectory 'resources\licenses\BOUNDLESS-LICENSE-AGPL-3.0.txt') -Destination (Join-Path $destination 'Boundless-LICENSE-AGPL-3.0.txt')
 Copy-Item -LiteralPath (Join-Path $projectDirectory 'resources\rag\Qwen3-Embedding-LICENSE') -Destination (Join-Path $destination 'Qwen3-Embedding-LICENSE.txt')
 Copy-Item -LiteralPath (Join-Path $projectDirectory 'README.md') -Destination $destination
 Copy-Item -LiteralPath (Join-Path $projectDirectory 'resources\fonts\OFL.txt') -Destination (Join-Path $destination 'STIX-Fonts-OFL.txt')
+Copy-Item -LiteralPath (Join-Path $projectDirectory 'resources\fonts\Xiaolai-OFL.txt') -Destination (Join-Path $destination 'Xiaolai-Font-OFL.txt')
 Copy-Item -LiteralPath (Join-Path $projectDirectory 'resources\fonts\GUST-FONT-LICENSE.txt') -Destination $destination
+foreach ($fontDestination in @((Join-Path $destination 'fonts'), (Join-Path $stableDirectory 'fonts'))) {
+    $null = New-Item -ItemType Directory -Path $fontDestination -Force
+    Copy-Item -LiteralPath (Join-Path $projectDirectory 'resources\fonts\Excalifont.ttf') -Destination $fontDestination -Force
+    Copy-Item -LiteralPath (Join-Path $projectDirectory 'resources\fonts\Xiaolai-Regular.ttf') -Destination $fontDestination -Force
+}
 # The SDK stays out of the executable; ship its locked dependencies and isolated fetch environment.
 $sdkSource = Join-Path $projectDirectory 'resources/pi-host'
 if (-not (Test-Path -LiteralPath (Join-Path $sdkSource 'node_modules'))) { throw 'Run scripts/setup-ai.ps1 before packaging.' }
