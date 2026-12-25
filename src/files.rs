@@ -462,7 +462,7 @@ pub fn save_document_at(
     }))
 }
 
-pub fn create_file(root: &Path, relative: &str) -> io::Result<()> {
+pub fn create_file(root: &Path, relative: &str) -> io::Result<File> {
     let path = Path::new(relative);
     let name = path
         .file_name()
@@ -490,8 +490,36 @@ pub fn create_file(root: &Path, relative: &str) -> io::Result<()> {
     File::options()
         .write(true)
         .create_new(true)
-        .open(parent.join(name))?;
-    Ok(())
+        .open(parent.join(name))
+}
+
+/// Captured on the creation handle, before another file can take its place.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct NewFileStamp {
+    identity: (u64, u64),
+    modified: std::time::SystemTime,
+}
+
+impl NewFileStamp {
+    pub(crate) fn read(file: &File) -> io::Result<Self> {
+        let metadata = file.metadata()?;
+        #[cfg(windows)]
+        let identity = {
+            use std::os::windows::io::AsRawHandle;
+            use windows::Win32::{Foundation::HANDLE, Storage::FileSystem::*};
+            let mut info = BY_HANDLE_FILE_INFORMATION::default();
+            // The borrowed handle remains open throughout the synchronous call.
+            unsafe { GetFileInformationByHandle(HANDLE(file.as_raw_handle()), &mut info) }
+                .map_err(io::Error::other)?;
+            (info.dwVolumeSerialNumber as u64, (info.nFileIndexHigh as u64) << 32 | info.nFileIndexLow as u64)
+        };
+        #[cfg(unix)]
+        let identity = {
+            use std::os::unix::fs::MetadataExt;
+            (metadata.dev(), metadata.ino())
+        };
+        Ok(Self { identity, modified: metadata.modified()? })
+    }
 }
 
 pub fn create_untitled_in(
@@ -499,6 +527,14 @@ pub fn create_untitled_in(
     folder: Option<&str>,
     make_name: impl Fn(Option<usize>) -> String,
 ) -> io::Result<ProjectFile> {
+    create_untitled_open(root, folder, make_name).map(|(file, _)| file)
+}
+
+pub(crate) fn create_untitled_open(
+    root: &Path,
+    folder: Option<&str>,
+    make_name: impl Fn(Option<usize>) -> String,
+) -> io::Result<(ProjectFile, File)> {
     let prefix = folder
         .map(|folder| folder.trim().trim_matches(['/', '\\']))
         .filter(|folder| !folder.is_empty());
@@ -510,11 +546,11 @@ pub fn create_untitled_in(
             None => name,
         };
         match create_file(root, &relative) {
-            Ok(()) => {
-                return Ok(ProjectFile {
+            Ok(handle) => {
+                return Ok((ProjectFile {
                     kind: FileKind::for_open_path(Path::new(&relative)),
                     path: relative,
-                });
+                }, handle));
             }
             Err(error) if error.kind() == io::ErrorKind::AlreadyExists => number += 1,
             Err(error) => return Err(error),
@@ -522,8 +558,8 @@ pub fn create_untitled_in(
     }
 }
 
-pub fn create_markdown_in(root: &Path, folder: Option<&str>) -> io::Result<ProjectFile> {
-    create_untitled_in(root, folder, crate::i18n::workspace::untitled_md)
+pub fn create_markdown_in(root: &Path, folder: Option<&str>) -> io::Result<(ProjectFile, File)> {
+    create_untitled_open(root, folder, crate::i18n::workspace::untitled_md)
 }
 
 pub fn create_drawio_in(root: &Path, folder: Option<&str>) -> io::Result<ProjectFile> {
@@ -819,15 +855,15 @@ mod tests {
         let temp = tempdir().unwrap();
         fs::write(temp.path().join("未命名.md"), "existing").unwrap();
         fs::write(temp.path().join("未命名3.md"), "third").unwrap();
-        assert_eq!(create_markdown_in(temp.path(), None).unwrap().path, "未命名2.md");
-        assert_eq!(create_markdown_in(temp.path(), None).unwrap().path, "未命名4.md");
+        assert_eq!(create_markdown_in(temp.path(), None).unwrap().0.path, "未命名2.md");
+        assert_eq!(create_markdown_in(temp.path(), None).unwrap().0.path, "未命名4.md");
         assert_eq!(fs::read_to_string(temp.path().join("未命名.md")).unwrap(), "existing");
     }
 
     #[test]
     fn renamed_markdown_keeps_body_and_accepts_unsaved_draft() {
         let temp = tempdir().unwrap();
-        let note = create_markdown_in(temp.path(), None).unwrap();
+        let (note, _) = create_markdown_in(temp.path(), None).unwrap();
         fs::write(temp.path().join(&note.path), "# Independent heading\n\nbody").unwrap();
         let disk = read_document(temp.path(), &note.path).unwrap();
         let renamed = rename_file(temp.path(), &note.path, "读书笔记.md").unwrap();

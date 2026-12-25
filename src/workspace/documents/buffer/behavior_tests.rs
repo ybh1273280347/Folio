@@ -28,6 +28,22 @@ fn visual_input_save_reopen_and_undo_preserve_the_original_markdown_bytes() {
 }
 
 #[test]
+fn unused_document_stays_protected_after_markdown_undo() {
+    use markdown_editor::{BlockEditorModel, EditOrigin};
+    let dir = tempfile::tempdir().unwrap();
+    let (file, handle) = files::create_markdown_in(dir.path(), None).unwrap();
+    let mut buffer = DocumentBuffer::from_disk(files::read_document(dir.path(), &file.path).unwrap());
+    buffer.unused = Some(files::NewFileStamp::read(&handle).unwrap());
+    let mut model = BlockEditorModel::from_markdown("", Default::default()).unwrap();
+    model.insert_text("甲", EditOrigin::Typing).unwrap();
+    assert!(buffer.set_snapshot(model.source_snapshot()));
+    assert!(model.undo());
+    assert!(buffer.set_snapshot(model.source_snapshot()));
+    assert!(!buffer.is_dirty());
+    assert!(buffer.unused.is_none());
+}
+
+#[test]
 fn undo_to_saved_snapshot_clears_dirty() {
     let mut buffer = DocumentBuffer::from_disk(DiskDocument {
         text: "saved".to_owned(),

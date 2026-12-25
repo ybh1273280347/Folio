@@ -1141,6 +1141,7 @@ impl Preferences {
             }
             PreferencesTab::Editor => {
                 s.show_line_numbers != d.show_line_numbers
+                    || s.recycle_unused_documents != d.recycle_unused_documents
                     || s.line_width_limited != d.line_width_limited
                     || s.markdown_line_height != d.markdown_line_height
             }
@@ -1183,6 +1184,7 @@ impl Preferences {
             }
             PreferencesTab::Editor => {
                 self.settings.show_line_numbers = d.show_line_numbers;
+                self.settings.recycle_unused_documents = d.recycle_unused_documents;
                 self.settings.line_width_limited = d.line_width_limited;
                 self.settings.markdown_line_height = d.markdown_line_height;
             }

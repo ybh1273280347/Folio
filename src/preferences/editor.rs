@@ -48,6 +48,24 @@ impl Preferences {
             )
             .render(palette, scale);
 
+        let recycle_row = RowSpec::new(p::RECYCLE_UNUSED.get())
+            .desc(p::RECYCLE_UNUSED_DESC.get())
+            .highlighted(self.is_highlighted("recycle-unused"))
+            .reset((self.settings.recycle_unused_documents != defaults.recycle_unused_documents).then(|| {
+                reset_icon_btn("reset-recycle-unused", palette)
+                    .on_click(cx.listener(|panel, _, _, cx| {
+                        panel.settings.recycle_unused_documents = AppSettings::default().recycle_unused_documents;
+                        panel.changed(cx);
+                    }))
+                    .into_any_element()
+            }))
+            .control(toggle_switch("recycle-unused", self.settings.recycle_unused_documents, palette)
+                .on_click(cx.listener(|panel, _, _, cx| {
+                    panel.settings.recycle_unused_documents = !panel.settings.recycle_unused_documents;
+                    panel.changed(cx);
+                })))
+            .render(palette, scale);
+
         let limit_width_row = RowSpec::new(p::LIMIT_LINE_WIDTH.get())
             .desc(p::LIMIT_LINE_WIDTH_DESC.get())
             .highlighted(self.is_highlighted("limit-line-width"))
@@ -221,7 +239,7 @@ impl Preferences {
                 p::SECTION_EDITOR_BEHAVIOR.get(),
                 None,
                 None,
-                settings_group(vec![line_numbers_row], palette),
+                settings_group(vec![line_numbers_row, recycle_row], palette),
                 palette,
                 scale,
             ))

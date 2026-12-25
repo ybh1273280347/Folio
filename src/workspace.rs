@@ -726,6 +726,7 @@ impl Workspace {
             self.close_requested = true;
             return false;
         }
+        self.recycle_unused_on_departure(window, cx);
         self.cancel_rag_sync();
         crate::rag::client::shutdown_managed_servers();
         self.release_all_html_panes(window, cx);

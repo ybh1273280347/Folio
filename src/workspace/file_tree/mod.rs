@@ -257,6 +257,15 @@ impl FileTree {
         (std::mem::take(&mut self.files), std::mem::take(&mut self.folders))
     }
 
+    pub(super) fn forget_recycled_file(&mut self, path: &str) {
+        self.files.retain(|file| file.path != path);
+        self.listing_revision += 1;
+        self.selected_files.remove(path);
+        if self.focused_file.as_deref() == Some(path) {
+            self.focused_file = None;
+        }
+    }
+
     pub(super) fn reload_files(&mut self, root: &Path) -> io::Result<()> {
         self.files = files::list_files(root)?;
         self.listing_revision += 1;
