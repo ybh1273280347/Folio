@@ -27,6 +27,25 @@ const LANGUAGES: &[(&str, &str)] = &[
     ("latex", "LaTeX"), ("markdown", "Markdown"), ("mermaid", "Mermaid"),
 ];
 
+pub(crate) fn is_runnable_shell_language(language: &str) -> bool {
+    matches!(
+        language.trim().to_ascii_lowercase().as_str(),
+        "powershell"
+            | "pwsh"
+            | "ps1"
+            | "posh"
+            | "bash"
+            | "sh"
+            | "shell"
+            | "zsh"
+            | "cmd"
+            | "bat"
+            | "batch"
+            | "console"
+            | "shellsession"
+    )
+}
+
 #[derive(Clone)]
 struct Language {
     token: String,
@@ -235,7 +254,42 @@ fn header(
                 }
             }),
     );
-    let mut actions = div().flex().items_center().gap(px(4.)).child(copy);
+    let mut actions = div().flex().items_center().gap(px(4.));
+    if is_runnable_shell_language(&language) {
+        let run_editor = state.clone();
+        let run_language = language.clone();
+        actions = actions.child(folio_ui::with_folio_tooltip(
+            ("run-code-tip", block.as_u64() as usize),
+            "md-code-tools",
+            "在终端中运行",
+            Button::new(("run-code", block.as_u64() as usize))
+                .ghost()
+                .compact()
+                .w(px(28.))
+                .h(px(28.))
+                .icon(Icon::new(IconName::Play).w(px(14.)).h(px(14.)))
+                .accessibility_label("在终端中运行")
+                .on_click(move |_, _, cx| {
+                    let text = run_editor
+                        .read(cx)
+                        .model()
+                        .document()
+                        .block(block)
+                        .and_then(|block| block.text())
+                        .map(str::to_owned);
+                    if let Some(code) = text.filter(|code| !code.trim().is_empty()) {
+                        let language = SharedString::from(run_language.clone());
+                        run_editor.update(cx, |_, cx| {
+                            cx.emit(super::state::BlockEditorEvent::CodeBlockRunRequested {
+                                language,
+                                code: code.into(),
+                            });
+                        });
+                    }
+                }),
+        ));
+    }
+    actions = actions.child(copy);
     if source {
         actions = actions.child(folio_ui::with_folio_tooltip(
             ("code-preview-done-tip", block.as_u64() as usize),
@@ -340,4 +394,32 @@ pub(crate) fn frontmatter_header(
                 }),
         ))
         .into_any_element()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::is_runnable_shell_language;
+
+    #[test]
+    fn recognizes_runnable_shell_languages() {
+        for lang in [
+            "powershell",
+            "PowerShell",
+            " pwsh ",
+            "ps1",
+            "bash",
+            "SH",
+            "shell",
+            "zsh",
+            "cmd",
+            "bat",
+            "console",
+            "shellsession",
+        ] {
+            assert!(is_runnable_shell_language(lang), "expected runnable: {lang}");
+        }
+        for lang in ["", "rust", "python", "javascript", "mermaid", "yaml"] {
+            assert!(!is_runnable_shell_language(lang), "expected non-runnable: {lang}");
+        }
+    }
 }

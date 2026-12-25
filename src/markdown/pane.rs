@@ -96,6 +96,7 @@ pub enum MarkdownEvent {
     OpenTableLightbox {
         markdown: SharedString,
     },
+    RunCodeBlock(SharedString),
 }
 
 enum PendingVisualJump {
@@ -1132,6 +1133,10 @@ impl MarkdownPane {
                     cx.emit(MarkdownEvent::OpenTableLightbox {
                         markdown: markdown.clone(),
                     });
+                }
+                BlockEditorEvent::CodeBlockRunRequested { code, .. } => {
+                    pane.dismiss_link_hover(cx);
+                    cx.emit(MarkdownEvent::RunCodeBlock(code.clone()));
                 }
                 BlockEditorEvent::PasteRequested { request, item } => {
                     let text_fallback = item.text().map(|s| s.to_string());

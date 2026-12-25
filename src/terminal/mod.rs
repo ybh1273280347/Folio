@@ -13,23 +13,31 @@ use gpui_kit::{
     *,
 };
 use gpui_xterm::TerminalView;
-use std::{collections::BTreeMap, path::{Path, PathBuf}, sync::{Arc, Mutex, mpsc::TryRecvError}, time::Duration};
+use std::{collections::BTreeMap, io::{self, Write}, path::{Path, PathBuf}, sync::{Arc, Mutex, mpsc::TryRecvError}, time::Duration};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum AiHarness {
     ClaudeCode,
     Codex,
+    Pi,
     OhMyPi,
     Antigravity,
 }
 
 impl AiHarness {
-    pub const ALL: [Self; 4] = [Self::ClaudeCode, Self::Codex, Self::OhMyPi, Self::Antigravity];
+    pub const ALL: [Self; 5] = [
+        Self::ClaudeCode,
+        Self::Codex,
+        Self::Pi,
+        Self::OhMyPi,
+        Self::Antigravity,
+    ];
 
     pub fn label(self) -> &'static str {
         match self {
             Self::ClaudeCode => "Claude Code",
             Self::Codex => "Codex",
+            Self::Pi => "pi",
             Self::OhMyPi => "oh-my-pi",
             Self::Antigravity => "Antigravity",
         }
@@ -39,6 +47,7 @@ impl AiHarness {
         match self {
             Self::ClaudeCode => "claude",
             Self::Codex => "codex",
+            Self::Pi => "pi",
             Self::OhMyPi => "omp",
             Self::Antigravity => "agy",
         }
@@ -48,9 +57,46 @@ impl AiHarness {
         match self {
             Self::ClaudeCode => "brand/claude.svg",
             Self::Codex => "brand/codex.svg",
+            Self::Pi => "brand/pi-agent.svg",
             Self::OhMyPi => "brand/pi.svg",
             Self::Antigravity => "brand/antigravity.svg",
         }
+    }
+}
+
+#[derive(Clone)]
+struct SharedPtyWriter(Arc<Mutex<Box<dyn Write + Send>>>);
+
+impl Write for SharedPtyWriter {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        self.0
+            .lock()
+            .map_err(|_| io::Error::other("terminal writer poisoned"))?
+            .write(buf)
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        self.0
+            .lock()
+            .map_err(|_| io::Error::other("terminal writer poisoned"))?
+            .flush()
+    }
+}
+
+fn send_command_to_view(
+    view: &Entity<TerminalView>,
+    writer: &SharedPtyWriter,
+    code: &str,
+    cx: &App,
+) {
+    let trimmed = code.trim_end_matches(['\r', '\n']);
+    if trimmed.is_empty() {
+        return;
+    }
+    view.read(cx).paste_text(trimmed);
+    if let Ok(mut guard) = writer.0.lock() {
+        let _ = guard.write_all(b"\r");
+        let _ = guard.flush();
     }
 }
 
@@ -200,9 +246,19 @@ struct SessionTab {
     title: String,
     cwd: PathBuf,
     status: String,
+    is_agent: bool,
+    starting: bool,
     view: Option<Entity<TerminalView>>,
+    writer: Option<SharedPtyWriter>,
+    pending_command: Option<String>,
     process: Option<session::TerminalProcess>,
     _starting: Task<()>,
+}
+
+impl SessionTab {
+    fn is_reusable_shell(&self) -> bool {
+        !self.is_agent && (self.process.is_some() || self.starting)
+    }
 }
 
 pub struct TerminalPane {
@@ -332,6 +388,49 @@ impl TerminalPane {
         }
     }
 
+    pub fn run_code(&mut self, directory: PathBuf, code: &str, window: &mut Window, cx: &mut Context<Self>) {
+        self.visible = true;
+        self.directory = directory;
+        let trimmed = code.trim_end_matches(['\r', '\n']);
+        if trimmed.is_empty() {
+            if self.sessions.is_empty() {
+                self.new_session(window, cx);
+            } else {
+                self.focus(window, cx);
+            }
+            return;
+        }
+        let target_id = self
+            .active
+            .and_then(|active_id| {
+                self.sessions
+                    .iter()
+                    .find(|tab| tab.id == active_id && tab.is_reusable_shell())
+                    .map(|tab| tab.id)
+            })
+            .or_else(|| {
+                self.sessions
+                    .iter()
+                    .rev()
+                    .find(|tab| tab.is_reusable_shell())
+                    .map(|tab| tab.id)
+            });
+        if let Some(id) = target_id {
+            self.active = Some(id);
+            if let Some(tab) = self.sessions.iter_mut().find(|tab| tab.id == id) {
+                if let (Some(view), Some(writer)) = (&tab.view, &tab.writer) {
+                    send_command_to_view(view, writer, trimmed, cx);
+                } else {
+                    tab.pending_command = Some(trimmed.to_owned());
+                }
+            }
+            self.focus(window, cx);
+            cx.notify();
+        } else {
+            self.spawn_session(None, Some(trimmed.to_owned()), window, cx);
+        }
+    }
+
     pub fn set_directory(&mut self, directory: PathBuf) {
         self.directory = directory;
     }
@@ -372,14 +471,20 @@ impl TerminalPane {
     }
 
     fn new_session(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.spawn_session(None, window, cx);
+        self.spawn_session(None, None, window, cx);
     }
 
     pub fn new_harness_session(&mut self, harness: AiHarness, window: &mut Window, cx: &mut Context<Self>) {
-        self.spawn_session(Some(harness), window, cx);
+        self.spawn_session(Some(harness), None, window, cx);
     }
 
-    fn spawn_session(&mut self, harness: Option<AiHarness>, window: &mut Window, cx: &mut Context<Self>) {
+    fn spawn_session(
+        &mut self,
+        harness: Option<AiHarness>,
+        pending_command: Option<String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let id = self.next_id;
         self.next_id += 1;
         let directory = self.directory.clone();
@@ -393,7 +498,11 @@ impl TerminalPane {
             title: initial_title,
             cwd: directory.clone(),
             status: crate::i18n::media::TERM_STARTING.get().into(),
+            is_agent: harness.is_some(),
+            starting: true,
             view: None,
+            writer: None,
+            pending_command,
             process: None,
             _starting: Task::ready(()),
         });
@@ -408,13 +517,20 @@ impl TerminalPane {
                 let Some(index) = pane.sessions.iter().position(|tab| tab.id == id) else {
                     return;
                 };
+                pane.sessions[index].starting = false;
                 match result {
                     Ok(started) => {
                         let master = started.process.master.clone();
+                        let shared_writer = SharedPtyWriter(Arc::new(Mutex::new(started.writer)));
                         let config = theme::config(&pane.settings, pane.palette);
                         let weak_pane = cx.weak_entity();
                         let view = cx.new(|cx| {
-                            TerminalView::new(started.writer, started.reader, config, cx)
+                            TerminalView::new(
+                                Box::new(shared_writer.clone()),
+                                started.reader,
+                                config,
+                                cx,
+                            )
                                 .with_resize_callback(move |cols, rows| {
                                     let _ = master.lock().expect("PTY master").resize(
                                         portable_pty::PtySize {
@@ -445,20 +561,28 @@ impl TerminalPane {
                                     });
                                 })
                         });
+                        let pending = pane.sessions[index].pending_command.take();
                         let tab = &mut pane.sessions[index];
                         tab.title = match harness {
                             Some(h) => format!("{} {id}", h.label()),
                             None => format!("{} {id}", started.shell),
                         };
                         tab.status.clear();
-                        tab.view = Some(view);
+                        tab.view = Some(view.clone());
+                        tab.writer = Some(shared_writer.clone());
                         tab.process = Some(started.process);
+                        if let Some(command) = pending {
+                            send_command_to_view(&view, &shared_writer, &command, cx);
+                        }
                         pane.ensure_polling(cx);
                         if pane.visible && pane.active == Some(id) {
                             pane.focus(window, cx);
                         }
                     }
-                    Err(error) => pane.sessions[index].status = error,
+                    Err(error) => {
+                        pane.sessions[index].pending_command = None;
+                        pane.sessions[index].status = error;
+                    }
                 }
                 cx.notify();
             });

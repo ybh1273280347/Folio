@@ -192,6 +192,18 @@ impl Workspace {
         cx.notify();
     }
 
+    pub(super) fn run_code_in_terminal(
+        &mut self,
+        code: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.open_right_panel(RightPanelView::Terminal, window, cx);
+        let directory = self.terminal_directory();
+        self.terminal
+            .update(cx, |pane, cx| pane.run_code(directory, code, window, cx));
+    }
+
     pub(super) fn close_right_panel(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.close_right_panel_with_snap(false, window, cx);
     }

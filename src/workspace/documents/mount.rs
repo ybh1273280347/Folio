@@ -996,6 +996,9 @@ impl Workspace {
                 MarkdownEvent::OpenTableLightbox { markdown } => {
                     app.open_table_lightbox(markdown.clone(), window, cx);
                 }
+                MarkdownEvent::RunCodeBlock(code) => {
+                    app.run_code_in_terminal(code.as_ref(), window, cx);
+                }
             }
             cx.notify();
         })

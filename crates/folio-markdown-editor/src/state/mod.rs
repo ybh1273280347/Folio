@@ -366,6 +366,11 @@ pub enum BlockEditorEvent {
     TablePreviewRequested {
         markdown: SharedString,
     },
+    /// Click on a runnable shell code block's run button.
+    CodeBlockRunRequested {
+        language: SharedString,
+        code: SharedString,
+    },
     Focus,
     Blur,
     /// Enter requested submission; emitted only outside IME composition. The
