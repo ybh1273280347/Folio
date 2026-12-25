@@ -5,7 +5,7 @@ use crate::{
     files::{self, FileKind, ProjectFile},
     model::{Engine, Project, WorkspaceLocation},
     storage,
-    ui::FolioContextMenuExt,
+    ui::{FolioContextMenuExt, FolioTooltipExt},
 };
 use folio_ui::{DropdownSearchField, RADIUS, SPACING};
 use gpui_kit::{
@@ -895,12 +895,10 @@ impl Workspace {
             .text_color(text)
             .when(menu_open, |el| el.bg(active_bg))
             .hover(move |s| s.bg(hover_bg))
-            .tooltip(|window, cx| {
-                gpui_kit::component::tooltip::Tooltip::new(
-                    crate::i18n::workspace::TOOLTIP_PROJECT_SWITCHER.get(),
-                )
-                .build(window, cx)
-            })
+            .folio_tooltip(
+                "projects-bar",
+                crate::i18n::workspace::TOOLTIP_PROJECT_SWITCHER.get(),
+            )
             .on_click(cx.listener(|app, _, window, cx| {
                 app.toggle_project_menu(window, cx);
             }))
@@ -1160,12 +1158,10 @@ impl Workspace {
                                         IconName::ExternalLink,
                                         text,
                                     )
-                                    .tooltip(|window, cx| {
-                                        gpui_kit::component::tooltip::Tooltip::new(
-                                            crate::i18n::workspace::MENU_REVEAL_IN_FILE_MANAGER.get(),
-                                        )
-                                        .build(window, cx)
-                                    })
+                                    .folio_tooltip(
+                                        "projects-menu",
+                                        crate::i18n::workspace::MENU_REVEAL_IN_FILE_MANAGER.get(),
+                                    )
                                     .on_click(cx.listener(move |app, _, _, cx| {
                                         cx.stop_propagation();
                                         app.close_project_menu(cx);
@@ -1178,12 +1174,10 @@ impl Workspace {
                                         IconName::PencilLine,
                                         text,
                                     )
-                                    .tooltip(|window, cx| {
-                                        gpui_kit::component::tooltip::Tooltip::new(
-                                            crate::i18n::workspace::MENU_RENAME_PROJECT.get(),
-                                        )
-                                        .build(window, cx)
-                                    })
+                                    .folio_tooltip(
+                                        "projects-menu",
+                                        crate::i18n::workspace::MENU_RENAME_PROJECT.get(),
+                                    )
                                     .on_click(cx.listener(move |app, _, window, cx| {
                                         cx.stop_propagation();
                                         app.close_project_menu(cx);
@@ -1201,12 +1195,10 @@ impl Workspace {
                                         IconName::Trash,
                                         danger,
                                     )
-                                    .tooltip(|window, cx| {
-                                        gpui_kit::component::tooltip::Tooltip::new(
-                                            crate::i18n::workspace::MENU_REMOVE_PROJECT.get(),
-                                        )
-                                        .build(window, cx)
-                                    })
+                                    .folio_tooltip(
+                                        "projects-menu",
+                                        crate::i18n::workspace::MENU_REMOVE_PROJECT.get(),
+                                    )
                                     .on_click(cx.listener(move |app, _, window, cx| {
                                         cx.stop_propagation();
                                         app.close_project_menu(cx);

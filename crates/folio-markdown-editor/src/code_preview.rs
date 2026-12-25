@@ -162,28 +162,36 @@ fn render(data: &Data, window: &mut Window, cx: &mut App) -> AnyElement {
         let copy_state = state.clone();
         let mut actions = div().flex().items_center().gap(px(4.));
         if !readonly {
-            actions = actions.child(
+            actions = actions.child(folio_ui::with_folio_tooltip(
+                ("editor-code-preview-edit-tip", block.as_u64() as usize),
+                "md-code-tools",
+                "编辑源码",
                 Button::new(("editor-code-preview-edit", block.as_u64() as usize))
                     .ghost()
                     .compact()
-                    .w(px(28.)).h(px(28.))
+                    .w(px(28.))
+                    .h(px(28.))
                     .icon(Icon::new(IconName::PencilLine).w(px(14.)).h(px(14.)))
-                    .tooltip("编辑源码")
+                    .accessibility_label("编辑源码")
                     .on_click(move |_, window, cx| {
                         edit_state.update(cx, |state, cx| {
                             state.focus(window, cx);
                             state.enter_code_preview_source(block, cx);
                         });
                     }),
-            );
+            ));
         }
-        actions = actions.child(
+        actions = actions.child(folio_ui::with_folio_tooltip(
+            ("editor-code-preview-copy-tip", block.as_u64() as usize),
+            "md-code-tools",
+            "复制源码",
             Button::new(("editor-code-preview-copy", block.as_u64() as usize))
                 .ghost()
                 .compact()
-                .w(px(28.)).h(px(28.))
+                .w(px(28.))
+                .h(px(28.))
                 .icon(Icon::new(IconName::Copy).w(px(14.)).h(px(14.)))
-                .tooltip("复制源码")
+                .accessibility_label("复制源码")
                 .on_click(move |_, _, cx| {
                     let code = copy_state.read(cx).model().document().block(block)
                         .and_then(|block| block.text())
@@ -191,7 +199,7 @@ fn render(data: &Data, window: &mut Window, cx: &mut App) -> AnyElement {
                         .expect("rendered preview retains its code text");
                     cx.write_to_clipboard(ClipboardItem::new_string(code));
                 }),
-        );
+        ));
         if state.read(cx).content_folding {
             actions = actions.child(super::element::content_fold_button(&state, block, "代码块", window, cx));
         }

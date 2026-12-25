@@ -268,9 +268,7 @@ impl ChatPane {
                                     .w(AI_COPY_ICON_SIZE)
                                     .h(AI_COPY_ICON_SIZE),
                             )
-                            .tooltip(|window, cx| {
-                                Tooltip::new(crate::i18n::ai::PREVIEW_TABLE.get()).build(window, cx)
-                            })
+                            .folio_tooltip("ai-message", crate::i18n::ai::PREVIEW_TABLE.get())
                             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                             .on_click(move |_, _, cx| {
                                 let _ = chat.update(cx, |_, cx| {
@@ -700,10 +698,7 @@ impl ChatPane {
                                         .w(AI_COPY_ICON_SIZE)
                                         .h(AI_COPY_ICON_SIZE),
                                 )
-                                .tooltip(|window, cx| {
-                                    Tooltip::new(crate::i18n::ai::RETRY_ANSWER.get())
-                                        .build(window, cx)
-                                })
+                                .folio_tooltip("ai-message", crate::i18n::ai::RETRY_ANSWER.get())
                                 .on_click(cx.listener(move |pane, _, _, cx| {
                                     pane.retry_turn(run_start, cx)
                                 })),
@@ -729,10 +724,7 @@ impl ChatPane {
                                     .w(AI_COPY_ICON_SIZE)
                                     .h(AI_COPY_ICON_SIZE),
                             )
-                            .tooltip(|window, cx| {
-                                Tooltip::new(crate::i18n::ai::EXPORT_AS_NOTE.get())
-                                    .build(window, cx)
-                            })
+                            .folio_tooltip("ai-message", crate::i18n::ai::EXPORT_AS_NOTE.get())
                             .on_click(cx.listener(move |pane, _, _, cx| {
                                 pane.export_answer(&full_answer, cx)
                             })),

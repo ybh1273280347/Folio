@@ -962,7 +962,7 @@ impl AiPane {
                                     s.bg(pressed_bg)
                                         .text_color(if pinned { accent_color } else { text_color })
                                 })
-                                .tooltip(move |w, cx| crate::ui::tooltip(pin_tip, w, cx))
+                                .folio_tooltip("ai-history", pin_tip)
                                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                                 .on_click(cx.listener(move |pane, _, _, cx| {
                                     cx.stop_propagation();
@@ -986,7 +986,7 @@ impl AiPane {
                                 .opacity(0.0)
                                 .group_hover(row_group.clone(), |s| s.opacity(1.0))
                                 .hover(move |s| s.bg(pressed_bg).text_color(text_color))
-                                .tooltip(|w, cx| crate::ui::tooltip(crate::i18n::ai::RENAME.get(), w, cx))
+                                .folio_tooltip("ai-history", crate::i18n::ai::RENAME.get())
                                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                                 .on_click(cx.listener(move |pane, _, window, cx| {
                                     cx.stop_propagation();
@@ -1012,9 +1012,7 @@ impl AiPane {
                                 .opacity(0.0)
                                 .group_hover(row_group, |s| s.opacity(1.0))
                                 .hover(move |s| s.bg(danger_bg).text_color(danger_fg))
-                                .tooltip(|w, cx| {
-                                    crate::ui::tooltip(crate::i18n::ai::DELETE_SESSION.get(), w, cx)
-                                })
+                                .folio_tooltip("ai-history", crate::i18n::ai::DELETE_SESSION.get())
                                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                                 .on_click(cx.listener(move |pane, _, _, cx| {
                                     cx.stop_propagation();
@@ -1479,12 +1477,15 @@ impl Render for AiPane {
                     .bg(gpui_kit::rgb(header_bg))
                     .border_b_1()
                     .border_color(gpui_kit::rgb(palette.divider))
-                    .child(
+                    .child(with_folio_tooltip(
+                        "ai-back-to-hub-tip",
+                        "right-panel-header",
+                        crate::i18n::common::BACK_TO_HUB.get(),
                         crate::ui::panel_toolbar_button("ai-back-to-hub", palette, cx)
                             .icon(crate::ui::icon(IconName::ChevronLeft).size(px(15.)))
-                            .tooltip(crate::i18n::common::BACK_TO_HUB.get())
+                            .accessibility_label(crate::i18n::common::BACK_TO_HUB.get())
                             .on_click(cx.listener(|_, _, _, cx| cx.emit(AiPaneEvent::BackToHub))),
-                    )
+                    ))
                     .child(
                         div()
                             .flex_1()
@@ -1525,7 +1526,10 @@ impl Render for AiPane {
                                     .on_mouse_down(MouseButton::Left, |_, _, cx| {
                                         cx.stop_propagation()
                                     })
-                                    .child(
+                                    .child(with_folio_tooltip(
+                                        "ai-history-tip",
+                                        "right-panel-header",
+                                        crate::i18n::ai::MORE_MENU.get(),
                                         crate::ui::panel_toolbar_button(
                                             "ai-history",
                                             palette,
@@ -1537,7 +1541,7 @@ impl Render for AiPane {
                                             crate::ui::icon(IconName::EllipsisVertical)
                                                 .size(px(15.)),
                                         )
-                                        .tooltip(crate::i18n::ai::MORE_MENU.get())
+                                        .accessibility_label(crate::i18n::ai::MORE_MENU.get())
                                         .on_click(cx.listener(|pane, _, window, cx| {
                                             pane.drawer = !pane.drawer;
                                             pane.history_expanded = false;
@@ -1553,22 +1557,28 @@ impl Render for AiPane {
                                             }
                                             cx.notify();
                                         })),
-                                    ),
+                                    )),
                             )
-                            .child(
+                            .child(with_folio_tooltip(
+                                "ai-add-tab-tip",
+                                "right-panel-header",
+                                crate::i18n::ai::START_NEW_CHAT.get(),
                                 crate::ui::panel_toolbar_button("ai-add-tab", palette, cx)
                                     .icon(crate::ui::icon(IconName::SquarePen).size(px(15.)))
-                                    .tooltip(crate::i18n::ai::START_NEW_CHAT.get())
+                                    .accessibility_label(crate::i18n::ai::START_NEW_CHAT.get())
                                     .on_click(cx.listener(|pane, _, _, cx| pane.create(cx))),
-                            )
-                            .child(
+                            ))
+                            .child(with_folio_tooltip(
+                                "ai-maximize-tip",
+                                "right-panel-header",
+                                crate::i18n::ai::MAXIMIZE_RESTORE.get(),
                                 crate::ui::panel_toolbar_button("ai-maximize", palette, cx)
                                     .icon(crate::ui::icon(IconName::Maximize2).size(px(15.)))
-                                    .tooltip(crate::i18n::ai::MAXIMIZE_RESTORE.get())
+                                    .accessibility_label(crate::i18n::ai::MAXIMIZE_RESTORE.get())
                                     .on_click(cx.listener(|_, _, _, cx| {
                                         cx.emit(AiPaneEvent::ToggleMaximize)
                                     })),
-                            ),
+                            )),
                     ),
             )
             .when_some(self.error.clone(), |root, error| {
@@ -1584,7 +1594,10 @@ impl Render for AiPane {
                         .text_xs()
                         .text_color(gpui_kit::rgb(palette.danger))
                         .child(div().flex_1().min_w_0().child(error))
-                        .child(
+                        .child(with_folio_tooltip(
+                            "dismiss-ai-error-tip",
+                            "ai-error-banner",
+                            crate::i18n::common::CLOSE.get(),
                             Button::new("dismiss-ai-error")
                                 .ghost()
                                 .compact()
@@ -1593,9 +1606,9 @@ impl Render for AiPane {
                                 .h(px(18.))
                                 .flex_shrink_0()
                                 .icon(crate::ui::icon(IconName::Close))
-                                .tooltip(crate::i18n::common::CLOSE.get())
+                                .accessibility_label(crate::i18n::common::CLOSE.get())
                                 .on_click(cx.listener(|pane, _, _, cx| pane.clear_error(cx))),
-                        ),
+                        )),
                 )
             })
             .when_some(

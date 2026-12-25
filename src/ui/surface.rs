@@ -1,7 +1,6 @@
-//! Shared surface containers, scrollbars, and compact tooltips.
-use super::{RADIUS, SPACING};
+//! Shared surface containers and scrollbars.
 use folio_ui::{RADIUS_CARD_PX, Scrollbar, ScrollbarTheme};
-use gpui_kit::{component::tooltip::Tooltip, *};
+use gpui_kit::*;
 
 /// Corner radius for the shared document and panel surfaces (`RADIUS.card`).
 pub(crate) const PANEL_RADIUS: f32 = RADIUS_CARD_PX;
@@ -50,19 +49,6 @@ pub fn scrollbar_vertical_popover(handle: &ScrollHandle) -> Scrollbar {
 #[track_caller]
 pub fn scrollbar_horizontal(handle: &ScrollHandle) -> Scrollbar {
     Scrollbar::horizontal(handle).theme(scrollbar_theme())
-}
-
-/// Compact Folio tooltip aligned with the active palette's border and shadow tokens.
-pub fn tooltip(text: impl Into<SharedString>, window: &mut Window, cx: &mut App) -> AnyView {
-    let palette = crate::theme::palette();
-    Tooltip::new(text.into())
-        .text_size(px(11.5))
-        .rounded(RADIUS.control)
-        .px(SPACING.inline)
-        .py(SPACING.inline_tight)
-        .border_color(palette.card_border())
-        .shadow(palette.popover_shadow())
-        .build(window, cx)
 }
 
 /// Wraps a scrollable element with the shared overlay scrollbar. The caller

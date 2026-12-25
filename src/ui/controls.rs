@@ -39,29 +39,42 @@ impl RenderOnce for CopyDocumentButton {
             copied: false, reset: Task::ready(()),
         });
         let copied = feedback.read(cx).copied;
-        Button::new(self.id).ghost().compact().w(px(26.)).h(px(26.))
-            .rounded(RADIUS.chip)
-            .icon(icon(if copied { IconName::Check } else { IconName::Copy }).size(px(15.)))
-            .tooltip(if copied {
-                crate::i18n::common::COPIED_FULL_TEXT.get()
-            } else {
-                crate::i18n::common::COPY_FULL_TEXT.get()
-            })
-            .on_click(move |_, _, cx| {
-                cx.write_to_clipboard(ClipboardItem::new_string((self.read_text)(cx)));
-                feedback.update(cx, |feedback, cx| {
-                    feedback.copied = true;
-                    cx.notify();
-                    // Repeated clicks replace the pending reset instead of starting a polling loop.
-                    feedback.reset = cx.spawn(async move |this, cx| {
-                        cx.background_executor().timer(std::time::Duration::from_millis(1500)).await;
-                        let _ = this.update(cx, |feedback, cx| {
-                            feedback.copied = false;
-                            cx.notify();
+        let tip = if copied {
+            crate::i18n::common::COPIED_FULL_TEXT.get()
+        } else {
+            crate::i18n::common::COPY_FULL_TEXT.get()
+        };
+        let tip_id = SharedString::from(format!("copy-doc-tip-{}", self.id));
+        super::with_folio_tooltip(
+            tip_id,
+            "tab-bar",
+            tip,
+            Button::new(self.id)
+                .ghost()
+                .compact()
+                .w(px(26.))
+                .h(px(26.))
+                .rounded(RADIUS.chip)
+                .icon(icon(if copied { IconName::Check } else { IconName::Copy }).size(px(15.)))
+                .accessibility_label(tip)
+                .on_click(move |_, _, cx| {
+                    cx.write_to_clipboard(ClipboardItem::new_string((self.read_text)(cx)));
+                    feedback.update(cx, |feedback, cx| {
+                        feedback.copied = true;
+                        cx.notify();
+                        // Repeated clicks replace the pending reset instead of starting a polling loop.
+                        feedback.reset = cx.spawn(async move |this, cx| {
+                            cx.background_executor()
+                                .timer(std::time::Duration::from_millis(1500))
+                                .await;
+                            let _ = this.update(cx, |feedback, cx| {
+                                feedback.copied = false;
+                                cx.notify();
+                            });
                         });
                     });
-                });
-            })
+                }),
+        )
     }
 }
 

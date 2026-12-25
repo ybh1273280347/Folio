@@ -173,18 +173,23 @@ impl Render for TableLightbox {
             .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
             .on_scroll(|_, _, cx| cx.stop_propagation())
             .child(
-                Button::new("table-lightbox-close")
-                    .ghost()
-                    .compact()
-                    .with_size(px(14.))
-                    .h(px(32.))
-                    .w(px(32.))
-                    .rounded_full()
-                    .icon(crate::ui::icon(IconName::Close))
-                    .tooltip(crate::i18n::media::LIGHTBOX_CLOSE.get())
-                    .on_click(cx.listener(|_, _, _, cx| {
-                        cx.emit(TableLightboxClose);
-                    })),
+                crate::ui::with_folio_tooltip(
+                    "table-lightbox-close-tip",
+                    "table-lightbox",
+                    crate::i18n::media::LIGHTBOX_CLOSE.get(),
+                    Button::new("table-lightbox-close")
+                        .ghost()
+                        .compact()
+                        .with_size(px(14.))
+                        .h(px(32.))
+                        .w(px(32.))
+                        .rounded_full()
+                        .icon(crate::ui::icon(IconName::Close))
+                        .accessibility_label(crate::i18n::media::LIGHTBOX_CLOSE.get())
+                        .on_click(cx.listener(|_, _, _, cx| {
+                            cx.emit(TableLightboxClose);
+                        })),
+                ),
             );
 
         div()

@@ -3,7 +3,7 @@
 use super::*;
 
 impl Render for GraphPane {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let palette = active_palette();
         let camera = self.camera;
         let bounds_cell = self.viewport_bounds.clone();
@@ -66,6 +66,31 @@ impl Render for GraphPane {
             })
             .collect();
 
+        let badge_open = self.edge_badge_shown.is_some();
+        let badge_alpha = {
+            let mut presence = self.edge_badge_presence.borrow_mut();
+            if presence.should_render(badge_open) {
+                let sample = crate::ui::sample_presence(
+                    &mut presence,
+                    badge_open,
+                    crate::ui::motion::TOOLTIP_LABEL,
+                    window,
+                );
+                if badge_open || sample.active || sample.raw > 0.0 {
+                    sample.opacity.clamp(0.0, 1.0)
+                } else {
+                    0.0
+                }
+            } else {
+                0.0
+            }
+        };
+        let active_badge_edge = if badge_alpha > 0.001 {
+            self.edge_badge_shown.or(self.edge_badge_display)
+        } else {
+            None
+        };
+
         let render_edges: Vec<RenderEdge> = self
             .visible
             .visible_edges
@@ -75,7 +100,7 @@ impl Render for GraphPane {
                 let e = self.snapshot.edges.get(ei)?;
                 let &p0 = self.sim.positions.get(e.source)?;
                 let &p1 = self.sim.positions.get(e.target)?;
-                let badge_text = if self.hovered_edge == Some(ei) {
+                let badge_text = if active_badge_edge == Some(ei) {
                     if e.kind == GraphEdgeKind::CanvasAnchor {
                         Some(i18n_graph::EDGE_CANVAS_ANCHOR.get().to_owned())
                     } else {
@@ -272,9 +297,7 @@ impl Render for GraphPane {
                         }
                     }
 
-                    if is_hovered_edge
-                        && let Some(badge) = &edge.badge_text
-                    {
+                    if let Some(badge) = &edge.badge_text {
                         hovered_edge_badge = Some((curve.mid, badge.clone(), color));
                     }
                 }
@@ -566,14 +589,16 @@ impl Render for GraphPane {
                     let _ = shaped.paint(origin, font_size, TextAlign::Left, None, window, cx);
                 }
 
-                // 5. Hovered edge reference line/anchor pill.
-                if let Some((mid, badge_text, edge_col)) = hovered_edge_badge {
+                // 5. Hovered edge reference line/anchor pill (500ms label intent + 140ms/60ms fade).
+                if badge_alpha > 0.001
+                    && let Some((mid, badge_text, edge_col)) = hovered_edge_badge
+                {
                     let badge_str: SharedString = badge_text.into();
                     let font_size = px(10.5);
                     let run = TextRun {
                         len: badge_str.len(),
                         font: base_font,
-                        color: gpui_kit::rgb(palette.text).into(),
+                        color: with_alpha(gpui_kit::rgb(palette.text), badge_alpha).into(),
                         background_color: None,
                         underline: None,
                         strikethrough: None,
@@ -588,13 +613,13 @@ impl Render for GraphPane {
                         origin - point(px(6.0), px(2.5)),
                         gpui_kit::size(lw + px(12.0), lh + px(4.0)),
                     );
-                    let pill_bg = with_alpha(gpui_kit::rgb(palette.surface), 0.94);
+                    let pill_bg = with_alpha(gpui_kit::rgb(palette.surface), 0.94 * badge_alpha);
                     window.paint_quad(gpui::quad(
                         pill_bounds,
                         px(6.0),
                         pill_bg,
                         px(1.0),
-                        with_alpha(edge_col, 0.7),
+                        with_alpha(edge_col, 0.7 * badge_alpha),
                         gpui::BorderStyle::Solid,
                     ));
                     let _ = shaped.paint(origin, font_size, TextAlign::Left, None, window, cx);

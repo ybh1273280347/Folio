@@ -3,7 +3,10 @@
 use super::{OpenDocument, PaneKey, TabDragState, TabDropSettle, Workspace};
 use crate::{
     files, markdown::MarkdownPane, model::AppSettings, pdf::PdfPane, theme::color as rgb,
-    ui::{FolioContextMenuExt, FolioDropdownMenuExt, FolioMenuItem, RADIUS, SPACING},
+    ui::{
+        FolioContextMenuExt, FolioDropdownMenuExt, FolioMenuItem, FolioTooltipExt, RADIUS, SPACING,
+        with_folio_tooltip,
+    },
 };
 use crate::workspace::{MUTED, button, panels::RightPanelView};
 use gpui_kit::{
@@ -97,8 +100,17 @@ pub(super) fn markdown_toolbar_actions(
     let is_source = pane.read(cx).is_source();
     let copy_pane = pane.clone();
     let source_pane = pane.clone();
+    let source_tip = if is_source {
+        crate::i18n::workspace::TOOLTIP_SWITCH_WYSIWYG.get()
+    } else {
+        crate::i18n::workspace::TOOLTIP_SWITCH_SOURCE.get()
+    };
+    let source_id: ElementId = source_id.into();
     bar.child(crate::ui::copy_document_button(copy_id, move |cx| copy_pane.read(cx).source_text()))
-        .child(
+        .child(with_folio_tooltip(
+            SharedString::from(format!("tip-{source_id}")),
+            "tab-bar",
+            source_tip,
             Button::new(source_id)
                 .ghost()
                 .compact()
@@ -108,15 +120,11 @@ pub(super) fn markdown_toolbar_actions(
                 .rounded(RADIUS.chip)
                 .when(is_source, |b| b.bg(gpui_kit::rgb(palette.selection)))
                 .icon(crate::ui::icon(IconName::CodeXml).size(px(15.)))
-                .tooltip(if is_source {
-                    crate::i18n::workspace::TOOLTIP_SWITCH_WYSIWYG.get()
-                } else {
-                    crate::i18n::workspace::TOOLTIP_SWITCH_SOURCE.get()
-                })
+                .accessibility_label(source_tip)
                 .on_click(move |_, window, cx| {
                     source_pane.update(cx, |pane, cx| pane.toggle_source(window, cx));
                 }),
-        )
+        ))
 }
 
 pub(super) fn canvas_toolbar_actions(
@@ -135,7 +143,12 @@ pub(super) fn canvas_toolbar_actions(
     let export_pane_pdf = pane.clone();
     let copy_pane = pane.clone();
 
-    bar.child(
+    let grid_id: ElementId = grid_id.into();
+    let export_id: ElementId = export_id.into();
+    bar.child(with_folio_tooltip(
+        SharedString::from(format!("tip-{grid_id}")),
+        "tab-bar",
+        "显示/隐藏网格",
         Button::new(grid_id)
             .ghost()
             .compact()
@@ -148,13 +161,16 @@ pub(super) fn canvas_toolbar_actions(
                     .size(px(15.))
                     .text_color(rgb(if show_grid { palette.accent } else { palette.muted })),
             )
-            .tooltip("显示/隐藏网格")
+            .accessibility_label("显示/隐藏网格")
             .on_click(cx.listener(move |_, _, _, cx| {
                 grid_pane.update(cx, |pane, cx| pane.toggle_grid(cx));
                 cx.notify();
             })),
-    )
-    .child(
+    ))
+    .child(with_folio_tooltip(
+        SharedString::from(format!("tip-{export_id}")),
+        "tab-bar",
+        crate::i18n::canvas::TOOLTIP_EXPORT.get(),
         Button::new(export_id)
             .ghost()
             .compact()
@@ -167,7 +183,7 @@ pub(super) fn canvas_toolbar_actions(
                     .size(px(15.))
                     .text_color(rgb(palette.muted)),
             )
-            .tooltip(crate::i18n::canvas::TOOLTIP_EXPORT.get())
+            .accessibility_label(crate::i18n::canvas::TOOLTIP_EXPORT.get())
             .folio_dropdown_menu(move |menu, _, _| {
                 let p_png = export_pane_png.clone();
                 let p_svg = export_pane_svg.clone();
@@ -188,7 +204,7 @@ pub(super) fn canvas_toolbar_actions(
                     });
                 }))
             }),
-    )
+    ))
     .child(crate::ui::copy_document_button(copy_id, move |cx| {
         copy_pane.read(cx).to_json_pretty()
     }))
@@ -207,6 +223,8 @@ pub(super) fn pdf_toolbar_actions(
     let count = pane.read(cx).annotation_note_count();
     let search_pane = pane.clone();
     let ann_pane = pane.clone();
+    let search_id: ElementId = search_id.into();
+    let annotations_id: ElementId = annotations_id.into();
     let ann_button = if count > 0 {
         div()
             .id(annotations_id)
@@ -234,33 +252,39 @@ pub(super) fn pdf_toolbar_actions(
             .text_color(rgb(0x854d0e))
             .child(crate::ui::icon(IconName::MessageSquareText).size(px(14.)))
             .child(format!("{count}"))
-            .tooltip(|window, cx| {
-                gpui_kit::component::tooltip::Tooltip::new("PDF 批注").build(window, cx)
-            })
+            .folio_tooltip("tab-bar", "PDF 批注")
             .on_click(cx.listener(move |_, _, _, cx| {
                 ann_pane.update(cx, |pane, cx| pane.toggle_annotations_drawer(cx));
                 cx.notify();
             }))
             .into_any_element()
     } else {
-        Button::new(annotations_id)
-            .ghost()
-            .compact()
-            .with_size(px(16.))
-            .w(px(26.))
-            .h(px(26.))
-            .rounded(RADIUS.chip)
-            .when(ann_open, |b| b.bg(gpui_kit::rgb(palette.selection)))
-            .icon(crate::ui::icon(IconName::MessageSquareText).size(px(15.)))
-            .tooltip("PDF 批注")
-            .on_click(cx.listener(move |_, _, _, cx| {
-                ann_pane.update(cx, |pane, cx| pane.toggle_annotations_drawer(cx));
-                cx.notify();
-            }))
-            .into_any_element()
+        with_folio_tooltip(
+            SharedString::from(format!("tip-{annotations_id}")),
+            "tab-bar",
+            "PDF 批注",
+            Button::new(annotations_id)
+                .ghost()
+                .compact()
+                .with_size(px(16.))
+                .w(px(26.))
+                .h(px(26.))
+                .rounded(RADIUS.chip)
+                .when(ann_open, |b| b.bg(gpui_kit::rgb(palette.selection)))
+                .icon(crate::ui::icon(IconName::MessageSquareText).size(px(15.)))
+                .accessibility_label("PDF 批注")
+                .on_click(cx.listener(move |_, _, _, cx| {
+                    ann_pane.update(cx, |pane, cx| pane.toggle_annotations_drawer(cx));
+                    cx.notify();
+                })),
+        )
+        .into_any_element()
     };
 
-    bar.child(
+    bar.child(with_folio_tooltip(
+        SharedString::from(format!("tip-{search_id}")),
+        "tab-bar",
+        "查找 (Ctrl+F)",
         Button::new(search_id)
             .ghost()
             .compact()
@@ -270,12 +294,12 @@ pub(super) fn pdf_toolbar_actions(
             .rounded(RADIUS.chip)
             .when(search_open, |b| b.bg(gpui_kit::rgb(palette.selection)))
             .icon(crate::ui::icon(IconName::Search).size(px(15.)))
-            .tooltip("查找 (Ctrl+F)")
+            .accessibility_label("查找 (Ctrl+F)")
             .on_click(cx.listener(move |_, _, window, cx| {
                 search_pane.update(cx, |pane, cx| pane.toggle_search(window, cx));
                 cx.notify();
             })),
-    )
+    ))
     .child(ann_button)
 }
 
@@ -488,15 +512,24 @@ impl Workspace {
             && let Some(md_pane) = self.documents.markdown_panes.get(&PaneKey::tab(&self.documents.active))
         {
             let outline_open = md_pane.read(cx).is_outline_open();
+            let outline_peeking = md_pane.read(cx).is_outline_peek_open();
             let outline_pane = md_pane.clone();
             let hover_pane = md_pane.clone();
+            let outline_tip = if outline_open {
+                crate::i18n::workspace::TOOLTIP_COLLAPSE_OUTLINE.get()
+            } else {
+                crate::i18n::workspace::TOOLTIP_EXPAND_OUTLINE.get()
+            };
             bar = bar.child(
                 div()
                     .id("md-tab-outline-hover")
-                    .on_hover(move |hovered, _, cx| {
+                    .on_hover(move |hovered, window, cx| {
                         hover_pane.update(cx, |pane, cx| {
-                            pane.on_outline_peek_trigger_hover(*hovered, cx);
+                            pane.on_outline_peek_trigger_hover(*hovered, window, cx);
                         });
+                    })
+                    .when(!outline_peeking, |el| {
+                        el.folio_tooltip("tab-bar", outline_tip)
                     })
                     .child(
                         Button::new("md-tab-outline")
@@ -508,11 +541,7 @@ impl Workspace {
                             .rounded(RADIUS.chip)
                             .when(outline_open, |b| b.bg(gpui_kit::rgb(palette.selection)))
                             .icon(crate::ui::icon(IconName::ListTree).size(px(15.)))
-                            .tooltip(if outline_open {
-                                crate::i18n::workspace::TOOLTIP_COLLAPSE_OUTLINE.get()
-                            } else {
-                                crate::i18n::workspace::TOOLTIP_EXPAND_OUTLINE.get()
-                            })
+                            .accessibility_label(outline_tip)
                             .on_click(move |_, window, cx| {
                                 outline_pane.update(cx, |pane, cx| {
                                     pane.dismiss_outline_peek(cx);
@@ -529,7 +558,15 @@ impl Workspace {
         {
             let outline_open = pdf_pane.read(cx).is_outline_open(cx);
             let outline_pane = pdf_pane.clone();
-            bar = bar.child(
+            let pdf_outline_tip = if outline_open {
+                crate::i18n::workspace::TOOLTIP_COLLAPSE_OUTLINE.get()
+            } else {
+                crate::i18n::workspace::TOOLTIP_EXPAND_OUTLINE.get()
+            };
+            bar = bar.child(with_folio_tooltip(
+                "pdf-tab-outline-tip",
+                "tab-bar",
+                pdf_outline_tip,
                 Button::new("pdf-tab-outline")
                     .ghost()
                     .compact()
@@ -539,20 +576,19 @@ impl Workspace {
                     .rounded(RADIUS.chip)
                     .when(outline_open, |b| b.bg(gpui_kit::rgb(palette.selection)))
                     .icon(crate::ui::icon(IconName::ListTree).size(px(15.)))
-                    .tooltip(if outline_open {
-                        crate::i18n::workspace::TOOLTIP_COLLAPSE_OUTLINE.get()
-                    } else {
-                        crate::i18n::workspace::TOOLTIP_EXPAND_OUTLINE.get()
-                    })
+                    .accessibility_label(pdf_outline_tip)
                     .on_click(cx.listener(move |_, _, window, cx| {
                         outline_pane.update(cx, |pane, cx| pane.toggle_outline(window, cx));
                         cx.notify();
                     })),
-            );
+            ));
         }
 
         if !special_open && !self.documents.tabs.is_empty() {
-            bar = bar.child(
+            bar = bar.child(with_folio_tooltip(
+                "editor-tabs-more-tip",
+                "tab-bar",
+                "更多标签",
                 Button::new("editor-tabs-more")
                     .ghost()
                     .compact()
@@ -564,9 +600,9 @@ impl Workspace {
                         button.bg(gpui_kit::rgb(palette.selection))
                     })
                     .icon(crate::ui::icon(IconName::Ellipsis).size(px(15.)))
-                    .tooltip("更多标签")
+                    .accessibility_label("更多标签")
                     .on_click(cx.listener(|app, _, _, cx| app.toggle_tab_more(cx))),
-            );
+            ));
         }
 
         let tab_hover_bg = fg_alpha(palette.text, if palette.is_dark() { 0.08 } else { 0.06 });
@@ -731,6 +767,7 @@ impl Workspace {
             animated: bool,
             indicator_target: bool,
             in_slot: bool,
+            truncation: Option<crate::ui::TruncationProbe>,
         | {
             let tab_selection = tab_selection.clone();
             div()
@@ -773,13 +810,17 @@ impl Workspace {
                 })
                 .child(
                     div()
+                        .relative()
                         .flex_1()
                         .min_w_0()
                         .text_size(px(TAB_FONT_SIZE))
                         .whitespace_nowrap()
                         .overflow_hidden()
                         .text_ellipsis()
-                        .child(title),
+                        .child(title.clone())
+                        .when_some(truncation, |el, probe| {
+                            el.child(crate::ui::measure_text_truncation(title, probe))
+                        }),
                 )
         };
 
@@ -827,6 +868,8 @@ impl Workspace {
                     } else {
                         self.documents.tab_reorder.ripple.borrow().offset(path)
                     };
+                    let tab_probe =
+                        crate::ui::TruncationProbe::with_fallback(tooltip_path != title);
                     let tab = tab_shell(
                         SharedString::from(format!("editor-tab-{path}")),
                         title,
@@ -834,6 +877,7 @@ impl Workspace {
                         true,
                         indicator_path.as_deref() == Some(path.as_str()),
                         true,
+                        Some(tab_probe.clone()),
                     )
                     .cursor(if tab_drag_active {
                         folio_ui::REORDER_DRAG_CURSOR
@@ -863,10 +907,7 @@ impl Workspace {
                         )
                     })
                     .when(!tab_drag_active, |tab| {
-                        tab.tooltip(move |window, cx| {
-                            gpui_kit::component::tooltip::Tooltip::new(tooltip_path.clone())
-                                .build(window, cx)
-                        })
+                        tab.folio_tooltip_when("tab-bar", tooltip_path.clone(), tab_probe)
                     })
                     .on_click(cx.listener(move |app, _, window, cx| {
                         if app.documents.tab_reorder.take_suppressed_click(&switch_path) {
@@ -878,7 +919,10 @@ impl Workspace {
                         div()
                             .flex_shrink_0()
                             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                            .child(
+                            .child(with_folio_tooltip(
+                                SharedString::from(format!("close-editor-tab-tip-{path}")),
+                                "tab-bar",
+                                crate::i18n::workspace::TOOLTIP_CLOSE_TAB.get(),
                                 Button::new(SharedString::from(format!("close-editor-tab-{path}")))
                                     .ghost()
                                     .compact()
@@ -887,12 +931,14 @@ impl Workspace {
                                     .h(px(18.))
                                     .flex_shrink_0()
                                     .icon(crate::ui::icon(IconName::Close).size(px(12.)))
-                                    .tooltip(crate::i18n::workspace::TOOLTIP_CLOSE_TAB.get())
+                                    .accessibility_label(
+                                        crate::i18n::workspace::TOOLTIP_CLOSE_TAB.get(),
+                                    )
                                     .on_click(cx.listener(move |app, _, window, cx| {
                                         cx.stop_propagation();
                                         app.close_tab(&close_path, window, cx);
                                     })),
-                            ),
+                            )),
                     );
                     div()
                         .relative()
@@ -906,6 +952,7 @@ impl Workspace {
                         .into_any_element()
                 }))
                 .when(graph_open, |strip| {
+                    let graph_probe = crate::ui::TruncationProbe::new();
                     strip.child(
                         tab_shell(
                             SharedString::from("editor-tab-graph"),
@@ -914,14 +961,17 @@ impl Workspace {
                             false,
                             false,
                             false,
+                            Some(graph_probe.clone()),
                         )
-                        .tooltip(|window, cx| {
-                            gpui_kit::component::tooltip::Tooltip::new(
-                                crate::i18n::graph::TAB_TITLE.get(),
-                            )
-                            .build(window, cx)
-                        })
-                        .child(
+                        .folio_tooltip_when(
+                            "tab-bar",
+                            crate::i18n::graph::TAB_TITLE.get(),
+                            graph_probe,
+                        )
+                        .child(with_folio_tooltip(
+                            "close-editor-tab-graph-tip",
+                            "tab-bar",
+                            crate::i18n::workspace::TOOLTIP_CLOSE_TAB.get(),
                             Button::new("close-editor-tab-graph")
                                 .ghost()
                                 .compact()
@@ -930,15 +980,18 @@ impl Workspace {
                                 .h(px(18.))
                                 .flex_shrink_0()
                                 .icon(crate::ui::icon(IconName::Close).size(px(12.)))
-                                .tooltip(crate::i18n::workspace::TOOLTIP_CLOSE_TAB.get())
+                                .accessibility_label(
+                                    crate::i18n::workspace::TOOLTIP_CLOSE_TAB.get(),
+                                )
                                 .on_click(cx.listener(|app, _, window, cx| {
                                     cx.stop_propagation();
                                     app.close_graph(window, cx);
                                 })),
-                        ),
+                        )),
                     )
                 })
                 .when(database_open, |strip| {
+                    let db_probe = crate::ui::TruncationProbe::new();
                     strip.child(
                         tab_shell(
                             SharedString::from("editor-tab-database"),
@@ -947,14 +1000,17 @@ impl Workspace {
                             false,
                             false,
                             false,
+                            Some(db_probe.clone()),
                         )
-                        .tooltip(|window, cx| {
-                            gpui_kit::component::tooltip::Tooltip::new(
-                                crate::i18n::database::TAB_TITLE.get(),
-                            )
-                            .build(window, cx)
-                        })
-                        .child(
+                        .folio_tooltip_when(
+                            "tab-bar",
+                            crate::i18n::database::TAB_TITLE.get(),
+                            db_probe,
+                        )
+                        .child(with_folio_tooltip(
+                            "close-editor-tab-database-tip",
+                            "tab-bar",
+                            crate::i18n::workspace::TOOLTIP_CLOSE_TAB.get(),
                             Button::new("close-editor-tab-database")
                                 .ghost()
                                 .compact()
@@ -963,29 +1019,38 @@ impl Workspace {
                                 .h(px(18.))
                                 .flex_shrink_0()
                                 .icon(crate::ui::icon(IconName::Close).size(px(12.)))
-                                .tooltip(crate::i18n::workspace::TOOLTIP_CLOSE_TAB.get())
+                                .accessibility_label(
+                                    crate::i18n::workspace::TOOLTIP_CLOSE_TAB.get(),
+                                )
                                 .on_click(cx.listener(|app, _, window, cx| {
                                     cx.stop_propagation();
                                     app.close_database(window, cx);
                                 })),
-                        ),
+                        )),
                     )
                 })
                 .child({
                     let menu_app = cx.entity();
-                    Button::new("editor-tabs-new")
-                        .ghost()
-                        .compact()
-                        .with_size(px(16.))
-                        .w(px(26.))
-                        .h(px(26.))
-                        .flex_shrink_0()
-                        .rounded(RADIUS.chip)
-                        .icon(crate::ui::icon(IconName::Plus).size(px(14.)))
-                        .tooltip(crate::i18n::workspace::TOOLTIP_NEW_FILE_MENU.get())
-                        .folio_dropdown_menu(move |menu, _, _| {
-                            Self::populate_new_menu(menu, menu_app.clone(), None, false)
-                        })
+                    with_folio_tooltip(
+                        "editor-tabs-new-tip",
+                        "tab-bar",
+                        crate::i18n::workspace::TOOLTIP_NEW_FILE_MENU.get(),
+                        Button::new("editor-tabs-new")
+                            .ghost()
+                            .compact()
+                            .with_size(px(16.))
+                            .w(px(26.))
+                            .h(px(26.))
+                            .flex_shrink_0()
+                            .rounded(RADIUS.chip)
+                            .icon(crate::ui::icon(IconName::Plus).size(px(14.)))
+                            .accessibility_label(
+                                crate::i18n::workspace::TOOLTIP_NEW_FILE_MENU.get(),
+                            )
+                            .folio_dropdown_menu(move |menu, _, _| {
+                                Self::populate_new_menu(menu, menu_app.clone(), None, false)
+                            }),
+                    )
                 }),
         );
 
@@ -1005,7 +1070,10 @@ impl Workspace {
             } else {
                 crate::i18n::canvas::TOOLTIP_BACKLINKS.get()
             };
-            bar = bar.child(
+            bar = bar.child(with_folio_tooltip(
+                "canvas-backlinks-pill-tip",
+                "tab-bar",
+                tooltip,
                 Button::new("canvas-backlinks-pill")
                     .ghost()
                     .compact()
@@ -1016,7 +1084,7 @@ impl Workspace {
                     .text_size(px(12.))
                     .icon(crate::ui::icon(pill_icon).size(px(14.)))
                     .label(format!("{total_backlinks}"))
-                    .tooltip(tooltip)
+                    .accessibility_label(tooltip)
                     .folio_dropdown_menu(move |mut menu, _, cx| {
                         let md_backlinks = &app.read(cx).documents.active_markdown_backlinks;
                         menu = menu.min_w(px(236.));
@@ -1083,12 +1151,15 @@ impl Workspace {
                         }
                         menu
                     }),
-            );
+            ));
         }
 
         if !special_open && !self.documents.active.is_empty() {
             let local_open = self.right_panel.is_showing(RightPanelView::Graph);
-            bar = bar.child(
+            bar = bar.child(with_folio_tooltip(
+                "tab-local-graph-toggle-tip",
+                "tab-bar",
+                crate::i18n::graph::TOOLTIP_OPEN_LOCAL_GRAPH.get(),
                 Button::new("tab-local-graph-toggle")
                     .ghost()
                     .compact()
@@ -1098,11 +1169,11 @@ impl Workspace {
                     .rounded(RADIUS.chip)
                     .when(local_open, |b| b.bg(gpui_kit::rgb(palette.selection)))
                     .icon(crate::ui::icon(IconName::ChartNetwork).size(px(14.)))
-                    .tooltip(crate::i18n::graph::TOOLTIP_OPEN_LOCAL_GRAPH.get())
+                    .accessibility_label(crate::i18n::graph::TOOLTIP_OPEN_LOCAL_GRAPH.get())
                     .on_click(cx.listener(|app, _, window, cx| {
                         app.toggle_local_graph_panel(window, cx);
                     })),
-            );
+            ));
         }
 
         if !special_open
@@ -1637,6 +1708,12 @@ impl Workspace {
             let outline_open = md_read.is_outline_open();
             let docked_w = md_read.outline_docked_width();
             let outline_pane = md_pane.clone();
+            let outline_peeking = md_pane.read(cx).is_outline_peek_open();
+            let outline_tip = if outline_open {
+                crate::i18n::workspace::TOOLTIP_COLLAPSE_OUTLINE.get()
+            } else {
+                crate::i18n::workspace::TOOLTIP_EXPAND_OUTLINE.get()
+            };
             let hover_pane = md_pane.clone();
             let palette = crate::theme::palette();
             area = area.child(
@@ -1647,10 +1724,13 @@ impl Workspace {
                     .left(px(docked_w + f32::from(SPACING.inset)))
                     .opacity(if outline_open { 0.36 } else { 0.28 })
                     .hover(|s| s.opacity(1.0))
-                    .on_hover(move |hovered, _, cx| {
+                    .on_hover(move |hovered, window, cx| {
                         hover_pane.update(cx, |pane, cx| {
-                            pane.on_outline_peek_trigger_hover(*hovered, cx);
+                            pane.on_outline_peek_trigger_hover(*hovered, window, cx);
                         });
+                    })
+                    .when(!outline_peeking, |el| {
+                        el.folio_tooltip("zen-controls", outline_tip)
                     })
                     .child(
                         Button::new("zen-outline-toggle")
@@ -1665,11 +1745,7 @@ impl Workspace {
                             .border_color(gpui_kit::rgb(palette.border))
                             .shadow_sm()
                             .icon(crate::ui::icon(IconName::ListTree))
-                            .tooltip(if outline_open {
-                                crate::i18n::workspace::TOOLTIP_COLLAPSE_OUTLINE.get()
-                            } else {
-                                crate::i18n::workspace::TOOLTIP_EXPAND_OUTLINE.get()
-                            })
+                            .accessibility_label(outline_tip)
                             .on_click(move |_, window, cx| {
                                 outline_pane.update(cx, |pane, cx| {
                                     pane.dismiss_outline_peek(cx);

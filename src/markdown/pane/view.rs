@@ -1,6 +1,7 @@
 //! Main Markdown pane presentation and input surface.
 
 use super::*;
+use crate::ui::FolioTooltipExt as _;
 use crate::ui::{RADIUS, SPACING};
 
 /// Horizontal padding applied by the visual editor column.
@@ -324,9 +325,7 @@ impl Render for MarkdownPane {
                                     .text_color(subtle_color)
                                     .hover(move |s| s.text_color(hover_color))
                                     .cursor_pointer()
-                                    .tooltip(|window, cx| {
-                                        crate::ui::tooltip("在画布中查看", window, cx)
-                                    })
+                                    .folio_tooltip("md-backlinks", "在画布中查看")
                                     .child(crate::ui::icon(IconName::LayoutGrid).size(px(11.5)))
                                     .on_mouse_down(MouseButton::Left, |_, _, cx| {
                                         cx.stop_propagation();
@@ -608,6 +607,8 @@ impl Render for MarkdownPane {
                     }))
                     .on_mouse_move(cx.listener(|pane, ev: &MouseMoveEvent, _, cx| {
                         pane.mouse_pos = Some(ev.position);
+                        pane.pointer_velocity
+                            .record(ev.position, std::time::Instant::now());
                         let locked = pane.block_menu_for.map(|menu| menu.block);
                         let next_id = pane
                             .visual_editor
@@ -978,7 +979,7 @@ impl Render for MarkdownPane {
                         pane.tweet_create = None;
                         pane.dismiss_link_hover(cx);
                         pane.block_menu_for = None;
-                        pane.block_menu_turn_open = false;
+                        pane.dismiss_block_menu_turn(cx);
                         pane.active_annotation_id = None;
                         pane.active_highlight_span = None;
                         pane.search.dismiss();

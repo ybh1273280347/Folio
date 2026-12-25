@@ -558,6 +558,9 @@ impl CanvasPane {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.last_mouse_pos = Some(event.position);
+        self.pointer_velocity
+            .record(event.position, Instant::now());
         if self.dragging_opacity {
             self.update_opacity_from_point(event.position, cx);
             return;

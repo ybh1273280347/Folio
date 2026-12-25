@@ -1,8 +1,157 @@
 //! Left block gutter drag handle, block action menu, and turn-into submenu.
 
+use std::time::{Duration, Instant};
+
 use super::*;
+use crate::ui::{FolioTooltipExt as _, SafeTriangle};
 
 impl MarkdownPane {
+    pub(super) fn dismiss_block_menu_turn(&mut self, cx: &mut Context<Self>) {
+        self.block_menu_turn_clock.cancel();
+        self.block_menu_turn_trigger_hovered = false;
+        self.block_menu_turn_submenu_hovered = false;
+        self.block_menu_turn_safe_triangle = None;
+        if self.block_menu_turn_open {
+            self.block_menu_turn_open = false;
+            cx.notify();
+        }
+    }
+
+    pub(super) fn on_block_menu_turn_trigger_hover(
+        &mut self,
+        hovered: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.block_menu_turn_trigger_hovered = hovered;
+        if hovered {
+            self.block_menu_turn_safe_triangle = None;
+            if self.block_menu_turn_open {
+                self.block_menu_turn_clock.cancel();
+                crate::ui::hide_window_tooltip(window, cx);
+                return;
+            }
+            self.block_menu_turn_clock.arm(|token| {
+                cx.spawn_in(window, async move |this, cx| {
+                    cx.background_executor()
+                        .timer(Duration::from_millis(folio_ui::SUBMENU_OPEN_DELAY_MS))
+                        .await;
+                    let _ = this.update_in(cx, |pane, window, cx| {
+                        if !pane.block_menu_turn_clock.is_current(token)
+                            || !pane.block_menu_turn_trigger_hovered
+                            || pane.block_menu_for.is_none()
+                        {
+                            return;
+                        }
+                        pane.block_menu_turn_open = true;
+                        crate::ui::hide_window_tooltip(window, cx);
+                        cx.notify();
+                    });
+                })
+            });
+        } else if self.block_menu_turn_open {
+            if !self.block_menu_turn_submenu_hovered {
+                if let (Some(pos), Some(bounds)) = (
+                    self.mouse_pos,
+                    self.block_menu_turn_submenu_bounds.get(),
+                ) {
+                    self.block_menu_turn_safe_triangle =
+                        SafeTriangle::from_panel(pos, bounds, 12.0);
+                }
+                self.schedule_block_menu_turn_close(cx);
+            }
+        } else {
+            self.block_menu_turn_clock.cancel();
+        }
+    }
+
+    pub(super) fn on_block_menu_turn_submenu_hover(
+        &mut self,
+        hovered: bool,
+        cx: &mut Context<Self>,
+    ) {
+        self.block_menu_turn_submenu_hovered = hovered;
+        if hovered {
+            self.block_menu_turn_safe_triangle = None;
+            self.block_menu_turn_clock.cancel();
+        } else if self.block_menu_turn_open && !self.block_menu_turn_trigger_hovered {
+            self.schedule_block_menu_turn_close(cx);
+        }
+    }
+
+    pub(super) fn on_block_menu_sibling_hover(&mut self, hovered: bool, cx: &mut Context<Self>) {
+        if !hovered || !self.block_menu_turn_open || self.block_menu_turn_submenu_hovered {
+            return;
+        }
+        // Protect diagonal pointer movement from "Turn into" toward the submenu via safe triangle.
+        if let (Some(tri), Some(pos)) = (self.block_menu_turn_safe_triangle, self.mouse_pos)
+            && tri.protects(pos, self.pointer_velocity.last_position())
+        {
+            return;
+        }
+        let dwell = self.pointer_velocity.swap_dwell_ms(Instant::now());
+        self.block_menu_turn_clock.arm(|token| {
+            cx.spawn(async move |this, cx| {
+                cx.background_executor()
+                    .timer(Duration::from_millis(dwell))
+                    .await;
+                let _ = this.update(cx, |pane, cx| {
+                    if !pane.block_menu_turn_clock.is_current(token) {
+                        return;
+                    }
+                    if pane.block_menu_turn_trigger_hovered || pane.block_menu_turn_submenu_hovered {
+                        return;
+                    }
+                    if pane.block_menu_turn_safe_triangle.is_some_and(|tri| {
+                        pane.mouse_pos.is_some_and(|pos| {
+                            tri.protects(pos, pane.pointer_velocity.last_position())
+                        })
+                    }) {
+                        return;
+                    }
+                    pane.block_menu_turn_safe_triangle = None;
+                    if pane.block_menu_turn_open {
+                        pane.block_menu_turn_open = false;
+                        cx.notify();
+                    }
+                });
+            })
+        });
+    }
+
+    fn schedule_block_menu_turn_close(&mut self, cx: &mut Context<Self>) {
+        self.block_menu_turn_clock.arm(|token| {
+            cx.spawn(async move |this, cx| {
+                cx.background_executor()
+                    .timer(Duration::from_millis(folio_ui::SUBMENU_LEAVE_GRACE_MS))
+                    .await;
+                let _ = this.update(cx, |pane, cx| {
+                    if !pane.block_menu_turn_clock.is_current(token) {
+                        return;
+                    }
+                    if pane.block_menu_turn_trigger_hovered || pane.block_menu_turn_submenu_hovered {
+                        return;
+                    }
+                    let still_protected = pane.block_menu_turn_safe_triangle.is_some_and(|tri| {
+                        pane.mouse_pos.is_some_and(|pos| {
+                            tri.protects(pos, pane.pointer_velocity.last_position())
+                        })
+                    });
+                    if still_protected {
+                        pane.block_menu_turn_safe_triangle = None;
+                        pane.schedule_block_menu_turn_close(cx);
+                        return;
+                    }
+                    pane.block_menu_turn_safe_triangle = None;
+                    if pane.block_menu_turn_open {
+                        pane.block_menu_turn_open = false;
+                        cx.notify();
+                    }
+                });
+            })
+        });
+    }
+
     pub(super) fn render_left_block_handle(
         &self,
         pane_origin: Point<Pixels>,
@@ -236,8 +385,11 @@ impl MarkdownPane {
                         div()
                             .id("block-menu-turn-into")
                             .aria_label(crate::i18n::markdown::BLOCK_ACTION_TURN_INTO.get())
-                            .tooltip(|window, cx| {
-                                crate::ui::tooltip(crate::i18n::markdown::BLOCK_ACTION_TURN_INTO.get(), window, cx)
+                            .when(!turn_open, |el| {
+                                el.folio_tooltip(
+                                    "md-block-menu",
+                                    crate::i18n::markdown::BLOCK_ACTION_TURN_INTO.get(),
+                                )
                             })
                             .flex()
                             .items_center()
@@ -254,15 +406,18 @@ impl MarkdownPane {
                                     .h(px(15.))
                                     .text_color(if turn_open { text_fg } else { muted_fg }),
                             )
-                            .on_hover(cx.listener(|pane, hovered: &bool, _, cx| {
-                                if *hovered && !pane.block_menu_turn_open {
+                            .on_hover(cx.listener(|pane, hovered: &bool, window, cx| {
+                                pane.on_block_menu_turn_trigger_hover(*hovered, window, cx);
+                            }))
+                            .on_click(cx.listener(|pane, _, window, cx| {
+                                // Clicking opens immediately (and avoids fighting an already hover-opened submenu).
+                                pane.block_menu_turn_clock.cancel();
+                                pane.block_menu_turn_safe_triangle = None;
+                                if !pane.block_menu_turn_open {
                                     pane.block_menu_turn_open = true;
+                                    crate::ui::hide_window_tooltip(window, cx);
                                     cx.notify();
                                 }
-                            }))
-                            .on_click(cx.listener(|pane, _, _, cx| {
-                                pane.block_menu_turn_open = !pane.block_menu_turn_open;
-                                cx.notify();
                             })),
                     );
             }
@@ -290,7 +445,7 @@ impl MarkdownPane {
                         div()
                             .id(id)
                             .aria_label(label)
-                            .tooltip(move |window, cx| crate::ui::tooltip(label, window, cx))
+                            .folio_tooltip("md-block-menu", label)
                             .flex()
                             .items_center()
                             .justify_center()
@@ -303,10 +458,7 @@ impl MarkdownPane {
                                     .text_color(muted_fg),
                             )
                             .on_hover(cx.listener(|pane, hovered: &bool, _, cx| {
-                                if *hovered && pane.block_menu_turn_open {
-                                    pane.block_menu_turn_open = false;
-                                    cx.notify();
-                                }
+                                pane.on_block_menu_sibling_hover(*hovered, cx);
                             }))
                             .when(!enabled, |row| row.opacity(0.4))
                             .when(enabled, |row| {
@@ -335,13 +487,10 @@ impl MarkdownPane {
                     div()
                         .id("block-menu-image-caption")
                         .aria_label(crate::i18n::markdown::BLOCK_ACTION_IMAGE_CAPTION.get())
-                        .tooltip(|window, cx| {
-                            crate::ui::tooltip(
-                                crate::i18n::markdown::BLOCK_ACTION_IMAGE_CAPTION.get(),
-                                window,
-                                cx,
-                            )
-                        })
+                        .folio_tooltip(
+                            "md-block-menu",
+                            crate::i18n::markdown::BLOCK_ACTION_IMAGE_CAPTION.get(),
+                        )
                         .flex()
                         .items_center()
                         .justify_center()
@@ -357,10 +506,7 @@ impl MarkdownPane {
                                 .text_color(muted_fg),
                         )
                         .on_hover(cx.listener(|pane, hovered: &bool, _, cx| {
-                            if *hovered && pane.block_menu_turn_open {
-                                pane.block_menu_turn_open = false;
-                                cx.notify();
-                            }
+                            pane.on_block_menu_sibling_hover(*hovered, cx);
                         }))
                         .on_click(cx.listener(move |pane, _, window, cx| {
                             pane.block_menu_for = None;
@@ -379,13 +525,10 @@ impl MarkdownPane {
                         div()
                             .id("block-menu-move-out-column")
                             .aria_label(crate::i18n::markdown::BLOCK_ACTION_MOVE_OUT_OF_COLUMN.get())
-                            .tooltip(|window, cx| {
-                                crate::ui::tooltip(
-                                    crate::i18n::markdown::BLOCK_ACTION_MOVE_OUT_OF_COLUMN.get(),
-                                    window,
-                                    cx,
-                                )
-                            })
+                            .folio_tooltip(
+                                "md-block-menu",
+                                crate::i18n::markdown::BLOCK_ACTION_MOVE_OUT_OF_COLUMN.get(),
+                            )
                             .flex()
                             .items_center()
                             .justify_center()
@@ -401,10 +544,7 @@ impl MarkdownPane {
                                     .text_color(muted_fg),
                             )
                             .on_hover(cx.listener(|pane, hovered: &bool, _, cx| {
-                                if *hovered && pane.block_menu_turn_open {
-                                    pane.block_menu_turn_open = false;
-                                    cx.notify();
-                                }
+                                pane.on_block_menu_sibling_hover(*hovered, cx);
                             }))
                             .on_click(cx.listener(move |pane, _, window, cx| {
                                 pane.block_menu_for = None;
@@ -420,13 +560,10 @@ impl MarkdownPane {
                         div()
                             .id("block-menu-unwrap-columns")
                             .aria_label(crate::i18n::markdown::BLOCK_ACTION_UNWRAP_COLUMNS.get())
-                            .tooltip(|window, cx| {
-                                crate::ui::tooltip(
-                                    crate::i18n::markdown::BLOCK_ACTION_UNWRAP_COLUMNS.get(),
-                                    window,
-                                    cx,
-                                )
-                            })
+                            .folio_tooltip(
+                                "md-block-menu",
+                                crate::i18n::markdown::BLOCK_ACTION_UNWRAP_COLUMNS.get(),
+                            )
                             .flex()
                             .items_center()
                             .justify_center()
@@ -442,10 +579,7 @@ impl MarkdownPane {
                                     .text_color(muted_fg),
                             )
                             .on_hover(cx.listener(|pane, hovered: &bool, _, cx| {
-                                if *hovered && pane.block_menu_turn_open {
-                                    pane.block_menu_turn_open = false;
-                                    cx.notify();
-                                }
+                                pane.on_block_menu_sibling_hover(*hovered, cx);
                             }))
                             .on_click(cx.listener(move |pane, _, window, cx| {
                                 pane.block_menu_for = None;
@@ -463,9 +597,7 @@ impl MarkdownPane {
                 div()
                     .id("block-menu-delete")
                     .aria_label(crate::i18n::markdown::BLOCK_ACTION_DELETE.get())
-                    .tooltip(|window, cx| {
-                        crate::ui::tooltip(crate::i18n::markdown::BLOCK_ACTION_DELETE.get(), window, cx)
-                    })
+                    .folio_tooltip("md-block-menu", crate::i18n::markdown::BLOCK_ACTION_DELETE.get())
                     .flex()
                     .items_center()
                     .justify_center()
@@ -481,10 +613,7 @@ impl MarkdownPane {
                             .text_color(danger_fg),
                     )
                     .on_hover(cx.listener(|pane, hovered: &bool, _, cx| {
-                        if *hovered && pane.block_menu_turn_open {
-                            pane.block_menu_turn_open = false;
-                            cx.notify();
-                        }
+                        pane.on_block_menu_sibling_hover(*hovered, cx);
                     }))
                     .on_click(cx.listener(move |pane, _, window, cx| {
                         pane.block_menu_for = None;
@@ -497,7 +626,26 @@ impl MarkdownPane {
                     })),
             );
 
-            let turn_submenu = turn_open.then(|| {
+            let turn_sample = {
+                let mut presence = self.block_menu_turn_presence.borrow_mut();
+                if presence.should_render(turn_open) {
+                    let s = crate::ui::sample_presence(
+                        &mut presence,
+                        turn_open,
+                        crate::ui::motion::SUBMENU,
+                        window,
+                    );
+                    if turn_open || s.active || s.raw > 0.0 {
+                        Some(s)
+                    } else {
+                        None
+                    }
+                } else {
+                    None
+                }
+            };
+
+            let turn_submenu = turn_sample.map(|sample| {
                 let turn_items: &[(&str, BlockTurnTarget, IconName, &str)] = &[
                     (
                         crate::i18n::markdown::BLOCK_TEXT.get(),
@@ -636,11 +784,19 @@ impl MarkdownPane {
                 });
 
                 let sub_max_h = (pane_size.height - px(48.)).clamp(px(160.), px(384.));
-                crate::ui::popover_card("md-block-turn-submenu")
+                // Do not call `.occlude()` on this inner card: occlusion is placed on the
+                // outer bridge wrapper so GPUI's child-to-parent hit-testing keeps `on_hover`
+                // active across both the gap and the submenu card.
+                let card = div()
+                    .id("md-block-turn-submenu")
                     .w(submenu_w)
-                    // 4px popover padding keeps inner menu rows concentric: 12 - 4 = 8.
                     .p(SPACING.inline_tight)
                     .rounded(RADIUS.card)
+                    .bg(palette.elevated_surface())
+                    .border_1()
+                    .border_color(palette.card_border())
+                    .shadow(palette.popover_shadow())
+                    .text_color(gpui_kit::rgb(palette.text))
                     .flex()
                     .flex_col()
                     .child(
@@ -665,7 +821,8 @@ impl MarkdownPane {
                                     .inset_0()
                                     .child(crate::ui::scrollbar_vertical_popover(&submenu_scroll)),
                             ),
-                    )
+                    );
+                (card, sample)
             });
 
             let mut out = vec![
@@ -686,7 +843,7 @@ impl MarkdownPane {
                 .into_any_element(),
             ];
 
-            if let Some(sub) = turn_submenu {
+            if let Some((sub, sample)) = turn_submenu {
                 let sub_h = (pane_size.height - px(32.)).clamp(px(176.), px(398.));
                 let sub_y = primary_y.min(
                     (pane_size.height - sub_h - SPACING.inline).max(SPACING.inline),
@@ -694,34 +851,53 @@ impl MarkdownPane {
                 let fits_right =
                     menu_x + primary_w + gap_w + submenu_w
                         <= pane_size.width - SPACING.inline;
-                let (sub_left, sub_el) = if fits_right {
-                    (
-                        menu_x + primary_w,
-                        div().pl(gap_w).child(crate::ui::submenu_enter(
-                            sub,
-                            ("md-block-turn-pop", target_id.as_u64() as usize),
-                            crate::ui::PopoverDirection::Right,
-                        )),
-                    )
+                let direction = if fits_right {
+                    crate::ui::PopoverDirection::Right
                 } else {
-                    (
-                        (menu_x - gap_w - submenu_w).max(SPACING.inline),
-                        div().pr(gap_w).child(crate::ui::submenu_enter(
-                            sub,
-                            ("md-block-turn-pop", target_id.as_u64() as usize),
-                            crate::ui::PopoverDirection::Left,
-                        )),
-                    )
+                    crate::ui::PopoverDirection::Left
                 };
+                let sub_left = if fits_right {
+                    menu_x + primary_w
+                } else {
+                    (menu_x - gap_w - submenu_w).max(SPACING.inline)
+                };
+                let bounds_cell = self.block_menu_turn_submenu_bounds.clone();
+                let reduce_motion = cx.reduce_motion();
+                let posed = crate::ui::popover_pose_motion(
+                    div()
+                        .relative()
+                        .child(sub)
+                        .child(
+                            canvas(
+                                move |bounds, _, _| {
+                                    bounds_cell.set(Some(bounds));
+                                },
+                                |_, (), _, _| {},
+                            )
+                            .absolute()
+                            .inset_0(),
+                        ),
+                    direction,
+                    4.0,
+                    sample,
+                    reduce_motion,
+                );
                 out.push(
                     deferred(
                         div()
+                            .id("md-block-turn-bridge")
                             .absolute()
                             .left(sub_left)
                             .top(sub_y)
+                            .when(fits_right, |el| el.pl(gap_w))
+                            .when(!fits_right, |el| el.pr(gap_w))
+                            .occlude()
+                            .on_hover(cx.listener(|pane, hovered: &bool, _, cx| {
+                                pane.on_block_menu_turn_submenu_hover(*hovered, cx);
+                            }))
                             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                             .on_scroll(|_, _, cx| cx.stop_propagation())
-                            .child(sub_el),
+                            .child(posed),
                     )
                     .into_any_element(),
                 );

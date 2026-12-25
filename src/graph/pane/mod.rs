@@ -33,7 +33,6 @@ use gpui_kit::{
         Sizable,
         button::{Button, ButtonVariants},
         input::{Input, InputEvent, InputState},
-        tooltip::Tooltip,
     },
     prelude::FluentBuilder,
     *,
@@ -148,6 +147,11 @@ pub struct GraphPane {
     viewport_bounds: Rc<Cell<Bounds<Pixels>>>,
     hovered_node: Option<usize>,
     hovered_edge: Option<usize>,
+    edge_badge_shown: Option<usize>,
+    edge_badge_display: Option<usize>,
+    edge_badge_clock: crate::ui::HoverIntentClock,
+    edge_badge_warm_until: Option<Instant>,
+    edge_badge_presence: std::cell::RefCell<crate::ui::MotionPresence>,
     selected_node: Option<usize>,
     linking_from: Option<usize>,
     linking_cursor: Point<Pixels>,
@@ -219,6 +223,11 @@ impl GraphPane {
             viewport_bounds: Rc::new(Cell::new(Bounds::default())),
             hovered_node: None,
             hovered_edge: None,
+            edge_badge_shown: None,
+            edge_badge_display: None,
+            edge_badge_clock: crate::ui::HoverIntentClock::new(),
+            edge_badge_warm_until: None,
+            edge_badge_presence: std::cell::RefCell::new(crate::ui::MotionPresence::default()),
             selected_node: None,
             linking_from: None,
             linking_cursor: Point::default(),
@@ -916,8 +925,12 @@ impl GraphPane {
                     None
                 };
                 if hit_node != self.hovered_node || hit_edge != self.hovered_edge {
+                    let edge_changed = hit_edge != self.hovered_edge;
                     self.hovered_node = hit_node;
                     self.hovered_edge = hit_edge;
+                    if edge_changed {
+                        self.update_edge_badge_intent(hit_edge, cx);
+                    }
                     cx.notify();
                 }
             }
@@ -974,6 +987,48 @@ impl GraphPane {
         self.zoom_around(event.position, factor, cx);
     }
 
+    fn update_edge_badge_intent(&mut self, edge: Option<usize>, cx: &mut Context<Self>) {
+        let now = Instant::now();
+        match edge {
+            Some(ei) => {
+                let warm = self.edge_badge_shown.is_some()
+                    || self.edge_badge_warm_until.is_some_and(|until| now <= until);
+                if warm {
+                    self.edge_badge_clock.cancel();
+                    self.edge_badge_shown = Some(ei);
+                    self.edge_badge_display = Some(ei);
+                    self.edge_badge_warm_until = None;
+                } else {
+                    self.edge_badge_clock.arm(|token| {
+                        cx.spawn(async move |this, cx| {
+                            cx.background_executor()
+                                .timer(Duration::from_millis(folio_ui::LABEL_OPEN_DELAY_MS))
+                                .await;
+                            let _ = this.update(cx, |pane, cx| {
+                                if !pane.edge_badge_clock.is_current(token)
+                                    || pane.hovered_edge != Some(ei)
+                                {
+                                    return;
+                                }
+                                pane.edge_badge_shown = Some(ei);
+                                pane.edge_badge_display = Some(ei);
+                                pane.edge_badge_warm_until = None;
+                                cx.notify();
+                            });
+                        })
+                    });
+                }
+            }
+            None => {
+                self.edge_badge_clock.cancel();
+                if self.edge_badge_shown.take().is_some() {
+                    self.edge_badge_warm_until =
+                        Some(now + Duration::from_millis(folio_ui::LABEL_WARM_WINDOW_MS));
+                }
+            }
+        }
+    }
+
     fn clear_hover_if_idle(&mut self, cx: &mut Context<Self>) {
         if matches!(self.drag_mode, DragMode::None)
             && self.linking_from.is_none()
@@ -981,6 +1036,7 @@ impl GraphPane {
         {
             self.hovered_node = None;
             self.hovered_edge = None;
+            self.update_edge_badge_intent(None, cx);
             cx.notify();
         }
     }

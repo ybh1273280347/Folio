@@ -164,13 +164,23 @@ pub(crate) fn source_container(
                         editor.collapse_code_from_bottom(block, top.get(), cx);
                     });
                 })
-                .child(
+                .child(folio_ui::with_folio_tooltip(
+                    ("collapse-code-tip", block.as_u64() as usize),
+                    "md-code-tools",
+                    "折叠代码块",
                     Button::new(("collapse-code", block.as_u64() as usize))
-                        .ghost().compact().w(px(48.)).h(px(22.))
-                        .icon(Icon::new(IconName::ArrowUp).w(px(14.)).h(px(14.))
-                            .text_color(cx.theme().muted_foreground))
-                        .tooltip("折叠代码块"),
-                ),
+                        .ghost()
+                        .compact()
+                        .w(px(48.))
+                        .h(px(22.))
+                        .icon(
+                            Icon::new(IconName::ArrowUp)
+                                .w(px(14.))
+                                .h(px(14.))
+                                .text_color(cx.theme().muted_foreground),
+                        )
+                        .accessibility_label("折叠代码块"),
+                )),
         )
 }
 
@@ -195,30 +205,53 @@ fn header(
     let source = state.read(cx).code_preview_source() == Some(block);
     let copy_editor = state.clone();
     let source_editor = state.clone();
-    let copy = Button::new(("copy", block.as_u64() as usize))
-        .ghost().compact().w(px(28.)).h(px(28.))
-        .icon(Icon::new(if copied { IconName::Check } else { IconName::Copy })
-            .w(px(14.)).h(px(14.)))
-        .tooltip(if copied { "已复制" } else { "复制代码" })
-        .on_click(move |_, _, cx| {
-            let text = copy_editor.read(cx).model().document().block(block)
-                .and_then(|block| block.text()).map(str::to_owned);
-            if let Some(text) = text {
-                cx.write_to_clipboard(ClipboardItem::new_string(text));
-                tools.update(cx, |tools, cx| tools.copied(cx));
-            }
-        });
+    let copy_tip = if copied { "已复制" } else { "复制代码" };
+    let copy = folio_ui::with_folio_tooltip(
+        ("copy-code-tip", block.as_u64() as usize),
+        "md-code-tools",
+        copy_tip,
+        Button::new(("copy", block.as_u64() as usize))
+            .ghost()
+            .compact()
+            .w(px(28.))
+            .h(px(28.))
+            .icon(
+                Icon::new(if copied { IconName::Check } else { IconName::Copy })
+                    .w(px(14.))
+                    .h(px(14.)),
+            )
+            .accessibility_label(copy_tip)
+            .on_click(move |_, _, cx| {
+                let text = copy_editor
+                    .read(cx)
+                    .model()
+                    .document()
+                    .block(block)
+                    .and_then(|block| block.text())
+                    .map(str::to_owned);
+                if let Some(text) = text {
+                    cx.write_to_clipboard(ClipboardItem::new_string(text));
+                    tools.update(cx, |tools, cx| tools.copied(cx));
+                }
+            }),
+    );
     let mut actions = div().flex().items_center().gap(px(4.)).child(copy);
     if source {
-        actions = actions.child(
+        actions = actions.child(folio_ui::with_folio_tooltip(
+            ("code-preview-done-tip", block.as_u64() as usize),
+            "md-code-tools",
+            "完成编辑",
             Button::new(("code-preview", block.as_u64() as usize))
-                .ghost().compact().w(px(28.)).h(px(28.))
+                .ghost()
+                .compact()
+                .w(px(28.))
+                .h(px(28.))
                 .icon(Icon::new(IconName::Check).w(px(14.)).h(px(14.)))
-                .tooltip("完成编辑")
+                .accessibility_label("完成编辑")
                 .on_click(move |_, _, cx| {
                     source_editor.update(cx, |state, cx| state.exit_code_preview_source(cx));
                 }),
-        );
+        ));
     }
     if state.read(cx).content_folding {
         actions = actions.child(super::element::content_fold_button(state, block, "代码块", window, cx));
@@ -291,17 +324,20 @@ pub(crate) fn frontmatter_header(
                 .text_color(theme.muted_foreground)
                 .child("YAML"),
         )
-        .child(
+        .child(folio_ui::with_folio_tooltip(
+            ("frontmatter-done-tip", block.as_u64() as usize),
+            "md-code-tools",
+            "完成编辑 (Esc)",
             Button::new(("frontmatter-done", block.as_u64() as usize))
                 .ghost()
                 .compact()
                 .w(px(24.))
                 .h(px(24.))
                 .icon(Icon::new(IconName::Check).w(px(13.)).h(px(13.)))
-                .tooltip("完成编辑 (Esc)")
+                .accessibility_label("完成编辑 (Esc)")
                 .on_click(move |_, _, cx| {
                     source_editor.update(cx, |state, cx| state.exit_code_preview_source(cx));
                 }),
-        )
+        ))
         .into_any_element()
 }

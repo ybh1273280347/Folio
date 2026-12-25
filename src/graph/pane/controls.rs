@@ -2,6 +2,7 @@
 //! view/filter settings popover, and bottom-right zoom pill.
 
 use super::*;
+use crate::ui::FolioTooltipExt as _;
 
 impl GraphPane {
     pub(super) fn attach_hud_overlays<E: ParentElement>(
@@ -271,7 +272,10 @@ impl GraphPane {
                                 }))
                                 .child(i18n_graph::HOP_2.get()),
                         )
-                        .child(
+                        .child(crate::ui::with_folio_tooltip(
+                            "graph-focus-exit-tip",
+                            "graph-hud",
+                            i18n_graph::BTN_EXIT_LOCAL.get(),
                             Button::new("graph-focus-exit")
                                 .ghost()
                                 .compact()
@@ -279,11 +283,11 @@ impl GraphPane {
                                 .h(px(20.))
                                 .rounded(RADIUS.chip)
                                 .icon(crate::ui::icon(IconName::Close).size(px(11.)))
-                                .tooltip(i18n_graph::BTN_EXIT_LOCAL.get())
+                                .accessibility_label(i18n_graph::BTN_EXIT_LOCAL.get())
                                 .on_click(cx.listener(|pane, _, _, cx| {
                                     pane.clear_local_focus(cx);
                                 })),
-                        ),
+                        )),
                     cx,
                 ))
             });
@@ -382,9 +386,7 @@ impl GraphPane {
                     gpui_kit::rgb(palette.text)
                 })
                 .hover(move |s| s.bg(gpui_kit::rgb(palette.hover)))
-                .tooltip(|window, cx| {
-                    Tooltip::new(i18n_graph::TOOLTIP_VIEW_SETTINGS.get()).build(window, cx)
-                })
+                .folio_tooltip("graph-hud", i18n_graph::TOOLTIP_VIEW_SETTINGS.get())
                 .on_click(cx.listener(|pane, _, _, cx| {
                     pane.view_settings_open = !pane.view_settings_open;
                     if pane.view_settings_open {
@@ -544,10 +546,7 @@ impl GraphPane {
                                     .text_xs()
                                     .text_color(gpui_kit::rgb(palette.text))
                                     .hover(move |s| s.bg(gpui_kit::rgb(palette.hover)))
-                                    .tooltip(|window, cx| {
-                                        Tooltip::new(i18n_graph::TOOLTIP_REHEAT.get())
-                                            .build(window, cx)
-                                    })
+                                    .folio_tooltip("graph-hud", i18n_graph::TOOLTIP_REHEAT.get())
                                     .on_click(cx.listener(|pane, _, _, cx| {
                                         pane.sim.reset_positions(
                                             &pane.snapshot,
@@ -576,10 +575,7 @@ impl GraphPane {
                                     .text_xs()
                                     .text_color(gpui_kit::rgb(palette.text))
                                     .hover(move |s| s.bg(gpui_kit::rgb(palette.hover)))
-                                    .tooltip(|window, cx| {
-                                        Tooltip::new(i18n_graph::TOOLTIP_REFRESH.get())
-                                            .build(window, cx)
-                                    })
+                                    .folio_tooltip("graph-hud", i18n_graph::TOOLTIP_REFRESH.get())
                                     .on_click(cx.listener(|_, _, _, cx| {
                                         cx.emit(GraphPaneEvent::RefreshRequested);
                                     }))
@@ -714,20 +710,31 @@ impl GraphPane {
                 .flex()
                 .items_center()
                 .gap(SPACING.inline_tight)
-                .child(
-                    Button::new(if self.local_mode { "local-graph-zoom-out" } else { "graph-zoom-out" })
-                        .ghost()
-                        .compact()
-                        .with_size(px(14.))
-                        .h(px(22.))
-                        .w(px(22.))
-                        .icon(crate::ui::icon(IconName::Minus))
-                        .tooltip(i18n_graph::TOOLTIP_ZOOM_OUT.get())
-                        .on_click(cx.listener(|pane, _, _, cx| {
-                            let center = pane.viewport_bounds.get().center();
-                            pane.zoom_around(center, 1.0 / ZOOM_STEP, cx);
-                        })),
-                )
+                .child(crate::ui::with_folio_tooltip(
+                    if self.local_mode {
+                        "local-graph-zoom-out-tip"
+                    } else {
+                        "graph-zoom-out-tip"
+                    },
+                    "graph-zoom",
+                    i18n_graph::TOOLTIP_ZOOM_OUT.get(),
+                    Button::new(if self.local_mode {
+                        "local-graph-zoom-out"
+                    } else {
+                        "graph-zoom-out"
+                    })
+                    .ghost()
+                    .compact()
+                    .with_size(px(14.))
+                    .h(px(22.))
+                    .w(px(22.))
+                    .icon(crate::ui::icon(IconName::Minus))
+                    .accessibility_label(i18n_graph::TOOLTIP_ZOOM_OUT.get())
+                    .on_click(cx.listener(|pane, _, _, cx| {
+                        let center = pane.viewport_bounds.get().center();
+                        pane.zoom_around(center, 1.0 / ZOOM_STEP, cx);
+                    })),
+                ))
                 .child(
                     div()
                         .id(if self.local_mode { "local-graph-zoom-fit" } else { "graph-zoom-fit" })
@@ -740,28 +747,37 @@ impl GraphPane {
                         .text_xs()
                         .text_color(gpui_kit::rgb(palette.muted))
                         .hover(|s| s.bg(gpui_kit::rgb(palette.hover)))
-                        .tooltip(|window, cx| {
-                            Tooltip::new(i18n_graph::TOOLTIP_FIT_VIEW.get()).build(window, cx)
-                        })
+                        .folio_tooltip("graph-zoom", i18n_graph::TOOLTIP_FIT_VIEW.get())
                         .on_click(cx.listener(|pane, _, _, cx| {
                             pane.fit_view(cx);
                         }))
                         .child(format!("{percent}%")),
                 )
-                .child(
-                    Button::new(if self.local_mode { "local-graph-zoom-in" } else { "graph-zoom-in" })
-                        .ghost()
-                        .compact()
-                        .with_size(px(14.))
-                        .h(px(22.))
-                        .w(px(22.))
-                        .icon(crate::ui::icon(IconName::Plus))
-                        .tooltip(i18n_graph::TOOLTIP_ZOOM_IN.get())
-                        .on_click(cx.listener(|pane, _, _, cx| {
-                            let center = pane.viewport_bounds.get().center();
-                            pane.zoom_around(center, ZOOM_STEP, cx);
-                        })),
-                )
+                .child(crate::ui::with_folio_tooltip(
+                    if self.local_mode {
+                        "local-graph-zoom-in-tip"
+                    } else {
+                        "graph-zoom-in-tip"
+                    },
+                    "graph-zoom",
+                    i18n_graph::TOOLTIP_ZOOM_IN.get(),
+                    Button::new(if self.local_mode {
+                        "local-graph-zoom-in"
+                    } else {
+                        "graph-zoom-in"
+                    })
+                    .ghost()
+                    .compact()
+                    .with_size(px(14.))
+                    .h(px(22.))
+                    .w(px(22.))
+                    .icon(crate::ui::icon(IconName::Plus))
+                    .accessibility_label(i18n_graph::TOOLTIP_ZOOM_IN.get())
+                    .on_click(cx.listener(|pane, _, _, cx| {
+                        let center = pane.viewport_bounds.get().center();
+                        pane.zoom_around(center, ZOOM_STEP, cx);
+                    })),
+                ))
                 .child(div().w(px(1.)).h(px(14.)).bg(gpui_kit::rgb(palette.divider)))
                 .child(
                     div()
@@ -788,9 +804,7 @@ impl GraphPane {
                                     pane.zoom_around(center, factor, cx);
                                 }))
                         })
-                        .tooltip(|window, cx| {
-                            Tooltip::new(i18n_graph::TOOLTIP_ZOOM_100.get()).build(window, cx)
-                        })
+                        .folio_tooltip("graph-zoom", i18n_graph::TOOLTIP_ZOOM_100.get())
                         .child("100%"),
                 ),
             cx,

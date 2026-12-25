@@ -7,6 +7,7 @@
 use std::time::Duration;
 use gpui::prelude::FluentBuilder as _;
 
+use folio_ui::FolioTooltipExt as _;
 use gpui::{
     AnyElement, App, Bounds, ClipboardItem, Context, Entity, InteractiveElement, IntoElement,
     MouseButton, ParentElement, Pixels, Point, StatefulInteractiveElement, Styled, Task, Window,
@@ -1042,25 +1043,30 @@ pub(crate) fn render_menu(
                     let active = current == align;
                     let next_align = if active { ColumnAlign::None } else { align };
                     children.push(
-                        Button::new(id)
-                            .ghost()
-                            .compact()
-                            .small()
-                            .w(px(26.))
-                            .h(px(26.))
-                            .rounded(px(5.))
-                            .when(active, |b| b.bg(accent.opacity(0.14)).text_color(accent))
-                            .icon(svg_icon(icon))
-                            .tooltip(tip)
-                            .on_click(move |_, _, cx| {
-                                entity.update(cx, |state, cx| {
-                                    state.table_menu_action(
-                                        TableEdit::SetColumnAlign(next_align),
-                                        cx,
-                                    );
-                                });
-                            })
-                            .into_any_element(),
+                        folio_ui::with_folio_tooltip(
+                            format!("{id}-tip"),
+                            "md-table-tools",
+                            tip,
+                            Button::new(id)
+                                .ghost()
+                                .compact()
+                                .small()
+                                .w(px(26.))
+                                .h(px(26.))
+                                .rounded(px(5.))
+                                .when(active, |b| b.bg(accent.opacity(0.14)).text_color(accent))
+                                .icon(svg_icon(icon))
+                                .accessibility_label(tip)
+                                .on_click(move |_, _, cx| {
+                                    entity.update(cx, |state, cx| {
+                                        state.table_menu_action(
+                                            TableEdit::SetColumnAlign(next_align),
+                                            cx,
+                                        );
+                                    });
+                                }),
+                        )
+                        .into_any_element(),
                     );
                 }
                 children.push(
@@ -1085,9 +1091,7 @@ pub(crate) fn render_menu(
                     .cursor_pointer()
                     .text_color(fg)
                     .hover(move |s| s.bg(danger.opacity(0.14)).text_color(danger))
-                    .tooltip(|window, cx| {
-                        gpui_kit::component::tooltip::Tooltip::new("删除列").build(window, cx)
-                    })
+                    .folio_tooltip("md-table-tools", "删除列")
                     .child(svg_icon(ICON_TRASH))
                     .on_mouse_down(MouseButton::Left, move |_, _, cx| {
                         cx.stop_propagation();
@@ -1117,9 +1121,7 @@ pub(crate) fn render_menu(
                     .cursor_pointer()
                     .text_color(fg)
                     .hover(move |s| s.bg(danger.opacity(0.14)).text_color(danger))
-                    .tooltip(|window, cx| {
-                        gpui_kit::component::tooltip::Tooltip::new("删除行").build(window, cx)
-                    })
+                    .folio_tooltip("md-table-tools", "删除行")
                     .child(svg_icon(ICON_TRASH))
                     .on_mouse_down(MouseButton::Left, move |_, _, cx| {
                         cx.stop_propagation();
@@ -1284,58 +1286,69 @@ pub(crate) fn controls(
     let copy_button = {
         let editor = state.clone();
         let tools = tools.clone();
-        Button::new(("copy-table-md", table_key))
-            .ghost()
-            .compact()
-            .small()
-            .w(px(20.))
-            .h(px(20.))
-            .rounded_full()
-            .icon(
-                Icon::new(if copied {
-                    IconName::Check
-                } else {
-                    IconName::Copy
-                })
-                .w(px(12.))
-                .h(px(12.)),
-            )
-            .tooltip(if copied {
-                "已复制 Markdown"
-            } else {
-                "复制为 Markdown 表格"
-            })
-            .on_click(move |_, _, cx| {
-                let text = {
-                    let doc = &editor.read(cx).model.doc;
-                    table_markdown(doc, table)
-                };
-                cx.write_to_clipboard(ClipboardItem::new_string(text));
-                tools.update(cx, |tools, cx| tools.copied(cx));
-            })
+        let copy_tip = if copied {
+            "已复制 Markdown"
+        } else {
+            "复制为 Markdown 表格"
+        };
+        folio_ui::with_folio_tooltip(
+            ("copy-table-md-tip", table_key),
+            "md-table-tools",
+            copy_tip,
+            Button::new(("copy-table-md", table_key))
+                .ghost()
+                .compact()
+                .small()
+                .w(px(20.))
+                .h(px(20.))
+                .rounded_full()
+                .icon(
+                    Icon::new(if copied {
+                        IconName::Check
+                    } else {
+                        IconName::Copy
+                    })
+                    .w(px(12.))
+                    .h(px(12.)),
+                )
+                .accessibility_label(copy_tip)
+                .on_click(move |_, _, cx| {
+                    let text = {
+                        let doc = &editor.read(cx).model.doc;
+                        table_markdown(doc, table)
+                    };
+                    cx.write_to_clipboard(ClipboardItem::new_string(text));
+                    tools.update(cx, |tools, cx| tools.copied(cx));
+                }),
+        )
     };
     let preview_button = is_markdown_table.then(|| {
         let editor = state.clone();
-        Button::new(("preview-table-md", table_key))
-            .ghost()
-            .compact()
-            .small()
-            .w(px(20.))
-            .h(px(20.))
-            .rounded_full()
-            .icon(Icon::default().data(ICON_MAXIMIZE_2).w(px(12.)).h(px(12.)))
-            .tooltip("展开预览表格")
-            .on_click(move |_, _, cx| {
-                let text = {
-                    let doc = &editor.read(cx).model.doc;
-                    table_markdown(doc, table)
-                };
-                editor.update(cx, |_, cx| {
-                    cx.emit(super::state::BlockEditorEvent::TablePreviewRequested {
-                        markdown: text.into(),
+        folio_ui::with_folio_tooltip(
+            ("preview-table-md-tip", table_key),
+            "md-table-tools",
+            "展开预览表格",
+            Button::new(("preview-table-md", table_key))
+                .ghost()
+                .compact()
+                .small()
+                .w(px(20.))
+                .h(px(20.))
+                .rounded_full()
+                .icon(Icon::default().data(ICON_MAXIMIZE_2).w(px(12.)).h(px(12.)))
+                .accessibility_label("展开预览表格")
+                .on_click(move |_, _, cx| {
+                    let text = {
+                        let doc = &editor.read(cx).model.doc;
+                        table_markdown(doc, table)
+                    };
+                    editor.update(cx, |_, cx| {
+                        cx.emit(super::state::BlockEditorEvent::TablePreviewRequested {
+                            markdown: text.into(),
+                        });
                     });
-                });
-            })
+                }),
+        )
     });
 
     let hover_tools = tools.clone();

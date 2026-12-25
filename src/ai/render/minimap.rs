@@ -21,6 +21,116 @@ fn minimap_index_from_y(y: Pixels, bounds: Bounds<Pixels>, item_count: usize) ->
 }
 
 impl ChatPane {
+    fn on_minimap_pointer_index(
+        &mut self,
+        idx: usize,
+        pos: Point<Pixels>,
+        cx: &mut Context<Self>,
+    ) {
+        let now = std::time::Instant::now();
+        self.minimap_velocity.record(pos, now);
+        self.minimap_pending_index = Some(idx);
+
+        if self.minimap_dragging {
+            self.minimap_clock.cancel();
+            self.minimap_hover_index = Some(idx);
+            self.minimap_display_index = Some(idx);
+            return;
+        }
+
+        if self.minimap_hover_index == Some(idx) {
+            self.minimap_clock.cancel();
+            return;
+        }
+
+        let already_open = self.minimap_hover_index.is_some();
+        let warm = self.minimap_warm_until.is_some_and(|until| now <= until);
+
+        if already_open || warm {
+            // Once open (or within the 400 ms grace/warm window), take over another row
+            // in place after a short velocity-checked dwell (~60 ms when slow).
+            let dwell_ms = self.minimap_velocity.swap_dwell_ms(now);
+            self.schedule_minimap_swap(idx, dwell_ms, cx);
+        } else {
+            // Brisker open delay (350 ms) prevents edge sweep flicker over chat prose.
+            self.minimap_clock.arm(|token| {
+                cx.spawn(async move |this, cx| {
+                    cx.background_executor()
+                        .timer(Duration::from_millis(folio_ui::MINIMAP_OPEN_DELAY_MS))
+                        .await;
+                    let _ = this.update(cx, |pane, cx| {
+                        if !pane.minimap_clock.is_current(token)
+                            || !pane.minimap_rail_hovered
+                            || pane.minimap_pending_index != Some(idx)
+                        {
+                            return;
+                        }
+                        pane.minimap_hover_index = Some(idx);
+                        pane.minimap_display_index = Some(idx);
+                        pane.minimap_warm_until = None;
+                        cx.notify();
+                    });
+                })
+            });
+        }
+    }
+
+    fn schedule_minimap_swap(&mut self, idx: usize, dwell_ms: u64, cx: &mut Context<Self>) {
+        self.minimap_clock.arm(|token| {
+            cx.spawn(async move |this, cx| {
+                cx.background_executor()
+                    .timer(Duration::from_millis(dwell_ms))
+                    .await;
+                let _ = this.update(cx, |pane, cx| {
+                    if !pane.minimap_clock.is_current(token)
+                        || !pane.minimap_rail_hovered
+                        || pane.minimap_pending_index != Some(idx)
+                    {
+                        return;
+                    }
+                    if pane.minimap_velocity.is_fast(std::time::Instant::now()) {
+                        pane.schedule_minimap_swap(idx, folio_ui::SWAP_SLOW_DWELL_MS, cx);
+                        return;
+                    }
+                    pane.minimap_hover_index = Some(idx);
+                    pane.minimap_display_index = Some(idx);
+                    pane.minimap_warm_until = None;
+                    cx.notify();
+                });
+            })
+        });
+    }
+
+    fn schedule_minimap_leave(&mut self, cx: &mut Context<Self>) {
+        self.minimap_pending_index = None;
+        if self.minimap_hover_index.is_none() {
+            self.minimap_clock.cancel();
+            return;
+        }
+        // Grace period (200 ms) keeps preview alive briefly if pointer nudges off the narrow rail.
+        self.minimap_clock.arm(|token| {
+            cx.spawn(async move |this, cx| {
+                cx.background_executor()
+                    .timer(Duration::from_millis(folio_ui::MINIMAP_LEAVE_GRACE_MS))
+                    .await;
+                let _ = this.update(cx, |pane, cx| {
+                    if !pane.minimap_clock.is_current(token)
+                        || pane.minimap_rail_hovered
+                        || pane.minimap_dragging
+                    {
+                        return;
+                    }
+                    pane.minimap_hover_index = None;
+                    pane.minimap_warm_until = Some(
+                        std::time::Instant::now()
+                            + Duration::from_millis(folio_ui::MINIMAP_LEAVE_GRACE_MS),
+                    );
+                    cx.notify();
+                });
+            })
+        });
+    }
+
     pub(super) fn render_turn_navigation(
         &self,
         turns: &[TurnAnchor],
@@ -90,11 +200,14 @@ impl ChatPane {
         }
 
         let hover_index = self.minimap_hover_index.filter(|&i| i < count);
-        let hover_mark = hover_index.map(|i| minimap_mark_index(i, count, mark_count));
+        let display_index = hover_index.or_else(|| self.minimap_display_index.filter(|&i| i < count));
+        let hover_mark = self
+            .minimap_pending_index
+            .or(hover_index)
+            .filter(|&i| i < count)
+            .map(|i| minimap_mark_index(i, count, mark_count));
 
         let motion_policy = gpui_kit::base::Transition::new(Duration::from_millis(150))
-            .easing(gpui_kit::base::Easing::EaseOut);
-        let card_policy = gpui_kit::base::Transition::new(Duration::from_millis(120))
             .easing(gpui_kit::base::Easing::EaseOut);
         let entity_id = cx.entity_id().as_u64();
 
@@ -167,17 +280,29 @@ impl ChatPane {
             })
             .collect();
 
-        let preview_alpha = gpui_kit::base::transition_with_status(
-            format!("ai-mm-card-{entity_id}"),
-            if hover_index.is_some() { 1.0_f32 } else { 0.0_f32 },
-            card_policy,
-            window,
-            cx,
-        )
-        .value
-        .clamp(0.0, 1.0);
+        let preview_open = hover_index.is_some();
+        let reduce_motion = cx.reduce_motion();
+        let preview_sample = {
+            let mut presence = self.minimap_presence.borrow_mut();
+            if presence.should_render(preview_open) {
+                let sample = crate::ui::sample_presence(
+                    &mut presence,
+                    preview_open,
+                    crate::ui::motion::HOVER_MINIMAP,
+                    window,
+                );
+                if preview_open || sample.active || sample.raw > 0.0 {
+                    Some(sample)
+                } else {
+                    None
+                }
+            } else {
+                None
+            }
+        };
 
-        let preview_card = hover_index.map(|idx| {
+        let preview_card = preview_sample.and_then(|sample| {
+            let idx = display_index?;
             let turn = &turns[idx];
             let top_px = if count <= 1 {
                 0.0
@@ -185,45 +310,51 @@ impl ChatPane {
                 (idx as f32 / (count - 1) as f32) * rail_height
             };
             let card_bg: Hsla = gpui_kit::rgb(palette.surface).into();
-            let slide_x = 6.0 * (1.0 - preview_alpha);
-            div()
-                .absolute()
-                .left(px(30. + slide_x))
-                .top(px(22.0 + (top_px - 22.0).clamp(-16.0, (rail_height - 44.0).max(0.0))))
-                .w(px(300.))
-                .p(SPACING.inset)
-                .rounded(RADIUS.card)
-                .border_1()
-                .border_color(subtle_border(palette.border))
-                .bg(card_bg.opacity(0.96))
-                .shadow(popover_shadow(palette.is_dark()))
-                .font_family(ui_font.clone())
-                .opacity(preview_alpha)
-                .child(
-                    div()
-                        .w_full()
-                        .whitespace_nowrap()
-                        .overflow_hidden()
-                        .text_ellipsis()
-                        .text_size(typo.sm)
-                        .font_weight(FontWeight::MEDIUM)
-                        .line_height(relative(1.4))
-                        .text_color(gpui_kit::rgb(palette.text))
-                        .child(turn.preview.clone()),
-                )
-                .when_some(turn.assistant_preview.as_ref(), |card, reply| {
-                    card.child(
+            let slide_x = if reduce_motion {
+                0.0
+            } else {
+                8.0 * (1.0 - sample.geometry)
+            };
+            Some(
+                div()
+                    .absolute()
+                    .left(px(30. + slide_x))
+                    .top(px(22.0 + (top_px - 22.0).clamp(-16.0, (rail_height - 44.0).max(0.0))))
+                    .w(px(300.))
+                    .p(SPACING.inset)
+                    .rounded(RADIUS.card)
+                    .border_1()
+                    .border_color(subtle_border(palette.border))
+                    .bg(card_bg.opacity(0.96))
+                    .shadow(popover_shadow(palette.is_dark()))
+                    .font_family(ui_font.clone())
+                    .opacity(sample.opacity.clamp(0.0, 1.0))
+                    .child(
                         div()
-                            .mt(SPACING.inline_tight)
                             .w_full()
-                            .max_h(typo.sm * 1.45 * 3.0)
+                            .whitespace_nowrap()
                             .overflow_hidden()
+                            .text_ellipsis()
                             .text_size(typo.sm)
-                            .line_height(relative(1.45))
-                            .text_color(gpui_kit::rgb(palette.muted))
-                            .child(reply.clone()),
+                            .font_weight(FontWeight::MEDIUM)
+                            .line_height(relative(1.4))
+                            .text_color(gpui_kit::rgb(palette.text))
+                            .child(turn.preview.clone()),
                     )
-                })
+                    .when_some(turn.assistant_preview.as_ref(), |card, reply| {
+                        card.child(
+                            div()
+                                .mt(SPACING.inline_tight)
+                                .w_full()
+                                .max_h(typo.sm * 1.45 * 3.0)
+                                .overflow_hidden()
+                                .text_size(typo.sm)
+                                .line_height(relative(1.45))
+                                .text_color(gpui_kit::rgb(palette.muted))
+                                .child(reply.clone()),
+                        )
+                    }),
+            )
         });
 
         let nav_button = |id: &'static str, icon: IconName, target: Option<usize>| {
@@ -262,8 +393,7 @@ impl ChatPane {
             .cursor_pointer()
             .on_hover(cx.listener(|pane, hovered: &bool, _, cx| {
                 if !*hovered && !pane.minimap_dragging {
-                    pane.minimap_hover_index = None;
-                    cx.notify();
+                    pane.schedule_minimap_leave(cx);
                 }
             }))
             .on_mouse_move(cx.listener(move |pane, ev: &MouseMoveEvent, _, cx| {
@@ -271,11 +401,11 @@ impl ChatPane {
                     return;
                 }
                 let idx = minimap_index_from_y(ev.position.y, rail_bounds_move.get(), count);
-                let changed = pane.minimap_hover_index != Some(idx);
-                pane.minimap_hover_index = Some(idx);
+                let mark_changed = pane.minimap_pending_index != Some(idx);
+                pane.on_minimap_pointer_index(idx, ev.position, cx);
                 if pane.minimap_dragging {
                     pane.smooth_scroll_to_item(turn_items_move[idx], cx);
-                } else if changed {
+                } else if mark_changed {
                     cx.notify();
                 }
             }))
@@ -283,8 +413,11 @@ impl ChatPane {
                 MouseButton::Left,
                 cx.listener(move |pane, ev: &MouseDownEvent, _, cx| {
                     pane.minimap_dragging = true;
+                    pane.minimap_clock.cancel();
                     let idx = minimap_index_from_y(ev.position.y, rail_bounds_down.get(), count);
                     pane.minimap_hover_index = Some(idx);
+                    pane.minimap_pending_index = Some(idx);
+                    pane.minimap_display_index = Some(idx);
                     pane.smooth_scroll_to_item(turn_items[idx], cx);
                     cx.stop_propagation();
                 }),
@@ -330,7 +463,7 @@ impl ChatPane {
             .on_hover(cx.listener(|pane, hovered: &bool, _, cx| {
                 pane.minimap_rail_hovered = *hovered;
                 if !*hovered && !pane.minimap_dragging {
-                    pane.minimap_hover_index = None;
+                    pane.schedule_minimap_leave(cx);
                 }
                 cx.notify();
             }))

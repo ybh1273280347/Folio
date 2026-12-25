@@ -24,7 +24,7 @@ use crate::{
     },
     i18n::database as i18n_db,
     theme::palette as active_palette,
-    ui::{RADIUS, SPACING, popover_card},
+    ui::{FolioTooltipExt, RADIUS, SPACING, popover_card},
 };
 
 impl DatabasePane {
@@ -828,9 +828,7 @@ impl DatabasePane {
                         )
                         .child(
                             crate::ui::control_sized("db-filter-clear", IconName::Trash, 24., 13.)
-                                .tooltip(|w, cx| {
-                                    crate::ui::tooltip(i18n_db::BTN_CLEAR_FILTERS.get(), w, cx)
-                                })
+                                .folio_tooltip("db-popover", i18n_db::BTN_CLEAR_FILTERS.get())
                                 .on_click(cx.listener(|this, _, _, cx| {
                                     this.dropdown = None;
                                     this.document

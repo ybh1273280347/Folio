@@ -12,10 +12,9 @@ use gpui_kit::{
 use std::{io, path::{Path, PathBuf}};
 use crate::tags::{self, Change, Snapshot, Store};
 use crate::ui::{
-    FolioContextMenuExt, FolioDropdownMenuExt, FolioMenu, FolioMenuItem, RADIUS, SPACING,
-    TAG_COLORS as COLORS,
+    FolioContextMenuExt, FolioDropdownMenuExt, FolioMenu, FolioMenuItem, FolioTooltipExt, RADIUS,
+    SPACING, TAG_COLORS as COLORS, with_folio_tooltip,
 };
-use gpui_kit::component::tooltip::Tooltip;
 use std::collections::HashMap;
 
 pub(super) struct TagPanel {
@@ -151,5 +150,5 @@ impl TagPanel {
 fn tag_control(id: impl Into<ElementId>, icon: IconName, title: &'static str) -> Stateful<Div> {
     crate::ui::control(id, icon)
         .size(px(23.))
-        .tooltip(move |window, cx| Tooltip::new(title).build(window, cx))
+        .folio_tooltip("tags-bar", title)
 }

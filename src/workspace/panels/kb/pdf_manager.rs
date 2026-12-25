@@ -17,7 +17,7 @@ use super::{
 use crate::{
     i18n::right_panel as rp,
     rag::store::PdfLibraryItem,
-    ui::{RADIUS, SPACING},
+    ui::{FolioTooltipExt, RADIUS, SPACING, with_folio_tooltip},
     workspace::Workspace,
 };
 
@@ -142,15 +142,18 @@ impl Workspace {
                     .items_center()
                     .gap(SPACING.inline)
                     .min_w_0()
-                    .child(
+                    .child(with_folio_tooltip(
+                        "kb-pdf-mgr-back-tip",
+                        "right-panel-header",
+                        rp::KB_BACK_TO_SEARCH.get(),
                         crate::ui::panel_toolbar_button("kb-pdf-mgr-back", palette, cx)
                             .icon(crate::ui::icon(IconName::ChevronLeft).size(px(15.)))
-                            .tooltip(rp::KB_BACK_TO_SEARCH.get())
+                            .accessibility_label(rp::KB_BACK_TO_SEARCH.get())
                             .on_click(cx.listener(|app, _, _, cx| {
                                 app.right_panel.kb.pdf_manager_open = false;
                                 cx.notify();
                             })),
-                    )
+                    ))
                     .child(
                         crate::ui::icon(IconName::BookOpenText)
                             .w(px(15.))
@@ -173,28 +176,37 @@ impl Workspace {
                     .items_center()
                     .gap(SPACING.inline_tight)
                     .flex_shrink_0()
-                    .child(
-                        crate::ui::panel_toolbar_button("kb-pdf-mgr-sync", palette, cx)
-                            .disabled(syncing)
-                            .tooltip(if syncing {
-                                rp::BADGE_SYNCING.get()
-                            } else {
-                                rp::KB_SYNC_TOOLTIP.get()
-                            })
-                            .on_click(cx.listener(|app, _, _, cx| {
-                                app.run_kb_sync(false, None, Vec::new(), cx);
-                            }))
-                            .child(sync_icon),
-                    )
-                    .child(
+                    .child({
+                        let sync_tip = if syncing {
+                            rp::BADGE_SYNCING.get()
+                        } else {
+                            rp::KB_SYNC_TOOLTIP.get()
+                        };
+                        with_folio_tooltip(
+                            "kb-pdf-mgr-sync-tip",
+                            "right-panel-header",
+                            sync_tip,
+                            crate::ui::panel_toolbar_button("kb-pdf-mgr-sync", palette, cx)
+                                .disabled(syncing)
+                                .accessibility_label(sync_tip)
+                                .on_click(cx.listener(|app, _, _, cx| {
+                                    app.run_kb_sync(false, None, Vec::new(), cx);
+                                }))
+                                .child(sync_icon),
+                        )
+                    })
+                    .child(with_folio_tooltip(
+                        "kb-pdf-mgr-maximize-tip",
+                        "right-panel-header",
+                        crate::i18n::ai::MAXIMIZE_RESTORE.get(),
                         crate::ui::panel_toolbar_button("kb-pdf-mgr-maximize", palette, cx)
                             .icon(crate::ui::icon(IconName::Maximize2).size(px(15.)))
-                            .tooltip(crate::i18n::ai::MAXIMIZE_RESTORE.get())
+                            .accessibility_label(crate::i18n::ai::MAXIMIZE_RESTORE.get())
                             .on_click(cx.listener(|app, _, _, cx| {
                                 app.right_panel.toggle_maximized();
                                 cx.notify();
                             })),
-                    ),
+                    )),
             );
 
         let pdf_filter_selection = kb.pdf_filter_selection.clone();
@@ -615,9 +627,7 @@ impl Workspace {
                                 22.,
                                 12.,
                             )
-                            .tooltip(move |window, cx| {
-                                gpui_kit::component::tooltip::Tooltip::new(tip.get()).build(window, cx)
-                            })
+                            .folio_tooltip("kb-pdf-list", tip.get())
                             .on_click(cx.listener(move |app, _, _, cx| {
                                 cx.stop_propagation();
                                 app.set_pdf_ocr_ignored(&content_hash, !show_ignored, cx);
@@ -642,10 +652,7 @@ impl Workspace {
                                     s.bg(mix_color(palette.surface, palette.danger, 0.12))
                                         .text_color(gpui_kit::rgb(palette.danger))
                                 })
-                                .tooltip(|window, cx| {
-                                    gpui_kit::component::tooltip::Tooltip::new(rp::KB_CANCEL_BTN.get())
-                                        .build(window, cx)
-                                })
+                                .folio_tooltip("kb-pdf-list", rp::KB_CANCEL_BTN.get())
                                 .on_click(cx.listener(move |app, _, _, cx| {
                                     cx.stop_propagation();
                                     app.cancel_pdf_ocr_item(&cancel_path, cx);
@@ -678,9 +685,7 @@ impl Workspace {
                                 .hover(move |s| {
                                     s.bg(hover_bg).text_color(gpui_kit::rgb(palette.accent))
                                 })
-                                .tooltip(move |window, cx| {
-                                    gpui_kit::component::tooltip::Tooltip::new(tip).build(window, cx)
-                                })
+                                .folio_tooltip("kb-pdf-list", tip)
                                 .on_click(cx.listener(move |app, _, _, cx| {
                                     cx.stop_propagation();
                                     app.run_pdf_ocr_batch(vec![retry_path.clone()], true, cx);
@@ -703,12 +708,7 @@ impl Workspace {
                                 .hover(move |s| {
                                     s.bg(hover_bg).text_color(gpui_kit::rgb(palette.text))
                                 })
-                                .tooltip(move |window, cx| {
-                                    gpui_kit::component::tooltip::Tooltip::new(
-                                        rp::KB_EXPORT_MD_BTN.get(),
-                                    )
-                                    .build(window, cx)
-                                })
+                                .folio_tooltip("kb-pdf-list", rp::KB_EXPORT_MD_BTN.get())
                                 .on_click(cx.listener(move |app, _, _, cx| {
                                     cx.stop_propagation();
                                     app.export_pdf_markdown_item(&export_path, &export_hash, cx);
@@ -756,12 +756,7 @@ impl Workspace {
                                             .flex_col()
                                             .gap(SPACING.inline_tight)
                                             .cursor_pointer()
-                                            .tooltip(move |window, cx| {
-                                                gpui_kit::component::tooltip::Tooltip::new(
-                                                    tooltip_path.clone(),
-                                                )
-                                                .build(window, cx)
-                                            })
+                                            .folio_tooltip("kb-pdf-list", tooltip_path.clone())
                                             .on_click(cx.listener(move |app, _, window, cx| {
                                                 app.open_kb_location(
                                                     &open_path,
@@ -818,13 +813,7 @@ impl Workspace {
                                                     .font_medium()
                                                     .text_color(tier_color)
                                                     .when(has_error, |el| {
-                                                        let tip = err_tip.clone();
-                                                        el.tooltip(move |window, cx| {
-                                                            gpui_kit::component::tooltip::Tooltip::new(
-                                                                tip.clone(),
-                                                            )
-                                                            .build(window, cx)
-                                                        })
+                                                        el.folio_tooltip("kb-pdf-list", err_tip.clone())
                                                     })
                                                     .child(tier_label),
                                             ),
@@ -878,12 +867,7 @@ impl Workspace {
                                             .id(SharedString::from(format!("pdf-row-open-{idx}")))
                                             .size_full()
                                             .cursor_pointer()
-                                            .tooltip(move |window, cx| {
-                                                gpui_kit::component::tooltip::Tooltip::new(
-                                                    tooltip_path.clone(),
-                                                )
-                                                .build(window, cx)
-                                            })
+                                            .folio_tooltip("kb-pdf-list", tooltip_path.clone())
                                             .on_click(cx.listener(move |app, _, window, cx| {
                                                 app.open_kb_location(
                                                     &open_path,
@@ -930,13 +914,7 @@ impl Workspace {
                                             .font_medium()
                                             .text_color(tier_color)
                                             .when(has_error, |el| {
-                                                let tip = err_tip.clone();
-                                                el.tooltip(move |window, cx| {
-                                                    gpui_kit::component::tooltip::Tooltip::new(
-                                                        tip.clone(),
-                                                    )
-                                                    .build(window, cx)
-                                                })
+                                                el.folio_tooltip("kb-pdf-list", err_tip.clone())
                                             })
                                             .child(tier_label),
                                     )
@@ -1232,12 +1210,7 @@ impl Workspace {
                                     gpui_kit::rgb(palette.text).into()
                                 })
                                 .when(export_disabled, |el| {
-                                    el.tooltip(|window, cx| {
-                                        gpui_kit::component::tooltip::Tooltip::new(
-                                            rp::KB_EXPORT_UNAVAILABLE_TIP.get(),
-                                        )
-                                        .build(window, cx)
-                                    })
+                                    el.folio_tooltip("kb-pdf-list", rp::KB_EXPORT_UNAVAILABLE_TIP.get())
                                 })
                                 .when(!export_disabled, |el| {
                                     el.cursor_pointer()

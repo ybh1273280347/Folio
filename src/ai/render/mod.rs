@@ -17,7 +17,7 @@ pub(super) fn inline_quote_token(
     let tip = quote.tooltip();
     div()
         .id(("ai-inline-quote", context.range().start))
-        .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
+        .folio_tooltip("ai-message", tip)
         .child(
             InputToken::new(context)
                 .px(px(2.))
@@ -621,36 +621,47 @@ impl Render for ChatPane {
                                                     (false, IconName::Close, crate::i18n::common::CANCEL.get()),
                                                     (true, IconName::Check, crate::i18n::common::SAVE.get()),
                                                 ].map(|(save, icon, label)| {
-                                                    Button::new(SharedString::from(format!("ai-edit-{save}-{msg_idx}")))
-                                                        .ghost().compact().with_size(px(16.)).w(px(22.)).h(px(22.))
-                                                        .icon(crate::ui::icon(icon)).tooltip(label)
-                                                        .on_click(cx.listener(move |pane, _, window, cx| {
-                                                            if save {
-                                                                pane.submit_inline_edit(cx);
-                                                            } else if !pane.session.borrow().is_rewinding {
-                                                                pane.editing_entry = None;
-                                                                pane.focus(window, cx);
-                                                                cx.notify();
-                                                            }
-                                                        }))
+                                                    with_folio_tooltip(
+                                                        SharedString::from(format!("ai-edit-{save}-tip-{msg_idx}")),
+                                                        "ai-message",
+                                                        label,
+                                                        Button::new(SharedString::from(format!("ai-edit-{save}-{msg_idx}")))
+                                                            .ghost().compact().with_size(px(16.)).w(px(22.)).h(px(22.))
+                                                            .icon(crate::ui::icon(icon))
+                                                            .accessibility_label(label)
+                                                            .on_click(cx.listener(move |pane, _, window, cx| {
+                                                                if save {
+                                                                    pane.submit_inline_edit(cx);
+                                                                } else if !pane.session.borrow().is_rewinding {
+                                                                    pane.editing_entry = None;
+                                                                    pane.focus(window, cx);
+                                                                    cx.notify();
+                                                                }
+                                                            })),
+                                                    )
                                                 })
                                             ))
                                             .when_some(entry_id.as_ref().filter(|_| !editing && can_rewind), |row, entry_id| {
                                                 let entry_id = entry_id.clone();
                                                 let body = body.input.clone();
-                                                row.child(Button::new(SharedString::from(format!("ai-edit-message-{msg_idx}")))
-                                                    .ghost().compact().with_size(px(16.)).w(px(22.)).h(px(22.))
-                                                    .icon(crate::ui::icon(IconName::PencilLine))
-                                                    .tooltip(crate::i18n::ai::EDIT_MESSAGE.get())
-                                                    .on_click(cx.listener(move |pane, _, window, cx| {
-                                                        pane.stick_to_bottom = false;
-                                                        pane.editing_entry = Some(entry_id.clone());
-                                                        pane.edit_input.update(cx, |input, cx| {
-                                                            input.set_value(body.clone(), window, cx);
-                                                            input.focus(window, cx);
-                                                        });
-                                                        cx.notify();
-                                                    })))
+                                                row.child(with_folio_tooltip(
+                                                    SharedString::from(format!("ai-edit-message-tip-{msg_idx}")),
+                                                    "ai-message",
+                                                    crate::i18n::ai::EDIT_MESSAGE.get(),
+                                                    Button::new(SharedString::from(format!("ai-edit-message-{msg_idx}")))
+                                                        .ghost().compact().with_size(px(16.)).w(px(22.)).h(px(22.))
+                                                        .icon(crate::ui::icon(IconName::PencilLine))
+                                                        .accessibility_label(crate::i18n::ai::EDIT_MESSAGE.get())
+                                                        .on_click(cx.listener(move |pane, _, window, cx| {
+                                                            pane.stick_to_bottom = false;
+                                                            pane.editing_entry = Some(entry_id.clone());
+                                                            pane.edit_input.update(cx, |input, cx| {
+                                                                input.set_value(body.clone(), window, cx);
+                                                                input.focus(window, cx);
+                                                            });
+                                                            cx.notify();
+                                                        })),
+                                                ))
                                             }),
                                     )
                                 })
@@ -777,9 +788,7 @@ impl Render for ChatPane {
                                             .cursor_pointer()
                                             .hover(|s| s.bg(gpui_kit::rgb(palette.hover)))
                                             .active(|s| s.bg(gpui_kit::rgb(palette.pressed)))
-                                            .tooltip(|window, cx| {
-                                                Tooltip::new(crate::i18n::ai::SCROLL_TO_BOTTOM.get()).build(window, cx)
-                                            })
+                                            .folio_tooltip("ai-chat", crate::i18n::ai::SCROLL_TO_BOTTOM.get())
                                             .child(
                                                 crate::ui::icon(IconName::ArrowDown)
                                                     .w(px(15.))
@@ -882,7 +891,7 @@ impl Render for ChatPane {
                                 .bg(palette.elevated_surface())
                                 .border_1()
                                 .border_color(palette.card_border())
-                                .tooltip(|w, cx| crate::ui::tooltip(crate::i18n::common::CLOSE.get(), w, cx))
+                                .folio_tooltip("ai-quote-popover", crate::i18n::common::CLOSE.get())
                                 .on_click(cx.listener(|pane, _, window, cx| pane.close_overlay(window, cx))),
                         ),
                     );
@@ -949,7 +958,7 @@ impl ChatPane {
             .flex()
             .items_center()
             .justify_center()
-            .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
+            .folio_tooltip("ai-message", tip)
             .child(
                 canvas(
                     |_, _, _| (),

@@ -15,7 +15,7 @@ use super::{ActiveOverlay, DatabaseEvent, DatabasePane, DatabaseRowDrag, DbType,
 use crate::{
     i18n::database as i18n_db,
     theme::palette as active_palette,
-    ui::{RADIUS, SPACING, popover_enter},
+    ui::{FolioTooltipExt, RADIUS, SPACING, popover_enter},
 };
 
 impl Render for DatabasePane {
@@ -124,7 +124,7 @@ impl Render for DatabasePane {
                             .text_color(accent),
                     )
                     .when(!ultra_compact, |d| d.child(i18n_db::BTN_SAVE_AS_BASE.get()))
-                    .tooltip(|w, cx| crate::ui::tooltip(i18n_db::BTN_SAVE_AS_BASE.get(), w, cx)),
+                    .folio_tooltip("db-toolbar", i18n_db::BTN_SAVE_AS_BASE.get()),
             )
         } else {
             None
@@ -220,7 +220,7 @@ impl Render for DatabasePane {
                     .when_some(save_base_btn, |d, btn| d.child(btn))
                     .child(
                         crate::ui::control_sized("db-refresh", IconName::RefreshCw, 26., 13.5)
-                            .tooltip(|w, cx| crate::ui::tooltip(i18n_db::BTN_REFRESH.get(), w, cx))
+                            .folio_tooltip("db-toolbar", i18n_db::BTN_REFRESH.get())
                             .on_click(cx.listener(|_, _, _, cx| {
                                 cx.emit(DatabaseEvent::RequestRefresh);
                             })),
@@ -276,7 +276,7 @@ impl Render for DatabasePane {
                             .child(format!("{n}")),
                     )
                 })
-                .tooltip(move |w, cx| crate::ui::tooltip(label_text, w, cx))
+                .folio_tooltip("db-toolbar", label_text)
                 .on_click(cx.listener(move |this, _, _, cx| {
                     cx.stop_propagation();
                     this.toggle_anchored_overlay(id, true, overlay_kind.clone(), cx);
@@ -322,7 +322,7 @@ impl Render for DatabasePane {
                     .child(self.anchor_marker("db-btn-new-note"))
                     .child(crate::ui::icon(IconName::Plus).size(px(13.)).text_color(accent))
                     .when(!ultra_compact, |d| d.child(i18n_db::BTN_NEW_NOTE.get()))
-                    .tooltip(|w, cx| crate::ui::tooltip(i18n_db::BTN_NEW_NOTE.get(), w, cx))
+                    .folio_tooltip("db-toolbar", i18n_db::BTN_NEW_NOTE.get())
                     .on_click(cx.listener(|this, _, window, cx| {
                         cx.stop_propagation();
                         this.open_new_note_overlay("db-btn-new-note", window, cx);
@@ -350,9 +350,7 @@ impl Render for DatabasePane {
                                 .font_medium()
                                 .text_color(accent)
                                 .hover(move |s| s.bg(palette.accent_alpha(0.17)))
-                                .tooltip(|w, cx| {
-                                    crate::ui::tooltip(i18n_db::QF_CLEAR_ALL_TOOLTIP.get(), w, cx)
-                                })
+                                .folio_tooltip("db-toolbar", i18n_db::QF_CLEAR_ALL_TOOLTIP.get())
                                 .on_click(cx.listener(|this, _, _, cx| {
                                     this.quick_filters.clear();
                                     this.recompute_query();
@@ -429,9 +427,7 @@ impl Render for DatabasePane {
                                     .size(px(13.5))
                                     .text_color(if find_active { accent } else { muted }),
                             )
-                            .tooltip(|w, cx| {
-                                crate::ui::tooltip(i18n_db::BTN_SEARCH_TOOLTIP.get(), w, cx)
-                            })
+                            .folio_tooltip("db-toolbar", i18n_db::BTN_SEARCH_TOOLTIP.get())
                             .on_click(cx.listener(|this, _, window, cx| {
                                 cx.stop_propagation();
                                 this.toggle_find_bar(window, cx);
@@ -678,9 +674,7 @@ impl Render for DatabasePane {
                                 .cursor_pointer()
                                 .text_color(muted)
                                 .hover(move |s| s.bg(hover_bg).text_color(text_color))
-                                .tooltip(|w, cx| {
-                                    crate::ui::tooltip(i18n_db::BTN_CLEAR_SELECTION.get(), w, cx)
-                                })
+                                .folio_tooltip("db-toolbar", i18n_db::BTN_CLEAR_SELECTION.get())
                                 .on_click(cx.listener(|this, _, _, cx| {
                                     cx.stop_propagation();
                                     this.clear_row_selection(cx);

@@ -21,7 +21,7 @@ use crate::{
     },
     i18n::database as i18n_db,
     theme::palette as active_palette,
-    ui::{RADIUS, SPACING},
+    ui::{FolioTooltipExt, RADIUS, SPACING},
 };
 
 impl DatabasePane {
@@ -76,7 +76,7 @@ impl DatabasePane {
                     .id("db-qf-icon")
                     .flex()
                     .items_center()
-                    .tooltip(|w, cx| crate::ui::tooltip(i18n_db::QF_TITLE.get(), w, cx))
+                    .folio_tooltip("db-toolbar", i18n_db::QF_TITLE.get())
                     .child(
                         crate::ui::icon(IconName::SlidersHorizontal)
                             .size(px(12.))

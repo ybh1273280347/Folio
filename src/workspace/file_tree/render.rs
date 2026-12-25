@@ -26,7 +26,10 @@ use super::{
 use crate::{
     files,
     theme::color as rgb,
-    ui::{FolioContextMenuExt, FolioDropdownMenuExt, FolioMenuItem, FoldClip, RADIUS, SPACING},
+    ui::{
+        FolioContextMenuExt, FolioDropdownMenuExt, FolioMenuItem, FolioTooltipExt, FoldClip,
+        RADIUS, SPACING, with_folio_tooltip,
+    },
     workspace::{FindFile, MUTED, Workspace, button},
 };
 
@@ -205,6 +208,7 @@ impl Workspace {
                         .expect("standalone file has a name")
                         .to_string_lossy()
                         .into_owned();
+                    let name_truncated = crate::ui::TruncationProbe::new();
                     return div()
                         .id(SharedString::from(format!("default-file-{key}")))
                         .group(row_group.clone())
@@ -228,15 +232,18 @@ impl Workspace {
                         .when(active, |row| row.bg(gpui_kit::rgb(drag_palette.selection)).font_medium())
                         .hover(move |style| style.bg(gpui_kit::rgb(drag_palette.hover)))
                         .active(move |style| style.bg(gpui_kit::rgb(drag_palette.pressed)))
+                        .folio_tooltip_when("file-tree", name.clone(), name_truncated.clone())
                         .child(crate::ui::file_icon(&key, false, false))
                         .child(
                             div()
+                                .relative()
                                 .flex_1()
                                 .min_w_0()
                                 .whitespace_nowrap()
                                 .overflow_hidden()
                                 .text_ellipsis()
-                                .child(name),
+                                .child(name.clone())
+                                .child(crate::ui::measure_text_truncation(name, name_truncated)),
                         )
                         .children(self.render_file_tags(&key, depth, cx))
                         .when(is_open, |row| row.child(
@@ -377,21 +384,33 @@ impl Workspace {
                         } else {
                             IconName::FolderOpen
                         }))
-                        .child(
-                            div()
-                                .flex_1()
-                                .min_w_0()
-                                .whitespace_nowrap()
-                                .overflow_hidden()
-                                .text_ellipsis()
-                                .child(
-                                Path::new(path)
-                                    .file_name()
-                                    .expect("folder has name")
-                                    .to_string_lossy()
-                                    .into_owned(),
-                            ),
-                        )
+                        .map(|row| {
+                            let folder_name = Path::new(path)
+                                .file_name()
+                                .expect("folder has name")
+                                .to_string_lossy()
+                                .into_owned();
+                            let folder_truncated = crate::ui::TruncationProbe::new();
+                            row.folio_tooltip_when(
+                                "file-tree",
+                                folder_name.clone(),
+                                folder_truncated.clone(),
+                            )
+                            .child(
+                                div()
+                                    .relative()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .whitespace_nowrap()
+                                    .overflow_hidden()
+                                    .text_ellipsis()
+                                    .child(folder_name.clone())
+                                    .child(crate::ui::measure_text_truncation(
+                                        folder_name,
+                                        folder_truncated,
+                                    )),
+                            )
+                        })
                         .on_click(cx.listener(move |app, _, window, cx| {
                             cx.stop_propagation();
                             app.trash.dismiss();
@@ -620,80 +639,94 @@ impl Workspace {
                     })
                     .hover(move |style| style.bg(gpui_kit::rgb(drag_palette.hover)))
                     .active(move |style| style.bg(gpui_kit::rgb(drag_palette.pressed)))
-                    .tooltip(move |window, cx| crate::ui::tooltip(tooltip_name.clone(), window, cx))
-                    .child(
-                        div()
-                            .id(SharedString::from(format!("select-{path}")))
-                            .w(px(14.))
-                            .h(px(14.))
-                            .rounded(RADIUS.chip)
-                            .flex_shrink_0()
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .cursor_pointer()
-                            .when(!is_selected && !any_selected, |s| {
-                                s.opacity(0.)
-                                    .group_hover(row_group.clone(), |h| h.opacity(1.))
-                            })
-                            .when(is_selected, |s| {
-                                s.bg(gpui_kit::rgb(drag_palette.accent))
-                                    .border_1()
-                                    .border_color(gpui_kit::rgb(drag_palette.accent))
-                                    .text_color(gpui_kit::rgb(drag_palette.on_accent))
-                                    .active(move |a| {
-                                        a.bg(drag_palette.accent_active())
-                                            .border_color(drag_palette.accent_active())
-                                    })
-                                    .child(crate::ui::icon(IconName::Check).w(px(10.)).h(px(10.)))
-                            })
-                            .when(!is_selected, |s| {
-                                s.bg(gpui_kit::rgb(drag_palette.surface))
-                                    .border_1()
-                                    .border_color(checkbox_border)
-                                    .hover(move |h| {
-                                        h.border_color(gpui_kit::rgb(drag_palette.accent))
-                                            .bg(accent_hover_bg)
-                                    })
-                                    .active(move |a| {
-                                        a.border_color(drag_palette.accent_active())
-                                            .bg(selected_row_bg)
-                                    })
-                            })
-                            .on_click(cx.listener(move |app, _, window, cx| {
-                                cx.stop_propagation();
-                                if !app.tree.selected_files.remove(&selected_path) {
-                                    app.tree.selected_files.insert(selected_path.clone());
-                                }
-                                app.tree.focused_folder = None;
-                                app.tree.focused_file = Some(selected_path.clone());
-                                app.tree.file_tree_focus.focus(window, cx);
-                                cx.notify();
-                            })),
-                    )
-                    .child(crate::ui::file_icon(
-                        &file.path,
-                        !file.kind.is_text(),
-                        self.projects.directory()
-                            .is_some_and(|project| project.main_file == file.path),
-                    ))
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .whitespace_nowrap()
-                            .overflow_hidden()
-                            .text_ellipsis()
-                            .when(
-                                self.projects.directory()
-                                    .is_some_and(|project| project.main_file == file.path),
-                                |name| {
-                                    name.text_color(rgb(crate::ui::MAIN_TEX_COLOR))
-                                        .font_semibold()
-                                },
-                            )
-                            .child(name.clone()),
-                    )
+                    .map(|row| {
+                        let name_truncated = crate::ui::TruncationProbe::new();
+                        row.folio_tooltip_when(
+                            "file-tree",
+                            tooltip_name.clone(),
+                            name_truncated.clone(),
+                        )
+                        .child(
+                            div()
+                                .id(SharedString::from(format!("select-{path}")))
+                                .w(px(14.))
+                                .h(px(14.))
+                                .rounded(RADIUS.chip)
+                                .flex_shrink_0()
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .cursor_pointer()
+                                .when(!is_selected && !any_selected, |s| {
+                                    s.opacity(0.)
+                                        .group_hover(row_group.clone(), |h| h.opacity(1.))
+                                })
+                                .when(is_selected, |s| {
+                                    s.bg(gpui_kit::rgb(drag_palette.accent))
+                                        .border_1()
+                                        .border_color(gpui_kit::rgb(drag_palette.accent))
+                                        .text_color(gpui_kit::rgb(drag_palette.on_accent))
+                                        .active(move |a| {
+                                            a.bg(drag_palette.accent_active())
+                                                .border_color(drag_palette.accent_active())
+                                        })
+                                        .child(crate::ui::icon(IconName::Check).w(px(10.)).h(px(10.)))
+                                })
+                                .when(!is_selected, |s| {
+                                    s.bg(gpui_kit::rgb(drag_palette.surface))
+                                        .border_1()
+                                        .border_color(checkbox_border)
+                                        .hover(move |h| {
+                                            h.border_color(gpui_kit::rgb(drag_palette.accent))
+                                                .bg(accent_hover_bg)
+                                        })
+                                        .active(move |a| {
+                                            a.border_color(drag_palette.accent_active())
+                                                .bg(selected_row_bg)
+                                        })
+                                })
+                                .on_click(cx.listener(move |app, _, window, cx| {
+                                    cx.stop_propagation();
+                                    if !app.tree.selected_files.remove(&selected_path) {
+                                        app.tree.selected_files.insert(selected_path.clone());
+                                    }
+                                    app.tree.focused_folder = None;
+                                    app.tree.focused_file = Some(selected_path.clone());
+                                    app.tree.file_tree_focus.focus(window, cx);
+                                    cx.notify();
+                                })),
+                        )
+                        .child(crate::ui::file_icon(
+                            &file.path,
+                            !file.kind.is_text(),
+                            self.projects
+                                .directory()
+                                .is_some_and(|project| project.main_file == file.path),
+                        ))
+                        .child(
+                            div()
+                                .relative()
+                                .flex_1()
+                                .min_w_0()
+                                .whitespace_nowrap()
+                                .overflow_hidden()
+                                .text_ellipsis()
+                                .when(
+                                    self.projects
+                                        .directory()
+                                        .is_some_and(|project| project.main_file == file.path),
+                                    |name| {
+                                        name.text_color(rgb(crate::ui::MAIN_TEX_COLOR))
+                                            .font_semibold()
+                                    },
+                                )
+                                .child(name.clone())
+                                .child(crate::ui::measure_text_truncation(
+                                    name.clone(),
+                                    name_truncated,
+                                )),
+                        )
+                    })
                     .children(self.render_file_tags(path, depth, cx))
                     .when(
                         files::is_relevant(Path::new(&file.path)),
@@ -1051,9 +1084,7 @@ impl Workspace {
             SidebarSpaceKind::Project,
             IconName::Folder,
         )
-        .tooltip(move |window, cx| {
-            gpui_kit::component::tooltip::Tooltip::new(project_seg_tip.clone()).build(window, cx)
-        })
+        .folio_tooltip("file-tree-tabs", project_seg_tip.clone())
         .on_click(cx.listener(|app, _, window, cx| {
             app.trash.dismiss();
             app.tree.pending_selection = None;
@@ -1082,10 +1113,7 @@ impl Workspace {
             SidebarSpaceKind::DefaultSpace,
             IconName::NotebookPen,
         )
-        .tooltip(|window, cx| {
-            gpui_kit::component::tooltip::Tooltip::new(crate::i18n::workspace::DEFAULT_SPACE.get())
-                .build(window, cx)
-        })
+        .folio_tooltip("file-tree-tabs", crate::i18n::workspace::DEFAULT_SPACE.get())
         .on_click(cx.listener(|app, _, window, cx| {
             app.trash.dismiss();
             if app.projects.is_default() {
@@ -1149,10 +1177,7 @@ impl Workspace {
                     .child(loose_badge),
             )
         })
-        .tooltip(|window, cx| {
-            gpui_kit::component::tooltip::Tooltip::new(crate::i18n::workspace::LOOSE_FILES.get())
-                .build(window, cx)
-        })
+        .folio_tooltip("file-tree-tabs", crate::i18n::workspace::LOOSE_FILES.get())
         .on_click(cx.listener(|app, _, window, cx| {
             app.trash.dismiss();
             if app.projects.directory().is_none() {
@@ -1311,12 +1336,7 @@ impl Workspace {
                 .when(prefs_active, |btn| btn.bg(active_bg))
                 .hover(move |s| s.bg(hover_bg).text_color(text))
                 .active(|s| s.bg(rgb(crate::ui::PRESSED_BG)))
-                .tooltip(|window, cx| {
-                    gpui_kit::component::tooltip::Tooltip::new(
-                        crate::i18n::workspace::SETTINGS_LABEL.get(),
-                    )
-                    .build(window, cx)
-                })
+                .folio_tooltip("file-tree-footer", crate::i18n::workspace::SETTINGS_LABEL.get())
                 .on_click(cx.listener(|app, _, window, cx| {
                     app.trash.dismiss();
                     app.open_preferences(false, window, cx);
@@ -1326,12 +1346,7 @@ impl Workspace {
                 footer_btn("trash-entry", IconName::Trash, trash_open)
                     .relative()
                     .flex_shrink_0()
-                    .tooltip(|window, cx| {
-                        gpui_kit::component::tooltip::Tooltip::new(
-                            crate::i18n::workspace::TRASH_LABEL.get(),
-                        )
-                        .build(window, cx)
-                    })
+                    .folio_tooltip("file-tree-footer", crate::i18n::workspace::TRASH_LABEL.get())
                     .child(
                         canvas(
                             move |area, _, _| {
@@ -1365,7 +1380,10 @@ impl Workspace {
                     .absolute()
                     .size_full(),
                 )
-                .child(
+                .child(with_folio_tooltip(
+                    "sidebar-more-views-tip",
+                    "file-tree-footer",
+                    crate::i18n::workspace::SIDEBAR_MORE_VIEWS.get(),
                     Button::new("sidebar-more-views")
                         .ghost()
                         .compact()
@@ -1374,7 +1392,7 @@ impl Workspace {
                         .rounded(RADIUS.chip)
                         .when(secondary_view_active, |btn| btn.bg(active_bg))
                         .icon(crate::ui::icon(IconName::LayoutGrid).size(px(15.)))
-                        .tooltip(crate::i18n::workspace::SIDEBAR_MORE_VIEWS.get())
+                        .accessibility_label(crate::i18n::workspace::SIDEBAR_MORE_VIEWS.get())
                         .folio_dropdown_menu_with_anchor(Anchor::BottomLeft, move |menu, _, cx| {
                             let graph_open = more_app.read(cx).graph.is_open();
                             let database_open = more_app.read(cx).database.is_open();
@@ -1410,7 +1428,7 @@ impl Workspace {
                                     }),
                                 )
                         }),
-                )
+                ))
                 .when(secondary_view_active, |wrap| {
                     wrap.child(
                         div()
@@ -1512,10 +1530,10 @@ impl Workspace {
                             .when(self.projects.directory().is_some(), |header| {
                                 header.child(
                                     crate::ui::control("refresh-files", IconName::RotateCcw)
-                                        .tooltip(|window, cx| {
-                                            gpui_kit::component::tooltip::Tooltip::new(crate::i18n::workspace::REFRESH_FILES_TOOLTIP.get())
-                                                .build(window, cx)
-                                        })
+                                        .folio_tooltip(
+                                            "file-tree-tools",
+                                            crate::i18n::workspace::REFRESH_FILES_TOOLTIP.get(),
+                                        )
                                         .on_click(cx.listener(|app, _, window, cx| {
                                             match app.refresh_all_files(window, cx) {
                                                 Ok(()) => {

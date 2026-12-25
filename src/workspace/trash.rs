@@ -9,7 +9,10 @@ use crate::{
     files::FileKind,
     i18n::workspace as text,
     theme::Palette,
-    ui::{FolioDropdownMenuExt, FolioMenuItem, MotionPresence, RADIUS, RevealAnchor, SPACING},
+    ui::{
+        FolioDropdownMenuExt, FolioMenuItem, FolioTooltipExt, MotionPresence, RADIUS,
+        RevealAnchor, SPACING,
+    },
 };
 use folio_ui::DropdownSearchField;
 use gpui_kit::{
@@ -1093,10 +1096,7 @@ impl Workspace {
             } else {
                 muted
             })
-            .tooltip(move |window, cx| {
-                gpui_kit::component::tooltip::Tooltip::new(restore_all_tip.clone())
-                    .build(window, cx)
-            })
+            .folio_tooltip("trash-bar", restore_all_tip.clone())
             .when(!restore_all_disabled, |el| {
                 el.cursor_pointer()
                     .hover(move |s| s.bg(hover_bg).text_color(text_color))
@@ -1121,9 +1121,7 @@ impl Workspace {
             } else {
                 danger
             })
-            .tooltip(move |window, cx| {
-                gpui_kit::component::tooltip::Tooltip::new(purge_all_tip.clone()).build(window, cx)
-            })
+            .folio_tooltip("trash-bar", purge_all_tip.clone())
             .when(!purge_all_disabled, |el| {
                 el.cursor_pointer()
                     .hover(move |s| s.bg(gpui_kit::rgb(danger_hover_bg)).text_color(danger))
@@ -1574,10 +1572,7 @@ impl Workspace {
             .when(root_exists, |btn| {
                 btn.cursor_pointer()
                     .hover(move |s| s.bg(fg_alpha(palette.text, 0.08)).text_color(text_color))
-                    .tooltip(|window, cx| {
-                        gpui_kit::component::tooltip::Tooltip::new(text::TRASH_RESTORE.get())
-                            .build(window, cx)
-                    })
+                    .folio_tooltip("trash-bar", text::TRASH_RESTORE.get())
                     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                     .on_click(cx.listener(move |app, _, window, cx| {
                         cx.stop_propagation();
@@ -1585,10 +1580,7 @@ impl Workspace {
                     }))
             })
             .when(!root_exists, |btn| {
-                btn.tooltip(|window, cx| {
-                    gpui_kit::component::tooltip::Tooltip::new(text::TRASH_DIR_MISSING.get())
-                        .build(window, cx)
-                })
+                btn.folio_tooltip("trash-bar", text::TRASH_DIR_MISSING.get())
             })
             .child(crate::ui::icon(IconName::RotateCcw).size(px(13.)));
 
@@ -1602,10 +1594,7 @@ impl Workspace {
             .cursor_pointer()
             .text_color(muted)
             .hover(move |s| s.bg(gpui_kit::rgb(danger_hover_bg)).text_color(danger))
-            .tooltip(|window, cx| {
-                gpui_kit::component::tooltip::Tooltip::new(text::TRASH_PURGE.get())
-                    .build(window, cx)
-            })
+            .folio_tooltip("trash-bar", text::TRASH_PURGE.get())
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .on_click(cx.listener(move |app, _, _, cx| {
                 cx.stop_propagation();
@@ -1744,12 +1733,7 @@ impl Workspace {
                                             )))
                                             .flex_shrink_0()
                                             .when(urgent, |el| el.text_color(warn_fg).font_medium())
-                                            .tooltip(move |window, cx| {
-                                                gpui_kit::component::tooltip::Tooltip::new(
-                                                    time_tooltip.clone(),
-                                                )
-                                                .build(window, cx)
-                                            })
+                                            .folio_tooltip("trash-bar", time_tooltip.clone())
                                             .child(countdown),
                                     ),
                             ),

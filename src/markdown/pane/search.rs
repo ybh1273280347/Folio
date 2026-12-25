@@ -224,6 +224,7 @@ impl super::MarkdownPane {
         cx: &mut gpui_kit::Context<Self>,
     ) -> gpui_kit::AnyElement {
         use super::*;
+use crate::ui::FolioTooltipExt as _;
                         let palette = crate::theme::palette();
                         let query = self.search_input.read(cx).value().to_string();
                         let count_label = self.search.count_label(&query);
@@ -292,9 +293,10 @@ impl super::MarkdownPane {
                                                     .size(px(20.))
                                                     .rounded(RADIUS.chip)
                                                     .when(case_on, |s| s.bg(active_bg).text_color(active_text))
-                                                    .tooltip(|window, cx| {
-                                                        Tooltip::new(crate::i18n::markdown::FIND_CASE_SENSITIVE.get()).build(window, cx)
-                                                    })
+                                                    .folio_tooltip(
+                                                        "md-search",
+                                                        crate::i18n::markdown::FIND_CASE_SENSITIVE.get(),
+                                                    )
                                                     .on_click(cx.listener(|pane, _, _, cx| {
                                                         pane.toggle_search_case(cx);
                                                     })),
@@ -304,9 +306,10 @@ impl super::MarkdownPane {
                                                     .size(px(20.))
                                                     .rounded(RADIUS.chip)
                                                     .when(word_on, |s| s.bg(active_bg).text_color(active_text))
-                                                    .tooltip(|window, cx| {
-                                                        Tooltip::new(crate::i18n::markdown::FIND_WHOLE_WORD.get()).build(window, cx)
-                                                    })
+                                                    .folio_tooltip(
+                                                        "md-search",
+                                                        crate::i18n::markdown::FIND_WHOLE_WORD.get(),
+                                                    )
                                                     .on_click(cx.listener(|pane, _, _, cx| {
                                                         pane.toggle_search_word(cx);
                                                     })),
@@ -317,9 +320,10 @@ impl super::MarkdownPane {
                                             crate::ui::control("toggle-md-replace", IconName::Replace)
                                                 .size(px(22.))
                                                 .when(replace_on, |s| s.bg(active_bg).text_color(active_text))
-                                                .tooltip(|window, cx| {
-                                                    Tooltip::new(crate::i18n::markdown::FIND_TOGGLE_REPLACE.get()).build(window, cx)
-                                                })
+                                                .folio_tooltip(
+                                                    "md-search",
+                                                    crate::i18n::markdown::FIND_TOGGLE_REPLACE.get(),
+                                                )
                                                 .on_click(cx.listener(|pane, _, window, cx| {
                                                     pane.toggle_replace(window, cx);
                                                 })),
@@ -335,9 +339,7 @@ impl super::MarkdownPane {
                                     .child(
                                         crate::ui::control("prev-md-search", IconName::ChevronLeft)
                                             .size(px(20.))
-                                            .tooltip(|window, cx| {
-                                                Tooltip::new(crate::i18n::markdown::FIND_PREV.get()).build(window, cx)
-                                            })
+                                            .folio_tooltip("md-search", crate::i18n::markdown::FIND_PREV.get())
                                             .on_click(cx.listener(|pane, _, _, cx| {
                                                 let q = pane.search_input.read(cx).value().to_string();
                                                 pane.step_search(&q, -1, cx);
@@ -347,9 +349,7 @@ impl super::MarkdownPane {
                                     .child(
                                         crate::ui::control("next-md-search", IconName::ChevronRight)
                                             .size(px(20.))
-                                            .tooltip(|window, cx| {
-                                                Tooltip::new(crate::i18n::markdown::FIND_NEXT.get()).build(window, cx)
-                                            })
+                                            .folio_tooltip("md-search", crate::i18n::markdown::FIND_NEXT.get())
                                             .on_click(cx.listener(|pane, _, _, cx| {
                                                 let q = pane.search_input.read(cx).value().to_string();
                                                 pane.step_search(&q, 1, cx);
@@ -369,9 +369,7 @@ impl super::MarkdownPane {
                                     .child(
                                         crate::ui::control("close-md-search", IconName::Close)
                                             .size(px(20.))
-                                            .tooltip(|window, cx| {
-                                                Tooltip::new(crate::i18n::markdown::FIND_CLOSE.get()).build(window, cx)
-                                            })
+                                            .folio_tooltip("md-search", crate::i18n::markdown::FIND_CLOSE.get())
                                             .on_click(cx.listener(|pane, _, window, cx| {
                                                 pane.close_search(window, cx);
                                             })),
@@ -407,9 +405,7 @@ impl super::MarkdownPane {
                                     .child(
                                         crate::ui::control("replace-md-one", IconName::Replace)
                                             .size(px(22.))
-                                            .tooltip(|window, cx| {
-                                                Tooltip::new(crate::i18n::markdown::REPLACE_ONE.get()).build(window, cx)
-                                            })
+                                            .folio_tooltip("md-search", crate::i18n::markdown::REPLACE_ONE.get())
                                             .on_click(cx.listener(|pane, _, _, cx| {
                                                 pane.replace_current(cx);
                                             })),
@@ -417,9 +413,7 @@ impl super::MarkdownPane {
                                     .child(
                                         crate::ui::control("replace-md-all", IconName::ReplaceAll)
                                             .size(px(22.))
-                                            .tooltip(|window, cx| {
-                                                Tooltip::new(crate::i18n::markdown::REPLACE_ALL.get()).build(window, cx)
-                                            })
+                                            .folio_tooltip("md-search", crate::i18n::markdown::REPLACE_ALL.get())
                                             .on_click(cx.listener(|pane, _, _, cx| {
                                                 pane.replace_all(cx);
                                             })),

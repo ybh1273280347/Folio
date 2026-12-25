@@ -67,8 +67,37 @@ pub const POPOVER_MENU: MotionSpec = MotionSpec {
     opacity_ms: 150,
     enter_curve: EnterCurve::EaseOutCubic,
 };
-pub const SUBMENU: MotionSpec = MotionSpec::new(360, 150, 170);
-pub const HOVER_CARD: MotionSpec = MotionSpec::new(140, 150, 100);
+/// Tooltip label: crisp 100ms fade-in and fast 50ms fade-out (no travel).
+pub const TOOLTIP_LABEL: MotionSpec = MotionSpec {
+    enter_ms: folio_ui::LABEL_ENTER_MS,
+    exit_ms: folio_ui::LABEL_EXIT_MS,
+    opacity_ms: folio_ui::LABEL_ENTER_MS,
+    enter_curve: EnterCurve::EaseOutCubic,
+};
+/// Cascading submenus: 130ms enter with 75ms exit (always faster closing than opening).
+pub const SUBMENU: MotionSpec = MotionSpec::new(
+    folio_ui::SUBMENU_ENTER_MS,
+    folio_ui::SUBMENU_EXIT_MS,
+    85,
+);
+/// Hover cards with interactive actions: 140ms enter (+4px drop) and 80ms exit.
+pub const HOVER_CARD: MotionSpec = MotionSpec::new(
+    folio_ui::CARD_ENTER_MS,
+    folio_ui::CARD_EXIT_MS,
+    90,
+);
+/// AI minimap preview panel: 150ms enter (+8px slide) and 85ms exit.
+pub const HOVER_MINIMAP: MotionSpec = MotionSpec::new(
+    folio_ui::MINIMAP_ENTER_MS,
+    folio_ui::MINIMAP_EXIT_MS,
+    95,
+);
+/// Large hover preview panels: 170ms enter (+8px slide) and 95ms exit.
+pub const HOVER_PREVIEW: MotionSpec = MotionSpec::new(
+    folio_ui::PREVIEW_ENTER_MS,
+    folio_ui::PREVIEW_EXIT_MS,
+    110,
+);
 pub const MODAL: MotionSpec = MotionSpec::new(180, 150, 80);
 pub const LARGE_MODAL: MotionSpec = MotionSpec::new(360, 150, 170);
 pub const DRAWER: MotionSpec = MotionSpec::new(280, 160, 140);
@@ -388,6 +417,23 @@ mod tests {
         assert!(resize_curve(0.07) < standard_curve(0.07));
         assert_eq!(resize_curve(0.0), 0.0);
         assert_eq!(resize_curve(1.0), 1.0);
+    }
+
+    #[test]
+    fn hover_overlays_always_close_faster_than_they_open() {
+        for spec in [TOOLTIP_LABEL, HOVER_CARD, HOVER_MINIMAP, HOVER_PREVIEW, SUBMENU] {
+            assert!(
+                spec.exit_ms < spec.enter_ms,
+                "expected exit_ms ({}) < enter_ms ({})",
+                spec.exit_ms,
+                spec.enter_ms
+            );
+        }
+        assert_eq!((TOOLTIP_LABEL.enter_ms, TOOLTIP_LABEL.exit_ms), (100, 50));
+        assert_eq!((HOVER_CARD.enter_ms, HOVER_CARD.exit_ms), (140, 80));
+        assert_eq!((HOVER_MINIMAP.enter_ms, HOVER_MINIMAP.exit_ms), (150, 85));
+        assert_eq!((HOVER_PREVIEW.enter_ms, HOVER_PREVIEW.exit_ms), (170, 95));
+        assert_eq!((SUBMENU.enter_ms, SUBMENU.exit_ms), (130, 75));
     }
 
     #[test]

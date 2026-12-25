@@ -3,7 +3,7 @@
 
 use super::{Workspace, panels::RightPanelView};
 use crate::files::{self, FileKind, ProjectFile};
-use crate::ui::{RADIUS, SPACING};
+use crate::ui::{RADIUS, SPACING, with_folio_tooltip};
 use gpui_kit::{assets::IconName, base::StyledExt, prelude::FluentBuilder, *};
 use std::path::Path;
 use crate::graph::{GraphPane, GraphPaneEvent, model::GraphSnapshot};
@@ -420,14 +420,17 @@ impl Workspace {
                     .items_center()
                     .gap(SPACING.inline)
                     .min_w_0()
-                    .child(
+                    .child(with_folio_tooltip(
+                        "local-graph-back-to-hub-tip",
+                        "right-panel-header",
+                        crate::i18n::common::BACK_TO_HUB.get(),
                         crate::ui::panel_toolbar_button("local-graph-back-to-hub", palette, cx)
                             .icon(crate::ui::icon(IconName::ChevronLeft).size(px(15.)))
-                            .tooltip(crate::i18n::common::BACK_TO_HUB.get())
+                            .accessibility_label(crate::i18n::common::BACK_TO_HUB.get())
                             .on_click(cx.listener(|app, _, window, cx| {
                                 app.open_right_panel(RightPanelView::Hub, window, cx);
                             })),
-                    )
+                    ))
                     .child(
                         crate::ui::icon(IconName::ChartNetwork)
                             .w(px(15.))
@@ -502,31 +505,42 @@ impl Workspace {
                                 .child(crate::i18n::graph::HOP_2.get()),
                         )
                     })
-                    .child(
+                    .child(with_folio_tooltip(
+                        "local-graph-refresh-tip",
+                        "right-panel-header",
+                        crate::i18n::graph::TOOLTIP_REFRESH.get(),
                         crate::ui::panel_toolbar_button("local-graph-refresh", palette, cx)
                             .icon(crate::ui::icon(IconName::RefreshCw).size(px(14.)))
-                            .tooltip(crate::i18n::graph::TOOLTIP_REFRESH.get())
+                            .accessibility_label(crate::i18n::graph::TOOLTIP_REFRESH.get())
                             .on_click(cx.listener(|app, _, _, cx| {
                                 app.reindex_graph(cx);
                             })),
-                    )
-                    .child(
+                    ))
+                    .child(with_folio_tooltip(
+                        "local-graph-open-global-tip",
+                        "right-panel-header",
+                        crate::i18n::graph::TOOLTIP_EXPAND_GLOBAL_GRAPH.get(),
                         crate::ui::panel_toolbar_button("local-graph-open-global", palette, cx)
                             .icon(crate::ui::icon(IconName::ExternalLink).size(px(14.)))
-                            .tooltip(crate::i18n::graph::TOOLTIP_EXPAND_GLOBAL_GRAPH.get())
+                            .accessibility_label(
+                                crate::i18n::graph::TOOLTIP_EXPAND_GLOBAL_GRAPH.get(),
+                            )
                             .on_click(cx.listener(|app, _, window, cx| {
                                 app.open_graph(window, cx);
                             })),
-                    )
-                    .child(
+                    ))
+                    .child(with_folio_tooltip(
+                        "local-graph-maximize-tip",
+                        "right-panel-header",
+                        crate::i18n::ai::MAXIMIZE_RESTORE.get(),
                         crate::ui::panel_toolbar_button("local-graph-maximize", palette, cx)
                             .icon(crate::ui::icon(IconName::Maximize2).size(px(15.)))
-                            .tooltip(crate::i18n::ai::MAXIMIZE_RESTORE.get())
+                            .accessibility_label(crate::i18n::ai::MAXIMIZE_RESTORE.get())
                             .on_click(cx.listener(|app, _, _, cx| {
                                 app.right_panel.toggle_maximized();
                                 cx.notify();
                             })),
-                    ),
+                    )),
             );
 
         div()

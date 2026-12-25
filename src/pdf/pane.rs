@@ -4,7 +4,7 @@
 use crate::{
     annotations::{self, AnnotationItem, AnnotationRect, HIGHLIGHT_COLORS},
     math::{MathDisplaySize, MathReady, MathRenderer},
-    ui,
+    ui::{self, FolioTooltipExt as _},
 };
 use gpui::{MouseButton, Subscription};
 use gpui_kit::assets::IconName;
@@ -880,9 +880,7 @@ impl PdfPane {
                         actions
                             .child(
                                 ui::control_sized("pdf-mark-canvas", IconName::LayoutGrid, 24., 13.5)
-                                    .tooltip(|window, cx| {
-                                        ui::tooltip("发送到画布（支持直接拖入画布）", window, cx)
-                                    })
+                                    .folio_tooltip("pdf-annotations", "发送到画布（支持直接拖入画布）")
                                     .on_drag(drag, |drag, _, _, cx| {
                                         cx.new(|_| crate::canvas::CanvasExcerptDragView::new(drag))
                                     })
@@ -916,13 +914,10 @@ impl PdfPane {
                                             .text_color(gpui_kit::rgb(palette.danger))
                                     },
                                 )
-                                    .tooltip(|window, cx| {
-                                        ui::tooltip(
-                                            crate::i18n::media::PDF_CLEAR_HIGHLIGHT.get(),
-                                            window,
-                                            cx,
-                                        )
-                                    })
+                                    .folio_tooltip(
+                                        "pdf-annotations",
+                                        crate::i18n::media::PDF_CLEAR_HIGHLIGHT.get(),
+                                    )
                                     .on_click(cx.listener(move |this, _, _, cx| {
                                         this.remove_mark(id, cx);
                                     })),
@@ -1245,13 +1240,10 @@ impl PdfPane {
                                                     22.,
                                                     12.,
                                                 )
-                                                .tooltip(|window, cx| {
-                                                    ui::tooltip(
-                                                        crate::i18n::common::EDIT.get(),
-                                                        window,
-                                                        cx,
-                                                    )
-                                                })
+                                                .folio_tooltip(
+                                                    "pdf-annotations",
+                                                    crate::i18n::common::EDIT.get(),
+                                                )
                                                 .on_mouse_down(MouseButton::Left, |_, _, cx| {
                                                     cx.stop_propagation();
                                                 })
@@ -1286,13 +1278,10 @@ impl PdfPane {
                                                             .text_color(gpui_kit::rgb(palette.danger))
                                                     },
                                                 )
-                                                .tooltip(|window, cx| {
-                                                    ui::tooltip(
-                                                        crate::i18n::media::PDF_DELETE_NOTE.get(),
-                                                        window,
-                                                        cx,
-                                                    )
-                                                })
+                                                .folio_tooltip(
+                                                    "pdf-annotations",
+                                                    crate::i18n::media::PDF_DELETE_NOTE.get(),
+                                                )
                                                 .on_click(cx.listener(move |this, _, _window, cx| {
                                                     cx.stop_propagation();
                                                     this.remove_mark(id, cx);

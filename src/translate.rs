@@ -2,12 +2,11 @@
 use crate::{
     model::TranslateSettings,
     theme::color as rgb,
-    ui::{RADIUS, SPACING},
+    ui::{FolioTooltipExt as _, RADIUS, SPACING},
 };
 use gpui_kit::{
     assets::IconName,
     base::{SelectableText, StyledExt},
-    component::tooltip::Tooltip,
     prelude::FluentBuilder,
     *,
 };
@@ -351,17 +350,14 @@ impl TranslatePopover {
                             })
                             .hover(|s| s.bg(rgb(0xf2f3f5)))
                             .active(|s| s.bg(rgb(crate::ui::PRESSED_BG)))
-                            .tooltip({
-                                let copied = self.copied;
-                                move |window, cx| {
-                                    Tooltip::new(if copied {
-                                        crate::i18n::media::TRANSLATE_COPIED.get()
-                                    } else {
-                                        crate::i18n::media::TRANSLATE_COPY.get()
-                                    })
-                                    .build(window, cx)
-                                }
-                            })
+                            .folio_tooltip(
+                                "translate-popover",
+                                if self.copied {
+                                    crate::i18n::media::TRANSLATE_COPIED.get()
+                                } else {
+                                    crate::i18n::media::TRANSLATE_COPY.get()
+                                },
+                            )
                             .child(
                                 crate::ui::icon(if self.copied {
                                     IconName::Check
@@ -388,7 +384,10 @@ impl TranslatePopover {
                             .text_color(rgb(0x5b5b58))
                             .hover(|s| s.bg(rgb(0xf2f3f5)))
                             .active(|s| s.bg(rgb(crate::ui::PRESSED_BG)))
-                            .tooltip(|window, cx| Tooltip::new(crate::i18n::media::TRANSLATE_CLOSE_ESC.get()).build(window, cx))
+                            .folio_tooltip(
+                                "translate-popover",
+                                crate::i18n::media::TRANSLATE_CLOSE_ESC.get(),
+                            )
                             .child(crate::ui::icon(IconName::Close).w(px(13.)).h(px(13.)))
                             .on_click(cx.listener(move |owner, _, _, cx| {
                                 get_mut(owner).dismiss();

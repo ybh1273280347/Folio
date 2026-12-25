@@ -22,7 +22,7 @@ use crate::{
     },
     i18n::database as i18n_db,
     theme::palette as active_palette,
-    ui::{RADIUS, SPACING, TAG_COLORS, popover_card},
+    ui::{FolioTooltipExt, RADIUS, SPACING, TAG_COLORS, popover_card},
 };
 
 impl DatabasePane {
@@ -559,12 +559,10 @@ impl DatabasePane {
                                             .justify_center()
                                             .cursor_pointer()
                                             .hover(|s| s.opacity(0.7))
-                                            .tooltip(|w, cx| {
-                                                gpui_kit::component::tooltip::Tooltip::new(
-                                                    crate::i18n::tags::APPLY_TAG_TO_ALL.get(),
-                                                )
-                                                .build(w, cx)
-                                            })
+                                            .folio_tooltip(
+                                                "db-cell-editor",
+                                                crate::i18n::tags::APPLY_TAG_TO_ALL.get(),
+                                            )
                                             .on_click(cx.listener(move |_, _, _, cx| {
                                                 cx.emit(DatabaseEvent::BatchUpdateTag {
                                                     paths: paths_add.clone(),
@@ -586,12 +584,10 @@ impl DatabasePane {
                                         .justify_center()
                                         .cursor_pointer()
                                         .hover(|s| s.opacity(0.7))
-                                        .tooltip(|w, cx| {
-                                            gpui_kit::component::tooltip::Tooltip::new(
-                                                crate::i18n::tags::REMOVE_TAG.get(),
-                                            )
-                                            .build(w, cx)
-                                        })
+                                        .folio_tooltip(
+                                            "db-cell-editor",
+                                            crate::i18n::tags::REMOVE_TAG.get(),
+                                        )
                                         .on_click(cx.listener(move |_, _, _, cx| {
                                             cx.emit(DatabaseEvent::BatchUpdateTag {
                                                 paths: paths_remove.clone(),
@@ -925,13 +921,10 @@ impl DatabasePane {
                                 22.,
                                 12.,
                             )
-                            .tooltip(|w, cx| {
-                                crate::ui::tooltip(
-                                    crate::i18n::tags::MODE_RENAME_TAG.get(),
-                                    w,
-                                    cx,
-                                )
-                            })
+                            .folio_tooltip(
+                                "db-cell-editor",
+                                crate::i18n::tags::MODE_RENAME_TAG.get(),
+                            )
                             .on_click(cx.listener(move |this, _, window, cx| {
                                 this.tag_manager_creating = false;
                                 this.tag_manager_coloring = None;
@@ -955,13 +948,10 @@ impl DatabasePane {
                                 22.,
                                 12.,
                             )
-                            .tooltip(|w, cx| {
-                                crate::ui::tooltip(
-                                    crate::i18n::tags::CHANGE_TAG_COLOR.get(),
-                                    w,
-                                    cx,
-                                )
-                            })
+                            .folio_tooltip(
+                                "db-cell-editor",
+                                crate::i18n::tags::CHANGE_TAG_COLOR.get(),
+                            )
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 this.tag_manager_creating = false;
                                 this.tag_manager_renaming = None;
@@ -980,9 +970,7 @@ impl DatabasePane {
                                 22.,
                                 12.,
                             )
-                            .tooltip(|w, cx| {
-                                crate::ui::tooltip(crate::i18n::tags::DELETE_TAG.get(), w, cx)
-                            })
+                            .folio_tooltip("db-cell-editor", crate::i18n::tags::DELETE_TAG.get())
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 cx.emit(DatabaseEvent::DeleteTag {
                                     tag_id: delete_id.clone(),

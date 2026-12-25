@@ -1,6 +1,7 @@
 //! Floating selection toolbar, keyboard navigation, text color presets, and color picker.
 
 use super::*;
+use crate::ui::FolioTooltipExt as _;
 
 pub(super) fn hsla_for_color_name(name: &str) -> Hsla {
     rgb(crate::annotations::highlight_mark_rgb(name)).into()
@@ -1095,10 +1096,10 @@ impl MarkdownPane {
                                                 .h(px(12.))
                                                 .text_color(rgb(0x57606a)),
                                         )
-                                        .tooltip(|window, cx| {
-                                            Tooltip::new(crate::i18n::markdown::COLOR_PRESET_ADD.get())
-                                                .build(window, cx)
-                                        })
+                                        .folio_tooltip(
+                                            "md-toolbar",
+                                            crate::i18n::markdown::COLOR_PRESET_ADD.get(),
+                                        )
                                         .on_click(cx.listener(|pane, _, window, cx| {
                                             pane.open_color_hex_editor(
                                                 None,

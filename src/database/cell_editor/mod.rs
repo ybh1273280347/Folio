@@ -4,6 +4,8 @@ mod date_folder;
 mod menus;
 mod select_tags;
 
+use crate::ui::FolioTooltipExt as _;
+
 use chrono::Local;
 use gpui::{
     Anchor, ClickEvent, MouseButton, MouseDownEvent, Pixels, Point, ScrollDelta, ScrollEvent,
@@ -160,7 +162,7 @@ fn tag_color_swatches(
                 .justify_center()
                 .cursor_pointer()
                 .hover(move |s| s.border_color(fg))
-                .tooltip(move |w, cx| crate::ui::tooltip(title, w, cx))
+                .folio_tooltip("db-cell-editor", title)
                 .on_click(cx.listener(move |this, _, _, cx| {
                     cx.stop_propagation();
                     on_select(this, slot, cx);
@@ -498,13 +500,7 @@ impl DatabasePane {
                                     .hover(move |s| s.bg(hover_bg).text_color(text_color))
                                     .active(move |s| s.bg(gpui_kit::rgb(palette.pressed)))
                                     .cursor_pointer()
-                                    .tooltip(|w, cx| {
-                                        crate::ui::tooltip(
-                                            i18n_db::ROW_ACTIONS_TOOLTIP.get(),
-                                            w,
-                                            cx,
-                                        )
-                                    })
+                                    .folio_tooltip("db-table", i18n_db::ROW_ACTIONS_TOOLTIP.get())
                                     .child(self.anchor_marker(menu_anchor_key.clone()))
                                     .on_mouse_down(MouseButton::Left, |_, _, cx| {
                                         cx.stop_propagation();

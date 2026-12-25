@@ -1,20 +1,19 @@
 use super::*;
 use crate::markdown::links::{MarkdownLinkTarget, classify_markdown_link};
-use crate::ui::{RADIUS, SPACING};
+use crate::ui::{FolioTooltipExt as _, InPlaceSwap, RADIUS, SPACING, SafeTriangle};
 use gpui_kit::base::text::TextView;
-use std::time::{Duration, SystemTime};
+use std::time::{Duration, Instant, SystemTime};
 
 const FOOTNOTE_REFERENCE_PREFIX: &str = "#folio-footnote:";
 const FOOTNOTE_BACKREF_PREFIX: &str = "#folio-footnote-ref:";
 
 const PREVIEW_MAX_BYTES: usize = 16 * 1024;
-const HOVER_LEAVE_LINK_MS: u64 = 180;
-const HOVER_LEAVE_POPOVER_MS: u64 = 120;
 
 #[derive(Clone, Debug)]
 pub(super) struct LinkHoverState {
     pub info: markdown_editor::HoveredLinkInfo,
     pub target: LinkHoverTarget,
+    pub open: bool,
     pub card_hovered: bool,
     pub bridge_hovered: bool,
     pub link_hovered: bool,
@@ -28,6 +27,18 @@ impl LinkHoverState {
 
     fn in_hotzone(&self) -> bool {
         self.link_hovered || self.card_hovered || self.bridge_hovered
+    }
+
+    fn is_large_preview(&self) -> bool {
+        matches!(self.target, LinkHoverTarget::InternalMarkdown { .. })
+    }
+
+    fn leave_grace_ms(&self) -> u64 {
+        if self.is_large_preview() {
+            folio_ui::PREVIEW_LEAVE_GRACE_MS
+        } else {
+            folio_ui::CARD_LEAVE_GRACE_MS
+        }
     }
 }
 
@@ -82,25 +93,84 @@ pub(super) struct FootnoteEditSession {
 }
 
 impl MarkdownPane {
+    /// Lightweight classification without reading disk, so open delay matches
+    /// whether the target opens a large Markdown document preview (900 ms) or
+    /// a compact link/footnote card (700 ms).
+    fn link_open_delay_ms(&self, info: &markdown_editor::HoveredLinkInfo) -> u64 {
+        let raw = info.url.as_ref().trim();
+        if raw.starts_with(FOOTNOTE_REFERENCE_PREFIX)
+            || raw.starts_with(FOOTNOTE_BACKREF_PREFIX)
+            || raw.starts_with('#')
+        {
+            return folio_ui::CARD_OPEN_DELAY_MS;
+        }
+        if let MarkdownLinkTarget::Local { path, .. } =
+            classify_markdown_link(&self.path, self.project_root.as_deref(), raw)
+        {
+            let resolved = dunce::canonicalize(&path).unwrap_or(path);
+            if resolved.is_file() && crate::files::is_markdown(&resolved.to_string_lossy()) {
+                return folio_ui::PREVIEW_OPEN_DELAY_MS;
+            }
+        }
+        folio_ui::CARD_OPEN_DELAY_MS
+    }
+
+    fn open_or_swap_link_hover(
+        &mut self,
+        info: markdown_editor::HoveredLinkInfo,
+        cx: &mut Context<Self>,
+    ) {
+        let target = self
+            .resolve_footnote_hover_target(&info, self.visual_editor.read(cx))
+            .unwrap_or_else(|| self.resolve_link_hover_target(info.url.as_ref()));
+        self.link_preview_scroll.set_offset(point(px(0.), px(0.)));
+        self.link_hover_safe_triangle = None;
+        let was_open = self.link_hover.as_ref().is_some_and(|s| s.open);
+        if was_open && let Some(prev_origin) = self.link_hover_last_origin.get() {
+            // In-place swap: keep the overlay open and crossfade/slide to the new trigger.
+            *self.link_hover_swap.borrow_mut() =
+                Some(InPlaceSwap::start(prev_origin, prev_origin, Instant::now()));
+        } else {
+            *self.link_hover_swap.borrow_mut() = None;
+        }
+        self.link_hover = Some(LinkHoverState {
+            info,
+            target,
+            open: true,
+            card_hovered: false,
+            bridge_hovered: false,
+            link_hovered: true,
+            copied: false,
+        });
+        cx.notify();
+    }
+
     pub(super) fn handle_link_hovered(
         &mut self,
         url: Option<SharedString>,
         cx: &mut Context<Self>,
     ) {
         if self.source || self.link_edit.is_some() {
-            if self.link_hover.take().is_some() {
-                self.cancel_link_hover_dismiss();
-                cx.notify();
-            }
+            self.dismiss_link_hover(cx);
             return;
         }
 
         let Some(url) = url else {
+            self.link_hover_pending = None;
             if let Some(state) = self.link_hover.as_mut() {
                 state.link_hovered = false;
-                if !state.in_popover() {
-                    self.schedule_link_hover_dismiss(HOVER_LEAVE_LINK_MS, cx);
+                if state.open && !state.in_popover() {
+                    if let (Some(pos), Some(bounds)) =
+                        (self.mouse_pos, self.link_hover_card_bounds.get())
+                    {
+                        self.link_hover_safe_triangle =
+                            SafeTriangle::from_panel(pos, bounds, 12.0);
+                    }
+                    let grace = state.leave_grace_ms();
+                    self.schedule_link_hover_dismiss(grace, cx);
                 }
+            } else {
+                self.link_hover_clock.cancel();
             }
             return;
         };
@@ -119,6 +189,7 @@ impl MarkdownPane {
             return;
         };
 
+        // Re-entering the currently open link keeps it open and cancels leave grace.
         if let Some(existing) = self.link_hover.as_mut()
             && existing.info.block == info.block
             && existing.info.range == info.range
@@ -126,24 +197,101 @@ impl MarkdownPane {
         {
             existing.info.bounds = info.bounds;
             existing.link_hovered = true;
-            self.cancel_link_hover_dismiss();
+            existing.open = true;
+            self.link_hover_pending = None;
+            self.link_hover_safe_triangle = None;
+            self.link_hover_clock.cancel();
             cx.notify();
             return;
         }
 
-        let target = self.resolve_footnote_hover_target(&info, self.visual_editor.read(cx))
-            .unwrap_or_else(|| self.resolve_link_hover_target(info.url.as_ref()));
-        self.link_preview_scroll.set_offset(point(px(0.), px(0.)));
-        self.cancel_link_hover_dismiss();
-        self.link_hover = Some(LinkHoverState {
-            info,
-            target,
-            card_hovered: false,
-            bridge_hovered: false,
-            link_hovered: true,
-            copied: false,
+        let now = Instant::now();
+        let is_open = self.link_hover.as_ref().is_some_and(|s| s.open);
+
+        // If the pointer is diagonally crossing another link en route to the open
+        // preview panel (inside the safe triangle), ignore the intervening trigger.
+        if is_open
+            && let (Some(tri), Some(pos)) = (self.link_hover_safe_triangle, self.mouse_pos)
+            && tri.protects(pos, self.pointer_velocity.last_position())
+        {
+            return;
+        }
+
+        self.link_hover_pending = Some(info.clone());
+
+        if is_open {
+            // Another trigger takes over an already-open card/preview only after the
+            // pointer slows down on it (~60 ms when slow, ~120 ms after fast travel).
+            let dwell_ms = self.pointer_velocity.swap_dwell_ms(now);
+            self.schedule_link_hover_swap(info, dwell_ms, cx);
+        } else {
+            // Cold open: wait 700 ms (card) or 900 ms (preview); entering another link
+            // cancels and restarts the wait cleanly on the single clock.
+            let delay_ms = self.link_open_delay_ms(&info);
+            self.link_hover_clock.arm(|token| {
+                cx.spawn(async move |this, cx| {
+                    cx.background_executor()
+                        .timer(Duration::from_millis(delay_ms))
+                        .await;
+                    let _ = this.update(cx, |pane, cx| {
+                        if !pane.link_hover_clock.is_current(token) {
+                            return;
+                        }
+                        let Some(pending) = pane.link_hover_pending.clone() else {
+                            return;
+                        };
+                        if pending.block != info.block || pending.range != info.range {
+                            return;
+                        }
+                        if pane.source
+                            || pane.link_edit.is_some()
+                            || pane.visual_editor.read(cx).selection_window_bounds().is_some()
+                        {
+                            return;
+                        }
+                        pane.link_hover_pending = None;
+                        pane.open_or_swap_link_hover(pending, cx);
+                    });
+                })
+            });
+        }
+    }
+
+    fn schedule_link_hover_swap(
+        &mut self,
+        info: markdown_editor::HoveredLinkInfo,
+        dwell_ms: u64,
+        cx: &mut Context<Self>,
+    ) {
+        self.link_hover_clock.arm(|token| {
+            cx.spawn(async move |this, cx| {
+                cx.background_executor()
+                    .timer(Duration::from_millis(dwell_ms))
+                    .await;
+                let _ = this.update(cx, |pane, cx| {
+                    if !pane.link_hover_clock.is_current(token) {
+                        return;
+                    }
+                    let Some(pending) = pane.link_hover_pending.clone() else {
+                        return;
+                    };
+                    if pending.block != info.block || pending.range != info.range {
+                        return;
+                    }
+                    if pane.is_link_popover_hovered() {
+                        pane.link_hover_pending = None;
+                        return;
+                    }
+                    // If the pointer is still moving fast across triggers, wait until it slows.
+                    if pane.pointer_velocity.is_fast(Instant::now()) {
+                        pane.schedule_link_hover_swap(pending, folio_ui::SWAP_SLOW_DWELL_MS, cx);
+                        return;
+                    }
+                    pane.link_hover_pending = None;
+                    pane.open_or_swap_link_hover(pending, cx);
+                });
+            })
         });
-        cx.notify();
     }
 
     pub(super) fn set_link_card_hovered(&mut self, hovered: bool, cx: &mut Context<Self>) {
@@ -155,9 +303,14 @@ impl MarkdownPane {
         }
         state.card_hovered = hovered;
         if state.in_hotzone() {
-            self.cancel_link_hover_dismiss();
-        } else {
-            self.schedule_link_hover_dismiss(HOVER_LEAVE_POPOVER_MS, cx);
+            state.open = true;
+            self.link_hover_safe_triangle = None;
+            self.link_hover_pending = None;
+            self.link_hover_clock.cancel();
+            cx.notify();
+        } else if state.open {
+            let grace = state.leave_grace_ms();
+            self.schedule_link_hover_dismiss(grace, cx);
         }
     }
 
@@ -170,50 +323,69 @@ impl MarkdownPane {
         }
         state.bridge_hovered = hovered;
         if state.in_hotzone() {
-            self.cancel_link_hover_dismiss();
-        } else {
-            self.schedule_link_hover_dismiss(HOVER_LEAVE_POPOVER_MS, cx);
+            state.open = true;
+            self.link_hover_safe_triangle = None;
+            self.link_hover_pending = None;
+            self.link_hover_clock.cancel();
+            cx.notify();
+        } else if state.open {
+            let grace = state.leave_grace_ms();
+            self.schedule_link_hover_dismiss(grace, cx);
         }
     }
 
     pub(super) fn is_link_popover_hovered(&self) -> bool {
         self.link_hover
             .as_ref()
-            .is_some_and(LinkHoverState::in_popover)
+            .is_some_and(|s| s.open && s.in_popover())
     }
 
     pub(super) fn dismiss_link_hover(&mut self, cx: &mut Context<Self>) {
-        self.cancel_link_hover_dismiss();
-        if self.link_hover.take().is_some() {
+        self.link_hover_clock.cancel();
+        self.link_hover_pending = None;
+        self.link_hover_safe_triangle = None;
+        *self.link_hover_swap.borrow_mut() = None;
+        if let Some(state) = self.link_hover.as_mut()
+            && state.open
+        {
+            state.open = false;
+            state.card_hovered = false;
+            state.bridge_hovered = false;
+            state.link_hovered = false;
             cx.notify();
         }
     }
 
-    fn cancel_link_hover_dismiss(&mut self) {
-        self.link_hover_gen = self.link_hover_gen.wrapping_add(1);
-        self.link_hover_dismiss_task = Task::ready(());
-    }
-
     fn schedule_link_hover_dismiss(&mut self, delay_ms: u64, cx: &mut Context<Self>) {
-        self.link_hover_gen = self.link_hover_gen.wrapping_add(1);
-        let generation = self.link_hover_gen;
-        self.link_hover_dismiss_task = cx.spawn(async move |this, cx| {
-            cx.background_executor()
-                .timer(Duration::from_millis(delay_ms))
-                .await;
-            let _ = this.update(cx, |pane, cx| {
-                if pane.link_hover_gen != generation {
-                    return;
-                }
-                if pane
-                    .link_hover
-                    .as_ref()
-                    .is_some_and(|s| !s.in_hotzone())
-                {
-                    pane.link_hover = None;
-                    cx.notify();
-                }
-            });
+        self.link_hover_clock.arm(|token| {
+            cx.spawn(async move |this, cx| {
+                cx.background_executor()
+                    .timer(Duration::from_millis(delay_ms))
+                    .await;
+                let _ = this.update(cx, |pane, cx| {
+                    if !pane.link_hover_clock.is_current(token) {
+                        return;
+                    }
+                    let still_protected = pane.link_hover_safe_triangle.is_some_and(|tri| {
+                        pane.mouse_pos.is_some_and(|pos| {
+                            tri.protects(pos, pane.pointer_velocity.last_position())
+                        })
+                    });
+                    if still_protected {
+                        pane.link_hover_safe_triangle = None;
+                        pane.schedule_link_hover_dismiss(120, cx);
+                        return;
+                    }
+                    pane.link_hover_safe_triangle = None;
+                    if let Some(state) = pane.link_hover.as_mut()
+                        && state.open
+                        && !state.in_hotzone()
+                    {
+                        state.open = false;
+                        cx.notify();
+                    }
+                });
+            })
         });
     }
 
@@ -661,6 +833,23 @@ impl MarkdownPane {
             return None;
         }
         let state = self.link_hover.as_ref()?;
+        let is_large_preview = state.is_large_preview();
+        let spec = if is_large_preview {
+            crate::ui::motion::HOVER_PREVIEW
+        } else {
+            crate::ui::motion::HOVER_CARD
+        };
+        let travel = if is_large_preview { 8.0 } else { 4.0 };
+        let sample = {
+            let mut presence = self.link_hover_presence.borrow_mut();
+            if !presence.should_render(state.open) {
+                return None;
+            }
+            crate::ui::sample_presence(&mut presence, state.open, spec, window)
+        };
+        if !state.open && !sample.active && sample.raw <= 0.0 {
+            return None;
+        }
         let palette = crate::theme::palette();
         let is_footnote = matches!(&state.target, LinkHoverTarget::Footnote { .. });
         let is_preview = matches!(
@@ -727,7 +916,7 @@ impl MarkdownPane {
                     s.bg(gpui_kit::rgb(palette.hover))
                         .text_color(gpui_kit::rgb(palette.text))
                 })
-                .tooltip(move |window, cx| crate::ui::tooltip(tooltip_label, window, cx))
+                .folio_tooltip("md-link-hover", tooltip_label)
                 .child(crate::ui::icon(icon_name).size(px(13.)))
                 .on_mouse_down(MouseButton::Left, |_, _, cx| {
                     cx.stop_propagation();
@@ -1279,22 +1468,61 @@ impl MarkdownPane {
 
         let anchor_bottom = (pane_size.height - (state.info.bounds.top() - pane_origin.y))
             .max(px(8.));
-        // Include a 4px vertical hover bridge so moving the cursor from the link into
-        // the popover stays continuously inside the hotzone without flicker.
+        let target_origin = point(rel_x, top_y);
+        self.link_hover_last_origin.set(Some(target_origin));
+        let reduce_motion = cx.reduce_motion();
+        let (effective_x, effective_top, swap_opacity) = {
+            let mut swap_slot = self.link_hover_swap.borrow_mut();
+            if let Some(mut swap) = *swap_slot {
+                swap.retarget(target_origin);
+                let (pos, op, active) = swap.sample(Instant::now(), reduce_motion);
+                if active {
+                    window.request_animation_frame();
+                    *swap_slot = Some(swap);
+                    (pos.x, pos.y, op)
+                } else {
+                    *swap_slot = None;
+                    (rel_x, top_y, 1.0)
+                }
+            } else {
+                (rel_x, top_y, 1.0)
+            }
+        };
+        let bounds_cell = self.link_hover_card_bounds.clone();
+        let mut posed_sample = sample;
+        posed_sample.opacity = (sample.opacity * swap_opacity).clamp(0.0, 1.0);
+        // Full-width invisible hover bridge covering the gap between trigger and card,
+        // so traversing the gap never starts the leave grace timer.
         let bridge_wrapper = div()
             .id("md-link-hover-bridge")
             .absolute()
-            .left(rel_x)
-            .when(!place_above, |el| el.top(top_y).pt(SPACING.inline_tight))
-            .when(place_above, |el| el.bottom(anchor_bottom).pb(SPACING.inline_tight))
+            .left(effective_x)
+            .when(!place_above, |el| el.top(effective_top).pt(px(6.)))
+            .when(place_above, |el| el.bottom(anchor_bottom).pb(px(6.)))
             .on_hover(cx.listener(|pane, hovered: &bool, _, cx| {
                 pane.set_link_bridge_hovered(*hovered, cx);
             }))
-            .child(crate::ui::hover_popover_enter(
-                div().child(card),
-                "md-link-hover-enter",
-                direction,
-            ));
+            .child(
+                crate::ui::popover_pose_motion(
+                    div()
+                        .relative()
+                        .child(card)
+                        .child(
+                            canvas(
+                                move |bounds, _, _| {
+                                    bounds_cell.set(Some(bounds));
+                                },
+                                |_, (), _, _| {},
+                            )
+                            .absolute()
+                            .inset_0(),
+                        ),
+                    direction,
+                    travel,
+                    posed_sample,
+                    reduce_motion,
+                ),
+            );
 
         Some(deferred(bridge_wrapper).into_any_element())
     }

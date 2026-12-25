@@ -1,5 +1,6 @@
 //! Left-hand PDF navigation sidebar: outline tree, thumbnail lazy-loader, and 3-tab panel shell.
 
+use crate::ui::FolioTooltipExt as _;
 use super::*;
 
 impl PdfView {
@@ -272,11 +273,14 @@ impl PdfView {
                     })
             })
             .child(Icon::new(IconName::Bookmark).size(px(13.0)))
-            .tooltip(self.tip(if is_bookmarked {
-                crate::i18n::media::PDF_REMOVE_BOOKMARK.get()
-            } else {
-                crate::i18n::media::PDF_ADD_BOOKMARK.get()
-            }))
+            .folio_tooltip(
+                "pdf-sidebar",
+                self.tip_text(if is_bookmarked {
+                    crate::i18n::media::PDF_REMOVE_BOOKMARK.get()
+                } else {
+                    crate::i18n::media::PDF_ADD_BOOKMARK.get()
+                }),
+            )
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .on_click(cx.listener(move |this, _, _window, cx| {
                 cx.stop_propagation();
@@ -579,7 +583,7 @@ impl PdfView {
                         tab.child(tab_selection.marker())
                     })
                     .child(Icon::new(icon).size(px(16.0)))
-                    .tooltip(self.tip(tip_text))
+                    .folio_tooltip("pdf-sidebar", self.tip_text(tip_text))
                     .on_click(cx.listener(move |this, _, _window, cx| {
                         this.set_outline_mode(mode, cx);
                     }))

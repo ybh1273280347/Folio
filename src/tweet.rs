@@ -1246,34 +1246,41 @@ impl TweetRenderer {
                 })
                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                 .when(!url_refresh.is_empty(), |el| {
-                    el.child(
+                    let tip = if loading { "正在刷新…" } else { "刷新推文" };
+                    el.child(crate::ui::with_folio_tooltip(
+                        ("tweet-refresh-tip", block.as_u64() as usize),
+                        "embed-card",
+                        tip,
                         Button::new(("tweet-refresh", block.as_u64() as usize))
                             .ghost()
                             .compact()
                             .w(px(24.))
                             .h(px(24.))
                             .icon(Icon::new(IconName::RefreshCw).w(px(13.)).h(px(13.)))
-                            .tooltip(if loading { "正在刷新…" } else { "刷新推文" })
+                            .accessibility_label(tip)
                             .on_click(move |_, _, cx| {
                                 refresh_renderer.update(cx, |r, cx| {
                                     r.fetch_and_writeback(block, url_refresh.clone(), cx);
                                 });
                             }),
-                    )
+                    ))
                 })
                 .when(!open_url_btn.is_empty(), |el| {
-                    el.child(
+                    el.child(crate::ui::with_folio_tooltip(
+                        ("tweet-open-tip", block.as_u64() as usize),
+                        "embed-card",
+                        "在浏览器中打开 (Ctrl+左键)",
                         Button::new(("tweet-open", block.as_u64() as usize))
                             .ghost()
                             .compact()
                             .w(px(24.))
                             .h(px(24.))
                             .icon(Icon::new(IconName::ExternalLink).w(px(13.)).h(px(13.)))
-                            .tooltip("在浏览器中打开 (Ctrl+左键)")
+                            .accessibility_label("在浏览器中打开 (Ctrl+左键)")
                             .on_click(move |_, _, cx| {
                                 cx.open_url(&open_url_btn);
                             }),
-                    )
+                    ))
                 })
         });
 

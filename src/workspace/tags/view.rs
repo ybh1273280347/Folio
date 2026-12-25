@@ -130,7 +130,7 @@ impl Workspace {
                     IconName::Tag,
                 )
                 .size(px(20.))
-                .tooltip(move |window, cx| Tooltip::new(full.clone()).build(window, cx))
+                .folio_tooltip("tags-bar", full.clone())
                 .on_click(cx.listener(move |app, _, window, cx| {
                     cx.stop_propagation();
                     app.edit_file_tags(vec![file.clone()], window, cx);
@@ -164,7 +164,7 @@ impl Workspace {
                     .overflow_hidden()
                     .text_ellipsis()
                     .hover(|style| style.opacity(0.8))
-                    .tooltip(move |window, cx| Tooltip::new(title.clone()).build(window, cx))
+                    .folio_tooltip("tags-bar", title.clone())
                     .child(tag.name.clone())
                     .on_click(cx.listener(move |app, _, _, cx| {
                         cx.stop_propagation();
@@ -184,7 +184,7 @@ impl Workspace {
                     .text_color(gpui_kit::rgb(palette.muted))
                     .whitespace_nowrap()
                     .child(format!("+{overflow}"))
-                    .tooltip(move |window, cx| Tooltip::new(full.clone()).build(window, cx))
+                    .folio_tooltip("tags-bar", full.clone())
                     .on_click(cx.listener(move |app, _, window, cx| {
                         cx.stop_propagation();
                         app.edit_file_tags(vec![file.clone()], window, cx);
@@ -374,7 +374,7 @@ impl Workspace {
                         .text_ellipsis()
                         .text_color(gpui_kit::rgb(palette.muted))
                         .child(scope.clone())
-                        .tooltip(move |window, cx| Tooltip::new(scope.clone()).build(window, cx)),
+                        .folio_tooltip("tags-bar", scope.clone()),
                 )
             });
 
@@ -541,10 +541,10 @@ impl Workspace {
                                 .justify_center()
                                 .cursor_pointer()
                                 .hover(|s| s.opacity(0.7))
-                                .tooltip(|w, cx| {
-                                    Tooltip::new(crate::i18n::tags::APPLY_TAG_TO_ALL.get())
-                                        .build(w, cx)
-                                })
+                                .folio_tooltip(
+                                    "tags-bar",
+                                    crate::i18n::tags::APPLY_TAG_TO_ALL.get(),
+                                )
                                 .on_click(cx.listener(move |app, _, _, cx| {
                                     app.assign_tag(&id_add, true, cx);
                                 }))
@@ -561,9 +561,7 @@ impl Workspace {
                             .justify_center()
                             .cursor_pointer()
                             .hover(|s| s.opacity(0.7))
-                            .tooltip(|w, cx| {
-                                Tooltip::new(crate::i18n::tags::REMOVE_TAG.get()).build(w, cx)
-                            })
+                            .folio_tooltip("tags-bar", crate::i18n::tags::REMOVE_TAG.get())
                             .on_click(cx.listener(move |app, _, _, cx| {
                                 app.assign_tag(&id_remove, false, cx);
                             }))
@@ -849,9 +847,7 @@ impl Workspace {
                                         .flex()
                                         .items_center()
                                         .gap(SPACING.inline_tight)
-                                        .tooltip(move |window, cx| {
-                                            Tooltip::new(title.clone()).build(window, cx)
-                                        })
+                                        .folio_tooltip("tags-bar", title.clone())
                                         .child(
                                             div()
                                                 .flex_1()
@@ -980,7 +976,10 @@ impl Workspace {
             .opacity(if showing_colors { 1.0 } else { 0.0 })
             .group_hover(row_group.clone(), |s| s.opacity(1.0))
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-            .child(
+            .child(with_folio_tooltip(
+                SharedString::from(format!("tag-more-tip-{id}")),
+                "tags-bar",
+                crate::i18n::tags::MORE_TAG_ACTIONS.get(),
                 crate::ui::panel_toolbar_button(
                     SharedString::from(format!("tag-more-{id}")),
                     palette,
@@ -990,7 +989,7 @@ impl Workspace {
                 .h(px(22.))
                 .rounded(RADIUS.chip)
                 .icon(crate::ui::icon(IconName::Ellipsis).size(px(13.)))
-                .tooltip(crate::i18n::tags::MORE_TAG_ACTIONS.get())
+                .accessibility_label(crate::i18n::tags::MORE_TAG_ACTIONS.get())
                 .folio_dropdown_menu_with_anchor(Anchor::TopRight, move |menu, _, _| {
                     Self::build_tag_action_menu(
                         menu,
@@ -999,7 +998,7 @@ impl Workspace {
                         menu_name.clone(),
                     )
                 }),
-            );
+            ));
 
         let row = div()
             .id(SharedString::from(format!("tag-row-{id}")))
@@ -1027,7 +1026,7 @@ impl Workspace {
                     .items_center()
                     .gap(SPACING.inline)
                     .cursor_pointer()
-                    .tooltip(move |window, cx| Tooltip::new(title.clone()).build(window, cx))
+                    .folio_tooltip("tags-bar", title.clone())
                     .on_click(cx.listener(move |app, _, _, cx| {
                         app.toggle_tag_filter(select.clone(), cx);
                     }))
@@ -1120,7 +1119,7 @@ impl Workspace {
                     .when(selected == color, |swatch| {
                         swatch.child(crate::ui::icon(IconName::Check).size(px(11.)))
                     })
-                    .tooltip(move |window, cx| Tooltip::new(title.get()).build(window, cx))
+                    .folio_tooltip("tags-bar", title.get())
                     .on_click(cx.listener(move |app, _, _, cx| {
                         // A swatch inside the create row only picks a color.
                         cx.stop_propagation();

@@ -4,10 +4,10 @@
 //! - `ElementLink::Document` (excerpt preview or compact document pill)
 
 use std::path::Path;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use folio_canvas::{ElementId, ElementKind, ElementLink, KnowledgeAnchor, WPoint};
-use gpui::{Hsla, MouseButton, ScrollEvent, linear_color_stop, linear_gradient, point};
+use gpui::{Hsla, MouseButton, ScrollEvent, canvas, linear_color_stop, linear_gradient, point};
 use gpui_kit::{
     assets::IconName,
     base::{TextView, TextViewStyle},
@@ -17,7 +17,7 @@ use gpui_kit::{
 
 use crate::i18n::canvas as i18n_canvas;
 use crate::theme::palette as active_palette;
-use crate::ui::{RADIUS, SPACING};
+use crate::ui::{InPlaceSwap, RADIUS, SPACING, SafeTriangle};
 
 use super::{CanvasEvent, CanvasPane};
 
@@ -29,10 +29,39 @@ pub(super) struct ExcerptPreviewState {
     pub(super) card_hovered: bool,
     pub(super) copied: bool,
     pub(super) scroll: ScrollHandle,
-    pub(super) dismiss_task: Option<Task<()>>,
 }
 
 impl CanvasPane {
+    fn is_rich_excerpt_preview(&self, element_id: ElementId) -> bool {
+        let Some(el) = self.scene.get(element_id) else {
+            return false;
+        };
+        match &el.kind {
+            ElementKind::LinkCard { .. } => false,
+            ElementKind::NoteCard { anchor, .. } => anchor.excerpt_text().is_some(),
+            _ => matches!(
+                &el.link,
+                Some(ElementLink::Document { anchor }) if anchor.excerpt_text().is_some()
+            ),
+        }
+    }
+
+    fn preview_open_delay_ms(&self, element_id: ElementId) -> u64 {
+        if self.is_rich_excerpt_preview(element_id) {
+            folio_ui::PREVIEW_OPEN_DELAY_MS
+        } else {
+            folio_ui::CARD_OPEN_DELAY_MS
+        }
+    }
+
+    fn preview_leave_grace_ms(&self, element_id: ElementId) -> u64 {
+        if self.is_rich_excerpt_preview(element_id) {
+            folio_ui::PREVIEW_LEAVE_GRACE_MS
+        } else {
+            folio_ui::CARD_LEAVE_GRACE_MS
+        }
+    }
+
     pub(super) fn normalized_excerpt_markdown(&self, raw: &str) -> SharedString {
         let mut cache = self.normalized_md_cache.borrow_mut();
         if let Some(cached) = cache.get(raw) {
@@ -47,15 +76,32 @@ impl CanvasPane {
     }
 
     pub(super) fn open_excerpt_preview(&mut self, element_id: ElementId, cx: &mut Context<Self>) {
-        if let Some(state) = &mut self.excerpt_preview
-            && state.element_id == element_id
-        {
-            state.open = true;
-            state.trigger_hovered = true;
-            state.dismiss_task = None;
-            cx.notify();
-            return;
+        self.excerpt_preview_safe_triangle = None;
+        if let Some(state) = &mut self.excerpt_preview {
+            if state.element_id == element_id {
+                state.open = true;
+                state.trigger_hovered = true;
+                self.excerpt_preview_clock.cancel();
+                cx.notify();
+                return;
+            }
+            if state.open {
+                // In-place swap: keep existing presence open, crossfade & slide to new target.
+                if let Some(prev) = self.excerpt_preview_last_origin {
+                    self.excerpt_preview_swap =
+                        Some(InPlaceSwap::start(prev, prev, Instant::now()));
+                }
+                state.element_id = element_id;
+                state.open = true;
+                state.trigger_hovered = true;
+                state.card_hovered = false;
+                state.copied = false;
+                state.scroll.set_offset(point(px(0.), px(0.)));
+                cx.notify();
+                return;
+            }
         }
+        self.excerpt_preview_swap = None;
         self.excerpt_preview = Some(ExcerptPreviewState {
             element_id,
             open: true,
@@ -64,7 +110,6 @@ impl CanvasPane {
             card_hovered: false,
             copied: false,
             scroll: ScrollHandle::new(),
-            dismiss_task: None,
         });
         cx.notify();
     }
@@ -76,17 +121,119 @@ impl CanvasPane {
         cx: &mut Context<Self>,
     ) {
         if hovered {
-            self.open_excerpt_preview(element_id, cx);
+            // Re-entering the active preview's own trigger cancels leave grace immediately.
+            if let Some(state) = &mut self.excerpt_preview
+                && state.element_id == element_id
+                && state.open
+            {
+                state.trigger_hovered = true;
+                self.excerpt_preview_pending = None;
+                self.excerpt_preview_safe_triangle = None;
+                self.excerpt_preview_clock.cancel();
+                cx.notify();
+                return;
+            }
+
+            let is_open = self.excerpt_preview.as_ref().is_some_and(|s| s.open);
+
+            // Protect diagonal movement toward the open preview panel via safe triangle.
+            if is_open
+                && let (Some(tri), Some(pos)) =
+                    (self.excerpt_preview_safe_triangle, self.last_mouse_pos)
+                && tri.protects(pos, self.pointer_velocity.last_position())
+            {
+                return;
+            }
+
+            self.excerpt_preview_pending = Some(element_id);
+
+            if is_open {
+                let dwell = self.pointer_velocity.swap_dwell_ms(Instant::now());
+                self.schedule_excerpt_preview_swap(element_id, dwell, cx);
+            } else {
+                let delay = self.preview_open_delay_ms(element_id);
+                self.excerpt_preview_clock.arm(|token| {
+                    cx.spawn(async move |this, cx| {
+                        cx.background_executor()
+                            .timer(Duration::from_millis(delay))
+                            .await;
+                        let _ = this.update(cx, |pane, cx| {
+                            if !pane.excerpt_preview_clock.is_current(token) {
+                                return;
+                            }
+                            if pane.excerpt_preview_pending != Some(element_id)
+                                || !pane.can_open_hover_preview()
+                            {
+                                return;
+                            }
+                            pane.excerpt_preview_pending = None;
+                            pane.open_excerpt_preview(element_id, cx);
+                        });
+                    })
+                });
+            }
             return;
+        }
+
+        if self.excerpt_preview_pending == Some(element_id) {
+            self.excerpt_preview_pending = None;
+            if self.excerpt_preview.as_ref().is_none_or(|s| !s.open) {
+                self.excerpt_preview_clock.cancel();
+            }
         }
         if let Some(state) = &mut self.excerpt_preview
             && state.element_id == element_id
         {
             state.trigger_hovered = false;
-            if !state.card_hovered {
+            if state.open && !state.card_hovered {
+                if let (Some(pos), Some(bounds)) =
+                    (self.last_mouse_pos, self.excerpt_preview_bounds.get())
+                {
+                    self.excerpt_preview_safe_triangle =
+                        SafeTriangle::from_panel(pos, bounds, 12.0);
+                }
                 self.schedule_excerpt_preview_dismiss(cx);
             }
         }
+    }
+
+    fn schedule_excerpt_preview_swap(
+        &mut self,
+        element_id: ElementId,
+        dwell_ms: u64,
+        cx: &mut Context<Self>,
+    ) {
+        self.excerpt_preview_clock.arm(|token| {
+            cx.spawn(async move |this, cx| {
+                cx.background_executor()
+                    .timer(Duration::from_millis(dwell_ms))
+                    .await;
+                let _ = this.update(cx, |pane, cx| {
+                    if !pane.excerpt_preview_clock.is_current(token) {
+                        return;
+                    }
+                    if pane.excerpt_preview_pending != Some(element_id)
+                        || !pane.can_open_hover_preview()
+                    {
+                        return;
+                    }
+                    if pane.excerpt_preview.as_ref().is_some_and(|s| s.card_hovered) {
+                        pane.excerpt_preview_pending = None;
+                        return;
+                    }
+                    if pane.pointer_velocity.is_fast(Instant::now()) {
+                        pane.schedule_excerpt_preview_swap(
+                            element_id,
+                            folio_ui::SWAP_SLOW_DWELL_MS,
+                            cx,
+                        );
+                        return;
+                    }
+                    pane.excerpt_preview_pending = None;
+                    pane.open_excerpt_preview(element_id, cx);
+                });
+            })
+        });
     }
 
     pub(super) fn set_excerpt_card_hovered(&mut self, hovered: bool, cx: &mut Context<Self>) {
@@ -94,8 +241,10 @@ impl CanvasPane {
             state.card_hovered = hovered;
             if hovered {
                 state.open = true;
-                state.dismiss_task = None;
-            } else if !state.trigger_hovered {
+                self.excerpt_preview_safe_triangle = None;
+                self.excerpt_preview_pending = None;
+                self.excerpt_preview_clock.cancel();
+            } else if state.open && !state.trigger_hovered {
                 self.schedule_excerpt_preview_dismiss(cx);
             }
             cx.notify();
@@ -103,34 +252,55 @@ impl CanvasPane {
     }
 
     fn schedule_excerpt_preview_dismiss(&mut self, cx: &mut Context<Self>) {
-        let Some(state) = &mut self.excerpt_preview else {
+        let Some(element_id) = self.excerpt_preview.as_ref().map(|s| s.element_id) else {
             return;
         };
-        let element_id = state.element_id;
-        state.dismiss_task = Some(cx.spawn(async move |this, cx| {
-            cx.background_executor()
-                .timer(Duration::from_millis(200))
-                .await;
-            let _ = this.update(cx, |pane, cx| {
-                if let Some(state) = &mut pane.excerpt_preview
-                    && state.element_id == element_id
-                    && state.open
-                    && !state.trigger_hovered
-                    && !state.card_hovered
-                {
-                    state.open = false;
-                    state.dismiss_task = None;
-                    cx.notify();
-                }
-            });
-        }));
+        let grace_ms = self.preview_leave_grace_ms(element_id);
+        self.excerpt_preview_clock.arm(|token| {
+            cx.spawn(async move |this, cx| {
+                cx.background_executor()
+                    .timer(Duration::from_millis(grace_ms))
+                    .await;
+                let _ = this.update(cx, |pane, cx| {
+                    if !pane.excerpt_preview_clock.is_current(token) {
+                        return;
+                    }
+                    let still_protected = pane.excerpt_preview_safe_triangle.is_some_and(|tri| {
+                        pane.last_mouse_pos.is_some_and(|pos| {
+                            tri.protects(pos, pane.pointer_velocity.last_position())
+                        })
+                    });
+                    if still_protected {
+                        pane.excerpt_preview_safe_triangle = None;
+                        pane.schedule_excerpt_preview_dismiss(cx);
+                        return;
+                    }
+                    pane.excerpt_preview_safe_triangle = None;
+                    if let Some(state) = &mut pane.excerpt_preview
+                        && state.element_id == element_id
+                        && state.open
+                        && !state.trigger_hovered
+                        && !state.card_hovered
+                    {
+                        state.open = false;
+                        cx.notify();
+                    }
+                });
+            })
+        });
     }
 
     pub(super) fn dismiss_excerpt_preview(&mut self, cx: &mut Context<Self>) {
+        self.excerpt_preview_clock.cancel();
+        self.excerpt_preview_pending = None;
+        self.excerpt_preview_safe_triangle = None;
+        self.excerpt_preview_swap = None;
         if let Some(state) = &mut self.excerpt_preview
             && state.open
         {
             state.open = false;
+            state.trigger_hovered = false;
+            state.card_hovered = false;
             cx.notify();
         }
     }
@@ -140,33 +310,40 @@ impl CanvasPane {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
-        let open = self.excerpt_preview.as_ref()?.open;
+        let (open, element_id) = {
+            let state = self.excerpt_preview.as_ref()?;
+            (state.open, state.element_id)
+        };
         if !self.excerpt_preview.as_ref()?.presence.should_render(open) {
             self.excerpt_preview = None;
+            self.excerpt_preview_bounds.set(None);
             return None;
         }
-        if cx.reduce_motion()
-            && let Some(state) = &mut self.excerpt_preview
-        {
-            state.presence.snap(open);
-        }
+        let is_rich = self.is_rich_excerpt_preview(element_id);
+        let spec = if is_rich {
+            crate::ui::motion::HOVER_PREVIEW
+        } else {
+            crate::ui::motion::HOVER_CARD
+        };
+        let reduce_motion = cx.reduce_motion();
         let sample = crate::ui::sample_presence(
             &mut self.excerpt_preview.as_mut()?.presence,
             open,
-            crate::ui::motion::HOVER_CARD,
+            spec,
             window,
         );
         if !open && !sample.active && sample.raw <= 0.0 {
             self.excerpt_preview = None;
+            self.excerpt_preview_bounds.set(None);
             return None;
         }
-        let (element_id, copied, scroll) = {
+        let (copied, scroll) = {
             let state = self.excerpt_preview.as_ref()?;
-            (state.element_id, state.copied, state.scroll.clone())
+            (state.copied, state.scroll.clone())
         };
         let el = self.scene.get(element_id)?.clone();
 
-        // 1. External URL pill (LinkCard or ElementLink::External) -> Excalidraw-style dark tooltip (Image 6).
+        // 1. External URL pill (LinkCard or ElementLink::External) -> Excalidraw-style dark card.
         let external_url = match &el.kind {
             ElementKind::LinkCard { url, .. } => Some(url.clone()),
             _ => el
@@ -176,7 +353,7 @@ impl CanvasPane {
                 .map(str::to_owned),
         };
         if let Some(url) = external_url {
-            return Some(self.render_external_url_pill(&el, url, sample, cx));
+            return Some(self.render_external_url_pill(&el, url, sample, reduce_motion, window, cx));
         }
 
         // 2. Document anchor (NoteCard or ElementLink::Document).
@@ -195,7 +372,7 @@ impl CanvasPane {
         };
 
         let Some(excerpt) = anchor.excerpt_text().map(str::to_owned) else {
-            return Some(self.render_document_pill(&el, &anchor, file, sample, cx));
+            return Some(self.render_document_pill(&el, &anchor, file, sample, reduce_motion, window, cx));
         };
 
         let user_note = note
@@ -337,12 +514,8 @@ impl CanvasPane {
             .overflow_hidden()
             .flex()
             .flex_col()
-            .occlude()
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .on_scroll(|_, _, cx| cx.stop_propagation())
-            .on_hover(cx.listener(|pane, hovered: &bool, _, cx| {
-                pane.set_excerpt_card_hovered(*hovered, cx);
-            }))
             .child(
                 div()
                     .px(SPACING.inset_surface)
@@ -484,27 +657,86 @@ impl CanvasPane {
                     }),
             );
 
+        // Cover the 10px gap between trigger card and preview panel with an invisible
+        // full-height bridge wrapper; occlude ONLY on this outer bridge wrapper so
+        // GPUI's hit-testing keeps `on_hover` continuous across both gap and card.
+        let bridge_left = match preview_direction {
+            crate::ui::PopoverDirection::Right => pop_left - gap,
+            _ => pop_left,
+        };
+        let target_origin = point(px(bridge_left), px(pop_top));
+        self.excerpt_preview_last_origin = Some(target_origin);
+        let (eff_x, eff_y, swap_opacity) = if let Some(mut swap) = self.excerpt_preview_swap {
+            swap.retarget(target_origin);
+            let (pos, op, active) = swap.sample(Instant::now(), reduce_motion);
+            if active {
+                window.request_animation_frame();
+                self.excerpt_preview_swap = Some(swap);
+                (pos.x, pos.y, op)
+            } else {
+                self.excerpt_preview_swap = None;
+                (target_origin.x, target_origin.y, 1.0)
+            }
+        } else {
+            (target_origin.x, target_origin.y, 1.0)
+        };
+        let mut posed_sample = sample;
+        posed_sample.opacity = (sample.opacity * swap_opacity).clamp(0.0, 1.0);
+        let bounds_cell = self.excerpt_preview_bounds.clone();
+
         Some(
             div()
+                .id("canvas-excerpt-preview-bridge")
                 .absolute()
-                .left(px(pop_left))
-                .top(px(pop_top))
-                .child(crate::ui::popover_pose(
-                    popover_card,
+                .left(eff_x)
+                .top(eff_y)
+                .when(
+                    preview_direction == crate::ui::PopoverDirection::Right,
+                    |el| el.pl(px(gap)),
+                )
+                .when(
+                    preview_direction == crate::ui::PopoverDirection::Left,
+                    |el| el.pr(px(gap)),
+                )
+                .when(
+                    preview_direction == crate::ui::PopoverDirection::Down,
+                    |el| el.pt(px(gap)),
+                )
+                .occlude()
+                .on_hover(cx.listener(|pane, hovered: &bool, _, cx| {
+                    pane.set_excerpt_card_hovered(*hovered, cx);
+                }))
+                .child(crate::ui::popover_pose_motion(
+                    div()
+                        .relative()
+                        .child(popover_card)
+                        .child(
+                            canvas(
+                                move |bounds, _, _| {
+                                    bounds_cell.set(Some(bounds));
+                                },
+                                |_, (), _, _| {},
+                            )
+                            .absolute()
+                            .inset_0(),
+                        ),
                     preview_direction,
-                    4.0,
-                    sample,
+                    8.0,
+                    posed_sample,
+                    reduce_motion,
                 ))
                 .into_any_element(),
         )
     }
 
-    /// Excalidraw-style crisp dark URL pill hovering above the top-right link icon (Image 6).
+    /// Excalidraw-style crisp dark URL pill hovering above the top-right link icon (Card).
     fn render_external_url_pill(
-        &self,
+        &mut self,
         el: &folio_canvas::Element,
         url: String,
         sample: crate::ui::MotionSample,
+        reduce_motion: bool,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let viewport = self.viewport_bounds.get();
@@ -517,6 +749,26 @@ impl CanvasPane {
         let left = (f32::from(top_right.x) - est_w * 0.5).clamp(12.0, (vw - est_w - 12.0).max(12.0));
         let top = (f32::from(top_right.y) - 42.0).max(12.0);
         let url_click = url.clone();
+
+        let target_origin = point(px(left), px(top));
+        self.excerpt_preview_last_origin = Some(target_origin);
+        let (eff_x, eff_y, swap_opacity) = if let Some(mut swap) = self.excerpt_preview_swap {
+            swap.retarget(target_origin);
+            let (pos, op, active) = swap.sample(Instant::now(), reduce_motion);
+            if active {
+                window.request_animation_frame();
+                self.excerpt_preview_swap = Some(swap);
+                (pos.x, pos.y, op)
+            } else {
+                self.excerpt_preview_swap = None;
+                (target_origin.x, target_origin.y, 1.0)
+            }
+        } else {
+            (target_origin.x, target_origin.y, 1.0)
+        };
+        let mut posed_sample = sample;
+        posed_sample.opacity = (sample.opacity * swap_opacity).clamp(0.0, 1.0);
+        let bounds_cell = self.excerpt_preview_bounds.clone();
 
         let pill = div()
             .id("canvas-link-url-pill")
@@ -532,37 +784,55 @@ impl CanvasPane {
             .text_color(gpui::rgba(0xffffffff))
             .cursor_pointer()
             .truncate()
-            .occlude()
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-            .on_hover(cx.listener(|pane, hovered: &bool, _, cx| {
-                pane.set_excerpt_card_hovered(*hovered, cx);
-            }))
             .on_click(cx.listener(move |pane, _, _, cx| {
                 pane.dismiss_excerpt_preview(cx);
                 cx.emit(CanvasEvent::OpenExternalUrl(url_click.clone()));
             }))
             .child(url);
 
+        // Full-width bottom bridge reaches down to the top-right trigger icon.
         div()
+            .id("canvas-link-url-bridge")
             .absolute()
-            .left(px(left))
-            .top(px(top))
-            .child(crate::ui::popover_pose(
-                pill,
+            .left(eff_x)
+            .top(eff_y)
+            .pb(px(16.))
+            .occlude()
+            .on_hover(cx.listener(|pane, hovered: &bool, _, cx| {
+                pane.set_excerpt_card_hovered(*hovered, cx);
+            }))
+            .child(crate::ui::popover_pose_motion(
+                div()
+                    .relative()
+                    .child(pill)
+                    .child(
+                        canvas(
+                            move |bounds, _, _| {
+                                bounds_cell.set(Some(bounds));
+                            },
+                            |_, (), _, _| {},
+                        )
+                        .absolute()
+                        .inset_0(),
+                    ),
                 crate::ui::PopoverDirection::Up,
                 4.0,
-                sample,
+                posed_sample,
+                reduce_motion,
             ))
             .into_any_element()
     }
 
-    /// Compact elevated document pill when hovering top-right icon of a file-level document link / NoteCard.
+    /// Compact elevated document pill when hovering top-right icon of a file-level document link / NoteCard (Card).
     fn render_document_pill(
-        &self,
+        &mut self,
         el: &folio_canvas::Element,
         anchor: &KnowledgeAnchor,
         file: Option<String>,
         sample: crate::ui::MotionSample,
+        reduce_motion: bool,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let palette = active_palette();
@@ -579,6 +849,26 @@ impl CanvasPane {
         let jump_anchor = Some(anchor.clone());
         let jump_subpath = anchor.to_subpath();
 
+        let target_origin = point(px(left), px(top));
+        self.excerpt_preview_last_origin = Some(target_origin);
+        let (eff_x, eff_y, swap_opacity) = if let Some(mut swap) = self.excerpt_preview_swap {
+            swap.retarget(target_origin);
+            let (pos, op, active) = swap.sample(Instant::now(), reduce_motion);
+            if active {
+                window.request_animation_frame();
+                self.excerpt_preview_swap = Some(swap);
+                (pos.x, pos.y, op)
+            } else {
+                self.excerpt_preview_swap = None;
+                (target_origin.x, target_origin.y, 1.0)
+            }
+        } else {
+            (target_origin.x, target_origin.y, 1.0)
+        };
+        let mut posed_sample = sample;
+        posed_sample.opacity = (sample.opacity * swap_opacity).clamp(0.0, 1.0);
+        let bounds_cell = self.excerpt_preview_bounds.clone();
+
         let pill = div()
             .id("canvas-doc-link-pill")
             .max_w(px(360.))
@@ -593,11 +883,7 @@ impl CanvasPane {
             .flex_col()
             .gap(px(2.))
             .cursor_pointer()
-            .occlude()
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-            .on_hover(cx.listener(|pane, hovered: &bool, _, cx| {
-                pane.set_excerpt_card_hovered(*hovered, cx);
-            }))
             .on_click(cx.listener(move |pane, _, _, cx| {
                 pane.dismiss_excerpt_preview(cx);
                 cx.emit(CanvasEvent::JumpToAnchor {
@@ -634,15 +920,35 @@ impl CanvasPane {
                     .child(i18n_canvas::DOC_OPEN_HINT.get()),
             );
 
+        // Full-width bottom bridge reaches down to the top-right trigger icon.
         div()
+            .id("canvas-doc-link-bridge")
             .absolute()
-            .left(px(left))
-            .top(px(top))
-            .child(crate::ui::popover_pose(
-                pill,
+            .left(eff_x)
+            .top(eff_y)
+            .pb(px(16.))
+            .occlude()
+            .on_hover(cx.listener(|pane, hovered: &bool, _, cx| {
+                pane.set_excerpt_card_hovered(*hovered, cx);
+            }))
+            .child(crate::ui::popover_pose_motion(
+                div()
+                    .relative()
+                    .child(pill)
+                    .child(
+                        canvas(
+                            move |bounds, _, _| {
+                                bounds_cell.set(Some(bounds));
+                            },
+                            |_, (), _, _| {},
+                        )
+                        .absolute()
+                        .inset_0(),
+                    ),
                 crate::ui::PopoverDirection::Up,
                 4.0,
-                sample,
+                posed_sample,
+                reduce_motion,
             ))
             .into_any_element()
     }
