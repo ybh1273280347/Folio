@@ -1014,6 +1014,15 @@ impl Workspace {
         let trash_open = self.trash.is_open();
         let active_space = if let Some(SidebarTarget::Space(kind)) = self.tree.pending_selection.as_deref() {
             *kind
+        } else if let Some(target) = self.projects.pending_location()
+            && !self.documents.has_unsaved_drafts()
+        {
+            // Keep the indicator on its target while the previous session is still active.
+            match target {
+                crate::model::WorkspaceLocation::Default => SidebarSpaceKind::DefaultSpace,
+                crate::model::WorkspaceLocation::Project(_) => SidebarSpaceKind::Project,
+                crate::model::WorkspaceLocation::LooseFiles => SidebarSpaceKind::LooseFiles,
+            }
         } else if self.projects.active_id().is_some() {
             SidebarSpaceKind::Project
         } else if self.projects.is_default() {
@@ -1086,6 +1095,7 @@ impl Workspace {
         )
         .folio_tooltip("file-tree-tabs", project_seg_tip.clone())
         .on_click(cx.listener(|app, _, window, cx| {
+            app.projects.cancel_switch();
             app.trash.dismiss();
             app.tree.pending_selection = None;
             if app.projects.active_id().is_some() {
@@ -1115,6 +1125,7 @@ impl Workspace {
         )
         .folio_tooltip("file-tree-tabs", crate::i18n::workspace::DEFAULT_SPACE.get())
         .on_click(cx.listener(|app, _, window, cx| {
+            app.projects.cancel_switch();
             app.trash.dismiss();
             if app.projects.is_default() {
                 app.tree.pending_selection = None;
@@ -1179,6 +1190,7 @@ impl Workspace {
         })
         .folio_tooltip("file-tree-tabs", crate::i18n::workspace::LOOSE_FILES.get())
         .on_click(cx.listener(|app, _, window, cx| {
+            app.projects.cancel_switch();
             app.trash.dismiss();
             if app.projects.directory().is_none() {
                 app.tree.pending_selection = None;

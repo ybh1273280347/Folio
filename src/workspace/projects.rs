@@ -122,7 +122,7 @@ pub(super) struct Projects {
     config: ProjectConfig,
     workspace_sessions: BTreeMap<String, WorkspaceSession>,
     active_session: Option<String>,
-    switch_task: Option<Task<()>>,
+    switch_task: Option<(WorkspaceLocation, Task<()>)>,
     pub(super) link_task: Option<Task<()>>,
     awaiting_drafts: Option<PreparedProject>,
     recent_listings: Vec<ProjectListing>,
@@ -246,6 +246,14 @@ impl Projects {
 
     pub(super) fn active_id(&self) -> Option<&str> {
         self.config.active_id.as_deref()
+    }
+
+    pub(super) fn pending_location(&self) -> Option<&WorkspaceLocation> {
+        self.switch_task.as_ref().map(|(location, _)| location)
+    }
+
+    pub(super) fn cancel_switch(&mut self) {
+        self.switch_task = None;
     }
 
     pub(super) fn is_default(&self) -> bool {
@@ -648,9 +656,11 @@ impl Workspace {
         let project = self.projects.project_by_id(id).expect("selected project exists").clone();
         let cached = self.projects.take_cached_listing(&project);
         let load = cx.background_spawn(async move { PreparedProject::load(project, cached) });
-        self.projects.switch_task = Some(cx.spawn_in(window, async move |this, cx| {
+        let task = cx.spawn_in(window, async move |this, cx| {
             let result = load.await;
             let _ = this.update_in(cx, |app, window, cx| {
+                app.projects.switch_task = None;
+                cx.notify();
                 if app.dialogs.is_open() || app.build.is_busy() {
                     return;
                 }
@@ -662,7 +672,14 @@ impl Workspace {
                     Err(error) => app.report(error, cx),
                 }
             });
-        }));
+        });
+        let target = if id == self.projects.default_workspace.id {
+            WorkspaceLocation::Default
+        } else {
+            WorkspaceLocation::Project(id.to_owned())
+        };
+        self.projects.switch_task = Some((target, task));
+        cx.notify();
     }
 
     fn finish_project_switch(&mut self, window: &mut Window, cx: &mut Context<Self>) {
