@@ -701,6 +701,14 @@ impl Render for GraphPane {
             .on_mouse_move(cx.listener(|pane, event: &MouseMoveEvent, _, cx| {
                 pane.handle_mouse_move(event, cx);
             }))
+            .child({
+                let pane_weak = cx.entity().downgrade();
+                crate::ui::on_instant_hover_press(move |_, cx| {
+                    if let Some(pane) = pane_weak.upgrade() {
+                        pane.update(cx, |pane, cx| pane.flush_pending_edge_badge(cx));
+                    }
+                })
+            })
             .on_mouse_up(
                 MouseButton::Left,
                 cx.listener(|pane, event: &MouseUpEvent, _, cx| {

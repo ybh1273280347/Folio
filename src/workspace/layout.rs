@@ -1073,6 +1073,14 @@ impl Render for Workspace {
                 }),
             )
             .when(self.tags.editor_visible(), |app| app.child(self.render_tag_editor(window, cx)))
+            .child({
+                let app_weak = cx.entity().downgrade();
+                crate::ui::on_instant_hover_press(move |window, cx| {
+                    if let Some(app) = app_weak.upgrade() {
+                        app.update(cx, |app, cx| app.flush_pending_sidebar_peek(window, cx));
+                    }
+                })
+            })
             .children(self.render_notice(window, cx))
             .when(
                 self.zen_mode

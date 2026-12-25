@@ -118,6 +118,7 @@ impl CanvasPane {
         &mut self,
         element_id: ElementId,
         hovered: bool,
+        instant: bool,
         cx: &mut Context<Self>,
     ) {
         if hovered {
@@ -142,6 +143,13 @@ impl CanvasPane {
                     (self.excerpt_preview_safe_triangle, self.last_mouse_pos)
                 && tri.protects(pos, self.pointer_velocity.last_position())
             {
+                return;
+            }
+
+            if instant {
+                self.excerpt_preview_clock.cancel();
+                self.excerpt_preview_pending = None;
+                self.open_excerpt_preview(element_id, cx);
                 return;
             }
 
@@ -195,6 +203,18 @@ impl CanvasPane {
                 self.schedule_excerpt_preview_dismiss(cx);
             }
         }
+    }
+
+    pub(super) fn flush_pending_excerpt_preview(&mut self, cx: &mut Context<Self>) {
+        let Some(element_id) = self.excerpt_preview_pending else {
+            return;
+        };
+        if !self.can_open_hover_preview() {
+            return;
+        }
+        self.excerpt_preview_clock.cancel();
+        self.excerpt_preview_pending = None;
+        self.open_excerpt_preview(element_id, cx);
     }
 
     fn schedule_excerpt_preview_swap(

@@ -20,7 +20,8 @@ pub use controls::*;
 pub use folio_ui::{
     FolioTooltipExt, HoverIntentClock, InPlaceSwap, PointerVelocityTracker, RADIUS, SPACING,
     SafeTriangle, SharedSelectionIndicator, ToggleSwitch, ToggleSwitchColors, TruncationProbe,
-    hide_window_tooltip, measure_text_truncation, with_folio_tooltip,
+    hide_window_tooltip, is_instant_hover_modifier, measure_text_truncation,
+    on_instant_hover_press, with_folio_tooltip,
 };
 pub use input::{SearchField, TextAreaField, TextField};
 pub use menu::{

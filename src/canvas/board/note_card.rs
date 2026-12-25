@@ -210,11 +210,16 @@ impl CanvasPane {
                                     .hover(move |s| {
                                         s.bg(hover_bg).text_color(gpui_kit::rgb(palette.accent))
                                     })
-                                    .on_hover(cx.listener(move |pane, hovered: &bool, _, cx| {
+                                    .on_hover(cx.listener(move |pane, hovered: &bool, window, cx| {
+                                        let instant = crate::ui::is_instant_hover_modifier(
+                                            window.modifiers(),
+                                        );
                                         if !*hovered {
-                                            pane.set_excerpt_trigger_hovered(id, false, cx);
+                                            pane.set_excerpt_trigger_hovered(id, false, false, cx);
                                         } else if pane.can_open_hover_preview() {
-                                            pane.set_excerpt_trigger_hovered(id, true, cx);
+                                            pane.set_excerpt_trigger_hovered(
+                                                id, true, instant, cx,
+                                            );
                                         }
                                     }))
                                     .on_mouse_down(MouseButton::Left, |_, _, cx| {
@@ -416,11 +421,16 @@ impl CanvasPane {
                                     .hover(move |s| {
                                         s.bg(hover_bg).text_color(gpui_kit::rgb(palette.accent))
                                     })
-                                    .on_hover(cx.listener(move |pane, hovered: &bool, _, cx| {
+                                    .on_hover(cx.listener(move |pane, hovered: &bool, window, cx| {
+                                        let instant = crate::ui::is_instant_hover_modifier(
+                                            window.modifiers(),
+                                        );
                                         if !*hovered {
-                                            pane.set_excerpt_trigger_hovered(id, false, cx);
+                                            pane.set_excerpt_trigger_hovered(id, false, false, cx);
                                         } else if pane.can_open_hover_preview() {
-                                            pane.set_excerpt_trigger_hovered(id, true, cx);
+                                            pane.set_excerpt_trigger_hovered(
+                                                id, true, instant, cx,
+                                            );
                                         }
                                     }))
                                     .on_mouse_down(MouseButton::Left, |_, _, cx| {
@@ -521,11 +531,12 @@ impl CanvasPane {
             .opacity(if dimmed { 0.22 } else { 1.0 })
             .text_color(accent)
             .hover(move |s| s.bg(hover_bg))
-            .on_hover(cx.listener(move |pane, hovered: &bool, _, cx| {
+            .on_hover(cx.listener(move |pane, hovered: &bool, window, cx| {
+                let instant = crate::ui::is_instant_hover_modifier(window.modifiers());
                 if !*hovered {
-                    pane.set_excerpt_trigger_hovered(id, false, cx);
+                    pane.set_excerpt_trigger_hovered(id, false, false, cx);
                 } else if pane.can_open_hover_preview() {
-                    pane.set_excerpt_trigger_hovered(id, true, cx);
+                    pane.set_excerpt_trigger_hovered(id, true, instant, cx);
                 }
             }))
             .on_mouse_down(MouseButton::Left, |_, _, cx| {

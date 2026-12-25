@@ -458,6 +458,13 @@ impl Workspace {
                 crate::ui::hide_window_tooltip(window, cx);
                 return;
             }
+            if crate::ui::is_instant_hover_modifier(window.modifiers()) {
+                self.sidebar_peek_timer = Task::ready(());
+                self.sidebar_peek_open = true;
+                crate::ui::hide_window_tooltip(window, cx);
+                cx.notify();
+                return;
+            }
             self.sidebar_peek_timer = cx.spawn_in(window, async move |this, cx| {
                 cx.background_executor()
                     .timer(Duration::from_millis(SIDEBAR_PEEK_OPEN_DELAY_MS))
@@ -476,6 +483,16 @@ impl Workspace {
             }
         } else {
             self.sidebar_peek_timer = Task::ready(());
+        }
+    }
+
+    fn flush_pending_sidebar_peek(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.sidebar_peek_trigger_hovered && !self.sidebar_peek_open && self.can_peek_sidebar() {
+            self.sidebar_peek_close_scheduled = false;
+            self.sidebar_peek_timer = Task::ready(());
+            self.sidebar_peek_open = true;
+            crate::ui::hide_window_tooltip(window, cx);
+            cx.notify();
         }
     }
 

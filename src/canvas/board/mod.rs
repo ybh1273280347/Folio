@@ -1728,6 +1728,14 @@ impl Render for CanvasPane {
             .when_some(context_menu, |root, menu| root.child(menu))
             .when_some(excerpt_preview, |root, pop| root.child(pop))
             .when_some(link_dialog, |root, dlg| root.child(dlg))
+            .child({
+                let pane_weak = cx.entity().downgrade();
+                crate::ui::on_instant_hover_press(move |_, cx| {
+                    if let Some(pane) = pane_weak.upgrade() {
+                        pane.update(cx, |pane, cx| pane.flush_pending_excerpt_preview(cx));
+                    }
+                })
+            })
             // Parse error banner
             .when_some(parse_error, |root, err| {
                 root.child(

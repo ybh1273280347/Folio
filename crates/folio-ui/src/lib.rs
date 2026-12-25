@@ -19,7 +19,7 @@ pub use hover_intent::{
     PREVIEW_ENTER_MS, PREVIEW_EXIT_MS, PREVIEW_LEAVE_GRACE_MS, PREVIEW_OPEN_DELAY_MS,
     PointerVelocityTracker, SUBMENU_ENTER_MS, SUBMENU_EXIT_MS, SUBMENU_LEAVE_GRACE_MS,
     SUBMENU_OPEN_DELAY_MS, SWAP_CROSSFADE_MS, SWAP_FAST_DWELL_MS, SWAP_SLOW_DWELL_MS, SafeTriangle,
-    VELOCITY_WINDOW_MS, point_in_triangle,
+    VELOCITY_WINDOW_MS, is_instant_hover_modifier, on_instant_hover_press, point_in_triangle,
 };
 pub use radius::{
     RADIUS, RADIUS_CARD_PX, RADIUS_CHIP_PX, RADIUS_CONTROL_PX, RADIUS_DIALOG_PX, RadiusTokens,

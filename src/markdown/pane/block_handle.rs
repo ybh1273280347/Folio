@@ -89,7 +89,7 @@ impl MarkdownPane {
         }
     }
 
-    fn open_block_menu_submenu(
+    pub(super) fn open_block_menu_submenu(
         &mut self,
         kind: BlockMenuSubmenu,
         window: &mut Window,
@@ -134,6 +134,10 @@ impl MarkdownPane {
                         tri.protects(pos, self.pointer_velocity.last_position())
                     })
                 });
+            if !protected && crate::ui::is_instant_hover_modifier(window.modifiers()) {
+                self.open_block_menu_submenu(kind, window, cx);
+                return;
+            }
             let delay = if protected {
                 self.pointer_velocity
                     .swap_dwell_ms(Instant::now())
