@@ -224,8 +224,8 @@ impl LeafGeom {
             let p = self.caret_point(range.start);
             return vec![Bounds::new(point(p.x, p.y + y_pad), size(px(4.), caret_h))];
         }
-        let p0 = self.caret_point(range.start);
-        let p1 = self.caret_point(range.end);
+        let p0 = self.caret_point_with_affinity(range.start, Affinity::Downstream);
+        let p1 = self.caret_point_with_affinity(range.end, Affinity::Upstream);
         if (p1.y - p0.y).abs() < line_h * 0.5 {
             let left = p0.x.min(p1.x);
             let width = (p1.x - p0.x).abs().max(px(6.));

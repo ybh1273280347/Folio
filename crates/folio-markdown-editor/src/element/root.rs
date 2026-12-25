@@ -17,6 +17,7 @@ pub(super) struct EditorRoot {
     pub(super) column_bounds: AtomBounds,
     pub(super) html_tables: super::html_table::Layouts,
     pub(super) code_preview_bounds: BoundsMap,
+    pub(super) surface_highlights: SurfaceHighlights,
     pub(super) style: BlockEditorStyle,
     pub(super) content_bounds: Rc<Cell<Bounds<Pixels>>>,
     pub(super) padding: Edges<DefiniteLength>,
@@ -596,7 +597,11 @@ impl Element for EditorRoot {
             }
             Some(area)
         });
-        let highlight_rects = state.highlight_rects();
+        let (highlight_rects, surface_map) = state.highlight_rects_by_owner();
+        *self
+            .surface_highlights
+            .lock()
+            .expect("surface highlights") = surface_map;
 
         window.handle_input(
             &focus,

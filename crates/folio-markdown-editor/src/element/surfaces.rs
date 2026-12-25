@@ -292,6 +292,7 @@ pub(super) fn block_needs_live_surface(
         BlockKindData::CodeBlock { .. }
         | BlockKindData::FrontMatter { .. }
         | BlockKindData::Fold { .. } => true,
+        BlockKindData::Alert { .. } if !force_preview => true,
         BlockKindData::Table { .. } if !force_preview && state.content_folding => {
             doc.children(id).len() > 1
         }
@@ -510,6 +511,12 @@ pub(super) fn with_live_surfaces<'a>(
         }
     }
     let mut node = node.clone();
+    if live.is_some()
+        && matches!(doc.kind(id), Some(BlockKindData::Alert { .. }))
+        && let BlockNode::Surface { name, .. } = &mut node
+    {
+        *name = format!("editor-alert-{}", id.as_u64()).into();
+    }
     match &mut node {
         BlockNode::Root { children, .. }
         | BlockNode::Blockquote { children, .. }
@@ -529,10 +536,78 @@ pub(super) fn with_live_surfaces<'a>(
     Cow::Owned(node)
 }
 
+pub(super) fn surface_highlight_canvas(
+    owner: BlockId,
+    highlights: SurfaceHighlights,
+    editor: Entity<BlockEditorState>,
+) -> impl IntoElement {
+    canvas(
+        |_, _, _| {},
+        move |_, _, window, cx| {
+            let rects = highlights
+                .lock()
+                .expect("surface highlights")
+                .get(&owner)
+                .cloned();
+            let Some(rects) = rects else {
+                return;
+            };
+            let frame = editor.read(cx).frame.clone();
+            let frame = frame.borrow();
+            for (block, rect, color) in rects {
+                let mask = frame
+                    .table_viewport_for_block(block)
+                    .map(|bounds| ContentMask { bounds });
+                window.with_content_mask(mask, |window| {
+                    window.paint_quad(fill(rect, color));
+                });
+            }
+        },
+    )
+    .absolute()
+    .inset_0()
+}
+
+pub(super) fn register_alert_surfaces(
+    extensions: &mut MarkdownExtensions,
+    state: &BlockEditorState,
+    surface_highlights: (&SurfaceHighlights, &Entity<BlockEditorState>),
+    theme: &gpui_kit::base::Theme,
+    block_ids: impl IntoIterator<Item = BlockId>,
+) {
+    let accent = theme.tokens.colors.primary;
+    let (highlights, editor) = surface_highlights;
+    for id in block_ids {
+        let Some(entry) = state.model.doc.get(id) else {
+            continue;
+        };
+        let super::kind::BlockKindData::Alert { name } = &entry.kind else {
+            continue;
+        };
+        let key = name.to_ascii_lowercase();
+        let (badge_title, color) = state
+            .callout_styles
+            .get(key.as_str())
+            .map(|style| (style.title.clone(), style.color))
+            .unwrap_or_else(|| (capitalize_alert_name(name), accent));
+        let highlights = highlights.clone();
+        let editor = editor.clone();
+        *extensions = std::mem::take(extensions).block_surface(
+            format!("editor-alert-{}", id.as_u64()),
+            move |_, _| {
+                super::style::callout_container(color)
+                    .child(surface_highlight_canvas(id, highlights.clone(), editor.clone()))
+                    .child(super::style::callout_header(badge_title.clone(), color).pb(px(6.)))
+            },
+        );
+    }
+}
+
 pub(super) fn register_fold_surfaces(
     extensions: &mut MarkdownExtensions,
     state: &BlockEditorState,
     live: Option<(&AtomBounds, &AtomBounds, &FoldProgress)>,
+    surface_highlights: Option<(&SurfaceHighlights, &Entity<BlockEditorState>)>,
     theme: &gpui_kit::base::Theme,
     paragraph_gap: Rems,
     block_ids: impl IntoIterator<Item = BlockId>,
@@ -604,6 +679,7 @@ pub(super) fn register_fold_surfaces(
         match syntax {
             super::kind::FoldSyntax::Details { .. } => {
                 let card_bg = muted.opacity(if is_dark { 0.45 } else { 0.55 });
+                let hl = surface_highlights.map(|(h, e)| (h.clone(), e.clone()));
                 *extensions = std::mem::take(extensions)
                     .block_surface(format!("editor-fold-{}", id.as_u64()), move |_, _| {
                         div()
@@ -626,6 +702,9 @@ pub(super) fn register_fold_surfaces(
                                     .rounded_full()
                                     .bg(accent),
                             )
+                            .when_some(hl.clone(), |el, (highlights, editor)| {
+                                el.child(surface_highlight_canvas(id, highlights, editor))
+                            })
                     })
                     .block_surface(format!("editor-fold-header-{}", id.as_u64()), move |window, cx| {
                         let toggle = div()
@@ -680,9 +759,15 @@ pub(super) fn register_fold_surfaces(
                     .get(key.as_str())
                     .map(|style| (style.title.clone(), style.color))
                     .unwrap_or_else(|| (capitalize_alert_name(name), accent));
+                let hl = surface_highlights.map(|(h, e)| (h.clone(), e.clone()));
                 *extensions = std::mem::take(extensions)
                     .block_surface(format!("editor-fold-{}", id.as_u64()), move |_, _| {
-                        super::style::callout_container(color)
+                        super::style::callout_container(color).when_some(
+                            hl.clone(),
+                            |el, (highlights, editor)| {
+                                el.child(surface_highlight_canvas(id, highlights, editor))
+                            },
+                        )
                     })
                     .block_surface(format!("editor-fold-header-{}", id.as_u64()), move |window, cx| {
                         let trigger = div()

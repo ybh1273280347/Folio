@@ -1954,49 +1954,106 @@ impl BlockEditorState {
         Some(bounds)
     }
 
-    /// Full-line rectangles for inline fluorescent highlights. Native text
-    /// backgrounds use each shaped run's glyph box, which leaves a shorter
-    /// bottom edge beside taller runs such as formulas. Expand every marked
-    /// visual row to the leaf's line height before the editor paints it.
-    pub(crate) fn highlight_rects(&self) -> Vec<(BlockId, Bounds<Pixels>, Hsla)> {
+    /// Full-line rectangles for inline fluorescent highlights, partitioned by
+    /// the nearest background-bearing container ancestor (callout / fold) so
+    /// each container paints highlights after its own tinted surface fill and
+    /// before text/math glyphs, avoiding color shifts.
+    pub(crate) fn highlight_rects_by_owner(
+        &self,
+    ) -> (
+        Vec<(BlockId, Bounds<Pixels>, Hsla)>,
+        std::collections::HashMap<BlockId, Vec<(BlockId, Bounds<Pixels>, Hsla)>>,
+    ) {
         let frame = self.frame.borrow();
-        let mut out = Vec::new();
+        let mut root_out = Vec::new();
+        let mut surface_out: std::collections::HashMap<BlockId, Vec<(BlockId, Bounds<Pixels>, Hsla)>> =
+            std::collections::HashMap::new();
         for leaf in &frame.leaves {
             let Some(inline) = self.model.doc.inline(leaf.info.block) else {
                 continue;
             };
-            for (range, marks, _) in inline.pieces() {
+            let line_height = leaf.line_height();
+            let y_padding = (line_height - leaf.caret_height()) / 2.;
+            let target = match highlight_surface_owner(&self.model.doc, leaf.info.block) {
+                Some(owner) => surface_out.entry(owner).or_default(),
+                None => &mut root_out,
+            };
+            let mut active_color: Option<Hsla> = None;
+            let mut run_rows: Vec<Bounds<Pixels>> = Vec::new();
+            let flush = |target: &mut Vec<(BlockId, Bounds<Pixels>, Hsla)>,
+                         active_color: &mut Option<Hsla>,
+                         run_rows: &mut Vec<Bounds<Pixels>>| {
+                if let Some(color) = active_color.take() {
+                    for rect in run_rows.drain(..) {
+                        target.push((leaf.info.block, rect, color));
+                    }
+                } else {
+                    run_rows.clear();
+                }
+            };
+            for (range, marks, atom) in inline.pieces() {
                 let Some(color) = marks.highlight else {
+                    flush(target, &mut active_color, &mut run_rows);
                     continue;
                 };
-                let line_height = leaf.line_height();
-                let y_padding = (line_height - leaf.caret_height()) / 2.;
+                if active_color != Some(color) {
+                    flush(target, &mut active_color, &mut run_rows);
+                    active_color = Some(color);
+                }
+                if atom.is_some()
+                    && let Some(atom_rect) = leaf.atom_bounds(range.start)
+                {
+                    merge_highlight_run_rows(&mut run_rows, atom_rect);
+                    continue;
+                }
                 for mut rect in leaf.range_rects(range) {
                     rect.origin.y -= y_padding;
                     rect.size.height = line_height;
-                    out.push((leaf.info.block, rect, color));
+                    merge_highlight_run_rows(&mut run_rows, rect);
                 }
             }
+            flush(target, &mut active_color, &mut run_rows);
         }
-        let mut merged: Vec<(BlockId, Bounds<Pixels>, Hsla)> = Vec::with_capacity(out.len());
-        for (block, rect, color) in out {
-            let same_row = merged.iter_mut().find(|(other_block, other_rect, other_color)| {
-                *other_block == block
-                    && *other_color == color
-                    && other_rect.top() < rect.bottom()
-                    && rect.top() < other_rect.bottom()
-            });
-            if let Some((_, other_rect, _)) = same_row {
-                let left = other_rect.left().min(rect.left());
-                let top = other_rect.top().min(rect.top());
-                let right = other_rect.right().max(rect.right());
-                let bottom = other_rect.bottom().max(rect.bottom());
-                *other_rect = Bounds::from_corners(point(left, top), point(right, bottom));
-            } else {
-                merged.push((block, rect, color));
-            }
+        (root_out, surface_out)
+    }
+}
+
+fn highlight_surface_owner(
+    doc: &super::document::EditorDocument,
+    block: BlockId,
+) -> Option<BlockId> {
+    let mut cur = doc.parent(block);
+    while let Some(id) = cur {
+        if matches!(
+            doc.kind(id),
+            Some(super::kind::BlockKindData::Alert { .. } | super::kind::BlockKindData::Fold { .. })
+        ) {
+            return Some(id);
         }
-        merged
+        cur = doc.parent(id);
+    }
+    None
+}
+
+/// Merge `rect` into an existing visual row within the same contiguous
+/// highlighted span only when their vertical ranges substantially overlap
+/// (>45% of the shorter box). This aligns taller inline atoms (such as math
+/// with subscripts) with text on the same row without merging adjacent rows
+/// whose expanded line boxes touch or slightly overlap.
+fn merge_highlight_run_rows(run_rows: &mut Vec<Bounds<Pixels>>, rect: Bounds<Pixels>) {
+    let same_row = run_rows.iter_mut().find(|other| {
+        let overlap = other.bottom().min(rect.bottom()) - other.top().max(rect.top());
+        let min_h = other.size.height.min(rect.size.height);
+        overlap > min_h * 0.45
+    });
+    if let Some(other) = same_row {
+        let left = other.left().min(rect.left());
+        let top = other.top().min(rect.top());
+        let right = other.right().max(rect.right());
+        let bottom = other.bottom().max(rect.bottom());
+        *other = Bounds::from_corners(point(left, top), point(right, bottom));
+    } else {
+        run_rows.push(rect);
     }
 }
 
@@ -2595,4 +2652,32 @@ impl BlockEditorState {
         true
     }
 
+}
+
+#[cfg(test)]
+mod highlight_rect_tests {
+    use super::*;
+
+    #[test]
+    fn same_row_merges_text_and_taller_math() {
+        let mut rows = Vec::new();
+        merge_highlight_run_rows(&mut rows, Bounds::new(point(px(10.), px(100.)), size(px(80.), px(28.))));
+        merge_highlight_run_rows(&mut rows, Bounds::new(point(px(90.), px(98.)), size(px(40.), px(33.))));
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].left(), px(10.));
+        assert_eq!(rows[0].right(), px(130.));
+        assert_eq!(rows[0].top(), px(98.));
+        assert_eq!(rows[0].bottom(), px(131.));
+    }
+
+    #[test]
+    fn adjacent_rows_with_slight_overlap_do_not_merge() {
+        let mut rows = Vec::new();
+        merge_highlight_run_rows(&mut rows, Bounds::new(point(px(10.), px(100.)), size(px(300.), px(28.))));
+        // Line 2 starts 2px above Line 1's expanded bottom due to baseline shift.
+        merge_highlight_run_rows(&mut rows, Bounds::new(point(px(10.), px(126.)), size(px(140.), px(28.))));
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[0].right(), px(310.));
+        assert_eq!(rows[1].right(), px(150.));
+    }
 }

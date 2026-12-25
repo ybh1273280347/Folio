@@ -607,7 +607,8 @@ impl RenderOnce for BlockEditor {
         let column_bounds: AtomBounds = Arc::default();
         let html_tables: super::html_table::Layouts = Arc::default();
         let code_preview_bounds: BoundsMap = Arc::default();
-        let (has_html_table, has_code, has_table, has_atom, has_fold) = {
+        let surface_highlights: SurfaceHighlights = Arc::default();
+        let (has_html_table, has_code, has_table, has_atom, has_fold, has_alert) = {
             let state = self.state.read(cx);
             let doc = &state.model.doc;
             let mut html = false;
@@ -615,6 +616,7 @@ impl RenderOnce for BlockEditor {
             let mut table = false;
             let mut atom = false;
             let mut fold = false;
+            let mut alert = false;
             for &id in &visible_blocks {
                 let Some(entry) = doc.get(id) else {
                     continue;
@@ -629,12 +631,13 @@ impl RenderOnce for BlockEditor {
                         table = true;
                     }
                     BlockKindData::Fold { .. } => fold = true,
+                    BlockKindData::Alert { .. } => alert = true,
                     _ => {}
                 }
             }
-            (html, code, table, atom, fold)
+            (html, code, table, atom, fold, alert)
         };
-        let effective_extensions = if has_html_table || has_code || has_table || has_atom || has_fold {
+        let effective_extensions = if has_html_table || has_code || has_table || has_atom || has_fold || has_alert {
             let mut extensions = (*extensions).clone();
             if has_html_table {
                 let measured_html = html_tables.clone();
@@ -694,8 +697,18 @@ impl RenderOnce for BlockEditor {
                     &mut extensions,
                     self.state.read(cx),
                     Some((&fold_bounds, &fold_body_bounds, &folds)),
+                    Some((&surface_highlights, &self.state)),
                     &theme,
                     text_style.paragraph_gap(),
+                    visible_blocks.iter().copied(),
+                );
+            }
+            if has_alert {
+                register_alert_surfaces(
+                    &mut extensions,
+                    self.state.read(cx),
+                    (&surface_highlights, &self.state),
+                    &theme,
                     visible_blocks.iter().copied(),
                 );
             }
@@ -2276,6 +2289,7 @@ impl RenderOnce for BlockEditor {
                 column_bounds,
                 html_tables,
                 code_preview_bounds,
+                surface_highlights,
                 padding: root_style.padding,
                 caret_bottom_margin: self.caret_bottom_margin,
                 typography,

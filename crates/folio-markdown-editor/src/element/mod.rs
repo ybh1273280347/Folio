@@ -50,6 +50,8 @@ use gpui_kit::{
 };
 
 type AtomBounds = Arc<Mutex<HashMap<BlockId, Bounds<Pixels>>>>;
+pub(super) type SurfaceHighlights =
+    Arc<Mutex<HashMap<BlockId, Vec<(BlockId, Bounds<Pixels>, Hsla)>>>>;
 type FoldProgress = HashMap<BlockId, Option<f32>>;
 const DRAG_SOURCE_OPACITY: f32 = 0.35;
 const DRAG_CARD_MAX_HEIGHT: f32 = 360.;
@@ -181,6 +183,7 @@ impl BlockEditor {
         register_fold_surfaces(
             &mut extensions,
             editor_state,
+            None,
             None,
             &theme,
             context.style().paragraph_gap(),
