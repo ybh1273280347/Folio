@@ -20,7 +20,7 @@ use chrome::{BuildLogResizeDrag, RightPanelResizeDrag, SidebarResizeDrag, card_r
 use build::{Build, BuildPanelVisibility};
 use database::DatabaseViews;
 use dialogs::{Dialog, DialogButtons, Dialogs};
-use documents::Documents;
+use documents::{Documents, QuestionPopover};
 use file_tree::FileTree;
 use graph::GraphViews;
 use panels::{RagSyncState, RightPanel, RightPanelView};
@@ -137,7 +137,7 @@ pub struct Workspace {
     terminal: Entity<TerminalPane>,
     ai: Entity<AiPane>,
     question_input: Entity<gpui_kit::component::input::TextareaState>,
-    question: Option<(crate::ai::Question, Point<Pixels>)>,
+    question: Option<QuestionPopover>,
     right_panel: RightPanel,
     sidebar_drag: Option<SidebarDragState>,
     sidebar_collapse_from_w: Option<f32>,
@@ -200,7 +200,10 @@ impl Workspace {
             }
         }).detach();
         cx.subscribe_in(&ai, window, |app, _, event: &AiPaneEvent, window, cx| match event {
-            AiPaneEvent::QuestionsChanged => app.sync_questions(cx),
+            AiPaneEvent::QuestionsChanged => {
+                app.prune_stale_editing_question(cx);
+                app.sync_questions(cx);
+            }
             AiPaneEvent::LocateQuestion(question) => {
                 use crate::{ai::QuestionSource, canvas::KnowledgeAnchor};
                 let (path, anchor) = match &question.source {

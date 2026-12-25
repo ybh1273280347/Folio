@@ -14,6 +14,7 @@ mod mount;
 mod reading_pane;
 
 
+pub(super) use mount::QuestionPopover;
 pub(super) use save_batch::SaveOpenBuffersError;
 
 use self::buffer::{DocumentBuffer, SaveOutcome};

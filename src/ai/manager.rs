@@ -736,6 +736,24 @@ impl AiPane {
         self.open(window, cx);
     }
 
+    pub(crate) fn remove_question(&mut self, id: &str, cx: &mut Context<Self>) {
+        let project = self.project();
+        if let Some(pending) = self.pending_questions.get_mut(&project) {
+            pending.retain(|q| q.id != id);
+        }
+        let Some(active) = self
+            .store
+            .projects
+            .get(&project)
+            .and_then(|tabs| tabs.active.clone())
+        else {
+            return;
+        };
+        if let Some(tab) = self.sessions.get(&(project, active)) {
+            tab.view.update(cx, |view, cx| view.remove_question_by_id(id, cx));
+        }
+    }
+
     pub fn attach_selection(
         &mut self,
         source: String,
@@ -1432,6 +1450,7 @@ impl Render for AiPane {
             if let Some(tab) = self.displayed_view.as_ref().and_then(|key| self.sessions.get(key)) {
                 tab.view.update(cx, |view, cx| {
                     view.question_overflow = None;
+                    view.editing_question = None;
                     view.dismiss_quote(cx);
                 });
             }

@@ -11,6 +11,7 @@ pub const QUOTE_SELECTION: BiText = BiText::new("引用", "Quote");
 pub const ASK_SELECTION: BiText = BiText::new("输入问题，留空直接引用", "Ask a question or leave blank to quote");
 pub const QUESTION_TEXT: BiText = BiText::new("所选文本：", "Selected text");
 pub const QUESTION_COMMENT: BiText = BiText::new("用户评论：", "Comment");
+pub const QUESTION_REMOVE: BiText = BiText::new("移除", "Remove");
 pub const QUESTION_CLEAR: BiText = BiText::new("全部移除", "Remove all");
 pub const DEFAULT_NOTE_TITLE: BiText = BiText::new("AI回答", "AI Response");
 pub const AI_ANSWER_SOURCE: BiText = BiText::new("AI 回答", "AI Response");

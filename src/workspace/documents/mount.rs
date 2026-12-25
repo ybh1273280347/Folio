@@ -2,11 +2,35 @@
 
 use super::*;
 
+pub(in crate::workspace) struct QuestionPopover {
+    pub(in crate::workspace) question: crate::ai::Question,
+    pub(in crate::workspace) anchor: Point<Pixels>,
+    pub(in crate::workspace) editing: bool,
+}
+
 impl Workspace {
+    pub(in crate::workspace) fn prune_stale_editing_question(&mut self, cx: &mut Context<Self>) {
+        let Some(popover) = &self.question else {
+            return;
+        };
+        if !popover.editing {
+            return;
+        }
+        let still_exists = self
+            .ai
+            .read(cx)
+            .questions(cx)
+            .is_some_and(|items| items.iter().any(|q| q.id == popover.question.id));
+        if !still_exists {
+            self.question = None;
+            cx.notify();
+        }
+    }
+
     pub(in crate::workspace) fn sync_questions(&self, cx: &mut Context<Self>) {
         let mut questions = self.ai.read(cx).questions(cx).unwrap_or_default();
-        if let Some((pending, _)) = &self.question && pending.annotation.is_empty() {
-            Rc::make_mut(&mut questions).push(pending.clone());
+        if let Some(popover) = &self.question && !popover.editing {
+            Rc::make_mut(&mut questions).push(popover.question.clone());
         }
         for pane in self.documents.markdown_panes.values() {
             pane.update(cx, |pane, cx| pane.set_questions(questions.clone(), cx));
@@ -16,23 +40,79 @@ impl Workspace {
         }
     }
 
-    fn ask_question(&mut self, question: crate::ai::Question, anchor: Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
+    fn ask_question(
+        &mut self,
+        question: crate::ai::Question,
+        anchor: Point<Pixels>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let editing = self
+            .ai
+            .read(cx)
+            .questions(cx)
+            .is_some_and(|items| items.iter().any(|q| q.id == question.id));
         self.question_input.update(cx, |input, cx| {
             input.set_value(question.annotation.clone(), window, cx);
             input.focus(window, cx);
         });
-        self.question = Some((question, anchor));
+        self.question = Some(QuestionPopover {
+            question,
+            anchor,
+            editing,
+        });
         self.sync_questions(cx);
         cx.notify();
     }
 
-    pub(in crate::workspace) fn confirm_question(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(in crate::workspace) fn confirm_question(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let annotation = self.question_input.read(cx).value().trim().to_owned();
-        let Some((mut question, _)) = self.question.take() else { return };
-        question.annotation = annotation;
+        if self.question.as_ref().is_some_and(|p| p.editing) && annotation.is_empty() {
+            return;
+        }
+        let Some(mut popover) = self.question.take() else {
+            return;
+        };
+        popover.question.annotation = annotation;
         self.sync_questions(cx);
-        self.open_right_panel(crate::workspace::RightPanelView::Ai, window, cx);
-        self.ai.update(cx, |pane, cx| pane.attach_question(question, window, cx));
+        if !popover.editing {
+            self.open_right_panel(crate::workspace::RightPanelView::Ai, window, cx);
+        }
+        self.ai.update(cx, |pane, cx| {
+            pane.attach_question(popover.question, window, cx)
+        });
+        self.focus_active_or_workspace(window, cx);
+        cx.notify();
+    }
+
+    pub(in crate::workspace) fn cancel_question(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.question.take().is_some() {
+            self.sync_questions(cx);
+            self.focus_active_or_workspace(window, cx);
+            cx.notify();
+        }
+    }
+
+    pub(in crate::workspace) fn remove_editing_question(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(popover) = self.question.take() else {
+            return;
+        };
+        self.ai
+            .update(cx, |pane, cx| pane.remove_question(&popover.question.id, cx));
+        self.sync_questions(cx);
+        self.focus_active_or_workspace(window, cx);
         cx.notify();
     }
 

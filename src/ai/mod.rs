@@ -19,7 +19,9 @@ mod types;
 mod waiting;
 
 pub use manager::AiPane;
-pub(crate) use questions::{Question, QuestionSource, question_input, question_badge};
+pub(crate) use questions::{
+    Question, QuestionSource, question_badge, question_editor, question_input,
+};
 pub use quote::SelectionQuote;
 pub(crate) use rpc::{WorkspaceToolAction, WorkspaceToolRequest, canonical_project_key};
 pub use types::{AiPaneEvent, AttachedFile};
@@ -96,7 +98,7 @@ struct ChatPane {
     submitted_questions: Vec<Question>,
     question_input: Entity<TextareaState>,
     question_bounds: Rc<Cell<Bounds<Pixels>>>,
-    editing_question: Option<String>,
+    editing_question: Option<questions::EditingQuestion>,
     question_overflow: Option<Point<Pixels>>,
     question_scroll: ScrollHandle,
     quote_bounds: Rc<Cell<Bounds<Pixels>>>,

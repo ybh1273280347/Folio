@@ -65,10 +65,8 @@ impl ChatPane {
                     } else if pane.question_overflow.take().is_some() {
                         cx.notify();
                         cx.stop_propagation();
-                    } else if pane.editing_question.is_some() && pane.question_input.read(cx).focus_handle(cx).contains_focused(window, cx) {
-                        pane.editing_question = None;
-                        pane.focus(window, cx);
-                        cx.notify();
+                    } else if pane.editing_question.is_some() {
+                        pane.cancel_editing_question(window, cx);
                         cx.stop_propagation();
                     } else if pane.minimap_hover_index.is_some()
                         || pane.minimap_pending_index.is_some()
@@ -647,6 +645,54 @@ impl ChatPane {
                 .w(width)
                 .child(canvas(move |bounds, _, _| measured.set(bounds), |_, (), _, _| {}).absolute().inset_0())),
         ).with_priority(4).into_any_element())
+    }
+
+    pub(super) fn render_question_edit_popover(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let edit = self.editing_question.as_ref()?;
+        if edit.placement != questions::QuestionEditPlacement::AnswerBadge {
+            return None;
+        }
+        let q = self.questions.iter().find(|q| q.id == edit.id)?;
+        let scroll_bounds = self.scroll.bounds();
+        let end = self.answer_position(q, cx)? + scroll_bounds.origin + self.scroll.offset();
+        if !scroll_bounds.contains(&end) {
+            return None;
+        }
+        let bounds = self.quote_bounds.get();
+        let width = px(320.).min((bounds.size.width - px(8.)).max(px(0.)));
+        let x = end.x.min(bounds.right() - width - px(4.)).max(bounds.left() + px(4.));
+        let above = end.y - bounds.top() > px(188.);
+        let y = if above { end.y - px(32.) } else { end.y + px(4.) };
+        let measured = self.question_bounds.clone();
+        Some(
+            deferred(
+                anchored()
+                    .position(point(x, y))
+                    .anchor(if above { Anchor::BottomLeft } else { Anchor::TopLeft })
+                    .snap_to_window_with_margin(SPACING.inline)
+                    .child(
+                        question_editor(
+                            &self.question_input,
+                            cx,
+                            cx.listener(|pane, _, window, cx| pane.confirm_question(window, cx)),
+                            cx.listener(|pane, _, window, cx| {
+                                pane.cancel_editing_question(window, cx)
+                            }),
+                            cx.listener(|pane, _, window, cx| {
+                                pane.remove_editing_question(window, cx)
+                            }),
+                        )
+                        .w(width)
+                        .child(
+                            canvas(move |bounds, _, _| measured.set(bounds), |_, (), _, _| {})
+                                .absolute()
+                                .inset_0(),
+                        ),
+                    ),
+            )
+            .with_priority(4)
+            .into_any_element(),
+        )
     }
 
     pub(super) fn export_answer(&mut self, markdown: &str, cx: &mut Context<Self>) {

@@ -887,15 +887,25 @@ impl Render for ChatPane {
                 let end = self.answer_position(q, cx)? + bounds.origin + self.scroll.offset();
                 if !bounds.contains(&end) { return None; }
                 let pos = end - self.quote_bounds.get().origin - point(px(2.), px(26.));
-                Some(question_badge(index + 1, pos).on_click(cx.listener(move |pane, _, window, cx| {
-                    pane.edit_question(index, window, cx);
-                })))
+                Some(
+                    question_badge(index + 1, pos)
+                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                        .on_click(cx.listener(move |pane, _, window, cx| {
+                            pane.edit_question(
+                                index,
+                                questions::QuestionEditPlacement::AnswerBadge,
+                                window,
+                                cx,
+                            );
+                        })),
+                )
             }))
             .when_some(self.quote_popover.as_ref(), |root, pending| {
                 let pos = pending.end - self.quote_bounds.get().origin - point(px(2.), px(26.));
                 root.child(question_badge(self.questions.len() + 1, pos))
             })
             .children(self.render_quote_popover(cx))
+            .children(self.render_question_edit_popover(cx))
             .when_some(overlay_sample, |root, sample| {
                 let Some((image, _)) = self.overlay.as_ref() else {
                     return root;
