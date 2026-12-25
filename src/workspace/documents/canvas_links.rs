@@ -906,6 +906,27 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.open_canvas_note_picker_inner(canvas_path, world_pos, None, window, cx);
+    }
+
+    pub(in crate::workspace) fn open_canvas_document_link_picker(
+        &mut self,
+        canvas_path: &str,
+        element_id: folio_canvas::ElementId,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.open_canvas_note_picker_inner(canvas_path, (0.0, 0.0), Some(element_id), window, cx);
+    }
+
+    fn open_canvas_note_picker_inner(
+        &mut self,
+        canvas_path: &str,
+        world_pos: (f32, f32),
+        attach_to_element: Option<folio_canvas::ElementId>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let query_input = cx.new(|cx| {
             let st = gpui_kit::component::input::InputState::new(window, cx)
                 .placeholder("搜索项目中的 Markdown 或 PDF 笔记…");
@@ -929,6 +950,7 @@ impl Workspace {
         self.documents.pending_canvas_note_pick = Some(super::PendingCanvasNotePick {
             canvas_path: canvas_path.to_owned(),
             world_pos,
+            attach_to_element,
             query_input,
             _query_sub: query_sub,
         });
@@ -954,6 +976,7 @@ impl Workspace {
         &mut self,
         canvas_path: &str,
         world_pos: (f32, f32),
+        attach_to_element: Option<folio_canvas::ElementId>,
         note_path: String,
         kind: FileKind,
         cx: &mut Context<Self>,
@@ -970,7 +993,15 @@ impl Workspace {
         };
         if let Some(pane) = self.documents.canvas_pane(canvas_path).cloned() {
             pane.update(cx, |pane, cx| {
-                pane.add_anchor_node(String::new(), anchor, Some(world_pos), cx);
+                if let Some(element_id) = attach_to_element {
+                    pane.set_element_link(
+                        element_id,
+                        Some(folio_canvas::ElementLink::document(anchor)),
+                        cx,
+                    );
+                } else {
+                    pane.add_anchor_node(String::new(), anchor, Some(world_pos), cx);
+                }
             });
         }
         self.documents.canvas_note_picker_open = false;
@@ -984,8 +1015,9 @@ impl Workspace {
         let query = pending.query_input.read(cx).value().to_string();
         let canvas_path = pending.canvas_path.clone();
         let world_pos = pending.world_pos;
+        let attach_to = pending.attach_to_element;
         if let Some((path, kind)) = self.filtered_canvas_note_candidates(&query).into_iter().next() {
-            self.insert_picked_note_into_canvas(&canvas_path, world_pos, path, kind, cx);
+            self.insert_picked_note_into_canvas(&canvas_path, world_pos, attach_to, path, kind, cx);
         }
     }
 
@@ -1019,6 +1051,7 @@ impl Workspace {
         let query = pending.query_input.read(cx).value().to_string();
         let canvas_path = pending.canvas_path.clone();
         let world_pos = pending.world_pos;
+        let attach_to = pending.attach_to_element;
         let query_input = pending.query_input.clone();
         let candidates = self.filtered_canvas_note_candidates(&query);
         let palette = crate::theme::palette();
@@ -1070,6 +1103,7 @@ impl Workspace {
                             app.insert_picked_note_into_canvas(
                                 &target_canvas,
                                 world_pos,
+                                attach_to,
                                 picked_path.clone(),
                                 kind,
                                 cx,
@@ -1135,7 +1169,11 @@ impl Workspace {
                             .text_sm()
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(rgb(palette.text))
-                            .child("引用笔记到画布"),
+                            .child(if attach_to.is_some() {
+                                "选择要挂载的项目文档"
+                            } else {
+                                "引用笔记到画布"
+                            }),
                     )
                     .child(
                         crate::ui::control_sized("canvas-note-picker-close", IconName::Close, 24., 13.)

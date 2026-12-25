@@ -1,7 +1,7 @@
 //! Derived SQLite index for canvas backlinks and path relocation inside `.folio/metadata.sqlite3`.
 
 use crate::files::remap_project_path;
-use folio_canvas::{ElementKind, SceneFile};
+use folio_canvas::{ElementKind, ElementLink, SceneFile};
 use rusqlite::{Connection, TransactionBehavior, params};
 use std::{fs, path::Path};
 
@@ -119,6 +119,30 @@ pub fn sync_canvas_links(
                 target_path,
                 anchor.kind_label(),
                 preview,
+                anchor.anchor_ref(),
+            ));
+        } else if let Some(ElementLink::Document { anchor }) = &el.link {
+            let target_path = anchor.target_path().replace('\\', "/");
+            if target_path.is_empty() {
+                continue;
+            }
+            let label = el
+                .text()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(|s| s.lines().next().unwrap_or("").chars().take(48).collect())
+                .unwrap_or_else(|| {
+                    Path::new(&target_path)
+                        .file_name()
+                        .and_then(|s| s.to_str())
+                        .unwrap_or(&target_path)
+                        .to_owned()
+                });
+            links.push((
+                el.id.to_string(),
+                target_path,
+                anchor.kind_label(),
+                label,
                 anchor.anchor_ref(),
             ));
         }
@@ -489,5 +513,26 @@ mod tests {
         )
         .unwrap();
         assert_eq!(backlinks_for(&db, "notes/a.md").len(), 1);
+    }
+
+    #[test]
+    fn indexes_attached_document_links_on_shapes() {
+        let temp = tempfile::tempdir().unwrap();
+        let db = temp.path().join(".folio").join("metadata.sqlite3");
+        let mut scene = Scene::new();
+        let mut rect = Element::new(
+            ElementKind::Rectangle,
+            folio_canvas::WBounds::new(0.0, 0.0, 120.0, 80.0),
+            ElementStyle::default(),
+        );
+        rect.link = Some(ElementLink::document(KnowledgeAnchor::MarkdownFile {
+            path: "notes/linked.md".into(),
+        }));
+        scene.add(rect);
+        let doc = SceneFile::new(&scene, Default::default(), false, None);
+        sync_canvas_links(&db, "maps/linked.canvas", &doc).unwrap();
+        let backlinks = backlinks_for(&db, "notes/linked.md");
+        assert_eq!(backlinks.len(), 1);
+        assert_eq!(backlinks[0].canvas_path, "maps/linked.canvas");
     }
 }

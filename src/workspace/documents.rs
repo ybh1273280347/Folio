@@ -152,6 +152,7 @@ pub(super) struct PendingCanvasInsert {
 pub(super) struct PendingCanvasNotePick {
     pub(super) canvas_path: String,
     pub(super) world_pos: (f32, f32),
+    pub(super) attach_to_element: Option<folio_canvas::ElementId>,
     pub(super) query_input: Entity<gpui_kit::component::input::InputState>,
     pub(super) _query_sub: Subscription,
 }
@@ -556,6 +557,13 @@ impl Documents {
                 pane.update(cx, |pane, cx| pane.apply_settings(settings, window, cx));
             }
         }
+        if previous.interface_font != settings.interface_font
+            || previous.cjk_fallback_font != settings.cjk_fallback_font
+        {
+            for pane in self.canvas_panes.values() {
+                pane.update(cx, |pane, cx| pane.refresh_typography(cx));
+            }
+        }
     }
 
     pub(super) fn refresh_locale(&self, window: &mut Window, cx: &mut App) {
@@ -567,6 +575,9 @@ impl Documents {
         }
         for pane in self.base_panes.values() {
             pane.update(cx, |pane, cx| pane.refresh_locale(window, cx));
+        }
+        for pane in self.canvas_panes.values() {
+            pane.update(cx, |_, cx| cx.notify());
         }
     }
 
