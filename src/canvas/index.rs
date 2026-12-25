@@ -1,7 +1,7 @@
 //! Derived SQLite index for canvas backlinks and path relocation inside `.folio/metadata.sqlite3`.
 
-use super::model::CanvasDocument;
 use crate::files::remap_project_path;
+use folio_canvas::{ElementKind, SceneFile};
 use rusqlite::{Connection, TransactionBehavior, params};
 use std::{fs, path::Path};
 
@@ -97,31 +97,30 @@ fn open_links_db(db_path: &Path, create: bool) -> Result<Option<Connection>, Str
 pub fn sync_canvas_links(
     db_path: &Path,
     canvas_path: &str,
-    doc: &CanvasDocument,
+    doc: &SceneFile,
 ) -> Result<(), String> {
     let normalized_canvas = canvas_path.replace('\\', "/");
     let mut links = Vec::new();
-    for node in &doc.nodes {
-        let target = node
-            .anchor()
-            .map(|a| (a.target_path().replace('\\', "/"), a.kind_label(), a.anchor_ref()))
-            .or_else(|| {
-                node.file
-                    .as_deref()
-                    .map(|f| (f.replace('\\', "/"), "file", String::new()))
-            });
-        if let Some((target_path, anchor_kind, anchor_ref)) = target
-            && !target_path.is_empty()
-        {
-            let preview = node
-                .display_text()
-                .lines()
-                .next()
-                .unwrap_or("")
-                .chars()
-                .take(48)
-                .collect::<String>();
-            links.push((node.id.as_str(), target_path, anchor_kind, preview, anchor_ref));
+    for el in &doc.elements {
+        if let ElementKind::NoteCard { anchor, file, .. } = &el.kind {
+            let target_path = if !anchor.target_path().is_empty() {
+                anchor.target_path().replace('\\', "/")
+            } else if let Some(f) = file.as_deref() {
+                f.replace('\\', "/")
+            } else {
+                continue;
+            };
+            if target_path.is_empty() {
+                continue;
+            }
+            let preview = el.note_card_display_label();
+            links.push((
+                el.id.to_string(),
+                target_path,
+                anchor.kind_label(),
+                preview,
+                anchor.anchor_ref(),
+            ));
         }
     }
 
@@ -216,7 +215,7 @@ pub fn restore_canvas_links(
         }
     }
     if let Ok(raw) = fs::read_to_string(target_file)
-        && let Ok(doc) = CanvasDocument::from_json_str(&raw)
+        && let Ok(doc) = SceneFile::parse(&raw)
     {
         sync_canvas_links(db_path, &normalized, &doc)?;
     }
@@ -331,18 +330,15 @@ pub fn relocate_canvas_paths(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::canvas::{anchor::KnowledgeAnchor, model::CanvasNode};
+    use folio_canvas::{Element, ElementStyle, KnowledgeAnchor, Scene, WPoint};
 
     #[test]
     fn sync_and_query_canvas_backlinks() {
         let temp = tempfile::tempdir().unwrap();
         let db = temp.path().join(".folio").join("metadata.sqlite3");
-        let mut doc = CanvasDocument::default();
-        doc.nodes.push(CanvasNode::new_anchor(
-            "n1",
-            0.0,
-            0.0,
-            "核心结论",
+        let mut scene = Scene::new();
+        scene.add(Element::new_note_card(
+            WPoint::new(0.0, 0.0),
             KnowledgeAnchor::MarkdownQuote {
                 path: "notes/a.md".into(),
                 quote: "abc".into(),
@@ -350,42 +346,51 @@ mod tests {
                 heading_path: vec![],
                 line_hint: None,
             },
+            Some("核心结论".into()),
+            ElementStyle::default(),
         ));
+        let doc = SceneFile::new(&scene, Default::default(), false, None);
         sync_canvas_links(&db, "maps/overview.canvas", &doc).unwrap();
         let links = backlinks_for(&db, "notes/a.md");
         assert_eq!(links.len(), 1);
         assert_eq!(links[0].canvas_path, "maps/overview.canvas");
         assert_eq!(links[0].label, "核心结论");
 
-        relocate_canvas_paths(&db, &[("maps/overview.canvas".into(), "maps/renamed.canvas".into())], false).unwrap();
-        assert_eq!(backlinks_for(&db, "notes/a.md")[0].canvas_path, "maps/renamed.canvas");
-        doc.relocate_paths(&[("notes/a.md".into(), "notes/b.md".into())], false);
+        relocate_canvas_paths(
+            &db,
+            &[("maps/overview.canvas".into(), "maps/renamed.canvas".into())],
+            false,
+        )
+        .unwrap();
+        assert_eq!(
+            backlinks_for(&db, "notes/a.md")[0].canvas_path,
+            "maps/renamed.canvas"
+        );
+        scene.relocate_paths(&[("notes/a.md".into(), "notes/b.md".into())], false);
+        let doc = SceneFile::new(&scene, Default::default(), false, None);
         sync_canvas_links(&db, "maps/renamed.canvas", &doc).unwrap();
         assert!(backlinks_for(&db, "notes/a.md").is_empty());
         assert_eq!(backlinks_for(&db, "notes/b.md").len(), 1);
 
-        let mut other = CanvasDocument::default();
-        other.nodes.push(CanvasNode::new_anchor(
-            "n2",
-            0.0,
-            0.0,
-            "保留引用",
+        let mut other_scene = Scene::new();
+        other_scene.add(Element::new_note_card(
+            WPoint::new(0.0, 0.0),
             KnowledgeAnchor::MarkdownFile {
                 path: "notes/b.md".into(),
             },
+            Some("保留引用".into()),
+            ElementStyle::default(),
         ));
+        let other = SceneFile::new(&other_scene, Default::default(), false, None);
         sync_canvas_links(&db, "maps/other.canvas", &other).unwrap();
         remove_canvas_links(&db, "maps/renamed.canvas").unwrap();
         let remaining = backlinks_for(&db, "notes/b.md");
         assert_eq!(remaining.len(), 1);
         assert_eq!(remaining[0].canvas_path, "maps/other.canvas");
 
-        // Logical trash keeps records hidden until restored, even across same-path recreation.
         trash_canvas_links(&db, "maps/other.canvas", "trash-1").unwrap();
         assert!(backlinks_for(&db, "notes/b.md").is_empty());
-        // Physical stale cleanup must not erase trashed entries.
         remove_canvas_links(&db, "maps/other.canvas").unwrap();
-        // Recreating a file at the same path with the same node_id succeeds without PK collision.
         sync_canvas_links(&db, "maps/other.canvas", &other).unwrap();
         assert_eq!(backlinks_for(&db, "notes/b.md").len(), 1);
 
@@ -404,12 +409,9 @@ mod tests {
     fn anchor_ref_roundtrips_for_pdf_and_markdown_highlights() {
         let temp = tempfile::tempdir().unwrap();
         let db = temp.path().join(".folio").join("metadata.sqlite3");
-        let mut doc = CanvasDocument::default();
-        doc.nodes.push(CanvasNode::new_anchor(
-            "n-pdf",
-            0.0,
-            0.0,
-            "",
+        let mut scene = Scene::new();
+        scene.add(Element::new_note_card(
+            WPoint::new(0.0, 0.0),
             KnowledgeAnchor::PdfAnnotation {
                 path: "papers/viki.pdf".into(),
                 annotation_id: 42,
@@ -417,12 +419,11 @@ mod tests {
                 quote: "Spatial hypertext".into(),
                 rects: vec![],
             },
+            None,
+            ElementStyle::default(),
         ));
-        doc.nodes.push(CanvasNode::new_anchor(
-            "n-md",
-            0.0,
-            0.0,
-            "",
+        scene.add(Element::new_note_card(
+            WPoint::new(0.0, 0.0),
             KnowledgeAnchor::MarkdownQuote {
                 path: "notes/intro.md".into(),
                 quote: "Core insight".into(),
@@ -430,9 +431,11 @@ mod tests {
                 heading_path: vec![],
                 line_hint: Some(2),
             },
+            None,
+            ElementStyle::default(),
         ));
-        doc.nodes.push(CanvasNode::new_anchor(
-            "n-md-repeat", 0.0, 0.0, "",
+        scene.add(Element::new_note_card(
+            WPoint::new(0.0, 0.0),
             KnowledgeAnchor::MarkdownQuote {
                 path: "notes/intro.md".into(),
                 quote: "Core insight".into(),
@@ -440,7 +443,10 @@ mod tests {
                 heading_path: vec![],
                 line_hint: Some(5),
             },
+            None,
+            ElementStyle::default(),
         ));
+        let doc = SceneFile::new(&scene, Default::default(), false, None);
         sync_canvas_links(&db, "maps/board.canvas", &doc).unwrap();
         let links = backlinks_for_targets(&db, ["papers/viki.pdf", "notes/intro.md"]);
         let pdf_links = &links["papers/viki.pdf"];
@@ -448,8 +454,8 @@ mod tests {
         assert_eq!(pdf_links[0].anchor_ref, "pdf_ann:42");
         let md_links = &links["notes/intro.md"];
         assert_eq!(md_links.len(), 2);
-        assert_eq!(md_links[0].anchor_ref, "md_quote_at:0:Core insight");
-        assert_eq!(md_links[1].anchor_ref, "md_quote_at:1:Core insight");
+        assert!(md_links.iter().any(|l| l.anchor_ref == "md_quote_at:0:Core insight"));
+        assert!(md_links.iter().any(|l| l.anchor_ref == "md_quote_at:1:Core insight"));
     }
 
     #[test]
@@ -475,7 +481,13 @@ mod tests {
         assert_eq!(backlinks_for(&db, "notes/a.md").len(), 1);
         trash_canvas_links(&db, "maps/legacy.canvas", "t-legacy").unwrap();
         assert!(backlinks_for(&db, "notes/a.md").is_empty());
-        restore_canvas_links(&db, "t-legacy", "maps/legacy.canvas", &temp.path().join("maps/legacy.canvas")).unwrap();
+        restore_canvas_links(
+            &db,
+            "t-legacy",
+            "maps/legacy.canvas",
+            &temp.path().join("maps/legacy.canvas"),
+        )
+        .unwrap();
         assert_eq!(backlinks_for(&db, "notes/a.md").len(), 1);
     }
 }

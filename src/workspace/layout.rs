@@ -1114,6 +1114,9 @@ impl Render for Workspace {
             .when_some(self.render_canvas_target_picker(window, cx), |app, picker| {
                 app.child(deferred(picker).with_priority(10))
             })
+            .when_some(self.render_canvas_note_picker(window, cx), |app, picker| {
+                app.child(deferred(picker).with_priority(10))
+            })
             .when_some(self.image_lightbox.as_ref(), |app, (lightbox, _)| {
                 app.child(deferred(lightbox.clone()).with_priority(20))
             })

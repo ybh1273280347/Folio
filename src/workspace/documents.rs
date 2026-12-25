@@ -149,6 +149,13 @@ pub(super) struct PendingCanvasInsert {
     pub(super) _submit_sub: Subscription,
 }
 
+pub(super) struct PendingCanvasNotePick {
+    pub(super) canvas_path: String,
+    pub(super) world_pos: (f32, f32),
+    pub(super) query_input: Entity<gpui_kit::component::input::InputState>,
+    pub(super) _query_sub: Subscription,
+}
+
 #[derive(Clone, Debug)]
 pub(super) struct TabDragState {
     pub(super) path: String,
@@ -271,6 +278,9 @@ pub(super) struct Documents {
     pending_canvas_insert: Option<PendingCanvasInsert>,
     canvas_picker_open: bool,
     canvas_picker_presence: crate::ui::MotionPresence,
+    pending_canvas_note_pick: Option<PendingCanvasNotePick>,
+    canvas_note_picker_open: bool,
+    canvas_note_picker_presence: crate::ui::MotionPresence,
     source_version: u64,
     document_watch: DocumentWatch,
     canvas_links_indexed: bool,

@@ -119,6 +119,81 @@ pub(super) fn markdown_toolbar_actions(
         )
 }
 
+pub(super) fn canvas_toolbar_actions(
+    bar: Div,
+    pane: &Entity<crate::canvas::CanvasPane>,
+    grid_id: impl Into<ElementId>,
+    export_id: impl Into<ElementId>,
+    copy_id: SharedString,
+    palette: crate::theme::Palette,
+    cx: &mut Context<Workspace>,
+) -> Div {
+    let show_grid = pane.read(cx).show_grid();
+    let grid_pane = pane.clone();
+    let export_pane_svg = pane.clone();
+    let export_pane_png = pane.clone();
+    let export_pane_pdf = pane.clone();
+    let copy_pane = pane.clone();
+
+    bar.child(
+        Button::new(grid_id)
+            .ghost()
+            .compact()
+            .with_size(px(16.))
+            .w(px(26.))
+            .h(px(26.))
+            .rounded(RADIUS.chip)
+            .icon(
+                crate::ui::icon(IconName::LayoutGrid)
+                    .size(px(15.))
+                    .text_color(rgb(if show_grid { palette.accent } else { palette.muted })),
+            )
+            .tooltip("显示/隐藏网格")
+            .on_click(cx.listener(move |_, _, _, cx| {
+                grid_pane.update(cx, |pane, cx| pane.toggle_grid(cx));
+                cx.notify();
+            })),
+    )
+    .child(
+        Button::new(export_id)
+            .ghost()
+            .compact()
+            .with_size(px(16.))
+            .w(px(26.))
+            .h(px(26.))
+            .rounded(RADIUS.chip)
+            .icon(
+                crate::ui::icon(IconName::Download)
+                    .size(px(15.))
+                    .text_color(rgb(palette.muted)),
+            )
+            .tooltip(crate::i18n::canvas::TOOLTIP_EXPORT.get())
+            .folio_dropdown_menu(move |menu, _, _| {
+                let p_png = export_pane_png.clone();
+                let p_svg = export_pane_svg.clone();
+                let p_pdf = export_pane_pdf.clone();
+                menu.item(FolioMenuItem::new("导出 PNG 图片").on_click(move |_, window, cx| {
+                    p_png.update(cx, |pane, cx| {
+                        pane.export_to(folio_canvas::export::ExportFormat::Png, window, cx)
+                    });
+                }))
+                .item(FolioMenuItem::new("导出 SVG 矢量图").on_click(move |_, window, cx| {
+                    p_svg.update(cx, |pane, cx| {
+                        pane.export_to(folio_canvas::export::ExportFormat::Svg, window, cx)
+                    });
+                }))
+                .item(FolioMenuItem::new("导出 PDF 文档").on_click(move |_, window, cx| {
+                    p_pdf.update(cx, |pane, cx| {
+                        pane.export_to(folio_canvas::export::ExportFormat::Pdf, window, cx)
+                    });
+                }))
+            }),
+    )
+    .child(crate::ui::copy_document_button(copy_id, move |cx| {
+        copy_pane.read(cx).to_json_pretty()
+    }))
+}
+
 pub(super) fn pdf_toolbar_actions(
     bar: Div,
     pane: &Entity<PdfPane>,
@@ -1053,11 +1128,15 @@ impl Workspace {
             && files::is_canvas(&self.documents.active)
             && let Some(canvas_pane) = self.documents.canvas_panes.get(&PaneKey::tab(&self.documents.active))
         {
-            let copy_pane = canvas_pane.clone();
-            bar = bar.child(crate::ui::copy_document_button(
+            bar = canvas_toolbar_actions(
+                bar,
+                canvas_pane,
+                SharedString::from(format!("canvas-tab-grid:{}", self.documents.active)),
+                SharedString::from(format!("canvas-tab-export:{}", self.documents.active)),
                 SharedString::from(format!("canvas-copy-document:{}", self.documents.active)),
-                move |cx| copy_pane.read(cx).document().to_json_pretty().unwrap_or_default(),
-            ));
+                palette,
+                cx,
+            );
         } else if !special_open
             && files::is_base(&self.documents.active)
             && let Some(base_pane) = self.documents.base_panes.get(&PaneKey::tab(&self.documents.active))

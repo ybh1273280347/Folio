@@ -778,6 +778,9 @@ impl Workspace {
                         .unwrap_or_else(|| file.clone());
                     app.report(crate::i18n::canvas::toast_added_to_canvas(&canvas_name), cx);
                 }
+                CanvasEvent::RequestNotePicker { world_pos } => {
+                    app.open_canvas_note_picker(&file, *world_pos, window, cx);
+                }
             }
             cx.notify();
         })

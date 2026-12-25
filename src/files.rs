@@ -522,7 +522,7 @@ pub fn create_drawio_in(root: &Path, folder: Option<&str>) -> io::Result<Project
 pub fn create_canvas_in(root: &Path, folder: Option<&str>) -> io::Result<ProjectFile> {
     let created = create_untitled_in(root, folder, crate::i18n::workspace::untitled_canvas)?;
     if let Ok(path) = project_path(root, &created.path) {
-        let _ = fs::write(path, "{\n  \"nodes\": [],\n  \"edges\": []\n}\n");
+        let _ = fs::write(path, folio_canvas::SceneFile::empty_json());
     }
     Ok(created)
 }
@@ -596,7 +596,7 @@ pub fn create_named_canvas_in(
     };
     let full = parent.join(&filename);
     if !full.exists() {
-        fs::write(&full, "{\n  \"nodes\": [],\n  \"edges\": []\n}\n")?;
+        fs::write(&full, folio_canvas::SceneFile::empty_json())?;
     }
     let rel = match clean_folder {
         Some(dir) => format!("{dir}/{filename}"),

@@ -1,0 +1,1551 @@
+//! Folio native GPUI whiteboard pane built on `folio-canvas` (Boundless engine).
+
+mod chrome;
+mod icons;
+mod input;
+mod note_card;
+mod paint;
+mod preview;
+
+use std::cell::{Cell, RefCell};
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::rc::Rc;
+use std::time::Instant;
+
+use folio_canvas::assets::{ImageCache, probe_image_dimensions};
+use folio_canvas::export::{ExportFormat, ExportOptions, export_to_file};
+use folio_canvas::platform::{init_pen_input, refresh_cursor};
+use folio_canvas::render::cache::{RenderCache, TextCache};
+use folio_canvas::render::rough::PaintOp;
+use folio_canvas::render::wash::WashCache;
+use folio_canvas::render::{Handle, SYSTEM_FONT, measure_text};
+use folio_canvas::style::fit_image;
+use folio_canvas::{
+    ActiveTool, Camera, DEFAULT_FONT_SIZE, DragState, Element, ElementId, ElementKind,
+    ElementStyle, History, KnowledgeAnchor, PointTarget, Scene, SceneFile, TextAlign,
+    TextEditSession, WBounds, WPoint,
+};
+use gpui::{
+    AnyElement, Bounds, EventEmitter, FocusHandle, Focusable, KeyBinding, MouseButton, Pixels,
+    Point, Subscription, Window, actions, canvas, px,
+};
+use gpui_kit::{
+    assets::IconName,
+    component::input::{InputEvent, InputState},
+    prelude::FluentBuilder,
+    *,
+};
+
+use crate::i18n::canvas as i18n_canvas;
+use crate::math::{MathDisplaySize, MathReady, MathRenderer};
+use crate::theme::palette as active_palette;
+use crate::ui::{RADIUS, SPACING};
+use gpui_kit::base::text::MarkdownExtensions;
+
+use paint::{BoardPaint, paint_text_item, place_label};
+use preview::ExcerptPreviewState;
+
+actions!(
+    folio_canvas_pane,
+    [
+        CanvasUndo,
+        CanvasRedo,
+        CanvasDelete,
+        CanvasSelectAll,
+        CanvasCopy,
+        CanvasPaste,
+        CanvasDuplicate,
+        CanvasFitView,
+        CanvasZoomIn,
+        CanvasZoomOut,
+        CanvasEscape,
+    ]
+);
+
+pub fn bind_shortcuts(cx: &mut App) {
+    cx.bind_keys([
+        KeyBinding::new("ctrl-z", CanvasUndo, Some("FolioCanvas")),
+        KeyBinding::new("ctrl-shift-z", CanvasRedo, Some("FolioCanvas")),
+        KeyBinding::new("ctrl-y", CanvasRedo, Some("FolioCanvas")),
+        KeyBinding::new("delete", CanvasDelete, Some("FolioCanvas")),
+        KeyBinding::new("backspace", CanvasDelete, Some("FolioCanvas")),
+        KeyBinding::new("ctrl-a", CanvasSelectAll, Some("FolioCanvas")),
+        KeyBinding::new("ctrl-c", CanvasCopy, Some("FolioCanvas")),
+        KeyBinding::new("ctrl-v", CanvasPaste, Some("FolioCanvas")),
+        KeyBinding::new("ctrl-d", CanvasDuplicate, Some("FolioCanvas")),
+        KeyBinding::new("ctrl-0", CanvasFitView, Some("FolioCanvas")),
+        KeyBinding::new("ctrl-=", CanvasZoomIn, Some("FolioCanvas")),
+        KeyBinding::new("ctrl--", CanvasZoomOut, Some("FolioCanvas")),
+        KeyBinding::new("escape", CanvasEscape, Some("FolioCanvas")),
+        KeyBinding::new("escape", CanvasEscape, Some("FolioCanvasEditing")),
+    ]);
+}
+
+#[derive(Clone, Debug)]
+pub struct CanvasExcerptDrag {
+    pub source_full_path: PathBuf,
+    pub anchor: KnowledgeAnchor,
+    pub preview: String,
+}
+
+pub struct CanvasExcerptDragView {
+    preview: String,
+}
+
+impl CanvasExcerptDragView {
+    pub fn new(drag: &CanvasExcerptDrag) -> Self {
+        Self {
+            preview: drag.preview.chars().take(72).collect(),
+        }
+    }
+}
+
+impl Render for CanvasExcerptDragView {
+    fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+        let palette = active_palette();
+        let accent = gpui_kit::rgb(palette.accent);
+        div()
+            .w(px(230.))
+            .px(SPACING.inset)
+            .py(SPACING.stack_tight)
+            .rounded(RADIUS.card)
+            .bg(palette.elevated_surface())
+            .border_1()
+            .border_color(accent)
+            .shadow_md()
+            .opacity(0.92)
+            .flex()
+            .items_start()
+            .gap(SPACING.inline)
+            .child(
+                crate::ui::icon(IconName::LayoutGrid)
+                    .size(px(13.))
+                    .text_color(accent)
+                    .mt(px(2.))
+                    .flex_shrink_0(),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .text_xs()
+                    .line_height(relative(1.45))
+                    .text_color(gpui_kit::rgb(palette.text))
+                    .child(if self.preview.is_empty() {
+                        "拖入画布创建摘录".to_owned()
+                    } else {
+                        self.preview.clone()
+                    }),
+            )
+    }
+}
+
+#[derive(Clone, Debug)]
+pub enum CanvasEvent {
+    Change(String),
+    Focus,
+    FilesChanged,
+    Notice(String),
+    JumpToAnchor {
+        anchor: Option<KnowledgeAnchor>,
+        fallback_file: Option<String>,
+        fallback_subpath: Option<String>,
+    },
+    DropExcerpt {
+        drag: CanvasExcerptDrag,
+        world_pos: (f32, f32),
+    },
+    RequestNotePicker {
+        world_pos: (f32, f32),
+    },
+}
+
+impl EventEmitter<CanvasEvent> for CanvasPane {}
+
+pub(super) struct EditingState {
+    pub(super) element_id: ElementId,
+    pub(super) container_id: Option<ElementId>,
+    pub(super) session: TextEditSession,
+    pub(super) font_size: f64,
+    pub(super) font_family: String,
+    pub(super) wrap_width: Option<f64>,
+    pub(super) min_height: Option<f64>,
+    pub(super) text_align: TextAlign,
+    pub(super) is_new: bool,
+}
+
+pub struct CanvasPane {
+    file_path: PathBuf,
+    last_synced_json: String,
+    parse_error: Option<String>,
+
+    pub(super) scene: Scene,
+    pub(super) camera: Camera,
+    pub(super) show_grid: bool,
+    pub(super) canvas_background: Option<u32>,
+    pub(super) history: History,
+
+    pub(super) tool: ActiveTool,
+    pub(super) tool_locked: bool,
+    pub(super) style: ElementStyle,
+    pub(super) font_size: f64,
+    pub(super) font_family: String,
+    pub(super) text_align: TextAlign,
+
+    pub(super) selection: Vec<ElementId>,
+    pub(super) drag: DragState,
+    pub(super) draft: Option<Element>,
+    pub(super) hover_point: Option<PointTarget>,
+    pub(super) hover_handle: Option<Handle>,
+    pub(super) hover_bind_target: Option<(ElementId, WPoint)>,
+    pub(super) editing: Option<EditingState>,
+    pub(super) note_card_editor: Option<(ElementId, Entity<InputState>)>,
+    note_card_editor_sub: Option<Subscription>,
+    pub(super) context_menu: Option<(Point<Pixels>, WPoint)>,
+    pub(super) last_click: Option<(Instant, Point<Pixels>, Option<ElementId>)>,
+    clipboard_elements: Vec<Element>,
+
+    pending_measure: Vec<ElementId>,
+    pending_focus_id: Option<ElementId>,
+    needs_initial_fit: bool,
+    pub(super) space_pressed: bool,
+    pub(super) viewport_bounds: Rc<Cell<Bounds<Pixels>>>,
+    pub(super) focus_handle: FocusHandle,
+
+    pub(super) render_cache: RenderCache,
+    pub(super) text_cache: TextCache,
+    pub(super) wash_cache: WashCache,
+    pub(super) image_cache: ImageCache,
+
+    pub(super) md_extensions: MarkdownExtensions,
+    _math_sub: Subscription,
+    pub(super) normalized_md_cache: RefCell<HashMap<String, SharedString>>,
+    excerpt_preview: Option<ExcerptPreviewState>,
+}
+
+impl Focusable for CanvasPane {
+    fn focus_handle(&self, _cx: &App) -> FocusHandle {
+        self.focus_handle.clone()
+    }
+}
+
+impl CanvasPane {
+    pub fn new(
+        text: &str,
+        file_path: PathBuf,
+        math: Entity<MathRenderer>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        init_pen_input(window);
+        let md_extensions = crate::markdown::extensions::preview_markdown_extensions(
+            &math,
+            MathDisplaySize::Ai,
+            cx,
+        );
+        let math_sub = cx.subscribe(&math, |_, _, event: &MathReady, cx| {
+            if matches!(event, MathReady::Ready) {
+                cx.notify();
+            }
+        });
+        let (scene, camera, show_grid, canvas_background, parse_error, needs_fit) =
+            match SceneFile::parse(text) {
+                Ok(file) => {
+                    let needs_fit =
+                        !file.elements.is_empty() && file.camera == Camera::default();
+                    (
+                        Scene {
+                            elements: file.elements,
+                        },
+                        file.camera,
+                        file.show_grid,
+                        file.background,
+                        None,
+                        needs_fit,
+                    )
+                }
+                Err(err) => (
+                    Scene::new(),
+                    Camera::default(),
+                    false,
+                    None,
+                    Some(i18n_canvas::err_json_parse(&err)),
+                    false,
+                ),
+            };
+
+        let pending_measure: Vec<ElementId> = scene
+            .elements
+            .iter()
+            .filter(|e| e.is_text() && e.bounds.w <= 1.0)
+            .map(|e| e.id)
+            .collect();
+
+        Self {
+            file_path,
+            last_synced_json: text.to_owned(),
+            parse_error,
+            scene,
+            camera,
+            show_grid,
+            canvas_background,
+            history: History::new(),
+            tool: ActiveTool::Select,
+            tool_locked: false,
+            style: ElementStyle::default(),
+            font_size: DEFAULT_FONT_SIZE,
+            font_family: SYSTEM_FONT.to_owned(),
+            text_align: TextAlign::Left,
+            selection: Vec::new(),
+            drag: DragState::Idle,
+            draft: None,
+            hover_point: None,
+            hover_handle: None,
+            hover_bind_target: None,
+            editing: None,
+            note_card_editor: None,
+            note_card_editor_sub: None,
+            context_menu: None,
+            last_click: None,
+            clipboard_elements: Vec::new(),
+            pending_measure,
+            pending_focus_id: None,
+            needs_initial_fit: needs_fit,
+            space_pressed: false,
+            viewport_bounds: Rc::new(Cell::new(Bounds::default())),
+            focus_handle: cx.focus_handle(),
+            render_cache: RenderCache::new(),
+            text_cache: TextCache::new(),
+            wash_cache: WashCache::new(),
+            image_cache: ImageCache::new(),
+            md_extensions,
+            _math_sub: math_sub,
+            normalized_md_cache: RefCell::new(HashMap::new()),
+            excerpt_preview: None,
+        }
+    }
+
+    pub fn file_path(&self) -> &Path {
+        &self.file_path
+    }
+
+    pub fn set_path(&mut self, path: PathBuf, cx: &mut Context<Self>) {
+        self.file_path = path;
+        self.image_cache.clear();
+        cx.notify();
+    }
+
+    pub fn focus(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.focus_handle.focus(window, cx);
+        cx.notify();
+    }
+
+    #[allow(dead_code)]
+    pub fn is_editing(&self) -> bool {
+        self.editing.is_some() || self.note_card_editor.is_some() || !self.drag.is_idle()
+    }
+
+    pub fn is_current_draft(&self, text: &str) -> bool {
+        self.last_synced_json == text
+    }
+
+    pub fn show_grid(&self) -> bool {
+        self.show_grid
+    }
+
+    pub fn toggle_grid(&mut self, cx: &mut Context<Self>) {
+        self.show_grid = !self.show_grid;
+        self.emit_change(cx);
+        cx.notify();
+    }
+
+    pub fn to_json_pretty(&self) -> String {
+        SceneFile::new(
+            &self.scene,
+            self.camera,
+            self.show_grid,
+            self.canvas_background,
+        )
+        .to_json_pretty()
+        .unwrap_or_default()
+    }
+
+    #[allow(dead_code)]
+    pub fn selected_ids(&self) -> Vec<String> {
+        self.selection.iter().map(|id| id.to_string()).collect()
+    }
+
+    pub fn sync_text(&mut self, text: &str, cx: &mut Context<Self>) {
+        if self.last_synced_json == text {
+            return;
+        }
+        self.last_synced_json = text.to_owned();
+        match SceneFile::parse(text) {
+            Ok(file) => {
+                self.scene = Scene {
+                    elements: file.elements,
+                };
+                self.show_grid = file.show_grid;
+                self.canvas_background = file.background;
+                self.parse_error = None;
+                self.selection.retain(|id| self.scene.get(*id).is_some());
+                self.editing = None;
+                self.note_card_editor = None;
+                self.note_card_editor_sub = None;
+            }
+            Err(err) => {
+                self.parse_error = Some(i18n_canvas::err_json_parse(&err));
+            }
+        }
+        cx.notify();
+    }
+
+    pub fn add_anchor_node(
+        &mut self,
+        note: String,
+        anchor: KnowledgeAnchor,
+        world_pos: Option<(f32, f32)>,
+        cx: &mut Context<Self>,
+    ) -> String {
+        self.history.record(&self.scene);
+        let origin = match world_pos {
+            Some((x, y)) => WPoint::new(f64::from(x), f64::from(y)),
+            None => self.scene.next_free_origin(),
+        };
+        let mut style = ElementStyle::default();
+        style.background = None;
+        let el = Element::new_note_card(origin, anchor, Some(note), style);
+        let id = self.scene.add(el);
+        self.selection = vec![id];
+        self.pending_focus_id = Some(id);
+        self.emit_change(cx);
+        cx.notify();
+        id.to_string()
+    }
+
+    pub fn focus_node(&mut self, node_id: &str, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(id) = self.scene.find_by_id_str(node_id) {
+            self.selection = vec![id];
+            self.pending_focus_id = Some(id);
+            let vp = self.viewport_bounds.get();
+            if f32::from(vp.size.width) > 10.0
+                && let Some(el) = self.scene.get(id)
+            {
+                self.camera.focus_bounds(el.bounds, vp.size);
+                self.pending_focus_id = None;
+            }
+            self.focus_handle.focus(window, cx);
+            cx.notify();
+        }
+    }
+
+    pub fn relocate_paths(
+        &mut self,
+        moves: &[(String, String)],
+        is_folder: bool,
+        cx: &mut Context<Self>,
+    ) -> Option<String> {
+        if !self.scene.relocate_paths(moves, is_folder) {
+            return None;
+        }
+        let next = self.to_json_pretty();
+        self.last_synced_json = next.clone();
+        cx.notify();
+        Some(next)
+    }
+
+    pub fn export_to(
+        &mut self,
+        format: ExportFormat,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.scene.elements.is_empty() {
+            cx.emit(CanvasEvent::Notice(
+                i18n_canvas::ERR_EXPORT_EMPTY.get().to_owned(),
+            ));
+            return;
+        }
+        let default_stem = self
+            .file_path
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .unwrap_or("canvas");
+        let default_name = format!("{default_stem}.{}", format.ext());
+        let start_dir = self
+            .file_path
+            .parent()
+            .map(Path::to_path_buf)
+            .unwrap_or_else(|| PathBuf::from("."));
+        let picker = rfd::AsyncFileDialog::new()
+            .set_parent(window)
+            .set_directory(&start_dir)
+            .set_file_name(&default_name)
+            .add_filter(format.ext().to_uppercase(), &[format.ext()]);
+
+        let scene = self.scene.clone();
+        let bg = self.canvas_background;
+        let selected = self.selection.clone();
+        let palette = active_palette();
+        let default_bg = if palette.is_dark() { 0x1e1d1b } else { 0xf7f7f5 };
+        let dark_mode = palette.is_dark();
+        let pane = cx.entity();
+
+        cx.spawn_in(window, async move |_, cx| {
+            let Some(handle) = picker.save_file().await else {
+                return;
+            };
+            let dest = handle.path().to_path_buf();
+            let result = cx
+                .background_executor()
+                .spawn(async move {
+                    let usvg_opts = crate::svg::usvg_options();
+                    let opts = ExportOptions {
+                        canvas_dir: &start_dir,
+                        default_bg,
+                        dark_mode,
+                        selected: &selected,
+                    };
+                    export_to_file(&scene, bg, &opts, format, &dest, &usvg_opts)
+                        .map(|_| dest)
+                })
+                .await;
+            let _ = pane.update_in(cx, |_, _, cx| match result {
+                Ok(dest) => {
+                    let name = dest
+                        .file_name()
+                        .map(|n| n.to_string_lossy().into_owned())
+                        .unwrap_or_else(|| dest.display().to_string());
+                    cx.emit(CanvasEvent::Notice(format!("已导出：{name}")));
+                    cx.emit(CanvasEvent::FilesChanged);
+                }
+                Err(err) => {
+                    cx.emit(CanvasEvent::Notice(format!("导出失败：{err}")));
+                }
+            });
+        })
+        .detach();
+    }
+
+    pub fn insert_image_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let picker = rfd::AsyncFileDialog::new()
+            .set_parent(window)
+            .set_title(i18n_canvas::DIALOG_INSERT_IMAGE.get())
+            .add_filter(
+                i18n_canvas::IMAGE_FILTER_LABEL.get(),
+                &["png", "jpg", "jpeg", "webp", "gif", "svg"],
+            );
+        let canvas_path = self.file_path.clone();
+        let pane = cx.entity();
+        cx.spawn_in(window, async move |_, cx| {
+            let Some(handle) = picker.pick_file().await else {
+                return;
+            };
+            let source = handle.path().to_path_buf();
+            let canvas_dir = canvas_path
+                .parent()
+                .map(Path::to_path_buf)
+                .unwrap_or_else(|| PathBuf::from("."));
+            let copied: Result<(String, PathBuf, bool), String> = (|| {
+                if source.starts_with(&canvas_dir) {
+                    let rel = crate::image::markdown_relative_image_ref(&canvas_path, &source);
+                    return Ok((rel, source, false));
+                }
+                let target_dir = crate::image::markdown_paste_image_dir(&canvas_path);
+                std::fs::create_dir_all(&target_dir)
+                    .map_err(|e| i18n_canvas::err_create_image_dir(&e.to_string()))?;
+                let dest = unique_image_destination(&target_dir, &source);
+                std::fs::copy(&source, &dest)
+                    .map_err(|e| i18n_canvas::err_copy_image(&e.to_string()))?;
+                let rel = crate::image::markdown_relative_image_ref(&canvas_path, &dest);
+                Ok((rel, dest, true))
+            })();
+            let _ = pane.update_in(cx, |pane, _, cx| match copied {
+                Ok((rel, full_path, created_file)) => {
+                    pane.add_image_element(rel, &full_path, cx);
+                    if created_file {
+                        cx.emit(CanvasEvent::FilesChanged);
+                    }
+                }
+                Err(err) => {
+                    cx.emit(CanvasEvent::Notice(err));
+                }
+            });
+        })
+        .detach();
+    }
+
+    pub fn add_image_element(
+        &mut self,
+        rel_asset: String,
+        full_path: &Path,
+        cx: &mut Context<Self>,
+    ) {
+        let (iw, ih) = probe_image_dimensions(full_path).unwrap_or((360.0, 240.0));
+        let (w, h) = fit_image(iw, ih, 420.0, 360.0);
+        let center = self.viewport_center_world();
+        self.history.record(&self.scene);
+        let el = Element::new(
+            ElementKind::Image { asset: rel_asset },
+            WBounds::new(center.x - w / 2.0, center.y - h / 2.0, w, h),
+            ElementStyle::default(),
+        );
+        let id = self.scene.add(el);
+        self.selection = vec![id];
+        self.emit_change(cx);
+        cx.notify();
+    }
+
+    pub fn paste_clipboard(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // 1. If we have copied canvas elements inside this pane, paste duplicates.
+        if !self.clipboard_elements.is_empty() {
+            self.paste_copied_elements(cx);
+            return;
+        }
+        let Some(item) = cx.read_from_clipboard() else {
+            return;
+        };
+        // 2. Clipboard images -> save into paste folder next to canvas.
+        let target_dir = crate::image::markdown_paste_image_dir(&self.file_path);
+        match crate::image::save_clipboard_images_to_dir(&item, &target_dir) {
+            Ok(saved) if !saved.is_empty() => {
+                for saved_path in saved {
+                    let rel =
+                        crate::image::markdown_relative_image_ref(&self.file_path, &saved_path);
+                    self.add_image_element(rel, &saved_path, cx);
+                }
+                cx.emit(CanvasEvent::FilesChanged);
+                return;
+            }
+            Err(err) => {
+                cx.emit(CanvasEvent::Notice(err));
+                return;
+            }
+            Ok(_) => {}
+        }
+        // 3. Plain text -> insert as a standalone Text element at viewport center.
+        if let Some(text) = item.text().filter(|t| !t.trim().is_empty()) {
+            self.history.record(&self.scene);
+            let center = self.viewport_center_world();
+            let (w, h) = measure_text(
+                &text,
+                self.font_size,
+                Some(420.0),
+                None,
+                &self.font_family,
+                window,
+            );
+            let mut style = self.style.clone();
+            style.background = None;
+            let mut el = Element::new_text(
+                WPoint::new(center.x - w / 2.0, center.y - h / 2.0),
+                text,
+                self.font_size,
+                self.font_family.clone(),
+                self.text_align,
+                style,
+            );
+            el.bounds.w = w.max(20.0);
+            el.bounds.h = h.max(20.0);
+            if let ElementKind::Text { wrap_width, .. } = &mut el.kind {
+                *wrap_width = Some(420.0);
+            }
+            let id = self.scene.add(el);
+            self.selection = vec![id];
+            self.emit_change(cx);
+            cx.notify();
+        }
+    }
+
+    // --- Internal editing, style, layer & viewport helpers ---------------
+
+    pub(super) fn viewport_center_world(&self) -> WPoint {
+        let vp = self.viewport_bounds.get();
+        if f32::from(vp.size.width) <= 10.0 || f32::from(vp.size.height) <= 10.0 {
+            return self.scene.next_free_origin();
+        }
+        self.camera.center_world(vp.size)
+    }
+
+    pub(super) fn set_tool(&mut self, tool: ActiveTool, window: &mut Window, cx: &mut Context<Self>) {
+        if self.editing.is_some() {
+            self.commit_text_edit(window, cx);
+        }
+        self.tool = tool;
+        self.context_menu = None;
+        refresh_cursor(window, self.cursor_style());
+        cx.notify();
+    }
+
+    pub(super) fn sync_style_from_selection(&mut self) {
+        let Some(first) = self.selection.first().and_then(|id| self.scene.get(*id)) else {
+            return;
+        };
+        self.style = first.style.clone();
+        if let ElementKind::Text {
+            font_size,
+            font_family,
+            text_align,
+            ..
+        } = &first.kind
+        {
+            self.font_size = *font_size;
+            self.font_family = font_family.clone();
+            self.text_align = *text_align;
+        }
+    }
+
+    pub(super) fn apply_style_to_selection(
+        &mut self,
+        f: impl Fn(&mut ElementStyle),
+        cx: &mut Context<Self>,
+    ) {
+        f(&mut self.style);
+        if self.selection.is_empty() {
+            cx.notify();
+            return;
+        }
+        self.history.record(&self.scene);
+        for id in &self.selection {
+            if let Some(el) = self.scene.get_mut(*id) {
+                f(&mut el.style);
+            }
+        }
+        self.emit_change(cx);
+        cx.notify();
+    }
+
+    pub(super) fn set_font_size(&mut self, size_w: f64, window: &Window, cx: &mut Context<Self>) {
+        self.font_size = size_w;
+        self.update_selected_text_props(
+            |fs, _, _| *fs = size_w,
+            window,
+            cx,
+        );
+    }
+
+    pub(super) fn set_font_family(
+        &mut self,
+        family: &str,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.font_family = family.to_owned();
+        let fam = family.to_owned();
+        self.update_selected_text_props(
+            |_, ff, _| *ff = fam.clone(),
+            window,
+            cx,
+        );
+    }
+
+    pub(super) fn set_text_align(
+        &mut self,
+        align: TextAlign,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.text_align = align;
+        self.update_selected_text_props(
+            |_, _, ta| *ta = align,
+            window,
+            cx,
+        );
+    }
+
+    fn update_selected_text_props(
+        &mut self,
+        mutate: impl Fn(&mut f64, &mut String, &mut TextAlign),
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(ed) = self.editing.as_mut() {
+            mutate(&mut ed.font_size, &mut ed.font_family, &mut ed.text_align);
+            cx.notify();
+            return;
+        }
+        let target_ids: Vec<ElementId> = self
+            .selection
+            .iter()
+            .filter_map(|id| {
+                let el = self.scene.get(*id)?;
+                if el.is_text() {
+                    Some(*id)
+                } else {
+                    self.scene.bound_label_of(*id)
+                }
+            })
+            .collect();
+        if target_ids.is_empty() {
+            cx.notify();
+            return;
+        }
+        self.history.record(&self.scene);
+        for tid in target_ids {
+            let cid = self.scene.get(tid).and_then(|e| e.container_id());
+            let cb = cid.and_then(|c| self.scene.get(c)).map(|c| c.bounds);
+            if let Some(el) = self.scene.get_mut(tid)
+                && let ElementKind::Text {
+                    text,
+                    font_size,
+                    font_family,
+                    wrap_width,
+                    min_height,
+                    text_align,
+                    ..
+                } = &mut el.kind
+            {
+                mutate(font_size, font_family, text_align);
+                let (mut w, h) = measure_text(
+                    text,
+                    *font_size,
+                    *wrap_width,
+                    *min_height,
+                    font_family,
+                    window,
+                );
+                if cid.is_none()
+                    && let Some(ww) = *wrap_width
+                {
+                    w = ww.max(w);
+                }
+                el.bounds.w = w.max(8.0);
+                el.bounds.h = h.max(8.0);
+                if let Some(cb) = cb {
+                    place_label(&mut el.bounds, cb, *text_align);
+                }
+            }
+        }
+        self.emit_change(cx);
+        cx.notify();
+    }
+
+    pub(super) fn begin_edit_note_card(
+        &mut self,
+        id: ElementId,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let initial = match self.scene.get(id).map(|e| &e.kind) {
+            Some(ElementKind::NoteCard { note, .. }) => note.clone().unwrap_or_default(),
+            _ => return,
+        };
+        let input = cx.new(|cx| {
+            let mut st = InputState::new(window, cx).placeholder("输入卡片备注…");
+            st.set_value(initial, window, cx);
+            st.focus(window, cx);
+            st
+        });
+        let sub = cx.subscribe_in(&input, window, |pane, _, ev: &InputEvent, window, cx| {
+            if matches!(ev, InputEvent::PressEnter { .. } | InputEvent::Blur) {
+                pane.commit_note_card_edit(true, window, cx);
+            }
+        });
+        self.note_card_editor = Some((id, input));
+        self.note_card_editor_sub = Some(sub);
+        cx.notify();
+    }
+
+    pub(super) fn commit_note_card_edit(
+        &mut self,
+        save: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some((id, input)) = self.note_card_editor.take() else {
+            return;
+        };
+        self.note_card_editor_sub = None;
+        if save {
+            let val = input.read(cx).value().trim().to_owned();
+            let next_note = (!val.is_empty()).then_some(val);
+            if let Some(el) = self.scene.get(id)
+                && let ElementKind::NoteCard { note, .. } = &el.kind
+                && *note != next_note
+            {
+                self.history.record(&self.scene);
+                if let Some(el) = self.scene.get_mut(id)
+                    && let ElementKind::NoteCard { note, .. } = &mut el.kind
+                {
+                    *note = next_note;
+                }
+                self.emit_change(cx);
+            }
+        }
+        self.focus_handle.focus(window, cx);
+        cx.notify();
+    }
+
+    pub(super) fn remove_element_with_label(&mut self, id: ElementId) {
+        let mut removed = vec![id];
+        if let Some(lid) = self.scene.bound_label_of(id) {
+            removed.push(lid);
+        }
+        for rid in &removed {
+            self.scene.remove(*rid);
+        }
+        self.scene.clear_bindings_to(&removed);
+        self.selection.retain(|sid| !removed.contains(sid));
+    }
+
+    pub(super) fn delete_selection(&mut self, cx: &mut Context<Self>) {
+        if self.selection.is_empty() {
+            return;
+        }
+        self.history.record(&self.scene);
+        let ids = std::mem::take(&mut self.selection);
+        for id in ids {
+            self.remove_element_with_label(id);
+        }
+        self.emit_change(cx);
+        cx.notify();
+    }
+
+    pub(super) fn select_all(&mut self, cx: &mut Context<Self>) {
+        self.selection = self
+            .scene
+            .elements
+            .iter()
+            .filter(|e| e.container_id().is_none())
+            .map(|e| e.id)
+            .collect();
+        cx.notify();
+    }
+
+    pub(super) fn copy_selection(&mut self, cx: &mut Context<Self>) {
+        let mut copied = Vec::new();
+        for id in &self.selection {
+            if let Some(el) = self.scene.get(*id) {
+                copied.push(el.clone());
+                if let Some(lid) = self.scene.bound_label_of(*id)
+                    && let Some(label) = self.scene.get(lid)
+                {
+                    copied.push(label.clone());
+                }
+            }
+        }
+        if !copied.is_empty() {
+            self.clipboard_elements = copied;
+            cx.notify();
+        }
+    }
+
+    pub(super) fn duplicate_selection(&mut self, cx: &mut Context<Self>) {
+        self.copy_selection(cx);
+        self.paste_copied_elements(cx);
+    }
+
+    fn paste_copied_elements(&mut self, cx: &mut Context<Self>) {
+        if self.clipboard_elements.is_empty() {
+            return;
+        }
+        self.history.record(&self.scene);
+        let mut id_map = HashMap::new();
+        for el in &self.clipboard_elements {
+            id_map.insert(el.id, uuid::Uuid::new_v4());
+        }
+        let mut new_selection = Vec::new();
+        for orig in &self.clipboard_elements {
+            let mut cloned = orig.clone();
+            cloned.id = id_map[&orig.id];
+            cloned.seed = folio_canvas::scene::new_seed();
+            cloned.translate(24.0, 24.0);
+            if let ElementKind::Text {
+                container_id: Some(cid),
+                ..
+            } = &mut cloned.kind
+            {
+                if let Some(&new_cid) = id_map.get(cid) {
+                    *cid = new_cid;
+                } else {
+                    cloned.kind = match cloned.kind {
+                        ElementKind::Text {
+                            text,
+                            font_size,
+                            font_family,
+                            wrap_width,
+                            min_height,
+                            text_align,
+                            anchor,
+                            ..
+                        } => ElementKind::Text {
+                            text,
+                            font_size,
+                            font_family,
+                            wrap_width,
+                            min_height,
+                            container_id: None,
+                            text_align,
+                            anchor,
+                        },
+                        other => other,
+                    };
+                }
+            }
+            let is_label = cloned.container_id().is_some();
+            let id = self.scene.add(cloned);
+            if !is_label {
+                new_selection.push(id);
+            }
+        }
+        self.selection = new_selection;
+        self.emit_change(cx);
+        cx.notify();
+    }
+
+    pub(super) fn undo(&mut self, cx: &mut Context<Self>) {
+        if self.history.undo(&mut self.scene) {
+            self.selection.retain(|id| self.scene.get(*id).is_some());
+            self.emit_change(cx);
+            cx.notify();
+        }
+    }
+
+    pub(super) fn redo(&mut self, cx: &mut Context<Self>) {
+        if self.history.redo(&mut self.scene) {
+            self.selection.retain(|id| self.scene.get(*id).is_some());
+            self.emit_change(cx);
+            cx.notify();
+        }
+    }
+
+    pub(super) fn move_selection_to_front(&mut self, cx: &mut Context<Self>) {
+        self.history.record(&self.scene);
+        self.scene.move_to_front(&self.selection);
+        self.emit_change(cx);
+        cx.notify();
+    }
+
+    pub(super) fn send_selection_to_back(&mut self, cx: &mut Context<Self>) {
+        self.history.record(&self.scene);
+        self.scene.send_to_back(&self.selection);
+        self.emit_change(cx);
+        cx.notify();
+    }
+
+    pub(super) fn bring_selection_forward(&mut self, cx: &mut Context<Self>) {
+        self.history.record(&self.scene);
+        self.scene.bring_forward(&self.selection);
+        self.emit_change(cx);
+        cx.notify();
+    }
+
+    pub(super) fn send_selection_backward(&mut self, cx: &mut Context<Self>) {
+        self.history.record(&self.scene);
+        self.scene.send_backward(&self.selection);
+        self.emit_change(cx);
+        cx.notify();
+    }
+
+    pub(super) fn fit_view(&mut self, cx: &mut Context<Self>) {
+        let vp = self.viewport_bounds.get();
+        if let Some(bounds) = self.scene.content_bounds() {
+            self.camera.zoom_to_fit(bounds, vp.size);
+        } else {
+            self.camera = Camera::default();
+        }
+        cx.notify();
+    }
+
+    pub(super) fn reset_zoom_100(&mut self, cx: &mut Context<Self>) {
+        let vp = self.viewport_bounds.get();
+        self.camera.reset_zoom_100(vp.size);
+        cx.notify();
+    }
+
+    pub(super) fn zoom_step(&mut self, factor: f64, cx: &mut Context<Self>) {
+        let vp = self.viewport_bounds.get();
+        self.camera.zoom_at(factor, vp.center(), vp.origin);
+        cx.notify();
+    }
+
+    pub(super) fn emit_change(&mut self, cx: &mut Context<Self>) {
+        let json = self.to_json_pretty();
+        self.last_synced_json = json.clone();
+        cx.emit(CanvasEvent::Change(json));
+    }
+
+    fn render_context_menu(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let (pos, world) = self.context_menu?;
+        let palette = active_palette();
+        let has_sel = !self.selection.is_empty();
+        let hover_bg = gpui_kit::rgb(palette.hover);
+        let text_col = gpui_kit::rgb(palette.text);
+        let danger_col = gpui_kit::rgb(0xe03131);
+
+        let item = |id: &'static str, label: &'static str, danger: bool| {
+            div()
+                .id(id)
+                .px(SPACING.inset)
+                .py(SPACING.inline_tight)
+                .rounded(RADIUS.chip)
+                .cursor_pointer()
+                .text_size(px(12.5))
+                .text_color(if danger { danger_col } else { text_col })
+                .hover(move |s| s.bg(hover_bg))
+                .child(label)
+        };
+
+        let menu = div()
+            .id("canvas-context-menu")
+            .absolute()
+            .left(pos.x)
+            .top(pos.y)
+            .min_w(px(156.))
+            .p(SPACING.inline_tight)
+            .rounded(RADIUS.card)
+            .bg(palette.elevated_surface())
+            .border_1()
+            .border_color(palette.card_border())
+            .shadow(palette.modal_shadow())
+            .flex()
+            .flex_col()
+            .gap(px(2.))
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .when(has_sel, |m| {
+                m.child(item("ctx-dup", "创建副本 (Ctrl+D)", false).on_click(cx.listener(
+                    |pane, _, _, cx| {
+                        pane.context_menu = None;
+                        pane.duplicate_selection(cx);
+                    },
+                )))
+                .child(item("ctx-front", "置于顶层", false).on_click(cx.listener(
+                    |pane, _, _, cx| {
+                        pane.context_menu = None;
+                        pane.move_selection_to_front(cx);
+                    },
+                )))
+                .child(item("ctx-back", "置于底层", false).on_click(cx.listener(
+                    |pane, _, _, cx| {
+                        pane.context_menu = None;
+                        pane.send_selection_to_back(cx);
+                    },
+                )))
+                .child(item("ctx-del", "删除 (Delete)", true).on_click(cx.listener(
+                    |pane, _, _, cx| {
+                        pane.context_menu = None;
+                        pane.delete_selection(cx);
+                    },
+                )))
+                .child(div().w_full().h(px(1.)).my(px(2.)).bg(palette.divider()))
+            })
+            .child(item("ctx-note", "在此处引用笔记…", false).on_click(cx.listener(
+                move |pane, _, _, cx| {
+                    pane.context_menu = None;
+                    cx.emit(CanvasEvent::RequestNotePicker {
+                        world_pos: (world.x as f32, world.y as f32),
+                    });
+                    cx.notify();
+                },
+            )))
+            .child(item("ctx-img", "插入本地图片…", false).on_click(cx.listener(
+                |pane, _, window, cx| {
+                    pane.context_menu = None;
+                    pane.insert_image_dialog(window, cx);
+                },
+            )))
+            .child(item("ctx-fit", "适应全部内容 (Ctrl+0)", false).on_click(cx.listener(
+                |pane, _, _, cx| {
+                    pane.context_menu = None;
+                    pane.fit_view(cx);
+                },
+            )));
+
+        Some(menu.into_any_element())
+    }
+}
+
+impl Render for CanvasPane {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        // Measure freshly-loaded texts that lacked initial dimensions.
+        if !self.pending_measure.is_empty() {
+            let pending = std::mem::take(&mut self.pending_measure);
+            for id in pending {
+                let info = self.scene.get(id).and_then(|el| match &el.kind {
+                    ElementKind::Text {
+                        text,
+                        font_size,
+                        font_family,
+                        wrap_width,
+                        min_height,
+                        container_id,
+                        text_align,
+                        ..
+                    } => Some((
+                        text.clone(),
+                        *font_size,
+                        font_family.clone(),
+                        *wrap_width,
+                        *min_height,
+                        *container_id,
+                        *text_align,
+                    )),
+                    _ => None,
+                });
+                if let Some((text, font_size, font_family, wrap_width, min_height, cid, align)) =
+                    info
+                {
+                    let (mut w, h) =
+                        measure_text(&text, font_size, wrap_width, min_height, &font_family, window);
+                    if cid.is_none()
+                        && let Some(ww) = wrap_width
+                    {
+                        w = ww.max(w);
+                    }
+                    let cb = cid.and_then(|c| self.scene.get(c)).map(|c| c.bounds);
+                    if let Some(el) = self.scene.get_mut(id) {
+                        el.bounds.w = w.max(8.0);
+                        el.bounds.h = h.max(8.0);
+                        if let Some(cb) = cb {
+                            place_label(&mut el.bounds, cb, align);
+                        }
+                    }
+                }
+            }
+        }
+
+        let palette = active_palette();
+        let this = cx.entity();
+        let focus = self.focus_handle.clone();
+        let is_editing = self.editing.is_some();
+        let cursor = self.cursor_style();
+        let viewport_now = self.viewport_bounds.get();
+
+        // Fulfill deferred initial fit or backlink node focus once viewport has real size.
+        if f32::from(viewport_now.size.width) > 10.0 && f32::from(viewport_now.size.height) > 10.0 {
+            if let Some(fid) = self.pending_focus_id.take()
+                && let Some(el) = self.scene.get(fid)
+            {
+                self.camera.focus_bounds(el.bounds, viewport_now.size);
+                self.needs_initial_fit = false;
+            } else if self.needs_initial_fit {
+                self.needs_initial_fit = false;
+                if let Some(bounds) = self.scene.content_bounds() {
+                    self.camera.zoom_to_fit(bounds, viewport_now.size);
+                }
+            }
+        }
+
+        let bounds_cell = self.viewport_bounds.clone();
+        let paint_this = this.clone();
+        let paint_focus = focus.clone();
+
+        let board_canvas = canvas(
+            move |bounds, window, cx| {
+                bounds_cell.set(bounds);
+                paint_this.read(cx).build_paint(bounds, window)
+            },
+            move |_bounds, paint: BoardPaint, window, cx| {
+                window.paint_quad(paint.background);
+                for q in paint.grid {
+                    window.paint_quad(q);
+                }
+                for item in &paint.images {
+                    let _ = window.paint_image(
+                        item.bounds,
+                        item.bounds,
+                        gpui::Corners::all(px(0.0)),
+                        item.image.clone(),
+                        0,
+                        false,
+                    );
+                }
+                for op in paint.paths {
+                    match op {
+                        PaintOp::Path(rp) => window.paint_path(rp.path, rp.color),
+                        PaintOp::Wash(wash) => match wash.image {
+                            Some((b, image)) => {
+                                let _ = window.paint_image(
+                                    b,
+                                    b,
+                                    gpui::Corners::all(px(0.0)),
+                                    image.image.clone(),
+                                    0,
+                                    false,
+                                );
+                            }
+                            None => {
+                                for rp in wash.fallback {
+                                    window.paint_path(rp.path, rp.color);
+                                }
+                            }
+                        },
+                    }
+                }
+                for img in paint.wash_stale {
+                    let _ = window.drop_image(img);
+                }
+                for item in &paint.texts {
+                    paint_text_item(item, window, cx);
+                }
+                if let Some(ed) = &paint.editing {
+                    if let Some(q) = &ed.frame_quad {
+                        window.paint_quad(q.clone());
+                    }
+                    for q in &ed.selection_quads {
+                        window.paint_quad(q.clone());
+                    }
+                    paint_text_item(&ed.item, window, cx);
+                    for q in &ed.marked_quads {
+                        window.paint_quad(q.clone());
+                    }
+                    if let Some(q) = &ed.caret_quad {
+                        window.paint_quad(q.clone());
+                    }
+                }
+                if let Some(halo) = paint.snap_halo {
+                    window.paint_quad(halo);
+                }
+                if let Some(sel) = paint.selection_outline {
+                    window.paint_quad(sel);
+                }
+                for h in paint.handles {
+                    window.paint_quad(h);
+                }
+                if let Some(m) = paint.marquee {
+                    window.paint_quad(m);
+                }
+                if is_editing {
+                    window.handle_input(
+                        &paint_focus,
+                        gpui::ElementInputHandler::new(_bounds, this.clone()),
+                        cx,
+                    );
+                }
+            },
+        )
+        .size_full();
+
+        let note_cards = self.render_note_cards(viewport_now, cx);
+        let top_tools = self.render_top_tool_capsule(cx);
+        let style_panel = self.render_style_panel(cx);
+        let zoom_capsule = self.render_zoom_capsule(cx);
+        let context_menu = self.render_context_menu(cx);
+        let excerpt_preview = self.render_excerpt_preview_popover(window, cx);
+        let parse_error = self.parse_error.clone();
+
+        div()
+            .id("folio-canvas-root")
+            .relative()
+            .size_full()
+            .min_w_0()
+            .min_h_0()
+            .overflow_hidden()
+            .bg(palette.island_canvas())
+            .cursor(cursor)
+            .key_context(if is_editing || self.note_card_editor.is_some() {
+                "FolioCanvasEditing"
+            } else {
+                "FolioCanvas"
+            })
+            .track_focus(&self.focus_handle)
+            .on_action(cx.listener(|pane, _: &CanvasUndo, _, cx| {
+                if pane.editing.is_some() || pane.note_card_editor.is_some() {
+                    cx.propagate();
+                    return;
+                }
+                pane.undo(cx);
+            }))
+            .on_action(cx.listener(|pane, _: &CanvasRedo, _, cx| {
+                if pane.editing.is_some() || pane.note_card_editor.is_some() {
+                    cx.propagate();
+                    return;
+                }
+                pane.redo(cx);
+            }))
+            .on_action(cx.listener(|pane, _: &CanvasDelete, _, cx| {
+                if pane.editing.is_some() || pane.note_card_editor.is_some() {
+                    cx.propagate();
+                    return;
+                }
+                pane.delete_selection(cx);
+            }))
+            .on_action(cx.listener(|pane, _: &CanvasSelectAll, _, cx| {
+                if pane.editing.is_some() || pane.note_card_editor.is_some() {
+                    cx.propagate();
+                    return;
+                }
+                pane.select_all(cx);
+            }))
+            .on_action(cx.listener(|pane, _: &CanvasCopy, _, cx| {
+                if pane.editing.is_some() || pane.note_card_editor.is_some() {
+                    cx.propagate();
+                    return;
+                }
+                pane.copy_selection(cx);
+            }))
+            .on_action(cx.listener(|pane, _: &CanvasPaste, window, cx| {
+                if pane.editing.is_some() || pane.note_card_editor.is_some() {
+                    cx.propagate();
+                    return;
+                }
+                pane.paste_clipboard(window, cx);
+            }))
+            .on_action(cx.listener(|pane, _: &CanvasDuplicate, _, cx| {
+                if pane.editing.is_some() || pane.note_card_editor.is_some() {
+                    cx.propagate();
+                    return;
+                }
+                pane.duplicate_selection(cx);
+            }))
+            .on_action(cx.listener(|pane, _: &CanvasFitView, _, cx| {
+                pane.fit_view(cx);
+            }))
+            .on_action(cx.listener(|pane, _: &CanvasZoomIn, _, cx| {
+                pane.zoom_step(1.15, cx);
+            }))
+            .on_action(cx.listener(|pane, _: &CanvasZoomOut, _, cx| {
+                pane.zoom_step(1.0 / 1.15, cx);
+            }))
+            .on_action(cx.listener(|pane, _: &CanvasEscape, window, cx| {
+                if pane.note_card_editor.is_some() {
+                    pane.commit_note_card_edit(true, window, cx);
+                } else if pane.editing.is_some() {
+                    pane.commit_text_edit(window, cx);
+                } else if pane.context_menu.is_some() {
+                    pane.context_menu = None;
+                    cx.notify();
+                } else if pane.excerpt_preview.is_some() {
+                    pane.dismiss_excerpt_preview(cx);
+                } else if !pane.selection.is_empty() {
+                    pane.selection.clear();
+                    cx.notify();
+                } else if pane.tool != ActiveTool::Select {
+                    pane.set_tool(ActiveTool::Select, window, cx);
+                } else {
+                    cx.propagate();
+                }
+            }))
+            .on_key_down(cx.listener(|pane, event: &gpui::KeyDownEvent, window, cx| {
+                pane.handle_key_down(event, window, cx);
+            }))
+            .on_key_up(cx.listener(|pane, event: &gpui::KeyUpEvent, window, cx| {
+                pane.handle_key_up(event, window, cx);
+            }))
+            .on_scroll(cx.listener(|pane, event: &gpui::ScrollEvent, _, cx| {
+                pane.handle_scroll(event, cx);
+            }))
+            .drag_over::<CanvasExcerptDrag>(move |style, _, _, _| {
+                style.border_2().border_color(gpui_kit::rgb(palette.accent))
+            })
+            .on_drop(cx.listener(|pane, drag: &CanvasExcerptDrag, window, cx| {
+                let vp = pane.viewport_bounds.get();
+                let wp = pane.camera.screen_to_world(window.mouse_position(), vp.origin);
+                cx.emit(CanvasEvent::DropExcerpt {
+                    drag: drag.clone(),
+                    world_pos: (wp.x as f32, wp.y as f32),
+                });
+            }))
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|pane, event, window, cx| {
+                    pane.handle_mouse_down(MouseButton::Left, event, window, cx);
+                }),
+            )
+            .on_mouse_down(
+                MouseButton::Middle,
+                cx.listener(|pane, event, window, cx| {
+                    pane.handle_mouse_down(MouseButton::Middle, event, window, cx);
+                }),
+            )
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(|pane, event, window, cx| {
+                    pane.handle_mouse_down(MouseButton::Right, event, window, cx);
+                }),
+            )
+            .on_mouse_move(cx.listener(|pane, event, window, cx| {
+                pane.handle_mouse_move(event, window, cx);
+            }))
+            .on_mouse_up(
+                MouseButton::Left,
+                cx.listener(|pane, event, window, cx| {
+                    pane.handle_mouse_up(MouseButton::Left, event, window, cx);
+                }),
+            )
+            .on_mouse_up(
+                MouseButton::Middle,
+                cx.listener(|pane, event, window, cx| {
+                    pane.handle_mouse_up(MouseButton::Middle, event, window, cx);
+                }),
+            )
+            .on_mouse_up(
+                MouseButton::Right,
+                cx.listener(|pane, event, window, cx| {
+                    pane.handle_mouse_up(MouseButton::Right, event, window, cx);
+                }),
+            )
+            .on_mouse_up_out(
+                MouseButton::Left,
+                cx.listener(|pane, event, window, cx| {
+                    pane.handle_mouse_up(MouseButton::Left, event, window, cx);
+                }),
+            )
+            .on_mouse_up_out(
+                MouseButton::Middle,
+                cx.listener(|pane, event, window, cx| {
+                    pane.handle_mouse_up(MouseButton::Middle, event, window, cx);
+                }),
+            )
+            .on_mouse_up_out(
+                MouseButton::Right,
+                cx.listener(|pane, event, window, cx| {
+                    pane.handle_mouse_up(MouseButton::Right, event, window, cx);
+                }),
+            )
+            // Layer 1: Vector/raster/text canvas
+            .child(board_canvas)
+            // Layer 2: Folio NoteCard elements
+            .children(note_cards)
+            // Layer 3: Top-center floating tool capsule
+            .child(top_tools)
+            // Layer 4: Left contextual style panel
+            .when_some(style_panel, |root, panel| root.child(panel))
+            // Layer 5: Bottom-right standard viewport zoom capsule
+            .child(zoom_capsule)
+            // Layer 6: Context menu & hover excerpt preview
+            .when_some(context_menu, |root, menu| root.child(menu))
+            .when_some(excerpt_preview, |root, pop| root.child(pop))
+            // Parse error banner
+            .when_some(parse_error, |root, err| {
+                root.child(
+                    div()
+                        .absolute()
+                        .left(SPACING.inset)
+                        .bottom(SPACING.inset)
+                        .max_w(px(420.))
+                        .px(SPACING.inset)
+                        .py(SPACING.stack_tight)
+                        .rounded(RADIUS.card)
+                        .bg(palette.elevated_surface())
+                        .border_1()
+                        .border_color(gpui_kit::rgb(0xe03131))
+                        .shadow_md()
+                        .text_xs()
+                        .text_color(gpui_kit::rgb(0xe03131))
+                        .child(err),
+                )
+            })
+    }
+}
+
+fn unique_image_destination(target_dir: &Path, source: &Path) -> PathBuf {
+    let stem = source
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .filter(|s| !s.is_empty())
+        .unwrap_or("image");
+    let ext = source.extension().and_then(|s| s.to_str()).unwrap_or("png");
+    let first = target_dir.join(format!("{stem}.{ext}"));
+    if !first.exists() {
+        return first;
+    }
+    for n in 2..10_000 {
+        let candidate = target_dir.join(format!("{stem}-{n}.{ext}"));
+        if !candidate.exists() {
+            return candidate;
+        }
+    }
+    target_dir.join(format!("{stem}-{}.{ext}", uuid::Uuid::new_v4()))
+}
