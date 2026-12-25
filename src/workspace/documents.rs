@@ -276,6 +276,7 @@ pub(super) struct Documents {
     base_changed: BTreeSet<String>,
     active_canvas_backlinks: Vec<crate::canvas::CanvasBacklink>,
     active_markdown_backlinks: Vec<crate::markdown::links::MarkdownBacklink>,
+    markdown_backlink_task: Option<gpui_kit::Task<()>>,
     pending_canvas_insert: Option<PendingCanvasInsert>,
     canvas_picker_open: bool,
     canvas_picker_presence: crate::ui::MotionPresence,

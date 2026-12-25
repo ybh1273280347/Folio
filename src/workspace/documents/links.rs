@@ -70,14 +70,38 @@ impl Workspace {
     }
 
     pub(in crate::workspace) fn refresh_active_markdown_backlinks(&mut self, cx: &mut Context<Self>) {
+        self.documents.markdown_backlink_task = None;
+        self.documents.active_markdown_backlinks.clear();
         if self.documents.active.is_empty() {
-            self.documents.active_markdown_backlinks.clear();
             return;
         }
         let Some(db_path) = self.metadata_db_path() else {
-            self.documents.active_markdown_backlinks.clear();
             return;
         };
+        if self.projects.directory().is_some() {
+            let active = self.documents.active.clone();
+            // Restoring tabs can request several refreshes in one frame. Only
+            // start the query for the tab that survives session restoration.
+            self.documents.markdown_backlink_task = Some(cx.spawn(async move |this, cx| {
+                let result = cx.background_executor().spawn(async move {
+                    md_links::backlinks_for(&db_path, &active)
+                }).await;
+                let _ = this.update(cx, |app, cx| {
+                    match result {
+                        Ok(mut links) if !links.is_empty() => {
+                            let sources: std::collections::HashSet<_> = app.tree.files().iter()
+                                .map(|f| f.path.as_str()).collect();
+                            links.retain(|link| sources.contains(link.source_path.as_str()));
+                            app.documents.active_markdown_backlinks = links;
+                        }
+                        Ok(_) => {}
+                        Err(error) => app.report(error, cx),
+                    }
+                    cx.notify();
+                });
+            }));
+            return;
+        }
         let mut source_exists = BTreeMap::new();
         let links = match md_links::backlinks_for(&db_path, &self.documents.active) {
             Ok(links) => links,
@@ -246,8 +270,10 @@ impl Workspace {
             Err(error) => self.report(error, cx),
         }
         for file in self.tree.files() {
+            // During initial indexing, inbound sources may not be in SQLite yet.
             if file.kind == FileKind::Markdown
-                && md_links::reverse_remap_rel_path(&file.path, moves, is_folder).is_some()
+                && (self.projects.link_task.is_some()
+                    || md_links::reverse_remap_rel_path(&file.path, moves, is_folder).is_some())
             {
                 candidates.insert(file.path.clone());
             }

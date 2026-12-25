@@ -15,6 +15,7 @@ use gpui_kit::{
 use std::{collections::BTreeMap, io, path::{Path, PathBuf}};
 use super::documents::DocumentWatch;
 use crate::model::{ProjectConfig, WorkspaceSession};
+use crate::markdown::links;
 
 pub(super) fn project_monogram(name: &str) -> String {
     let trimmed = name.trim();
@@ -121,9 +122,47 @@ pub(super) struct Projects {
     config: ProjectConfig,
     workspace_sessions: BTreeMap<String, WorkspaceSession>,
     active_session: Option<String>,
+    switch_task: Option<Task<()>>,
+    pub(super) link_task: Option<Task<()>>,
+    awaiting_drafts: Option<PreparedProject>,
+}
+
+struct PreparedProject {
+    project: Project,
+    watcher: DocumentWatch,
+    files: Vec<ProjectFile>,
+    folders: Vec<String>,
+    stamps: BTreeMap<String, Option<(i64, i64)>>,
+}
+
+impl PreparedProject {
+    fn load(project: Project) -> io::Result<Self> {
+        let root = project.root_path();
+        if project.id == "__folio_default" {
+            std::fs::create_dir_all(&root)?;
+        }
+        // Start watching before enumeration so changes during indexing are queued.
+        let watcher = DocumentWatch::new(Some(&root))?;
+        let mut stamps = BTreeMap::new();
+        let (files, folders) = files::list_project_with(&root, |file, entry| {
+            if file.kind == FileKind::Markdown {
+                // Windows already supplies size and mtime in the directory entry.
+                stamps.insert(file.path.clone(), entry.metadata().ok().map(links::metadata_stamp));
+            }
+        })?;
+        Ok(Self { project, watcher, files, folders, stamps })
+    }
 }
 
 impl Projects {
+    fn project_by_id(&self, id: &str) -> Option<&Project> {
+        if id == "__folio_default" {
+            Some(&self.default_workspace)
+        } else {
+            self.registered().iter().find(|project| project.id == id)
+        }
+    }
+
     pub(super) fn load() -> (Self, WorkspaceLocation) {
         let config = storage::load_projects().expect(crate::i18n::workspace::ERR_LOAD_PROJECTS.get());
         let mut workspace_sessions =
@@ -156,7 +195,10 @@ impl Projects {
             main_file: String::new(),
             engine: Engine::Xelatex,
         };
-        (Self { default_workspace, saved_projects: config.projects.clone(), config, workspace_sessions, active_session: None }, initial_location)
+        (Self {
+            default_workspace, saved_projects: config.projects.clone(), config, workspace_sessions,
+            active_session: None, switch_task: None, link_task: None, awaiting_drafts: None,
+        }, initial_location)
     }
 
     pub(super) fn directory(&self) -> Option<&Project> {
@@ -350,8 +392,10 @@ impl Workspace {
         if self.build.is_busy() {
             return Err(io::Error::other(crate::i18n::workspace::ERR_WAIT_BUILD_SWITCH_WORKSPACE.get()));
         }
+        self.projects.switch_task = None;
         self.remember_session()?;
         let watcher = DocumentWatch::new(None)?;
+        self.projects.link_task = None;
         self.trash.dismiss();
         self.tags.reset();
         self.tool_requests.clear_tag_proposals();
@@ -405,20 +449,18 @@ impl Workspace {
         if self.build.is_busy() {
             return Err(io::Error::other(crate::i18n::workspace::ERR_WAIT_BUILD_SWITCH_WORKSPACE.get()));
         }
+        self.projects.switch_task = None;
+        let project = self.projects.project_by_id(id).expect("selected project exists").clone();
+        self.activate_project(PreparedProject::load(project)?, window, cx)
+    }
+
+    fn activate_project(
+        &mut self, prepared: PreparedProject, window: &mut Window, cx: &mut Context<Self>,
+    ) -> io::Result<()> {
         self.remember_session()?;
+        let PreparedProject { project, watcher, files, folders, stamps } = prepared;
+        let id = project.id.as_str();
         let default_space = id == "__folio_default";
-        let project = if default_space {
-            std::fs::create_dir_all(self.projects.default_workspace.root_path())?;
-            self.projects.default_workspace.clone()
-        } else {
-            self.projects.config.projects.iter().find(|project| project.id == id)
-                .expect("selected project exists").clone()
-        };
-        let root = project.root_path();
-        // Keep the active project's documents and watcher usable until the new root
-        // has a working watcher and a complete directory listing.
-        let watcher = DocumentWatch::new(Some(&root))?;
-        let (files, folders) = files::list_project(&root)?;
         let previous_pdf = storage::data_directory()?
             .join("builds")
             .join(&project.id)
@@ -438,6 +480,7 @@ impl Workspace {
         }
         self.documents.replace_watch(watcher);
         self.tree.replace_listing(files, folders);
+        self.projects.link_task = None;
         self.refresh_tags(cx);
         self.notice = None;
         self.build.reset_workspace(window, cx);
@@ -474,9 +517,27 @@ impl Workspace {
             }
         }
         self.documents.restore_active_tab(&session.active);
+        self.refresh_active_markdown_backlinks(cx);
+        let root = project.root_path();
+        let index = cx.background_spawn(async move {
+            links::sync_project_markdown_stamps(&storage::project_metadata_path(&root), &root, &stamps)
+        });
+        self.projects.link_task = Some(cx.spawn(async move |this, cx| {
+            let result = index.await;
+            let _ = this.update(cx, |app, cx| {
+                app.projects.link_task = None;
+                match result {
+                    Ok(false) => return,
+                    Ok(true) => {}
+                    Err(error) => app.report(error, cx),
+                }
+                app.refresh_active_markdown_backlinks(cx);
+                app.mark_graph_dirty(cx);
+                cx.notify();
+            });
+        }));
         self.projects.save()?;
         self.remember_session()?;
-        self.sync_project_markdown_links(cx);
         self.refresh_active_canvas_backlinks();
         self.reset_rag_sync_on_project_switch(cx);
         self.reset_graph_after_project_switch(cx);
@@ -485,32 +546,47 @@ impl Workspace {
         Ok(())
     }
     pub(super) fn switch_project(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
-        let retry_id = id.to_owned();
-        if self.build.is_busy()
-            || !self.confirm_drafts(cx, move |app, window, cx| {
-                app.switch_project(&retry_id, window, cx)
-            })
-        {
+        // Dropping the previous GPUI task cancels its foreground continuation.
+        self.projects.switch_task = None;
+        if self.build.is_busy() || self.projects.active_session.as_deref() == Some(id) {
             return;
         }
-        if let Err(error) = self.select_project(id, window, cx) {
+        let project = self.projects.project_by_id(id).expect("selected project exists").clone();
+        let load = cx.background_spawn(async move { PreparedProject::load(project) });
+        self.projects.switch_task = Some(cx.spawn_in(window, async move |this, cx| {
+            let result = load.await;
+            let _ = this.update_in(cx, |app, window, cx| {
+                if app.dialogs.is_open() || app.build.is_busy() {
+                    return;
+                }
+                match result {
+                    Ok(prepared) => {
+                        app.projects.awaiting_drafts = Some(prepared);
+                        app.finish_project_switch(window, cx);
+                    }
+                    Err(error) => app.report(error, cx),
+                }
+            });
+        }));
+    }
+
+    fn finish_project_switch(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // The old space remains editable throughout the scan. Confirm its latest drafts.
+        let confirmed = self.confirm_drafts(cx, Self::finish_project_switch);
+        if self.dialogs.is_open() {
+            return;
+        }
+        let prepared = self.projects.awaiting_drafts.take().expect("switch preflight completed");
+        if confirmed && !self.build.is_busy()
+            && self.projects.project_by_id(&prepared.project.id) == Some(&prepared.project)
+            && let Err(error) = self.activate_project(prepared, window, cx)
+        {
             self.report(error, cx);
         }
     }
+
     pub(super) fn switch_to_default(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.projects.is_default() {
-            return;
-        }
-        if self.build.is_busy()
-            || !self.confirm_drafts(cx, |app, window, cx| {
-                app.switch_to_default(window, cx)
-            })
-        {
-            return;
-        }
-        if let Err(error) = self.select_project("__folio_default", window, cx) {
-            self.report(error, cx);
-        }
+        self.switch_project("__folio_default", window, cx);
     }
     pub(super) fn add_folder(&mut self, folder: &Path, window: &mut Window, cx: &mut Context<Self>) {
         let previous_id = self.projects.config.active_id.clone();
@@ -754,6 +830,7 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.projects.switch_task = None;
         self.trash.dismiss();
         if self.projects.directory().is_none() {
             cx.notify();
@@ -1456,6 +1533,36 @@ mod tests {
     use crate::model::{Engine, Project, ProjectConfig};
     use std::collections::BTreeMap;
 
+    #[test]
+    #[ignore = "manual space switch I/O benchmark"]
+    fn space_switch_io_bench() {
+        use std::time::Instant;
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+        (0..100).for_each(|i| {
+            let folder = root.join(i.to_string());
+            std::fs::create_dir(&folder).unwrap();
+            (0..100).for_each(|j| {
+                std::fs::write(folder.join(format!("{j}.md")), "# Note\n[home](../0/0.md)").unwrap();
+            });
+        });
+        let measure = || {
+            let mut project = sample_project("bench");
+            project.folder = root.to_string_lossy().into_owned();
+            let start = Instant::now();
+            let prepared = super::PreparedProject::load(project).unwrap();
+            let listed = start.elapsed();
+            super::links::sync_project_markdown_stamps(
+                &crate::storage::project_metadata_path(root), root, &prepared.stamps,
+            ).unwrap();
+            eprintln!("listing={listed:?} total={:?}", start.elapsed());
+        };
+        measure();
+        measure();
+        measure();
+        measure();
+    }
+
     fn sample_project(id: &str) -> Project {
         Project {
             id: id.to_owned(),
@@ -1478,6 +1585,9 @@ mod tests {
             },
             workspace_sessions: BTreeMap::new(),
             active_session: None,
+            switch_task: None,
+            link_task: None,
+            awaiting_drafts: None,
         }
     }
 

@@ -786,14 +786,17 @@ fn open_links_db(db_path: &Path, create: bool) -> Result<Option<Connection>, Str
 }
 
 fn file_stamp(full_path: &Path) -> Option<(i64, i64)> {
-    let meta = fs::metadata(full_path).ok()?;
+    fs::metadata(full_path).ok().map(metadata_stamp)
+}
+
+pub(crate) fn metadata_stamp(meta: fs::Metadata) -> (i64, i64) {
     let size = meta.len() as i64;
     let mtime_ns = meta
         .modified()
         .ok()
         .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
         .map_or(0, |d| d.as_nanos() as i64);
-    Some((mtime_ns, size))
+    (mtime_ns, size)
 }
 
 /// Syncs links for a single saved Markdown file.
@@ -822,14 +825,12 @@ fn write_source_links(
     links: &[ExtractedMarkdownLink],
     stamp: Option<(i64, i64)>,
 ) -> Result<(), String> {
-    tx.execute(
-        "DELETE FROM markdown_links WHERE source_path = ?1 AND trash_id = ''",
-        [source_path],
-    )
-    .map_err(|e| e.to_string())?;
+    tx.prepare_cached("DELETE FROM markdown_links WHERE source_path = ?1 AND trash_id = ''")
+        .and_then(|mut stmt| stmt.execute([source_path]))
+        .map_err(|e| e.to_string())?;
     if !links.is_empty() {
         let mut stmt = tx
-            .prepare(
+            .prepare_cached(
                 "INSERT INTO markdown_links (source_path, target_path, anchor, label, line, link_kind, trash_id)
                  VALUES (?1, ?2, ?3, ?4, ?5, ?6, '')",
             )
@@ -847,12 +848,12 @@ fn write_source_links(
         }
     }
     if let Some((mtime_ns, file_size)) = stamp {
-        tx.execute(
+        tx.prepare_cached(
             "INSERT INTO markdown_link_files (source_path, mtime_ns, file_size)
              VALUES (?1, ?2, ?3)
              ON CONFLICT(source_path) DO UPDATE SET mtime_ns = excluded.mtime_ns, file_size = excluded.file_size",
-            params![source_path, mtime_ns, file_size],
         )
+        .and_then(|mut stmt| stmt.execute(params![source_path, mtime_ns, file_size]))
         .map_err(|e| e.to_string())?;
     } else {
         tx.execute("DELETE FROM markdown_link_files WHERE source_path = ?1", [source_path])
@@ -867,11 +868,26 @@ pub fn sync_project_markdown_links(
     project_root: &Path,
     md_rel_paths: &[String],
 ) -> Result<(), String> {
-    if md_rel_paths.is_empty() && !db_path.exists() {
-        return Ok(());
+    let stamps = md_rel_paths.iter().map(|path| {
+        let rel = normalize_slash(path);
+        let stamp = file_stamp(&project_root.join(&rel));
+        (rel, stamp)
+    }).collect();
+    sync_project_markdown_stamps(db_path, project_root, &stamps).map(|_| ())
+}
+
+/// Returns whether the backlink view needs refreshing. A missing stamp still
+/// denotes a listed source, so a metadata error cannot prune its cached rows.
+pub(crate) fn sync_project_markdown_stamps(
+    db_path: &Path,
+    project_root: &Path,
+    stamps: &BTreeMap<String, Option<(i64, i64)>>,
+) -> Result<bool, String> {
+    if stamps.is_empty() && !db_path.exists() {
+        return Ok(false);
     }
-    let Some(mut conn) = open_links_db(db_path, !md_rel_paths.is_empty())? else {
-        return Ok(());
+    let Some(mut conn) = open_links_db(db_path, !stamps.is_empty())? else {
+        return Ok(false);
     };
     // Stamps from older extraction rules cannot validate the current derived rows.
     let version_matches = conn.query_row(
@@ -894,9 +910,8 @@ pub fn sync_project_markdown_links(
         rows.collect::<rusqlite::Result<_>>().map_err(|e| e.to_string())?
     };
 
-    let current_set: BTreeSet<String> = md_rel_paths.iter().map(|p| normalize_slash(p)).collect();
     let mut stale: BTreeSet<_> = cached.keys()
-        .filter(|path| !current_set.contains(*path)).cloned().collect();
+        .filter(|path| !stamps.contains_key(*path)).cloned().collect();
     if !version_matches {
         // Early releases could write unstamped draft rows. Remove missing sources too.
         let mut stmt = conn.prepare("SELECT DISTINCT source_path FROM markdown_links WHERE trash_id = ''")
@@ -905,7 +920,7 @@ pub fn sync_project_markdown_links(
             .map_err(|e| e.to_string())?;
         for source in sources {
             let source = source.map_err(|e| e.to_string())?;
-            if !current_set.contains(&source) {
+            if !stamps.contains_key(&source) {
                 stale.insert(source);
             }
         }
@@ -913,14 +928,14 @@ pub fn sync_project_markdown_links(
 
     let mut to_update = Vec::new();
     let mut read_error = None;
-    for rel in &current_set {
-        let full = project_root.join(rel);
-        let Some(stamp) = file_stamp(&full) else {
+    for (rel, &stamp) in stamps {
+        let Some(stamp) = stamp else {
             continue;
         };
         if version_matches && cached.get(rel) == Some(&stamp) {
             continue;
         }
+        let full = project_root.join(rel);
         match fs::read(&full) {
             Ok(bytes) => to_update.push((
                 rel,
@@ -935,32 +950,48 @@ pub fn sync_project_markdown_links(
     }
 
     if stale.is_empty() && to_update.is_empty() && version_matches {
-        return read_error.map_or(Ok(()), Err);
+        return read_error.map_or(Ok(false), Err);
     }
 
-    let tx = conn
-        .transaction_with_behavior(TransactionBehavior::Immediate)
-        .map_err(|e| e.to_string())?;
-    for rel in &stale {
-        tx.execute(
-            "DELETE FROM markdown_links WHERE source_path = ?1 AND trash_id = ''",
-            [rel],
-        )
-        .map_err(|e| e.to_string())?;
-        tx.execute("DELETE FROM markdown_link_files WHERE source_path = ?1", [rel])
+    // Bound time holding the shared metadata writer lock. A foreground save,
+    // move or trash operation may have superseded a parsed file in the meantime.
+    for batch in to_update.chunks(128) {
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(|e| e.to_string())?;
+        for (rel, links, stamp) in batch {
+            if file_stamp(&project_root.join(rel)) == Some(*stamp) {
+                write_source_links(&tx, rel, links, Some(*stamp))?;
+            }
+        }
+        tx.commit().map_err(|e| e.to_string())?;
     }
-    for (rel, links, stamp) in &to_update {
-        write_source_links(&tx, rel, links, Some(*stamp))?;
+    let stale = stale.into_iter().collect::<Vec<_>>();
+    for batch in stale.chunks(128) {
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(|e| e.to_string())?;
+        for rel in batch {
+            if project_root.join(rel).is_file() {
+                continue;
+            }
+            tx.execute(
+                "DELETE FROM markdown_links WHERE source_path = ?1 AND trash_id = ''",
+                [rel],
+            ).map_err(|e| e.to_string())?;
+            tx.execute("DELETE FROM markdown_link_files WHERE source_path = ?1", [rel])
+                .map_err(|e| e.to_string())?;
+        }
+        tx.commit().map_err(|e| e.to_string())?;
     }
     if !version_matches && read_error.is_none() {
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(|e| e.to_string())?;
         tx.execute("DELETE FROM markdown_link_index_version", [])
             .map_err(|e| e.to_string())?;
         tx.execute("INSERT INTO markdown_link_index_version (version) VALUES (?1)", [LINK_INDEX_VERSION])
             .map_err(|e| e.to_string())?;
+        tx.commit().map_err(|e| e.to_string())?;
     }
-    tx.commit().map_err(|e| e.to_string())?;
-    read_error.map_or(Ok(()), Err)
+    read_error.map_or(Ok(true), Err)
 }
 
 pub fn remove_markdown_links(db_path: &Path, source_path: &str) -> Result<(), String> {
@@ -1317,6 +1348,28 @@ External: [web](https://example.com/a.md), [mail](mailto:a@b.com), [local](#Over
         let links = extract_markdown_links("index.md", &updated);
         assert_eq!(links[0].target_path, "100%20#完成.md");
         assert_eq!(links[0].anchor.as_deref(), Some("100%25"));
+    }
+
+    #[test]
+    fn delayed_scan_preserves_a_newer_save_and_a_new_source() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+        let db = root.join("metadata.sqlite3");
+        let source = root.join("a.md");
+        fs::write(&source, "[old](old.md)").unwrap();
+        let scan = BTreeMap::from([("a.md".to_owned(), file_stamp(&source))]);
+        fs::write(&source, "[saved](saved.md)").unwrap();
+        sync_markdown_links(&db, "a.md", "[saved](saved.md)", &source).unwrap();
+        let new = root.join("b.md");
+        fs::write(&new, "[saved](saved.md)").unwrap();
+        sync_markdown_links(&db, "b.md", "[saved](saved.md)", &new).unwrap();
+        sync_project_markdown_stamps(&db, root, &scan).unwrap();
+        assert_eq!(backlinks_for(&db, "saved.md").unwrap().len(), 2);
+        let fresh = BTreeMap::from([
+            ("a.md".to_owned(), file_stamp(&source)),
+            ("b.md".to_owned(), file_stamp(&new)),
+        ]);
+        assert!(!sync_project_markdown_stamps(&db, root, &fresh).unwrap());
     }
 
     #[test]

@@ -294,20 +294,29 @@ pub fn validate_folder(folder: &Path) -> io::Result<PathBuf> {
 }
 
 pub fn list_files(root: &Path) -> io::Result<Vec<ProjectFile>> {
-    list_project_entries(root, None)
+    list_project_entries(root, None, &mut |_, _| {})
 }
 
 /// Lists supported files and all visible folders, including empty folders, from one walk.
 pub fn list_project(root: &Path) -> io::Result<(Vec<ProjectFile>, Vec<String>)> {
+    list_project_with(root, |_, _| {})
+}
+
+pub(crate) fn list_project_with(
+    root: &Path, mut on_file: impl FnMut(&ProjectFile, &fs::DirEntry),
+) -> io::Result<(Vec<ProjectFile>, Vec<String>)> {
     let mut folders = Vec::new();
-    let files = list_project_entries(root, Some(&mut folders))?;
+    let files = list_project_entries(root, Some(&mut folders), &mut on_file)?;
     folders.sort_by_cached_key(|path| (path.to_lowercase(), path.clone()));
     Ok((files, folders))
 }
 
-fn list_project_entries(root: &Path, mut folders: Option<&mut Vec<String>>) -> io::Result<Vec<ProjectFile>> {
+fn list_project_entries(
+    root: &Path, mut folders: Option<&mut Vec<String>>, on_file: &mut impl FnMut(&ProjectFile, &fs::DirEntry),
+) -> io::Result<Vec<ProjectFile>> {
     fn visit(
         root: &Path, current: &Path, files: &mut Vec<ProjectFile>, folders: &mut Option<&mut Vec<String>>,
+        on_file: &mut impl FnMut(&ProjectFile, &fs::DirEntry),
     ) -> io::Result<()> {
         for entry in fs::read_dir(current)? {
             let entry = entry?;
@@ -322,14 +331,16 @@ fn list_project_entries(root: &Path, mut folders: Option<&mut Vec<String>>) -> i
                 if let Some(folders) = folders.as_deref_mut() {
                     folders.push(project_entry_path(root, &path));
                 }
-                visit(root, &path, files, folders)?;
+                visit(root, &path, files, folders, on_file)?;
             } else if file_type.is_file() {
                 let entry_path = entry.path();
                 let Some(kind) = relevant_kind(&entry_path) else {
                     continue;
                 };
                 let path = project_entry_path(root, &entry_path);
-                files.push(ProjectFile { kind, path });
+                let file = ProjectFile { kind, path };
+                on_file(&file, &entry);
+                files.push(file);
             }
         }
         Ok(())
@@ -337,7 +348,7 @@ fn list_project_entries(root: &Path, mut folders: Option<&mut Vec<String>>) -> i
 
     let root = dunce::canonicalize(root)?;
     let mut files = Vec::new();
-    visit(&root, &root, &mut files, &mut folders)?;
+    visit(&root, &root, &mut files, &mut folders, on_file)?;
     files.sort_by_cached_key(|file| (file.path.to_lowercase(), file.path.clone()));
     Ok(files)
 }
