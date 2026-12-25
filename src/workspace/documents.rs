@@ -119,6 +119,11 @@ impl PaneKey {
     }
 }
 
+struct ReadingEditorSubs {
+    _input: Subscription,
+    _brackets: [Subscription; 2],
+}
+
 struct OpenDocument {
     path: PathBuf,
     buffer: DocumentBuffer,
@@ -127,12 +132,13 @@ struct OpenDocument {
     line_highlight_timer: Task<()>,
     last_edit: Instant,
     subscription: Subscription,
+    _bracket_highlight: [Subscription; 2],
 }
 
 impl OpenDocument {
     fn reload_editors(
         &self,
-        reading_editor: Option<&(Entity<EditorState>, Subscription)>,
+        reading_editor: Option<&(Entity<EditorState>, ReadingEditorSubs)>,
         window: &mut Window,
         cx: &mut App,
     ) {
@@ -265,7 +271,7 @@ pub(super) struct Documents {
     reading_pane_initial_widths: BTreeMap<String, f32>,
     focused_markdown: Option<String>,
     focused_reading_editor: Option<String>,
-    reading_editors: BTreeMap<String, (Entity<EditorState>, Subscription)>,
+    reading_editors: BTreeMap<String, (Entity<EditorState>, ReadingEditorSubs)>,
     markdown_panes: BTreeMap<PaneKey, Entity<MarkdownPane>>,
     canvas_panes: BTreeMap<PaneKey, Entity<CanvasPane>>,
     base_panes: BTreeMap<PaneKey, Entity<DatabasePane>>,

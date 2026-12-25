@@ -201,6 +201,7 @@ struct SourceEditorState {
     editor: Entity<EditorState>,
     heading_highlight: RangeDecorationCollection,
     _subscription: Subscription,
+    _bracket_highlight: [Subscription; 2],
 }
 
 enum PaneText {
@@ -1854,6 +1855,7 @@ impl MarkdownPane {
         let heading_highlight = editor.update(cx, |editor, cx| {
             editor.create_range_decorations_collection(Vec::new(), cx)
         });
+        let bracket_highlight = crate::ui::attach_editor_bracket_highlight(&editor, window, cx);
         let subscription = cx.subscribe_in(
             &editor,
             window,
@@ -1879,6 +1881,7 @@ impl MarkdownPane {
             editor: editor.clone(),
             heading_highlight,
             _subscription: subscription,
+            _bracket_highlight: bracket_highlight,
         });
         self.source_needs_sync = true;
         editor

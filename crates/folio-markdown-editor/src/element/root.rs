@@ -868,6 +868,42 @@ impl Element for EditorRoot {
         let frame = frame.borrow();
         let style = &self.style;
         let state_ref = self.state.read(cx);
+        // Matching bracket highlight in focused code blocks (rounded subtle fill around both delimiters).
+        if focus.is_focused(window)
+            && collapsed
+            && !dragging_block
+            && !state_ref.is_marquee_active()
+            && let Some(pos) = caret
+            && matches!(
+                state_ref.model.doc.kind(pos.block),
+                Some(BlockKindData::CodeBlock { .. })
+            )
+            && let Some(code) = state_ref.model.doc.plain(pos.block)
+            && let Some((open, close)) = crate::bracket_match::matching_bracket_pair(code, pos.offset)
+            && let Some(leaf) = frame.leaf(pos.block)
+        {
+            let theme = gpui_kit::base::Theme::global(cx);
+            let is_dark = theme.tokens.colors.background.l < 0.5;
+            let bg = theme
+                .tokens
+                .colors
+                .surface_foreground
+                .opacity(if is_dark { 0.18 } else { 0.13 });
+            let mask = frame
+                .table_viewport_for_block(pos.block)
+                .map(|bounds| ContentMask { bounds });
+            window.with_content_mask(mask, |window| {
+                for offset in [open, close] {
+                    for rect in leaf.range_rects(offset..offset + 1) {
+                        let pill = Bounds::new(
+                            point(rect.origin.x - px(1.), rect.origin.y - px(0.5)),
+                            size(rect.size.width + px(2.), rect.size.height + px(1.)),
+                        );
+                        window.paint_quad(fill(pill, bg).corner_radii(px(3.5)));
+                    }
+                }
+            });
+        }
         // Two-step armed deletion outline ring (shows exact structure next Backspace/Delete removes).
         if let Some(armed) = &state_ref.armed_delete {
             let theme = gpui_kit::base::Theme::global(cx);

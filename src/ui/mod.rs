@@ -6,6 +6,7 @@ mod approval;
 mod assets;
 mod confirmation;
 mod controls;
+mod editor_brackets;
 mod input;
 pub(crate) mod loading;
 mod menu;
@@ -17,6 +18,7 @@ pub use approval::*;
 pub use assets::{Assets, file_icon};
 pub use confirmation::confirmation_modal;
 pub use controls::*;
+pub use editor_brackets::attach_editor_bracket_highlight;
 pub use folio_ui::{
     FolioTooltipExt, HoverIntentClock, InPlaceSwap, PointerVelocityTracker, RADIUS, SPACING,
     SafeTriangle, SharedSelectionIndicator, ToggleSwitch, ToggleSwitchColors, TruncationProbe,

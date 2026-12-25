@@ -777,6 +777,7 @@ impl Workspace {
             let line_highlight = editor.update(cx, |editor, cx| {
                 editor.create_range_decorations_collection(Vec::new(), cx)
             });
+            let bracket_highlight = crate::ui::attach_editor_bracket_highlight(&editor, window, cx);
             let subscription = self.subscribe_editor(path.clone(), PaneRole::Tab, &editor, window, cx);
             self.documents.open.insert(
                 path.clone(),
@@ -788,6 +789,7 @@ impl Workspace {
                     line_highlight_timer: Task::ready(()),
                     last_edit: Instant::now(),
                     subscription,
+                    _bracket_highlight: bracket_highlight,
                 },
             );
         }
@@ -808,10 +810,18 @@ impl Workspace {
         {
             let text = self.documents.open[path].buffer.text().to_owned();
             let editor = cx.new(|cx| new_editor(window, cx).default_value(text));
+            let brackets = crate::ui::attach_editor_bracket_highlight(&editor, window, cx);
             let subscription = self.subscribe_editor(path.clone(), PaneRole::Reading, &editor, window, cx);
-            self.documents
-                .reading_editors
-                .insert(path.clone(), (editor, subscription));
+            self.documents.reading_editors.insert(
+                path.clone(),
+                (
+                    editor,
+                    ReadingEditorSubs {
+                        _input: subscription,
+                        _brackets: brackets,
+                    },
+                ),
+            );
         }
         Ok(())
     }

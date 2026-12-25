@@ -295,17 +295,17 @@ impl Workspace {
             document.subscription = self.subscribe_editor(renamed.clone(), PaneRole::Tab, &document.editor, window, cx);
             self.documents.open.insert(renamed.clone(), document);
         }
-        if let Some((editor, _)) = self.documents.reading_editors.remove(key)
+        if let Some((editor, mut subs)) = self.documents.reading_editors.remove(key)
             && new_kind == FileKind::Text
         {
             let language = files::editor_language(Path::new(&renamed), new_kind);
             if editor.read(cx).language_name().as_ref() != language {
                 editor.update(cx, |editor, cx| editor.set_highlighter(language, cx));
             }
-            let subscription = self.subscribe_editor(renamed.clone(), PaneRole::Reading, &editor, window, cx);
+            subs._input = self.subscribe_editor(renamed.clone(), PaneRole::Reading, &editor, window, cx);
             self.documents
                 .reading_editors
-                .insert(renamed.clone(), (editor, subscription));
+                .insert(renamed.clone(), (editor, subs));
         }
         for role in [PaneRole::Tab, PaneRole::Reading] {
             let old_key = PaneKey::new(key, role);

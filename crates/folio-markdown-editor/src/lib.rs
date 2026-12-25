@@ -43,6 +43,7 @@
 // Resolve existing GPUI paths and macro expansions through the Kit facade.
 extern crate gpui_kit as gpui;
 
+mod bracket_match;
 mod command;
 mod code_preview;
 mod code_ui;
@@ -88,6 +89,7 @@ mod tests;
 pub mod component;
 mod toolbar;
 
+pub use bracket_match::{is_bracket_byte, matching_bracket_pair};
 pub use command::{BlockDropTarget, BlockTurnTarget, CommandError, EditorCommand};
 pub use document::{BlockRef, DocumentRef};
 pub use editor::BlockEditorModel;
