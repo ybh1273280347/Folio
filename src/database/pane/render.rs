@@ -1,0 +1,788 @@
+//! Top-level Render implementation for DatabasePane.
+
+use std::sync::atomic::Ordering;
+
+use gpui::{MouseButton, Render, Window};
+use gpui_kit::{
+    assets::IconName,
+    base::StyledExt,
+    component::{Theme as ComponentTheme, input::Input},
+    prelude::FluentBuilder,
+    *,
+};
+
+use super::{ActiveOverlay, DatabaseEvent, DatabasePane, DatabaseRowDrag, DbType, PaneMode};
+use crate::{
+    i18n::database as i18n_db,
+    theme::palette as active_palette,
+    ui::{RADIUS, SPACING, popover_enter},
+};
+
+impl Render for DatabasePane {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if !cx.has_active_drag() {
+            self.dragging_rows.store(false, Ordering::Relaxed);
+        }
+        let is_dragging_rows = cx.has_active_drag() && self.dragging_rows.load(Ordering::Relaxed);
+        let palette = active_palette();
+        let db_type = DbType::from_cx(cx);
+        let ui_font = ComponentTheme::global(cx).font_family.clone();
+        let bg = gpui_kit::rgb(palette.surface);
+        let header_surface = palette.paper_header();
+        let divider = palette.divider();
+        let text_color = gpui_kit::rgb(palette.text);
+        let muted = gpui_kit::rgb(palette.muted);
+        let accent = gpui_kit::rgb(palette.accent);
+        let hover_bg = palette.paper_hover();
+
+        if let Some(error) = &self.parse_error {
+            return div()
+                .size_full()
+                .font_family(ui_font)
+                .bg(bg)
+                .p(SPACING.group)
+                .flex()
+                .items_center()
+                .justify_center()
+                .child(
+                    div()
+                        .max_w(px(520.))
+                        .p(SPACING.inset_surface)
+                        .rounded(RADIUS.card)
+                        .bg(header_surface)
+                        .border_1()
+                        .border_color(palette.card_border())
+                        .shadow(palette.card_shadow())
+                        .text_size(px(db_type.body))
+                        .text_color(text_color)
+                        .child(format!("{}{error}", i18n_db::PARSE_ERROR_PREFIX.get())),
+                )
+                .into_any_element();
+        }
+
+        let measured_pane_w = self.pane_width.get();
+        let compact = measured_pane_w > 1.0 && measured_pane_w < 680.0;
+        let ultra_compact = measured_pane_w > 1.0 && measured_pane_w < 430.0;
+        let h_pad = if ultra_compact {
+            SPACING.inset
+        } else {
+            SPACING.inset_surface
+        };
+
+        let active_view = self.document.active_view().clone();
+        let hidden_count = active_view.columns.iter().filter(|c| c.hidden).count();
+        let filter_count = active_view.filters.conditions.len();
+        let sort_count = active_view.sorts.len();
+        let has_group = active_view.group_by.is_some();
+        let quick_filter_count = self.quick_filters.len();
+
+        // 1. Folio Page Header
+        let is_instant = matches!(self.mode, PaneMode::Instant { .. });
+        let header_title = self.document_title();
+        let count_text = i18n_db::doc_count_label(
+            self.query_result.filtered_rows,
+            self.query_result.total_rows,
+        );
+
+        let save_base_btn = if let PaneMode::Instant {
+            scope_label,
+            default_folder,
+            ..
+        } = &self.mode
+        {
+            let suggested_name = scope_label.clone();
+            let folder = default_folder.clone();
+            let json = self.document.to_json().unwrap_or_default();
+            Some(
+                div()
+                    .id("save-instant-base")
+                    .h(px(26.))
+                    .px(SPACING.inset)
+                    .rounded(RADIUS.control)
+                    .bg(palette.paper_surface())
+                    .border_1()
+                    .border_color(palette.paper_border())
+                    .flex()
+                    .items_center()
+                    .gap(SPACING.inline)
+                    .cursor_pointer()
+                    .text_size(px(db_type.meta))
+                    .font_medium()
+                    .text_color(text_color)
+                    .hover(move |s| s.bg(hover_bg))
+                    .active(move |s| s.bg(gpui_kit::rgb(palette.pressed)))
+                    .on_click(cx.listener(move |_, _, _, cx| {
+                        cx.emit(DatabaseEvent::SaveInstantAsBase {
+                            suggested_name: suggested_name.clone(),
+                            folder: folder.clone(),
+                            json: json.clone(),
+                        });
+                    }))
+                    .child(
+                        crate::ui::icon(IconName::Table2)
+                            .size(px(12.5))
+                            .text_color(accent),
+                    )
+                    .when(!ultra_compact, |d| d.child(i18n_db::BTN_SAVE_AS_BASE.get()))
+                    .tooltip(|w, cx| crate::ui::tooltip(i18n_db::BTN_SAVE_AS_BASE.get(), w, cx)),
+            )
+        } else {
+            None
+        };
+
+        let header_bar = div()
+            .w_full()
+            .flex_shrink_0()
+            .px(h_pad)
+            .pt(SPACING.stack)
+            .pb(SPACING.stack_tight)
+            .bg(header_surface)
+            .flex()
+            .items_center()
+            .justify_between()
+            .gap(SPACING.stack)
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .flex()
+                    .items_center()
+                    .gap(SPACING.inline)
+                    .child(
+                        div()
+                            .size(px(28.))
+                            .flex_shrink_0()
+                            .rounded(RADIUS.chip)
+                            .bg(palette.accent_alpha(0.11))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .child(
+                                crate::ui::icon(if is_instant {
+                                    IconName::Folder
+                                } else {
+                                    IconName::Table2
+                                })
+                                .size(px(14.5))
+                                .text_color(accent),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .flex()
+                            .items_center()
+                            .gap(SPACING.inline)
+                            .child(if is_instant {
+                                div()
+                                    .min_w_0()
+                                    .text_size(px(db_type.title))
+                                    .font_semibold()
+                                    .text_color(text_color)
+                                    .whitespace_nowrap()
+                                    .overflow_hidden()
+                                    .text_ellipsis()
+                                    .child(header_title)
+                                    .into_any_element()
+                            } else {
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .child(
+                                        Input::new(&self.title_input)
+                                            .appearance(false)
+                                            .bordered(false)
+                                            .w_full()
+                                            .px(SPACING.none)
+                                            .py(SPACING.none)
+                                            .text_size(px(db_type.title))
+                                            .font_semibold()
+                                            .text_color(text_color),
+                                    )
+                                    .into_any_element()
+                            })
+                            .child(
+                                div()
+                                    .flex_shrink_0()
+                                    .text_size(px(db_type.meta))
+                                    .text_color(muted)
+                                    .child(count_text),
+                            ),
+                    ),
+            )
+            .child(
+                div()
+                    .flex_shrink_0()
+                    .flex()
+                    .items_center()
+                    .gap(SPACING.inline)
+                    .when_some(save_base_btn, |d, btn| d.child(btn))
+                    .child(
+                        crate::ui::control_sized("db-refresh", IconName::RefreshCw, 26., 13.5)
+                            .tooltip(|w, cx| crate::ui::tooltip(i18n_db::BTN_REFRESH.get(), w, cx))
+                            .on_click(cx.listener(|_, _, _, cx| {
+                                cx.emit(DatabaseEvent::RequestRefresh);
+                            })),
+                    ),
+            );
+
+        // 2. Responsive Single-Line Toolbar
+        let tool_btn = |id: &'static str,
+                        icon_name: IconName,
+                        label_text: &'static str,
+                        active: bool,
+                        badge: Option<usize>,
+                        overlay_kind: ActiveOverlay,
+                        cx: &mut Context<Self>| {
+            let open_here = self.overlay != ActiveOverlay::None
+                && self.overlay_trigger_key.as_deref() == Some(id);
+            let highlighted = active || open_here;
+            let text_fg = if highlighted { accent } else { muted };
+            div()
+                .id(id)
+                .relative()
+                .h(px(26.))
+                .px(SPACING.inset_compact)
+                .rounded(RADIUS.control)
+                .flex()
+                .items_center()
+                .gap(SPACING.inline)
+                .cursor_pointer()
+                .text_size(px(db_type.header))
+                .when(highlighted, |d| d.bg(palette.accent_alpha(0.11)).font_medium())
+                .when(!highlighted, |d| {
+                    d.hover(move |s| s.bg(gpui_kit::rgb(palette.hover)).text_color(text_color))
+                })
+                .active(move |s| s.bg(gpui_kit::rgb(palette.pressed)))
+                .text_color(text_fg)
+                .child(self.anchor_marker(id))
+                .child(crate::ui::icon(icon_name).size(px(13.)).text_color(text_fg))
+                .when(!compact, |d| d.child(label_text))
+                .when_some(badge.filter(|&n| n > 0), |d, n| {
+                    d.child(
+                        div()
+                            .h(px(15.))
+                            .min_w(px(15.))
+                            .px(SPACING.inline_tight)
+                            .rounded_full()
+                            .bg(palette.accent_alpha(0.16))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .text_size(px(10.5))
+                            .font_medium()
+                            .text_color(accent)
+                            .child(format!("{n}")),
+                    )
+                })
+                .tooltip(move |w, cx| crate::ui::tooltip(label_text, w, cx))
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    cx.stop_propagation();
+                    this.toggle_anchored_overlay(id, true, overlay_kind.clone(), cx);
+                }))
+        };
+
+        let find_active = self.find_open || !self.search_query.is_empty();
+        let toolbar = div()
+            .w_full()
+            .h(px(38.))
+            .flex_shrink_0()
+            .px(h_pad)
+            .bg(header_surface)
+            .border_b_1()
+            .border_color(palette.subtle_divider())
+            .flex()
+            .items_center()
+            .justify_between()
+            .gap(SPACING.inline)
+            .child(
+                div()
+                    .id("db-btn-new-note")
+                    .relative()
+                    .h(px(26.))
+                    .px(if ultra_compact {
+                        SPACING.inset_compact
+                    } else {
+                        SPACING.inset
+                    })
+                    .rounded(RADIUS.control)
+                    .bg(palette.accent_alpha(0.11))
+                    .border_1()
+                    .border_color(palette.accent_alpha(0.18))
+                    .flex()
+                    .items_center()
+                    .gap(SPACING.inline)
+                    .cursor_pointer()
+                    .text_size(px(db_type.header))
+                    .font_medium()
+                    .text_color(accent)
+                    .hover(move |s| s.bg(palette.accent_alpha(0.17)))
+                    .active(move |s| s.bg(palette.accent_alpha(0.22)))
+                    .child(self.anchor_marker("db-btn-new-note"))
+                    .child(crate::ui::icon(IconName::Plus).size(px(13.)).text_color(accent))
+                    .when(!ultra_compact, |d| d.child(i18n_db::BTN_NEW_NOTE.get()))
+                    .tooltip(|w, cx| crate::ui::tooltip(i18n_db::BTN_NEW_NOTE.get(), w, cx))
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        cx.stop_propagation();
+                        this.open_new_note_overlay("db-btn-new-note", window, cx);
+                    })),
+            )
+            .child(
+                div()
+                    .flex_shrink_0()
+                    .flex()
+                    .items_center()
+                    .gap(SPACING.inline_tight)
+                    .when(quick_filter_count > 0, |bar| {
+                        bar.child(
+                            div()
+                                .id("db-btn-clear-quick-filters")
+                                .h(px(24.))
+                                .px(SPACING.inset_compact)
+                                .rounded(RADIUS.chip)
+                                .bg(palette.accent_alpha(0.11))
+                                .flex()
+                                .items_center()
+                                .gap(SPACING.inline_tight)
+                                .cursor_pointer()
+                                .text_size(px(db_type.meta))
+                                .font_medium()
+                                .text_color(accent)
+                                .hover(move |s| s.bg(palette.accent_alpha(0.17)))
+                                .tooltip(|w, cx| {
+                                    crate::ui::tooltip(i18n_db::QF_CLEAR_ALL_TOOLTIP.get(), w, cx)
+                                })
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.quick_filters.clear();
+                                    this.recompute_query();
+                                    cx.notify();
+                                }))
+                                .child(
+                                    crate::ui::icon(IconName::SlidersHorizontal)
+                                        .size(px(11.5))
+                                        .text_color(accent),
+                                )
+                                .child(format!("{quick_filter_count}"))
+                                .child(crate::ui::icon(IconName::X).size(px(11.)).text_color(accent)),
+                        )
+                    })
+                    .child(tool_btn(
+                        "db-btn-columns",
+                        IconName::Columns2,
+                        i18n_db::BTN_COLUMNS.get(),
+                        hidden_count > 0,
+                        Some(hidden_count),
+                        ActiveOverlay::Columns,
+                        cx,
+                    ))
+                    .child(tool_btn(
+                        "db-btn-filter",
+                        IconName::SlidersHorizontal,
+                        i18n_db::BTN_FILTER.get(),
+                        filter_count > 0,
+                        Some(filter_count),
+                        ActiveOverlay::Filter,
+                        cx,
+                    ))
+                    .child(tool_btn(
+                        "db-btn-group",
+                        IconName::ListTree,
+                        i18n_db::BTN_GROUP.get(),
+                        has_group,
+                        None,
+                        ActiveOverlay::Group,
+                        cx,
+                    ))
+                    .child(tool_btn(
+                        "db-btn-sort",
+                        IconName::ArrowDown,
+                        i18n_db::BTN_SORT.get(),
+                        sort_count > 0,
+                        Some(sort_count),
+                        ActiveOverlay::Sort,
+                        cx,
+                    ))
+                    .child(
+                        div()
+                            .w(px(1.))
+                            .h(px(14.))
+                            .mx(SPACING.inline_tight)
+                            .bg(divider),
+                    )
+                    .child(
+                        div()
+                            .id("db-btn-search")
+                            .size(px(26.))
+                            .rounded(RADIUS.chip)
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .cursor_pointer()
+                            .when(find_active, |d| d.bg(palette.accent_alpha(0.11)))
+                            .when(!find_active, |d| {
+                                d.hover(move |s| s.bg(gpui_kit::rgb(palette.hover)))
+                            })
+                            .active(move |s| s.bg(gpui_kit::rgb(palette.pressed)))
+                            .child(
+                                crate::ui::icon(IconName::Search)
+                                    .size(px(13.5))
+                                    .text_color(if find_active { accent } else { muted }),
+                            )
+                            .tooltip(|w, cx| {
+                                crate::ui::tooltip(i18n_db::BTN_SEARCH_TOOLTIP.get(), w, cx)
+                            })
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                cx.stop_propagation();
+                                this.toggle_find_bar(window, cx);
+                            })),
+                    ),
+            );
+
+        // 3. Table Content + Floating Find Bar + Floating Batch Bar
+        let table_content = self.render_table_view(window, cx);
+        let find_bar = self.render_floating_find_bar(db_type, cx);
+        let batch_bar = (!self.selected_rows.is_empty()).then(|| {
+            let selected_paths = self.selected_paths_in_order();
+            let count = selected_paths.len();
+            let move_paths = selected_paths.clone();
+            let tag_paths = selected_paths.clone();
+            let delete_paths = selected_paths;
+            let dark = palette.is_dark();
+            let danger = gpui_kit::rgb(palette.danger);
+            let hover_bg = gpui_kit::rgb(palette.hover);
+            let shadow = vec![
+                gpui::BoxShadow::new(
+                    px(0.),
+                    px(6.),
+                    gpui::hsla(0., 0., 0., if dark { 0.35 } else { 0.10 }),
+                )
+                .blur_radius(px(16.)),
+            ];
+            div()
+                .absolute()
+                .bottom(SPACING.inset_surface)
+                .left_0()
+                .right_0()
+                .flex()
+                .justify_center()
+                .child(
+                    div()
+                        .id("db-batch-bar")
+                        .rounded(RADIUS.card)
+                        .bg(palette.paper_surface())
+                        .border_1()
+                        .border_color(palette.paper_border())
+                        .shadow(shadow)
+                        .px(SPACING.inset)
+                        .py(SPACING.stack_tight)
+                        .flex()
+                        .items_center()
+                        .gap(SPACING.inline)
+                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                        .child(
+                            div()
+                                .px(SPACING.inline_tight)
+                                .text_size(px(db_type.meta))
+                                .font_medium()
+                                .text_color(text_color)
+                                .child(i18n_db::selected_count(count)),
+                        )
+                        .child(div().w(px(1.)).h(px(16.)).bg(gpui_kit::rgb(palette.divider)))
+                        .child(
+                            div()
+                                .id("db-batch-move")
+                                .relative()
+                                .h(px(if is_dragging_rows { 38. } else { 26. }))
+                                .px(if is_dragging_rows {
+                                    SPACING.inset_surface
+                                } else {
+                                    SPACING.inset
+                                })
+                                .rounded(RADIUS.chip)
+                                .bg(if is_dragging_rows {
+                                    palette.accent_alpha(0.14)
+                                } else {
+                                    accent
+                                })
+                                .text_color(if is_dragging_rows {
+                                    accent
+                                } else {
+                                    gpui_kit::rgb(palette.on_accent)
+                                })
+                                .flex()
+                                .items_center()
+                                .gap(SPACING.inline)
+                                .cursor_pointer()
+                                .text_size(px(db_type.meta))
+                                .font_medium()
+                                .when(is_dragging_rows, |d| {
+                                    d.border_1().border_color(accent)
+                                })
+                                .when(!is_dragging_rows, |d| {
+                                    d.hover(|s| s.opacity(0.90)).active(|s| s.opacity(0.82))
+                                })
+                                .drag_over::<DatabaseRowDrag>(move |style, _, _, _| {
+                                    style.bg(palette.accent_alpha(0.24))
+                                })
+                                .child({
+                                    let bounds = self.batch_move_bounds.clone();
+                                    canvas(
+                                        move |area, _, _| {
+                                            *bounds.lock().expect("batch move bounds") = Some(area);
+                                        },
+                                        |_, _, _, _| {},
+                                    )
+                                    .absolute()
+                                    .size_full()
+                                })
+                                .child(self.anchor_marker("db-batch-move"))
+                                .child(
+                                    crate::ui::icon(IconName::Folder)
+                                        .size(px(if is_dragging_rows { 14. } else { 12.5 }))
+                                        .text_color(if is_dragging_rows {
+                                            accent
+                                        } else {
+                                            gpui_kit::rgb(palette.on_accent)
+                                        }),
+                                )
+                                .child(i18n_db::BTN_BATCH_MOVE.get())
+                                .on_click(cx.listener(move |this, _, window, cx| {
+                                    cx.stop_propagation();
+                                    this.open_folder_editor(
+                                        move_paths.clone(),
+                                        "db-batch-move",
+                                        true,
+                                        window,
+                                        cx,
+                                    );
+                                }))
+                                .on_drop(cx.listener(
+                                    move |this, dragged: &DatabaseRowDrag, window, cx| {
+                                        this.dragging_rows.store(false, Ordering::Relaxed);
+                                        this.open_folder_editor(
+                                            dragged.paths.clone(),
+                                            "db-batch-move",
+                                            true,
+                                            window,
+                                            cx,
+                                        );
+                                    },
+                                )),
+                        )
+                        .child(
+                            div()
+                                .id("db-batch-tags")
+                                .relative()
+                                .h(px(26.))
+                                .px(SPACING.inset)
+                                .rounded(RADIUS.chip)
+                                .border_1()
+                                .border_color(palette.paper_border())
+                                .flex()
+                                .items_center()
+                                .gap(SPACING.inline)
+                                .cursor_pointer()
+                                .text_size(px(db_type.meta))
+                                .font_medium()
+                                .text_color(text_color)
+                                .hover(move |s| s.bg(hover_bg))
+                                .child(self.anchor_marker("db-batch-tags"))
+                                .child(
+                                    crate::ui::icon(IconName::Tag)
+                                        .size(px(12.5))
+                                        .text_color(text_color),
+                                )
+                                .child(i18n_db::BTN_BATCH_TAGS.get())
+                                .on_click(cx.listener(move |this, _, window, cx| {
+                                    cx.stop_propagation();
+                                    this.open_tags_editor(
+                                        tag_paths.clone(),
+                                        "db-batch-tags",
+                                        true,
+                                        window,
+                                        cx,
+                                    );
+                                })),
+                        )
+                        .child(
+                            div()
+                                .id("db-batch-delete")
+                                .relative()
+                                .h(px(if is_dragging_rows { 38. } else { 26. }))
+                                .px(if is_dragging_rows {
+                                    SPACING.inset_surface
+                                } else {
+                                    SPACING.inset
+                                })
+                                .rounded(RADIUS.chip)
+                                .flex()
+                                .items_center()
+                                .gap(SPACING.inline)
+                                .cursor_pointer()
+                                .text_size(px(db_type.meta))
+                                .font_medium()
+                                .text_color(danger)
+                                .when(is_dragging_rows, |d| {
+                                    d.bg(palette.danger_surface())
+                                        .border_1()
+                                        .border_color(danger)
+                                })
+                                .when(!is_dragging_rows, |d| {
+                                    d.hover(move |s| s.bg(palette.danger_surface()))
+                                })
+                                .drag_over::<DatabaseRowDrag>(move |style, _, _, _| {
+                                    style.bg(danger.opacity(0.20))
+                                })
+                                .child({
+                                    let bounds = self.batch_trash_bounds.clone();
+                                    canvas(
+                                        move |area, _, _| {
+                                            *bounds.lock().expect("batch trash bounds") = Some(area);
+                                        },
+                                        |_, _, _, _| {},
+                                    )
+                                    .absolute()
+                                    .size_full()
+                                })
+                                .on_click(cx.listener(move |_, _, _, cx| {
+                                    cx.stop_propagation();
+                                    cx.emit(DatabaseEvent::DeleteFiles {
+                                        paths: delete_paths.clone(),
+                                    });
+                                }))
+                                .on_drop(cx.listener(
+                                    move |this, dragged: &DatabaseRowDrag, _, cx| {
+                                        this.dragging_rows.store(false, Ordering::Relaxed);
+                                        cx.emit(DatabaseEvent::DeleteFiles {
+                                            paths: dragged.paths.clone(),
+                                        });
+                                    },
+                                ))
+                                .child(
+                                    crate::ui::icon(IconName::Trash)
+                                        .size(px(if is_dragging_rows { 14. } else { 12.5 }))
+                                        .text_color(danger),
+                                )
+                                .child(i18n_db::BTN_BATCH_DELETE.get()),
+                        )
+                        .child(div().w(px(1.)).h(px(16.)).bg(gpui_kit::rgb(palette.divider)))
+                        .child(
+                            div()
+                                .id("db-batch-clear")
+                                .size(px(24.))
+                                .rounded(RADIUS.chip)
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .cursor_pointer()
+                                .text_color(muted)
+                                .hover(move |s| s.bg(hover_bg).text_color(text_color))
+                                .tooltip(|w, cx| {
+                                    crate::ui::tooltip(i18n_db::BTN_CLEAR_SELECTION.get(), w, cx)
+                                })
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    cx.stop_propagation();
+                                    this.clear_row_selection(cx);
+                                }))
+                                .child(crate::ui::icon(IconName::X).size(px(13.))),
+                        ),
+                )
+                .into_any_element()
+        });
+
+        // 4. Anchored Popover Overlay
+        let overlay = self.render_cell_overlay(window, cx).map(|card| {
+            let (pos, corner) = self
+                .overlay_anchor
+                .unwrap_or((point(px(160.), px(96.)), Anchor::TopLeft));
+            deferred(
+                anchored()
+                    .position(pos)
+                    .anchor(corner)
+                    .snap_to_window_with_margin(px(8.))
+                    .child(popover_enter(
+                        div().child(card),
+                        ("db-pop-anim", self.overlay_seq),
+                        crate::ui::PopoverDirection::Down,
+                    )),
+            )
+            .with_priority(gpui_kit::base::POPUP_PRIORITY)
+            .into_any_element()
+        });
+
+        // 5. Nested Dropdown Overlay (priority above popover)
+        let dropdown = self.render_dropdown(window, cx).map(|(pos, corner, seq, card)| {
+            deferred(
+                anchored()
+                    .position(pos)
+                    .anchor(corner)
+                    .snap_to_window_with_margin(px(8.))
+                    .child(popover_enter(
+                        div().child(card),
+                        ("db-drop-anim", seq),
+                        crate::ui::PopoverDirection::Down,
+                    )),
+            )
+            .with_priority(gpui_kit::base::POPUP_PRIORITY + 1)
+            .into_any_element()
+        });
+
+        let pane_width_cell = self.pane_width.clone();
+        let last_pane_w = self.last_measured_pane_w;
+        let weak_pane = cx.weak_entity();
+        let measure_root = canvas(
+            move |bounds, window, cx| {
+                let w = f32::from(bounds.size.width);
+                pane_width_cell.set(w);
+                if w > 1.0 && (w - last_pane_w).abs() > 1.0 {
+                    let weak = weak_pane.clone();
+                    window.defer(cx, move |_, cx| {
+                        let _ = weak.update(cx, |this, cx| {
+                            this.last_measured_pane_w = w;
+                            cx.notify();
+                        });
+                    });
+                }
+            },
+            |_, _, _, _| {},
+        )
+        .absolute()
+        .inset_0();
+
+        div()
+            .id("database-pane-root")
+            .track_focus(&self.focus_handle)
+            .relative()
+            .size_full()
+            .font_family(ui_font)
+            .bg(bg)
+            .flex()
+            .flex_col()
+            .overflow_hidden()
+            .on_key_down(cx.listener(Self::handle_key_down))
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|_, _, _, cx| cx.emit(DatabaseEvent::Focus)),
+            )
+            .child(measure_root)
+            .child(header_bar)
+            .child(toolbar)
+            .child(
+                div()
+                    .relative()
+                    .flex_1()
+                    .min_w_0()
+                    .min_h_0()
+                    .flex()
+                    .flex_col()
+                    .overflow_hidden()
+                    .child(table_content)
+                    .when_some(find_bar, |container, bar| container.child(bar))
+                    .when_some(batch_bar, |container, bar| container.child(bar)),
+            )
+            .when_some(overlay, |root, modal| root.child(modal))
+            .when_some(dropdown, |root, drop| root.child(drop))
+            .into_any_element()
+    }
+}

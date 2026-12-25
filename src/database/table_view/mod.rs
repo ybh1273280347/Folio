@@ -1,0 +1,432 @@
+//! Virtualized GPUI table grid layout, scrolling, drag/resize interactions, and floating find bar.
+
+mod render;
+
+use gpui_kit::{
+    assets::IconName,
+    component::input::Input,
+    prelude::FluentBuilder,
+    *,
+};
+
+use super::{
+    model::{BuiltInColumn, ColumnConfig, ColumnKey, RowHeight},
+    pane::{DatabasePane, DbType},
+};
+use crate::{
+    i18n::database as i18n_db,
+    theme::palette as active_palette,
+    ui::{SPACING, popover_card, popover_enter},
+};
+
+pub(super) const ADD_PROP_W: f32 = 112.0;
+pub(super) const MIN_COL_W: f32 = 84.0;
+pub(super) const FREEZE_MIN_VIEWPORT_W: f32 = 420.0;
+pub(super) const HSCROLL_LANE_H: f32 = 14.0;
+pub(super) const GROUP_GAP_H: f32 = 16.0;
+pub(super) const COL_DRAG_SLOP: f32 = 5.0;
+
+pub(super) enum TableEntry<'a> {
+    GroupSpacer,
+    GroupHeader {
+        key: &'a str,
+        label: &'a str,
+        color: Option<u8>,
+        count: usize,
+        collapsed: bool,
+    },
+    Rows {
+        group_key: &'a str,
+        row_indices: &'a [usize],
+        fold: Option<(f32, bool)>,
+    },
+}
+
+impl DatabasePane {
+    pub(crate) fn visible_table_columns(&self) -> Vec<ColumnConfig> {
+        let view = self.document.active_view();
+        let mut primary = ColumnConfig::new(ColumnKey::BuiltIn(BuiltInColumn::Title), 240.0);
+        let mut rest = Vec::new();
+        for col in &view.columns {
+            if col.key.is_primary() {
+                primary = col.clone();
+                primary.hidden = false;
+            } else if !col.hidden {
+                rest.push(col.clone());
+            }
+        }
+        let mut out = Vec::with_capacity(1 + rest.len());
+        out.push(primary);
+        out.extend(rest);
+        out
+    }
+
+    pub(crate) fn visible_rows_flat(&self) -> Vec<(usize, &str)> {
+        let view = self.document.active_view();
+        let show_groups = view.group_by.is_some() || self.query_result.groups.len() > 1;
+        let mut out = Vec::new();
+        for group in &self.query_result.groups {
+            if show_groups && view.collapsed_groups.contains(&group.key) {
+                continue;
+            }
+            out.extend(
+                group.row_indices.iter().map(|&idx| (idx, group.key.as_str())),
+            );
+        }
+        out
+    }
+
+    pub(super) fn measured_viewport_width(&self) -> f32 {
+        let w = f32::from(self.viewport_size.get().width);
+        if w > 1.0 {
+            return w;
+        }
+        let pw = self.pane_width.get();
+        if pw > 1.0 {
+            return pw;
+        }
+        640.0
+    }
+
+    pub(super) fn compute_table_layout(
+        &self,
+        cols: &[ColumnConfig],
+        viewport_w: f32,
+    ) -> (bool, f32, usize, f32, f32, f32) {
+        let freeze_first = viewport_w >= FREEZE_MIN_VIEWPORT_W && !cols.is_empty();
+        let (frozen_w, scroll_start) = if freeze_first {
+            let max_frozen = (viewport_w * 0.44).max(150.0);
+            let fw = cols[0].width.max(140.0).min(max_frozen);
+            (fw, 1usize)
+        } else {
+            (0.0, 0usize)
+        };
+        let scroll_cols = &cols[scroll_start..];
+        let total_scroll_w: f32 =
+            scroll_cols.iter().map(|c| c.width.max(MIN_COL_W)).sum::<f32>() + ADD_PROP_W;
+        let avail_scroll_w = (viewport_w - frozen_w).max(80.0);
+        let max_hx = (total_scroll_w - avail_scroll_w).max(0.0);
+        (
+            freeze_first,
+            frozen_w,
+            scroll_start,
+            total_scroll_w,
+            avail_scroll_w,
+            max_hx,
+        )
+    }
+
+    pub(crate) fn reveal_column(&mut self, col_idx: usize) {
+        let cols = self.visible_table_columns();
+        if col_idx >= cols.len() {
+            return;
+        }
+        let viewport_w = self.measured_viewport_width();
+        let (freeze_first, _, scroll_start, _, avail_scroll_w, max_hx) =
+            self.compute_table_layout(&cols, viewport_w);
+        if freeze_first && col_idx == 0 {
+            return;
+        }
+        let mut x = 0.0_f32;
+        for col in &cols[scroll_start..col_idx] {
+            x += col.width.max(MIN_COL_W);
+        }
+        let w = cols[col_idx].width.max(MIN_COL_W);
+        if x < self.hx {
+            self.hx = x;
+        } else if x + w > self.hx + avail_scroll_w {
+            self.hx = x + w - avail_scroll_w;
+        }
+        self.hx = self.hx.clamp(0.0, max_hx);
+    }
+
+    pub(crate) fn reveal_row(&mut self, flat_row_idx: usize, db_type: DbType) {
+        let view = self.document.active_view();
+        let row_h = db_type.row_h(RowHeight::Standard);
+        let group_h = db_type.group_h;
+        let show_groups = view.group_by.is_some() || self.query_result.groups.len() > 1;
+
+        let mut y = 0.0_f32;
+        let mut seen = 0usize;
+        let mut target_top = None;
+        for (group_idx, group) in self.query_result.groups.iter().enumerate() {
+            if show_groups {
+                if group_idx > 0 {
+                    y += GROUP_GAP_H;
+                }
+                if view.collapsed_groups.contains(&group.key) {
+                    y += group_h;
+                    continue;
+                }
+                y += group_h;
+            }
+            if flat_row_idx < seen + group.row_indices.len() {
+                target_top = Some(y + (flat_row_idx - seen) as f32 * row_h);
+                break;
+            }
+            seen += group.row_indices.len();
+            y += group.row_indices.len() as f32 * row_h;
+        }
+        let Some(top) = target_top else {
+            return;
+        };
+        let scroll_y = f32::from(-self.table_scroll.offset().y).max(0.0);
+        let viewport_h = f32::from(self.table_scroll.bounds().size.height);
+        if viewport_h <= 1.0 {
+            return;
+        }
+        if top < scroll_y {
+            self.table_scroll.set_offset(gpui::point(px(0.), px(-top)));
+        } else if top + row_h > scroll_y + viewport_h {
+            let next_y = (top + row_h - viewport_h).max(0.0);
+            self.table_scroll
+                .set_offset(gpui::point(px(0.), px(-next_y)));
+        }
+    }
+
+    pub(crate) fn render_floating_find_bar(
+        &self,
+        db_type: DbType,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        if !self.find_open {
+            return None;
+        }
+        let palette = active_palette();
+        let text_color = gpui_kit::rgb(palette.text);
+        let muted = gpui_kit::rgb(palette.muted);
+        let danger = gpui_kit::rgb(palette.danger);
+        let viewport_w = self.measured_viewport_width();
+        let bar_w = (viewport_w - 24.0).clamp(200.0, 290.0);
+        let has_query = !self.search_query.trim().is_empty();
+        let count_text = if !has_query {
+            String::new()
+        } else if self.query_result.filtered_rows == 0 {
+            i18n_db::FIND_NO_RESULTS.get().to_owned()
+        } else {
+            format!(
+                "{}/{}",
+                self.query_result.filtered_rows, self.query_result.total_rows
+            )
+        };
+        let count_color = if has_query && self.query_result.filtered_rows == 0 {
+            danger
+        } else {
+            muted
+        };
+
+        let bar = popover_card("db-findbar")
+            .w(px(bar_w))
+            .h(px(36.))
+            .px(SPACING.inset)
+            .flex()
+            .items_center()
+            .gap(SPACING.inline)
+            .child(
+                crate::ui::icon(IconName::Search)
+                    .size(px(13.))
+                    .flex_shrink_0()
+                    .text_color(muted),
+            )
+            .child(
+                Input::new(&self.search_input)
+                    .appearance(false)
+                    .bordered(false)
+                    .flex_1()
+                    .min_w_0()
+                    .px(SPACING.none)
+                    .py(SPACING.none)
+                    .text_size(px(db_type.body))
+                    .text_color(text_color),
+            )
+            .when(!count_text.is_empty(), |d| {
+                d.child(
+                    div()
+                        .flex_shrink_0()
+                        .text_size(px(db_type.meta))
+                        .text_color(count_color)
+                        .child(count_text),
+                )
+            })
+            .child(
+                crate::ui::control_sized("db-find-close", IconName::Close, 22., 12.)
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.close_find_bar(true, window, cx);
+                    })),
+            );
+
+        Some(
+            div()
+                .absolute()
+                .top(px(8.))
+                .right(px(12.))
+                .child(popover_enter(
+                    bar,
+                    "db-findbar-enter",
+                    crate::ui::PopoverDirection::Down,
+                ))
+                .into_any_element(),
+        )
+    }
+
+    pub(crate) fn update_hscroll_drag(&mut self, mouse_x: f32, cx: &mut Context<Self>) {
+        let Some((start_x, start_hx, per_px, max_hx)) = self.hscroll_drag else {
+            return;
+        };
+        let next_hx = (start_hx + (mouse_x - start_x) * per_px).clamp(0.0, max_hx);
+        if (next_hx - self.hx).abs() > 0.1 {
+            self.hx = next_hx;
+            cx.notify();
+        }
+    }
+
+    pub(crate) fn finish_hscroll_drag(&mut self, cx: &mut Context<Self>) {
+        if self.hscroll_drag.take().is_some() {
+            cx.notify();
+        }
+    }
+
+    pub(crate) fn update_column_resize(&mut self, mouse_x: f32, cx: &mut Context<Self>) {
+        let Some((col_key, start_x, start_w)) = self.col_resize.clone() else {
+            return;
+        };
+        let min_w = if col_key.is_primary() { 140.0 } else { MIN_COL_W };
+        let next_w = (start_w + (mouse_x - start_x)).clamp(min_w, 640.0);
+        if let Some(col) = self
+            .document
+            .active_view_mut()
+            .columns
+            .iter_mut()
+            .find(|c| c.key == col_key)
+        {
+            col.width = next_w;
+        }
+        cx.notify();
+    }
+
+    pub(crate) fn finish_column_resize(&mut self, cx: &mut Context<Self>) {
+        if self.col_resize.take().is_some() {
+            self.emit_document_change(cx);
+            cx.notify();
+        }
+    }
+
+    pub(crate) fn update_column_drag(&mut self, pos: Point<Pixels>, cx: &mut Context<Self>) {
+        let mouse_x = f32::from(pos.x);
+        let Some(drag) = self.col_drag.as_mut() else {
+            return;
+        };
+        let now = std::time::Instant::now();
+        if !drag.active {
+            if (mouse_x - drag.start_x).abs() < COL_DRAG_SLOP {
+                return;
+            }
+            drag.active = true;
+            drag.started_at = Some(now);
+            drag.follower = folio_ui::PointerFollower::new(pos, now);
+            self.col_drop_settle = None;
+            self.col_drop_indicator.borrow_mut().reset();
+            self.col_insert_hover = None;
+        }
+        let outside = folio_ui::is_outside_cancel_bounds(
+            pos,
+            self.table_bounds.get(),
+            px(folio_ui::CANCEL_OUTSIDE_MARGIN_PX),
+        );
+        if let Some(drag) = self.col_drag.as_mut() {
+            drag.current_x = mouse_x;
+            drag.follower.set_target(pos);
+            drag.outside = outside;
+        }
+        if !outside {
+            let cols = self.visible_table_columns();
+            let anchors = self.anchors.borrow();
+            let slot = cols
+                .iter()
+                .skip(1)
+                .filter(|c| {
+                    anchors
+                        .get(format!("th:{}", c.key.as_str()).as_str())
+                        .is_some_and(|b| f32::from(b.left() + b.size.width / 2.0) < mouse_x)
+                })
+                .count()
+                + 1;
+            if let Some(drag) = self.col_drag.as_mut() {
+                drag.target_slot = slot.clamp(1, cols.len());
+            }
+        }
+        cx.notify();
+    }
+
+    pub(crate) fn cancel_column_drag(&mut self, cx: &mut Context<Self>) -> bool {
+        let Some(drag) = self.col_drag.take() else {
+            return false;
+        };
+        let now = std::time::Instant::now();
+        self.col_ripple.borrow_mut().clear_gap(now);
+        if !drag.active {
+            return false;
+        }
+        self.suppress_next_th_click = true;
+        let release_x = f32::from(drag.follower.current().x) - drag.grab_offset_x;
+        self.col_drop_settle = Some(super::pane::ColumnDropSettle {
+            col: drag.col,
+            col_idx: drag.from_visible_idx,
+            release_x,
+            header_top: drag.header_top,
+            col_width: drag.col_width,
+            started_at: now,
+        });
+        cx.notify();
+        true
+    }
+
+    pub(crate) fn finish_column_drag(&mut self, cx: &mut Context<Self>) {
+        let Some(drag) = self.col_drag.take() else {
+            return;
+        };
+        let now = std::time::Instant::now();
+        self.col_ripple.borrow_mut().clear_gap(now);
+        if !drag.active {
+            return;
+        }
+        self.suppress_next_th_click = true;
+        let release_x = f32::from(drag.follower.current().x) - drag.grab_offset_x;
+        let mut landed_idx = drag.from_visible_idx;
+        let unchanged = drag.outside
+            || drag.target_slot == drag.from_visible_idx
+            || drag.target_slot == drag.from_visible_idx + 1;
+        if !unchanged {
+            let visible_cols = self.visible_table_columns();
+            let view_cols = &mut self.document.active_view_mut().columns;
+            if let Some(from_phys) = view_cols.iter().position(|c| c.key == drag.col) {
+                let moved = view_cols.remove(from_phys);
+                let target_phys = if drag.target_slot >= visible_cols.len() {
+                    view_cols.len()
+                } else {
+                    let anchor_key = &visible_cols[drag.target_slot].key;
+                    view_cols
+                        .iter()
+                        .position(|c| &c.key == anchor_key)
+                        .unwrap_or(view_cols.len())
+                };
+                view_cols.insert(target_phys, moved);
+                landed_idx = if drag.target_slot > drag.from_visible_idx {
+                    drag.target_slot.saturating_sub(1)
+                } else {
+                    drag.target_slot
+                };
+                self.emit_document_change(cx);
+            }
+        }
+        self.col_drop_settle = Some(super::pane::ColumnDropSettle {
+            col: drag.col,
+            col_idx: landed_idx,
+            release_x,
+            header_top: drag.header_top,
+            col_width: drag.col_width,
+            started_at: now,
+        });
+        cx.notify();
+    }
+}
