@@ -83,7 +83,7 @@ pub fn rasterize_rgba(
     origin: (f64, f64),
 ) -> Option<(image::RgbaImage, WBounds)> {
     let (mut bgra, rect, _) = wash_pixels(geom, color, seed, px_per_world, origin)?;
-    for px in bgra.as_mut().chunks_exact_mut(4) {
+    for px in bgra.chunks_exact_mut(4) {
         px.swap(0, 2);
     }
     Some((bgra, rect))

@@ -589,7 +589,7 @@ fn load_image_data_uri(canvas_dir: &Path, rel_or_abs: &str) -> Option<String> {
 mod tests {
     use super::*;
     use crate::anchor::KnowledgeAnchor;
-    use crate::scene::{ElementStyle, WPoint};
+    use crate::scene::{ElementStyle, WBounds, WPoint};
 
     #[test]
     fn exports_svg_png_and_pdf_for_shapes_and_note_cards() {

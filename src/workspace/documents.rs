@@ -483,6 +483,7 @@ impl Documents {
             .map(|(k, _)| k.clone())
     }
 
+    #[allow(dead_code)]
     pub(super) fn active_canvas(&self) -> Option<(String, &Entity<CanvasPane>)> {
         if let Some(pane) = self.canvas_panes.get(&PaneKey::tab(&self.active)) {
             return Some((self.active.clone(), pane));
@@ -494,6 +495,7 @@ impl Documents {
         })
     }
 
+    #[allow(dead_code)]
     pub(super) fn canvas_gesture_in_progress(&self, path: &str, cx: &App) -> bool {
         [PaneRole::Tab, PaneRole::Reading].into_iter().any(|role| {
             self.canvas_panes
