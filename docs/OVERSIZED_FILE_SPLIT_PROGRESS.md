@@ -24,8 +24,8 @@
 | 批次 | 状态 | 分支 | 目标模块与文件 | 验证结果 |
 | :-: | :-: | --- | --- | --- |
 | **批次 1** | ✅ 已完成 | `refactor/split-database`（已合入 `main`） | `src/database/{cell_editor, toolbar, table_view, pane}/`（4 文件 → 15 子文件） | `cargo check` 零警告、`architecture_boundaries` 2/2、`database::` 12/12 |
-| **批次 2** | 🔄 进行中 | `refactor/split-logic-and-panels` | `src/markdown/frontmatter.rs`、`src/bookmark.rs`、`src/workspace/panels/kb.rs`、`src/workspace/file_tree.rs` | - |
-| **批次 3** | ⏳ 待开始 | `refactor/split-ai-and-markdown` | `src/ai/{mod.rs, render.rs}`、`src/markdown/{pane.rs, pane/view.rs}` | - |
+| **批次 2** | ✅ 已完成 | `refactor/split-logic-and-panels`（已合入 `main`） | `src/markdown/frontmatter/`、`src/bookmark/`、`src/workspace/panels/kb{.rs,/}`、`src/workspace/file_tree/`（4 文件 → 14 子文件） | `cargo check` 零警告、`architecture_boundaries` 2/2、`frontmatter::` 11/11、`bookmark::` 5/5 |
+| **批次 3** | 🔄 进行中 | `refactor/split-ai-and-markdown` | `src/ai/{mod.rs, render.rs}`、`src/markdown/{pane.rs, pane/view.rs}` | - |
 | **批次 4** | ⏳ 待开始 | `refactor/split-pdf-and-graph` | `src/pdf/viewer.rs`、`src/graph/pane.rs`（跳过 `canvas`） | - |
 | **批次 5** | ⏳ 待开始 | `refactor/split-markdown-editor` | `crates/folio-markdown-editor/src/{state.rs, element.rs, command.rs, tests/view.rs}` | - |
 | **批次 6** | ⏳ 待开始 | `refactor/split-workspace-and-ui` | `src/workspace/{documents.rs, tags.rs}`、`src/workspace.rs`、`src/ui/mod.rs` | - |
@@ -36,3 +36,4 @@
 
 - **2026-12-25**：建立进度文档，确立 6 个拆分批次，记录跳过 `canvas` 模块的决策。
 - **2026-12-25（批次 1 完成）**：完成 `src/database/` 4 个超大文件拆分（`cell_editor.rs` 3,858 行 → `cell_editor/{mod, select_tags, date_folder, menus}.rs` + 将 843 行快捷筛选归位至 `toolbar/quick_filter.rs`；`toolbar.rs` 2,108 行 → `toolbar/{mod, filter, quick_filter, sort_group, columns_note}.rs`；`table_view.rs` 2,024 行 → `table_view/{mod, render}.rs`；`pane.rs` 3,227 行 → `pane/{mod, types, actions, render}.rs`）。通过零警告编译、架构边界检查（2/2）和数据库单测（12/12），合入 `main`。
+- **2026-12-25（批次 2 完成）**：完成 4 个逻辑与面板混写超大文件拆分（`markdown/frontmatter.rs` 3,259 行 → `frontmatter/{mod, yaml, sync, ui}.rs` 实现纯 YAML 解析/同步与 GPUI UI 解耦；`bookmark.rs` 1,831 行 → `bookmark/{mod, fetch, cdp, renderer}.rs`；`workspace/panels/kb.rs` 3,111 行 → `kb.rs` + `kb/{search_view, pdf_manager}.rs` 独立出 PDF 管理器面板；`workspace/file_tree.rs` 3,122 行 → `file_tree/{mod, operations, render}.rs`）。通过零警告编译、架构边界检查（2/2）、`frontmatter::`（11/11）和 `bookmark::`（5/5）单测，合入 `main`。

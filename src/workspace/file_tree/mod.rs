@@ -1,0 +1,299 @@
+//! File tree state, selection tracking, and directory listing synchronization.
+
+mod operations;
+mod render;
+
+use super::Workspace;
+use crate::{
+    files::{self, ProjectFile},
+    ui::{FoldClip, SharedSelectionIndicator},
+};
+use gpui_kit::{
+    component::input::{InputEvent, InputState},
+    *,
+};
+use std::{
+    cell::RefCell,
+    collections::{BTreeMap, BTreeSet},
+    io,
+    path::Path,
+    rc::Rc,
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, Ordering},
+    },
+    time::{Duration, Instant},
+};
+
+const PROJECT_ROW_HEIGHT: f32 = 28.;
+const FOLDER_LANDING: Duration = Duration::from_millis(220);
+
+struct TreeSelectionDrag {
+    start: Point<Pixels>,
+    current: Point<Pixels>,
+    original: BTreeSet<String>,
+    moved: bool,
+}
+
+struct TreeDropHover {
+    row: String,
+    directory: String,
+    started: Instant,
+}
+
+impl TreeSelectionDrag {
+    fn bounds(&self) -> Bounds<Pixels> {
+        Bounds::from_corners(
+            point(self.start.x.min(self.current.x), self.start.y.min(self.current.y)),
+            point(self.start.x.max(self.current.x), self.start.y.max(self.current.y)),
+        )
+    }
+}
+
+#[derive(Clone)]
+enum NameAction {
+    CreateFolder,
+    RenameFile(String),
+    RenameFolder(String),
+    RenameProject(String),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum SidebarSpaceKind {
+    Project,
+    DefaultSpace,
+    LooseFiles,
+}
+
+enum SidebarTarget {
+    Space(SidebarSpaceKind),
+    File(String),
+}
+
+/// The file listing comes from disk. Search, selection, drag and trash visibility
+/// are view state, while collapsed folders are captured in the workspace session.
+pub(super) struct FileTree {
+    files: Vec<ProjectFile>,
+    folders: Vec<String>,
+    searching: bool,
+    search_input: Entity<InputState>,
+    collapsed_folders: BTreeSet<String>,
+    tag_collapsed_folders: BTreeSet<String>,
+    folder_folds: BTreeMap<String, FoldClip>,
+    dragged_folder: Rc<RefCell<Option<String>>>,
+    drop_hover: Rc<RefCell<Option<TreeDropHover>>>,
+    folder_landing: Option<(String, Instant)>,
+    focused_folder: Option<String>,
+    focused_file: Option<String>,
+    selected_files: BTreeSet<String>,
+    pending_selection: Option<Rc<SidebarTarget>>,
+    space_selection: SharedSelectionIndicator<SidebarSpaceKind>,
+    folder_selection: SharedSelectionIndicator<String>,
+    file_selection: SharedSelectionIndicator<String>,
+    tree_row_bounds: Arc<Mutex<BTreeMap<String, (bool, Bounds<Pixels>)>>>,
+    tree_drag: Option<TreeSelectionDrag>,
+    trash_bounds: Arc<Mutex<Option<Bounds<Pixels>>>>,
+    more_menu_bounds: Arc<Mutex<Option<Bounds<Pixels>>>>,
+    dragging_tree_item: Arc<AtomicBool>,
+    dragging_tree_files: Arc<AtomicBool>,
+    dragging_files_can_split: Arc<AtomicBool>,
+    work_area_drop_bounds: Arc<Mutex<crate::terminal::WorkAreaDropBounds>>,
+    file_tree_focus: FocusHandle,
+    file_scroll: ScrollHandle,
+    name_action: Option<NameAction>,
+    name_dialog_active: bool,
+    name_dialog_presence: crate::ui::MotionPresence,
+    name_input: Entity<InputState>,
+}
+
+impl FileTree {
+    pub(super) fn new(window: &mut Window, cx: &mut Context<Workspace>) -> Self {
+        let name_input = cx.new(|cx| InputState::new(window, cx));
+        cx.subscribe_in(&name_input, window, |app, _, event: &InputEvent, window, cx| {
+            if matches!(event, InputEvent::PressEnter { .. }) && app.tree.name_dialog_active {
+                if let Err(error) = app.apply_name(window, cx) {
+                    app.report(error, cx);
+                }
+            }
+        }).detach();
+        let search_input = cx.new(|cx| InputState::new(window, cx));
+        cx.subscribe(&search_input, |app, _, _: &InputEvent, cx| {
+            if app.tags.is_filtered() {
+                app.prune_tag_selection(cx);
+            }
+            cx.notify();
+        }).detach();
+        Self {
+            files: Vec::new(),
+            folders: Vec::new(),
+            searching: false,
+            search_input,
+            collapsed_folders: BTreeSet::new(),
+            tag_collapsed_folders: BTreeSet::new(),
+            folder_folds: BTreeMap::new(),
+            dragged_folder: Rc::default(),
+            drop_hover: Rc::default(),
+            folder_landing: None,
+            focused_folder: None,
+            focused_file: None,
+            selected_files: BTreeSet::new(),
+            pending_selection: None,
+            space_selection: SharedSelectionIndicator::default(),
+            folder_selection: SharedSelectionIndicator::default(),
+            file_selection: SharedSelectionIndicator::default(),
+            tree_row_bounds: Arc::new(Mutex::new(BTreeMap::new())),
+            tree_drag: None,
+            trash_bounds: Arc::new(Mutex::new(None)),
+            more_menu_bounds: Arc::new(Mutex::new(None)),
+            dragging_tree_item: Arc::new(AtomicBool::new(false)),
+            dragging_tree_files: Arc::new(AtomicBool::new(false)),
+            dragging_files_can_split: Arc::new(AtomicBool::new(false)),
+            work_area_drop_bounds: Arc::new(Mutex::new(Default::default())),
+            file_tree_focus: cx.focus_handle(),
+            file_scroll: ScrollHandle::new(),
+            name_action: None,
+            name_dialog_active: false,
+            name_dialog_presence: crate::ui::MotionPresence::default(),
+            name_input,
+        }
+    }
+
+    pub(super) fn files(&self) -> &[ProjectFile] {
+        &self.files
+    }
+
+    pub(super) fn folders(&self) -> &[String] {
+        &self.folders
+    }
+
+    pub(super) fn selected_files(&self) -> &BTreeSet<String> {
+        &self.selected_files
+    }
+
+    pub(super) fn focused_folder(&self) -> Option<&str> {
+        self.focused_folder.as_deref()
+    }
+
+    pub(super) fn collapsed_folders(&self) -> &BTreeSet<String> {
+        &self.collapsed_folders
+    }
+
+    pub(super) fn focus(&self, window: &mut Window, cx: &mut App) {
+        self.file_tree_focus.focus(window, cx);
+    }
+
+    pub(super) fn scroll_to_tags(&self) {
+        self.file_scroll.set_offset(point(px(0.), px(0.)));
+    }
+
+    pub(super) fn is_peek_locked(&self, window: &Window, cx: &App) -> bool {
+        self.name_dialog_active
+            || self.tree_drag.is_some()
+            || (self.searching && self.search_input.read(cx).focus_handle(cx).is_focused(window))
+            || (cx.has_active_drag() && self.dragging_tree_item.load(Ordering::Relaxed))
+    }
+
+    pub(super) fn trash_bounds(&self) -> Option<Bounds<Pixels>> {
+        *self.trash_bounds.lock().expect("trash bounds")
+    }
+
+    pub(super) fn more_menu_bounds(&self) -> Option<Bounds<Pixels>> {
+        *self.more_menu_bounds.lock().expect("more menu bounds")
+    }
+
+    pub(super) fn name_dialog_open(&self) -> bool {
+        self.name_dialog_active
+    }
+
+    pub(super) fn dismiss_overlays(&mut self) {
+        self.name_dialog_active = false;
+        self.searching = false;
+    }
+
+    pub(super) fn sync_drag_state(&self, has_active_drag: bool) {
+        // GPUI also ends cancelled drags without calling any drop handler.
+        if !has_active_drag && self.dragging_tree_item.swap(false, Ordering::Relaxed) {
+            self.dragging_tree_files.store(false, Ordering::Relaxed);
+            self.dragging_files_can_split.store(false, Ordering::Relaxed);
+            self.dragged_folder.borrow_mut().take();
+            self.clear_work_area_drop_bounds();
+        }
+    }
+
+    pub(super) fn is_dragging_files(&self, has_active_drag: bool) -> bool {
+        has_active_drag && self.dragging_tree_files.load(Ordering::Relaxed)
+    }
+
+    pub(super) fn dragged_files_can_split(&self) -> bool {
+        self.dragging_files_can_split.load(Ordering::Relaxed)
+    }
+
+    pub(super) fn work_area_drop_bounds(&self) -> Arc<Mutex<crate::terminal::WorkAreaDropBounds>> {
+        self.work_area_drop_bounds.clone()
+    }
+
+    pub(super) fn clear_work_area_drop_bounds(&self) {
+        *self.work_area_drop_bounds.lock().expect("work area drop bounds") = Default::default();
+    }
+
+    pub(super) fn clear_trash_bounds(&self) {
+        *self.trash_bounds.lock().expect("trash bounds") = None;
+        *self.more_menu_bounds.lock().expect("more menu bounds") = None;
+    }
+
+    pub(super) fn replace_listing(&mut self, files: Vec<ProjectFile>, folders: Vec<String>) {
+        self.files = files;
+        self.folders = folders;
+    }
+
+    pub(super) fn reload_files(&mut self, root: &Path) -> io::Result<()> {
+        self.files = files::list_files(root)?;
+        Ok(())
+    }
+
+    pub(super) fn reload_watched_listing(&mut self, root: &Path) -> io::Result<()> {
+        (self.files, self.folders) = files::list_project(root)?;
+        if self.focused_folder.as_ref().is_some_and(|folder| !self.folders.contains(folder)) {
+            self.focused_folder = None;
+        }
+        Ok(())
+    }
+
+    pub(super) fn reset_selection(&mut self) {
+        self.pending_selection = None;
+        self.focused_folder = None;
+        self.selected_files.clear();
+    }
+
+    pub(super) fn cancel_pending_selection(&mut self, cx: &mut Context<Workspace>) {
+        if self.pending_selection.take().is_some() {
+            cx.notify();
+        }
+    }
+
+    pub(super) fn clear_directory(&mut self) {
+        self.files.clear();
+        self.folders.clear();
+        self.collapsed_folders.clear();
+        self.tag_collapsed_folders.clear();
+        self.folder_folds.clear();
+        self.folder_landing = None;
+        self.reset_selection();
+    }
+
+    pub(super) fn restore_collapsed_folders(&mut self, saved: Option<BTreeSet<String>>) {
+        self.collapsed_folders = saved.unwrap_or_else(|| self.folders.iter().cloned().collect());
+        self.tag_collapsed_folders.clear();
+        self.folder_folds.clear();
+        self.folder_landing = None;
+    }
+
+    pub(super) fn relocate_file(&mut self, old: &str, new: &str) {
+        if self.focused_file.as_deref() == Some(old) {
+            self.focused_file = Some(new.to_owned());
+        }
+        if self.selected_files.remove(old) {
+            self.selected_files.insert(new.to_owned());
+        }
+    }
+}
