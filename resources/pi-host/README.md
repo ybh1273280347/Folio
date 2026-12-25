@@ -18,7 +18,7 @@ Host 使用 `FOLIO_USER_DATA/ai/`，Windows 默认位置为 `%APPDATA%\folio-gpu
 - 运行时入口：[host.mjs](host.mjs)
 - 会话生命周期与初始化去重：[sessions/registry.mjs](sessions/registry.mjs)。宿主持有 Pi SDK 装配、JSONL 命令分派和与 GPUI 的通信。
 - Workspace 工具：[tools/workspace/](tools/workspace/) 按 annotation、canvas、compile、drawio、rag、tag 通道归档工具定义，[bridge.mjs](tools/workspace/bridge.mjs) 管理请求与取消。
-- 本地工具：[tools/local/](tools/local/) 管理本机执行工具。
+- 本地工具：[tools/local/](tools/local/) 管理本机执行工具（`python.mjs`、`command-policy.mjs` 以及 `batch/` 下的 `batch_search`、`quick_outline`、`read_slices`、`apply_edits`）。
 - 联网工具：[tools/web/](tools/web/) 管理搜索、抓取和抓取脚本。
 - 共用工具错误类型：[tools/tool-failure.mjs](tools/tool-failure.mjs)
 - 开发测试：`test/`（仅测试用，不进入发行包）

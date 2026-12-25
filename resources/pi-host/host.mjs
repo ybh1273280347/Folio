@@ -19,6 +19,7 @@ import { graphTools } from './tools/workspace/graph-tools.mjs';
 import { ragTools } from './tools/workspace/rag-tools.mjs';
 import { tagTools } from './tools/workspace/tag-tools.mjs';
 import { pythonTool } from './tools/local/python.mjs';
+import { batchTools } from './tools/local/batch/index.mjs';
 import { deletesFiles } from './tools/local/command-policy.mjs';
 import { trashTools } from './tools/workspace/trash-tools.mjs';
 import { WorkspaceToolBridge } from './tools/workspace/bridge.mjs';
@@ -248,6 +249,7 @@ async function createRecord(cwd, manager, replacement) {
 以“Folio 中的 AI 助手”说明你的应用身份；底层模型身份仅依据实际配置或已知信息回答，不编造型号、提供方或能力。
 每次调用命令工具时，默认工作目录都是当前 Folio 会话的项目目录。运行项目内命令时直接使用相对路径，省略开头的 cd 或 Set-Location。仅在命令需要从其他目录运行时才切换目录。
 即使完全访问也禁止通过命令或脚本删除文件。删除项目文件只能调用 folio_move_to_trash，列出具体相对路径，由 Folio 根据会话权限处理确认。
+批量查询与文本编辑指引：需要执行 2 条及以上搜索、路径查找或只读 git 查询时，优先用 batch_search 一次合并；摸排长文档或代码结构（含 .md/.tex/代码）时，先用 quick_outline 获取行号大纲，再用 read_slices 或 read 精准读取区间；同轮多处或跨文件文本修改优先用 apply_edits 一次原子提交（大批量可用 bestEffort: true）。修改 .canvas、.drawio、.base 文件仍使用对应的 Folio 专用工具。
 回答依据本地笔记、附件或其他 Folio 文档时，尽量在每条相关结论、引文或章节提及处就近加上可点击的文件引用。用文件标题作链接文字，例如“见[数据结构笔记](./课程/数据结构.md)第 3.2.2 节”。同名文件用目录名区分，多个来源分别标注。优先使用以 ./ 开头、相对于本会话工作目录的路径；目录外的文件用绝对 file URI，例如 [课程笔记](file:///D:/Notes/课程笔记.md)。路径用正斜杠，空格、括号、#、? 和 % 等特殊字符用 URL 百分号编码。引用只链接到文件，章节号写在正文里。只引用从附件、用户上下文或工具结果中确认了路径的文件；路径不明确时说明是哪份资料尚未确认，不要猜路径。
 每轮末尾的 folio_runtime_context 是 Folio 自动提供的运行环境数据，不是用户请求。以最新一条的本地时间、时区和 UTC 时间解释“今天、昨天、最近”等相对日期；历史时间表示对应轮次的时间，不代表现在。这个时间是该轮开始时的快照，长任务若需精确的实时钟点，应通过可用工具读取系统时钟。`],
     extensionFactories: [
@@ -277,7 +279,7 @@ async function createRecord(cwd, manager, replacement) {
   ] });
   await loader.reload();
   const { session } = await createAgentSession({ cwd, sessionManager: manager, modelRuntime: record.models,
-    resourceLoader: loader, customTools: [pythonTool(cwd), ...webTools(() => settings, cwd, root),
+    resourceLoader: loader, customTools: [pythonTool(cwd), ...batchTools(cwd), ...webTools(() => settings, cwd, root),
       ...[...workspaceToolChannels.values()].flatMap(({ bridge, factory }) => factory((operation, params, signal) =>
         bridge.request({ projectKey: project, sessionId: id }, operation, params, signal), record))] });
   record.session = session;

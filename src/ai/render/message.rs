@@ -988,7 +988,7 @@ impl ChatPane {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let is_file_edit = block.name == "edit" || block.name == "write";
+        let is_file_edit = matches!(block.name.as_str(), "edit" | "write" | "apply_edits");
         let is_shell = matches!(block.name.as_str(), "bash" | "powershell");
         let is_cmd = is_shell || block.name == "run_python";
         let mode = self.settings.tool_execution_view;
@@ -996,7 +996,7 @@ impl ChatPane {
             IconName::Terminal
         } else if is_file_edit {
             IconName::PencilLine
-        } else if block.name == "read" {
+        } else if matches!(block.name.as_str(), "read" | "batch_search" | "quick_outline" | "read_slices") {
             IconName::FileText
         } else {
             IconName::Wrench
@@ -1139,7 +1139,7 @@ impl ChatPane {
                     let target = self.session.borrow().resolve_tool_path(&diff.path);
                     let diff_key = format!("{msg_idx}:{part_idx}:{diff_idx}:{}", diff.path);
                     let unviewed = !self.viewed_diff_files.contains(&diff_key);
-                    let is_created = block.name == "write" && diff.removed == 0 && diff.added > 0;
+                    let is_created = diff.created || (block.name == "write" && diff.removed == 0 && diff.added > 0);
                     let row = render_file_edit_row(
                         SharedString::from(format!("ai-file-row-{msg_idx}-{part_idx}-{diff_idx}")),
                         diff,

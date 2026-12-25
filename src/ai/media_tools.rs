@@ -224,6 +224,11 @@ pub(super) fn extract_path_arg(args: &Value) -> Option<String> {
 }
 
 pub(super) fn summarize_tool_call(name: &str, args: &Value, diffs: &[FileDiff]) -> String {
+    if diffs.len() > 1 {
+        let added: usize = diffs.iter().map(|d| d.added).sum();
+        let removed: usize = diffs.iter().map(|d| d.removed).sum();
+        return crate::i18n::ai::edited_files_diff(diffs.len(), added, removed);
+    }
     if let Some(first) = diffs.first() {
         let fname = Path::new(&first.path)
             .file_name()
@@ -232,6 +237,19 @@ pub(super) fn summarize_tool_call(name: &str, args: &Value, diffs: &[FileDiff]) 
         return crate::i18n::ai::edited_diff(&fname, first.added, first.removed);
     }
     match name {
+        "batch_search" => crate::i18n::ai::tool_batch_search(
+            args["queries"].as_array().map_or(0, Vec::len),
+        ),
+        "quick_outline" => crate::i18n::ai::tool_quick_outline(
+            args["paths"].as_array().map_or(0, Vec::len),
+        ),
+        "read_slices" => crate::i18n::ai::tool_read_slices(
+            args["outlines"].as_array().map_or(0, Vec::len),
+            args["lineRanges"].as_array().map_or(0, Vec::len),
+        ),
+        "apply_edits" => crate::i18n::ai::tool_apply_edits(
+            args["edits"].as_array().map_or(0, Vec::len),
+        ),
         "folio_tags_list" => crate::i18n::ai::TOOL_TAGS_LIST.get().into(),
         "folio_files_query" => crate::i18n::ai::TOOL_FILES_QUERY.get().into(),
         "folio_file_tags_update" => {
@@ -316,12 +334,12 @@ pub(super) fn build_diffs_for_tool(
     name: &str,
     args: &Value,
     write_before: Option<&str>,
-    edit_patch: Option<&str>,
+    details: Option<&Value>,
 ) -> Vec<FileDiff> {
     let path = extract_path_arg(args).unwrap_or_else(|| "file".to_owned());
     match name {
         "edit" => {
-            if let Some(patch) = edit_patch
+            if let Some(patch) = details.and_then(|d| d.get("patch")).and_then(Value::as_str)
                 && let Some(diff) = FileDiff::from_edit_patch(path.clone(), patch)
             {
                 return vec![diff];
@@ -349,6 +367,62 @@ pub(super) fn build_diffs_for_tool(
             }
             if diff.lines.is_empty() { Vec::new() } else { vec![diff] }
         }
+        "apply_edits" => {
+            if let Some(files) = details.and_then(|d| d.get("files")).and_then(Value::as_array) {
+                let mut diffs = Vec::new();
+                for file in files {
+                    let Some(file_path) = file.get("path").and_then(Value::as_str) else { continue };
+                    let Some(patch) = file.get("patch").and_then(Value::as_str) else { continue };
+                    if let Some(mut diff) = FileDiff::from_edit_patch(file_path.to_owned(), patch) {
+                        diff.created = file.get("action").and_then(Value::as_str) == Some("created");
+                        diffs.push(diff);
+                    }
+                }
+                if !diffs.is_empty() {
+                    return diffs;
+                }
+            }
+            if args.get("dryRun").and_then(Value::as_bool).unwrap_or(false) {
+                return Vec::new();
+            }
+            let Some(entries) = args.get("edits").and_then(Value::as_array) else {
+                return Vec::new();
+            };
+            let mut diffs = Vec::new();
+            for entry in entries {
+                let Some(file_path) = entry.get("path").and_then(Value::as_str) else { continue };
+                let mut diff = FileDiff { path: file_path.to_owned(), ..Default::default() };
+                if let Some(create) = entry.get("create").and_then(Value::as_str) {
+                    diff.created = !entry.get("overwrite").and_then(Value::as_bool).unwrap_or(false);
+                    diff.append_preview("", create, true);
+                } else if let Some(hunks) = entry.get("hunks").and_then(Value::as_array) {
+                    for hunk in hunks {
+                        let old_t = hunk
+                            .get("target")
+                            .or_else(|| hunk.get("oldText"))
+                            .or_else(|| hunk.get("old_string"))
+                            .and_then(Value::as_str)
+                            .unwrap_or("");
+                        let new_t = hunk
+                            .get("replacement")
+                            .or_else(|| hunk.get("newText"))
+                            .or_else(|| hunk.get("new_string"))
+                            .and_then(Value::as_str)
+                            .unwrap_or("");
+                        if !old_t.is_empty() || !new_t.is_empty() {
+                            if !diff.lines.is_empty() && diff.lines.last() != Some(&DiffLine::Ellipsis) {
+                                diff.lines.push(DiffLine::Ellipsis);
+                            }
+                            diff.append_preview(old_t, new_t, false);
+                        }
+                    }
+                }
+                if !diff.lines.is_empty() {
+                    diffs.push(diff);
+                }
+            }
+            diffs
+        }
         "write" => {
             let content = args.get("content").and_then(|v| v.as_str()).unwrap_or("");
             if content.is_empty() && write_before.is_none() {
@@ -356,6 +430,7 @@ pub(super) fn build_diffs_for_tool(
             }
             let mut diff = FileDiff { path, ..Default::default() };
             diff.append_preview(write_before.unwrap_or(""), content, true);
+            diff.created = diff.removed == 0 && diff.added > 0;
             vec![diff]
         }
         _ => Vec::new(),
@@ -367,4 +442,56 @@ pub(super) fn path_for_prompt(cwd: &Path, file: &Path) -> String {
         return rel.to_string_lossy().replace('\\', "/");
     }
     file.to_string_lossy().replace('\\', "/")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{build_diffs_for_tool, summarize_tool_call};
+    use serde_json::json;
+
+    #[test]
+    fn apply_edits_parses_multi_file_patches_and_summarizes() {
+        let details = json!({
+            "files": [
+                {
+                    "path": "notes/a.md",
+                    "action": "modified",
+                    "patch": "--- notes/a.md\n+++ notes/a.md\n@@ -1,2 +1,2 @@\n-old\n+new\n stay\n"
+                },
+                {
+                    "path": "notes/b.md",
+                    "action": "created",
+                    "patch": "--- notes/b.md\n+++ notes/b.md\n@@ -0,0 +1,2 @@\n+# Title\n+Body\n"
+                }
+            ]
+        });
+        let diffs = build_diffs_for_tool("apply_edits", &json!({}), None, Some(&details));
+        assert_eq!(diffs.len(), 2);
+        assert_eq!(diffs[0].path, "notes/a.md");
+        assert!(!diffs[0].created);
+        assert_eq!((diffs[0].added, diffs[0].removed), (1, 1));
+        assert_eq!(diffs[1].path, "notes/b.md");
+        assert!(diffs[1].created);
+        assert_eq!((diffs[1].added, diffs[1].removed), (2, 0));
+
+        let summary = summarize_tool_call("apply_edits", &json!({}), &diffs);
+        assert!(summary.contains("2") && summary.contains("+3") && summary.contains("-1"), "{summary}");
+    }
+
+    #[test]
+    fn apply_edits_previews_from_args_and_skips_dry_run() {
+        let args = json!({
+            "edits": [
+                { "path": "a.md", "hunks": [{ "target": "foo", "replacement": "bar\nbaz" }] },
+                { "path": "new.md", "create": "hello\nworld" }
+            ]
+        });
+        let diffs = build_diffs_for_tool("apply_edits", &args, None, None);
+        assert_eq!(diffs.len(), 2);
+        assert!(!diffs[0].created);
+        assert!(diffs[1].created);
+
+        let dry = json!({ "edits": args["edits"], "dryRun": true });
+        assert!(build_diffs_for_tool("apply_edits", &dry, None, None).is_empty());
+    }
 }
