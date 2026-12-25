@@ -1,0 +1,187 @@
+//! Anchored configuration popovers for Filter, Quick Filter, Sort, Group, Columns, Add Property, and New Note.
+
+mod columns_note;
+mod filter;
+mod quick_filter;
+mod sort_group;
+
+use gpui_kit::{component::input::Input, *};
+
+use super::{
+    model::{
+        BuiltInColumn, ColumnConfig, ColumnKey, FilterCondition, PropertySchema, PropertyType,
+    },
+    pane::{ActiveOverlay, DatabasePane, DbType},
+};
+use crate::{
+    theme::palette as active_palette,
+    ui::{RADIUS, SPACING},
+};
+
+impl DatabasePane {
+    pub(crate) fn all_available_columns(&self) -> Vec<ColumnKey> {
+        let mut keys = Vec::new();
+        for col in BuiltInColumn::ALL {
+            keys.push(ColumnKey::BuiltIn(*col));
+        }
+        for schema in &self.document.properties {
+            let ck = ColumnKey::Property(schema.key.clone());
+            if !keys.contains(&ck) {
+                keys.push(ck);
+            }
+        }
+        keys
+    }
+
+    pub(crate) fn render_toolbar_overlays(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        match self.overlay.clone() {
+            ActiveOverlay::Filter => self.render_filter_overlay(window, cx),
+            ActiveOverlay::Sort => self.render_sort_overlay(cx),
+            ActiveOverlay::Group => self.render_group_overlay(window, cx),
+            ActiveOverlay::Columns => self.render_columns_overlay(window, cx),
+            ActiveOverlay::AddProperty {
+                selected_type,
+                insert_at,
+            } => self.render_add_property_overlay(selected_type, insert_at, cx),
+            ActiveOverlay::NewNote => self.render_new_note_overlay(cx),
+            _ => None,
+        }
+    }
+
+    pub(super) fn render_filter_text_input(
+        &self,
+        idx: usize,
+        cond: &FilterCondition,
+        db_type: DbType,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let palette = active_palette();
+        let text_color = gpui_kit::rgb(palette.text);
+        let muted = gpui_kit::rgb(palette.muted);
+        let hover_bg = gpui_kit::rgb(palette.hover);
+        let subtle_border = palette.subtle_border();
+
+        if self.filter_editing_idx == Some(idx) {
+            div()
+                .flex_1()
+                .min_w(px(110.))
+                .child(Input::new(&self.filter_value_input))
+                .into_any_element()
+        } else {
+            let val_display = cond.value.as_text();
+            let initial = val_display.clone();
+            div()
+                .id(SharedString::from(format!("db-f-val-{idx}")))
+                .flex_1()
+                .min_w(px(110.))
+                .h(px(28.))
+                .px(SPACING.inset_compact)
+                .rounded(RADIUS.chip)
+                .bg(palette.paper_surface())
+                .border_1()
+                .border_color(subtle_border)
+                .flex()
+                .items_center()
+                .cursor_text()
+                .hover(move |s| s.bg(hover_bg))
+                .text_size(px(db_type.header))
+                .text_color(if initial.is_empty() {
+                    muted
+                } else {
+                    text_color
+                })
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    this.dropdown = None;
+                    this.filter_editing_idx = Some(idx);
+                    this.filter_value_input.update(cx, |input, cx| {
+                        input.set_value(initial.clone(), window, cx);
+                        input.focus(window, cx);
+                    });
+                    cx.notify();
+                }))
+                .child(if val_display.is_empty() {
+                    "…".to_owned()
+                } else {
+                    val_display
+                })
+                .into_any_element()
+        }
+    }
+
+    pub(crate) fn insert_view_column(
+        &mut self,
+        key: ColumnKey,
+        width: f32,
+        visible_insert_at: Option<usize>,
+    ) {
+        let active_id = self.document.active_view().id.clone();
+        for view in &mut self.document.views {
+            if view.id == active_id && let Some(vis_idx) = visible_insert_at {
+                let mut col_cfg = if let Some(pos) = view.columns.iter().position(|c| c.key == key) {
+                    let mut c = view.columns.remove(pos);
+                    c.hidden = false;
+                    c
+                } else {
+                    ColumnConfig::new(key.clone(), width)
+                };
+                col_cfg.hidden = false;
+                let phys_idx = view
+                    .columns
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, c)| !c.hidden)
+                    .nth(vis_idx)
+                    .map(|(i, _)| i)
+                    .unwrap_or(view.columns.len());
+                view.columns.insert(phys_idx, col_cfg);
+            } else if !view.columns.iter().any(|c| c.key == key) {
+                view.columns.push(ColumnConfig::new(key.clone(), width));
+            }
+        }
+    }
+
+    pub(crate) fn add_property_schema(
+        &mut self,
+        raw_name: &str,
+        ty: PropertyType,
+        insert_at: Option<usize>,
+        cx: &mut Context<Self>,
+    ) {
+        let key = raw_name.trim();
+        if key.is_empty() || key.starts_with('$') || key.eq_ignore_ascii_case("tags") {
+            return;
+        }
+        if let Some(existing) = self.document.property_schema_mut(key) {
+            existing.ty = ty;
+        } else {
+            self.document
+                .properties
+                .push(PropertySchema::new(key.to_owned(), ty));
+        }
+        self.insert_view_column(ColumnKey::Property(key.to_owned()), 140.0, insert_at);
+        self.recompute_query();
+        self.emit_schema_change(key, cx);
+    }
+
+    pub(crate) fn change_property_type(
+        &mut self,
+        key: &str,
+        ty: PropertyType,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(schema) = self.document.property_schema_mut(key) {
+            schema.ty = ty;
+        } else {
+            self.document
+                .properties
+                .push(PropertySchema::new(key.to_owned(), ty));
+        }
+        self.document.sync_discovered_properties(&self.rows);
+        self.recompute_query();
+        self.emit_schema_change(key, cx);
+    }
+}
