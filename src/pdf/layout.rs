@@ -8,7 +8,7 @@
 
 use std::collections::{HashMap, HashSet};
 
-use crate::text::{NormPoint, NormRect};
+use super::text::{NormPoint, NormRect};
 
 #[inline]
 pub(crate) fn overlap_1d(a0: f32, a1: f32, b0: f32, b1: f32) -> f32 {

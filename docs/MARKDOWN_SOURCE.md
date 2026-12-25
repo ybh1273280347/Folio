@@ -6,12 +6,12 @@
 
 | 操作 | 负责人 |
 | --- | --- |
-| 按字节定位块、处理块间空白、复用连续原文 | [source.rs](../vendor/gpui-kit-markdown-editor/src/source.rs) |
-| 将行内编辑、格式标记、表格单元格和代码映射到原文 | [source_edit.rs](../vendor/gpui-kit-markdown-editor/src/source_edit.rs) |
-| 按段落身份复用列表、引用和折叠提示的正文，定位回车后的空段落 | [source_structure.rs](../vendor/gpui-kit-markdown-editor/src/source_structure.rs) |
-| 为新增块或需要重写的局部结构生成语法 | [serialize.rs](../vendor/gpui-kit-markdown-editor/src/serialize.rs) |
-| 保留合并输入前和完成后两版 Rope，恢复原始字节 | [undo.rs](../vendor/gpui-kit-markdown-editor/src/undo.rs) |
-| 提供不可变源码快照 | [host.rs](../vendor/gpui-kit-markdown-editor/src/host.rs) |
+| 按字节定位块、处理块间空白、复用连续原文 | [source.rs](../crates/folio-markdown-editor/src/source.rs) |
+| 将行内编辑、格式标记、表格单元格和代码映射到原文 | [source_edit.rs](../crates/folio-markdown-editor/src/source_edit.rs) |
+| 按段落身份复用列表、引用和折叠提示的正文，定位回车后的空段落 | [source_structure.rs](../crates/folio-markdown-editor/src/source_structure.rs) |
+| 为新增块或需要重写的局部结构生成语法 | [serialize.rs](../crates/folio-markdown-editor/src/serialize.rs) |
+| 保留合并输入前和完成后两版 Rope，恢复原始字节 | [undo.rs](../crates/folio-markdown-editor/src/undo.rs) |
+| 提供不可变源码快照 | [host.rs](../crates/folio-markdown-editor/src/host.rs) |
 | 当前草稿、保存过的版本与磁盘冲突 | [buffer.rs](../src/workspace/documents/buffer.rs) |
 
 可视编辑器和源码编辑器在 GPUI 事件中发布当前文本。工作区与编辑窗格共享不可变字符串。另一分栏接收快照，保留自己的选区、滚动位置和渲染模型。源码编辑器有自己的输入历史。切回可视模式时若源码已修改，会重新解析。读取草稿、保存与编译不调用 Markdown 块生成器。

@@ -2501,16 +2501,17 @@ dependencies = [
  "dirs 6.0.0",
  "dunce",
  "flate2",
+ "folio-markdown-editor",
  "folio-ui",
  "gpui-kit",
- "gpui-kit-markdown-editor",
- "gpui-pdf",
  "gpui-webview",
  "gpui_platform_windows",
  "gpui_xterm",
+ "hayro",
  "image",
  "krilla",
  "krilla-svg",
+ "kurbo",
  "latex-rust",
  "log",
  "markdown",
@@ -2538,6 +2539,20 @@ dependencies = [
  "windows 0.62.2",
  "windows-core 0.62.2",
  "wry",
+]
+
+[[package]]
+name = "folio-markdown-editor"
+version = "0.2.0"
+dependencies = [
+ "folio-ui",
+ "gpui-kit",
+ "html5ever 0.27.0",
+ "markdown",
+ "markup5ever_rcdom",
+ "ropey 1.6.1",
+ "unicode-general-category",
+ "unicode-segmentation",
 ]
 
 [[package]]
@@ -3707,20 +3722,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "gpui-kit-markdown-editor"
-version = "0.2.0"
-dependencies = [
- "folio-ui",
- "gpui-kit",
- "html5ever 0.27.0",
- "markdown",
- "markup5ever_rcdom",
- "ropey 1.6.1",
- "unicode-general-category",
- "unicode-segmentation",
-]
-
-[[package]]
 name = "gpui-macros"
 version = "0.3.0"
 source = "git+https://github.com/ybh1273280347/gpui.git?rev=c42be9a4#c42be9a438ff96973d0646555d1da409608c6f79"
@@ -3729,19 +3730,6 @@ dependencies = [
  "proc-macro2",
  "quote",
  "syn 2.0.119",
-]
-
-[[package]]
-name = "gpui-pdf"
-version = "0.7.0"
-dependencies = [
- "folio-ui",
- "gpui",
- "gpui-kit",
- "hayro",
- "image",
- "kurbo",
- "log",
 ]
 
 [[package]]

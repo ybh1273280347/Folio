@@ -2,7 +2,7 @@
 
 `folio-ui` 是 Folio 的共享 GPUI 控件库，供主应用与仓库内自有文档视图共同使用。这里的组件只处理可复用的视觉、布局和交互原语，不读取 Workspace、文档缓冲、数据库行或具体面板状态。
 
-当前使用方包括主应用中的顶部项目/标签选择、偏好设置、文件树、知识库筛选、回收站、Markdown Frontmatter、数据库弹层、AI 面板，以及 `vendor/gpui-pdf` 的页签与导航。
+当前使用方包括主应用中的顶部项目/标签选择、偏好设置、文件树、知识库筛选、回收站、Markdown Frontmatter、数据库弹层、AI 面板，以及主程序 `src/pdf/` 的页签与导航。
 
 ## 间距 token
 
@@ -148,7 +148,7 @@ DropdownSearchField::new(&self.option_search_input)
 
 ## 共享拖拽排序动效原语（`reorder_motion`）
 
-`crates/folio-ui/src/reorder_motion.rs` 为项目内所有支持拖拽排序的列表、横排和块级容器提供统一的差异化动效与物理契约，由 `gpui-kit-markdown-editor`（块与表格行/列排序）和 `database`（表格列头排序）共同消费：
+`crates/folio-ui/src/reorder_motion.rs` 为项目内所有支持拖拽排序的列表、横排和块级容器提供统一的差异化动效与物理契约，由 `folio-markdown-editor`（块与表格行/列排序）和 `database`（表格列头排序）共同消费：
 
 - **光标常量**：`REORDER_HOVER_CURSOR`（`PointingHand`）与 `REORDER_DRAG_CURSOR`（`ClosedHand`）。
 - **差异化曲线**：
@@ -169,8 +169,7 @@ DropdownSearchField::new(&self.option_search_input)
 ## 依赖边界
 
 - `folio-ui` 可以依赖 `gpui` 与 `gpui-kit`，但不得反向依赖主应用模块、Workspace 或具体文档视图。
-- `vendor/gpui-pdf` 通过相对路径依赖 `folio-ui`，因此这里不能引入会依赖 `gpui-pdf` 的循环依赖。
-- `vendor/gpui-kit-markdown-editor` 保持仅依赖 `gpui-kit` 公开宿主层与 `folio-ui` 共享控件（不反向依赖主应用模块/Workspace）。代码块语言选择器复用 `folio_ui::DropdownSearch`，宽表格横向条复用 `folio_ui::Scrollbar` / `StickyViewport`。
+- `crates/folio-markdown-editor` 保持仅依赖 `gpui-kit` 公开宿主层与 `folio-ui` 共享控件（不反向依赖主应用模块/Workspace）。代码块语言选择器复用 `folio_ui::DropdownSearch`，宽表格横向条复用 `folio_ui::Scrollbar` / `StickyViewport`。
 - 主应用已有统一出口 `src/ui/mod.rs`；文档或面板需要复用共享控件时，优先通过该出口或直接使用 `folio_ui` 的公开类型。
 
 ## 扩展新组件

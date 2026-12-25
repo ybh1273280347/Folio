@@ -6,8 +6,8 @@
 
 use std::collections::HashMap;
 
-use crate::layout::{ObstacleGrid, is_valid_rect, overlap_1d, overlap_len, union_rect};
-use crate::text::NormRect;
+use super::layout::{ObstacleGrid, is_valid_rect, overlap_1d, overlap_len, union_rect};
+use super::text::NormRect;
 
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct HighlightBoxInput {
@@ -419,6 +419,7 @@ pub struct RoundedCorner {
 #[derive(Clone, Debug)]
 pub struct SilhouetteContour {
     pub corners: Vec<RoundedCorner>,
+    #[allow(dead_code)]
     pub is_outer: bool,
 }
 

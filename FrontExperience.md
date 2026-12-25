@@ -6,23 +6,23 @@ Folio 的一等文档视图（Markdown、PDF、知识画布、图片、Draw.io �
 
 1. **零文档内顶栏与画布景深**
    - 内容区顶部不设常驻工具栏，侧边不设常驻窄工具轨，让正文或页面直顶标签栏下方，最大化阅读与编辑视野。
-   - 分页或画布类文档使用浅灰底板（`palette.island_canvas()`）承载页面，纸面通过柔和投影与极细发丝边浮于底板之上，避免生硬的 `1px` 实线边框。[PDF 视图](vendor/gpui-pdf/src/lib.rs) · [主题令牌](src/theme.rs)
+   - 分页或画布类文档使用浅灰底板（`palette.island_canvas()`）承载页面，纸面通过柔和投影与极细发丝边浮于底板之上，避免生硬的 `1px` 实线边框。[PDF 视图](src/pdf/viewer.rs) · [主题令牌](src/theme.rs)
 2. **标签栏双侧槽位（主标签页与分屏阅读栏一致）**
    - **最左侧**：文档具备结构或分页导航时，统一挂载大纲开关按钮（`IconName::ListTree`，`26×26`），控制左侧导航面板开合。
    - **最右侧**：只放置当前文档最高频的 2～3 个动作图标（`26×26`，如 Markdown 的图谱/复制/源码、PDF 的查找/批注），低频操作收纳进菜单或快捷键，不在内容区重复摆放入口。[主标签栏](src/workspace/documents/view.rs) · [分屏阅读栏](src/workspace/documents.rs)
 3. **左侧统一导航面板（大纲与多视图切换）**
    - 文档内导航（目录大纲、页面缩略图等）统一停靠在文档最左侧；同一文档若存在多种导航视图（如 PDF 的「目录 / 缩略图」），收进同一面板顶部切换，不拆成左右两个面板。
-   - 树形目录统一采用父级折叠箭头、`1px` 竖向层级引导线与当前活动位置左侧主题色竖条；无目录时自动回退至可用视图（如缩略图）。[Markdown 大纲](src/markdown/pane/outline.rs) · [PDF 大纲与缩略图](vendor/gpui-pdf/src/lib.rs)
+   - 树形目录统一采用父级折叠箭头、`1px` 竖向层级引导线与当前活动位置左侧主题色竖条；无目录时自动回退至可用视图（如缩略图）。[Markdown 大纲](src/markdown/pane/outline.rs) · [PDF 大纲与缩略图](src/pdf/viewer.rs)
 4. **右下角悬浮视口胶囊（缩放 + 文档特有定位）**
    - 所有可缩放视图在右下角统一悬浮极简圆角胶囊：`[ −  N%  + | 100% ]`——点击中间百分比适应视图，点击右侧 `100%` 复位（当前已为 `100%` 时 50% 透明度置灰）；默认打开尽量以 `100%` 呈现。
-   - 分页类文档紧挨缩放段前置紧凑页码段（`now / total`，点击原地输入页码回车跳转）。[画布缩放胶囊](src/canvas/pane.rs) · [图片缩放胶囊](src/image/viewer.rs) · [PDF 视口胶囊](vendor/gpui-pdf/src/lib.rs)
+   - 分页类文档紧挨缩放段前置紧凑页码段（`now / total`，点击原地输入页码回车跳转）。[画布缩放胶囊](src/canvas/pane.rs) · [图片缩放胶囊](src/image/viewer.rs) · [PDF 视口胶囊](src/pdf/viewer.rs)
 5. **零模式切换的直觉鼠标语义**
    - 尽量不引入「选择 / 抓手 / 框选」模式切换按钮，全应用沿用同一套鼠标语义：
      - **左键落点在内容/文字上拖拽**：光标选取，松手按需弹出悬浮操作胶囊（高亮、批注、复制、翻译、问 AI、发送到画布等）；
      - **左键落点在空白处拖拽**：直接矩形框选区域（`Alt + 左键拖拽` 可在文字上强制框选）；
-     - **右键拖拽**：抓手平移画布或页面（需同时处理窗外释放与 Windows 拖拽期间即时刷新光标）。[PDF 交互](vendor/gpui-pdf/src/lib.rs) · [Windows 拖拽光标](https://github.com/ybh1273280347/gpui/blob/folio/v0.3.0/crates/gpui_platform_windows/src/events.rs)
+     - **右键拖拽**：抓手平移画布或页面（需同时处理窗外释放与 Windows 拖拽期间即时刷新光标）。[PDF 交互](src/pdf/viewer.rs) · [Windows 拖拽光标](https://github.com/ybh1273280347/gpui/blob/folio/v0.3.0/crates/gpui_platform_windows/src/events.rs)
 6. **右侧共享批注抽屉与原地无框编辑**
-   - 支持批注的文档统一在右侧展开可拖拽调宽抽屉，复用共享批注卡片样式、Markdown+公式评论渲染、按页/按序分组以及双击原地无框编辑，不各写一套重边框彩色卡片。[共享批注组件](src/annotations/ui.rs) · [PDF 批注抽屉](src/pdf.rs) · [Markdown 批注抽屉](src/markdown/pane/view.rs)
+   - 支持批注的文档统一在右侧展开可拖拽调宽抽屉，复用共享批注卡片样式、Markdown+公式评论渲染、按页/按序分组以及双击原地无框编辑，不各写一套重边框彩色卡片。[共享批注组件](src/annotations/ui.rs) · [PDF 批注抽屉](src/pdf/pane.rs) · [Markdown 批注抽屉](src/markdown/pane/view.rs)
 
 ### 新增一等文档接入清单
 
@@ -59,9 +59,9 @@ Folio 的一等文档视图（Markdown、PDF、知识画布、图片、Draw.io �
 
 侧栏动效和大纲缓存优化后，长文档被挤压时仍有明显卡顿。继续追到 Markdown 块编辑器，发现已有视口裁剪，但宽度变化会使裁剪所依赖的高度索引和视口失效，同时每帧收集编辑几何时仍会遍历全文。
 
-- **按数据依赖确定失效范围。** 宽度变化影响换行和块高度，块顺序依然有效。保留高度索引、视口及屏外高度估计，让实际参与布局的块逐步更新测量值。避免在连续调整宽度时反复重建全文块索引。[cull.rs](vendor/gpui-kit-markdown-editor/src/cull.rs)
-- **让逐帧工作量随可视内容增长。** 文档快照生成时建立叶节点到文档顺序的索引。收集编辑几何时，直接处理当前帧测得的文本、原子块与代码预览，再按原文顺序排列，供光标和命中检测使用。此前每帧还会遍历全文两次来建立排序映射。[文档快照](vendor/gpui-kit-markdown-editor/src/projection.rs) · [编辑几何](vendor/gpui-kit-markdown-editor/src/frame.rs)
-- **检查布局后的状态更新。** 宽度变化的当帧已经获得新的可见块测量结果，应先消费这些结果，再决定是否需要继续请求一帧。避免由短路条件跳过测量更新，让后续帧仍使用旧的裁剪状态。[EditorRoot::prepaint](vendor/gpui-kit-markdown-editor/src/element.rs)
+- **按数据依赖确定失效范围。** 宽度变化影响换行和块高度，块顺序依然有效。保留高度索引、视口及屏外高度估计，让实际参与布局的块逐步更新测量值。避免在连续调整宽度时反复重建全文块索引。[cull.rs](crates/folio-markdown-editor/src/cull.rs)
+- **让逐帧工作量随可视内容增长。** 文档快照生成时建立叶节点到文档顺序的索引。收集编辑几何时，直接处理当前帧测得的文本、原子块与代码预览，再按原文顺序排列，供光标和命中检测使用。此前每帧还会遍历全文两次来建立排序映射。[文档快照](crates/folio-markdown-editor/src/projection.rs) · [编辑几何](crates/folio-markdown-editor/src/frame.rs)
+- **检查布局后的状态更新。** 宽度变化的当帧已经获得新的可见块测量结果，应先消费这些结果，再决定是否需要继续请求一帧。避免由短路条件跳过测量更新，让后续帧仍使用旧的裁剪状态。[EditorRoot::prepaint](crates/folio-markdown-editor/src/element.rs)
 
 排查长文档交互时，优先检查视口裁剪之后是否仍有随全文长度增长的逐帧工作，以及布局尺寸变化是否误使文档结构缓存失效。主编辑区、大纲和阅读分屏并存时，这些开销会叠加。
 
