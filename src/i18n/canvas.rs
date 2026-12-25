@@ -96,7 +96,6 @@ pub const TOOL_ERASER: BiText = BiText::new(
     "橡皮擦 (E) — 拖拽预览，按 Esc 或切工具可取消，按住 Alt 反选",
     "Eraser (E) — drag to preview, Esc or switch tool to cancel, Alt to unmark",
 );
-pub const TOOL_MORE: BiText = BiText::new("更多工具", "More tools");
 pub const MORE_INSERT_IMAGE: BiText = BiText::new("插入本地图片…", "Insert Image…");
 pub const MORE_INSERT_LINK_CARD: BiText = BiText::new("插入外部链接卡片…", "Insert External Link Card…");
 pub const MORE_INSERT_NOTE: BiText = BiText::new("引用项目笔记…", "Reference Project Note…");

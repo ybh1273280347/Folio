@@ -206,6 +206,7 @@ pub struct CanvasPane {
     pub(super) hover_handle: Option<Handle>,
     pub(super) hover_bind_target: Option<(ElementId, WPoint)>,
     pub(super) editing: Option<EditingState>,
+    pub(super) selecting_text: bool,
     pub(super) note_card_editor: Option<(ElementId, Entity<InputState>)>,
     note_card_editor_sub: Option<Subscription>,
     link_dialog: Option<LinkDialogState>,
@@ -320,6 +321,7 @@ impl CanvasPane {
             hover_handle: None,
             hover_bind_target: None,
             editing: None,
+            selecting_text: false,
             note_card_editor: None,
             note_card_editor_sub: None,
             link_dialog: None,
@@ -434,6 +436,7 @@ impl CanvasPane {
                 self.parse_error = None;
                 self.selection.retain(|id| self.scene.get(*id).is_some());
                 self.editing = None;
+                self.selecting_text = false;
                 self.note_card_editor = None;
                 self.note_card_editor_sub = None;
             }
@@ -1180,6 +1183,17 @@ impl CanvasPane {
         cx.notify();
     }
 
+    pub(super) fn can_open_hover_preview(&self) -> bool {
+        self.drag.is_idle()
+            && self.tool == ActiveTool::Select
+            && self.editing.is_none()
+            && self.note_card_editor.is_none()
+            && self.link_dialog.is_none()
+            && self.context_menu.is_none()
+            && !self.more_menu_open
+            && !self.dragging_opacity
+    }
+
     pub(super) fn emit_change(&mut self, cx: &mut Context<Self>) {
         let json = self.to_json_pretty();
         self.last_synced_json = json.clone();
@@ -1222,7 +1236,10 @@ impl CanvasPane {
             .flex()
             .flex_col()
             .gap(px(2.))
+            .occlude()
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
+            .on_scroll(|_, _, cx| cx.stop_propagation())
             .when(has_sel, |m| {
                 let single_id = (self.selection.len() == 1).then(|| self.selection[0]);
                 m.child(

@@ -211,10 +211,10 @@ impl CanvasPane {
                                         s.bg(hover_bg).text_color(gpui_kit::rgb(palette.accent))
                                     })
                                     .on_hover(cx.listener(move |pane, hovered: &bool, _, cx| {
-                                        if pane.drag.is_idle()
-                                            && pane.tool == folio_canvas::ActiveTool::Select
-                                        {
-                                            pane.set_excerpt_trigger_hovered(id, *hovered, cx);
+                                        if !*hovered {
+                                            pane.set_excerpt_trigger_hovered(id, false, cx);
+                                        } else if pane.can_open_hover_preview() {
+                                            pane.set_excerpt_trigger_hovered(id, true, cx);
                                         }
                                     }))
                                     .on_mouse_down(MouseButton::Left, |_, _, cx| {
@@ -417,10 +417,10 @@ impl CanvasPane {
                                         s.bg(hover_bg).text_color(gpui_kit::rgb(palette.accent))
                                     })
                                     .on_hover(cx.listener(move |pane, hovered: &bool, _, cx| {
-                                        if pane.drag.is_idle()
-                                            && pane.tool == folio_canvas::ActiveTool::Select
-                                        {
-                                            pane.set_excerpt_trigger_hovered(id, *hovered, cx);
+                                        if !*hovered {
+                                            pane.set_excerpt_trigger_hovered(id, false, cx);
+                                        } else if pane.can_open_hover_preview() {
+                                            pane.set_excerpt_trigger_hovered(id, true, cx);
                                         }
                                     }))
                                     .on_mouse_down(MouseButton::Left, |_, _, cx| {
@@ -522,8 +522,10 @@ impl CanvasPane {
             .text_color(accent)
             .hover(move |s| s.bg(hover_bg))
             .on_hover(cx.listener(move |pane, hovered: &bool, _, cx| {
-                if pane.drag.is_idle() && pane.tool == folio_canvas::ActiveTool::Select {
-                    pane.set_excerpt_trigger_hovered(id, *hovered, cx);
+                if !*hovered {
+                    pane.set_excerpt_trigger_hovered(id, false, cx);
+                } else if pane.can_open_hover_preview() {
+                    pane.set_excerpt_trigger_hovered(id, true, cx);
                 }
             }))
             .on_mouse_down(MouseButton::Left, |_, _, cx| {

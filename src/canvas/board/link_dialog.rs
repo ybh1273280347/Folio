@@ -67,6 +67,7 @@ impl CanvasPane {
     ) {
         self.context_menu = None;
         self.close_more_menu(cx);
+        self.dismiss_excerpt_preview(cx);
         let url_input = cx.new(|cx| {
             let st = InputState::new(window, cx)
                 .placeholder(i18n_canvas::LINK_URL_PLACEHOLDER.get());
@@ -105,6 +106,7 @@ impl CanvasPane {
     ) {
         self.context_menu = None;
         self.close_more_menu(cx);
+        self.dismiss_excerpt_preview(cx);
         let existing_url = self
             .scene
             .get(element_id)
@@ -466,6 +468,7 @@ impl CanvasPane {
                 .flex()
                 .items_center()
                 .justify_center()
+                .occlude()
                 .on_mouse_down(
                     MouseButton::Left,
                     cx.listener(|pane, _, window, cx| {
@@ -473,6 +476,9 @@ impl CanvasPane {
                         cx.stop_propagation();
                     }),
                 )
+                .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
+                .on_mouse_move(|_, _, cx| cx.stop_propagation())
+                .on_scroll(|_, _, cx| cx.stop_propagation())
                 .child(modal)
                 .into_any_element(),
         )

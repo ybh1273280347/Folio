@@ -170,12 +170,56 @@ impl CanvasPane {
 
         let rel_y = f32::from(screen.y - origin.y);
         let lh = f32::from(shaped.line_height).max(1.0);
-        let line_idx = (rel_y / lh).floor().clamp(0.0, shaped.lines.len().saturating_sub(1) as f32) as usize;
+        let line_idx = (rel_y / lh)
+            .floor()
+            .clamp(0.0, shaped.lines.len().saturating_sub(1) as f32)
+            as usize;
         let line = &shaped.lines[line_idx];
         let rel_x = (screen.x - origin.x - offsets[line_idx]).max(px(0.0));
-        let local_byte = line.line.closest_index_for_x(rel_x);
+        let local_byte = line
+            .line
+            .closest_index_for_x(rel_x)
+            .min(line.byte_range.len());
         let total_byte = (line.byte_range.start + local_byte).min(text.len());
         Some(ed.session.rope.byte_to_char(total_byte))
+    }
+
+    fn live_editing_screen_bounds(&self, window: &Window) -> Option<Bounds<Pixels>> {
+        let ed = self.editing.as_ref()?;
+        let el = self.scene.get(ed.element_id)?;
+        let font_cfg = self.canvas_font_config();
+        let text = ed.session.text();
+        let shaped = self.text_cache.shaped(
+            &text,
+            ed.font_size,
+            &ed.font_family,
+            &font_cfg,
+            ed.wrap_width,
+            gpui::hsla(0., 0., 0., 1.),
+            &self.camera,
+            window,
+        );
+        let content_w = shaped
+            .lines
+            .iter()
+            .map(|l| l.width)
+            .fold(px(0.0), |a, b| a.max(b));
+        let mut content_h = shaped.line_height * shaped.lines.len().max(1) as f32;
+        if let Some(mh) = ed.min_height {
+            content_h = content_h.max(self.camera.scale(mh));
+        }
+        let origin = self.editing_origin(el, ed, Some((content_w, content_h)));
+        let box_w = self.editing_box_width(ed, &shaped.lines).max(px(24.0));
+        let live_text = Bounds {
+            origin,
+            size: size(box_w, content_h.max(shaped.line_height)),
+        };
+        if let Some(cid) = ed.container_id
+            && let Some(container) = self.scene.get(cid)
+        {
+            return Some(live_text.union(&self.world_bounds_to_screen(container.bounds)));
+        }
+        Some(live_text)
     }
 
     pub(super) fn cursor_style(&self) -> CursorStyle {
@@ -276,22 +320,36 @@ impl CanvasPane {
         let origin = self.viewport_bounds.get().origin;
         let world = self.camera.screen_to_world(event.position, origin);
 
-        // If editing text: click inside moves caret; click outside commits.
+        // If editing text: click/drag inside moves caret & selects range; click outside commits.
         if self.editing.is_some() {
-            let inside = self.editing.as_ref().and_then(|ed| {
-                let el = self.scene.get(ed.element_id)?;
-                let b = self.world_bounds_to_screen(el.bounds).dilate(px(14.0));
-                Some(b.contains(&event.position))
-            });
-            if inside == Some(true) {
-                if let Some(off) = self.char_index_for_screen(event.position, window)
-                    && let Some(ed) = self.editing.as_mut()
-                {
-                    ed.session.set_caret(off, event.modifiers.shift);
+            let inside = self
+                .live_editing_screen_bounds(window)
+                .is_some_and(|b| b.dilate(px(14.0)).contains(&event.position));
+            if inside {
+                if let Some(off) = self.char_index_for_screen(event.position, window) {
+                    if event.click_count >= 3 {
+                        if let Some(ed) = self.editing.as_mut() {
+                            ed.session.select_all();
+                        }
+                        self.selecting_text = false;
+                    } else if event.click_count == 2 {
+                        if let Some(ed) = self.editing.as_mut() {
+                            let (start, end) = word_bounds_at(&ed.session.text(), off);
+                            ed.session.set_caret(start, false);
+                            ed.session.set_caret(end, true);
+                        }
+                        self.selecting_text = false;
+                    } else {
+                        if let Some(ed) = self.editing.as_mut() {
+                            ed.session.set_caret(off, event.modifiers.shift);
+                        }
+                        self.selecting_text = true;
+                    }
                     cx.notify();
                 }
                 return;
             }
+            self.selecting_text = false;
             self.commit_text_edit(window, cx);
         }
 
@@ -502,6 +560,15 @@ impl CanvasPane {
     ) {
         if self.dragging_opacity {
             self.update_opacity_from_point(event.position, cx);
+            return;
+        }
+        if self.selecting_text && self.editing.is_some() {
+            if let Some(off) = self.char_index_for_screen(event.position, window)
+                && let Some(ed) = self.editing.as_mut()
+            {
+                ed.session.set_caret(off, true);
+                cx.notify();
+            }
             return;
         }
         let origin = self.viewport_bounds.get().origin;
@@ -786,6 +853,10 @@ impl CanvasPane {
     ) {
         if self.dragging_opacity {
             self.finish_opacity_drag(cx);
+            return;
+        }
+        if self.selecting_text {
+            self.selecting_text = false;
             return;
         }
         let drag = std::mem::take(&mut self.drag);
@@ -1298,6 +1369,7 @@ impl CanvasPane {
     }
 
     pub(super) fn commit_text_edit(&mut self, window: &Window, cx: &mut Context<Self>) {
+        self.selecting_text = false;
         let Some(ed) = self.editing.take() else {
             return;
         };
@@ -1386,4 +1458,34 @@ fn handle_cursor(handle: folio_canvas::render::Handle) -> CursorStyle {
         Handle::N | Handle::S => CursorStyle::ResizeUpDown,
         Handle::E | Handle::W => CursorStyle::ResizeLeftRight,
     }
+}
+
+fn word_bounds_at(text: &str, char_off: usize) -> (usize, usize) {
+    let chars: Vec<char> = text.chars().collect();
+    let n = chars.len();
+    if n == 0 {
+        return (0, 0);
+    }
+    let idx = char_off.min(n - 1);
+    let kind = |c: char| -> u8 {
+        if c.is_whitespace() {
+            0
+        } else if c.is_ascii_alphanumeric() || c == '_' {
+            1
+        } else if c.is_alphanumeric() {
+            2
+        } else {
+            3
+        }
+    };
+    let target = kind(chars[idx]);
+    let mut start = idx;
+    while start > 0 && kind(chars[start - 1]) == target {
+        start -= 1;
+    }
+    let mut end = idx + 1;
+    while end < n && kind(chars[end]) == target {
+        end += 1;
+    }
+    (start, end)
 }

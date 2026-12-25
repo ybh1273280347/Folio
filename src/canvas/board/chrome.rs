@@ -34,6 +34,7 @@ impl CanvasPane {
             .border_1()
             .border_color(palette.card_border())
             .shadow(palette.modal_shadow())
+            .occlude()
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
             .on_scroll(|_, _, cx| cx.stop_propagation())
@@ -42,6 +43,9 @@ impl CanvasPane {
     // --- Hover-to-open More(⋮) secondary menu state -----------------------
 
     pub(super) fn set_more_trigger_hovered(&mut self, hovered: bool, cx: &mut Context<Self>) {
+        if self.link_dialog.is_some() {
+            return;
+        }
         self.more_trigger_hovered = hovered;
         if hovered {
             self.more_menu_open = true;
@@ -66,7 +70,7 @@ impl CanvasPane {
     fn schedule_more_menu_dismiss(&mut self, cx: &mut Context<Self>) {
         self.more_dismiss_task = Some(cx.spawn(async move |this, cx| {
             cx.background_executor()
-                .timer(Duration::from_millis(180))
+                .timer(Duration::from_millis(240))
                 .await;
             let _ = this.update(cx, |pane, cx| {
                 if !pane.more_trigger_hovered && !pane.more_popover_hovered && pane.more_menu_open {
@@ -295,9 +299,6 @@ impl CanvasPane {
                     .cursor_pointer()
                     .when(more_open, |d| d.bg(sel_bg))
                     .when(!more_open, |d| d.hover(move |s| s.bg(hover_bg)))
-                    .tooltip(|window, cx| {
-                        Tooltip::new(i18n_canvas::TOOL_MORE.get()).build(window, cx)
-                    })
                     .on_hover(cx.listener(|pane, hovered: &bool, _, cx| {
                         pane.set_more_trigger_hovered(*hovered, cx);
                     }))
@@ -314,25 +315,27 @@ impl CanvasPane {
             )
             .when(more_open, |wrap| {
                 wrap.child(
-                    // Invisible top padding acts as a smooth hover bridge between ⋮ and the dropdown.
+                    // Opens to the right of the toolbar, top-aligned with the toolbar capsule,
+                    // with a zero-gap hover corridor overlapping the right edge of ⋮.
                     div()
                         .id("canvas-more-popover-bridge")
                         .absolute()
-                        .top(px(32.))
-                        .right_0()
-                        .pt(px(8.))
+                        .left(px(32.))
+                        .top(px(-5.))
+                        .pl(px(12.))
+                        .pb(px(8.))
+                        .occlude()
                         .on_hover(cx.listener(|pane, hovered: &bool, _, cx| {
                             pane.set_more_popover_hovered(*hovered, cx);
                         }))
                         .child(
                             Self::floating_shell(palette)
-                                .min_w(px(184.))
+                                .min_w(px(188.))
                                 .p(px(5.))
                                 .rounded(RADIUS.card)
                                 .flex()
                                 .flex_col()
                                 .gap(px(2.))
-                                .occlude()
                                 .child(
                                     more_menu_item(
                                         "canvas-more-image",
