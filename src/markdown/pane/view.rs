@@ -120,7 +120,7 @@ impl Render for MarkdownPane {
                     MouseButton::Left,
                     cx.listener(|pane, _, _, cx| {
                         pane.block_menu_for = None;
-                        pane.block_menu_turn_open = false;
+                        pane.dismiss_block_menu_submenu(cx);
                         cx.stop_propagation();
                     }),
                 )
@@ -593,7 +593,7 @@ impl Render for MarkdownPane {
                         });
                         if armed {
                             pane.block_menu_for = None;
-                            pane.block_menu_turn_open = false;
+                            pane.dismiss_block_menu_submenu(cx);
                             let focus = pane.visual_editor.read(cx).focus_handle(cx);
                             window.focus(&focus, cx);
                             cx.notify();
@@ -973,7 +973,7 @@ impl Render for MarkdownPane {
                         pane.tweet_create = None;
                         pane.dismiss_link_hover(cx);
                         pane.block_menu_for = None;
-                        pane.dismiss_block_menu_turn(cx);
+                        pane.dismiss_block_menu_submenu(cx);
                         pane.active_annotation_id = None;
                         pane.active_highlight_span = None;
                         pane.search.dismiss();
@@ -999,7 +999,7 @@ impl Render for MarkdownPane {
                     pane.tweet_create = None;
                     pane.dismiss_link_hover(cx);
                     pane.block_menu_for = None;
-                    pane.block_menu_turn_open = false;
+                    pane.dismiss_block_menu_submenu(cx);
                     if pane.translate.is_open() {
                         pane.translate.dismiss();
                         cx.notify();

@@ -32,6 +32,7 @@ pub(crate) enum BlockContent {
 pub(crate) struct BlockEntry {
     pub(crate) parent: Option<BlockId>,
     pub(crate) kind: BlockKindData,
+    pub(crate) style: super::style::BlockStyle,
     pub(crate) content: BlockContent,
 }
 
@@ -123,6 +124,7 @@ impl EditorDocument {
             BlockEntry {
                 parent: None,
                 kind: BlockKindData::Root,
+                style: Default::default(),
                 content: BlockContent::Children(vec![paragraph]),
             },
         );
@@ -131,6 +133,7 @@ impl EditorDocument {
             BlockEntry {
                 parent: Some(root),
                 kind: BlockKindData::Paragraph,
+                style: Default::default(),
                 content: BlockContent::Inline(InlineText::new()),
             },
         );
@@ -681,9 +684,17 @@ impl EditorDocument {
             BlockEntry {
                 parent,
                 kind: block.kind,
+                style: block.style,
                 content,
             },
         );
+    }
+
+    pub(crate) fn block_style(&self, id: BlockId) -> super::style::BlockStyle {
+        self.blocks
+            .get(&id)
+            .map(|entry| entry.style.clone())
+            .unwrap_or_default()
     }
 
     /// Remove the child at `index` of `parent`, with its subtree.
@@ -757,6 +768,7 @@ impl EditorDocument {
         Some(DetachedBlock {
             id,
             kind: entry.kind,
+            style: entry.style,
             content,
         })
     }

@@ -1016,6 +1016,7 @@ fn step_touches_table(steps: &[Step], doc: &EditorDocument) -> bool {
         let id = match step {
             Step::InsertBlocks { parent, .. } | Step::RemoveBlocks { parent, .. } => *parent,
             Step::SetKind { block, .. }
+            | Step::SetStyle { block, .. }
             | Step::ReplaceText { block, .. }
             | Step::ReplacePlain { block, .. } => *block,
         };
@@ -1119,7 +1120,7 @@ fn extract_step_spans(steps: &[Step], doc: &EditorDocument) -> Vec<(BlockId, std
             Step::InsertBlocks { blocks, .. } => {
                 collect_detached_leaves(blocks, doc, &mut out);
             }
-            Step::SetKind { block, .. } => {
+            Step::SetKind { block, .. } | Step::SetStyle { block, .. } => {
                 collect_leaves(*block, doc, &mut out);
             }
             Step::RemoveBlocks { parent, range } => {

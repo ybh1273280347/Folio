@@ -29,7 +29,11 @@ pub(super) fn plan(
                     text_blocks.push(*block);
                 }
             }
-            Step::SetKind { block, .. } | Step::ReplacePlain { block, .. } if belongs(*block) => {
+            Step::SetKind { block, .. }
+            | Step::SetStyle { block, .. }
+            | Step::ReplacePlain { block, .. }
+                if belongs(*block) =>
+            {
                 structure = true
             }
             Step::InsertBlocks { parent, .. } | Step::RemoveBlocks { parent, .. }
@@ -84,6 +88,16 @@ pub(super) fn plan(
         }
     }
     match (&tx.steps[..], &tx.inverse[..]) {
+        ([Step::SetStyle { block, style }], [Step::SetStyle { .. }]) if *block == unit => {
+            let prefix_len = super::style::BlockStyle::strip_comment_prefix(raw)
+                .map_or(0, |(_, len)| len);
+            let eol = if raw.contains("\r\n") { "\r\n" } else { "\n" };
+            let replacement = match style.format_comment() {
+                Some(comment) => format!("{comment}{eol}"),
+                None => String::new(),
+            };
+            return (0..prefix_len, replacement);
+        }
         (
             [
                 Step::SetKind {

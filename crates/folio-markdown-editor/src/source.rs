@@ -354,7 +354,8 @@ impl SourceDocument {
             let id = match step {
                 Step::ReplaceText { block, .. }
                 | Step::ReplacePlain { block, .. }
-                | Step::SetKind { block, .. } => *block,
+                | Step::SetKind { block, .. }
+                | Step::SetStyle { block, .. } => *block,
                 Step::InsertBlocks { parent, .. } | Step::RemoveBlocks { parent, .. } => {
                     if *parent == doc.root
                         || matches!(doc.kind(*parent), Some(BlockKindData::FootnoteSection))

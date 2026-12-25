@@ -102,12 +102,30 @@ pub fn wikilink_header_query(query: &str) -> String {
 pub const WIKILINK_CURRENT_DOC_BADGE: BiText = BiText::new("本文标题", "This doc");
 
 pub const BLOCK_ACTION_TURN_INTO: BiText = BiText::new("转换成", "Turn into");
+pub const BLOCK_ACTION_COLOR: BiText = BiText::new("颜色", "Color");
 pub const BLOCK_ACTION_INDENT: BiText = BiText::new("增加缩进", "Increase indent");
 pub const BLOCK_ACTION_OUTDENT: BiText = BiText::new("减少缩进", "Decrease indent");
 pub const BLOCK_ACTION_IMAGE_CAPTION: BiText = BiText::new("图片标题 (Ctrl+Alt+M)", "Image caption (Ctrl+Alt+M)");
 pub const BLOCK_ACTION_MOVE_OUT_OF_COLUMN: BiText = BiText::new("移出分栏", "Move out of column");
 pub const BLOCK_ACTION_UNWRAP_COLUMNS: BiText = BiText::new("取消分栏", "Remove columns layout");
 pub const BLOCK_ACTION_DELETE: BiText = BiText::new("删除", "Delete");
+
+pub const BLOCK_COLOR_RECENT: BiText = BiText::new("最近使用", "Recently used");
+pub const BLOCK_COLOR_TEXT_SECTION: BiText = BiText::new("文本颜色", "Text color");
+pub const BLOCK_COLOR_BG_SECTION: BiText = BiText::new("背景颜色", "Background color");
+pub const BLOCK_COLOR_DEFAULT_TEXT: BiText = BiText::new("默认文本", "Default text");
+pub const BLOCK_COLOR_DEFAULT_BG: BiText = BiText::new("默认背景", "Default background");
+pub const BLOCK_COLOR_TEXT_RED: BiText = BiText::new("红色文本", "Red text");
+pub const BLOCK_COLOR_TEXT_ORANGE: BiText = BiText::new("橙色文本", "Orange text");
+pub const BLOCK_COLOR_TEXT_GREEN: BiText = BiText::new("绿色文本", "Green text");
+pub const BLOCK_COLOR_TEXT_TEAL: BiText = BiText::new("青色文本", "Teal text");
+pub const BLOCK_COLOR_TEXT_BLUE: BiText = BiText::new("蓝色文本", "Blue text");
+pub const BLOCK_COLOR_TEXT_PURPLE: BiText = BiText::new("紫色文本", "Purple text");
+pub const BLOCK_COLOR_BG_YELLOW: BiText = BiText::new("黄色背景", "Yellow background");
+pub const BLOCK_COLOR_BG_GREEN: BiText = BiText::new("绿色背景", "Green background");
+pub const BLOCK_COLOR_BG_BLUE: BiText = BiText::new("蓝色背景", "Blue background");
+pub const BLOCK_COLOR_BG_PINK: BiText = BiText::new("粉色背景", "Pink background");
+pub const BLOCK_COLOR_BG_ORANGE: BiText = BiText::new("橙色背景", "Orange background");
 
 pub const SAVE_ANNOTATION: BiText = BiText::new("保存批注", "Save annotation");
 pub const LOADING_MORE_CONTENT: BiText = BiText::new("正在加载后续内容…", "Loading remaining content…");

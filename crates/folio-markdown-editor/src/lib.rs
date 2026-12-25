@@ -104,7 +104,10 @@ pub use state::{
     ToggleCode, ToggleHighlight, ToggleItalic, ToggleStrikethrough, ToggleToolbar,
     ToggleUnderline, image_caption_font_size,
 };
-pub use style::{BlockEditorStyle, CalloutStyle, callout_container, callout_header, markdown_table_style};
+pub use style::{
+    BlockEditorStyle, BlockStyle, CalloutStyle, block_bg_rgb, callout_container, callout_header,
+    markdown_table_style,
+};
 pub use table::{TableEdit, TableLine};
 pub use toolbar::EditorToolbar;
 

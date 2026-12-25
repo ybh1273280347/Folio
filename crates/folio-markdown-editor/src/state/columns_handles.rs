@@ -439,6 +439,46 @@ impl BlockEditorState {
         }
     }
 
+    /// Read the block-level color style of `block`.
+    pub fn block_style(&self, block: BlockId) -> crate::style::BlockStyle {
+        self.model.block_style(block)
+    }
+
+    /// Return the actionable block target at the current caret (for shortcuts like `Ctrl+Shift+H`).
+    pub fn active_block_target(&self) -> Option<BlockId> {
+        self.model.active_block_target()
+    }
+
+    /// Set the block-level color style on `block` (or the whole active multi-block selection if `block` is part of it).
+    pub fn set_block_style(
+        &mut self,
+        block: BlockId,
+        style: crate::style::BlockStyle,
+        cx: &mut Context<Self>,
+    ) {
+        if self.readonly {
+            return;
+        }
+        let targets: Vec<BlockId> = if let Some(slice) = self.model.selected_block_targets()
+            && (slice.contains(&block)
+                || self
+                    .model
+                    .doc
+                    .path(block)
+                    .iter()
+                    .any(|ancestor| slice.contains(ancestor)))
+        {
+            slice
+        } else {
+            vec![block]
+        };
+        self.edit(
+            EditOrigin::Command("block_color"),
+            |m| m.set_blocks_style(&targets, style.clone()).map(|_| ()),
+            cx,
+        );
+    }
+
     /// Whether the handle's list item has a previous sibling to nest under.
     pub fn can_indent_list_item(&self, item: BlockId) -> bool {
         self.model.can_indent_list_item(item)

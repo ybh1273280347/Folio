@@ -189,6 +189,13 @@ impl BlockEditor {
             context.style().paragraph_gap(),
             editor_state.model.doc.blocks.keys().copied(),
         );
+        register_style_surfaces(
+            &mut extensions,
+            editor_state,
+            None,
+            &theme,
+            editor_state.model.doc.blocks.keys().copied(),
+        );
         let body_font_size = window.text_style().font_size.to_pixels(window.rem_size());
         let context = context
             .with_markdown_extensions(Arc::new(extensions))

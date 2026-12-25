@@ -173,7 +173,7 @@ impl<'a> TransactionBuilder<'a> {
                 }
                 self.dirty_list_neighbors.push((*parent, range.start));
             }
-            Step::SetKind { block, .. } => {
+            Step::SetKind { block, .. } | Step::SetStyle { block, .. } => {
                 self.mark_dirty_container(*block);
                 if let Some(parent) = self.doc.parent(*block) {
                     self.mark_dirty_container(parent);
@@ -302,6 +302,17 @@ impl<'a> TransactionBuilder<'a> {
             return Ok(());
         }
         self.step(Step::SetKind { block, kind }).map(|_| ())
+    }
+
+    pub(crate) fn set_style(
+        &mut self,
+        block: BlockId,
+        style: super::style::BlockStyle,
+    ) -> Result<(), StepError> {
+        if self.doc.block_style(block) == style {
+            return Ok(());
+        }
+        self.step(Step::SetStyle { block, style }).map(|_| ())
     }
 
     /// Structural normalization (design §5.1), appended as ordinary steps so

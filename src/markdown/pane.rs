@@ -169,6 +169,19 @@ struct BlockMenuAnchor {
     indent_y: Option<Pixels>,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum BlockMenuSubmenu {
+    None,
+    Turn,
+    Color,
+}
+
+#[derive(Clone, PartialEq, Eq, Debug)]
+enum RecentBlockColor {
+    Text(Option<String>),
+    Background(Option<String>),
+}
+
 struct FormulaEditorSession {
     editor: Entity<EditorState>,
     display: bool,
@@ -348,13 +361,15 @@ pub struct MarkdownPane {
     pointer_velocity: crate::ui::PointerVelocityTracker,
     hovered_block_id: Option<BlockId>,
     block_menu_for: Option<BlockMenuAnchor>,
-    block_menu_turn_open: bool,
-    block_menu_turn_trigger_hovered: bool,
-    block_menu_turn_submenu_hovered: bool,
-    block_menu_turn_clock: crate::ui::HoverIntentClock,
-    block_menu_turn_presence: RefCell<crate::ui::MotionPresence>,
-    block_menu_turn_submenu_bounds: Rc<std::cell::Cell<Option<Bounds<Pixels>>>>,
-    block_menu_turn_safe_triangle: Option<crate::ui::SafeTriangle>,
+    block_menu_submenu: BlockMenuSubmenu,
+    block_menu_last_submenu: BlockMenuSubmenu,
+    block_menu_hovered_trigger: BlockMenuSubmenu,
+    block_menu_submenu_hovered: bool,
+    block_menu_submenu_clock: crate::ui::HoverIntentClock,
+    block_menu_submenu_presence: RefCell<crate::ui::MotionPresence>,
+    block_menu_submenu_bounds: Rc<std::cell::Cell<Option<Bounds<Pixels>>>>,
+    block_menu_safe_triangle: Option<crate::ui::SafeTriangle>,
+    recent_block_color: Option<RecentBlockColor>,
     // Annotations (Chrome-style highlights & comments)
     annotations: Vec<AnnotationItem>,
     canvas_backlinks: Vec<crate::canvas::CanvasBacklink>,
@@ -1011,7 +1026,7 @@ impl MarkdownPane {
                             && editor.read(cx).model().document().block(menu.block)
                                 .is_some_and(|block| matches!(block.kind(), BlockKind::ListItem { .. }))
                     });
-                    pane.block_menu_turn_open = false;
+                    pane.block_menu_submenu = BlockMenuSubmenu::None;
                     let (has_selection, dragging, by_pointer) = {
                         let ed = editor.read(cx);
                         (
@@ -1387,13 +1402,15 @@ impl MarkdownPane {
             pointer_velocity: crate::ui::PointerVelocityTracker::new(),
             hovered_block_id: None,
             block_menu_for: None,
-            block_menu_turn_open: false,
-            block_menu_turn_trigger_hovered: false,
-            block_menu_turn_submenu_hovered: false,
-            block_menu_turn_clock: crate::ui::HoverIntentClock::new(),
-            block_menu_turn_presence: RefCell::new(crate::ui::MotionPresence::default()),
-            block_menu_turn_submenu_bounds: Rc::new(std::cell::Cell::new(None)),
-            block_menu_turn_safe_triangle: None,
+            block_menu_submenu: BlockMenuSubmenu::None,
+            block_menu_last_submenu: BlockMenuSubmenu::None,
+            block_menu_hovered_trigger: BlockMenuSubmenu::None,
+            block_menu_submenu_hovered: false,
+            block_menu_submenu_clock: crate::ui::HoverIntentClock::new(),
+            block_menu_submenu_presence: RefCell::new(crate::ui::MotionPresence::default()),
+            block_menu_submenu_bounds: Rc::new(std::cell::Cell::new(None)),
+            block_menu_safe_triangle: None,
+            recent_block_color: None,
             annotations,
             annotation_order: RefCell::default(),
             active_annotation_id: None,

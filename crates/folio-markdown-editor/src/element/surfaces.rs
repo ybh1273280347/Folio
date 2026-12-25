@@ -285,6 +285,9 @@ pub(super) fn block_needs_live_surface(
     let Some(entry) = doc.get(id) else {
         return false;
     };
+    if !doc.block_style(id).is_empty() {
+        return true;
+    }
     if !force_preview && matches!(entry.content, super::document::BlockContent::Atom(_)) {
         return true;
     }
@@ -305,7 +308,7 @@ pub(super) fn block_needs_live_surface(
     }
 }
 
-/// the document model.
+/// Wrap live / styled surfaces onto the projected node without mutating the document model.
 pub(super) fn with_live_surfaces<'a>(
     node: &'a BlockNode,
     id: BlockId,
@@ -318,6 +321,46 @@ pub(super) fn with_live_surfaces<'a>(
     if !block_needs_live_surface(doc, id, state, force_preview) {
         return Cow::Borrowed(node);
     }
+    let inner = with_live_surfaces_inner(node, id, state, editor, live);
+    if doc.block_style(id).is_empty() {
+        return inner;
+    }
+    let surface_name: SharedString = format!("editor-style-{}", id.as_u64()).into();
+    Cow::Owned(match inner.into_owned() {
+        BlockNode::ListItem {
+            children,
+            spread,
+            checked,
+            task_marker,
+            span,
+        } => BlockNode::ListItem {
+            children: vec![BlockNode::Surface {
+                name: surface_name,
+                children,
+                span: None,
+            }],
+            spread,
+            checked,
+            task_marker,
+            span,
+        },
+        other => BlockNode::Surface {
+            name: surface_name,
+            children: vec![other],
+            span: None,
+        },
+    })
+}
+
+fn with_live_surfaces_inner<'a>(
+    node: &'a BlockNode,
+    id: BlockId,
+    state: &BlockEditorState,
+    editor: &Entity<BlockEditorState>,
+    live: Option<&LiveSurfaces<'_>>,
+) -> Cow<'a, BlockNode> {
+    let doc = &state.model.doc;
+    let force_preview = live.is_none();
     if live.is_some()
         && matches!(
             doc.get(id).map(|entry| &entry.content),
@@ -566,6 +609,45 @@ pub(super) fn surface_highlight_canvas(
     )
     .absolute()
     .inset_0()
+}
+
+pub(super) fn register_style_surfaces(
+    extensions: &mut MarkdownExtensions,
+    state: &BlockEditorState,
+    surface_highlights: Option<(&SurfaceHighlights, &Entity<BlockEditorState>)>,
+    theme: &gpui_kit::base::Theme,
+    block_ids: impl IntoIterator<Item = BlockId>,
+) {
+    let is_dark = theme.tokens.colors.background.l < 0.5;
+    for id in block_ids {
+        let style = state.model.doc.block_style(id);
+        if style.is_empty() {
+            continue;
+        }
+        let text_color = style.resolve_text_color(is_dark);
+        let bg_color = style.resolve_bg_color(is_dark);
+        let hl = bg_color
+            .is_some()
+            .then_some(surface_highlights)
+            .flatten()
+            .map(|(h, e)| (h.clone(), e.clone()));
+        *extensions = std::mem::take(extensions).block_surface(
+            format!("editor-style-{}", id.as_u64()),
+            move |_, _| {
+                let mut container = div().relative().w_full().min_w_0();
+                if let Some(bg) = bg_color {
+                    container = container.rounded(px(6.)).bg(bg).px(px(10.)).py(px(4.));
+                }
+                if let Some(fg) = text_color {
+                    container = container.text_color(fg);
+                }
+                if let Some((highlights, editor)) = hl.clone() {
+                    container = container.child(surface_highlight_canvas(id, highlights, editor));
+                }
+                container
+            },
+        );
+    }
 }
 
 pub(super) fn register_alert_surfaces(

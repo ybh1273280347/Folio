@@ -2022,12 +2022,16 @@ fn highlight_surface_owner(
     doc: &super::document::EditorDocument,
     block: BlockId,
 ) -> Option<BlockId> {
+    if doc.block_style(block).bg_color.is_some() {
+        return Some(block);
+    }
     let mut cur = doc.parent(block);
     while let Some(id) = cur {
         if matches!(
             doc.kind(id),
             Some(super::kind::BlockKindData::Alert { .. } | super::kind::BlockKindData::Fold { .. })
-        ) {
+        ) || doc.block_style(id).bg_color.is_some()
+        {
             return Some(id);
         }
         cur = doc.parent(id);

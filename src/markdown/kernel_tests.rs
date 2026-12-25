@@ -191,3 +191,80 @@ fn continuous_typing_cjk_spaces_backspace_and_enter_merge_preserve_source_in_lon
     assert!(editor.undo());
     assert_eq!(editor.source_snapshot().text().as_str(), before_enter.text().as_str());
 }
+
+#[test]
+fn block_colors_round_trip_preserve_source_and_undo() {
+    let raw = "# 标题\n\n普通段落 [1]\n\n- 列表项\n- [ ] 待办事项\n";
+    let mut editor = open(raw);
+    let children: Vec<_> = editor.document().root().children().map(|b| b.id()).collect();
+    let heading_id = children[0];
+    let para_id = children[1];
+    let list_id = children[2];
+    let list_items: Vec<_> = editor
+        .document()
+        .block(list_id)
+        .unwrap()
+        .children()
+        .map(|b| b.id())
+        .collect();
+    let bullet_item = list_items[0];
+    let task_item = list_items[1];
+
+    // 1. Set text color + background on heading, background on paragraph, and styles on list items.
+    let heading_style = markdown_editor::BlockStyle {
+        text_color: Some("#7c3aed".into()),
+        bg_color: Some("blue".into()),
+    };
+    assert!(editor.set_blocks_style(&[heading_id], heading_style.clone()).unwrap());
+    let para_style = markdown_editor::BlockStyle {
+        text_color: None,
+        bg_color: Some("yellow".into()),
+    };
+    assert!(editor.set_blocks_style(&[para_id], para_style.clone()).unwrap());
+    let bullet_style = markdown_editor::BlockStyle {
+        text_color: Some("#dc2626".into()),
+        bg_color: None,
+    };
+    assert!(editor.set_blocks_style(&[bullet_item], bullet_style.clone()).unwrap());
+    let task_style = markdown_editor::BlockStyle {
+        text_color: None,
+        bg_color: Some("green".into()),
+    };
+    assert!(editor.set_blocks_style(&[task_item], task_style.clone()).unwrap());
+
+    // Typing inside the colored paragraph preserves its style comment and literal brackets.
+    editor
+        .set_selection(BlockSelection::caret(BlockPosition::new(para_id, 0)))
+        .unwrap();
+    editor.insert_text("前缀", EditOrigin::Typing).unwrap();
+
+    let saved = editor.source_snapshot().text().to_string();
+    assert!(saved.contains("<!-- folio:color=#7c3aed bg=blue -->\n# 标题"));
+    assert!(saved.contains("<!-- folio:bg=yellow -->\n前缀普通段落 [1]"));
+
+    // 2. Reopen from saved Markdown and verify every block style & structure survived cleanly.
+    let reopened = open(&saved);
+    let re_children: Vec<_> = reopened.document().root().children().map(|b| b.id()).collect();
+    assert_eq!(re_children.len(), 4);
+    assert_eq!(reopened.block_style(re_children[0]), heading_style);
+    assert_eq!(reopened.block_style(re_children[1]), para_style);
+    assert_eq!(reopened.document().block(re_children[1]).unwrap().text(), Some("前缀普通段落 [1]"));
+    let re_items: Vec<_> = reopened
+        .document()
+        .block(re_children[2])
+        .unwrap()
+        .children()
+        .collect();
+    assert_eq!(re_items.len(), 2);
+    assert_eq!(reopened.block_style(re_items[0].id()), bullet_style);
+    assert_eq!(re_items[1].kind(), BlockKind::ListItem { checked: Some(false) });
+    assert_eq!(reopened.block_style(re_items[1].id()), task_style);
+
+    // 3. Clearing style + Undo/Redo restores exact bytes and AST style.
+    assert!(editor.set_blocks_style(&[para_id], Default::default()).unwrap());
+    assert!(editor.block_style(para_id).is_empty());
+    assert!(!editor.source_snapshot().text().contains("<!-- folio:bg=yellow -->"));
+    assert!(editor.undo());
+    assert_eq!(editor.block_style(para_id), para_style);
+    assert!(editor.source_snapshot().text().contains("<!-- folio:bg=yellow -->"));
+}

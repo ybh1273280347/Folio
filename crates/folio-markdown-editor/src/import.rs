@@ -864,25 +864,15 @@ fn import_markdown_with_defs_parsed(
         }
     }
     if ranges.is_empty() && placeholders.is_empty() {
-        let mut blocks = Vec::new();
-        for node in original {
-            let start = blocks.len();
-            import_block_with_folds(
-                node,
-                &defs,
-                &mut blocks,
-                Some(source),
-                None,
-                Some(&extensions),
-                footnotes,
-            );
-            if let Some(span) = node.span() {
-                for block in &blocks[start..] {
-                    offsets.record(block.id, span.start..span.end);
-                }
-            }
-        }
-        return Ok(blocks);
+        return Ok(import_top_level_nodes(
+            original,
+            &defs,
+            source,
+            None,
+            &extensions,
+            footnotes,
+            offsets,
+        ));
     }
 
     let transformed = if ranges.is_empty() {
@@ -950,25 +940,104 @@ fn import_markdown_with_defs_parsed(
     let parsed = parse_markdown(&transformed, extensions.clone())?;
     let mut defs = defs;
     collect_definitions(&parsed, &mut defs);
+    Ok(import_top_level_nodes(
+        &parsed,
+        &defs,
+        &transformed,
+        Some(&placeholders),
+        &extensions,
+        footnotes,
+        offsets,
+    ))
+}
+
+fn import_top_level_nodes(
+    nodes: &[BlockNode],
+    defs: &Defs,
+    source: &str,
+    folds: Option<&HashMap<String, DetachedBlock>>,
+    extensions: &Arc<MarkdownExtensions>,
+    footnotes: Option<&FootnoteContext>,
+    offsets: &mut super::source::ImportRanges,
+) -> Vec<DetachedBlock> {
     let mut blocks = Vec::new();
-    for node in &parsed {
+    let mut pending_style: Option<(super::style::BlockStyle, usize, &BlockNode)> = None;
+    for node in nodes {
+        if let Some(style) = block_style_comment_of(node) {
+            if let Some((_, prev_start, prev_node)) = pending_style.take() {
+                let start = blocks.len();
+                import_block_with_folds(
+                    prev_node,
+                    defs,
+                    &mut blocks,
+                    Some(source),
+                    folds,
+                    Some(extensions),
+                    footnotes,
+                );
+                if let Some(span) = prev_node.span() {
+                    for block in &blocks[start..] {
+                        offsets.record(block.id, prev_start..span.end);
+                    }
+                }
+            }
+            let comment_start = node.span().map_or(0, |s| s.start);
+            pending_style = Some((style, comment_start, node));
+            continue;
+        }
         let start = blocks.len();
         import_block_with_folds(
             node,
-            &defs,
+            defs,
             &mut blocks,
-            Some(&transformed),
-            Some(&placeholders),
-            Some(&extensions),
+            Some(source),
+            folds,
+            Some(extensions),
             footnotes,
         );
+        let style_prefix = pending_style.take();
+        if let Some((style, _, _)) = &style_prefix
+            && let Some(first) = blocks.get_mut(start)
+        {
+            first.style = style.clone();
+        }
         if let Some(span) = node.span() {
+            let record_start = style_prefix
+                .as_ref()
+                .map_or(span.start, |(_, comment_start, _)| *comment_start);
+            for (ix, block) in blocks[start..].iter().enumerate() {
+                let s = if ix == 0 { record_start } else { span.start };
+                offsets.record(block.id, s..span.end);
+            }
+        }
+    }
+    if let Some((_, _, dangling_node)) = pending_style.take() {
+        let start = blocks.len();
+        import_block_with_folds(
+            dangling_node,
+            defs,
+            &mut blocks,
+            Some(source),
+            folds,
+            Some(extensions),
+            footnotes,
+        );
+        if let Some(span) = dangling_node.span() {
             for block in &blocks[start..] {
                 offsets.record(block.id, span.start..span.end);
             }
         }
     }
-    Ok(blocks)
+    blocks
+}
+
+fn block_style_comment_of(node: &BlockNode) -> Option<super::style::BlockStyle> {
+    if let BlockNode::Custom { node, .. } = node
+        && node.name() == "editor-source-block"
+    {
+        return super::style::BlockStyle::parse_comment(node.as_text());
+    }
+    None
 }
 
 fn leaf(kind: BlockKindData, content: BlockContent) -> DetachedBlock {
@@ -984,8 +1053,25 @@ fn import_children(
     footnotes: Option<&FootnoteContext>,
 ) -> Vec<DetachedBlock> {
     let mut out = Vec::new();
+    let mut pending_style: Option<(super::style::BlockStyle, &BlockNode)> = None;
     for node in nodes {
+        if let Some(style) = block_style_comment_of(node) {
+            if let Some((_, prev_node)) = pending_style.take() {
+                import_block_with_folds(prev_node, defs, &mut out, source, folds, extensions, footnotes);
+            }
+            pending_style = Some((style, node));
+            continue;
+        }
+        let start = out.len();
         import_block_with_folds(node, defs, &mut out, source, folds, extensions, footnotes);
+        if let Some((style, _)) = pending_style.take()
+            && let Some(first) = out.get_mut(start)
+        {
+            first.style = style;
+        }
+    }
+    if let Some((_, dangling)) = pending_style.take() {
+        import_block_with_folds(dangling, defs, &mut out, source, folds, extensions, footnotes);
     }
     out
 }
@@ -1125,19 +1211,60 @@ fn import_block_with_folds(
             checked,
             ..
         } => {
-            let mut children = import_children(children, defs, source, folds, extensions, footnotes);
+            let mut item_style = super::style::BlockStyle::default();
+            let filtered: Vec<&BlockNode> = if checked.is_none()
+                && children.len() >= 2
+                && let Some(style) = block_style_comment_of(&children[0])
+            {
+                item_style = style;
+                children[1..].iter().collect()
+            } else if checked.is_some()
+                && children.len() >= 2
+                && let Some(style) = block_style_comment_of(&children[1])
+            {
+                item_style = style;
+                children
+                    .iter()
+                    .enumerate()
+                    .filter_map(|(ix, child)| (ix != 1).then_some(child))
+                    .collect()
+            } else {
+                children.iter().collect()
+            };
+            let mut imported = Vec::new();
+            let mut pending_style: Option<(super::style::BlockStyle, &BlockNode)> = None;
+            for child in filtered {
+                if let Some(style) = block_style_comment_of(child) {
+                    if let Some((_, prev)) = pending_style.take() {
+                        import_block_with_folds(prev, defs, &mut imported, source, folds, extensions, footnotes);
+                    }
+                    pending_style = Some((style, child));
+                    continue;
+                }
+                let start = imported.len();
+                import_block_with_folds(child, defs, &mut imported, source, folds, extensions, footnotes);
+                if let Some((style, _)) = pending_style.take()
+                    && let Some(first) = imported.get_mut(start)
+                {
+                    first.style = style;
+                }
+            }
+            if let Some((_, dangling)) = pending_style.take() {
+                import_block_with_folds(dangling, defs, &mut imported, source, folds, extensions, footnotes);
+            }
             // A parsed bare marker is an editable empty item, not an empty
             // container to prune during normalization.
-            if children.is_empty() {
-                children.push(DetachedBlock::paragraph(InlineText::new()));
+            if imported.is_empty() {
+                imported.push(DetachedBlock::paragraph(InlineText::new()));
             }
             DetachedBlock::container(
                 BlockKindData::ListItem {
                     checked: *checked,
                     spread: *spread,
                 },
-                children,
+                imported,
             )
+            .with_style(item_style)
         }
         BlockNode::CodeBlock(code) => {
             let text = code.code().to_string();

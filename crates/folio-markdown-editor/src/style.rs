@@ -23,6 +23,146 @@ pub(crate) fn markdown_render_context(cx: &gpui::App) -> RenderContext {
     context.with_style(style)
 }
 
+/// Persistent block-level visual styling (Notion-style foreground text color & block background).
+#[derive(Clone, Default, PartialEq, Eq, Debug)]
+pub struct BlockStyle {
+    /// Foreground text color as normalized `#rrggbb` hex string.
+    pub text_color: Option<SharedString>,
+    /// Background color name (`yellow`, `green`, `blue`, `pink`, `orange`) or normalized `#rrggbb` hex.
+    pub bg_color: Option<SharedString>,
+}
+
+/// Theme-adaptive opaque block background RGB for Folio's 5 existing highlight color names.
+pub fn block_bg_rgb(name: &str, is_dark: bool) -> Option<u32> {
+    match (name, is_dark) {
+        ("yellow", false) => Some(0xfef9c3),
+        ("green", false) => Some(0xdcfce7),
+        ("blue", false) => Some(0xe0f2fe),
+        ("pink", false) => Some(0xfce7f3),
+        ("orange", false) => Some(0xffedd5),
+        ("yellow", true) => Some(0x3b341c),
+        ("green", true) => Some(0x1b3326),
+        ("blue", true) => Some(0x1a2e40),
+        ("pink", true) => Some(0x3a2030),
+        ("orange", true) => Some(0x3d291a),
+        _ => None,
+    }
+}
+
+fn normalize_style_hex(raw: &str) -> Option<String> {
+    let hex = raw.trim().strip_prefix('#')?;
+    let expanded = match hex.len() {
+        3 if hex.chars().all(|c| c.is_ascii_hexdigit()) => {
+            let mut cs = hex.chars();
+            let (r, g, b) = (cs.next()?, cs.next()?, cs.next()?);
+            format!("{r}{r}{g}{g}{b}{b}")
+        }
+        6 if hex.chars().all(|c| c.is_ascii_hexdigit()) => hex.to_owned(),
+        _ => return None,
+    };
+    Some(format!("#{}", expanded.to_ascii_lowercase()))
+}
+
+fn parse_style_hex_rgb(raw: &str) -> Option<u32> {
+    let norm = normalize_style_hex(raw)?;
+    u32::from_str_radix(&norm[1..], 16).ok()
+}
+
+fn is_named_block_bg(name: &str) -> bool {
+    matches!(name, "yellow" | "green" | "blue" | "pink" | "orange")
+}
+
+impl BlockStyle {
+    pub fn is_empty(&self) -> bool {
+        self.text_color.is_none() && self.bg_color.is_none()
+    }
+
+    /// Format as a single-line CommonMark HTML comment (`<!-- folio:... -->`).
+    pub fn format_comment(&self) -> Option<String> {
+        let mut parts = Vec::new();
+        if let Some(color) = &self.text_color
+            && let Some(norm) = normalize_style_hex(color)
+        {
+            parts.push(format!("color={norm}"));
+        }
+        if let Some(bg) = &self.bg_color {
+            let trimmed = bg.trim().to_ascii_lowercase();
+            if is_named_block_bg(&trimmed) {
+                parts.push(format!("bg={trimmed}"));
+            } else if let Some(norm) = normalize_style_hex(&trimmed) {
+                parts.push(format!("bg={norm}"));
+            }
+        }
+        if parts.is_empty() {
+            None
+        } else {
+            Some(format!("<!-- folio:{} -->", parts.join(" ")))
+        }
+    }
+
+    /// Parse a single-line `<!-- folio:... -->` metadata comment.
+    pub fn parse_comment(raw: &str) -> Option<Self> {
+        let trimmed = raw.trim();
+        let inner = trimmed.strip_prefix("<!--")?.strip_suffix("-->")?.trim();
+        let attrs = inner.strip_prefix("folio:")?.trim();
+        let mut style = Self::default();
+        for token in attrs.split_whitespace() {
+            let Some((key, val)) = token.split_once('=') else {
+                continue;
+            };
+            match key {
+                "color" => {
+                    if let Some(norm) = normalize_style_hex(val) {
+                        style.text_color = Some(norm.into());
+                    }
+                }
+                "bg" => {
+                    let lower = val.trim().to_ascii_lowercase();
+                    if is_named_block_bg(&lower) {
+                        style.bg_color = Some(lower.into());
+                    } else if let Some(norm) = normalize_style_hex(&lower) {
+                        style.bg_color = Some(norm.into());
+                    }
+                }
+                _ => {}
+            }
+        }
+        (!style.is_empty()).then_some(style)
+    }
+
+    /// If `raw` begins with a `<!-- folio:... -->\r?\n` line, return the parsed
+    /// style and the byte length of that leading line (including its newline).
+    pub(crate) fn strip_comment_prefix(raw: &str) -> Option<(Self, usize)> {
+        let nl = raw.find('\n')?;
+        let line = raw[..nl].strip_suffix('\r').unwrap_or(&raw[..nl]);
+        let style = Self::parse_comment(line)?;
+        Some((style, nl + 1))
+    }
+
+    /// Resolve foreground text color adapted to light/dark themes.
+    pub fn resolve_text_color(&self, is_dark: bool) -> Option<Hsla> {
+        let rgb = parse_style_hex_rgb(self.text_color.as_deref()?)?;
+        let mut hsla: Hsla = gpui::rgb(rgb).into();
+        if is_dark && hsla.l < 0.62 {
+            // Lift dark-ink presets so they stay crisp on dark surfaces.
+            hsla.l = (hsla.l + 0.24).clamp(0.64, 0.78);
+            hsla.s = (hsla.s * 0.92).min(1.0);
+        }
+        Some(hsla)
+    }
+
+    /// Resolve block background fill adapted to light/dark themes.
+    pub fn resolve_bg_color(&self, is_dark: bool) -> Option<Hsla> {
+        let bg = self.bg_color.as_deref()?;
+        if let Some(rgb) = block_bg_rgb(bg, is_dark) {
+            return Some(gpui::rgb(rgb).into());
+        }
+        let rgb = parse_style_hex_rgb(bg)?;
+        let hsla: Hsla = gpui::rgb(rgb).into();
+        Some(hsla.opacity(if is_dark { 0.24 } else { 0.20 }))
+    }
+}
+
 /// Presentation for a `[!name]` / `[!name]-` / `[!name]+` callout block.
 #[derive(Clone, Debug, PartialEq)]
 pub struct CalloutStyle {

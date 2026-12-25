@@ -608,7 +608,7 @@ impl RenderOnce for BlockEditor {
         let html_tables: super::html_table::Layouts = Arc::default();
         let code_preview_bounds: BoundsMap = Arc::default();
         let surface_highlights: SurfaceHighlights = Arc::default();
-        let (has_html_table, has_code, has_table, has_atom, has_fold, has_alert) = {
+        let (has_html_table, has_code, has_table, has_atom, has_fold, has_alert, has_styled) = {
             let state = self.state.read(cx);
             let doc = &state.model.doc;
             let mut html = false;
@@ -617,10 +617,14 @@ impl RenderOnce for BlockEditor {
             let mut atom = false;
             let mut fold = false;
             let mut alert = false;
+            let mut styled = false;
             for &id in &visible_blocks {
                 let Some(entry) = doc.get(id) else {
                     continue;
                 };
+                if !entry.style.is_empty() {
+                    styled = true;
+                }
                 if matches!(entry.content, super::document::BlockContent::Atom(_)) {
                     atom = true;
                 }
@@ -635,9 +639,9 @@ impl RenderOnce for BlockEditor {
                     _ => {}
                 }
             }
-            (html, code, table, atom, fold, alert)
+            (html, code, table, atom, fold, alert, styled)
         };
-        let effective_extensions = if has_html_table || has_code || has_table || has_atom || has_fold || has_alert {
+        let effective_extensions = if has_html_table || has_code || has_table || has_atom || has_fold || has_alert || has_styled {
             let mut extensions = (*extensions).clone();
             if has_html_table {
                 let measured_html = html_tables.clone();
@@ -708,6 +712,15 @@ impl RenderOnce for BlockEditor {
                     &mut extensions,
                     self.state.read(cx),
                     (&surface_highlights, &self.state),
+                    &theme,
+                    visible_blocks.iter().copied(),
+                );
+            }
+            if has_styled {
+                register_style_surfaces(
+                    &mut extensions,
+                    self.state.read(cx),
+                    Some((&surface_highlights, &self.state)),
                     &theme,
                     visible_blocks.iter().copied(),
                 );

@@ -1156,6 +1156,64 @@ impl BlockEditorModel {
         })
     }
 
+    /// Return the block-level color style of `block`.
+    pub fn block_style(&self, block: BlockId) -> crate::style::BlockStyle {
+        self.doc.block_style(block)
+    }
+
+    /// Return the actionable block target at the current caret (a `ListItem` or top-level block).
+    pub fn active_block_target(&self) -> Option<BlockId> {
+        let resolved = self.caret_resolved().ok()?;
+        Some(resolve_actionable_target(&self.doc, &resolved))
+    }
+
+    /// Set the block-level style (`text_color` / `bg_color`) on `blocks` in one undoable transaction.
+    pub fn set_blocks_style(
+        &mut self,
+        blocks: &[BlockId],
+        style: crate::style::BlockStyle,
+    ) -> Result<bool, CommandError> {
+        let valid: Vec<BlockId> = blocks
+            .iter()
+            .copied()
+            .filter(|&id| {
+                self.doc.get(id).is_some()
+                    && !matches!(
+                        self.doc.kind(id),
+                        Some(
+                            BlockKindData::Root
+                                | BlockKindData::FrontMatter { .. }
+                                | BlockKindData::FootnoteSection
+                                | BlockKindData::Footnote { .. }
+                                | BlockKindData::Column { .. }
+                                | BlockKindData::TableRow
+                                | BlockKindData::TableCell
+                                | BlockKindData::HtmlTableRow(_)
+                                | BlockKindData::HtmlTableCell(_)
+                        )
+                    )
+            })
+            .collect();
+        if valid.is_empty() {
+            return Ok(false);
+        }
+        let selection = self.selection().clone();
+        self.transact(EditOrigin::Command("block_color"), |tx| {
+            let mut changed = false;
+            for block in valid {
+                if tx.doc.block_style(block) != style {
+                    tx.set_style(block, style.clone())?;
+                    changed = true;
+                }
+            }
+            if changed {
+                Ok(Some(selection))
+            } else {
+                Ok(None)
+            }
+        })
+    }
+
     /// Duplicate a specific `block` (a `ListItem` or top-level block) immediately below it.
     pub fn duplicate_block(&mut self, block: BlockId) -> Result<bool, CommandError> {
         if self.doc.get(block).is_none()

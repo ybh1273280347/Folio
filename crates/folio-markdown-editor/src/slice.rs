@@ -183,8 +183,10 @@ impl Cut<'_> {
             BlockContent::Children(children) => DetachedBlock::container(
                 entry.kind.clone(),
                 children.iter().map(|c| self.copy_whole(*c)).collect(),
-            ),
-            other => DetachedBlock::leaf(entry.kind.clone(), other.clone()),
+            )
+            .with_style(entry.style.clone()),
+            other => DetachedBlock::leaf(entry.kind.clone(), other.clone())
+                .with_style(entry.style.clone()),
         }
     }
 }

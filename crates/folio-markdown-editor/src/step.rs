@@ -37,6 +37,7 @@ fn detached_has_footnote(block: &DetachedBlock) -> bool {
 pub(crate) struct DetachedBlock {
     pub(crate) id: BlockId,
     pub(crate) kind: BlockKindData,
+    pub(crate) style: super::style::BlockStyle,
     pub(crate) content: DetachedContent,
 }
 
@@ -53,6 +54,7 @@ impl DetachedBlock {
         Self {
             id: BlockId::next(),
             kind,
+            style: Default::default(),
             content: DetachedContent::Leaf(content),
         }
     }
@@ -61,12 +63,18 @@ impl DetachedBlock {
         Self {
             id: BlockId::next(),
             kind,
+            style: Default::default(),
             content: DetachedContent::Children(children),
         }
     }
 
     pub(crate) fn paragraph(inline: InlineText) -> Self {
         Self::leaf(BlockKindData::Paragraph, BlockContent::Inline(inline))
+    }
+
+    pub(crate) fn with_style(mut self, style: super::style::BlockStyle) -> Self {
+        self.style = style;
+        self
     }
 
     /// Every id in the subtree.
@@ -102,6 +110,10 @@ pub(crate) enum Step {
     SetKind {
         block: BlockId,
         kind: BlockKindData,
+    },
+    SetStyle {
+        block: BlockId,
+        style: super::style::BlockStyle,
     },
     /// Edit a code block's text (Phase 4b).
     ReplacePlain {
@@ -165,8 +177,8 @@ impl Step {
                 doc.record_leaf_edit(*block);
                 *block
             }
-            Self::SetKind { block, .. } => *block,
-            Self::InsertBlocks { parent, .. } | Self::RemoveBlocks { parent, .. } => *parent,
+            Self::SetKind { block, .. } | Self::SetStyle { block, .. } => *block,
+            Self::InsertBlocks { parent, .. } | Step::RemoveBlocks { parent, .. } => *parent,
         };
         doc.touch(touched);
         Ok(result)
@@ -320,6 +332,18 @@ impl Step {
                     Step::SetKind {
                         block: *block,
                         kind: prev,
+                    },
+                    StepMap::Identity,
+                ))
+            }
+            Self::SetStyle { block, style } => {
+                let entry = doc.get_mut(*block).ok_or(StepError::UnknownBlock(*block))?;
+                let prev = std::mem::replace(&mut entry.style, style.clone());
+                doc.mark_kind_changed(*block);
+                Ok((
+                    Step::SetStyle {
+                        block: *block,
+                        style: prev,
                     },
                     StepMap::Identity,
                 ))

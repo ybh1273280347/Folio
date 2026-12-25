@@ -183,6 +183,23 @@ impl MarkdownPane {
         let key = keystroke.key.as_str();
         let mods = keystroke.modifiers;
 
+        // Ctrl+Shift+H with a collapsed caret repeats the most recent block color
+        // (Notion-style); non-empty selections fall through to inline highlight.
+        if key.eq_ignore_ascii_case("h")
+            && (mods.control || mods.platform)
+            && mods.shift
+            && !mods.alt
+            && self.recent_block_color.is_some()
+            && self.visual_editor.read(cx).selection_window_bounds().is_none()
+        {
+            if let Some(target) = self.visual_editor.read(cx).active_block_target()
+                && let Some(recent) = self.recent_block_color.clone()
+            {
+                self.apply_recent_block_color(target, recent, cx);
+                return true;
+            }
+        }
+
         // Alt+Up lifts keyboard focus into the floating selection toolbar without dropping selection.
         if key == "up" && mods.alt && !mods.shift && !mods.control && !mods.platform {
             if self.visual_editor.read(cx).selection_window_bounds().is_some() {

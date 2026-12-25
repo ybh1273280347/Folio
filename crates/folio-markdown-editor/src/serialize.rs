@@ -64,7 +64,7 @@ pub(crate) fn block(doc: &EditorDocument, id: BlockId) -> String {
         return String::new();
     };
     let children = doc.children(id);
-    match (&entry.kind, &entry.content) {
+    let rendered = match (&entry.kind, &entry.content) {
         (BlockKindData::Root, _) => root_source(doc, children),
         (BlockKindData::Paragraph, BlockContent::Inline(inline)) => inline_markdown(inline),
         (BlockKindData::Heading { level }, BlockContent::Inline(inline)) => {
@@ -280,7 +280,20 @@ pub(crate) fn block(doc: &EditorDocument, id: BlockId) -> String {
         }
         // Documented lossiness: `Unknown` has no source to write back.
         _ => String::new(),
+    };
+    if !matches!(
+        entry.kind,
+        BlockKindData::Root
+            | BlockKindData::ListItem { .. }
+            | BlockKindData::FrontMatter { .. }
+            | BlockKindData::FootnoteSection
+            | BlockKindData::Footnote { .. }
+            | BlockKindData::Column { .. }
+    ) && let Some(comment) = entry.style.format_comment()
+    {
+        return format!("{comment}\n{rendered}");
     }
+    rendered
 }
 
 fn format_column_width(width: u16) -> String {
@@ -365,9 +378,24 @@ fn list_item(doc: &EditorDocument, item: BlockId, marker: &str) -> String {
         Some(false) => "[ ] ",
         None => "",
     };
+    let styled_body = if let Some(comment) = doc.block_style(item).format_comment() {
+        if checked.is_none() {
+            if body.is_empty() {
+                comment
+            } else {
+                format!("{comment}\n{body}")
+            }
+        } else if let Some((first, rest)) = body.split_once('\n') {
+            format!("{checkbox}{first}\n{comment}\n{rest}")
+        } else {
+            format!("{checkbox}{body}\n{comment}")
+        }
+    } else {
+        format!("{checkbox}{body}")
+    };
     let indent = " ".repeat(marker.len());
     let mut out = String::new();
-    for (ix, line) in format!("{checkbox}{body}").split('\n').enumerate() {
+    for (ix, line) in styled_body.split('\n').enumerate() {
         if ix == 0 {
             out.push_str(marker);
             out.push_str(line);
