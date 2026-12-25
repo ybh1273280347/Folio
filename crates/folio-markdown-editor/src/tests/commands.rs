@@ -188,6 +188,34 @@ fn code_block_text_editing() {
 }
 
 #[test]
+fn code_block_splits_pair_and_keeps_body_indent() {
+    let mut m = model("```cpp\n    if (好) {}\n```");
+    caret_in(&mut m, 0, "    if (好) {".len());
+    m.split_block().unwrap();
+    assert_eq!(m.source(), "```cpp\n    if (好) {\n        \n    }\n```");
+    assert!(m.undo());
+    assert_eq!(m.source(), "```cpp\n    if (好) {}\n```");
+    assert!(m.redo());
+    m.insert_text("x++;", EditOrigin::Typing).unwrap();
+    m.split_block().unwrap();
+    m.insert_text("y++;", EditOrigin::Typing).unwrap();
+    assert_eq!(m.source(), "```cpp\n    if (好) {\n        x++;\n        y++;\n    }\n```");
+    assert_invariants(&m);
+}
+
+#[test]
+fn code_block_exit_removes_inherited_indent() {
+    let mut m = model("```\n\tfoo()\n```");
+    caret_in(&mut m, 0, 5);
+    m.delete(false).unwrap();
+    m.split_block().unwrap();
+    assert_eq!(m.source(), "```\n\tfoo\n\t\n```");
+    m.split_block().unwrap();
+    m.insert_text("after", EditOrigin::Typing).unwrap();
+    assert_eq!(m.source(), "```\n\tfoo\n```\n\nafter");
+}
+
+#[test]
 fn code_block_enter_and_exit() {
     let mut m = model("```\na\n```");
     caret_in(&mut m, 0, 1);

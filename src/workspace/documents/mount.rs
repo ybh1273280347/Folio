@@ -620,6 +620,23 @@ impl Workspace {
             self.mount_viewer_pane(key, kind, full, window, cx);
             return Ok(());
         }
+        let language = files::editor_language(Path::new(path), kind);
+        let show_lines = self.settings.show_line_numbers;
+        let new_editor = |window: &mut Window, cx: &mut Context<EditorState>| {
+            let editor = EditorState::new(window, cx)
+                .language(language)
+                .line_number(show_lines)
+                .searchable(true)
+                .context_menu(false);
+            if language == "plaintext" {
+                editor.tab_size(gpui_kit::component::input::TabSize {
+                    tab_size: 4,
+                    hard_tabs: false,
+                })
+            } else {
+                editor
+            }
+        };
         if !self.documents.open.contains_key(path) {
             let disk = if self.projects.directory().is_some() {
                 files::read_document(
@@ -635,20 +652,12 @@ impl Workspace {
             if kind == FileKind::Markdown {
                 self.sync_tags_from_markdown_text(path, &disk.text, cx);
             }
-            let language = files::editor_language(Path::new(path), kind);
             let editor = cx.new(|cx| {
-                EditorState::new(window, cx)
-                    .language(language)
-                    .line_number(self.settings.show_line_numbers)
-                    .searchable(true)
-                    .context_menu(false)
-                    .default_value(
-                        if kind != FileKind::Text {
-                            String::new()
-                        } else {
-                            disk.text.clone()
-                        },
-                    )
+                new_editor(window, cx).default_value(if kind == FileKind::Text {
+                    disk.text.clone()
+                } else {
+                    String::new()
+                })
             });
             let line_highlight = editor.update(cx, |editor, cx| {
                 editor.create_range_decorations_collection(Vec::new(), cx)
@@ -683,15 +692,7 @@ impl Workspace {
             && !self.documents.reading_editors.contains_key(path)
         {
             let text = self.documents.open[path].buffer.text().to_owned();
-            let language = files::editor_language(Path::new(path), kind);
-            let editor = cx.new(|cx| {
-                EditorState::new(window, cx)
-                    .language(language)
-                    .line_number(self.settings.show_line_numbers)
-                    .searchable(true)
-                    .context_menu(false)
-                    .default_value(text)
-            });
+            let editor = cx.new(|cx| new_editor(window, cx).default_value(text));
             let subscription = self.subscribe_editor(path.clone(), PaneRole::Reading, &editor, window, cx);
             self.documents
                 .reading_editors

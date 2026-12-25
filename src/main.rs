@@ -99,6 +99,11 @@ fn main() {
     }
     gpui_kit::application().with_assets(ui::Assets).run(|cx| {
         gpui_kit::init(cx);
+        gpui_kit::component::input::set_language_config(
+            "plaintext",
+            gpui_kit::component::input::language_config::LanguageConfig::default(),
+            cx,
+        );
         ui::init(cx);
         markdown_editor::init(cx);
         canvas::bind_shortcuts(cx);

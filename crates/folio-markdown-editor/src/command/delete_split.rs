@@ -100,6 +100,12 @@ impl BlockEditorModel {
             let pos = range.start;
             let doc = &*tx.doc;
             if let Some(code) = doc.plain(pos.block) {
+                if !forward && !word && pos.offset > 0 && pos.offset < code.len()
+                    && matches!(&code.as_bytes()[pos.offset - 1..=pos.offset], b"()" | b"[]" | b"{}" | b"\"\"" | b"''")
+                {
+                    tx.replace_plain(pos.block, pos.offset - 1..pos.offset + 1, "")?;
+                    return Ok(caret(BlockPosition::new(pos.block, pos.offset - 1)));
+                }
                 let prev = code[..pos.offset].chars().next_back().map(char::len_utf8);
                 let next = code[pos.offset..].chars().next().map(char::len_utf8);
                 match (forward, prev, next) {
@@ -401,12 +407,31 @@ impl BlockEditorModel {
             let Some(code) = tx.doc.plain(pos.block) else {
                 return Err(CommandError::NotEditable(pos.block));
             };
-            if pos.offset == code.len() && code.ends_with('\n') {
-                tx.replace_plain(pos.block, pos.offset - 1..pos.offset, "")?;
+            let (before, after) = code.split_at(pos.offset);
+            let line = before.rsplit('\n').next().unwrap();
+            let content = line.trim_start_matches([' ', '\t']);
+            let indent = &line[..line.len() - content.len()];
+            if after.is_empty() && content.is_empty() && before.len() > line.len() {
+                tx.replace_plain(pos.block, pos.offset - line.len() - 1..pos.offset, "")?;
                 return Ok(caret(exit_below(tx, pos.block)?));
             }
-            tx.replace_plain(pos.block, pos.offset..pos.offset, "\n")?;
-            Ok(caret(BlockPosition::new(pos.block, pos.offset + 1)))
+            let mut inserted = format!("\n{indent}");
+            let closer = match content.trim_end().chars().next_back() {
+                Some('(') => Some(')'),
+                Some('[') => Some(']'),
+                Some('{') => Some('}'),
+                _ => None,
+            };
+            if closer.is_some() {
+                inserted.push_str("    ");
+            }
+            let offset = pos.offset + inserted.len();
+            if closer.is_some_and(|ch| after.starts_with(ch)) {
+                inserted.push('\n');
+                inserted.push_str(indent);
+            }
+            tx.replace_plain(pos.block, pos.offset..pos.offset, &inserted)?;
+            Ok(caret(BlockPosition::new(pos.block, offset)))
         })
     }
 

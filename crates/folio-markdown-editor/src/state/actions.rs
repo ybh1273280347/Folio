@@ -874,7 +874,11 @@ impl BlockEditorState {
         if let BlockSelection::Text { anchor, head } = self.model.selection().clone()
             && anchor.block == head.block
             && anchor.offset != head.offset
-            && let Some(close) = wrap_pair_closer(ch)
+            && let Some(close) = if ch == '\'' && self.model.doc.plain(head.block).is_some() {
+                Some("'")
+            } else {
+                wrap_pair_closer(ch)
+            }
         {
             let block = head.block;
             let lo = anchor.offset.min(head.offset);
@@ -985,6 +989,7 @@ impl BlockEditorState {
         // 3. Overtype matching closer (including ASCII `)` over full-width `）`).
         if let Some(next) = next_ch
             && ((ch == next && matches!(ch, ')' | ']' | '}' | '"' | '”' | '」' | '）' | '`'))
+                || (is_plain && ch == '\'' && next == ch)
                 || (ch == ')' && next == '）'))
         {
             let _ = self.model.set_selection(BlockSelection::caret(BlockPosition::new(
@@ -1016,6 +1021,7 @@ impl BlockEditorState {
             '「' => Some("」"),
             '（' => Some("）"),
             '"' => (!prev_ch.is_some_and(char::is_alphanumeric)).then_some("\""),
+            '\'' if is_plain => (!prev_ch.is_some_and(|c| c.is_alphanumeric() || c == '_' || c == '\'')).then_some("'"),
             '`' if !is_plain => (!prev_ch.is_some_and(|c| c.is_alphanumeric() || c == '`')).then_some("`"),
             _ => None,
         };
