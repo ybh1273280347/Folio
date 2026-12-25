@@ -167,10 +167,22 @@ impl ChatPane {
                     .flex_col()
                     .gap(SPACING.inline_tight)
                     .when(!self.questions.is_empty(), |card| {
-                        if self.editing_question.is_some() {
-                            return card.child(question_input(&self.question_input, cx, cx.listener(|pane, _, window, cx| {
-                                pane.confirm_question(window, cx);
-                            })));
+                        if self.editing_question.as_ref().is_some_and(|edit| {
+                            edit.placement == questions::QuestionEditPlacement::Composer
+                        }) {
+                            return card.child(question_editor(
+                                &self.question_input,
+                                cx,
+                                cx.listener(|pane, _, window, cx| {
+                                    pane.confirm_question(window, cx);
+                                }),
+                                cx.listener(|pane, _, window, cx| {
+                                    pane.cancel_editing_question(window, cx);
+                                }),
+                                cx.listener(|pane, _, window, cx| {
+                                    pane.remove_editing_question(window, cx);
+                                }),
+                            ));
                         }
                         let width = self.quote_bounds.get().size.width.min(AI_COMPOSER_MAX_WIDTH) - px(64.);
                         card.child(self.question_row(width, palette, typo, cx))

@@ -102,13 +102,13 @@ pub(crate) fn question_input(
     div()
         .id("selection-question")
         .relative()
-        .min_h(px(42.))
-        .pt(px(10.))
-        .pb(if multiline { px(40.) } else { px(10.) })
-        .pl(SPACING.inset)
+        .min_h(px(40.))
+        .pt(px(9.))
+        .pb(if multiline { px(38.) } else { px(9.) })
+        .pl(px(12.))
         // Keep the wrap width stable when the button moves to its own row.
-        .pr(px(40.))
-        .rounded(px(21.))
+        .pr(px(36.))
+        .rounded(px(20.))
         .shadow_md()
         .bg(gpui_kit::rgb(palette.surface))
         .border_1()
@@ -118,6 +118,7 @@ pub(crate) fn question_input(
         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
         .child(
             Textarea::new(input)
+                .xsmall()
                 .appearance(false)
                 .bordered(false)
                 .w_full()
@@ -131,8 +132,8 @@ pub(crate) fn question_input(
             div()
                 .id("add-question")
                 .absolute()
-                .right(px(6.))
-                .bottom(px(6.))
+                .right(px(5.))
+                .bottom(px(5.))
                 .size(px(28.))
                 .rounded_full()
                 .cursor_pointer()
@@ -143,6 +144,123 @@ pub(crate) fn question_input(
                 .justify_center()
                 .on_click(submit)
                 .child(crate::ui::icon(IconName::ArrowUp).size(px(15.))),
+        )
+}
+
+pub(crate) fn question_editor(
+    input: &Entity<TextareaState>,
+    cx: &App,
+    save: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+    cancel: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+    remove: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+) -> Stateful<Div> {
+    let palette = active_palette();
+    let can_save = !input.read(cx).value().trim().is_empty();
+    div()
+        .id("selection-question-editor")
+        .relative()
+        .flex()
+        .flex_col()
+        .gap(SPACING.inline)
+        .pt(px(10.))
+        .pb(SPACING.inline)
+        .px(px(10.))
+        .rounded(px(16.))
+        .shadow_md()
+        .bg(gpui_kit::rgb(palette.surface))
+        .border_1()
+        .border_color(palette.card_border())
+        .occlude()
+        .on_scroll(|_, _, cx| cx.stop_propagation())
+        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+        .child(
+            Textarea::new(input)
+                .xsmall()
+                .appearance(false)
+                .bordered(false)
+                .w_full()
+                .min_w_0()
+                .p(px(0.))
+                .text_size(px(14.))
+                .line_height(px(20.))
+                .text_color(gpui_kit::rgb(palette.text)),
+        )
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .justify_between()
+                .gap(SPACING.inline)
+                .child(
+                    div()
+                        .id("remove-editing-question")
+                        .size(px(28.))
+                        .rounded_full()
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .cursor_pointer()
+                        .text_color(gpui_kit::rgb(palette.muted))
+                        .hover(move |s| {
+                            s.bg(gpui_kit::rgb(palette.hover))
+                                .text_color(gpui_kit::rgb(palette.danger))
+                        })
+                        .folio_tooltip(
+                            "ai-question-editor",
+                            crate::i18n::ai::QUESTION_REMOVE.get(),
+                        )
+                        .on_click(remove)
+                        .child(crate::ui::icon(IconName::Trash).size(px(15.))),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(SPACING.inline)
+                        .child(
+                            div()
+                                .id("cancel-editing-question")
+                                .h(px(28.))
+                                .px(px(12.))
+                                .rounded_full()
+                                .border_1()
+                                .border_color(palette.card_border())
+                                .bg(gpui_kit::rgb(palette.surface))
+                                .text_size(px(13.))
+                                .text_color(gpui_kit::rgb(palette.text))
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .cursor_pointer()
+                                .hover(move |s| s.bg(gpui_kit::rgb(palette.hover)))
+                                .on_click(cancel)
+                                .child(crate::i18n::common::CANCEL.get()),
+                        )
+                        .child(
+                            div()
+                                .id("save-editing-question")
+                                .h(px(28.))
+                                .px(px(12.))
+                                .rounded_full()
+                                .text_size(px(13.))
+                                .font_medium()
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .when(can_save, |btn| {
+                                    btn.cursor_pointer()
+                                        .bg(gpui_kit::rgb(palette.text))
+                                        .text_color(gpui_kit::rgb(palette.surface))
+                                        .hover(|s| s.opacity(0.88))
+                                        .on_click(save)
+                                })
+                                .when(!can_save, |btn| {
+                                    btn.bg(gpui_kit::rgb(palette.hover))
+                                        .text_color(gpui_kit::rgb(palette.muted))
+                                })
+                                .child(crate::i18n::common::SAVE.get()),
+                        ),
+                ),
         )
 }
 
@@ -243,6 +361,44 @@ pub(super) struct AnswerView {
     pub state: Entity<TextViewState>,
     pub text: SharedString,
     pub ranges: Vec<Range<usize>>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) enum QuestionEditPlacement {
+    Composer,
+    AnswerBadge,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct EditingQuestion {
+    pub id: String,
+    pub placement: QuestionEditPlacement,
+}
+
+fn apply_question_edit(questions: &mut [Question], id: &str, annotation: &str) -> bool {
+    let trimmed = annotation.trim();
+    if trimmed.is_empty() {
+        return false;
+    }
+    let Some(existing) = questions.iter_mut().find(|q| q.id == id) else {
+        return false;
+    };
+    existing.annotation = trimmed.to_owned();
+    true
+}
+
+fn remove_question_entry(
+    questions: &mut Vec<Question>,
+    editing: &mut Option<EditingQuestion>,
+    id: &str,
+) -> bool {
+    let prev_len = questions.len();
+    questions.retain(|q| q.id != id);
+    let cleared_edit = editing.as_ref().is_some_and(|edit| edit.id == id);
+    if cleared_edit {
+        *editing = None;
+    }
+    questions.len() != prev_len || cleared_edit
 }
 
 impl ChatPane {
@@ -375,6 +531,7 @@ impl ChatPane {
                                                     .child(crate::i18n::ai::QUESTION_CLEAR.get())
                                                     .on_click(cx.listener(|pane, _, _, cx| {
                                                         pane.questions = Rc::default();
+                                                        pane.editing_question = None;
                                                         pane.question_overflow = None;
                                                         cx.emit(AiPaneEvent::QuestionsChanged);
                                                         cx.notify();
@@ -478,7 +635,12 @@ impl ChatPane {
                                 .hover(move |s| s.bg(gpui_kit::rgb(palette.hover)))
                                 .child(crate::ui::icon(IconName::PencilLine).size(px(14.)))
                                 .on_click(cx.listener(move |pane, _, window, cx| {
-                                    pane.edit_question(index, window, cx)
+                                    pane.edit_question(
+                                        index,
+                                        QuestionEditPlacement::Composer,
+                                        window,
+                                        cx,
+                                    )
                                 })),
                         )
                         .child(
@@ -498,8 +660,27 @@ impl ChatPane {
     }
 
     fn remove_question(&mut self, index: usize, cx: &mut Context<Self>) {
-        Rc::make_mut(&mut self.questions).remove(index);
+        let removed = Rc::make_mut(&mut self.questions).remove(index);
+        if self
+            .editing_question
+            .as_ref()
+            .is_some_and(|edit| edit.id == removed.id)
+        {
+            self.editing_question = None;
+        }
         if self.questions.is_empty() {
+            self.question_overflow = None;
+        }
+        cx.emit(AiPaneEvent::QuestionsChanged);
+        cx.notify();
+    }
+
+    pub(super) fn remove_question_by_id(&mut self, id: &str, cx: &mut Context<Self>) {
+        let items = Rc::make_mut(&mut self.questions);
+        if !remove_question_entry(items, &mut self.editing_question, id) {
+            return;
+        }
+        if items.is_empty() {
             self.question_overflow = None;
         }
         cx.emit(AiPaneEvent::QuestionsChanged);
@@ -575,31 +756,38 @@ impl ChatPane {
 
     pub(super) fn confirm_question(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let annotation = self.question_input.read(cx).value().trim().to_owned();
+        if let Some(edit) = self.editing_question.clone() {
+            if !apply_question_edit(
+                Rc::make_mut(&mut self.questions).as_mut_slice(),
+                &edit.id,
+                &annotation,
+            ) {
+                return;
+            }
+            self.editing_question = None;
+            cx.emit(AiPaneEvent::QuestionsChanged);
+            self.focus(window, cx);
+            cx.notify();
+            return;
+        }
         if annotation.is_empty() && self.quote_popover.is_some() {
             self.insert_answer_quote(window, cx);
             return;
         }
-        let mut question = if let Some(id) = self.editing_question.take() {
-            let Some(q) = self.questions.iter().find(|q| q.id == id) else {
-                return;
-            };
-            q.clone()
-        } else if let Some(pending) = self.quote_popover.take() {
-            let mut q = Question::new(
-                pending.quote.text,
-                QuestionSource::Answer {
-                    message_id: pending.message,
-                    part: pending.part,
-                    range: pending.range,
-                },
-            );
-            q.answer_position =
-                Some(pending.end - self.scroll.bounds().origin - pending.scroll_offset);
-            TextSelection::clear(window, cx);
-            q
-        } else {
+        let Some(pending) = self.quote_popover.take() else {
             return;
         };
+        let mut question = Question::new(
+            pending.quote.text,
+            QuestionSource::Answer {
+                message_id: pending.message,
+                part: pending.part,
+                range: pending.range,
+            },
+        );
+        question.answer_position =
+            Some(pending.end - self.scroll.bounds().origin - pending.scroll_offset);
+        TextSelection::clear(window, cx);
         question.annotation = annotation;
         self.put_question(question, window, cx);
         self.focus(window, cx);
@@ -608,11 +796,17 @@ impl ChatPane {
     pub(super) fn edit_question(
         &mut self,
         index: usize,
+        placement: QuestionEditPlacement,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let question = &self.questions[index];
-        self.editing_question = Some(question.id.clone());
+        let Some(question) = self.questions.get(index) else {
+            return;
+        };
+        self.editing_question = Some(EditingQuestion {
+            id: question.id.clone(),
+            placement,
+        });
         self.question_overflow = None;
         self.quote_popover = None;
         self.question_input.update(cx, |input, cx| {
@@ -621,13 +815,98 @@ impl ChatPane {
         });
         cx.notify();
     }
+
+    pub(super) fn cancel_editing_question(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.editing_question.take().is_some() {
+            self.focus(window, cx);
+            cx.notify();
+        }
+    }
+
+    pub(super) fn remove_editing_question(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(edit) = self.editing_question.take() else {
+            return;
+        };
+        self.remove_question_by_id(&edit.id, cx);
+        self.focus(window, cx);
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::{
-        Question, QuestionSource, append_questions, split_injected_prompt, split_questions,
+        EditingQuestion, Question, QuestionEditPlacement, QuestionSource, append_questions,
+        apply_question_edit, remove_question_entry, split_injected_prompt, split_questions,
     };
+
+    #[test]
+    fn editing_guard_rejects_empty_and_updates_in_place() {
+        let mut q1 = Question::new(
+            "第一段".into(),
+            QuestionSource::Answer {
+                message_id: 1,
+                part: 0,
+                range: Some(0..9),
+            },
+        );
+        q1.annotation = "原始提问".into();
+        let mut q2 = Question::new(
+            "第二段".into(),
+            QuestionSource::Markdown {
+                path: "notes.md".into(),
+                occurrence: 0,
+            },
+        );
+        q2.annotation = "第二个".into();
+        let id1 = q1.id.clone();
+        let id2 = q2.id.clone();
+        let mut items = vec![q1, q2];
+
+        assert!(!apply_question_edit(&mut items, &id1, "   \n\t "));
+        assert_eq!(items.len(), 2);
+        assert_eq!(items[0].annotation, "原始提问");
+
+        assert!(apply_question_edit(&mut items, &id1, "  修改后的提问  "));
+        assert_eq!(items.len(), 2);
+        assert_eq!(items[0].id, id1);
+        assert_eq!(items[0].annotation, "修改后的提问");
+        assert_eq!(items[1].id, id2);
+    }
+
+    #[test]
+    fn remove_question_entry_clears_matching_edit_only() {
+        let q1 = Question::new(
+            "一".into(),
+            QuestionSource::Answer {
+                message_id: 0,
+                part: 0,
+                range: None,
+            },
+        );
+        let q2 = Question::new(
+            "二".into(),
+            QuestionSource::Pdf {
+                path: "paper.pdf".into(),
+                page: 1,
+            },
+        );
+        let id1 = q1.id.clone();
+        let id2 = q2.id.clone();
+        let mut items = vec![q1, q2];
+        let mut editing = Some(EditingQuestion {
+            id: id1.clone(),
+            placement: QuestionEditPlacement::AnswerBadge,
+        });
+
+        assert!(remove_question_entry(&mut items, &mut editing, &id2));
+        assert_eq!(items.len(), 1);
+        assert_eq!(editing.as_ref().map(|e| e.id.as_str()), Some(id1.as_str()));
+
+        assert!(remove_question_entry(&mut items, &mut editing, &id1));
+        assert!(items.is_empty());
+        assert!(editing.is_none());
+        assert!(!remove_question_entry(&mut items, &mut editing, &id1));
+    }
 
     #[test]
     fn annotations_survive_history_with_literal_delimiters_and_empty_request() {
