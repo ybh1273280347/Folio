@@ -454,6 +454,7 @@ impl Workspace {
         }
         if let Some(completed) = self.build.poll() {
             if self.close_requested {
+                self.recycle_unused_on_departure(window, cx);
                 self.release_all_html_panes(window, cx);
                 self.release_all_drawio_panes(window, cx);
                 window.remove_window();

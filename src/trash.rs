@@ -151,9 +151,97 @@ pub fn put(
     was_main: bool,
 ) -> crate::tags::Result<TrashEntry> {
     let source = crate::files::project_path(root, relative)?;
+    let file = File::open(&source)?;
+    put_file(project_id, root, relative, batch, was_main, &source, file, |_| fs::remove_file(&source))
+}
+
+#[cfg(test)]
+#[test]
+fn unused_document_rejects_a_replacement_even_with_matching_length_and_time() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let original = crate::files::create_file(root, "new.md").unwrap();
+    let stamp = crate::files::NewFileStamp::read(&original).unwrap();
+    let modified = original.metadata().unwrap().modified().unwrap();
+    drop(original);
+    fs::rename(root.join("new.md"), root.join("old.md")).unwrap();
+    crate::files::create_file(root, "new.md").unwrap().set_modified(modified).unwrap();
+    assert!(put_unused("project", root, "new.md", "batch", &stamp).unwrap().is_none());
+    assert!(root.join("new.md").exists());
+}
+
+#[cfg(test)]
+#[test]
+#[ignore = "requires an isolated FOLIO_USER_DATA directory"]
+fn unused_document_round_trip() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let data = std::env::var_os("FOLIO_USER_DATA").unwrap();
+    assert!(Path::new(&data).ends_with("unused-document-probe"));
+    let original = crate::files::create_file(root, "new.md").unwrap();
+    let stamp = crate::files::NewFileStamp::read(&original).unwrap();
+    drop(original);
+    let entry = put_unused("project", root, "new.md", "batch", &stamp).unwrap().unwrap();
+    assert!(!root.join("new.md").exists());
+    restore(&entry, &root.join("new.md")).unwrap();
+    assert_eq!(fs::read(root.join("new.md")).unwrap(), b"");
+    fs::write(root.join("new.md"), "keep").unwrap();
+    assert!(put_unused("project", root, "new.md", "batch", &stamp).unwrap().is_none());
+    assert_eq!(fs::read(root.join("new.md")).unwrap(), b"keep");
+}
+
+pub(crate) fn put_unused(
+    project_id: &str,
+    root: &Path,
+    relative: &str,
+    batch: &str,
+    original: &crate::files::NewFileStamp,
+) -> crate::tags::Result<Option<TrashEntry>> {
+    let source = crate::files::project_path(root, relative)?;
+    if source != dunce::canonicalize(root)?.join(relative) {
+        return Ok(None);
+    }
+    let mut options = File::options();
+    options.read(true);
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        use windows::Win32::Storage::FileSystem::{DELETE, FILE_GENERIC_READ, FILE_SHARE_READ};
+        // Prevent writes and replacement until the durable trash copy is complete.
+        options.access_mode(FILE_GENERIC_READ.0 | DELETE.0).share_mode(FILE_SHARE_READ.0);
+    }
+    let file = options.open(&source)?;
+    if file.metadata()?.len() != 0 || &crate::files::NewFileStamp::read(&file)? != original {
+        return Ok(None);
+    }
+    put_file(project_id, root, relative, batch, false, &source, file, |file| {
+        #[cfg(windows)]
+        {
+            use std::os::windows::io::AsRawHandle;
+            use windows::Win32::{Foundation::HANDLE, Storage::FileSystem::*};
+            let disposition = FILE_DISPOSITION_INFO { DeleteFile: true.into() };
+            // Delete the verified handle itself, without reopening the path.
+            unsafe {
+                SetFileInformationByHandle(HANDLE(file.as_raw_handle()), FileDispositionInfo,
+                    (&raw const disposition).cast(), size_of::<FILE_DISPOSITION_INFO>() as u32)
+            }.map_err(io::Error::other)
+        }
+        #[cfg(unix)]
+        {
+            if file.metadata()?.len() != 0 || &crate::files::NewFileStamp::read(&File::open(&source)?)? != original {
+                return Err(io::Error::from(io::ErrorKind::InvalidData));
+            }
+            fs::remove_file(&source)
+        }
+    }).map(Some)
+}
+
+fn put_file(
+    project_id: &str, root: &Path, relative: &str, batch: &str, was_main: bool,
+    source: &Path, mut source_file: File, remove: impl FnOnce(&File) -> io::Result<()>,
+) -> crate::tags::Result<TrashEntry> {
     let tags = crate::tags::Store::project(root);
     let file_id = tags.tracked_id(relative)?;
-    let mut source_file = File::open(&source)?;
     let source_metadata = source_file.metadata()?;
     if !source_metadata.is_file() {
         return Err(io::Error::new(
@@ -200,11 +288,12 @@ pub fn put(
     // The durable trash entry carries the UUID even if the process stops
     // between removing the source and committing the registry transaction.
     if let Some(file_id) = &entry.file_id {
-        tags.trash_file(file_id, &entry.id, || fs::remove_file(&source))?;
+        tags.trash_file(file_id, &entry.id, || remove(&source_file))?;
     } else {
-        fs::remove_file(&source)?;
+        remove(&source_file)?;
     }
-    sync_parent(&source)?;
+    drop(source_file);
+    sync_parent(source)?;
     if let Some(mut rag) = RagStore::open_existing(&RagStore::project_path(root))? {
         rag.trash_document(&entry.relative, &entry.id)?;
     }

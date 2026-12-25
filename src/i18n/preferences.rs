@@ -109,6 +109,11 @@ pub const CJK_FALLBACK_DESC: BiText = BiText::new("中文保持原字号，百�
 // Editor section
 pub const SECTION_EDITOR_BEHAVIOR: BiText = BiText::new("编辑体验", "Editing Experience");
 pub const SECTION_EDITOR_LAYOUT: BiText = BiText::new("阅读与行高", "Reading & Line Height");
+pub const RECYCLE_UNUSED: BiText = BiText::new("自动回收未使用的新建文档", "Move Unused New Documents to Trash");
+pub const RECYCLE_UNUSED_DESC: BiText = BiText::new(
+    "关闭文档、切换空间或退出时，将从未编辑、改名或主动保存的空白文本文件移入废纸篓。",
+    "When closing a document, switching spaces or quitting, move new empty text files to Trash if never edited, renamed or explicitly saved.",
+);
 pub const SHOW_LINE_NUMBERS: BiText = BiText::new("显示行号", "Show Line Numbers");
 pub const SHOW_LINE_NUMBERS_DESC: BiText = BiText::new("在源码编辑器左侧显示行号边栏。", "Display line numbers in the source editor gutter.");
 pub const LIMIT_LINE_WIDTH: BiText = BiText::new("限制正文行宽", "Limit Reading Line Width");

@@ -541,11 +541,14 @@ impl Workspace {
         }
         self.trash.dismiss();
         let root = self.projects.directory().unwrap().root_path();
-        let file = files::create_markdown_in(&root, None)?;
+        let (file, handle) = files::create_markdown_in(&root, None)?;
+        let stamp = self.settings.recycle_unused_documents.then(|| files::NewFileStamp::read(&handle)).transpose()?;
+        drop(handle);
         self.tree.reload_files(&root)?;
         self.mark_graph_dirty(cx);
         self.expand_ancestors(&file.path);
         self.open_reading_pane_with_width(&file, initial_width, window, cx);
+        self.documents.register_new_file(&file.path, stamp);
         Ok(())
     }
 
@@ -596,8 +599,19 @@ impl Workspace {
             return Ok(());
         }
         let root = self.projects.directory().unwrap().root_path();
+        let mut stamp = None;
         let file = match ext {
-            "md" => files::create_markdown_in(&root, folder)?,
+            "md" | "txt" | "bib" | "tex" => {
+                let (file, handle) = if ext == "md" {
+                    files::create_markdown_in(&root, folder)?
+                } else {
+                    files::create_untitled_open(&root, folder, |n| crate::i18n::workspace::untitled_ext(ext, n))?
+                };
+                if self.settings.recycle_unused_documents {
+                    stamp = Some(files::NewFileStamp::read(&handle)?);
+                }
+                file
+            }
             "canvas" => files::create_canvas_in(&root, folder)?,
             "base" => files::create_base_in(&root, folder)?,
             "drawio" => files::create_drawio_in(&root, folder)?,
@@ -608,7 +622,9 @@ impl Workspace {
         self.tree.reload_files(&root)?;
         self.expand_ancestors(&file.path);
         self.mark_graph_dirty(cx);
-        self.open_file(&file, window, cx)
+        self.open_file(&file, window, cx)?;
+        self.documents.register_new_file(&file.path, stamp);
+        Ok(())
     }
 
     /// Both menus use the directory chosen by their trigger. No folder means the root,

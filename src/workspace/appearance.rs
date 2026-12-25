@@ -225,6 +225,9 @@ impl Workspace {
 
     fn update_settings(&mut self, next: AppSettings, window: &mut Window, cx: &mut Context<Self>) {
         let previous = std::mem::replace(&mut self.settings, next);
+        if !self.settings.recycle_unused_documents {
+            self.documents.keep_all_documents();
+        }
         let settings = &self.settings;
         let palette_changed = previous.theme.palette != settings.theme.palette;
         let fallback_changed = previous.cjk_fallback_font != settings.cjk_fallback_font;

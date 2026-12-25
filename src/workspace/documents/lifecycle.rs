@@ -107,6 +107,52 @@ impl Workspace {
         }
     }
 
+    pub(super) fn recycle_unused_document(
+        &mut self, path: &str, batch: &mut Option<String>, cx: &mut Context<Self>,
+    ) -> bool {
+        let Some(buffer) = self.documents.open_buffer(path) else { return false };
+        let Some(stamp) = &buffer.unused else { return false };
+        let Some(project) = self.projects.directory() else { return false };
+        if project.main_file == path || !buffer.text().is_empty() || buffer.is_dirty()
+            || buffer.is_deleted() || buffer.conflict().is_some()
+        {
+            return false;
+        }
+        let batch = batch.get_or_insert_with(|| uuid::Uuid::new_v4().to_string());
+        match crate::trash::put_unused(&project.id, &project.root_path(), path, batch, stamp) {
+            Ok(Some(entry)) => {
+                self.trash.record_deleted(entry);
+                self.tree.forget_recycled_file(path);
+                self.mark_graph_dirty(cx);
+                self.mark_database_dirty(cx);
+                true
+            }
+            Ok(None) => false,
+            Err(error) => {
+                self.report(error, cx);
+                false
+            }
+        }
+    }
+
+    pub(in crate::workspace) fn recycle_unused_on_departure(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let unused: Vec<_> = self.documents.open_buffers()
+            .filter(|(_, buffer)| buffer.unused.is_some())
+            .map(|(path, _)| path.to_owned()).collect();
+        let mut batch = None;
+        for path in unused {
+            if self.recycle_unused_document(&path, &mut batch, cx) {
+                self.detach_removed_document(&path, window, cx);
+            }
+        }
+        if batch.is_some() {
+            self.documents.select_last_tab_if_closed();
+            if let Err(error) = self.remember_session() {
+                self.report(error, cx);
+            }
+        }
+    }
+
     pub(in crate::workspace) fn rename_document(&mut self, key: &str, name: &str, window: &mut Window, cx: &mut Context<Self>) -> io::Result<()> {
         let old = self.document_path(key);
         if old.file_name().unwrap() == name { return Ok(()); }
@@ -234,6 +280,7 @@ impl Workspace {
         if let Some(mut document) = self.documents.open.remove(key)
             && new_kind.is_text()
         {
+            document.buffer.unused = None;
             document.path = full.clone();
             if matches!(old_kind, FileKind::Markdown | FileKind::Canvas | FileKind::Base)
                 && new_kind == FileKind::Text

@@ -44,6 +44,7 @@ impl BufferContent {
 /// One open source shared by the editor and reading pane. Keep the last saved
 /// revision across local edits and conflicts so writes can verify their base.
 pub(crate) struct DocumentBuffer {
+    pub(super) unused: Option<crate::files::NewFileStamp>,
     content: BufferContent,
     saved: DiskDocument,
     conflict: Option<DiskDocument>,
@@ -62,6 +63,7 @@ impl DocumentBuffer {
     pub fn from_disk(document: DiskDocument) -> Self {
         Self {
             char_count: Default::default(),
+            unused: None,
             content: BufferContent::Shared(document.text.clone().into()),
             saved: document,
             conflict: None,
@@ -117,6 +119,7 @@ impl DocumentBuffer {
             return false;
         }
         self.char_count.take();
+        self.unused = None;
         self.content = BufferContent::Shared(text);
         true
     }
@@ -128,6 +131,7 @@ impl DocumentBuffer {
         if self.content.eq_snapshot(&snapshot) {
             return false;
         }
+        self.unused = None;
         let count = snapshot.nonspace_chars();
         self.char_count = std::sync::OnceLock::from(count);
         self.content = BufferContent::Snapshot(snapshot);
@@ -135,6 +139,7 @@ impl DocumentBuffer {
     }
 
     pub(super) fn replace_from_disk(&mut self, document: DiskDocument) {
+        self.unused = None;
         if !self.content.eq_str(&document.text) {
             self.char_count.take();
             self.content = BufferContent::Shared(document.text.clone().into());
@@ -165,6 +170,7 @@ impl DocumentBuffer {
     pub(super) fn observe_disk(&mut self, disk: Option<DiskDocument>) -> bool {
         self.deleted = disk.is_none();
         let Some(disk) = disk else {
+            self.unused = None;
             return false;
         };
         if disk.revision == self.saved.revision {

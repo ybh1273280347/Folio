@@ -289,6 +289,26 @@ pub(super) struct Documents {
 }
 
 impl Documents {
+    pub(super) fn register_new_file(&mut self, path: &str, stamp: Option<files::NewFileStamp>) {
+        if let Some(doc) = self.open.get_mut(path)
+            && doc.buffer.text().is_empty()
+        {
+            doc.buffer.unused = stamp;
+        }
+    }
+
+    pub(super) fn keep_document(&mut self, path: &str) {
+        if let Some(doc) = self.open.get_mut(path) {
+            doc.buffer.unused = None;
+        }
+    }
+
+    pub(super) fn keep_all_documents(&mut self) {
+        for doc in self.open.values_mut() {
+            doc.buffer.unused = None;
+        }
+    }
+
     fn viewer(&self, key: &PaneKey) -> Option<AnyView> {
         self.pdf_panes.get(key).map(|pane| pane.clone().into())
             .or_else(|| self.html_panes.get(key).map(|pane| pane.clone().into()))
@@ -1088,7 +1108,8 @@ impl Workspace {
     }
 
     pub(super) fn save_tab(&mut self, path: &str, cx: &mut Context<Self>) {
-        if self.documents.open.contains_key(path) {
+        if let Some(doc) = self.documents.open.get_mut(path) {
+            doc.buffer.unused = None;
             if let Err(error) = self.save_file(path, false, cx) {
                 self.report(error, cx);
             }
@@ -1263,6 +1284,7 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let mut batch = None;
         while let Some(path) = pending.pop() {
             if !self.documents.tabs.iter().any(|tab| tab == &path) {
                 continue;
@@ -1296,7 +1318,7 @@ impl Workspace {
                     _ => return,
                 }
             }
-            self.finalize_close_document_pane(&path, PaneRole::Tab, has_other_pane, window, cx);
+            self.finalize_close_document_pane(&path, PaneRole::Tab, has_other_pane, &mut batch, window, cx);
         }
     }
 
@@ -1340,7 +1362,7 @@ impl Workspace {
                 _ => return,
             }
         }
-        self.finalize_close_document_pane(path, role, has_other_pane, window, cx);
+        self.finalize_close_document_pane(path, role, has_other_pane, &mut None, window, cx);
     }
 
     fn finalize_close_document_pane(
@@ -1348,6 +1370,7 @@ impl Workspace {
         path: &str,
         role: PaneRole,
         has_other_pane: bool,
+        batch: &mut Option<String>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -1365,6 +1388,7 @@ impl Workspace {
         }
         self.release_document_pane(&PaneKey::new(path, role), window, cx);
         if !has_other_pane {
+            self.recycle_unused_document(path, batch, cx);
             if self.projects.directory().is_none()
                 || (files::is_markdown(path) && self.documents.needs_save_before_removal(path))
             {

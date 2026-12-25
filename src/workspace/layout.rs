@@ -547,6 +547,7 @@ impl Render for Workspace {
                 cx.notify();
             }))
             .on_action(cx.listener(|app, _: &SaveAll, _, cx| {
+                app.documents.keep_all_documents();
                 app.save_all(cx);
             }))
             .on_action(cx.listener(|app, _: &CloseTab, window, cx| {

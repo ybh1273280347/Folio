@@ -600,6 +600,7 @@ impl Workspace {
                 return Err(crate::i18n::workspace::err_file_not_found(&full));
             }
             store::set_non_md_properties(&db_path, &rel_path, changes)?;
+            self.documents.keep_document(&rel_path);
         }
 
         self.mark_database_dirty(cx);

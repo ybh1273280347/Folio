@@ -69,6 +69,9 @@ impl Workspace {
     }
 
     pub(super) fn use_tag_snapshot(&mut self, snapshot: Snapshot, cx: &mut Context<Self>) {
+        for path in snapshot.assigned.keys() {
+            self.documents.keep_document(path);
+        }
         self.tags.snapshot = snapshot;
         self.mark_graph_dirty(cx);
         self.mark_database_dirty(cx);

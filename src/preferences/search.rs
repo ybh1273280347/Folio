@@ -109,9 +109,16 @@ pub(super) const SEARCH_ENTRIES: &[SearchEntry] = &[
         keywords: "line numbers gutter source 行号",
     },
     SearchEntry {
+        id: "recycle-unused",
+        tab: PreferencesTab::Editor,
+        scroll_hint_px: 80.,
+        title: p::RECYCLE_UNUSED,
+        keywords: "trash unused empty new documents 自动清理 空白 未命名 废纸篓",
+    },
+    SearchEntry {
         id: "limit-line-width",
         tab: PreferencesTab::Editor,
-        scroll_hint_px: 140.,
+        scroll_hint_px: 220.,
         title: p::LIMIT_LINE_WIDTH,
         keywords: "line width reading column max width 行宽 居中 阅读",
     },

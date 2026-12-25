@@ -379,6 +379,7 @@ impl Workspace {
     }
 
     pub(super) fn set_main_file(&mut self, file: &str, cx: &mut Context<Self>) {
+        self.documents.keep_document(file);
         if self.build.is_running() {
             return;
         }
@@ -439,8 +440,9 @@ impl Workspace {
             return Err(io::Error::other(crate::i18n::workspace::ERR_WAIT_BUILD_SWITCH_WORKSPACE.get()));
         }
         self.projects.switch_task = None;
-        self.remember_session()?;
         let watcher = DocumentWatch::new(None)?;
+        self.recycle_unused_on_departure(window, cx);
+        self.remember_session()?;
         self.cache_departing_listing();
         self.projects.link_task = None;
         self.trash.dismiss();
@@ -504,8 +506,11 @@ impl Workspace {
     fn activate_project(
         &mut self, prepared: PreparedProject, window: &mut Window, cx: &mut Context<Self>,
     ) -> io::Result<()> {
-        self.remember_session()?;
         let PreparedProject { project, watcher, listing, stamps } = prepared;
+        if self.projects.directory().is_some_and(|current| current.id != project.id) {
+            self.recycle_unused_on_departure(window, cx);
+        }
+        self.remember_session()?;
         let id = project.id.as_str();
         let default_space = id == "__folio_default";
         let previous_pdf = storage::data_directory()?
