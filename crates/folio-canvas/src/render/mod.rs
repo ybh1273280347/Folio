@@ -1,0 +1,478 @@
+//! Painting helpers: dot grid, text shaping with Xiaolai CJK fallback, resize/vertex handle geometry.
+
+pub mod cache;
+pub mod rough;
+
+use gpui::{
+    Bounds, Font, Hsla, PaintQuad, Pixels, Point, ShapedLine, Size, TextRun, Window, fill, point,
+    px,
+};
+
+use crate::camera::Camera;
+use crate::scene::{LINE_HEIGHT, WBounds, WPoint};
+
+/// Embedded Latin hand-drawn font family name.
+pub const HANDWRITTEN_FONT: &str = "Excalifont";
+/// Embedded CJK hand-drawn font family name (fallback for Excalifont).
+pub const HANDWRITTEN_CJK_FONT: &str = "Xiaolai";
+/// Logical sentinel meaning "use the host application's configured UI font + CJK fallback".
+pub const SYSTEM_FONT: &str = ".SystemUIFont";
+
+/// Host-supplied typography configuration (read from Folio's `AppSettings`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CanvasFontConfig {
+    pub ui_font: String,
+    pub cjk_fallback: String,
+}
+
+impl Default for CanvasFontConfig {
+    fn default() -> Self {
+        Self {
+            ui_font: "Segoe UI".to_string(),
+            cjk_fallback: String::new(),
+        }
+    }
+}
+
+/// Resolve a font alias to a concrete font family name.
+pub fn resolve_font_family(alias: &str) -> String {
+    match alias.trim().to_ascii_lowercase().as_str() {
+        "kai" | "楷体" | "kaishu" | "楷" => "KaiTi".to_string(),
+        "hei" | "黑体" | "simhei" | "bold" => "SimHei".to_string(),
+        "song" | "宋体" | "simsun" | "serif" => "SimSun".to_string(),
+        "handwritten" | "hand" | "excalifont" => HANDWRITTEN_FONT.to_string(),
+        "system" | "ui" | "default" | "sans" => SYSTEM_FONT.to_string(),
+        other if !other.is_empty() => other.to_string(),
+        _ => SYSTEM_FONT.to_string(),
+    }
+}
+
+pub fn canvas_font_with(family: &str, font_cfg: &CanvasFontConfig) -> Font {
+    if family == HANDWRITTEN_FONT {
+        let mut f = gpui::font(HANDWRITTEN_FONT);
+        let mut fallbacks = vec![HANDWRITTEN_CJK_FONT.to_string(), "KaiTi".to_string()];
+        if !font_cfg.cjk_fallback.trim().is_empty() {
+            fallbacks.push(font_cfg.cjk_fallback.trim().to_string());
+        } else {
+            fallbacks.push("Microsoft YaHei".to_string());
+        }
+        f.fallbacks = Some(gpui::FontFallbacks::from_fonts(fallbacks));
+        return f;
+    }
+
+    let primary = if family == SYSTEM_FONT || family.trim().is_empty() {
+        let configured = font_cfg.ui_font.trim();
+        if configured.is_empty() {
+            SYSTEM_FONT
+        } else {
+            configured
+        }
+    } else {
+        family.trim()
+    };
+
+    let mut f = gpui::font(primary.to_string());
+    let cjk = font_cfg.cjk_fallback.trim();
+    if !cjk.is_empty() {
+        f.fallbacks = Some(gpui::FontFallbacks::from_fonts(vec![cjk.to_string()]));
+    } else {
+        f.fallbacks = None;
+    }
+    f
+}
+
+pub const GRID_SPACING: f64 = 20.0;
+
+/// Build tiny quads for the dot grid covering the viewport.
+pub fn dot_grid(camera: &Camera, viewport: Bounds<Pixels>, color: Hsla) -> Vec<PaintQuad> {
+    let mut spacing = GRID_SPACING;
+    while spacing * camera.zoom < 14.0 {
+        spacing *= 2.0;
+    }
+    while spacing * camera.zoom > 56.0 {
+        spacing /= 2.0;
+    }
+
+    let dot_size = px(2.0);
+    let origin = viewport.origin;
+    let top_left_world = camera.screen_to_world(origin, origin);
+    let bottom_right_world = camera.screen_to_world(
+        point(
+            origin.x + viewport.size.width,
+            origin.y + viewport.size.height,
+        ),
+        origin,
+    );
+
+    let start_x = (top_left_world.x / spacing).floor() * spacing;
+    let start_y = (top_left_world.y / spacing).floor() * spacing;
+
+    let mut quads = Vec::new();
+    let mut wy = start_y;
+    while wy <= bottom_right_world.y {
+        let mut wx = start_x;
+        while wx <= bottom_right_world.x {
+            let s = camera.world_to_screen(WPoint::new(wx, wy), origin);
+            quads.push(fill(
+                Bounds {
+                    origin: point(s.x - dot_size * 0.5, s.y - dot_size * 0.5),
+                    size: Size {
+                        width: dot_size,
+                        height: dot_size,
+                    },
+                },
+                color,
+            ));
+            wx += spacing;
+        }
+        wy += spacing;
+    }
+    quads
+}
+
+/// One shaped line of canvas text.
+pub struct ShapedTextLine {
+    pub line: ShapedLine,
+    pub byte_range: std::ops::Range<usize>,
+    pub width: Pixels,
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn shape_text(
+    text: &str,
+    font_size_world: f64,
+    camera: &Camera,
+    color: Hsla,
+    wrap_width_world: Option<f64>,
+    font_family: &str,
+    font_cfg: &CanvasFontConfig,
+    window: &Window,
+) -> (Vec<ShapedTextLine>, Pixels) {
+    let font_size = camera.scale(font_size_world).max(px(1.0));
+    let line_height = font_size * LINE_HEIGHT as f32;
+    let wrap_px = wrap_width_world.map(|w| camera.scale(w).max(px(1.0)));
+    let font = canvas_font_with(font_family, font_cfg);
+    // On Windows DirectWrite, embedded fonts do not participate in system fallback chains,
+    // so split CJK runs onto Xiaolai explicitly when the handwritten style is selected.
+    let cjk_font =
+        (font_family == HANDWRITTEN_FONT).then(|| canvas_font_with(HANDWRITTEN_CJK_FONT, font_cfg));
+    let text_system = window.text_system();
+
+    let shape_one = |s: &str| {
+        let line_text = if s.is_empty() { " " } else { s };
+        let runs = match &cjk_font {
+            Some(cjk) => build_script_runs(line_text, &font, cjk, color),
+            None => vec![TextRun {
+                len: line_text.len(),
+                font: font.clone(),
+                color,
+                background_color: None,
+                underline: None,
+                strikethrough: None,
+            }],
+        };
+        let shaped = text_system.shape_line(line_text.to_string().into(), font_size, &runs, None);
+        if s.is_empty() {
+            shaped.with_len(0)
+        } else {
+            shaped
+        }
+    };
+
+    let mut lines = Vec::new();
+    let mut offset = 0usize;
+    for raw in text.split('\n') {
+        let segments = wrap_segment(raw, wrap_px, &shape_one);
+        for seg in segments {
+            let shaped = shape_one(&seg);
+            let width = shaped.width;
+            lines.push(ShapedTextLine {
+                line: shaped,
+                byte_range: offset..offset + seg.len(),
+                width,
+            });
+            offset += seg.len();
+        }
+        offset += 1;
+    }
+    if lines.is_empty() {
+        let shaped = text_system.shape_line(
+            " ".into(),
+            font_size,
+            &[TextRun {
+                len: 1,
+                font,
+                color,
+                background_color: None,
+                underline: None,
+                strikethrough: None,
+            }],
+            None,
+        );
+        lines.push(ShapedTextLine {
+            line: shaped.with_len(0),
+            byte_range: 0..0,
+            width: px(0.0),
+        });
+    }
+    (lines, line_height)
+}
+
+fn is_cjk_char(c: char) -> bool {
+    let u = c as u32;
+    (0x1100..=0x11FF).contains(&u)
+        || (0x2E80..=0x9FFF).contains(&u)
+        || (0xAC00..=0xD7AF).contains(&u)
+        || (0xF900..=0xFAFF).contains(&u)
+        || (0xFE30..=0xFE4F).contains(&u)
+        || (0xFF00..=0xFFEF).contains(&u)
+        || matches!(u, 0x2014 | 0x2026 | 0x2018..=0x201D)
+}
+
+fn build_script_runs(
+    line_text: &str,
+    base_font: &Font,
+    cjk_font: &Font,
+    color: Hsla,
+) -> Vec<TextRun> {
+    let mut runs: Vec<TextRun> = Vec::new();
+    let mut last_cjk: Option<bool> = None;
+    for c in line_text.chars() {
+        let is_cjk = is_cjk_char(c);
+        let len = c.len_utf8();
+        if let (Some(run), Some(last)) = (runs.last_mut(), last_cjk)
+            && last == is_cjk
+        {
+            run.len += len;
+            continue;
+        }
+        runs.push(TextRun {
+            len,
+            font: if is_cjk {
+                cjk_font.clone()
+            } else {
+                base_font.clone()
+            },
+            color,
+            background_color: None,
+            underline: None,
+            strikethrough: None,
+        });
+        last_cjk = Some(is_cjk);
+    }
+    runs
+}
+
+fn wrap_segment(
+    s: &str,
+    wrap_px: Option<Pixels>,
+    shape: &impl Fn(&str) -> ShapedLine,
+) -> Vec<String> {
+    let Some(wrap) = wrap_px else {
+        return vec![s.to_string()];
+    };
+    if s.is_empty() {
+        return vec![String::new()];
+    }
+    let chars: Vec<(usize, char)> = s.char_indices().collect();
+    let mut out = Vec::new();
+    let mut start = 0usize;
+    let mut last_space = None;
+    for &(byte_off, ch) in &chars {
+        let candidate = &s[start..byte_off + ch.len_utf8()];
+        let width = shape(candidate).width;
+        if width > wrap && byte_off > start {
+            let break_at = last_space.unwrap_or(byte_off);
+            out.push(s[start..break_at].to_string());
+            start = break_at;
+            if s[start..].starts_with(' ') {
+                start += 1;
+            }
+            last_space = None;
+        }
+        if ch == ' ' {
+            last_space = Some(byte_off + 1);
+        }
+    }
+    if start < s.len() {
+        out.push(s[start..].to_string());
+    }
+    if out.is_empty() {
+        out.push(String::new());
+    }
+    out
+}
+
+pub fn measure_text(
+    text: &str,
+    font_size_world: f64,
+    wrap_width: Option<f64>,
+    min_height: Option<f64>,
+    font_family: &str,
+    font_cfg: &CanvasFontConfig,
+    window: &Window,
+) -> (f64, f64) {
+    let camera = Camera {
+        x: 0.0,
+        y: 0.0,
+        zoom: 1.0,
+    };
+    let (lines, line_height) = shape_text(
+        text,
+        font_size_world,
+        &camera,
+        gpui::hsla(0., 0., 0., 1.),
+        wrap_width,
+        font_family,
+        font_cfg,
+        window,
+    );
+    let max_width = lines
+        .iter()
+        .map(|l| f64::from(l.width))
+        .fold(0.0f64, f64::max);
+    let content_height = lines.len() as f64 * f64::from(line_height);
+    let height = min_height.map_or(content_height, |mh| content_height.max(mh));
+    (max_width, height)
+}
+
+/// The eight resize handles of a selection box.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Handle {
+    Nw,
+    N,
+    Ne,
+    E,
+    Se,
+    S,
+    Sw,
+    W,
+}
+
+pub const HANDLES: [Handle; 8] = [
+    Handle::Nw,
+    Handle::N,
+    Handle::Ne,
+    Handle::E,
+    Handle::Se,
+    Handle::S,
+    Handle::Sw,
+    Handle::W,
+];
+
+impl Handle {
+    pub fn fraction(&self) -> (f64, f64) {
+        match self {
+            Handle::Nw => (0.0, 0.0),
+            Handle::N => (0.5, 0.0),
+            Handle::Ne => (1.0, 0.0),
+            Handle::E => (1.0, 0.5),
+            Handle::Se => (1.0, 1.0),
+            Handle::S => (0.5, 1.0),
+            Handle::Sw => (0.0, 1.0),
+            Handle::W => (0.0, 0.5),
+        }
+    }
+
+    pub fn resize_bounds(&self, original: WBounds, to: WPoint) -> WBounds {
+        let (fx, fy) = self.fraction();
+        let anchor = WPoint::new(
+            original.x + original.w * (1.0 - fx),
+            original.y + original.h * (1.0 - fy),
+        );
+        let mut b = WBounds::from_corners(anchor, to);
+        match self {
+            Handle::N | Handle::S => {
+                b.x = original.x;
+                b.w = original.w;
+            }
+            Handle::E | Handle::W => {
+                b.y = original.y;
+                b.h = original.h;
+            }
+            _ => {}
+        }
+        b
+    }
+}
+
+pub fn handle_rects(screen_bounds: Bounds<Pixels>) -> Vec<(Handle, Bounds<Pixels>)> {
+    let hs = px(8.0);
+    HANDLES
+        .iter()
+        .map(|h| {
+            let (fx, fy) = h.fraction();
+            let cx = screen_bounds.origin.x + screen_bounds.size.width * fx as f32;
+            let cy = screen_bounds.origin.y + screen_bounds.size.height * fy as f32;
+            (
+                *h,
+                Bounds {
+                    origin: point(cx - hs * 0.5, cy - hs * 0.5),
+                    size: Size {
+                        width: hs,
+                        height: hs,
+                    },
+                },
+            )
+        })
+        .collect()
+}
+
+pub fn point_handle_rects(
+    screen_points: &[Point<Pixels>],
+    curved: bool,
+) -> Vec<(crate::tools::PointTarget, Bounds<Pixels>)> {
+    let vs = px(8.0);
+    let ms = px(6.0);
+    let mut out = Vec::with_capacity(screen_points.len() * 2);
+    for (i, p) in screen_points.iter().enumerate() {
+        out.push((
+            crate::tools::PointTarget::Vertex(i),
+            Bounds {
+                origin: point(p.x - vs * 0.5, p.y - vs * 0.5),
+                size: Size {
+                    width: vs,
+                    height: vs,
+                },
+            },
+        ));
+    }
+    for seg in 0..screen_points.len().saturating_sub(1) {
+        let mid = if curved {
+            curve_segment_midpoint(screen_points, seg)
+        } else {
+            let a = screen_points[seg];
+            let b = screen_points[seg + 1];
+            point((a.x + b.x) * 0.5, (a.y + b.y) * 0.5)
+        };
+        out.push((
+            crate::tools::PointTarget::Midpoint(seg),
+            Bounds {
+                origin: point(mid.x - ms * 0.5, mid.y - ms * 0.5),
+                size: Size {
+                    width: ms,
+                    height: ms,
+                },
+            },
+        ));
+    }
+    out
+}
+
+fn curve_segment_midpoint(pts: &[Point<Pixels>], seg: usize) -> Point<Pixels> {
+    let last = pts.len() - 1;
+    let get = |i: usize| {
+        let p = pts[i.min(last)];
+        (f32::from(p.x), f32::from(p.y))
+    };
+    let p0 = get(seg.saturating_sub(1));
+    let p1 = get(seg);
+    let p2 = get(seg + 1);
+    let p3 = get(seg + 2);
+    let c1 = (p1.0 + (p2.0 - p0.0) / 6.0, p1.1 + (p2.1 - p0.1) / 6.0);
+    let c2 = (p2.0 - (p3.0 - p1.0) / 6.0, p2.1 - (p3.1 - p1.1) / 6.0);
+    point(
+        px((p1.0 + 3.0 * c1.0 + 3.0 * c2.0 + p2.0) / 8.0),
+        px((p1.1 + 3.0 * c1.1 + 3.0 * c2.1 + p2.1) / 8.0),
+    )
+}

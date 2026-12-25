@@ -585,15 +585,32 @@ impl ThemeSettings {
     }
 }
 
-thread_local! { static ACTIVE: Cell<Option<Palette>> = const { Cell::new(None) }; }
+thread_local! {
+    static ACTIVE: Cell<Option<Palette>> = const { Cell::new(None) };
+    static ACTIVE_UI_FONT: std::cell::RefCell<(String, String)> =
+        const { std::cell::RefCell::new((String::new(), String::new())) };
+}
 
 pub fn is_dark_color(color: u32) -> bool {
     let c = rgb(color);
-    0.2126 * c.r + 0.7152 * c.g + 0.0722 * c.b < 0.5
+    0.2126 * c.r + 0.7152 * c.g + 0.722 * c.b < 0.5
 }
 
 pub fn palette() -> Palette {
     ACTIVE.with(Cell::get).unwrap_or_else(Palette::light)
+}
+
+/// Active `(interface_font, cjk_fallback_font)` synced from `AppSettings`.
+pub fn ui_font_pair() -> (String, String) {
+    ACTIVE_UI_FONT.with(|cell| {
+        let (ui, cjk) = &*cell.borrow();
+        let ui = if ui.is_empty() {
+            crate::model::DEFAULT_SANS_FONT.to_owned()
+        } else {
+            ui.clone()
+        };
+        (ui, cjk.clone())
+    })
 }
 pub fn color(original: u32) -> Rgba {
     palette().resolve(original)
@@ -629,7 +646,11 @@ pub fn apply_settings(settings: &crate::model::AppSettings, cx: &mut App) {
     apply(settings.theme.palette, cx);
 
     let (tool_font, tool_size) = tool_typography(settings);
-    let ui_font = crate::model::sans_family(&settings.interface_font).to_owned().into();
+    let ui_font_str = crate::model::sans_family(&settings.interface_font).to_owned();
+    ACTIVE_UI_FONT.with(|cell| {
+        *cell.borrow_mut() = (ui_font_str.clone(), settings.cjk_fallback_font.clone());
+    });
+    let ui_font = ui_font_str.into();
     Theme::update(cx, |theme| {
         // Native Diff reads the component monospace font at row layout time.
         theme.font_family = ui_font;

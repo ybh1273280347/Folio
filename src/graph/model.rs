@@ -494,11 +494,8 @@ impl GraphSnapshot {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::canvas::{
-        anchor::KnowledgeAnchor,
-        model::{CanvasDocument, CanvasNode},
-    };
     use crate::markdown::links::sync_markdown_links;
+    use folio_canvas::{Element, ElementStyle, KnowledgeAnchor, Scene, SceneFile, WPoint};
     use tempfile::TempDir;
 
     #[test]
@@ -530,16 +527,16 @@ mod tests {
         )
         .unwrap();
 
-        let mut canvas_doc = CanvasDocument::default();
-        canvas_doc.nodes.push(CanvasNode::new_anchor(
-            "n1",
-            0.0,
-            0.0,
-            "Anchor to B",
+        let mut canvas_scene = Scene::new();
+        let card_id = canvas_scene.add(Element::new_note_card(
+            WPoint::new(0.0, 0.0),
             KnowledgeAnchor::MarkdownFile {
                 path: "notes/b.md".into(),
             },
+            Some("Anchor to B".into()),
+            ElementStyle::default(),
         ));
+        let canvas_doc = SceneFile::new(&canvas_scene, Default::default(), false, None);
         crate::canvas::index::sync_canvas_links(&db_path, "maps/overview.canvas", &canvas_doc).unwrap();
 
         let files = vec![
@@ -588,7 +585,8 @@ mod tests {
         assert_eq!(focus_1.visible_nodes.len(), 2);
         assert_eq!(focus_1.visible_edges.len(), 1);
         let canvas_edge = &snap.edges[focus_1.visible_edges[0]];
-        assert_eq!(canvas_edge.first_node_id.as_deref(), Some("n1"));
+        let card_id_str = card_id.to_string();
+        assert_eq!(canvas_edge.first_node_id.as_deref(), Some(card_id_str.as_str()));
 
         // Local 2-hop focus from `maps/overview.canvas` reaches `notes/a.md` via `notes/b.md`,
         // while keeping `notes/orphan.md` excluded.

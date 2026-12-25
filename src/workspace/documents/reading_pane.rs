@@ -356,11 +356,15 @@ impl Workspace {
                 }),
             );
         } else if let Some(canvas_pane) = canvas {
-            let copy_pane = canvas_pane.clone();
-            titlebar = titlebar.child(crate::ui::copy_document_button(
+            titlebar = view::canvas_toolbar_actions(
+                titlebar,
+                canvas_pane,
+                SharedString::from(format!("reading-canvas-grid-{path}")),
+                SharedString::from(format!("reading-canvas-export-{path}")),
                 SharedString::from(format!("reading-canvas-copy-{path}")),
-                move |cx| copy_pane.read(cx).document().to_json_pretty().unwrap_or_default(),
-            ));
+                palette,
+                cx,
+            );
         } else if let Some(base_pane) = base {
             let copy_pane = base_pane.clone();
             titlebar = titlebar.child(crate::ui::copy_document_button(

@@ -6,6 +6,10 @@ pub(crate) fn usvg_options() -> usvg::Options<'static> {
     static FONTS: LazyLock<Arc<usvg::fontdb::Database>> = LazyLock::new(|| {
         let mut database = usvg::fontdb::Database::new();
         database.load_system_fonts();
+        let canvas_font_dirs = folio_canvas::fonts::standard_font_dirs(Some(
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("resources/fonts").as_path(),
+        ));
+        folio_canvas::fonts::load_into_usvg_db(&canvas_font_dirs, &mut database);
         configure_generic_families(&mut database);
         Arc::new(database)
     });

@@ -1,17 +1,12 @@
-//! Native GPUI knowledge canvas supporting freeform spatial notes, mind-map hierarchies,
-//! bidirectional document anchors, and transactional AI operations.
+//! Native GPUI infinite whiteboard powered by `folio-canvas` (Boundless engine)
+//! with Folio bidirectional document anchors and SQLite backlink indexing.
 
-pub mod anchor;
-pub mod export;
-pub mod history;
+pub mod board;
 pub mod index;
-pub mod interaction;
-pub mod layout;
-pub mod model;
-pub mod pane;
-mod routing;
 
-pub use anchor::KnowledgeAnchor;
+pub use board::{
+    CanvasEvent, CanvasExcerptDrag, CanvasExcerptDragView, CanvasPane, bind_shortcuts,
+};
+pub use folio_canvas::KnowledgeAnchor;
+pub use folio_canvas::anchor;
 pub use index::CanvasBacklink;
-pub use model::TreeLayoutMode;
-pub use pane::{CanvasEvent, CanvasExcerptDrag, CanvasExcerptDragView, CanvasPane, bind_shortcuts};

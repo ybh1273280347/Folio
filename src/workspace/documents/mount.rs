@@ -753,6 +753,9 @@ impl Workspace {
                         cx,
                     );
                 }
+                CanvasEvent::OpenExternalUrl(url) => {
+                    cx.open_url(url);
+                }
                 CanvasEvent::DropExcerpt { drag, world_pos } => {
                     let mut anchor = drag.anchor.clone();
                     let rel_path = if let Some(root) = app.canonical_project_root()
@@ -777,6 +780,12 @@ impl Workspace {
                         .map(|n| n.to_string_lossy().into_owned())
                         .unwrap_or_else(|| file.clone());
                     app.report(crate::i18n::canvas::toast_added_to_canvas(&canvas_name), cx);
+                }
+                CanvasEvent::RequestNotePicker { world_pos } => {
+                    app.open_canvas_note_picker(&file, *world_pos, window, cx);
+                }
+                CanvasEvent::RequestDocumentLinkPicker { element_id } => {
+                    app.open_canvas_document_link_picker(&file, *element_id, window, cx);
                 }
             }
             cx.notify();

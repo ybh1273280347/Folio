@@ -149,6 +149,14 @@ pub(super) struct PendingCanvasInsert {
     pub(super) _submit_sub: Subscription,
 }
 
+pub(super) struct PendingCanvasNotePick {
+    pub(super) canvas_path: String,
+    pub(super) world_pos: (f32, f32),
+    pub(super) attach_to_element: Option<folio_canvas::ElementId>,
+    pub(super) query_input: Entity<gpui_kit::component::input::InputState>,
+    pub(super) _query_sub: Subscription,
+}
+
 #[derive(Clone, Debug)]
 pub(super) struct TabDragState {
     pub(super) path: String,
@@ -271,6 +279,9 @@ pub(super) struct Documents {
     pending_canvas_insert: Option<PendingCanvasInsert>,
     canvas_picker_open: bool,
     canvas_picker_presence: crate::ui::MotionPresence,
+    pending_canvas_note_pick: Option<PendingCanvasNotePick>,
+    canvas_note_picker_open: bool,
+    canvas_note_picker_presence: crate::ui::MotionPresence,
     source_version: u64,
     document_watch: DocumentWatch,
     canvas_links_indexed: bool,
@@ -473,6 +484,7 @@ impl Documents {
             .map(|(k, _)| k.clone())
     }
 
+    #[allow(dead_code)]
     pub(super) fn active_canvas(&self) -> Option<(String, &Entity<CanvasPane>)> {
         if let Some(pane) = self.canvas_panes.get(&PaneKey::tab(&self.active)) {
             return Some((self.active.clone(), pane));
@@ -484,6 +496,7 @@ impl Documents {
         })
     }
 
+    #[allow(dead_code)]
     pub(super) fn canvas_gesture_in_progress(&self, path: &str, cx: &App) -> bool {
         [PaneRole::Tab, PaneRole::Reading].into_iter().any(|role| {
             self.canvas_panes
@@ -544,6 +557,13 @@ impl Documents {
                 pane.update(cx, |pane, cx| pane.apply_settings(settings, window, cx));
             }
         }
+        if previous.interface_font != settings.interface_font
+            || previous.cjk_fallback_font != settings.cjk_fallback_font
+        {
+            for pane in self.canvas_panes.values() {
+                pane.update(cx, |pane, cx| pane.refresh_typography(cx));
+            }
+        }
     }
 
     pub(super) fn refresh_locale(&self, window: &mut Window, cx: &mut App) {
@@ -555,6 +575,9 @@ impl Documents {
         }
         for pane in self.base_panes.values() {
             pane.update(cx, |pane, cx| pane.refresh_locale(window, cx));
+        }
+        for pane in self.canvas_panes.values() {
+            pane.update(cx, |_, cx| cx.notify());
         }
     }
 

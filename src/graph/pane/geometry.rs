@@ -2,7 +2,34 @@
 
 use gpui_kit::*;
 
-use crate::canvas::interaction::Camera;
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) struct Camera {
+    pub(super) pan_x: f32,
+    pub(super) pan_y: f32,
+    pub(super) zoom: f32,
+}
+
+impl Default for Camera {
+    fn default() -> Self {
+        Self {
+            pan_x: 0.0,
+            pan_y: 0.0,
+            zoom: 1.0,
+        }
+    }
+}
+
+impl Camera {
+    pub(super) fn world_to_local(&self, wx: f32, wy: f32) -> Point<Pixels> {
+        point(px(wx * self.zoom + self.pan_x), px(wy * self.zoom + self.pan_y))
+    }
+
+    pub(super) fn screen_to_world(&self, screen: Point<Pixels>, viewport: Bounds<Pixels>) -> (f32, f32) {
+        let lx = f32::from(screen.x - viewport.origin.x);
+        let ly = f32::from(screen.y - viewport.origin.y);
+        ((lx - self.pan_x) / self.zoom, (ly - self.pan_y) / self.zoom)
+    }
+}
 
 pub(super) struct EdgeScreenCurve {
     pub(super) p0: Point<Pixels>,

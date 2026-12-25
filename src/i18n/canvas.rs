@@ -1,70 +1,5 @@
 use super::{BiText, Locale, locale};
 
-// View modes
-pub const VIEW_FREEFORM: BiText = BiText::new("自由画布", "Freeform");
-pub const VIEW_TREE_HORIZONTAL: BiText = BiText::new("水平导图", "Horizontal");
-pub const VIEW_TREE_VERTICAL: BiText = BiText::new("垂直导图", "Vertical");
-pub const TOOLTIP_VIEW_FREEFORM: BiText = BiText::new(
-    "自由画布：任意拖拽位置；按住 Alt 拖拽节点可重组层级",
-    "Freeform view: drag freely; hold Alt while dragging to reparent/reorder",
-);
-pub const TOOLTIP_VIEW_TREE_HORIZONTAL: BiText = BiText::new(
-    "水平树状导图：从左向右自动排版，拖拽节点到目标上/中/下可调序或挂为子节点",
-    "Horizontal tree map: left-to-right auto-layout; drop onto top/middle/bottom to reorder or reparent",
-);
-pub const TOOLTIP_VIEW_TREE_VERTICAL: BiText = BiText::new(
-    "垂直树状导图：从上向下自动排版，拖拽节点到目标左/中/右可调序或挂为子节点",
-    "Vertical tree map: top-to-bottom auto-layout; drop onto left/middle/right to reorder or reparent",
-);
-
-// Docked toolbar actions & tooltips
-pub const TOOLTIP_NEW_NODE: BiText = BiText::new(
-    "新建节点 (或双击画布空白处)",
-    "New node (or double-click canvas)",
-);
-pub const TOOLTIP_INSERT_IMAGE: BiText = BiText::new(
-    "插入本地图片 (png/jpg/webp/gif/svg)",
-    "Insert local image (png/jpg/webp/gif/svg)",
-);
-pub const TOOLTIP_UNDO: BiText = BiText::new("撤销 (Ctrl+Z)", "Undo (Ctrl+Z)");
-pub const TOOLTIP_REDO: BiText = BiText::new("重做 (Ctrl+Y / Ctrl+Shift+Z)", "Redo (Ctrl+Y / Ctrl+Shift+Z)");
-pub const TOOLTIP_SELECT_ALL: BiText = BiText::new("全选可见节点 (Ctrl+A)", "Select all visible nodes (Ctrl+A)");
-
-pub const EDGE_KIND_SOLID_SHORT: BiText = BiText::new("实线", "Solid");
-pub const EDGE_KIND_DASHED_SHORT: BiText = BiText::new("虚线", "Dashed");
-pub const TOOLTIP_EDGE_KIND_TOGGLE: BiText = BiText::new(
-    "切换拖拽圆点默认连线类型（实线=父子层级，虚线=关联；按住 Shift 拖拽可直接画父子实线）",
-    "Toggle default port-drag edge type (Solid=Hierarchy, Dashed=Reference; hold Shift to draw Solid)",
-);
-
-// Contextual node actions
-pub const TOOLTIP_ADD_CHILD: BiText = BiText::new("添加子节点 (Tab)", "Add child node (Tab)");
-pub const TOOLTIP_ADD_SIBLING: BiText = BiText::new("添加同级兄弟节点 (Enter)", "Add sibling node (Enter)");
-pub const TOOLTIP_EDIT_NODE: BiText = BiText::new("编辑内容或图片说明 (F2)", "Edit content or caption (F2)");
-pub const TOOLTIP_DETACH_NODE: BiText = BiText::new("脱离父节点", "Detach from parent");
-pub const TOOLTIP_COLOR_PICKER: BiText = BiText::new("节点/连线颜色", "Node / Edge color");
-pub const COLOR_CLEAR: BiText = BiText::new("默认", "Reset");
-pub const TOOLTIP_DELETE_SELECTION: BiText = BiText::new("删除选中项 (Delete / Backspace)", "Delete selected (Delete / Backspace)");
-
-// Selected edge floating bar
-pub const EDGE_TO_SOLID: BiText = BiText::new("父子实线", "Hierarchy");
-pub const EDGE_TO_DASHED: BiText = BiText::new("关联虚线", "Reference");
-pub const TOOLTIP_EDGE_TOGGLE_KIND: BiText = BiText::new(
-    "切换实线（父子层级）与虚线（交叉关联）",
-    "Switch between solid (hierarchy) and dashed (reference)",
-);
-pub const TOOLTIP_EDGE_REVERSE: BiText = BiText::new("反转连线方向", "Reverse direction");
-pub const TOOLTIP_EDGE_DELETE: BiText = BiText::new("删除连线 (Delete)", "Delete edge (Delete)");
-
-// Zoom controls
-pub const TOOLTIP_ZOOM_OUT: BiText = BiText::new("缩小 (Ctrl+-)", "Zoom out (Ctrl+-)");
-pub const TOOLTIP_ZOOM_FIT: BiText = BiText::new("适配内容 (Ctrl+0)", "Fit content (Ctrl+0)");
-pub const TOOLTIP_ZOOM_IN: BiText = BiText::new("放大 (Ctrl+=)", "Zoom in (Ctrl+=)");
-pub const TOOLTIP_ZOOM_100: BiText = BiText::new("一键恢复 100% 缩放", "Reset zoom to 100%");
-
-// Canvas hints & inline placeholders
-pub const NODE_DOUBLE_CLICK_EDIT: BiText = BiText::new("双击编辑内容…", "Double-click to edit…");
-
 // Image dialog
 pub const DIALOG_INSERT_IMAGE: BiText = BiText::new("插入图片到画布", "Insert Image to Canvas");
 pub const IMAGE_FILTER_LABEL: BiText = BiText::new("图片文件", "Image Files");
@@ -76,48 +11,17 @@ pub fn anchor_kind_label(kind: &str) -> &'static str {
         (Locale::ZhCn, "quote") => "摘录",
         (Locale::ZhCn, "pdf-page") => "PDF页",
         (Locale::ZhCn, "pdf-annot") => "批注",
+        (Locale::ZhCn, "link") => "链接",
         (Locale::En, "doc") => "Doc",
         (Locale::En, "section") => "Section",
         (Locale::En, "quote") => "Quote",
         (Locale::En, "pdf-page") => "PDF Page",
         (Locale::En, "pdf-annot") => "Annotation",
+        (Locale::En, "link") => "Link",
         (_, "file") => BiText::new("文件", "File").get(),
         _ => BiText::new("引用", "Ref").get(),
     }
 }
-
-// Errors
-pub const ERR_PARSE_LOCKED: BiText = BiText::new(
-    "当前画布 JSON 解析异常，请先修复或重新加载后再操作。",
-    "Canvas JSON failed to parse; fix or reload before editing.",
-);
-pub const ERR_SELF_LOOP: BiText = BiText::new(
-    "节点不能连接到自身。",
-    "Cannot connect a node to itself.",
-);
-pub const ERR_NODE_MISSING: BiText = BiText::new("节点不存在。", "Node does not exist.");
-pub const ERR_EDGE_MISSING: BiText = BiText::new("连线不存在。", "Edge does not exist.");
-pub const ERR_CYCLE_DESCENDANT: BiText = BiText::new(
-    "不能将父节点连接到其后代节点（会形成环路）。",
-    "Cannot connect a parent to its descendant (would create a cycle).",
-);
-pub const ERR_SELF_LOOP_HIERARCHY: BiText = BiText::new(
-    "自环不能作为父子层级边。",
-    "Self-loop cannot be a hierarchy edge.",
-);
-pub const ERR_CYCLE_CONVERT_HIERARCHY: BiText = BiText::new(
-    "转为父子实线会形成环路，请先反转方向或调整结构。",
-    "Converting to a hierarchy edge would create a cycle; reverse direction or adjust first.",
-);
-pub const ERR_REORDER_TARGET_MISSING: BiText = BiText::new("目标节点不存在。", "Target node does not exist.");
-pub const ERR_CYCLE_REPARENT: BiText = BiText::new(
-    "不能将节点拖入自身或后代子树。",
-    "Cannot move a node into itself or its own subtree.",
-);
-pub const ERR_SELF_PARENT: BiText = BiText::new(
-    "节点不能成为自身的父节点。",
-    "A node cannot be its own parent.",
-);
 
 pub fn err_json_parse(detail: &str) -> String {
     match locale() {
@@ -137,69 +41,6 @@ pub fn err_copy_image(detail: &str) -> String {
     match locale() {
         Locale::ZhCn => format!("复制图片失败：{detail}"),
         Locale::En => format!("Failed to copy image: {detail}"),
-    }
-}
-
-pub fn err_duplicate_node(id: &str) -> String {
-    match locale() {
-        Locale::ZhCn => format!("节点 ID 已存在：{id}"),
-        Locale::En => format!("Node ID already exists: {id}"),
-    }
-}
-
-pub fn err_missing_parent(id: &str) -> String {
-    match locale() {
-        Locale::ZhCn => format!("父节点不存在：{id}"),
-        Locale::En => format!("Parent node does not exist: {id}"),
-    }
-}
-
-pub fn err_missing_node(id: &str) -> String {
-    match locale() {
-        Locale::ZhCn => format!("节点不存在：{id}"),
-        Locale::En => format!("Node does not exist: {id}"),
-    }
-}
-
-pub fn err_missing_target_parent(id: &str) -> String {
-    match locale() {
-        Locale::ZhCn => format!("目标父节点不存在：{id}"),
-        Locale::En => format!("Target parent node does not exist: {id}"),
-    }
-}
-
-pub fn err_missing_source_node(id: &str) -> String {
-    match locale() {
-        Locale::ZhCn => format!("起点节点不存在：{id}"),
-        Locale::En => format!("Source node does not exist: {id}"),
-    }
-}
-
-pub fn err_missing_target_node(id: &str) -> String {
-    match locale() {
-        Locale::ZhCn => format!("终点节点不存在：{id}"),
-        Locale::En => format!("Target node does not exist: {id}"),
-    }
-}
-
-pub fn err_duplicate_edge(id: &str) -> String {
-    match locale() {
-        Locale::ZhCn => format!("连线 ID 已存在：{id}"),
-        Locale::En => format!("Edge ID already exists: {id}"),
-    }
-}
-
-pub fn err_missing_edge(id: &str) -> String {
-    match locale() {
-        Locale::ZhCn => format!("连线不存在：{id}"),
-        Locale::En => format!("Edge does not exist: {id}"),
-    }
-}
-
-pub fn err_cycle_detected(id: &str) -> String {
-    match locale() {
-        Locale::ZhCn => format!("检测到树形父子环路，涉及节点：{id}"),
-        Locale::En => format!("Hierarchy cycle detected involving node: {id}"),
     }
 }
 
@@ -225,12 +66,105 @@ pub fn pdf_page_annotation_preview(page: usize) -> String {
 
 // Export & backlinks
 pub const TOOLTIP_EXPORT: BiText = BiText::new(
-    "导出为 PDF / SVG / PNG（未选中时默认导出全部）",
-    "Export to PDF / SVG / PNG (exports all when nothing is selected)",
+    "导出为 PNG / SVG / PDF（未选中时默认导出全部）",
+    "Export to PNG / SVG / PDF (exports all when nothing is selected)",
 );
 pub const ERR_EXPORT_EMPTY: BiText = BiText::new(
     "当前画布中没有可导出的内容。",
     "Nothing to export on the canvas.",
 );
-pub const TOOLTIP_BACKLINKS: BiText = BiText::new("查看引用此文档的知识画布", "Canvases referencing this document");
+pub const TOOLTIP_BACKLINKS: BiText =
+    BiText::new("查看引用此文档的知识画布", "Canvases referencing this document");
 pub const BACKLINKS_MENU_HEADER: BiText = BiText::new("画布反向引用", "Canvas Backlinks");
+
+// Top toolbar
+pub const TOOL_LOCK: BiText = BiText::new(
+    "锁定当前工具（绘制后保持连续使用）",
+    "Keep selected tool active after drawing",
+);
+pub const TOOL_HAND: BiText = BiText::new("抓手平移 (H)", "Hand / Pan (H)");
+pub const TOOL_SELECT: BiText = BiText::new("选择 (V)", "Selection (V)");
+pub const TOOL_RECT: BiText = BiText::new("矩形 (R)", "Rectangle (R)");
+pub const TOOL_DIAMOND: BiText = BiText::new("菱形 (D)", "Diamond (D)");
+pub const TOOL_ELLIPSE: BiText = BiText::new("椭圆 (O)", "Ellipse (O)");
+pub const TOOL_ARROW: BiText = BiText::new("箭头 (A)", "Arrow (A)");
+pub const TOOL_LINE: BiText = BiText::new("直线 (L)", "Line (L)");
+pub const TOOL_PEN: BiText = BiText::new("画笔 (P)", "Freedraw (P)");
+pub const TOOL_TEXT: BiText = BiText::new("文本 (T)", "Text (T)");
+pub const TOOL_NOTE: BiText = BiText::new("引用笔记 (N)", "Reference Note (N)");
+pub const TOOL_ERASER: BiText = BiText::new(
+    "橡皮擦 (E) — 拖拽预览，按 Esc 或切工具可取消，按住 Alt 反选",
+    "Eraser (E) — drag to preview, Esc or switch tool to cancel, Alt to unmark",
+);
+pub const MORE_INSERT_IMAGE: BiText = BiText::new("插入本地图片…", "Insert Image…");
+pub const MORE_INSERT_LINK_CARD: BiText = BiText::new("插入外部链接卡片…", "Insert External Link Card…");
+pub const MORE_INSERT_NOTE: BiText = BiText::new("引用项目笔记…", "Reference Project Note…");
+
+// Left style panel sections (follows app language)
+pub const SEC_STROKE: BiText = BiText::new("描边", "Stroke");
+pub const SEC_BACKGROUND: BiText = BiText::new("背景", "Background");
+pub const SEC_FILL: BiText = BiText::new("填充", "Fill");
+pub const SEC_STROKE_WIDTH: BiText = BiText::new("线宽", "Stroke width");
+pub const SEC_STROKE_STYLE: BiText = BiText::new("线型", "Stroke style");
+pub const SEC_SLOPPINESS: BiText = BiText::new("手绘感", "Sloppiness");
+pub const SEC_EDGES: BiText = BiText::new("边角", "Edges");
+pub const SEC_OPACITY: BiText = BiText::new("不透明度", "Opacity");
+pub const SEC_FONT_SIZE: BiText = BiText::new("字号", "Font size");
+pub const SEC_FONT_FAMILY: BiText = BiText::new("字体", "Font family");
+pub const SEC_TEXT_ALIGN: BiText = BiText::new("对齐", "Text align");
+pub const SEC_BRUSH: BiText = BiText::new("笔刷", "Brush");
+pub const SEC_LAYERS: BiText = BiText::new("层级", "Layers");
+pub const SEC_ACTIONS: BiText = BiText::new("操作", "Actions");
+
+// Style option tooltips
+pub const STROKE_NONE: BiText = BiText::new("无描边", "No stroke");
+pub const BG_TRANSPARENT: BiText = BiText::new("透明背景", "Transparent");
+pub const MORE_COLORS: BiText = BiText::new("展开更多颜色", "More colors");
+pub const FILL_HACHURE: BiText = BiText::new("条纹", "Hachure");
+pub const FILL_CROSSHATCH: BiText = BiText::new("网格", "Cross-hatch");
+pub const FILL_SOLID: BiText = BiText::new("实心", "Solid");
+pub const STYLE_SOLID: BiText = BiText::new("实线", "Solid");
+pub const STYLE_DASHED: BiText = BiText::new("虚线", "Dashed");
+pub const STYLE_DOTTED: BiText = BiText::new("点线", "Dotted");
+pub const LINE_STRAIGHT: BiText = BiText::new("折线", "Straight");
+pub const LINE_CURVED: BiText = BiText::new("平滑曲线", "Curved");
+pub const ROUGH_CLEAN: BiText = BiText::new("工整", "Architect");
+pub const ROUGH_ARTIST: BiText = BiText::new("手绘", "Artist");
+pub const ROUGH_CARTOONIST: BiText = BiText::new("狂野", "Cartoonist");
+pub const EDGE_SHARP: BiText = BiText::new("直角", "Sharp");
+pub const EDGE_ROUNDED: BiText = BiText::new("圆角", "Rounded");
+pub const FONT_HAND: BiText = BiText::new("手写体 (Excalifont / 小赖)", "Hand-drawn (Excalifont / Xiaolai)");
+pub const FONT_UI: BiText = BiText::new("常规字体（跟随设置）", "Regular (follows UI font settings)");
+pub const BRUSH_INK: BiText = BiText::new("钢笔", "Ink");
+pub const BRUSH_PENCIL: BiText = BiText::new("铅笔", "Pencil");
+pub const BRUSH_DRY: BiText = BiText::new("飞白", "Dry");
+pub const LAYER_BACK: BiText = BiText::new("置于底层", "Send to back");
+pub const LAYER_BACKWARD: BiText = BiText::new("下移一层", "Send backward");
+pub const LAYER_FORWARD: BiText = BiText::new("上移一层", "Bring forward");
+pub const LAYER_FRONT: BiText = BiText::new("置于顶层", "Bring to front");
+pub const ACTION_DUPLICATE: BiText = BiText::new("创建副本 (Ctrl+D)", "Duplicate (Ctrl+D)");
+pub const ACTION_DELETE: BiText = BiText::new("删除 (Delete)", "Delete (Delete)");
+pub const ACTION_LINK: BiText = BiText::new("挂载 / 编辑链接 (Ctrl+K)", "Attach / Edit Link (Ctrl+K)");
+
+// Link dialog & card
+pub const LINK_DIALOG_CREATE_TITLE: BiText = BiText::new("插入外部链接卡片", "Insert External Link Card");
+pub const LINK_DIALOG_ATTACH_TITLE: BiText = BiText::new("挂载链接到元素", "Attach Link to Element");
+pub const LINK_URL_PLACEHOLDER: BiText = BiText::new("输入链接地址，如 https://github.com/...", "Enter URL, e.g. https://github.com/...");
+pub const LINK_TITLE_PLACEHOLDER: BiText = BiText::new("卡片标题（可选，留空显示域名）", "Card title (optional, defaults to host)");
+pub const LINK_PICK_DOC: BiText = BiText::new("选择项目文档…", "Pick Project Document…");
+pub const LINK_REMOVE: BiText = BiText::new("移除链接", "Remove Link");
+pub const LINK_CONFIRM: BiText = BiText::new("确定", "Confirm");
+pub const LINK_CANCEL: BiText = BiText::new("取消", "Cancel");
+pub const LINK_INVALID_URL: BiText = BiText::new("请输入有效的 http:// 或 https:// 链接。", "Please enter a valid http:// or https:// URL.");
+pub const DOC_OPEN_HINT: BiText = BiText::new("点击打开文档", "Click to open document");
+
+// Context menu & zoom
+pub const CTX_LINK: BiText = BiText::new("挂载 / 编辑链接 (Ctrl+K)", "Attach / Edit Link (Ctrl+K)");
+pub const CTX_NOTE: BiText = BiText::new("在此处引用笔记…", "Reference Note Here…");
+pub const CTX_LINK_CARD: BiText = BiText::new("在此处插入外部链接…", "Insert Link Card Here…");
+pub const CTX_IMAGE: BiText = BiText::new("插入本地图片…", "Insert Image…");
+pub const CTX_FIT: BiText = BiText::new("适应全部内容 (Ctrl+0)", "Zoom to Fit (Ctrl+0)");
+pub const ZOOM_OUT: BiText = BiText::new("缩小 (Ctrl+-)", "Zoom Out (Ctrl+-)");
+pub const ZOOM_FIT: BiText = BiText::new("适应全部内容 (Ctrl+0)", "Zoom to Fit (Ctrl+0)");
+pub const ZOOM_IN: BiText = BiText::new("放大 (Ctrl+=)", "Zoom In (Ctrl+=)");
+pub const ZOOM_100: BiText = BiText::new("复位 100%", "Reset to 100%");

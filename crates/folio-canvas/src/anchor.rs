@@ -1,4 +1,4 @@
-//! Knowledge reference anchors linking canvas nodes back to Folio notes, PDFs, and KB hits.
+//! Knowledge reference anchors linking canvas NoteCard elements back to Folio notes, PDFs, and KB hits.
 
 use serde::{Deserialize, Serialize};
 
@@ -67,6 +67,28 @@ pub enum KnowledgeAnchor {
     },
 }
 
+/// Remap a project-relative path when a file or folder is moved/renamed.
+/// Matches complete path components and preserves descendant suffixes.
+pub fn remap_project_path(
+    raw_path: &str,
+    moves: &[(String, String)],
+    is_folder: bool,
+) -> Option<String> {
+    let path = raw_path.replace('\\', "/");
+    for (from, to) in moves {
+        let from = from.replace('\\', "/");
+        let Some((prefix, suffix)) = path.split_at_checked(from.len()) else {
+            continue;
+        };
+        if (suffix.is_empty() || (is_folder && suffix.starts_with('/'))) && prefix == from {
+            let mut relocated = to.replace('\\', "/");
+            relocated.push_str(suffix);
+            return Some(relocated);
+        }
+    }
+    None
+}
+
 impl KnowledgeAnchor {
     pub fn target_path(&self) -> &str {
         match self {
@@ -123,13 +145,15 @@ impl KnowledgeAnchor {
     }
 
     /// Stable highlight-level reference key used by `canvas_links` to match
-    /// individual PDF annotations or Markdown highlights back to canvas nodes.
+    /// individual PDF annotations or Markdown highlights back to canvas cards.
     pub fn anchor_ref(&self) -> String {
         match self {
             Self::PdfAnnotation { annotation_id, .. } if *annotation_id != 0 => {
                 format!("pdf_ann:{annotation_id}")
             }
-            Self::MarkdownQuote { quote, occurrence, .. } => {
+            Self::MarkdownQuote {
+                quote, occurrence, ..
+            } => {
                 let trimmed = quote.trim();
                 if trimmed.is_empty() {
                     String::new()
@@ -141,15 +165,15 @@ impl KnowledgeAnchor {
         }
     }
 
-    /// Standard JSON Canvas `subpath` representation for cross-tool interoperability.
-    pub fn to_json_canvas_subpath(&self) -> Option<String> {
+    pub fn to_subpath(&self) -> Option<String> {
         match self {
             Self::MarkdownHeading { heading, .. } if !heading.trim().is_empty() => {
                 Some(format!("#{}", heading.trim()))
             }
-            Self::MarkdownQuote { heading_path, .. } => {
-                heading_path.last().filter(|h| !h.trim().is_empty()).map(|h| format!("#{}", h.trim()))
-            }
+            Self::MarkdownQuote { heading_path, .. } => heading_path
+                .last()
+                .filter(|h| !h.trim().is_empty())
+                .map(|h| format!("#{}", h.trim())),
             Self::PdfPage { page, .. } | Self::PdfAnnotation { page, .. } => {
                 Some(format!("#page={page}"))
             }
@@ -166,12 +190,68 @@ impl KnowledgeAnchor {
 
     /// Remaps the target path when a file or folder is renamed/moved inside the workspace.
     pub fn relocate_paths(&mut self, moves: &[(String, String)], is_folder: bool) -> bool {
-        let Some(next) = crate::files::remap_project_path(self.target_path(), moves, is_folder) else {
+        let Some(next) = remap_project_path(self.target_path(), moves, is_folder) else {
             return false;
         };
         self.set_target_path(next);
         true
     }
+}
+
+/// Visual character width estimate used to pick a comfortable initial size for NoteCards.
+fn visual_char_units(line: &str) -> f64 {
+    line.chars()
+        .map(|ch| if ch.is_ascii() { 1.0 } else { 1.85 })
+        .sum()
+}
+
+/// Estimate comfortable initial `(width, height)` in world units for a newly created NoteCard.
+pub fn estimate_note_card_size(anchor: &KnowledgeAnchor, note: Option<&str>) -> (f64, f64) {
+    let Some(excerpt) = anchor.excerpt_text() else {
+        return (280.0, 108.0);
+    };
+    let total_units: f64 = excerpt.lines().map(visual_char_units).sum();
+    let line_count = excerpt.lines().filter(|l| !l.trim().is_empty()).count();
+    let width: f64 = if total_units <= 48.0 && line_count <= 1 {
+        290.0
+    } else if total_units <= 160.0 && line_count <= 3 {
+        340.0
+    } else {
+        380.0
+    };
+    let inner_w = (width - 28.0).max(90.0);
+    let units_per_line = (inner_w / 7.2).max(12.0);
+    let mut total_h = 46.0;
+    if let Some(n) = note.map(str::trim).filter(|s| !s.is_empty()) {
+        let mut note_lines = 0usize;
+        for raw in n.lines() {
+            let u = visual_char_units(raw.trim());
+            note_lines += ((u / units_per_line).ceil() as usize).max(1);
+        }
+        total_h += note_lines as f64 * 19.0 + 10.0;
+    }
+    let mut non_empty_paras = 0usize;
+    let mut body_lines = 0usize;
+    for raw in excerpt.lines() {
+        let trimmed = raw.trim();
+        if trimmed.is_empty() {
+            total_h += 7.0;
+            continue;
+        }
+        non_empty_paras += 1;
+        let cleaned = trimmed
+            .trim_start_matches(['#', '>', '-', '*', ' '])
+            .replace("**", "")
+            .replace("__", "")
+            .replace('`', "");
+        let u = visual_char_units(&cleaned);
+        body_lines += ((u / units_per_line).ceil() as usize).max(1);
+    }
+    if non_empty_paras > 1 {
+        total_h += (non_empty_paras - 1) as f64 * 4.0;
+    }
+    total_h += (body_lines.max(1) as f64) * 20.5;
+    (width, total_h.clamp(116.0, 360.0))
 }
 
 #[cfg(test)]

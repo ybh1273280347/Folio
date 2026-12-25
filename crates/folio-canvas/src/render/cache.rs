@@ -1,0 +1,360 @@
+//! Element-level geometry and text shaping caches keyed by 64-bit FNV-1a fingerprints.
+
+use std::{cell::RefCell, collections::HashMap, sync::Arc};
+
+use gpui::Pixels;
+use uuid::Uuid;
+
+use crate::camera::Camera;
+use crate::render::rough::WorldGeom;
+use crate::scene::{Element, ElementId, ElementKind, LineType, TextAlign, WPoint};
+
+struct Fnv(u64);
+
+impl Fnv {
+    const OFFSET: u64 = 0xcbf2_9ce4_8422_2325;
+    const PRIME: u64 = 0x0000_0100_0000_01b3;
+
+    fn new() -> Self {
+        Fnv(Self::OFFSET)
+    }
+
+    fn write(&mut self, bytes: &[u8]) {
+        for &b in bytes {
+            self.0 ^= u64::from(b);
+            self.0 = self.0.wrapping_mul(Self::PRIME);
+        }
+    }
+
+    fn write_u64(&mut self, v: u64) {
+        self.write(&v.to_le_bytes());
+    }
+
+    fn write_f64(&mut self, v: f64) {
+        self.write_u64(v.to_bits());
+    }
+
+    fn write_bool(&mut self, v: bool) {
+        self.write(&[u8::from(v)]);
+    }
+
+    fn write_str(&mut self, s: &str) {
+        self.write(s.as_bytes());
+        self.write(&[0xff]);
+    }
+
+    fn write_opt_f64(&mut self, v: Option<f64>) {
+        match v {
+            Some(x) => {
+                self.write(&[1]);
+                self.write_f64(x);
+            }
+            None => self.write(&[0]),
+        }
+    }
+
+    fn write_opt_uuid(&mut self, v: Option<Uuid>) {
+        match v {
+            Some(u) => {
+                self.write(&[1]);
+                self.write(u.as_bytes());
+            }
+            None => self.write(&[0]),
+        }
+    }
+}
+
+fn hash_points(h: &mut Fnv, points: &[WPoint]) {
+    h.write_u64(points.len() as u64);
+    for p in points {
+        h.write_f64(p.x);
+        h.write_f64(p.y);
+    }
+}
+
+fn fingerprint_into(h: &mut Fnv, el: &Element) {
+    h.write(el.id.as_bytes());
+    h.write_u64(el.seed);
+    for v in [el.bounds.x, el.bounds.y, el.bounds.w, el.bounds.h] {
+        h.write_f64(v);
+    }
+    let s = &el.style;
+    h.write_u64(u64::from(s.stroke));
+    h.write_bool(s.stroke_none);
+    match s.background {
+        Some(c) => {
+            h.write_bool(true);
+            h.write_u64(u64::from(c));
+        }
+        None => h.write_bool(false),
+    }
+    h.write_f64(s.stroke_width);
+    h.write_f64(f64::from(s.roughness));
+    h.write_u64(match s.stroke_style {
+        crate::scene::StrokeStyle::Solid => 0,
+        crate::scene::StrokeStyle::Dashed => 1,
+        crate::scene::StrokeStyle::Dotted => 2,
+    });
+    h.write_bool(s.line_type == LineType::Curved);
+    h.write_u64(match s.fill_style {
+        crate::scene::FillStyle::Hachure => 0,
+        crate::scene::FillStyle::CrossHatch => 1,
+        crate::scene::FillStyle::Solid => 2,
+    });
+    h.write_u64(match s.corner_style {
+        crate::scene::CornerStyle::Sharp => 0,
+        crate::scene::CornerStyle::Rounded => 1,
+    });
+    h.write_u64(match s.brush {
+        None => 0,
+        Some(crate::scene::Brush::Ink) => 1,
+        Some(crate::scene::Brush::Pencil) => 2,
+        Some(crate::scene::Brush::DryBrush) => 3,
+    });
+    for v in [
+        s.hachure_gap,
+        s.fill_weight,
+        s.hachure_angle,
+        s.dry_density,
+        s.dry_width,
+    ] {
+        h.write_opt_f64(v);
+    }
+    h.write_f64(f64::from(s.opacity));
+    match s.shadow {
+        Some(sh) => {
+            h.write_bool(true);
+            h.write_f64(sh.dx);
+            h.write_f64(sh.dy);
+        }
+        None => h.write_bool(false),
+    }
+    match &el.kind {
+        ElementKind::Rectangle => h.write_u64(1),
+        ElementKind::Ellipse => h.write_u64(2),
+        ElementKind::Diamond => h.write_u64(3),
+        ElementKind::Line { points, .. } => {
+            h.write_u64(4);
+            hash_points(h, points);
+        }
+        ElementKind::Arrow {
+            points,
+            end_arrowhead,
+            start_arrowhead,
+            ..
+        } => {
+            h.write_u64(5);
+            hash_points(h, points);
+            h.write_bool(*end_arrowhead);
+            h.write_bool(*start_arrowhead);
+        }
+        ElementKind::Freedraw { points, widths } => {
+            h.write_u64(6);
+            hash_points(h, points);
+            for w in widths {
+                h.write_f64(*w);
+            }
+        }
+        ElementKind::Polygon { points, smooth } => {
+            h.write_u64(8);
+            h.write_bool(*smooth);
+            hash_points(h, points);
+        }
+        ElementKind::Image { asset } => {
+            h.write_u64(9);
+            h.write_str(asset);
+        }
+        ElementKind::NoteCard { anchor, note, file } => {
+            h.write_u64(11);
+            h.write_str(anchor.target_path());
+            h.write_str(anchor.kind_label());
+            if let Some(excerpt) = anchor.excerpt_text() {
+                h.write_str(excerpt);
+            }
+            if let Some(n) = note {
+                h.write_str(n);
+            }
+            if let Some(f) = file {
+                h.write_str(f);
+            }
+        }
+        ElementKind::LinkCard { url, title, note } => {
+            h.write_u64(12);
+            h.write_str(url);
+            if let Some(t) = title {
+                h.write_str(t);
+            }
+            if let Some(n) = note {
+                h.write_str(n);
+            }
+        }
+        ElementKind::Text {
+            text,
+            font_size,
+            font_family,
+            wrap_width,
+            min_height,
+            container_id,
+            text_align,
+            ..
+        } => {
+            h.write_u64(7);
+            h.write_str(text);
+            h.write_f64(*font_size);
+            h.write_str(font_family);
+            h.write_opt_f64(*wrap_width);
+            h.write_opt_f64(*min_height);
+            h.write_opt_uuid(*container_id);
+            h.write_u64(match text_align {
+                TextAlign::Left => 0,
+                TextAlign::Center => 1,
+                TextAlign::Right => 2,
+            });
+        }
+    }
+}
+
+pub fn fingerprint(el: &Element) -> u64 {
+    let mut h = Fnv::new();
+    fingerprint_into(&mut h, el);
+    h.0
+}
+
+fn text_fingerprint(
+    text: &str,
+    font_size_world: f64,
+    font_family: &str,
+    font_cfg: &super::CanvasFontConfig,
+    wrap_width_world: Option<f64>,
+    color: gpui::Hsla,
+    camera: &Camera,
+) -> u64 {
+    let mut h = Fnv::new();
+    h.write_str(text);
+    h.write_f64(font_size_world);
+    h.write_str(font_family);
+    h.write_str(&font_cfg.ui_font);
+    h.write_str(&font_cfg.cjk_fallback);
+    h.write_opt_f64(wrap_width_world);
+    h.write_f64(f64::from(color.h));
+    h.write_f64(f64::from(color.s));
+    h.write_f64(f64::from(color.l));
+    h.write_f64(f64::from(color.a));
+    h.write_f64(camera.zoom);
+    h.0
+}
+
+const MAX_ENTRIES: usize = 8192;
+
+struct GeometryEntry {
+    fingerprint: u64,
+    geom: Arc<WorldGeom>,
+}
+
+#[derive(Default)]
+pub struct RenderCache {
+    entries: RefCell<HashMap<ElementId, GeometryEntry>>,
+}
+
+impl RenderCache {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn geometry(&self, el: &Element) -> Arc<WorldGeom> {
+        let fp = fingerprint(el);
+        if let Some(hit) = self.entries.borrow().get(&el.id)
+            && hit.fingerprint == fp
+        {
+            return hit.geom.clone();
+        }
+        let geom = Arc::new(super::rough::world_geometry(el));
+        let mut entries = self.entries.borrow_mut();
+        if entries.len() >= MAX_ENTRIES {
+            entries.clear();
+        }
+        entries.insert(
+            el.id,
+            GeometryEntry {
+                fingerprint: fp,
+                geom: geom.clone(),
+            },
+        );
+        geom
+    }
+}
+
+pub struct ShapedText {
+    pub lines: Arc<Vec<super::ShapedTextLine>>,
+    pub line_height: Pixels,
+}
+
+#[derive(Default)]
+pub struct TextCache {
+    entries: RefCell<HashMap<u64, ShapedText>>,
+}
+
+impl TextCache {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn clear(&self) {
+        self.entries.borrow_mut().clear();
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn shaped(
+        &self,
+        text: &str,
+        font_size_world: f64,
+        font_family: &str,
+        font_cfg: &super::CanvasFontConfig,
+        wrap_width_world: Option<f64>,
+        color: gpui::Hsla,
+        camera: &Camera,
+        window: &gpui::Window,
+    ) -> ShapedText {
+        let fp = text_fingerprint(
+            text,
+            font_size_world,
+            font_family,
+            font_cfg,
+            wrap_width_world,
+            color,
+            camera,
+        );
+        if let Some(hit) = self.entries.borrow().get(&fp) {
+            return ShapedText {
+                lines: hit.lines.clone(),
+                line_height: hit.line_height,
+            };
+        }
+        let (lines, line_height) = super::shape_text(
+            text,
+            font_size_world,
+            camera,
+            color,
+            wrap_width_world,
+            font_family,
+            font_cfg,
+            window,
+        );
+        let shaped = ShapedText {
+            lines: Arc::new(lines),
+            line_height,
+        };
+        let mut entries = self.entries.borrow_mut();
+        if entries.len() >= MAX_ENTRIES {
+            entries.clear();
+        }
+        entries.insert(
+            fp,
+            ShapedText {
+                lines: shaped.lines.clone(),
+                line_height: shaped.line_height,
+            },
+        );
+        shaped
+    }
+}

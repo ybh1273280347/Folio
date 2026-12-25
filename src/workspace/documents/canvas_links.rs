@@ -4,9 +4,8 @@ use super::{PaneKey, Workspace};
 use crate::{files::{self, FileKind, ProjectFile}, storage, theme::color as rgb, ui::{RADIUS, SPACING}};
 use gpui_kit::{assets::IconName, prelude::FluentBuilder, *};
 use std::{collections::BTreeSet, io, path::Path};
-use crate::canvas::{
-    CanvasBacklink, KnowledgeAnchor, index as canvas_index, model::CanvasDocument,
-};
+use crate::canvas::{CanvasBacklink, KnowledgeAnchor, index as canvas_index};
+use folio_canvas::{Scene, SceneFile};
 
 impl Workspace {
     pub(in crate::workspace) fn invalidate_canvas_link_backfill(&mut self) {
@@ -23,7 +22,7 @@ impl Workspace {
             return;
         };
         // The backlink index reflects the persisted canvas, including external edits.
-        let result = match CanvasDocument::from_json_str(text) {
+        let result = match SceneFile::parse(text) {
             Ok(doc) => canvas_index::sync_canvas_links(&db_path, rel_path, &doc),
             Err(_) => canvas_index::remove_canvas_links(&db_path, rel_path),
         };
@@ -51,7 +50,7 @@ impl Workspace {
         let db_path = storage::project_metadata_path(&root);
         for file in self.tree.files().iter().filter(|f| f.kind == FileKind::Canvas) {
             match files::read_document(&root, &file.path) {
-                Ok(disk) => match CanvasDocument::from_json_str(&disk.text) {
+                Ok(disk) => match SceneFile::parse(&disk.text) {
                     Ok(doc) => canvas_index::sync_canvas_links(&db_path, &file.path, &doc)?,
                     Err(_) => canvas_index::remove_canvas_links(&db_path, &file.path)?,
                 },
@@ -874,19 +873,343 @@ impl Workspace {
                 .collect();
             for rel_path in canvas_files {
                 if let Ok(disk) = files::read_document(&root, &rel_path)
-                    && let Ok(mut doc) = CanvasDocument::from_json_str(&disk.text)
-                    && doc.relocate_paths(moves, is_folder)
-                    && let Ok(next_text) = doc.to_json_pretty()
+                    && let Ok(mut doc) = SceneFile::parse(&disk.text)
                 {
-                    match files::save_document(&root, &rel_path, &next_text, &disk.revision) {
-                        Ok(Ok(saved)) => self.sync_canvas_index_from_text(&rel_path, &saved.text, cx),
-                        Ok(Err(_)) => self.report(format!("画布文件已被外部修改，未更新引用：{rel_path}"), cx),
-                        Err(error) => self.report(error, cx),
+                    let mut scene = Scene {
+                        elements: doc.elements,
+                    };
+                    let changed = scene.relocate_paths(moves, is_folder);
+                    doc.elements = scene.elements;
+                    if changed && let Ok(next_text) = doc.to_json_pretty() {
+                        match files::save_document(&root, &rel_path, &next_text, &disk.revision) {
+                            Ok(Ok(saved)) => {
+                                self.sync_canvas_index_from_text(&rel_path, &saved.text, cx)
+                            }
+                            Ok(Err(_)) => self.report(
+                                format!("画布文件已被外部修改，未更新引用：{rel_path}"),
+                                cx,
+                            ),
+                            Err(error) => self.report(error, cx),
+                        }
                     }
                 }
             }
         }
         self.refresh_active_canvas_backlinks();
         self.push_canvas_backlinks_to_open_panes(cx);
+    }
+
+    pub(in crate::workspace) fn open_canvas_note_picker(
+        &mut self,
+        canvas_path: &str,
+        world_pos: (f32, f32),
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.open_canvas_note_picker_inner(canvas_path, world_pos, None, window, cx);
+    }
+
+    pub(in crate::workspace) fn open_canvas_document_link_picker(
+        &mut self,
+        canvas_path: &str,
+        element_id: folio_canvas::ElementId,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.open_canvas_note_picker_inner(canvas_path, (0.0, 0.0), Some(element_id), window, cx);
+    }
+
+    fn open_canvas_note_picker_inner(
+        &mut self,
+        canvas_path: &str,
+        world_pos: (f32, f32),
+        attach_to_element: Option<folio_canvas::ElementId>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let query_input = cx.new(|cx| {
+            let st = gpui_kit::component::input::InputState::new(window, cx)
+                .placeholder("搜索项目中的 Markdown 或 PDF 笔记…");
+            st.focus(window, cx);
+            st
+        });
+        let query_sub = cx.subscribe_in(
+            &query_input,
+            window,
+            |app, _, event: &gpui_kit::component::input::InputEvent, _, cx| {
+                if matches!(event, gpui_kit::component::input::InputEvent::Change) {
+                    cx.notify();
+                } else if matches!(event, gpui_kit::component::input::InputEvent::PressEnter { .. }) {
+                    app.insert_first_matching_canvas_note(cx);
+                }
+            },
+        );
+        if self.documents.pending_canvas_note_pick.is_none() {
+            self.documents.canvas_note_picker_presence.snap(false);
+        }
+        self.documents.pending_canvas_note_pick = Some(super::PendingCanvasNotePick {
+            canvas_path: canvas_path.to_owned(),
+            world_pos,
+            attach_to_element,
+            query_input,
+            _query_sub: query_sub,
+        });
+        self.documents.canvas_note_picker_open = true;
+        cx.notify();
+    }
+
+    fn filtered_canvas_note_candidates(&self, query: &str) -> Vec<(String, FileKind)> {
+        let q = query.trim().to_lowercase();
+        let mut items: Vec<(String, FileKind)> = self
+            .tree
+            .files()
+            .iter()
+            .filter(|f| matches!(f.kind, FileKind::Markdown | FileKind::Pdf))
+            .filter(|f| q.is_empty() || f.path.to_lowercase().contains(&q))
+            .map(|f| (f.path.clone(), f.kind))
+            .collect();
+        items.sort_by(|a, b| a.0.to_lowercase().cmp(&b.0.to_lowercase()));
+        items
+    }
+
+    fn insert_picked_note_into_canvas(
+        &mut self,
+        canvas_path: &str,
+        world_pos: (f32, f32),
+        attach_to_element: Option<folio_canvas::ElementId>,
+        note_path: String,
+        kind: FileKind,
+        cx: &mut Context<Self>,
+    ) {
+        let anchor = match kind {
+            FileKind::Pdf => KnowledgeAnchor::PdfPage {
+                path: note_path.clone(),
+                page: 1,
+                quote: None,
+            },
+            _ => KnowledgeAnchor::MarkdownFile {
+                path: note_path.clone(),
+            },
+        };
+        if let Some(pane) = self.documents.canvas_pane(canvas_path).cloned() {
+            pane.update(cx, |pane, cx| {
+                if let Some(element_id) = attach_to_element {
+                    pane.set_element_link(
+                        element_id,
+                        Some(folio_canvas::ElementLink::document(anchor)),
+                        cx,
+                    );
+                } else {
+                    pane.add_anchor_node(String::new(), anchor, Some(world_pos), cx);
+                }
+            });
+        }
+        self.documents.canvas_note_picker_open = false;
+        cx.notify();
+    }
+
+    fn insert_first_matching_canvas_note(&mut self, cx: &mut Context<Self>) {
+        let Some(pending) = self.documents.pending_canvas_note_pick.as_ref() else {
+            return;
+        };
+        let query = pending.query_input.read(cx).value().to_string();
+        let canvas_path = pending.canvas_path.clone();
+        let world_pos = pending.world_pos;
+        let attach_to = pending.attach_to_element;
+        if let Some((path, kind)) = self.filtered_canvas_note_candidates(&query).into_iter().next() {
+            self.insert_picked_note_into_canvas(&canvas_path, world_pos, attach_to, path, kind, cx);
+        }
+    }
+
+    pub(in crate::workspace) fn render_canvas_note_picker(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        let open = self.documents.canvas_note_picker_open;
+        if self.documents.pending_canvas_note_pick.is_none() {
+            return None;
+        }
+        if !self.documents.canvas_note_picker_presence.should_render(open) {
+            self.documents.pending_canvas_note_pick = None;
+            return None;
+        }
+        if cx.reduce_motion() {
+            self.documents.canvas_note_picker_presence.snap(open);
+        }
+        let sample = crate::ui::sample_presence(
+            &mut self.documents.canvas_note_picker_presence,
+            open,
+            crate::ui::motion::MODAL,
+            window,
+        );
+        if !open && !sample.active && sample.raw <= 0.0 {
+            self.documents.pending_canvas_note_pick = None;
+            return None;
+        }
+        let pending = self.documents.pending_canvas_note_pick.as_ref()?;
+        let query = pending.query_input.read(cx).value().to_string();
+        let canvas_path = pending.canvas_path.clone();
+        let world_pos = pending.world_pos;
+        let attach_to = pending.attach_to_element;
+        let query_input = pending.query_input.clone();
+        let candidates = self.filtered_canvas_note_candidates(&query);
+        let palette = crate::theme::palette();
+
+        let list_scroll = window
+            .use_keyed_state(("canvas-note-picker-scroll", cx.entity_id()), cx, |_, _| {
+                ScrollHandle::new()
+            })
+            .read(cx)
+            .clone();
+
+        let mut inner_list = div()
+            .id("canvas-note-picker-list")
+            .flex()
+            .flex_col()
+            .gap(SPACING.inline_tight)
+            .max_h(px(280.))
+            .overflow_y_scroll()
+            .track_scroll(&list_scroll)
+            .pr(px(14.));
+
+        if candidates.is_empty() {
+            inner_list = inner_list.child(
+                div()
+                    .py(SPACING.inset_surface)
+                    .text_center()
+                    .text_xs()
+                    .text_color(rgb(palette.muted))
+                    .child("当前项目中没有匹配的 Markdown 或 PDF 笔记"),
+            );
+        } else {
+            for (idx, (note_path, kind)) in candidates.into_iter().enumerate() {
+                let target_canvas = canvas_path.clone();
+                let picked_path = note_path.clone();
+                let badge = if kind == FileKind::Pdf { "PDF" } else { "MD" };
+                inner_list = inner_list.child(
+                    div()
+                        .id(("canvas-note-pick-item", idx))
+                        .px(SPACING.inset)
+                        .py(SPACING.stack_tight)
+                        .rounded(RADIUS.control)
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .gap(SPACING.inline)
+                        .cursor_pointer()
+                        .hover(|s| s.bg(rgb(palette.hover)))
+                        .on_click(cx.listener(move |app, _, _, cx| {
+                            app.insert_picked_note_into_canvas(
+                                &target_canvas,
+                                world_pos,
+                                attach_to,
+                                picked_path.clone(),
+                                kind,
+                                cx,
+                            );
+                        }))
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap(SPACING.inline)
+                                .flex_1()
+                                .min_w_0()
+                                .child(
+                                    crate::ui::icon(IconName::FileText)
+                                        .size(px(13.5))
+                                        .text_color(rgb(palette.accent)),
+                                )
+                                .child(
+                                    div()
+                                        .flex_1()
+                                        .min_w_0()
+                                        .truncate()
+                                        .text_size(px(13.))
+                                        .text_color(rgb(palette.text))
+                                        .child(note_path),
+                                ),
+                        )
+                        .child(
+                            div()
+                                .px(SPACING.inset_compact)
+                                .py(px(1.))
+                                .rounded(RADIUS.chip)
+                                .bg(rgb(palette.selection))
+                                .text_xs()
+                                .text_color(rgb(palette.accent))
+                                .child(badge),
+                        ),
+                );
+            }
+        }
+
+        let card = div()
+            .id("canvas-note-picker-card")
+            .w(px(440.))
+            .p(SPACING.inset)
+            .rounded(RADIUS.dialog)
+            .bg(palette.elevated_surface())
+            .border_1()
+            .border_color(palette.card_border())
+            .shadow(palette.modal_shadow())
+            .flex()
+            .flex_col()
+            .gap(SPACING.stack)
+            .on_click(|_, _, cx| cx.stop_propagation())
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap(SPACING.inline)
+                    .child(
+                        div()
+                            .text_sm()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(rgb(palette.text))
+                            .child(if attach_to.is_some() {
+                                "选择要挂载的项目文档"
+                            } else {
+                                "引用笔记到画布"
+                            }),
+                    )
+                    .child(
+                        crate::ui::control_sized("canvas-note-picker-close", IconName::Close, 24., 13.)
+                            .on_click(cx.listener(|app, _, _, cx| {
+                                app.documents.canvas_note_picker_open = false;
+                                cx.notify();
+                            })),
+                    ),
+            )
+            .child(
+                crate::ui::TextField::new(&query_input)
+                    .compact()
+                    .text_size(px(13.)),
+            )
+            .child(
+                div()
+                    .relative()
+                    .child(inner_list)
+                    .child(
+                        div()
+                            .absolute()
+                            .inset_0()
+                            .child(crate::ui::scrollbar_vertical(&list_scroll)),
+                    ),
+            );
+
+        Some(
+            crate::ui::modal_presence_shell("canvas-note-picker-backdrop", card, open, sample)
+                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                .when(open, |shell| {
+                    shell.on_click(cx.listener(|app, _, _, cx| {
+                        app.documents.canvas_note_picker_open = false;
+                        cx.notify();
+                    }))
+                })
+                .into_any_element(),
+        )
     }
 }
