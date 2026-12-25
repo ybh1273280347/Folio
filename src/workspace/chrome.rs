@@ -116,7 +116,9 @@ pub fn bind_shortcuts(settings: &AppSettings, cx: &mut App) {
         KeyBinding::new("alt-t", EditTags, Some("FolioFileTree")),
         KeyBinding::new("delete", DeleteFileTreeItem, Some("FolioFileTree")),
         KeyBinding::new("ctrl-z", UndoFileDelete, Some("FolioFileTree")),
-        KeyBinding::new("escape", Dismiss, Some("!GpuiXterm")),
+        // Scope Dismiss to FolioWorkspace so deeper views (e.g. Canvas, Markdown editor)
+        // handle Escape first regardless of key-binding registration order.
+        KeyBinding::new("escape", Dismiss, Some("FolioWorkspace && !GpuiXterm")),
     ];
     fn push_key<A: Action>(
         bindings: &mut Vec<KeyBinding>,
