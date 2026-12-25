@@ -154,6 +154,7 @@ pub enum StrokeStyle {
     #[default]
     Solid,
     Dashed,
+    Dotted,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -169,10 +170,82 @@ pub enum LineType {
 pub enum FillStyle {
     #[default]
     Hachure,
-    Dense,
+    CrossHatch,
     Solid,
-    Watercolor,
-    Gradient,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CornerStyle {
+    Sharp,
+    #[default]
+    Rounded,
+}
+
+/// Optional external URL or local Folio document link attached directly to any canvas element.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum ElementLink {
+    External {
+        url: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        title: Option<String>,
+    },
+    Document {
+        anchor: KnowledgeAnchor,
+    },
+}
+
+impl ElementLink {
+    pub fn external(url: String, title: Option<String>) -> Self {
+        let clean_title = title
+            .map(|t| t.trim().to_owned())
+            .filter(|t| !t.is_empty());
+        Self::External {
+            url: url.trim().to_owned(),
+            title: clean_title,
+        }
+    }
+
+    pub fn document(anchor: KnowledgeAnchor) -> Self {
+        Self::Document { anchor }
+    }
+
+    pub fn external_url(&self) -> Option<&str> {
+        match self {
+            Self::External { url, .. } => Some(url.as_str()),
+            Self::Document { .. } => None,
+        }
+    }
+
+    pub fn document_anchor(&self) -> Option<&KnowledgeAnchor> {
+        match self {
+            Self::Document { anchor } => Some(anchor),
+            Self::External { .. } => None,
+        }
+    }
+
+    pub fn display_label(&self) -> String {
+        match self {
+            Self::External { url, title } => title
+                .as_deref()
+                .filter(|s| !s.trim().is_empty())
+                .unwrap_or(url.as_str())
+                .to_owned(),
+            Self::Document { anchor } => std::path::Path::new(anchor.target_path())
+                .file_name()
+                .and_then(|s| s.to_str())
+                .unwrap_or(anchor.target_path())
+                .to_owned(),
+        }
+    }
+
+    pub fn relocate_paths(&mut self, moves: &[(String, String)], is_folder: bool) -> bool {
+        match self {
+            Self::Document { anchor } => anchor.relocate_paths(moves, is_folder),
+            Self::External { .. } => false,
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -223,6 +296,8 @@ pub struct ElementStyle {
     pub line_type: LineType,
     #[serde(default)]
     pub fill_style: FillStyle,
+    #[serde(default)]
+    pub corner_style: CornerStyle,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub shadow: Option<Shadow>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -252,6 +327,7 @@ impl Default for ElementStyle {
             opacity: 1.0,
             line_type: LineType::Straight,
             fill_style: FillStyle::Hachure,
+            corner_style: CornerStyle::Rounded,
             shadow: None,
             brush: None,
             hachure_gap: None,
@@ -341,6 +417,14 @@ pub enum ElementKind {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         file: Option<String>,
     },
+    /// First-class external web link card (`http://` / `https://`) with optional title and user note.
+    LinkCard {
+        url: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        title: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        note: Option<String>,
+    },
 }
 
 fn default_true() -> bool {
@@ -359,6 +443,8 @@ pub struct Element {
     pub seed: u64,
     #[serde(flatten)]
     pub style: ElementStyle,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub link: Option<ElementLink>,
     #[serde(flatten)]
     pub kind: ElementKind,
 }
@@ -374,6 +460,7 @@ impl Element {
             bounds,
             seed: new_seed(),
             style,
+            link: None,
             kind,
         }
     }
@@ -384,6 +471,7 @@ impl Element {
             bounds,
             seed: new_seed(),
             style,
+            link: None,
             kind,
         }
     }
@@ -458,6 +546,37 @@ impl Element {
         )
     }
 
+    pub fn new_link_card(
+        origin: WPoint,
+        url: String,
+        title: Option<String>,
+        note: Option<String>,
+        style: ElementStyle,
+    ) -> Self {
+        let clean_url = url.trim().to_owned();
+        let clean_title = title
+            .map(|t| t.trim().to_owned())
+            .filter(|t| !t.is_empty());
+        let clean_note = note
+            .map(|n| n.trim().to_owned())
+            .filter(|n| !n.is_empty());
+        let h = if let Some(n) = &clean_note {
+            let lines = n.lines().count().clamp(1, 5);
+            98.0 + lines as f64 * 20.0
+        } else {
+            92.0
+        };
+        Self::new(
+            ElementKind::LinkCard {
+                url: clean_url,
+                title: clean_title,
+                note: clean_note,
+            },
+            WBounds::new(origin.x, origin.y, 288.0, h),
+            style,
+        )
+    }
+
     pub fn is_point_based(&self) -> bool {
         matches!(
             self.kind,
@@ -474,6 +593,14 @@ impl Element {
 
     pub fn is_note_card(&self) -> bool {
         matches!(self.kind, ElementKind::NoteCard { .. })
+    }
+
+    pub fn is_link_card(&self) -> bool {
+        matches!(self.kind, ElementKind::LinkCard { .. })
+    }
+
+    pub fn is_card(&self) -> bool {
+        self.is_note_card() || self.is_link_card()
     }
 
     /// True for shapes/connectors that can carry a bound text label.
@@ -496,6 +623,7 @@ impl Element {
                 | ElementKind::Ellipse
                 | ElementKind::Diamond
                 | ElementKind::NoteCard { .. }
+                | ElementKind::LinkCard { .. }
                 | ElementKind::Image { .. }
         )
     }
@@ -606,7 +734,7 @@ impl Element {
         self.bounds.y = pivot.y + (self.bounds.y - pivot.y) * esy;
         self.bounds.w *= esx;
         self.bounds.h *= esy;
-        if self.is_note_card() {
+        if self.is_card() {
             self.bounds.w = self.bounds.w.max(160.0);
             self.bounds.h = self.bounds.h.max(76.0);
         }
@@ -809,7 +937,8 @@ impl Element {
             }
             ElementKind::Text { .. }
             | ElementKind::Image { .. }
-            | ElementKind::NoteCard { .. } => self.bounds.inflate(tol, tol).contains(p),
+            | ElementKind::NoteCard { .. }
+            | ElementKind::LinkCard { .. } => self.bounds.inflate(tol, tol).contains(p),
         }
     }
 
@@ -830,21 +959,26 @@ impl Element {
         }
     }
 
-    /// Remaps target paths inside NoteCards when files or folders move in the workspace.
+    /// Remaps target paths inside NoteCards and attached document links when files or folders move.
     pub fn relocate_paths(&mut self, moves: &[(String, String)], is_folder: bool) -> bool {
-        match &mut self.kind {
-            ElementKind::NoteCard { anchor, file, .. } => {
-                let mut changed = anchor.relocate_paths(moves, is_folder);
-                if let Some(f) = file.as_deref()
-                    && let Some(next) = remap_project_path(f, moves, is_folder)
-                {
-                    *file = Some(next);
-                    changed = true;
-                }
-                changed
+        let mut changed = false;
+        if let ElementKind::NoteCard { anchor, file, .. } = &mut self.kind {
+            if anchor.relocate_paths(moves, is_folder) {
+                changed = true;
             }
-            _ => false,
+            if let Some(f) = file.as_deref()
+                && let Some(next) = remap_project_path(f, moves, is_folder)
+            {
+                *file = Some(next);
+                changed = true;
+            }
         }
+        if let Some(link) = &mut self.link
+            && link.relocate_paths(moves, is_folder)
+        {
+            changed = true;
+        }
+        changed
     }
 
     /// Compute the closest boundary anchor `(rel_x, rel_y)` on this element's bounds for a world point.
@@ -1023,5 +1157,40 @@ mod tests {
         let json = serde_json::to_string(&arrow).unwrap();
         let back: Element = serde_json::from_str(&json).unwrap();
         assert_eq!(arrow, back);
+    }
+
+    #[test]
+    fn link_card_and_attached_document_link_roundtrip_and_relocate() {
+        let link_card = Element::new_link_card(
+            WPoint::new(40.0, 50.0),
+            "https://github.com/tsingliuwin/boundless".into(),
+            Some("Boundless".into()),
+            Some("Whiteboard base".into()),
+            ElementStyle::default(),
+        );
+        let lc_json = serde_json::to_string(&link_card).unwrap();
+        let lc_back: Element = serde_json::from_str(&lc_json).unwrap();
+        assert_eq!(link_card, lc_back);
+
+        let mut rect = Element::new(
+            ElementKind::Rectangle,
+            WBounds::new(0.0, 0.0, 120.0, 80.0),
+            ElementStyle::default(),
+        );
+        rect.link = Some(ElementLink::document(KnowledgeAnchor::MarkdownFile {
+            path: "notes/a.md".into(),
+        }));
+        let r_json = serde_json::to_string(&rect).unwrap();
+        let mut r_back: Element = serde_json::from_str(&r_json).unwrap();
+        assert_eq!(rect, r_back);
+        assert!(r_back.relocate_paths(&[("notes/a.md".into(), "docs/b.md".into())], false));
+        assert_eq!(
+            r_back
+                .link
+                .as_ref()
+                .and_then(|l| l.document_anchor())
+                .map(|a| a.target_path()),
+            Some("docs/b.md")
+        );
     }
 }

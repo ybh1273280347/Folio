@@ -90,14 +90,20 @@ fn fingerprint_into(h: &mut Fnv, el: &Element) {
     }
     h.write_f64(s.stroke_width);
     h.write_f64(f64::from(s.roughness));
-    h.write_bool(s.stroke_style == crate::scene::StrokeStyle::Dashed);
+    h.write_u64(match s.stroke_style {
+        crate::scene::StrokeStyle::Solid => 0,
+        crate::scene::StrokeStyle::Dashed => 1,
+        crate::scene::StrokeStyle::Dotted => 2,
+    });
     h.write_bool(s.line_type == LineType::Curved);
     h.write_u64(match s.fill_style {
         crate::scene::FillStyle::Hachure => 0,
-        crate::scene::FillStyle::Dense => 1,
+        crate::scene::FillStyle::CrossHatch => 1,
         crate::scene::FillStyle::Solid => 2,
-        crate::scene::FillStyle::Watercolor => 3,
-        crate::scene::FillStyle::Gradient => 4,
+    });
+    h.write_u64(match s.corner_style {
+        crate::scene::CornerStyle::Sharp => 0,
+        crate::scene::CornerStyle::Rounded => 1,
     });
     h.write_u64(match s.brush {
         None => 0,
@@ -172,6 +178,16 @@ fn fingerprint_into(h: &mut Fnv, el: &Element) {
                 h.write_str(f);
             }
         }
+        ElementKind::LinkCard { url, title, note } => {
+            h.write_u64(12);
+            h.write_str(url);
+            if let Some(t) = title {
+                h.write_str(t);
+            }
+            if let Some(n) = note {
+                h.write_str(n);
+            }
+        }
         ElementKind::Text {
             text,
             font_size,
@@ -208,6 +224,7 @@ fn text_fingerprint(
     text: &str,
     font_size_world: f64,
     font_family: &str,
+    font_cfg: &super::CanvasFontConfig,
     wrap_width_world: Option<f64>,
     color: gpui::Hsla,
     camera: &Camera,
@@ -216,6 +233,8 @@ fn text_fingerprint(
     h.write_str(text);
     h.write_f64(font_size_world);
     h.write_str(font_family);
+    h.write_str(&font_cfg.ui_font);
+    h.write_str(&font_cfg.cjk_fallback);
     h.write_opt_f64(wrap_width_world);
     h.write_f64(f64::from(color.h));
     h.write_f64(f64::from(color.s));
@@ -280,12 +299,17 @@ impl TextCache {
         Self::default()
     }
 
+    pub fn clear(&self) {
+        self.entries.borrow_mut().clear();
+    }
+
     #[allow(clippy::too_many_arguments)]
     pub fn shaped(
         &self,
         text: &str,
         font_size_world: f64,
         font_family: &str,
+        font_cfg: &super::CanvasFontConfig,
         wrap_width_world: Option<f64>,
         color: gpui::Hsla,
         camera: &Camera,
@@ -295,6 +319,7 @@ impl TextCache {
             text,
             font_size_world,
             font_family,
+            font_cfg,
             wrap_width_world,
             color,
             camera,
@@ -312,6 +337,7 @@ impl TextCache {
             color,
             wrap_width_world,
             font_family,
+            font_cfg,
             window,
         );
         let shaped = ShapedText {

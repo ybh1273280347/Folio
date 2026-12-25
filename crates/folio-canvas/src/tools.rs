@@ -1,5 +1,7 @@
 //! Tool definitions and pointer-drag state machine types.
 
+use std::collections::HashSet;
+
 use gpui::{Pixels, Point};
 
 use crate::render::Handle;
@@ -7,6 +9,7 @@ use crate::scene::{Element, ElementId, WBounds, WPoint};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum ActiveTool {
+    Hand,
     #[default]
     Select,
     Rectangle,
@@ -22,6 +25,7 @@ pub enum ActiveTool {
 impl ActiveTool {
     pub fn shortcut(self) -> &'static str {
         match self {
+            ActiveTool::Hand => "H",
             ActiveTool::Select => "V",
             ActiveTool::Rectangle => "R",
             ActiveTool::Diamond => "D",
@@ -66,7 +70,7 @@ pub enum PointTarget {
 pub enum DragState {
     #[default]
     Idle,
-    /// Panning the camera (right-drag, middle-drag, or Space + left-drag).
+    /// Panning the camera (Hand tool, right-drag, middle-drag, or Space + left-drag).
     Panning {
         last_screen: Point<Pixels>,
         moved: bool,
@@ -100,8 +104,12 @@ pub enum DragState {
         current: WPoint,
         base_selection: Vec<ElementId>,
     },
-    /// Erasing elements under the cursor while dragging.
-    Erasing { removed_any: bool },
+    /// Erasing preview: elements in `pending` render dimmed until mouse-up commits deletion;
+    /// pressing Esc or switching tools aborts with zero changes, and Alt-drag unmarks elements.
+    Erasing {
+        pending: HashSet<ElementId>,
+        trail: Vec<WPoint>,
+    },
 }
 
 impl DragState {

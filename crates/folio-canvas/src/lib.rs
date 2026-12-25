@@ -17,10 +17,11 @@ pub mod tools;
 pub use anchor::{KnowledgeAnchor, NormalizedRect, estimate_note_card_size, remap_project_path};
 pub use camera::Camera;
 pub use history::History;
+pub use render::CanvasFontConfig;
 pub use scene::{
-    Brush, DEFAULT_FONT_SIZE, Element, ElementId, ElementKind, ElementStyle, EndpointBinding,
-    FillStyle, LINE_HEIGHT, LineType, SCENE_TYPE, SCENE_VERSION, Scene, SceneFile, Shadow,
-    StrokeStyle, TextAlign, WBounds, WPoint,
+    Brush, CornerStyle, DEFAULT_FONT_SIZE, Element, ElementId, ElementKind, ElementLink,
+    ElementStyle, EndpointBinding, FillStyle, LINE_HEIGHT, LineType, SCENE_TYPE, SCENE_VERSION,
+    Scene, SceneFile, Shadow, StrokeStyle, TextAlign, WBounds, WPoint,
 };
 pub use text::TextEditSession;
 pub use tools::{ActiveTool, DragState, PointTarget};

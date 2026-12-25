@@ -1,35 +1,22 @@
 //! Converts scene elements into GPUI paths with rough.js hand-drawn rendering (roughr / rough_piet).
 
-use std::sync::Arc;
-
 use gpui::{
-    Background, Bounds, FillOptions, FillRule, Hsla, Path, PathBuilder, PathStyle, Pixels, Point,
-    px,
+    Background, FillOptions, FillRule, Hsla, Path, PathBuilder, PathStyle, Pixels, Point, px,
 };
+use kurbo::Shape as _;
 use rough_piet::KurboGenerator;
 use roughr::Srgba;
 use roughr::core::{FillStyle, LineCap, LineJoin, OpSetType, Options};
 
 use crate::camera::Camera;
-use crate::render::wash::WashImage;
 use crate::scene::{
-    Element, ElementKind, ElementStyle, FillStyle as SceneFillStyle, LineType, StrokeStyle,
-    WBounds, WPoint, curve_samples, diamond_polygon,
+    CornerStyle, Element, ElementKind, ElementStyle, FillStyle as SceneFillStyle, LineType,
+    StrokeStyle, WBounds, WPoint, curve_samples, diamond_polygon,
 };
 
 pub struct ReadyPath {
     pub path: Path,
     pub color: Background,
-}
-
-pub enum PaintOp {
-    Path(ReadyPath),
-    Wash(WashOp),
-}
-
-pub struct WashOp {
-    pub fallback: Vec<ReadyPath>,
-    pub image: Option<(Bounds<Pixels>, Arc<WashImage>)>,
 }
 
 #[derive(Debug)]
@@ -153,7 +140,7 @@ pub fn color_u32(rgb: u32, opacity: f32) -> Hsla {
         r,
         g,
         b,
-        a: opacity,
+        a: opacity.clamp(0.0, 1.0),
     }
     .into()
 }
@@ -189,12 +176,22 @@ fn options_for(style: &ElementStyle, seed: u64, is_freedraw: bool) -> Options {
     if let Some(bg) = style.background {
         options.fill = Some(srgba(bg, style.opacity));
         match style.fill_style {
-            SceneFillStyle::Solid | SceneFillStyle::Gradient => {
+            SceneFillStyle::Solid => {
                 options.fill_style = Some(FillStyle::Solid);
             }
-            _ => {
+            SceneFillStyle::Hachure => {
                 let (gap, weight) = fill_params(style);
                 options.fill_style = Some(FillStyle::Hachure);
+                options.fill_weight = Some(weight);
+                options.hachure_gap = Some(gap);
+                if let Some(angle) = style.hachure_angle {
+                    options.set_hachure_angle(Some(angle as f32));
+                }
+                options.disable_multi_stroke_fill = Some(true);
+            }
+            SceneFillStyle::CrossHatch => {
+                let (gap, weight) = fill_params(style);
+                options.fill_style = Some(FillStyle::CrossHatch);
                 options.fill_weight = Some(weight);
                 options.hachure_gap = Some(gap);
                 if let Some(angle) = style.hachure_angle {
@@ -210,16 +207,9 @@ fn options_for(style: &ElementStyle, seed: u64, is_freedraw: bool) -> Options {
 fn fill_params(style: &ElementStyle) -> (f32, f32) {
     let sw = style.stroke_width as f32;
     let (gap, weight) = match style.fill_style {
-        SceneFillStyle::Hachure => ((sw * 4.0).max(4.0), (sw * 0.5).max(0.5)),
-        SceneFillStyle::Dense => {
-            let gap = (sw * 1.6).max(1.6);
-            (gap, gap * 0.7)
-        }
-        SceneFillStyle::Watercolor => {
-            let gap = (sw * 1.1).max(1.2);
-            (gap, gap * 1.7)
-        }
-        SceneFillStyle::Solid | SceneFillStyle::Gradient => (0.0, 0.0),
+        SceneFillStyle::Hachure => ((sw * 4.0).max(5.0), (sw * 0.5).max(0.75)),
+        SceneFillStyle::CrossHatch => ((sw * 4.5).max(6.0), (sw * 0.5).max(0.7)),
+        SceneFillStyle::Solid => (0.0, 0.0),
     };
     (
         style.hachure_gap.map_or(gap, |v| v as f32),
@@ -227,8 +217,85 @@ fn fill_params(style: &ElementStyle) -> (f32, f32) {
     )
 }
 
-const WASH_LAYERS: [(u64, f64, f32, f32, f32); 2] =
-    [(3, 1.000, 0.50, 2.4, 2.0), (7, 0.972, 0.36, 1.8, 1.4)];
+fn adaptive_corner_radius(b: &WBounds) -> f64 {
+    (b.w.min(b.h) * 0.25).min(32.0).max(0.0)
+}
+
+fn rounded_rect_bez(b: &WBounds) -> kurbo::BezPath {
+    let r = adaptive_corner_radius(b);
+    kurbo::RoundedRect::new(b.x, b.y, b.right(), b.bottom(), r).to_path(0.1)
+}
+
+fn rounded_diamond_bez(b: &WBounds) -> kurbo::BezPath {
+    let pts = diamond_polygon(b);
+    let r = (b.w.min(b.h) * 0.14).min(24.0);
+    let mut bez = kurbo::BezPath::new();
+    let n = pts.len();
+    for i in 0..n {
+        let prev = pts[(i + n - 1) % n];
+        let curr = pts[i];
+        let next = pts[(i + 1) % n];
+        let d_in = curr.distance(prev).max(1e-6);
+        let d_out = curr.distance(next).max(1e-6);
+        let t_in = (r / d_in).min(0.25);
+        let t_out = (r / d_out).min(0.25);
+        let p_in = WPoint::new(
+            curr.x + (prev.x - curr.x) * t_in,
+            curr.y + (prev.y - curr.y) * t_in,
+        );
+        let p_out = WPoint::new(
+            curr.x + (next.x - curr.x) * t_out,
+            curr.y + (next.y - curr.y) * t_out,
+        );
+        if i == 0 {
+            bez.move_to(kurbo::Point::new(p_in.x, p_in.y));
+        } else {
+            bez.line_to(kurbo::Point::new(p_in.x, p_in.y));
+        }
+        bez.quad_to(
+            kurbo::Point::new(curr.x, curr.y),
+            kurbo::Point::new(p_out.x, p_out.y),
+        );
+    }
+    bez.close_path();
+    bez
+}
+
+fn rounded_polyline_bez(points: &[WPoint]) -> kurbo::BezPath {
+    let mut bez = kurbo::BezPath::new();
+    if points.is_empty() {
+        return bez;
+    }
+    bez.move_to(kurbo::Point::new(points[0].x, points[0].y));
+    if points.len() == 2 {
+        bez.line_to(kurbo::Point::new(points[1].x, points[1].y));
+        return bez;
+    }
+    for i in 1..points.len() - 1 {
+        let prev = points[i - 1];
+        let curr = points[i];
+        let next = points[i + 1];
+        let d_in = curr.distance(prev).max(1e-6);
+        let d_out = curr.distance(next).max(1e-6);
+        let r = 16.0_f64.min(d_in * 0.35).min(d_out * 0.35);
+        let p_in = WPoint::new(
+            curr.x + (prev.x - curr.x) * (r / d_in),
+            curr.y + (prev.y - curr.y) * (r / d_in),
+        );
+        let p_out = WPoint::new(
+            curr.x + (next.x - curr.x) * (r / d_out),
+            curr.y + (next.y - curr.y) * (r / d_out),
+        );
+        bez.line_to(kurbo::Point::new(p_in.x, p_in.y));
+        bez.quad_to(
+            kurbo::Point::new(curr.x, curr.y),
+            kurbo::Point::new(p_out.x, p_out.y),
+        );
+    }
+    let last = *points.last().unwrap();
+    bez.line_to(kurbo::Point::new(last.x, last.y));
+    bez
+}
 
 fn shadow_transform(
     bez: &kurbo::BezPath,
@@ -297,29 +364,6 @@ fn closed_catmull_rom_bez(pts: &[WPoint]) -> kurbo::BezPath {
     bez
 }
 
-pub fn gradient_background(c: u32, opacity: f32) -> Background {
-    let top = gpui::linear_color_stop(color_u32(lighten(c, 0.35), opacity), 0.0);
-    let bottom = gpui::linear_color_stop(color_u32(darken(c, 0.35), opacity), 1.0);
-    gpui::linear_gradient(180.0, top, bottom)
-}
-
-pub fn lighten(rgb: u32, factor: f32) -> u32 {
-    let r = ((rgb >> 16) & 0xff) as f32;
-    let g = ((rgb >> 8) & 0xff) as f32;
-    let b = (rgb & 0xff) as f32;
-    let lr = (r + (255.0 - r) * factor).round() as u32;
-    let lg = (g + (255.0 - g) * factor).round() as u32;
-    let lb = (b + (255.0 - b) * factor).round() as u32;
-    (lr << 16) | (lg << 8) | lb
-}
-
-pub fn darken(rgb: u32, factor: f32) -> u32 {
-    let r = (((rgb >> 16) & 0xff) as f32 * factor).round() as u32;
-    let g = (((rgb >> 8) & 0xff) as f32 * factor).round() as u32;
-    let b = ((rgb & 0xff) as f32 * factor).round() as u32;
-    (r << 16) | (g << 8) | b
-}
-
 fn append_bez_path(
     builder: &mut PathBuilder,
     bez: &kurbo::BezPath,
@@ -343,8 +387,17 @@ pub fn ops_for_element(
     el: &Element,
     camera: &Camera,
     canvas_origin: Point<Pixels>,
-) -> Vec<PaintOp> {
-    paint_world_geom(&world_geometry(el), el, camera, canvas_origin)
+) -> Vec<ReadyPath> {
+    paint_world_geom_with_opacity(&world_geometry(el), el, camera, canvas_origin, 1.0)
+}
+
+pub fn paint_world_geom(
+    geom: &WorldGeom,
+    el: &Element,
+    camera: &Camera,
+    canvas_origin: Point<Pixels>,
+) -> Vec<ReadyPath> {
+    paint_world_geom_with_opacity(geom, el, camera, canvas_origin, 1.0)
 }
 
 fn rough_shape(
@@ -354,18 +407,10 @@ fn rough_shape(
     draw: impl Fn(&KurboGenerator) -> rough_piet::KurboDrawable<f64>,
 ) -> WorldGeom {
     let fill_on = style.background.is_some();
-    let watercolor = fill_on && style.fill_style == SceneFillStyle::Watercolor;
     let sw = style.stroke_width as f32;
     let center = bounds.center();
 
-    let base_opts = if watercolor {
-        let mut o = options_for(style, seed, false);
-        o.fill = None;
-        o
-    } else {
-        options_for(style, seed, false)
-    };
-    let generator = KurboGenerator::new(base_opts);
+    let generator = KurboGenerator::new(options_for(style, seed, false));
     let mut sets = sets_of(&draw(&generator));
 
     if let Some(sh) = &style.shadow {
@@ -395,49 +440,14 @@ fn rough_shape(
 
     if fill_on {
         let (_, weight) = fill_params(style);
-        let real_fill = matches!(
-            style.fill_style,
-            SceneFillStyle::Solid | SceneFillStyle::Gradient
-        );
+        let is_solid = style.fill_style == SceneFillStyle::Solid;
         for set in &mut sets {
-            if set.op_set_type == OpSetType::FillSketch && (!real_fill || set.paint.is_none()) {
+            if set.op_set_type == OpSetType::FillSketch && (!is_solid || set.paint.is_none()) {
                 set.paint = Some(PaintOverride {
                     color: None,
                     width: Some(weight as f64),
                 });
             }
-        }
-
-        if style.fill_style == SceneFillStyle::Watercolor {
-            let bg = style.background.unwrap_or(0);
-            let op = style.opacity;
-            let mut glazes = Vec::new();
-            for (dseed, k, alpha, roughness, bowing) in WASH_LAYERS {
-                let mut o = options_for(style, seed.wrapping_add(dseed), false);
-                o.stroke = None;
-                o.roughness = Some(roughness);
-                o.bowing = Some(bowing);
-                o.fill_style = Some(FillStyle::Solid);
-                let gen2 = KurboGenerator::new(o);
-                glazes.extend(
-                    sets_of(&draw(&gen2))
-                        .into_iter()
-                        .filter(|s| s.op_set_type == OpSetType::FillPath)
-                        .map(|mut s| {
-                            s.ops = shadow_transform(&s.ops, center, 0.0, 0.0, k);
-                            s.paint = Some(PaintOverride {
-                                color: Some(color_u32(bg, op * alpha)),
-                                width: None,
-                            });
-                            s
-                        }),
-                );
-            }
-            let at = sets
-                .iter()
-                .position(|s| s.op_set_type == OpSetType::Path)
-                .unwrap_or(sets.len());
-            sets.splice(at..at, glazes);
         }
     }
     WorldGeom::Rough(sets)
@@ -447,14 +457,20 @@ pub fn world_geometry(el: &Element) -> WorldGeom {
     let style = &el.style;
     let b = &el.bounds;
     match &el.kind {
-        ElementKind::Image { .. } | ElementKind::Text { .. } | ElementKind::NoteCard { .. } => {
-            WorldGeom::Empty
-        }
+        ElementKind::Image { .. }
+        | ElementKind::Text { .. }
+        | ElementKind::NoteCard { .. }
+        | ElementKind::LinkCard { .. } => WorldGeom::Empty,
         ElementKind::Rectangle => {
             if b.w < 0.01 || b.h < 0.01 {
                 return WorldGeom::Empty;
             }
-            rough_shape(style, el.seed, *b, |g| g.rectangle(b.x, b.y, b.w, b.h))
+            if style.corner_style == CornerStyle::Rounded {
+                let bez = rounded_rect_bez(b);
+                rough_shape(style, el.seed, *b, |g| g.bez_path(bez.clone()))
+            } else {
+                rough_shape(style, el.seed, *b, |g| g.rectangle(b.x, b.y, b.w, b.h))
+            }
         }
         ElementKind::Ellipse => {
             if b.w < 0.01 || b.h < 0.01 {
@@ -469,10 +485,13 @@ pub fn world_geometry(el: &Element) -> WorldGeom {
             if b.w < 0.01 || b.h < 0.01 {
                 return WorldGeom::Empty;
             }
-            let points: Vec<_> = diamond_polygon(b).iter().map(|p| to_euclid(*p)).collect();
-            rough_shape(style, el.seed, *b, |g: &KurboGenerator| {
-                g.polygon(&points)
-            })
+            if style.corner_style == CornerStyle::Rounded {
+                let bez = rounded_diamond_bez(b);
+                rough_shape(style, el.seed, *b, |g| g.bez_path(bez.clone()))
+            } else {
+                let points: Vec<_> = diamond_polygon(b).iter().map(|p| to_euclid(*p)).collect();
+                rough_shape(style, el.seed, *b, |g: &KurboGenerator| g.polygon(&points))
+            }
         }
         ElementKind::Polygon { smooth, .. } => {
             let points = el.absolute_points();
@@ -539,6 +558,9 @@ pub fn world_geometry(el: &Element) -> WorldGeom {
                 let euclid_points: Vec<_> = points.iter().map(|p| to_euclid(*p)).collect();
                 let mut sets = if curved {
                     sets_of(&generator.curve(&euclid_points))
+                } else if style.corner_style == CornerStyle::Rounded && points.len() >= 3 {
+                    let bez = rounded_polyline_bez(&points);
+                    sets_of(&generator.bez_path(bez))
                 } else {
                     sets_of(&generator.linear_path(&euclid_points, false))
                 };
@@ -568,32 +590,30 @@ fn dot_geometry(el: &Element, points: &[WPoint]) -> WorldGeom {
     WorldGeom::Outline(crate::ink::dot_outline(points[0], diameter))
 }
 
-pub fn paint_world_geom(
+pub fn paint_world_geom_with_opacity(
     geom: &WorldGeom,
     el: &Element,
     camera: &Camera,
     canvas_origin: Point<Pixels>,
-) -> Vec<PaintOp> {
+    opacity_scale: f32,
+) -> Vec<ReadyPath> {
     let style = &el.style;
-    let mut out: Vec<PaintOp> = Vec::new();
+    let mut out: Vec<ReadyPath> = Vec::new();
+    let eff_opacity = (style.opacity * opacity_scale).clamp(0.0, 1.0);
 
-    let stroke_color = color_u32(style.stroke, style.opacity);
-    let fill_color: Background = match (style.background, style.fill_style) {
-        (Some(c), SceneFillStyle::Gradient) => gradient_background(c, style.opacity),
-        (Some(c), _) => color_u32(c, style.opacity).into(),
-        _ => stroke_color.into(),
+    let stroke_color = color_u32(style.stroke, eff_opacity);
+    let fill_color: Background = match style.background {
+        Some(c) => color_u32(c, eff_opacity).into(),
+        None => stroke_color.into(),
     };
 
     let stroke_width_px = camera.scale(style.stroke_width).max(px(0.5));
     let fill_weight_px = camera.scale(style.stroke_width * 0.5).max(px(0.5));
-    let dashed = style.stroke_style == StrokeStyle::Dashed;
     let stroke_visible = !style.stroke_none;
 
     match geom {
         WorldGeom::Empty => {}
         WorldGeom::Rough(sets) => {
-            let mut glazes: Vec<ReadyPath> = Vec::new();
-            let mut glazes_at = 0;
             for set in sets {
                 match set.op_set_type {
                     OpSetType::FillPath => {
@@ -603,18 +623,13 @@ pub fn paint_world_geom(
                             }));
                         append_bez_path(&mut builder, &set.ops, camera, canvas_origin);
                         if let Ok(path) = builder.build() {
-                            let own_alpha = set.paint.as_ref().and_then(|p| p.color);
-                            let color: Background = own_alpha.map_or(fill_color, Into::into);
-                            let ready = ReadyPath { path, color };
-                            match own_alpha {
-                                Some(_) => {
-                                    if glazes.is_empty() {
-                                        glazes_at = out.len();
-                                    }
-                                    glazes.push(ready);
-                                }
-                                None => out.push(PaintOp::Path(ready)),
-                            }
+                            let color: Background = set
+                                .paint
+                                .as_ref()
+                                .and_then(|p| p.color)
+                                .map(|c| c.alpha(c.a * opacity_scale).into())
+                                .unwrap_or(fill_color);
+                            out.push(ReadyPath { path, color });
                         }
                     }
                     OpSetType::FillSketch => {
@@ -625,13 +640,13 @@ pub fn paint_world_geom(
                                 width_px = camera.scale(w).max(px(0.5));
                             }
                             if let Some(c) = p.color {
-                                color = c.into();
+                                color = c.alpha(c.a * opacity_scale).into();
                             }
                         }
                         let mut builder = PathBuilder::stroke(width_px);
                         append_bez_path(&mut builder, &set.ops, camera, canvas_origin);
                         if let Ok(path) = builder.build() {
-                            out.push(PaintOp::Path(ReadyPath { path, color }));
+                            out.push(ReadyPath { path, color });
                         }
                     }
                     OpSetType::Path => {
@@ -645,33 +660,34 @@ pub fn paint_world_geom(
                                 width_px = camera.scale(w).max(px(0.5));
                             }
                             if let Some(c) = p.color {
-                                color = c;
+                                color = c.alpha(c.a * opacity_scale);
                             }
                         }
                         let mut builder = PathBuilder::stroke(width_px);
-                        if dashed {
-                            let dash = camera.scale(12.0);
-                            let gap = camera.scale(8.0);
-                            builder = builder.dash_array(&[dash, gap]);
+                        match style.stroke_style {
+                            StrokeStyle::Solid => {}
+                            StrokeStyle::Dashed => {
+                                let dash = camera.scale(12.0).max(px(2.0));
+                                let gap = camera.scale(8.0).max(px(2.0));
+                                builder = builder.dash_array(&[dash, gap]);
+                            }
+                            StrokeStyle::Dotted => {
+                                let dot = camera.scale(style.stroke_width.max(1.5)).max(px(1.5));
+                                let gap = camera
+                                    .scale((style.stroke_width * 2.5).max(5.0))
+                                    .max(px(3.0));
+                                builder = builder.dash_array(&[dot, gap]);
+                            }
                         }
                         append_bez_path(&mut builder, &set.ops, camera, canvas_origin);
                         if let Ok(path) = builder.build() {
-                            out.push(PaintOp::Path(ReadyPath {
+                            out.push(ReadyPath {
                                 path,
                                 color: color.into(),
-                            }));
+                            });
                         }
                     }
                 }
-            }
-            if !glazes.is_empty() {
-                out.insert(
-                    glazes_at,
-                    PaintOp::Wash(WashOp {
-                        fallback: glazes,
-                        image: None,
-                    }),
-                );
             }
         }
         WorldGeom::Sampled(passes) => {
@@ -689,7 +705,7 @@ pub fn paint_world_geom(
                         width_px = camera.scale(w).max(px(0.5));
                     }
                     if let Some(c) = p.color {
-                        color = c;
+                        color = c.alpha(c.a * opacity_scale);
                     }
                 }
                 let mut builder = PathBuilder::stroke(width_px);
@@ -698,10 +714,10 @@ pub fn paint_world_geom(
                     builder.line_to(camera.world_to_screen(*p, canvas_origin));
                 }
                 if let Ok(path) = builder.build() {
-                    out.push(PaintOp::Path(ReadyPath {
+                    out.push(ReadyPath {
                         path,
                         color: color.into(),
-                    }));
+                    });
                 }
             }
         }
@@ -722,10 +738,10 @@ pub fn paint_world_geom(
             }
             builder.close();
             if let Ok(path) = builder.build() {
-                out.push(PaintOp::Path(ReadyPath {
+                out.push(ReadyPath {
                     path,
                     color: stroke_color.into(),
-                }));
+                });
             }
         }
     }
@@ -769,26 +785,30 @@ mod tests {
     use super::*;
 
     #[test]
-    fn all_fill_styles_generate_ops() {
+    fn all_fill_and_corner_styles_generate_ops() {
         let camera = Camera::default();
         let origin = gpui::point(px(0.0), px(0.0));
         for fs in [
             SceneFillStyle::Hachure,
-            SceneFillStyle::Dense,
+            SceneFillStyle::CrossHatch,
             SceneFillStyle::Solid,
-            SceneFillStyle::Watercolor,
-            SceneFillStyle::Gradient,
         ] {
-            let el = Element::new(
-                ElementKind::Rectangle,
-                WBounds::new(0.0, 0.0, 120.0, 80.0),
-                ElementStyle {
-                    background: Some(0xa5d8ff),
-                    fill_style: fs,
-                    ..Default::default()
-                },
-            );
-            assert!(!ops_for_element(&el, &camera, origin).is_empty());
+            for cs in [CornerStyle::Sharp, CornerStyle::Rounded] {
+                for kind in [ElementKind::Rectangle, ElementKind::Diamond] {
+                    let el = Element::new(
+                        kind,
+                        WBounds::new(0.0, 0.0, 120.0, 80.0),
+                        ElementStyle {
+                            background: Some(0xa5d8ff),
+                            fill_style: fs,
+                            corner_style: cs,
+                            stroke_style: StrokeStyle::Dotted,
+                            ..Default::default()
+                        },
+                    );
+                    assert!(!ops_for_element(&el, &camera, origin).is_empty());
+                }
+            }
         }
     }
 }

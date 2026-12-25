@@ -2,7 +2,6 @@
 
 pub mod cache;
 pub mod rough;
-pub mod wash;
 
 use gpui::{
     Bounds, Font, Hsla, PaintQuad, Pixels, Point, ShapedLine, Size, TextRun, Window, fill, point,
@@ -16,8 +15,24 @@ use crate::scene::{LINE_HEIGHT, WBounds, WPoint};
 pub const HANDWRITTEN_FONT: &str = "Excalifont";
 /// Embedded CJK hand-drawn font family name (fallback for Excalifont).
 pub const HANDWRITTEN_CJK_FONT: &str = "Xiaolai";
-/// Clean system UI sans-serif font family.
+/// Logical sentinel meaning "use the host application's configured UI font + CJK fallback".
 pub const SYSTEM_FONT: &str = ".SystemUIFont";
+
+/// Host-supplied typography configuration (read from Folio's `AppSettings`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CanvasFontConfig {
+    pub ui_font: String,
+    pub cjk_fallback: String,
+}
+
+impl Default for CanvasFontConfig {
+    fn default() -> Self {
+        Self {
+            ui_font: "Segoe UI".to_string(),
+            cjk_fallback: String::new(),
+        }
+    }
+}
 
 /// Resolve a font alias to a concrete font family name.
 pub fn resolve_font_family(alias: &str) -> String {
@@ -32,19 +47,36 @@ pub fn resolve_font_family(alias: &str) -> String {
     }
 }
 
-pub fn canvas_font_with(family: &str) -> Font {
-    let mut f = gpui::font(family.to_string());
+pub fn canvas_font_with(family: &str, font_cfg: &CanvasFontConfig) -> Font {
     if family == HANDWRITTEN_FONT {
-        f.fallbacks = Some(gpui::FontFallbacks::from_fonts(vec![
-            HANDWRITTEN_CJK_FONT.to_string(),
-            "KaiTi".to_string(),
-            "Microsoft YaHei".to_string(),
-        ]));
+        let mut f = gpui::font(HANDWRITTEN_FONT);
+        let mut fallbacks = vec![HANDWRITTEN_CJK_FONT.to_string(), "KaiTi".to_string()];
+        if !font_cfg.cjk_fallback.trim().is_empty() {
+            fallbacks.push(font_cfg.cjk_fallback.trim().to_string());
+        } else {
+            fallbacks.push("Microsoft YaHei".to_string());
+        }
+        f.fallbacks = Some(gpui::FontFallbacks::from_fonts(fallbacks));
+        return f;
+    }
+
+    let primary = if family == SYSTEM_FONT || family.trim().is_empty() {
+        let configured = font_cfg.ui_font.trim();
+        if configured.is_empty() {
+            SYSTEM_FONT
+        } else {
+            configured
+        }
     } else {
-        f.fallbacks = Some(gpui::FontFallbacks::from_fonts(vec![
-            "Microsoft YaHei".to_string(),
-            "Segoe UI".to_string(),
-        ]));
+        family.trim()
+    };
+
+    let mut f = gpui::font(primary.to_string());
+    let cjk = font_cfg.cjk_fallback.trim();
+    if !cjk.is_empty() {
+        f.fallbacks = Some(gpui::FontFallbacks::from_fonts(vec![cjk.to_string()]));
+    } else {
+        f.fallbacks = None;
     }
     f
 }
@@ -105,6 +137,7 @@ pub struct ShapedTextLine {
     pub width: Pixels,
 }
 
+#[allow(clippy::too_many_arguments)]
 pub fn shape_text(
     text: &str,
     font_size_world: f64,
@@ -112,15 +145,17 @@ pub fn shape_text(
     color: Hsla,
     wrap_width_world: Option<f64>,
     font_family: &str,
+    font_cfg: &CanvasFontConfig,
     window: &Window,
 ) -> (Vec<ShapedTextLine>, Pixels) {
     let font_size = camera.scale(font_size_world).max(px(1.0));
     let line_height = font_size * LINE_HEIGHT as f32;
     let wrap_px = wrap_width_world.map(|w| camera.scale(w).max(px(1.0)));
-    let font = canvas_font_with(font_family);
+    let font = canvas_font_with(font_family, font_cfg);
     // On Windows DirectWrite, embedded fonts do not participate in system fallback chains,
     // so split CJK runs onto Xiaolai explicitly when the handwritten style is selected.
-    let cjk_font = (font_family == HANDWRITTEN_FONT).then(|| canvas_font_with(HANDWRITTEN_CJK_FONT));
+    let cjk_font =
+        (font_family == HANDWRITTEN_FONT).then(|| canvas_font_with(HANDWRITTEN_CJK_FONT, font_cfg));
     let text_system = window.text_system();
 
     let shape_one = |s: &str| {
@@ -274,6 +309,7 @@ pub fn measure_text(
     wrap_width: Option<f64>,
     min_height: Option<f64>,
     font_family: &str,
+    font_cfg: &CanvasFontConfig,
     window: &Window,
 ) -> (f64, f64) {
     let camera = Camera {
@@ -288,6 +324,7 @@ pub fn measure_text(
         gpui::hsla(0., 0., 0., 1.),
         wrap_width,
         font_family,
+        font_cfg,
         window,
     );
     let max_width = lines

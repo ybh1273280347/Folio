@@ -7,11 +7,10 @@ use std::fmt::Write as _;
 use std::fs;
 use std::path::Path;
 
-use crate::render::rough::{WorldGeom, darken, lighten, world_geometry};
-use crate::render::wash::rasterize_rgba;
-use crate::render::{HANDWRITTEN_CJK_FONT, HANDWRITTEN_FONT, SYSTEM_FONT};
+use crate::render::rough::{WorldGeom, world_geometry};
+use crate::render::{CanvasFontConfig, HANDWRITTEN_CJK_FONT, HANDWRITTEN_FONT, SYSTEM_FONT};
 use crate::scene::{
-    Element, ElementId, ElementKind, FillStyle, LINE_HEIGHT, Scene, StrokeStyle, TextAlign,
+    Element, ElementId, ElementKind, LINE_HEIGHT, Scene, StrokeStyle, TextAlign,
 };
 
 const EXPORT_PAD: f64 = 32.0;
@@ -38,6 +37,7 @@ pub struct ExportOptions<'a> {
     pub default_bg: u32,
     pub dark_mode: bool,
     pub selected: &'a [ElementId],
+    pub font_cfg: &'a CanvasFontConfig,
 }
 
 /// Collect elements to export: selected elements (plus their bound labels) or the whole scene.
@@ -46,7 +46,6 @@ pub fn collect_export_elements<'a>(scene: &'a Scene, selected: &[ElementId]) -> 
         return scene.elements.iter().collect();
     }
     let mut keep: HashSet<ElementId> = selected.iter().copied().collect();
-    // Include bound labels whose container is selected, and containers whose label is selected.
     for el in &scene.elements {
         if let Some(cid) = el.container_id() {
             if keep.contains(&cid) {
@@ -83,10 +82,7 @@ pub fn render_svg(
     let height = (bounds.h + EXPORT_PAD * 2.0).max(64.0);
     let bg_color = background.unwrap_or(opts.default_bg);
 
-    let mut defs = String::new();
     let mut body = String::new();
-    let mut grad_idx = 0usize;
-
     let _ = writeln!(
         body,
         r#"  <rect x="{min_x:.2}" y="{min_y:.2}" width="{width:.2}" height="{height:.2}" fill="{}"/>"#,
@@ -106,7 +102,25 @@ pub fn render_svg(
                 }
             }
             ElementKind::NoteCard { anchor, note, .. } => {
-                write_note_card_svg(&mut body, el, anchor, note.as_deref(), opts.dark_mode);
+                write_note_card_svg(
+                    &mut body,
+                    el,
+                    anchor,
+                    note.as_deref(),
+                    opts.dark_mode,
+                    opts.font_cfg,
+                );
+            }
+            ElementKind::LinkCard { url, title, note } => {
+                write_link_card_svg(
+                    &mut body,
+                    el,
+                    url,
+                    title.as_deref(),
+                    note.as_deref(),
+                    opts.dark_mode,
+                    opts.font_cfg,
+                );
             }
             ElementKind::Text {
                 text,
@@ -122,29 +136,20 @@ pub fn render_svg(
                     *font_size,
                     font_family,
                     *text_align,
+                    opts.font_cfg,
                 );
             }
             _ => {
-                write_vector_svg(
-                    &mut defs,
-                    &mut body,
-                    el,
-                    &mut grad_idx,
-                );
+                write_vector_svg(&mut body, el);
             }
         }
     }
 
-    let mut svg = String::with_capacity(defs.len() + body.len() + 256);
+    let mut svg = String::with_capacity(body.len() + 256);
     let _ = writeln!(
         svg,
         r#"<svg xmlns="http://www.w3.org/2000/svg" width="{width:.2}" height="{height:.2}" viewBox="{min_x:.2} {min_y:.2} {width:.2} {height:.2}">"#
     );
-    if !defs.is_empty() {
-        svg.push_str("  <defs>\n");
-        svg.push_str(&defs);
-        svg.push_str("  </defs>\n");
-    }
     svg.push_str(&body);
     svg.push_str("</svg>\n");
     Ok(svg)
@@ -179,8 +184,8 @@ pub fn svg_to_png(svg: &str, usvg_options: &usvg::Options<'_>) -> Result<Vec<u8>
     let scale = (2.0f32).min(max_dim / size.width().max(size.height()).max(1.0));
     let pw = (size.width() * scale).ceil().clamp(1.0, max_dim) as u32;
     let ph = (size.height() * scale).ceil().clamp(1.0, max_dim) as u32;
-    let mut pixmap =
-        resvg::tiny_skia::Pixmap::new(pw, ph).ok_or_else(|| "Pixmap allocation failed".to_owned())?;
+    let mut pixmap = resvg::tiny_skia::Pixmap::new(pw, ph)
+        .ok_or_else(|| "Pixmap allocation failed".to_owned())?;
     resvg::render(
         &tree,
         resvg::tiny_skia::Transform::from_scale(scale, scale),
@@ -211,67 +216,27 @@ pub fn svg_to_pdf(svg: &str, usvg_options: &usvg::Options<'_>) -> Result<Vec<u8>
     doc.finish().map_err(|e| format!("PDF finish: {e:?}"))
 }
 
-fn write_vector_svg(defs: &mut String, body: &mut String, el: &Element, grad_idx: &mut usize) {
+fn write_vector_svg(body: &mut String, el: &Element) {
     let geom = world_geometry(el);
     let style = &el.style;
     let opacity = style.opacity.clamp(0.0, 1.0);
     let stroke_hex = hex_color(style.stroke);
     let stroke_visible = !style.stroke_none;
-    let dashed = style.stroke_style == StrokeStyle::Dashed;
 
     match &geom {
         WorldGeom::Empty => {}
         WorldGeom::Rough(sets) => {
-            let mut wash_emitted = false;
             for set in sets {
                 match set.op_set_type {
                     OpSetType::FillPath => {
-                        if style.fill_style == FillStyle::Watercolor {
-                            if !wash_emitted {
-                                wash_emitted = true;
-                                if let Some(bg) = style.background
-                                    && let Some((rgba, rect)) = rasterize_rgba(
-                                        &geom,
-                                        bg,
-                                        el.seed,
-                                        2.0,
-                                        (el.bounds.x, el.bounds.y),
-                                    )
-                                    && let Some(uri) = encode_rgba_png_data_uri(&rgba)
-                                {
-                                    let _ = writeln!(
-                                        body,
-                                        r#"  <image x="{:.2}" y="{:.2}" width="{:.2}" height="{:.2}" href="{uri}" preserveAspectRatio="none"/>"#,
-                                        el.bounds.x + rect.x,
-                                        el.bounds.y + rect.y,
-                                        rect.w,
-                                        rect.h
-                                    );
-                                    continue;
-                                }
-                            } else {
-                                continue;
-                            }
-                        }
                         let d = bez_to_svg_d(&set.ops);
                         if d.is_empty() {
                             continue;
                         }
-                        let fill_attr = match (style.background, style.fill_style) {
-                            (Some(bg), FillStyle::Gradient) => {
-                                let id = format!("fc-grad-{}", *grad_idx);
-                                *grad_idx += 1;
-                                let top = hex_color(lighten(bg, 0.35));
-                                let bot = hex_color(darken(bg, 0.35));
-                                let _ = writeln!(
-                                    defs,
-                                    r#"    <linearGradient id="{id}" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stop-color="{top}"/><stop offset="100%" stop-color="{bot}"/></linearGradient>"#
-                                );
-                                format!("url(#{id})")
-                            }
-                            (Some(bg), _) => hex_color(bg),
-                            (None, _) => stroke_hex.clone(),
-                        };
+                        let fill_attr = style
+                            .background
+                            .map(hex_color)
+                            .unwrap_or_else(|| stroke_hex.clone());
                         let _ = writeln!(
                             body,
                             r#"  <path d="{d}" fill="{fill_attr}" fill-opacity="{opacity:.3}" fill-rule="nonzero" stroke="none"/>"#
@@ -282,7 +247,10 @@ fn write_vector_svg(defs: &mut String, body: &mut String, el: &Element, grad_idx
                         if d.is_empty() {
                             continue;
                         }
-                        let color_hex = style.background.map(hex_color).unwrap_or_else(|| stroke_hex.clone());
+                        let color_hex = style
+                            .background
+                            .map(hex_color)
+                            .unwrap_or_else(|| stroke_hex.clone());
                         let w = set
                             .paint
                             .as_ref()
@@ -308,10 +276,14 @@ fn write_vector_svg(defs: &mut String, body: &mut String, el: &Element, grad_idx
                             .and_then(|p| p.width)
                             .unwrap_or(style.stroke_width)
                             .max(0.5);
-                        let dash_attr = if dashed {
-                            r#" stroke-dasharray="12 8""#
-                        } else {
-                            ""
+                        let dash_attr = match style.stroke_style {
+                            StrokeStyle::Solid => String::new(),
+                            StrokeStyle::Dashed => r#" stroke-dasharray="12 8""#.to_owned(),
+                            StrokeStyle::Dotted => {
+                                let dot = style.stroke_width.max(1.5);
+                                let gap = (style.stroke_width * 2.5).max(5.0);
+                                format!(r#" stroke-dasharray="{dot:.2} {gap:.2}""#)
+                            }
                         };
                         let _ = writeln!(
                             body,
@@ -372,6 +344,7 @@ fn write_text_svg(
     font_size: f64,
     font_family: &str,
     text_align: TextAlign,
+    font_cfg: &CanvasFontConfig,
 ) {
     let color = if el.style.stroke_none {
         0x1e1e1e
@@ -380,7 +353,7 @@ fn write_text_svg(
     };
     let fill_hex = hex_color(color);
     let opacity = el.style.opacity.clamp(0.0, 1.0);
-    let family_attr = svg_font_family(font_family);
+    let family_attr = svg_font_family(font_family, font_cfg);
     let line_h = font_size * LINE_HEIGHT;
     let (anchor, x) = match text_align {
         TextAlign::Left => ("start", el.bounds.x),
@@ -404,6 +377,7 @@ fn write_note_card_svg(
     anchor: &crate::anchor::KnowledgeAnchor,
     note: Option<&str>,
     dark_mode: bool,
+    font_cfg: &CanvasFontConfig,
 ) {
     let b = &el.bounds;
     let card_bg = el
@@ -415,6 +389,7 @@ fn write_note_card_svg(
     let text_color = if dark_mode { "#eceae6" } else { "#1e1e1e" };
     let muted_color = if dark_mode { "#a09d96" } else { "#6b7280" };
     let accent = if dark_mode { "#5b93e6" } else { "#1a5fd7" };
+    let ui_font = escape_xml(&svg_font_family(SYSTEM_FONT, font_cfg));
 
     let _ = writeln!(
         body,
@@ -430,7 +405,7 @@ fn write_note_card_svg(
     let mut y = b.y + 22.0;
     let _ = writeln!(
         body,
-        r#"  <text x="{:.2}" y="{y:.2}" fill="{accent}" font-family="Microsoft YaHei, Segoe UI, sans-serif" font-size="11px" font-weight="600">{}</text>"#,
+        r#"  <text x="{:.2}" y="{y:.2}" fill="{accent}" font-family="{ui_font}" font-size="11px" font-weight="600">{}</text>"#,
         b.x + 14.0,
         escape_xml(&badge)
     );
@@ -444,7 +419,7 @@ fn write_note_card_svg(
             }
             let _ = writeln!(
                 body,
-                r#"  <text x="{:.2}" y="{y:.2}" fill="{text_color}" font-family="Microsoft YaHei, Segoe UI, sans-serif" font-size="13px" font-weight="600">{}</text>"#,
+                r#"  <text x="{:.2}" y="{y:.2}" fill="{text_color}" font-family="{ui_font}" font-size="13px" font-weight="600">{}</text>"#,
                 b.x + 14.0,
                 escape_xml(&line)
             );
@@ -459,7 +434,79 @@ fn write_note_card_svg(
             }
             let _ = writeln!(
                 body,
-                r#"  <text x="{:.2}" y="{y:.2}" fill="{muted_color}" font-family="Microsoft YaHei, Segoe UI, sans-serif" font-size="12.5px">{}</text>"#,
+                r#"  <text x="{:.2}" y="{y:.2}" fill="{muted_color}" font-family="{ui_font}" font-size="12.5px">{}</text>"#,
+                b.x + 14.0,
+                escape_xml(&line)
+            );
+        }
+    }
+}
+
+fn write_link_card_svg(
+    body: &mut String,
+    el: &Element,
+    url: &str,
+    title: Option<&str>,
+    note: Option<&str>,
+    dark_mode: bool,
+    font_cfg: &CanvasFontConfig,
+) {
+    let b = &el.bounds;
+    let card_bg = el
+        .style
+        .background
+        .map(hex_color)
+        .unwrap_or_else(|| if dark_mode { "#262523".into() } else { "#ffffff".into() });
+    let border = if dark_mode { "#3d3b37" } else { "#dcdad5" };
+    let text_color = if dark_mode { "#eceae6" } else { "#1e1e1e" };
+    let muted_color = if dark_mode { "#a09d96" } else { "#6b7280" };
+    let accent = if dark_mode { "#5b93e6" } else { "#1a5fd7" };
+    let ui_font = escape_xml(&svg_font_family(SYSTEM_FONT, font_cfg));
+
+    let _ = writeln!(
+        body,
+        r#"  <rect x="{:.2}" y="{:.2}" width="{:.2}" height="{:.2}" rx="10" ry="10" fill="{card_bg}" stroke="{border}" stroke-width="1"/>"#,
+        b.x, b.y, b.w, b.h
+    );
+
+    let headline = title
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or(url);
+    let mut y = b.y + 24.0;
+    let _ = writeln!(
+        body,
+        r#"  <text x="{:.2}" y="{y:.2}" fill="{accent}" font-family="{ui_font}" font-size="11px" font-weight="600">LINK</text>"#,
+        b.x + 14.0,
+    );
+    let max_chars = ((b.w - 28.0) / 8.0).max(10.0) as usize;
+    y += 18.0;
+    let _ = writeln!(
+        body,
+        r#"  <text x="{:.2}" y="{y:.2}" fill="{text_color}" font-family="{ui_font}" font-size="13px" font-weight="600">{}</text>"#,
+        b.x + 14.0,
+        escape_xml(&wrap_simple(headline, max_chars).into_iter().next().unwrap_or_default())
+    );
+    if title.is_some() {
+        y += 17.0;
+        if y <= b.bottom() - 10.0 {
+            let _ = writeln!(
+                body,
+                r#"  <text x="{:.2}" y="{y:.2}" fill="{muted_color}" font-family="{ui_font}" font-size="11.5px">{}</text>"#,
+                b.x + 14.0,
+                escape_xml(&wrap_simple(url, max_chars).into_iter().next().unwrap_or_default())
+            );
+        }
+    }
+    if let Some(n) = note.map(str::trim).filter(|s| !s.is_empty()) {
+        for line in wrap_simple(n, max_chars) {
+            y += 18.0;
+            if y > b.bottom() - 10.0 {
+                break;
+            }
+            let _ = writeln!(
+                body,
+                r#"  <text x="{:.2}" y="{y:.2}" fill="{muted_color}" font-family="{ui_font}" font-size="12.5px">{}</text>"#,
                 b.x + 14.0,
                 escape_xml(&line)
             );
@@ -488,14 +535,39 @@ fn wrap_simple(text: &str, max_units: usize) -> Vec<String> {
     out
 }
 
-fn svg_font_family(font_family: &str) -> String {
+fn svg_font_family(font_family: &str, font_cfg: &CanvasFontConfig) -> String {
+    let mut parts: Vec<&str> = Vec::new();
     if font_family == HANDWRITTEN_FONT {
-        format!("{HANDWRITTEN_FONT}, {HANDWRITTEN_CJK_FONT}, KaiTi, Microsoft YaHei, sans-serif")
-    } else if font_family == SYSTEM_FONT {
-        "Microsoft YaHei, Segoe UI, Arial, sans-serif".to_owned()
+        parts.push(HANDWRITTEN_FONT);
+        parts.push(HANDWRITTEN_CJK_FONT);
+        parts.push("KaiTi");
+    } else if font_family == SYSTEM_FONT || font_family.trim().is_empty() {
+        let ui = font_cfg.ui_font.trim();
+        if !ui.is_empty() && ui != SYSTEM_FONT {
+            parts.push(ui);
+        }
+        let cjk = font_cfg.cjk_fallback.trim();
+        if !cjk.is_empty() && !parts.contains(&cjk) {
+            parts.push(cjk);
+        }
+        if !parts.contains(&"Microsoft YaHei") {
+            parts.push("Microsoft YaHei");
+        }
+        if !parts.contains(&"Segoe UI") {
+            parts.push("Segoe UI");
+        }
     } else {
-        format!("{font_family}, Microsoft YaHei, sans-serif")
+        parts.push(font_family.trim());
+        let cjk = font_cfg.cjk_fallback.trim();
+        if !cjk.is_empty() && !parts.contains(&cjk) {
+            parts.push(cjk);
+        }
+        if !parts.contains(&"Microsoft YaHei") {
+            parts.push("Microsoft YaHei");
+        }
     }
+    parts.push("sans-serif");
+    parts.join(", ")
 }
 
 fn bez_to_svg_d(bez: &kurbo::BezPath) -> String {
@@ -543,21 +615,6 @@ fn escape_xml(s: &str) -> String {
     out
 }
 
-fn encode_rgba_png_data_uri(rgba: &image::RgbaImage) -> Option<String> {
-    let mut bytes = Vec::new();
-    let encoder = image::codecs::png::PngEncoder::new(std::io::Cursor::new(&mut bytes));
-    image::ImageEncoder::write_image(
-        encoder,
-        rgba.as_raw(),
-        rgba.width(),
-        rgba.height(),
-        image::ExtendedColorType::Rgba8,
-    )
-    .ok()?;
-    let b64 = base64::engine::general_purpose::STANDARD.encode(bytes);
-    Some(format!("data:image/png;base64,{b64}"))
-}
-
 fn load_image_data_uri(canvas_dir: &Path, rel_or_abs: &str) -> Option<String> {
     let path = {
         let p = Path::new(rel_or_abs);
@@ -589,17 +646,19 @@ fn load_image_data_uri(canvas_dir: &Path, rel_or_abs: &str) -> Option<String> {
 mod tests {
     use super::*;
     use crate::anchor::KnowledgeAnchor;
-    use crate::scene::{ElementStyle, WBounds, WPoint};
+    use crate::scene::{CornerStyle, ElementStyle, FillStyle, WBounds, WPoint};
 
     #[test]
-    fn exports_svg_png_and_pdf_for_shapes_and_note_cards() {
+    fn exports_svg_png_and_pdf_for_shapes_and_cards() {
         let mut scene = Scene::new();
         scene.add(Element::new(
             ElementKind::Rectangle,
             WBounds::new(10.0, 20.0, 140.0, 80.0),
             ElementStyle {
                 background: Some(0xa5d8ff),
-                fill_style: FillStyle::Gradient,
+                fill_style: FillStyle::CrossHatch,
+                corner_style: CornerStyle::Rounded,
+                stroke_style: StrokeStyle::Dotted,
                 ..Default::default()
             },
         ));
@@ -615,16 +674,29 @@ mod tests {
             Some("Note".into()),
             ElementStyle::default(),
         ));
+        scene.add(Element::new_link_card(
+            WPoint::new(200.0, 160.0),
+            "https://github.com/tsingliuwin/boundless".into(),
+            Some("Boundless Repo".into()),
+            Some("Reference whiteboard".into()),
+            ElementStyle::default(),
+        ));
+        let font_cfg = CanvasFontConfig {
+            ui_font: "Segoe UI".into(),
+            cjk_fallback: "Microsoft YaHei".into(),
+        };
         let opts = ExportOptions {
             canvas_dir: Path::new("."),
             default_bg: 0xf7f7f5,
             dark_mode: false,
             selected: &[],
+            font_cfg: &font_cfg,
         };
         let svg = render_svg(&scene, None, &opts).unwrap();
         assert!(svg.contains("<svg "));
-        assert!(svg.contains("linearGradient"));
+        assert!(svg.contains("stroke-dasharray"));
         assert!(svg.contains("demo.md"));
+        assert!(svg.contains("Boundless Repo"));
 
         let usvg_opts = usvg::Options::default();
         let png = svg_to_png(&svg, &usvg_opts).unwrap();
