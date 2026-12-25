@@ -1,0 +1,604 @@
+//! Quote extraction, document-order matching, and in-document search & replace.
+
+use super::*;
+
+impl BlockEditorModel {
+    /// Expand inline atoms (e.g. inline math `$i$`) into readable plain text,
+    /// returning `(expanded_text, raw_starts, raw_ends)` where `raw_starts[i]`
+    /// and `raw_ends[i]` map expanded byte offsets back to `inline.text()`.
+    pub(crate) fn expand_inline_plain(inline: &InlineText) -> (String, Vec<usize>, Vec<usize>) {
+        let raw = inline.text();
+        let mut out = String::with_capacity(raw.len());
+        let mut starts = Vec::with_capacity(raw.len() + 1);
+        let mut ends = Vec::with_capacity(raw.len() + 1);
+        ends.push(0);
+        for (range, _marks, atom) in inline.pieces() {
+            match atom {
+                Some(InlineAtom::Custom(node)) => {
+                    let s = if node.as_markdown().is_empty() {
+                        node.as_text()
+                    } else {
+                        node.as_markdown()
+                    };
+                    out.push_str(s);
+                    for _ in 0..s.len() {
+                        starts.push(range.start);
+                        ends.push(range.end);
+                    }
+                }
+                Some(InlineAtom::Image(image)) => {
+                    let s = image.alt.as_deref().unwrap_or("");
+                    out.push_str(s);
+                    for _ in 0..s.len() {
+                        starts.push(range.start);
+                        ends.push(range.end);
+                    }
+                }
+                None => {
+                    let s = &raw[range.clone()];
+                    out.push_str(s);
+                    for k in 0..s.len() {
+                        starts.push(range.start + k);
+                        ends.push(range.start + k + 1);
+                    }
+                }
+            }
+        }
+        starts.push(raw.len());
+        (out, starts, ends)
+    }
+}
+
+impl BlockEditorState {
+    /// Text of the current selection, preserving the rows and columns of selected cells.
+    pub fn selected_plain_text(&self) -> Option<String> {
+        match self.model.selection {
+            BlockSelection::Text { anchor, head } if anchor != head => {
+                if anchor.block == head.block {
+                    let (lo, hi) = (anchor.offset.min(head.offset), anchor.offset.max(head.offset));
+                    if let Some(inline) = self.model.doc.inline(anchor.block) {
+                        let (expanded, _, _) = BlockEditorModel::expand_inline_plain(&inline.slice(lo..hi));
+                        let s = expanded.trim().to_string();
+                        return (!s.is_empty()).then_some(s);
+                    }
+                    if let Some(text) = self.model.doc.leaf_text(anchor.block) {
+                        let s = text.get(lo..hi)?.trim().to_string();
+                        return (!s.is_empty()).then_some(s);
+                    }
+                }
+            }
+            // Reuse the clipboard representation so consumers receive only the selected rectangle.
+            BlockSelection::Cells { .. } => return self.model.cells_markdown(),
+            _ => return None,
+        }
+        let (text, _) = self.selected_text();
+        let s = text.trim().to_string();
+        (!s.is_empty()).then_some(s)
+    }
+
+    /// Returns `(quote, occurrence)` for the current text selection within the document.
+    pub fn selected_quote_and_occurrence(&self) -> Option<(String, usize)> {
+        let BlockSelection::Text { anchor, head } = self.model.selection else {
+            return None;
+        };
+        if anchor == head {
+            return None;
+        }
+        if anchor.block == head.block {
+            let lo = anchor.offset.min(head.offset);
+            let hi = anchor.offset.max(head.offset);
+            return self.quote_and_occurrence_in_span(anchor.block, lo..hi);
+        }
+        let doc = &self.model.doc;
+        let selected = doc.resolve_selection(&self.model.selection).ok()?;
+        let quote = self.selected_plain_text()?;
+        // The serialized excerpt can omit empty boundary slices and trim whitespace.
+        let within_selection = |index, candidate: ResolvedSelection| {
+            (doc.cmp_positions(selected.start, candidate.start).ok()?.is_le()
+                && doc.cmp_positions(candidate.end, selected.end).ok()?.is_le())
+                .then_some(index)
+        };
+        let occurrence = self.model.find_block_quote_match(&quote, within_selection)
+            .or_else(|| self.model.find_quote_match(&quote, within_selection))
+            // Some clipboard excerpts include unselected cells because Markdown tables
+            // serialize whole. Keep the existing default ordinal for those excerpts.
+            .unwrap_or(0);
+        Some((quote, occurrence))
+    }
+
+    pub(super) fn quote_and_occurrence_in_span(
+        &self,
+        block: BlockId,
+        Range { start: lo, end: hi }: Range<usize>,
+    ) -> Option<(String, usize)> {
+        let (quote, range) = if let Some(inline) = self.model.doc.inline(block)
+            && inline.text()[lo..hi].contains(super::inline::ATOM_CHAR)
+        {
+            let (expanded, starts, ends) = BlockEditorModel::expand_inline_plain(&inline.slice(lo..hi));
+            let trimmed_start = expanded.trim_start();
+            let quote = trimmed_start.trim_end();
+            if quote.is_empty() {
+                return None;
+            }
+            let start = expanded.len() - trimmed_start.len();
+            let range = lo + starts[start]..lo + ends[start + quote.len()];
+            (quote.to_owned(), range)
+        } else {
+            let text = &self.model.doc.leaf_text(block)?[lo..hi];
+            let trimmed_start = text.trim_start();
+            let quote = trimmed_start.trim_end();
+            let start = lo + text.len() - trimmed_start.len();
+            (quote.to_owned(), start..start + quote.len())
+        };
+        // Rank the actual selected range with the same overlapping matches as jump.
+        self.model
+            .find_quote_match(&quote, |index, candidate| {
+                (candidate.start == BlockPosition::new(block, range.start)
+                    && candidate.end == BlockPosition::new(block, range.end))
+                    .then_some(index)
+            })
+            .map(|index| (quote, index))
+    }
+
+    /// Reveal a saved quote in the current document. A uniquely highlighted
+    /// match can recover a moved annotation whose saved ordinal has drifted.
+    pub fn select_quote_occurrence(
+        &mut self,
+        quote: &str,
+        occurrence: usize,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let Some(BlockSelection::Text { anchor, head }) = self.model.quote_selection(quote, occurrence, true) else {
+            return false;
+        };
+        self.navigate_to_selection(BlockSelection::Text { anchor, head }, cx)
+            .expect("quote match has valid selection endpoints");
+        true
+    }
+}
+
+impl BlockEditorModel {
+    /// Return a saved quote's document-order key using the same anchor as navigation.
+    pub fn quote_order_key(&self, quote: &str, occurrence: usize) -> Option<(u32, usize)> {
+        let BlockSelection::Text { anchor, .. } = self.quote_selection(quote, occurrence, true)? else {
+            unreachable!("quote selection always returns a text range");
+        };
+        Some((self.doc.order.rank(anchor.block)?, anchor.offset))
+    }
+
+    /// Resolve a saved quote. Navigation may recover a moved highlight, while a
+    /// write uses the saved ordinal so retrying cannot jump to another mark.
+    pub fn quote_selection(&self, quote: &str, occurrence: usize, recover_moved: bool) -> Option<BlockSelection> {
+        let mut ordinal = None;
+        let mut marked = None;
+        let mut ambiguous_marks = false;
+        let mut consider = |index, range: ResolvedSelection| {
+            // A substring can split a grapheme even when it is valid UTF-8.
+            // Preserve its ordinal without trying to reveal an invalid range.
+            self.doc.validate(range.start).ok()?;
+            self.doc.validate(range.end).ok()?;
+            if !recover_moved {
+                return (index == occurrence).then_some(range);
+            }
+            let highlighted = self
+                .text_ranges(range)
+                .into_iter()
+                .all(|(block, lo, hi)| {
+                    lo == hi || self.doc.inline(block).is_some_and(|inline| {
+                        inline.pieces()
+                            .filter(|(piece, _, _)| piece.start < hi && lo < piece.end)
+                            .all(|(_, marks, _)| marks.highlight.is_some())
+                    })
+                });
+            if index == occurrence {
+                ordinal = Some(range);
+                if highlighted || ambiguous_marks {
+                    return ordinal;
+                }
+            }
+            if highlighted && marked != Some(range) {
+                ambiguous_marks = marked.replace(range).is_some();
+                if ambiguous_marks && ordinal.is_some() {
+                    return ordinal;
+                }
+            }
+            None
+        };
+        // Multiline saved excerpts use Markdown block boundaries. A literal
+        // multiline quote (for example inside code) can still match one leaf.
+        let mut saw_block_match = false;
+        let found = if quote.contains('\n') {
+            self.find_block_quote_match(quote, |index, range| {
+                saw_block_match = true;
+                consider(index, range)
+            })
+        } else {
+            None
+        };
+        let found = if !saw_block_match {
+            self.find_quote_match(quote, consider)
+        } else {
+            found
+        };
+        let ResolvedSelection { start: anchor, end: head } =
+            found.or(marked.filter(|_| !ambiguous_marks)).or(ordinal)?;
+        Some(BlockSelection::Text { anchor, head })
+    }
+
+    /// Visit overlapping matches in leaf order, mapping expanded atom text
+    /// back to selectable offsets. Legacy quotes with placeholders use raw text.
+    fn find_quote_match<T>(
+        &self,
+        quote: &str,
+        mut find: impl FnMut(usize, ResolvedSelection) -> Option<T>,
+    ) -> Option<T> {
+        let step = quote.chars().next()?.len_utf8();
+        let legacy_raw = quote.contains(super::inline::ATOM_CHAR);
+        let mut index = 0;
+        for &block in self.doc.leaves() {
+            let expanded = self
+                .doc
+                .inline(block)
+                .filter(|inline| !legacy_raw && inline.text().contains(super::inline::ATOM_CHAR))
+                .map(Self::expand_inline_plain);
+            let Some(text) = expanded
+                .as_ref()
+                .map(|(text, _, _)| text.as_str())
+                .or_else(|| self.doc.leaf_text(block))
+            else {
+                continue;
+            };
+            let mut from = 0;
+            while let Some(relative) = text[from..].find(quote) {
+                let start = from + relative;
+                let end = start + quote.len();
+                let range = match &expanded {
+                    Some((_, starts, ends)) => starts[start]..ends[end],
+                    None => start..end,
+                };
+                if let Some(result) = find(
+                    index,
+                    ResolvedSelection {
+                        start: BlockPosition::new(block, range.start),
+                        end: BlockPosition::new(block, range.end),
+                    },
+                ) {
+                    return Some(result);
+                }
+                index += 1;
+                from = start + step;
+            }
+        }
+        None
+    }
+
+    /// Match the Markdown excerpt stored by cross-block annotations. The first
+    /// and last leaves may be partial; every intervening leaf must match whole.
+    fn find_block_quote_match<T>(
+        &self,
+        quote: &str,
+        mut find: impl FnMut(usize, ResolvedSelection) -> Option<T>,
+    ) -> Option<T> {
+        let doc = &self.doc;
+        let (excerpt, _) = super::import::parse_document(quote, doc.extensions.clone()).ok()?;
+        let [first, ..] = excerpt.leaves() else {
+            return None;
+        };
+        // A body-only excerpt keeps the fold marker, so parsing gives it an
+        // empty title. Match the selected body in the same kind of fold.
+        let body_fold = match excerpt.index_in_parent(*first) {
+            Some((parent, 0)) if excerpt.leaf_text(*first) == Some("") => {
+                match excerpt.kind(parent) {
+                    Some(BlockKindData::Fold { syntax, .. }) => Some(syntax),
+                    _ => None,
+                }
+            }
+            _ => None,
+        };
+        let leaves = &excerpt.leaves()[usize::from(body_fold.is_some())..];
+        if leaves.len() < 2 {
+            return None;
+        }
+        let parts = leaves
+            .iter()
+            .map(|&block| {
+                let text = excerpt.leaf_text(block).unwrap_or_default();
+                if text.contains(super::inline::ATOM_CHAR)
+                    && let Some(inline) = excerpt.inline(block)
+                {
+                    Cow::Owned(Self::expand_inline_plain(inline).0)
+                } else {
+                    Cow::Borrowed(text)
+                }
+            })
+            .collect::<Vec<_>>();
+        let last = parts.len() - 1;
+        let mut index = 0;
+        for blocks in doc.leaves().windows(parts.len()) {
+            let mut start = BlockPosition::new(blocks[0], 0);
+            let mut end = BlockPosition::new(blocks[last], 0);
+            let matches = blocks.iter().zip(&parts).enumerate().all(
+                |(i, (&block, part))| {
+                    let raw = doc.leaf_text(block).unwrap_or_default();
+                    let expanded = doc
+                        .inline(block)
+                        .filter(|_| raw.contains(super::inline::ATOM_CHAR))
+                        .map(Self::expand_inline_plain);
+                    let text = expanded.as_ref().map_or(raw, |(text, _, _)| text.as_str());
+                    let part = part.as_ref();
+                    if i == 0 {
+                        let Some(prefix) = text.strip_suffix(part) else {
+                            return false;
+                        };
+                        start.offset = expanded
+                            .as_ref()
+                            .map_or(prefix.len(), |(_, starts, _)| starts[prefix.len()]);
+                        true
+                    } else if i == last {
+                        if !text.starts_with(part) {
+                            return false;
+                        }
+                        end.offset = expanded
+                            .as_ref()
+                            .map_or(part.len(), |(_, _, ends)| ends[part.len()]);
+                        true
+                    } else {
+                        text == part
+                    }
+                },
+            );
+            if matches && body_fold.is_none_or(|syntax| {
+                std::iter::successors(doc.parent(blocks[0]), |&block| doc.parent(block)).any(
+                    |block| matches!(doc.kind(block), Some(BlockKindData::Fold { syntax: candidate, .. }) if candidate == syntax),
+                )
+            }) {
+                if let Some(result) = find(index, ResolvedSelection { start, end }) {
+                    return Some(result);
+                }
+                index += 1;
+            }
+        }
+        None
+    }
+
+}
+
+impl BlockEditorState {
+    /// Case-insensitively selects and reveals the wrapped `index`-th match of `query`,
+    /// returning `(1_based_index, total_matches)` or `(0, 0)` when no matches exist.
+    fn scan_leaf_matches(
+        text: &str,
+        query: &str,
+        case_sensitive: bool,
+        whole_word: bool,
+    ) -> Vec<(usize, usize)> {
+        let is_word_char = |ch: char| ch.is_alphanumeric() || ch == '_';
+        let query_chars: Vec<char> = if case_sensitive {
+            Vec::new()
+        } else {
+            query.chars().flat_map(char::to_lowercase).collect()
+        };
+        let mut matches = Vec::new();
+        for (start, _) in text.char_indices() {
+            let matched_end = if case_sensitive {
+                text[start..].starts_with(query).then_some(start + query.len())
+            } else {
+                let mut qi = 0usize;
+                let mut end = start;
+                let mut matched = true;
+                for (offset, ch) in text[start..].char_indices() {
+                    for lc in ch.to_lowercase() {
+                        if qi < query_chars.len() && lc == query_chars[qi] {
+                            qi += 1;
+                        } else {
+                            matched = false;
+                            break;
+                        }
+                    }
+                    end = start + offset + ch.len_utf8();
+                    if !matched || qi == query_chars.len() {
+                        break;
+                    }
+                }
+                (matched && qi == query_chars.len()).then_some(end)
+            };
+            let Some(end) = matched_end else {
+                continue;
+            };
+            if whole_word {
+                let prev_word = text[..start].chars().next_back().is_some_and(is_word_char);
+                let next_word = text[end..].chars().next().is_some_and(is_word_char);
+                if prev_word || next_word {
+                    continue;
+                }
+            }
+            matches.push((start, end));
+        }
+        matches
+    }
+
+    fn collect_search_matches(
+        &self,
+        query: &str,
+        case_sensitive: bool,
+        whole_word: bool,
+    ) -> Vec<(BlockId, usize, usize)> {
+        if query.is_empty() {
+            return Vec::new();
+        }
+        let revision = self.model.revision();
+        let structure_revision = self.model.structure_revision();
+        let mut cache = self.search_cache.borrow_mut();
+        let reusable = cache.as_ref().is_some_and(|cached| {
+            cached.query == query
+                && cached.case_sensitive == case_sensitive
+                && cached.whole_word == whole_word
+        });
+        if !reusable {
+            cache.take();
+        } else {
+            let cached = cache.as_mut().expect("search cache exists");
+            if cached.revision != revision {
+                if cached.structure_revision == structure_revision
+                    && let Some(changed) = self.model.doc.edited_leaves_since(cached.revision)
+                {
+                    let changed: Vec<_> = changed.collect();
+                    for id in changed {
+                        let next = self
+                            .model
+                            .doc
+                            .leaf_text(id)
+                            .map(|text| Self::scan_leaf_matches(text, query, case_sensitive, whole_word))
+                            .unwrap_or_default();
+                        cached.matches.insert(id, next);
+                    }
+                    cached.revision = revision;
+                } else {
+                    cache.take();
+                }
+            }
+        }
+        if cache.is_none() {
+            let order: Vec<_> = self.model.document().leaves().map(|leaf| leaf.id()).collect();
+            let matches = order
+                .iter()
+                .filter_map(|&id| {
+                    self.model
+                        .doc
+                        .leaf_text(id)
+                        .map(|text| (id, Self::scan_leaf_matches(text, query, case_sensitive, whole_word)))
+                })
+                .collect();
+            *cache = Some(SearchCache {
+                query: query.to_owned(),
+                case_sensitive,
+                whole_word,
+                revision,
+                structure_revision,
+                order,
+                matches,
+            });
+        }
+        let cached = cache.as_ref().expect("search cache initialized");
+        cached
+            .order
+            .iter()
+            .flat_map(|id| {
+                cached
+                    .matches
+                    .get(id)
+                    .into_iter()
+                    .flatten()
+                    .map(move |&(start, end)| (*id, start, end))
+            })
+            .collect()
+    }
+
+    pub fn search_occurrence(
+        &mut self,
+        query: &str,
+        index: isize,
+        cx: &mut Context<Self>,
+    ) -> (usize, usize) {
+        self.search_occurrence_with(query, index, false, false, cx)
+    }
+
+    pub fn search_occurrence_with(
+        &mut self,
+        query: &str,
+        index: isize,
+        case_sensitive: bool,
+        whole_word: bool,
+        cx: &mut Context<Self>,
+    ) -> (usize, usize) {
+        let matches = self.collect_search_matches(query, case_sensitive, whole_word);
+        let total = matches.len();
+        if total == 0 {
+            return (0, 0);
+        }
+        let chosen = index.rem_euclid(total as isize) as usize;
+        let (block, start, end) = matches[chosen];
+        let _ = self.model.set_selection(BlockSelection::Text {
+            anchor: BlockPosition::new(block, start),
+            head: BlockPosition::new(block, end),
+        });
+        self.selection_changed(cx);
+        self.reveal_caret(cx);
+        (chosen + 1, total)
+    }
+
+    pub fn replace_search_occurrence(
+        &mut self,
+        query: &str,
+        replacement: &str,
+        index: isize,
+        case_sensitive: bool,
+        whole_word: bool,
+        cx: &mut Context<Self>,
+    ) -> (usize, usize) {
+        if self.readonly {
+            return (0, 0);
+        }
+        let matches = self.collect_search_matches(query, case_sensitive, whole_word);
+        if matches.is_empty() {
+            return (0, 0);
+        }
+        let chosen = index.rem_euclid(matches.len() as isize) as usize;
+        let (block, start, end) = matches[chosen];
+        self.edit(
+            EditOrigin::Api,
+            |model| {
+                model.set_selection(BlockSelection::Text {
+                    anchor: BlockPosition::new(block, start),
+                    head: BlockPosition::new(block, end),
+                })?;
+                model.insert_text(replacement, EditOrigin::Api)
+            },
+            cx,
+        );
+        self.search_occurrence_with(query, chosen as isize, case_sensitive, whole_word, cx)
+    }
+
+    pub fn replace_all_search_occurrences(
+        &mut self,
+        query: &str,
+        replacement: &str,
+        case_sensitive: bool,
+        whole_word: bool,
+        cx: &mut Context<Self>,
+    ) -> usize {
+        if self.readonly {
+            return 0;
+        }
+        let matches = self.collect_search_matches(query, case_sensitive, whole_word);
+        let count = matches.len();
+        if count == 0 {
+            return 0;
+        }
+        // Reverse order keeps earlier byte offsets valid within each leaf block.
+        self.edit(
+            EditOrigin::Api,
+            |model| {
+                model.history.begin_transaction();
+                let mut result: Result<(), CommandError> = Ok(());
+                for (block, start, end) in matches.into_iter().rev() {
+                    if let Err(err) = model
+                        .set_selection(BlockSelection::Text {
+                            anchor: BlockPosition::new(block, start),
+                            head: BlockPosition::new(block, end),
+                        })
+                        .map_err(CommandError::from)
+                        .and_then(|_| model.insert_text(replacement, EditOrigin::Api))
+                    {
+                        result = Err(err);
+                        break;
+                    }
+                }
+                model.history.commit_transaction();
+                result
+            },
+            cx,
+        );
+        count
+    }
+}
