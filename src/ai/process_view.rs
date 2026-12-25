@@ -107,9 +107,9 @@ pub(super) fn process_group_title(steps: &[ProcessStep<'_>], is_running: bool) -
         match step {
             ProcessStep::Thinking { .. } => has_thinking = true,
             ProcessStep::Tool { block, .. } => match block.name.as_str() {
-                "edit" | "write" => has_edit = true,
+                "edit" | "write" | "apply_edits" => has_edit = true,
                 "bash" | "powershell" | "run_python" => has_cmd = true,
-                "read" | "grep" | "find" | "ls" => has_read = true,
+                "read" | "grep" | "find" | "ls" | "batch_search" | "quick_outline" | "read_slices" => has_read = true,
                 _ => has_other = true,
             },
         }
@@ -158,13 +158,13 @@ pub(super) fn process_group_title(steps: &[ProcessStep<'_>], is_running: bool) -
 pub(super) fn process_group_icon(steps: &[ProcessStep<'_>]) -> IconName {
     let has_edit = steps
         .iter()
-        .any(|s| matches!(s, ProcessStep::Tool { block, .. } if block.name == "edit" || block.name == "write"));
+        .any(|s| matches!(s, ProcessStep::Tool { block, .. } if matches!(block.name.as_str(), "edit" | "write" | "apply_edits")));
     let has_cmd = steps
         .iter()
         .any(|s| matches!(s, ProcessStep::Tool { block, .. } if matches!(block.name.as_str(), "bash" | "powershell" | "run_python")));
     let has_read = steps
         .iter()
-        .any(|s| matches!(s, ProcessStep::Tool { block, .. } if matches!(block.name.as_str(), "read" | "grep" | "find" | "ls")));
+        .any(|s| matches!(s, ProcessStep::Tool { block, .. } if matches!(block.name.as_str(), "read" | "grep" | "find" | "ls" | "batch_search" | "quick_outline" | "read_slices")));
     let has_tool = steps
         .iter()
         .any(|s| matches!(s, ProcessStep::Tool { .. }));

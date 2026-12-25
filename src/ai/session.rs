@@ -518,9 +518,9 @@ impl Session {
             {
                 let text = extract_text_content(msg.get("content"));
                 let is_err = msg.get("isError").and_then(|v| v.as_bool()).unwrap_or(false);
-                let patch = msg.pointer("/details/patch").and_then(Value::as_str);
-                let approval = msg.get("details").and_then(TagApproval::from_result);
-                pending_tool_results.insert(id.to_owned(), (text, is_err, patch, approval));
+                let details = msg.get("details");
+                let approval = details.and_then(TagApproval::from_result);
+                pending_tool_results.insert(id.to_owned(), (text, is_err, details, approval));
             }
         }
 
@@ -599,10 +599,10 @@ impl Session {
                                         .cloned()
                                         .unwrap_or(Value::Null);
                                     let done = !snapshot.is_streaming || pending_tool_results.contains_key(&id);
-                                    let (output, is_error, patch, approval) = pending_tool_results
+                                    let (output, is_error, details, approval) = pending_tool_results
                                         .remove(&id)
                                         .unwrap_or_default();
-                                    let diffs = build_diffs_for_tool(&name, &args, None, patch);
+                                    let diffs = build_diffs_for_tool(&name, &args, None, details);
                                     let summary = summarize_tool_call(&name, &args, &diffs);
                                     parts.push(AssistantPart::Tool(ToolBlock {
                                         id,
@@ -901,21 +901,25 @@ impl Session {
                         block.args = write_args;
                         block.diffs = diffs;
                     }
+                    let result_details = ev.pointer("/result/details");
                     if name == "edit" && !is_err
-                        && let Some(patch) = ev.pointer("/result/details/patch").and_then(Value::as_str)
+                        && result_details.and_then(|d| d.get("patch")).and_then(Value::as_str).is_some()
                     {
-                        block.diffs = build_diffs_for_tool(&name, &block.args, None, Some(patch));
+                        block.diffs = build_diffs_for_tool(&name, &block.args, None, result_details);
+                    } else if name == "apply_edits" {
+                        // Partial bestEffort runs still report details.files for committed files.
+                        if result_details
+                            .and_then(|d| d.get("files"))
+                            .and_then(Value::as_array)
+                            .is_some_and(|files| !files.is_empty())
+                        {
+                            block.diffs = build_diffs_for_tool(&name, &block.args, None, result_details);
+                        } else if is_err || block.args.get("dryRun").and_then(Value::as_bool).unwrap_or(false) {
+                            block.diffs.clear();
+                        }
                     }
-                    if let Some(first_diff) = block.diffs.first() {
-                        let name_only = Path::new(&first_diff.path)
-                            .file_name()
-                            .map(|n| n.to_string_lossy().into_owned())
-                            .unwrap_or_else(|| first_diff.path.clone());
-                        block.summary = crate::i18n::ai::edited_diff(
-                            &name_only,
-                            first_diff.added,
-                            first_diff.removed,
-                        );
+                    if !block.diffs.is_empty() || name == "apply_edits" {
+                        block.summary = summarize_tool_call(&block.name, &block.args, &block.diffs);
                     }
                 }
                 self.scroll_to_bottom();
@@ -1031,7 +1035,7 @@ impl Session {
                         .unwrap_or("tool")
                         .to_owned();
                     let args = tc.get("arguments").cloned().unwrap_or(Value::Null);
-                    let diffs = if ty == "toolcall_end" && name == "edit" {
+                    let diffs = if ty == "toolcall_end" && matches!(name.as_str(), "edit" | "apply_edits") {
                         build_diffs_for_tool(&name, &args, None, None)
                     } else {
                         Vec::new()
@@ -1082,7 +1086,7 @@ impl Session {
     }
 
     fn ensure_tool_block(&mut self, call_id: &str, name: &str, args: &Value) {
-        let diffs = if name == "edit" {
+        let diffs = if matches!(name, "edit" | "apply_edits") {
             build_diffs_for_tool(name, args, None, None)
         } else {
             Vec::new()

@@ -109,6 +109,12 @@ pub fn edited_diff(path: &str, added: usize, removed: usize) -> String {
         Locale::En => format!("Edited {path} +{added} -{removed}"),
     }
 }
+pub fn edited_files_diff(count: usize, added: usize, removed: usize) -> String {
+    match locale() {
+        Locale::ZhCn => format!("已编辑 {count} 个文件 +{added} -{removed}"),
+        Locale::En => format!("Edited {count} files +{added} -{removed}"),
+    }
+}
 pub fn send_failed(err: &dyn std::fmt::Display) -> String {
     match locale() {
         Locale::ZhCn => format!("发送失败：{err}"),
@@ -147,9 +153,15 @@ pub fn thought_for(duration: &str) -> String {
 }
 pub fn tool_status_label(name: &str, finished: bool, failed: bool) -> String {
     match (locale(), name, finished, failed) {
-        (Locale::ZhCn, "edit" | "write", _, true) => "编辑文件失败".into(),
-        (Locale::ZhCn, "edit" | "write", true, false) => "编辑了文件".into(),
-        (Locale::ZhCn, "edit" | "write", false, false) => "正在编辑文件".into(),
+        (Locale::ZhCn, "edit" | "write" | "apply_edits", _, true) => "编辑文件失败".into(),
+        (Locale::ZhCn, "edit" | "write" | "apply_edits", true, false) => "编辑了文件".into(),
+        (Locale::ZhCn, "edit" | "write" | "apply_edits", false, false) => "正在编辑文件".into(),
+        (Locale::ZhCn, "batch_search", _, true) => "批量检索失败".into(),
+        (Locale::ZhCn, "batch_search", true, false) => "完成了批量检索".into(),
+        (Locale::ZhCn, "batch_search", false, false) => "正在批量检索".into(),
+        (Locale::ZhCn, "quick_outline" | "read_slices", _, true) => "读取文件结构失败".into(),
+        (Locale::ZhCn, "quick_outline" | "read_slices", true, false) => "读取了文件结构".into(),
+        (Locale::ZhCn, "quick_outline" | "read_slices", false, false) => "正在读取文件结构".into(),
         (Locale::ZhCn, "run_python", _, true) => "Python 脚本执行失败".into(),
         (Locale::ZhCn, "run_python", true, false) => "运行了 Python 脚本".into(),
         (Locale::ZhCn, "run_python", false, false) => "正在运行 Python 脚本".into(),
@@ -160,9 +172,15 @@ pub fn tool_status_label(name: &str, finished: bool, failed: bool) -> String {
         (Locale::ZhCn, _, true, false) => format!("已执行 {name}"),
         (Locale::ZhCn, _, false, false) => format!("正在执行 {name}"),
 
-        (Locale::En, "edit" | "write", _, true) => "Failed to edit file".into(),
-        (Locale::En, "edit" | "write", true, false) => "Edited file".into(),
-        (Locale::En, "edit" | "write", false, false) => "Editing file".into(),
+        (Locale::En, "edit" | "write" | "apply_edits", _, true) => "Failed to edit file".into(),
+        (Locale::En, "edit" | "write" | "apply_edits", true, false) => "Edited file".into(),
+        (Locale::En, "edit" | "write" | "apply_edits", false, false) => "Editing file".into(),
+        (Locale::En, "batch_search", _, true) => "Batch search failed".into(),
+        (Locale::En, "batch_search", true, false) => "Completed batch search".into(),
+        (Locale::En, "batch_search", false, false) => "Running batch search".into(),
+        (Locale::En, "quick_outline" | "read_slices", _, true) => "Failed to read structure".into(),
+        (Locale::En, "quick_outline" | "read_slices", true, false) => "Read file structure".into(),
+        (Locale::En, "quick_outline" | "read_slices", false, false) => "Reading file structure".into(),
         (Locale::En, "run_python", _, true) => "Python script failed".into(),
         (Locale::En, "run_python", true, false) => "Ran Python script".into(),
         (Locale::En, "run_python", false, false) => "Running Python script".into(),
@@ -248,6 +266,30 @@ pub fn image_label(id: u64) -> String {
 pub const TOOL_TAGS_LIST: BiText = BiText::new("查看 Folio 标签", "List Folio tags");
 pub const TOOL_FILES_QUERY: BiText = BiText::new("查找 Folio 文件及标签", "Query Folio files & tags");
 pub const TOOL_RUN_PYTHON: BiText = BiText::new("运行 Python 脚本", "Run Python script");
+pub fn tool_batch_search(count: usize) -> String {
+    match locale() {
+        Locale::ZhCn => format!("批量检索 ({count} 项)"),
+        Locale::En => format!("Batch search ({count})"),
+    }
+}
+pub fn tool_quick_outline(count: usize) -> String {
+    match locale() {
+        Locale::ZhCn => format!("提取大纲 ({count} 个文件)"),
+        Locale::En => format!("Outline ({count} files)"),
+    }
+}
+pub fn tool_read_slices(outlines: usize, slices: usize) -> String {
+    match locale() {
+        Locale::ZhCn => format!("批量读取 ({outlines} 大纲, {slices} 切片)"),
+        Locale::En => format!("Read slices ({outlines} outlines, {slices} ranges)"),
+    }
+}
+pub fn tool_apply_edits(count: usize) -> String {
+    match locale() {
+        Locale::ZhCn => format!("批量编辑 ({count} 个文件)"),
+        Locale::En => format!("Batch edit ({count} files)"),
+    }
+}
 pub fn tool_edit_folder_tags(folder: &str) -> String {
     match locale() {
         Locale::ZhCn => format!("编辑目录「{folder}」下的文件标签"),

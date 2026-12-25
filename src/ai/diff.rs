@@ -16,6 +16,7 @@ pub struct FileDiff {
     pub path: String,
     pub added: usize,
     pub removed: usize,
+    pub created: bool,
     pub lines: Vec<DiffLine>,
     pub patch: Option<EditPatch>,
 }
@@ -80,6 +81,7 @@ impl FileDiff {
             path,
             added: file.additions(),
             removed: file.deletions(),
+            created: false,
             lines: Vec::new(),
             patch: Some(EditPatch {
                 file,
