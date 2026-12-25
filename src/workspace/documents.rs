@@ -303,6 +303,14 @@ impl Documents {
         &self.tabs
     }
 
+    pub(super) fn other_tabs(&self, keep: &str) -> Vec<String> {
+        self.tabs
+            .iter()
+            .filter(|tab| tab.as_str() != keep)
+            .cloned()
+            .collect()
+    }
+
     pub(super) fn recent_tabs(&self, limit: usize) -> Vec<String> {
         let recent: BTreeSet<_> = self.recent_tabs.iter().take(limit).collect();
         let visible: Vec<_> = self
@@ -1073,17 +1081,26 @@ impl Workspace {
         }
     }
 
+    pub(super) fn can_save_tab(&self, path: &str) -> bool {
+        self.documents.open.contains_key(path)
+            || self.documents.drawio_panes.contains_key(&PaneKey::tab(path))
+    }
+
+    pub(super) fn save_tab(&mut self, path: &str, cx: &mut Context<Self>) {
+        if self.documents.open.contains_key(path) {
+            if let Err(error) = self.save_file(path, false, cx) {
+                self.report(error, cx);
+            }
+        } else if let Some(pane) = self.documents.drawio_panes.get(&PaneKey::tab(path)).cloned() {
+            pane.update(cx, |pane, cx| pane.save(cx));
+        }
+    }
+
     pub(super) fn save_active(&mut self, _: &Save, _: &mut Window, cx: &mut Context<Self>) {
         let path = self.documents.focused_reading_document()
             .map(str::to_owned)
             .unwrap_or_else(|| self.documents.active.clone());
-        if self.documents.open.contains_key(&path) {
-            if let Err(error) = self.save_file(&path, false, cx) {
-                self.report(error, cx);
-            }
-        } else if let Some(pane) = self.documents.drawio_panes.get(&PaneKey::tab(&path)).cloned() {
-            pane.update(cx, |pane, cx| pane.save(cx));
-        }
+        self.save_tab(&path, cx);
     }
     pub(super) fn save_all(&mut self, cx: &mut Context<Self>) -> bool {
         match self.save_document_batch(save_batch::Policy::InOrder, cx) {
@@ -1219,6 +1236,69 @@ impl Workspace {
         self.close_document_pane(path, PaneRole::Tab, window, cx);
     }
 
+    pub(super) fn close_other_tabs(&mut self, keep_path: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let mut pending = self.documents.other_tabs(keep_path);
+        if pending.is_empty() {
+            return;
+        }
+        self.tree.cancel_pending_selection(cx);
+        pending.reverse();
+        self.close_tab_queue_reversed(pending, window, cx);
+    }
+
+    pub(super) fn close_all_tabs(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let mut pending = self.documents.tabs.clone();
+        if pending.is_empty() {
+            return;
+        }
+        self.tree.cancel_pending_selection(cx);
+        pending.reverse();
+        self.close_tab_queue_reversed(pending, window, cx);
+    }
+
+    fn close_tab_queue_reversed(
+        &mut self,
+        mut pending: Vec<String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        while let Some(path) = pending.pop() {
+            if !self.documents.tabs.iter().any(|tab| tab == &path) {
+                continue;
+            }
+            let has_other_pane = self.documents.reading_panes.iter().any(|pane| pane == &path);
+            if !has_other_pane
+                && (self.documents.open
+                    .get(&path)
+                    .is_some_and(|document| document.buffer.is_dirty())
+                    || self.dialogs.has_response(Dialog::CloseTab))
+            {
+                let mut resume = pending.clone();
+                resume.push(path.clone());
+                match self.ask(
+                    Dialog::CloseTab,
+                    crate::i18n::workspace::dialog_close_unsaved_title(&path),
+                    String::new(),
+                    DialogButtons::SaveDiscardCancel,
+                    cx,
+                    move |app, window, cx| app.close_tab_queue_reversed(resume, window, cx),
+                ) {
+                    Some(rfd::MessageDialogResult::Yes) => match self.save_file(&path, false, cx) {
+                        Ok(true) => {}
+                        Ok(false) => return,
+                        Err(error) => {
+                            self.report(error, cx);
+                            return;
+                        }
+                    },
+                    Some(rfd::MessageDialogResult::No) => {}
+                    _ => return,
+                }
+            }
+            self.finalize_close_document_pane(&path, PaneRole::Tab, has_other_pane, window, cx);
+        }
+    }
+
     fn close_document_pane(
         &mut self,
         path: &str,
@@ -1259,6 +1339,17 @@ impl Workspace {
                 _ => return,
             }
         }
+        self.finalize_close_document_pane(path, role, has_other_pane, window, cx);
+    }
+
+    fn finalize_close_document_pane(
+        &mut self,
+        path: &str,
+        role: PaneRole,
+        has_other_pane: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         match role {
             PaneRole::Tab => {
                 self.documents.tabs.retain(|tab| tab != path);
@@ -1549,5 +1640,12 @@ mod tab_reorder_tests {
         assert!(!docs.reorder_visible_tab("b.md", &visible, 1));
         assert!(!docs.reorder_visible_tab("b.md", &visible, 2));
         assert_eq!(docs.tabs, vec!["a.md", "b.md", "c.md"]);
+    }
+
+    #[test]
+    fn other_tabs_excludes_only_kept_tab_in_order() {
+        let docs = docs_with(&["a.md", "b.md", "c.md"], &["a.md", "b.md", "c.md"]);
+        assert_eq!(docs.other_tabs("b.md"), vec!["a.md", "c.md"]);
+        assert!(docs_with(&["a.md"], &["a.md"]).other_tabs("a.md").is_empty());
     }
 }

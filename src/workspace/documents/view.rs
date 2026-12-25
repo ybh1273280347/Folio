@@ -31,6 +31,200 @@ fn tab_title(path: &str) -> String {
         .unwrap_or_else(|| path.to_owned())
 }
 
+fn populate_tab_context_menu(
+    menu: crate::ui::FolioMenu,
+    app: Entity<Workspace>,
+    path: String,
+    close_more_popover: bool,
+    cx: &App,
+) -> crate::ui::FolioMenu {
+    let (has_other_tabs, can_save, is_project_file, build_running, full_path) = {
+        let ws = app.read(cx);
+        (
+            ws.documents.tabs().len() > 1,
+            ws.can_save_tab(&path),
+            ws.projects.directory().is_some(),
+            ws.build.is_running(),
+            ws.document_path(&path),
+        )
+    };
+    let reveal_path: std::path::PathBuf = full_path.components().collect();
+    let full_path_str = full_path.to_string_lossy().into_owned();
+    let file_name = tab_title(&path);
+    let can_split = files::is_relevant(&full_path);
+    let split_file = files::ProjectFile {
+        kind: files::FileKind::for_open_path(&full_path),
+        path: path.clone(),
+    };
+
+    let close_app = app.clone();
+    let close_path = path.clone();
+    let close_other_app = app.clone();
+    let close_other_path = path.clone();
+    let close_all_app = app.clone();
+    let save_app = app.clone();
+    let save_path = path.clone();
+    let rename_app = app.clone();
+    let rename_path = path.clone();
+    let rename_name = file_name.clone();
+    let split_app = app.clone();
+    let copy_rel_app = app.clone();
+    let copy_rel_path = path.clone();
+    let copy_full_app = app.clone();
+    let copy_name_app = app.clone();
+    let copy_name = file_name.clone();
+    let reveal_fm_app = app.clone();
+    let reveal_tree_app = app.clone();
+    let reveal_tree_path = path.clone();
+    let delete_app = app.clone();
+    let delete_path = path.clone();
+
+    menu.min_w(px(196.))
+        .item(
+            FolioMenuItem::new(crate::i18n::workspace::MENU_CLOSE_TAB.get())
+                .icon(IconName::Close)
+                .on_click(move |_, window, cx| {
+                    close_app.update(cx, |app, cx| {
+                        if close_more_popover {
+                            app.close_tab_more(cx);
+                        }
+                        app.close_tab(&close_path, window, cx);
+                    });
+                }),
+        )
+        .item(
+            FolioMenuItem::new(crate::i18n::workspace::MENU_CLOSE_OTHER_TABS.get())
+                .disabled(!has_other_tabs)
+                .on_click(move |_, window, cx| {
+                    close_other_app.update(cx, |app, cx| {
+                        if close_more_popover {
+                            app.close_tab_more(cx);
+                        }
+                        app.close_other_tabs(&close_other_path, window, cx);
+                    });
+                }),
+        )
+        .item(
+            FolioMenuItem::new(crate::i18n::workspace::MENU_CLOSE_ALL_TABS.get())
+                .on_click(move |_, window, cx| {
+                    close_all_app.update(cx, |app, cx| {
+                        if close_more_popover {
+                            app.close_tab_more(cx);
+                        }
+                        app.close_all_tabs(window, cx);
+                    });
+                }),
+        )
+        .separator()
+        .item(
+            FolioMenuItem::new(crate::i18n::workspace::MENU_SAVE.get())
+                .shortcut("Ctrl+S")
+                .disabled(!can_save)
+                .on_click(move |_, _, cx| {
+                    save_app.update(cx, |app, cx| {
+                        if close_more_popover {
+                            app.close_tab_more(cx);
+                        }
+                        app.save_tab(&save_path, cx);
+                    });
+                }),
+        )
+        .item(
+            FolioMenuItem::new(crate::i18n::workspace::MENU_RENAME.get())
+                .icon(IconName::PencilLine)
+                .on_click(move |_, window, cx| {
+                    rename_app.update(cx, |app, cx| {
+                        if close_more_popover {
+                            app.close_tab_more(cx);
+                        }
+                        app.start_rename_file(rename_path.clone(), &rename_name, window, cx);
+                    });
+                }),
+        )
+        .separator()
+        .item(
+            FolioMenuItem::new(crate::i18n::workspace::MENU_OPEN_IN_SPLIT.get())
+                .icon(IconName::Columns2)
+                .disabled(!can_split)
+                .on_click(move |_, window, cx| {
+                    split_app.update(cx, |app, cx| {
+                        if close_more_popover {
+                            app.close_tab_more(cx);
+                        }
+                        app.open_reading_pane(&split_file, window, cx);
+                    });
+                }),
+        )
+        .separator()
+        .item(
+            FolioMenuItem::new(crate::i18n::workspace::MENU_COPY_FULL_PATH.get())
+                .icon(IconName::Copy)
+                .on_click(move |_, _, cx| {
+                    if close_more_popover {
+                        copy_full_app.update(cx, |app, cx| app.close_tab_more(cx));
+                    }
+                    cx.write_to_clipboard(ClipboardItem::new_string(full_path_str.clone()));
+                }),
+        )
+        .item(
+            FolioMenuItem::new(crate::i18n::workspace::MENU_COPY_RELATIVE_PATH.get())
+                .disabled(!is_project_file)
+                .on_click(move |_, _, cx| {
+                    if close_more_popover {
+                        copy_rel_app.update(cx, |app, cx| app.close_tab_more(cx));
+                    }
+                    cx.write_to_clipboard(ClipboardItem::new_string(copy_rel_path.clone()));
+                }),
+        )
+        .item(
+            FolioMenuItem::new(crate::i18n::workspace::MENU_COPY_FILE_NAME.get())
+                .on_click(move |_, _, cx| {
+                    if close_more_popover {
+                        copy_name_app.update(cx, |app, cx| app.close_tab_more(cx));
+                    }
+                    cx.write_to_clipboard(ClipboardItem::new_string(copy_name.clone()));
+                }),
+        )
+        .item(
+            FolioMenuItem::new(crate::i18n::workspace::MENU_REVEAL_IN_FILE_MANAGER.get())
+                .icon(IconName::FolderOpen)
+                .on_click(move |_, _, cx| {
+                    if close_more_popover {
+                        reveal_fm_app.update(cx, |app, cx| app.close_tab_more(cx));
+                    }
+                    cx.reveal_path(&reveal_path);
+                }),
+        )
+        .item(
+            FolioMenuItem::new(crate::i18n::workspace::MENU_REVEAL_IN_FILE_TREE.get())
+                .icon(IconName::ListTree)
+                .disabled(!is_project_file)
+                .on_click(move |_, _, cx| {
+                    reveal_tree_app.update(cx, |app, cx| {
+                        if close_more_popover {
+                            app.close_tab_more(cx);
+                        }
+                        app.reveal_file_in_tree(&reveal_tree_path, cx);
+                    });
+                }),
+        )
+        .separator()
+        .item(
+            FolioMenuItem::new(crate::i18n::workspace::MENU_DELETE.get())
+                .icon(IconName::Trash)
+                .danger()
+                .disabled(!is_project_file || build_running)
+                .on_click(move |_, window, cx| {
+                    delete_app.update(cx, |app, cx| {
+                        if close_more_popover {
+                            app.close_tab_more(cx);
+                        }
+                        app.delete_file(&delete_path, window, cx);
+                    });
+                }),
+        )
+}
+
 fn tab_anchor_marker(
     anchors: Rc<RefCell<HashMap<String, Bounds<Pixels>>>>,
     path: String,
@@ -855,6 +1049,8 @@ impl Workspace {
                     let close_path = path.clone();
                     let tooltip_path = path.clone();
                     let drag_path = path.clone();
+                    let menu_path = path.clone();
+                    let menu_app = cx.entity();
                     let drag_visible_tabs = visible_tabs.clone();
                     let is_drag_source = drag_source_path.as_deref() == Some(path.as_str());
                     let settle_remaining = settling_path_and_rem
@@ -915,6 +1111,9 @@ impl Workspace {
                         }
                         app.activate_tab(&switch_path, window, cx);
                     }))
+                    .folio_context_menu(move |menu, _, cx| {
+                        populate_tab_context_menu(menu, menu_app.clone(), menu_path.clone(), false, cx)
+                    })
                     .child(
                         div()
                             .flex_shrink_0()
@@ -1472,6 +1671,8 @@ impl Workspace {
                 .map(|name| name.to_string_lossy().into_owned())
                 .unwrap_or_else(|| path.clone());
             let switch_path = path.clone();
+            let menu_path = path.clone();
+            let menu_app = cx.entity();
             let current = active == *path;
             div()
                 .id(SharedString::from(format!("editor-tabs-more-{path}")))
@@ -1491,6 +1692,9 @@ impl Workspace {
                     app.close_tab_more(cx);
                     app.activate_tab(&switch_path, window, cx);
                 }))
+                .folio_context_menu(move |menu, _, cx| {
+                    populate_tab_context_menu(menu, menu_app.clone(), menu_path.clone(), true, cx)
+                })
                 .child(
                     div()
                         .flex_1()

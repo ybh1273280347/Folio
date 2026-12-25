@@ -241,6 +241,16 @@ impl Workspace {
         self.start_name(NameAction::RenameProject(id), name, window, cx);
     }
 
+    pub(in crate::workspace) fn start_rename_file(
+        &mut self,
+        path: String,
+        name: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.start_name(NameAction::RenameFile(path), name, window, cx);
+    }
+
     pub(super) fn start_name(
         &mut self,
         action: NameAction,
