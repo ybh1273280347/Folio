@@ -479,9 +479,7 @@ pub enum PdfEvent {
         text: String,
         anchor: gpui::Point<gpui::Pixels>,
     },
-    AskAi {
-        text: String,
-    },
+    AskAi(crate::ai::Question, gpui::Point<gpui::Pixels>),
     SendToCanvas {
         page: usize,
         quote: String,
@@ -500,7 +498,7 @@ pub enum PdfEvent {
 /// [`release`](PdfView::release) before dropping it (e.g. when its tab closes) to
 /// free the atlas textures gpui won't free on plain drop.
 pub struct PdfView {
-    #[allow(dead_code)]
+    pub(super) questions: std::rc::Rc<Vec<crate::ai::Question>>,
     path: PathBuf,
     /// The parsed PDF (shared with the background render tasks); `None` until the
     /// off-thread load finishes.
@@ -686,6 +684,7 @@ impl PdfView {
 
         Self {
             path,
+            questions: Default::default(),
             pdf: None,
             bytes: None,
             locked: false,

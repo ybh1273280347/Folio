@@ -530,17 +530,18 @@ impl Session {
                     let raw = extract_text_content(msg.get("content"));
                     let (attached_file, mounted_skills, quotes, display_text) =
                         split_injected_prompt(&raw);
+                    let (questions, display_text) = super::questions::split_questions(&display_text);
                     // The quote parser normalizes line endings and drops the final newline.
                     let normalized = raw.replace("\r\n", "\n");
                     let prompt_prefix = if display_text.is_empty() {
                         normalized
                     } else {
                         normalized.strip_suffix('\n').unwrap_or(&normalized)
-                            .strip_suffix(&display_text).expect("parsed message body is a suffix").to_owned()
+                            .strip_suffix(display_text).expect("parsed message body is a suffix").to_owned()
                     };
                     self.messages.push(ChatMessage::User {
                         entry_id: msg["entryId"].as_str().map(str::to_owned),
-                        body: UserMessageBody::new(decode_prompt_body(&display_text)),
+                        body: UserMessageBody::new(decode_prompt_body(display_text), questions),
                         prompt_prefix,
                         timestamp_ms: msg.get("timestamp").and_then(Value::as_i64),
                         attached_file,

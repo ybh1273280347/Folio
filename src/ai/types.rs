@@ -17,6 +17,8 @@ use crate::model::AppSettings;
 use crate::ui::SPACING;
 
 pub enum AiPaneEvent {
+    QuestionsChanged,
+    LocateQuestion(super::Question),
     WorkspaceTool(WorkspaceToolRequest),
     UndoTags(Vec<crate::tags::agent::TagConfirmation>),
     OpenFile(PathBuf),
@@ -39,6 +41,10 @@ pub struct AttachedFile {
 
 #[derive(Clone)]
 pub(super) struct AnswerQuotePopover {
+    pub(super) message: usize,
+    pub(super) part: usize,
+    pub(super) end: Point<Pixels>,
+    pub(super) range: Option<std::ops::Range<usize>>,
     pub(super) quote: SelectionQuote,
     pub(super) position: Point<Pixels>,
     pub(super) scroll_offset: Point<Pixels>,

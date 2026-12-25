@@ -294,6 +294,23 @@ impl Render for PdfView {
                         }
                     }
                 }
+                for (index, q) in self.questions.iter().enumerate() {
+                    let crate::ai::QuestionSource::Pdf { path, page } = &q.source else { continue };
+                    if path != &self.path || *page != i + 1 { continue; }
+                    for r in &q.rects {
+                        slot = slot.child(div().absolute().left(px(r.x * page_width)).top(px(r.y * disp_h))
+                            .w(px(r.w * page_width)).h(px(r.h * disp_h))
+                            .bg(hsla(0.58, 0.9, 0.55, 0.24)));
+                    }
+                    if let Some(end) = q.rects.last() {
+                        let pos = gpui::point(px((end.right() * page_width).min(page_width - 22.)), px((end.y * disp_h - 18.).max(0.)));
+                        slot = slot.child(crate::ai::question_badge(index + 1, pos)
+                            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                cx.emit(PdfEvent::AskAi(this.questions[index].clone(), window.mouse_position()));
+                            })));
+                    }
+                }
                 // Live drag feedback + finished selection + Chrome-style floating action bar.
                 let active_sel = self
                     .sel_drag
@@ -516,6 +533,7 @@ impl Render for PdfView {
                                     cx.notify();
                                 })),
                             );
+                            let question_rects = rects.clone();
                             pill = pill.child(
                                 pill_btn(
                                     SharedString::from(format!("pdf-sel-ask-ai-{i}")),
@@ -523,13 +541,17 @@ impl Render for PdfView {
                                 )
                                 .child(Icon::new(IconName::Sparkles).size(px(14.0)))
                                 .folio_tooltip("pdf-selection", self.tip_text(crate::i18n::media::PDF_ASK_AI.get()))
-                                .on_click(cx.listener(move |this, _, _window, cx| {
+                                .on_click(cx.listener(move |this, _, window, cx| {
                                     if let Some(text) = this.extract_selected_text(sel_state)
                                         && !text.trim().is_empty()
                                     {
-                                        cx.emit(PdfEvent::AskAi { text });
+                                        let mut q = crate::ai::Question::new(text, crate::ai::QuestionSource::Pdf {
+                                            path: this.path.clone(), page: i + 1,
+                                        });
+                                        q.rects = question_rects.clone();
+                                        this.text_sel = None;
+                                        cx.emit(PdfEvent::AskAi(q, window.mouse_position()));
                                     }
-                                    this.text_sel = None;
                                     this.palette_open = false;
                                     cx.notify();
                                 })),

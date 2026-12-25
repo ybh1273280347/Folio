@@ -7,6 +7,7 @@ mod diff;
 mod manager;
 mod media_tools;
 mod process_view;
+mod questions;
 mod quote;
 mod render;
 mod rpc;
@@ -18,6 +19,7 @@ mod types;
 mod waiting;
 
 pub use manager::AiPane;
+pub(crate) use questions::{Question, QuestionSource, question_input, question_badge};
 pub use quote::SelectionQuote;
 pub(crate) use rpc::{WorkspaceToolAction, WorkspaceToolRequest, canonical_project_key};
 pub use types::{AiPaneEvent, AttachedFile};
@@ -51,7 +53,7 @@ use gpui_kit::{
     base::{
         StyledExt, TextSelection,
         motion::Easing,
-        text::{MarkdownExtensions, TextView, TextViewMotion, TextViewStyle},
+        text::{CaretAffinity, MarkdownExtensions, RangeHighlight, TextView, TextViewMotion, TextViewState, TextViewStyle},
     },
     component::{
         Sizable,
@@ -88,7 +90,15 @@ struct ChatPane {
     active_file: Option<AttachedFile>,
     attach_active_file: bool,
     quote_popover: Option<AnswerQuotePopover>,
-    quote_drag: Option<Point<Pixels>>,
+    quote_drag: Option<(Point<Pixels>, usize, usize)>,
+    questions: Rc<Vec<Question>>,
+    answer_views: RefCell<HashMap<(usize, usize), questions::AnswerView>>,
+    submitted_questions: Vec<Question>,
+    question_input: Entity<TextareaState>,
+    question_bounds: Rc<Cell<Bounds<Pixels>>>,
+    editing_question: Option<String>,
+    question_overflow: Option<Point<Pixels>>,
+    question_scroll: ScrollHandle,
     quote_bounds: Rc<Cell<Bounds<Pixels>>>,
     pasted_images: Vec<PastedImage>,
     overlay: Option<(Arc<gpui::Image>, Option<FocusHandle>)>,

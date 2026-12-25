@@ -76,6 +76,7 @@ pub enum MarkdownEvent {
     Zoom(u8),
     OpenLink(String),
     AskAi(String),
+    Question(crate::ai::Question, Point<Pixels>),
     SendToCanvas {
         quote: String,
         occurrence: usize,
@@ -375,6 +376,8 @@ pub struct MarkdownPane {
     annotations: Vec<AnnotationItem>,
     canvas_backlinks: Vec<crate::canvas::CanvasBacklink>,
     canvas_highlight_ends: Option<(u64, u64, Vec<(BlockPosition, usize)>)>,
+    questions: Rc<Vec<crate::ai::Question>>,
+    question_ranges: Option<(u64, Vec<(usize, BlockSelection)>)>,
     annotation_order: RefCell<Option<(u64, Vec<usize>)>>,
     active_annotation_id: Option<u64>,
     editing_popover_annotation: bool,
@@ -414,6 +417,12 @@ impl EventEmitter<MarkdownEvent> for MarkdownPane {}
 
 impl MarkdownPane {
     pub fn path(&self) -> &std::path::Path { &self.path }
+
+    pub(crate) fn set_questions(&mut self, questions: Rc<Vec<crate::ai::Question>>, cx: &mut Context<Self>) {
+        self.questions = questions;
+        self.question_ranges = None;
+        cx.notify();
+    }
 
     /// Release transient projection and autocomplete caches when a tab is hidden.
     pub fn set_visible(&mut self, visible: bool, cx: &mut Context<Self>) {
@@ -1422,6 +1431,8 @@ impl MarkdownPane {
             active_annotation_id: None,
             canvas_backlinks: Vec::new(),
             canvas_highlight_ends: None,
+            questions: Rc::default(),
+            question_ranges: None,
             editing_popover_annotation: false,
             active_highlight_span: None,
             selected_annotation_id: None,

@@ -62,6 +62,14 @@ impl ChatPane {
                             cx.notify();
                         }
                         cx.stop_propagation();
+                    } else if pane.question_overflow.take().is_some() {
+                        cx.notify();
+                        cx.stop_propagation();
+                    } else if pane.editing_question.is_some() && pane.question_input.read(cx).focus_handle(cx).contains_focused(window, cx) {
+                        pane.editing_question = None;
+                        pane.focus(window, cx);
+                        cx.notify();
+                        cx.stop_propagation();
                     } else if pane.minimap_hover_index.is_some()
                         || pane.minimap_pending_index.is_some()
                         || pane.minimap_rail_hovered
@@ -156,7 +164,24 @@ impl ChatPane {
             },
         );
 
+        let question_input = cx.new(|cx| TextareaState::new(window, cx).auto_grow(1, 5).submit_on_enter(true)
+            .placeholder(crate::i18n::ai::ASK_SELECTION.get()));
+        let sub_question = cx.subscribe_in(&question_input, window, |pane, _, event: &InputEvent, window, cx| {
+            match event {
+                InputEvent::PressEnter { shift: false, .. } => pane.confirm_question(window, cx),
+                InputEvent::Change => cx.notify(),
+                _ => {}
+            }
+        });
         let pane = Self {
+            questions: Rc::default(),
+            answer_views: RefCell::default(),
+            submitted_questions: Vec::new(),
+            question_input,
+            question_bounds: Rc::default(),
+            editing_question: None,
+            question_overflow: None,
+            question_scroll: ScrollHandle::new(),
             session,
             project_name: None,
             settings,
@@ -224,6 +249,7 @@ impl ChatPane {
             stream_epoch: std::time::Instant::now(),
             action_bar_reveal: HashMap::new(),
             _subscriptions: vec![
+                sub_question,
                 sub_input,
                 sub_edit,
                 sub_model_search,
@@ -243,6 +269,7 @@ impl ChatPane {
 
     pub(super) fn apply_session_changes(&mut self, changes: SessionChanges, cx: &mut Context<Self>) {
         if changes.reset_transcript {
+            self.answer_views.get_mut().clear();
             self.collapsed_tool_groups.clear();
             self.expanded_thinking.clear();
             self.expanded_diffs.clear();
@@ -272,6 +299,12 @@ impl ChatPane {
         }
         if let Some(accepted) = changes.prompt_accepted {
             self.submitted_draft.acknowledge(accepted);
+            if !accepted && !self.submitted_questions.is_empty() {
+                self.submitted_questions.append(Rc::make_mut(&mut self.questions));
+                self.questions = Rc::new(std::mem::take(&mut self.submitted_questions));
+                cx.emit(AiPaneEvent::QuestionsChanged);
+            }
+            self.submitted_questions.clear();
         }
         if changes.edit_applied {
             self.editing_entry = None;
@@ -579,18 +612,6 @@ impl ChatPane {
         }
     }
 
-    pub(super) fn quote_popover_bounds(&self, pending: &AnswerQuotePopover) -> Bounds<Pixels> {
-        let bounds = self.quote_bounds.get();
-        let width = px(128.).min(bounds.size.width);
-        let height = px(30.);
-        let x = (pending.position.x - bounds.left()).max(px(4.))
-            .min((bounds.size.width - width - px(4.)).max(px(0.)));
-        let above = pending.position.y - bounds.top() - height - px(8.);
-        let y = if above >= px(4.) { above } else { pending.position.y - bounds.top() + px(20.) };
-        let y = y.max(px(4.)).min((bounds.size.height - height - px(4.)).max(px(0.)));
-        Bounds::new(point(bounds.left() + x, bounds.top() + y), size(width, height))
-    }
-
     pub(super) fn insert_answer_quote(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(pending) = self.quote_popover.take() else { return };
         if pending.scroll_offset == self.scroll.offset() {
@@ -610,28 +631,21 @@ impl ChatPane {
         });
     }
 
-    pub(super) fn render_quote_popover(&self, palette: Palette, typo: AiTypography, cx: &mut Context<Self>) -> Option<AnyElement> {
+    pub(super) fn render_quote_popover(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let pending = self.quote_popover.as_ref()?;
-        let bounds = self.quote_popover_bounds(pending);
-        let origin = self.quote_bounds.get().origin;
-        Some(deferred(
-            div()
-                .id("ai-add-selection")
-                .absolute()
-                .left(bounds.left() - origin.x).top(bounds.top() - origin.y)
-                .w(bounds.size.width).h(bounds.size.height)
-                .rounded_full().shadow_md()
-                .bg(gpui_kit::rgb(palette.surface))
-                .border_1().border_color(subtle_border(palette.border))
-                .flex().items_center().justify_center().gap(SPACING.inline)
-                .text_size(typo.sm).text_color(gpui_kit::rgb(palette.text))
-                .cursor_pointer()
-                .hover(move |s| s.bg(gpui_kit::rgb(palette.hover)))
-                // The window selection may clear on press; the quote was frozen on release.
-                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                .on_click(cx.listener(|pane, _, window, cx| pane.insert_answer_quote(window, cx)))
-                .child(crate::i18n::ai::QUOTE_SELECTION.get())
-                .child(div().text_size(typo.xs).text_color(gpui_kit::rgb(palette.muted)).child("Ctrl+L")),
+        let bounds = self.quote_bounds.get();
+        let width = px(320.).min((bounds.size.width - px(8.)).max(px(0.)));
+        let x = pending.position.x.min(bounds.right() - width - px(4.)).max(bounds.left() + px(4.));
+        let above = pending.position.y - bounds.top() > px(188.);
+        let y = if above { pending.position.y - px(32.) } else { pending.end.y + px(24.) };
+        let measured = self.question_bounds.clone();
+        Some(deferred(anchored().position(point(x, y))
+            .anchor(if above { Anchor::BottomLeft } else { Anchor::TopLeft })
+            .snap_to_window_with_margin(SPACING.inline)
+            .child(question_input(&self.question_input, cx, cx.listener(|pane, _, window, cx| pane.confirm_question(window, cx)))
+                .folio_tooltip("ai-selection", format!("{}  Ctrl+L", crate::i18n::ai::QUOTE_SELECTION.get()))
+                .w(width)
+                .child(canvas(move |bounds, _, _| measured.set(bounds), |_, (), _, _| {}).absolute().inset_0())),
         ).with_priority(4).into_any_element())
     }
 
@@ -705,12 +719,19 @@ impl ChatPane {
         &mut self,
         source: String,
         file: Option<AttachedFile>,
+        page: Option<usize>,
         text: String,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         let trimmed = text.trim();
         if !trimmed.is_empty() {
+            let mut source = file.as_ref().map_or(source, |file| {
+                path_for_prompt(&self.session.borrow().cwd, &file.path)
+            });
+            if let Some(page) = page {
+                source.push_str(&format!("#page={page}"));
+            }
             self.insert_quote(SelectionQuote {
                 source,
                 text: trimmed.to_owned(),
@@ -1094,11 +1115,11 @@ impl ChatPane {
         let content = self.prompt_display.content(self.input.read(cx).content());
         let raw_text = content.text().as_ref();
         let trimmed = raw_text.trim();
-        if trimmed.is_empty() && self.pasted_images.is_empty() {
+        if trimmed.is_empty() && self.pasted_images.is_empty() && self.questions.is_empty() {
             return;
         }
 
-        if trimmed == "/compact" && self.pasted_images.is_empty() {
+        if trimmed == "/compact" && self.pasted_images.is_empty() && self.questions.is_empty() {
             self.prompt_display = composer::PromptDisplay::Auto;
             self.input.update(cx, |i, cx| i.set_value(String::new(), window, cx));
             self.compact_context(cx);
@@ -1134,13 +1155,26 @@ impl ChatPane {
             payload.push_str(&rel);
             payload.push_str("\n\n");
         }
+        let mut sent_questions = self.questions.as_ref().clone();
+        for question in &mut sent_questions {
+            if let QuestionSource::Markdown { path, .. } | QuestionSource::Pdf { path, .. } = &mut question.source {
+                *path = path_for_prompt(&self.session.borrow().cwd, path).into();
+            }
+            question.rects.clear();
+            question.answer_position = None;
+        }
+        questions::append_questions(&mut payload, &sent_questions);
         let prompt_prefix = payload.clone();
         payload.push_str(&wire_body);
 
-        let title = body.text().replace('\u{2063}', "");
+        let title = if body.text().is_empty() && !self.questions.is_empty() {
+            self.questions[0].annotation.clone()
+        } else {
+            body.text().replace('\u{2063}', "")
+        };
         let message = ChatMessage::User {
             entry_id: None,
-            body: UserMessageBody::new(body),
+            body: UserMessageBody::new(body, sent_questions),
             prompt_prefix,
             timestamp_ms: Some(chrono::Utc::now().timestamp_millis()),
             attached_file: attached.map(|f| f.display),
@@ -1162,6 +1196,10 @@ impl ChatPane {
         }
         // A successful write to the host pipe is not yet a durable Pi message.
         self.submitted_draft = composer::SubmittedDraft::Pending(content, std::mem::take(&mut self.pasted_images));
+        self.submitted_questions = Rc::unwrap_or_clone(std::mem::take(&mut self.questions));
+        self.question_overflow = None;
+        cx.emit(AiPaneEvent::QuestionsChanged);
+        self.editing_question = None;
         self.prompt_display = composer::PromptDisplay::Auto;
         self.quote_popover = None;
         self.input.update(cx, |input, cx| {

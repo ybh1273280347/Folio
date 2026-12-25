@@ -1086,6 +1086,24 @@ impl Render for Workspace {
                 })
             })
             .children(self.render_notice(window, cx))
+            .when_some(self.question.as_ref(), |app, (_, anchor)| {
+                let viewport = window.viewport_size();
+                let width = px(320.).min(viewport.width - px(16.));
+                let x = anchor.x.clamp(px(8.), viewport.width - width - px(8.));
+                let above = anchor.y > px(188.);
+                let y = if above { anchor.y - px(26.) } else { anchor.y + px(24.) };
+                app.child(deferred(anchored().position(point(x, y))
+                    .anchor(if above { Anchor::BottomLeft } else { Anchor::TopLeft })
+                    .snap_to_window_with_margin(SPACING.inline)
+                    .child(crate::ai::question_input(&self.question_input, cx,
+                        cx.listener(|app, _, window, cx| app.confirm_question(window, cx)))
+                    .w(width)
+                    .on_mouse_down_out(cx.listener(|app, _, _, cx| {
+                        app.question = None;
+                        app.sync_questions(cx);
+                        cx.notify();
+                    })))).with_priority(6))
+            })
             .when(
                 self.zen_mode
                     && !right_panel_visible

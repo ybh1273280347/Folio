@@ -136,6 +136,8 @@ pub struct Workspace {
     zen_snapshot: Option<ZenSnapshot>,
     terminal: Entity<TerminalPane>,
     ai: Entity<AiPane>,
+    question_input: Entity<gpui_kit::component::input::TextareaState>,
+    question: Option<(crate::ai::Question, Point<Pixels>)>,
     right_panel: RightPanel,
     sidebar_drag: Option<SidebarDragState>,
     sidebar_collapse_from_w: Option<f32>,
@@ -187,7 +189,32 @@ impl Workspace {
         .detach();
         let initial_dir = dirs::home_dir().expect("user home");
         let ai = cx.new(|cx| AiPane::new(initial_dir, settings.clone(), math.clone(), window, cx));
+        use gpui_kit::component::input::{InputEvent, TextareaState};
+        let question_input = cx.new(|cx| TextareaState::new(window, cx).auto_grow(1, 5).submit_on_enter(true)
+            .placeholder(crate::i18n::ai::ASK_SELECTION.get()));
+        cx.subscribe_in(&question_input, window, |app, _, event: &InputEvent, window, cx| {
+            match event {
+                InputEvent::PressEnter { shift: false, .. } => app.confirm_question(window, cx),
+                InputEvent::Change => cx.notify(),
+                _ => {}
+            }
+        }).detach();
         cx.subscribe_in(&ai, window, |app, _, event: &AiPaneEvent, window, cx| match event {
+            AiPaneEvent::QuestionsChanged => app.sync_questions(cx),
+            AiPaneEvent::LocateQuestion(question) => {
+                use crate::{ai::QuestionSource, canvas::KnowledgeAnchor};
+                let (path, anchor) = match &question.source {
+                    QuestionSource::Markdown { path, occurrence } => (path, KnowledgeAnchor::MarkdownQuote {
+                        path: path.to_string_lossy().into_owned(), occurrence: *occurrence,
+                        quote: question.text.clone(), heading_path: vec![], line_hint: None,
+                    }),
+                    QuestionSource::Pdf { path, page } => (path, KnowledgeAnchor::PdfPage {
+                        path: path.to_string_lossy().into_owned(), page: *page, quote: Some(question.text.clone()),
+                    }),
+                    QuestionSource::Answer { .. } => unreachable!("answer navigation stays in the chat"),
+                };
+                app.jump_from_canvas_anchor(path, Some(&anchor), None, None, window, cx);
+            }
             AiPaneEvent::WorkspaceTool(request) => app.dispatch_workspace_tool(request, window, cx),
             AiPaneEvent::UndoTags(items) => app.undo_tag_confirmations(items, cx),
             AiPaneEvent::OpenFile(path) => {
@@ -246,6 +273,13 @@ impl Workspace {
                 let key = event.keystroke.key.as_str();
                 if matches!(key, "escape" | "up" | "down") {
                     let _ = this.update(cx, |app, cx| {
+                        if key == "escape" && app.question.take().is_some() {
+                            app.sync_questions(cx);
+                            app.focus_active_or_workspace(window, cx);
+                            cx.stop_propagation();
+                            cx.notify();
+                            return;
+                        }
                         if key == "escape" && app.cancel_tab_drag(cx) {
                             cx.stop_propagation();
                             return;
@@ -327,6 +361,8 @@ impl Workspace {
             zen_snapshot: None,
             terminal,
             ai,
+            question_input,
+            question: None,
             right_panel,
             sidebar_drag: None,
             sidebar_collapse_from_w: None,

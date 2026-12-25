@@ -34,19 +34,20 @@ const QUOTE_LINK: &str = "folio-inline-quote:";
 
 #[derive(Clone)]
 pub(super) struct UserMessageBody {
+    pub(super) questions: Rc<[Question]>,
     pub(super) input: InputContent,
     markdown: SharedString,
     quote_tooltips: Arc<[String]>,
 }
 
 impl UserMessageBody {
-    pub(super) fn new(input: InputContent) -> Self {
+    pub(super) fn new(input: InputContent, questions: Vec<Question>) -> Self {
         let (markdown, quote_tooltips) = if input.tokens().is_empty() {
             (input.text().clone(), Arc::default())
         } else {
             quoted_markdown(&input)
         };
-        Self { input, markdown, quote_tooltips }
+        Self { input, markdown, quote_tooltips, questions: questions.into() }
     }
 
     pub(super) fn render(&self, message_index: usize) -> TextView {
@@ -211,7 +212,7 @@ impl Render for ChatPane {
             self.quote_popover = None;
         }
         let quote_bounds = self.quote_bounds.clone();
-        let popover_bounds = self.quote_popover.as_ref().map(|quote| self.quote_popover_bounds(quote));
+        let popover_bounds = self.question_bounds.clone();
         let quote_view = cx.entity().downgrade();
 
         div()
@@ -227,7 +228,7 @@ impl Render for ChatPane {
             .capture_any_mouse_down(cx.listener(move |pane, event: &MouseDownEvent, _, cx| {
                 pane.quote_drag = None;
                 // Capture also sees scrollbar/button presses that stop bubbling inside the pane.
-                if !popover_bounds.is_some_and(|bounds| bounds.contains(&event.position)) {
+                if !popover_bounds.get().contains(&event.position) {
                     pane.dismiss_quote(cx);
                 }
             }))
@@ -235,7 +236,10 @@ impl Render for ChatPane {
                 if event.button != MouseButton::Left {
                     return;
                 }
-                let Some(anchor) = pane.quote_drag.take() else { return };
+                let Some((anchor, message, part)) = pane.quote_drag.take() else { return };
+                let end = if event.position.y + px(6.) < anchor.y
+                    || ((event.position.y - anchor.y).abs() < px(6.) && event.position.x < anchor.x)
+                { anchor } else { event.position };
                 let position = point(
                     anchor.x.min(event.position.x),
                     anchor.y.min(event.position.y),
@@ -251,7 +255,15 @@ impl Render for ChatPane {
                     }
                     let _ = view.update(cx, |pane, cx| {
                         pane.stick_to_bottom = false;
+                        pane.editing_question = None;
+                        pane.question_input.update(cx, |input, cx| {
+                            input.set_value("", window, cx);
+                            input.focus(window, cx);
+                        });
                         pane.quote_popover = Some(AnswerQuotePopover {
+                            range: pane.answer_views.borrow().get(&(message, part))
+                                .and_then(|view| view.state.read(cx).selected_source_range()),
+                            message, part, end,
                             quote: SelectionQuote {
                                 source: crate::i18n::ai::AI_ANSWER_SOURCE.get().into(),
                                 text: text.to_owned(),
@@ -402,6 +414,8 @@ impl Render for ChatPane {
                                     let display_text = body.input.text();
                                     let text = if !display_text.is_empty() {
                                         display_text.as_ref()
+                                    } else if let Some(question) = body.questions.first() {
+                                        &question.annotation
                                     } else if let Some(quote) = quotes.first() {
                                         quote.text.as_str()
                                     } else {
@@ -420,8 +434,13 @@ impl Render for ChatPane {
                                 .flex()
                                 .flex_col()
                                 .items_end()
-                                .child(
+                                .when(!body.questions.is_empty(), |col| {
+                                    col.child(questions::sent_preview(body.questions.clone(), palette, typo))
+                                })
+                                .when(editing || !display_text.is_empty() || !images.is_empty()
+                                    || attached_file.is_some() || !mounted_skills.is_empty() || !quotes.is_empty(), |col| col.child(
                                     div()
+                                        .when(!body.questions.is_empty(), |bubble| bubble.mt(SPACING.inline))
                                         .max_w(relative(0.9))
                                         .min_w_0()
                                         .overflow_hidden()
@@ -599,7 +618,7 @@ impl Render for ChatPane {
                                                 .text_size(typo.body),
                                             )
                                         }),
-                                )
+                                ))
                                 .when(editing || !display_text.is_empty() || (can_rewind && entry_id.is_some()), |col| {
                                     col.child(
                                         div()
@@ -855,7 +874,7 @@ impl Render for ChatPane {
                     if phase.capture() && bounds.contains(&event.position) {
                         let _ = view.update(cx, |pane, cx| {
                             // Scrolling moves the visible popover, but an active selection can continue.
-                            if pane.quote_popover.take().is_some() {
+                            if !pane.question_bounds.get().contains(&event.position) && pane.quote_popover.take().is_some() {
                                 cx.notify();
                             }
                         });
@@ -863,7 +882,20 @@ impl Render for ChatPane {
                 });
             })
                 .absolute().inset_0())
-            .children(self.render_quote_popover(palette, typo, cx))
+            .children(self.questions.iter().enumerate().filter_map(|(index, q)| {
+                let bounds = self.scroll.bounds();
+                let end = self.answer_position(q, cx)? + bounds.origin + self.scroll.offset();
+                if !bounds.contains(&end) { return None; }
+                let pos = end - self.quote_bounds.get().origin - point(px(2.), px(26.));
+                Some(question_badge(index + 1, pos).on_click(cx.listener(move |pane, _, window, cx| {
+                    pane.edit_question(index, window, cx);
+                })))
+            }))
+            .when_some(self.quote_popover.as_ref(), |root, pending| {
+                let pos = pending.end - self.quote_bounds.get().origin - point(px(2.), px(26.));
+                root.child(question_badge(self.questions.len() + 1, pos))
+            })
+            .children(self.render_quote_popover(cx))
             .when_some(overlay_sample, |root, sample| {
                 let Some((image, _)) = self.overlay.as_ref() else {
                     return root;

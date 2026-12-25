@@ -37,6 +37,7 @@ impl ChatPane {
         let can_send = !self.session.borrow().is_rewinding
             && (!self.input.read(cx).value().trim().is_empty()
                 || folded.is_some_and(|text| !text.is_empty())
+                || !self.questions.is_empty()
                 || !self.pasted_images.is_empty());
         let pane_paste = cx.entity();
 
@@ -165,6 +166,15 @@ impl ChatPane {
                     .flex()
                     .flex_col()
                     .gap(SPACING.inline_tight)
+                    .when(!self.questions.is_empty(), |card| {
+                        if self.editing_question.is_some() {
+                            return card.child(question_input(&self.question_input, cx, cx.listener(|pane, _, window, cx| {
+                                pane.confirm_question(window, cx);
+                            })));
+                        }
+                        let width = self.quote_bounds.get().size.width.min(AI_COMPOSER_MAX_WIDTH) - px(64.);
+                        card.child(self.question_row(width, palette, typo, cx))
+                    })
                     .when_some(folded, |card, text| {
                         let preview = text.lines().next().unwrap_or_default();
                         let mut title: String = preview.chars().take(24).collect();
