@@ -75,6 +75,7 @@ enum SidebarTarget {
 pub(super) struct FileTree {
     files: Vec<ProjectFile>,
     folders: Vec<String>,
+    pub(super) listing_revision: u64,
     searching: bool,
     search_input: Entity<InputState>,
     collapsed_folders: BTreeSet<String>,
@@ -126,6 +127,7 @@ impl FileTree {
         Self {
             files: Vec::new(),
             folders: Vec::new(),
+            listing_revision: 0,
             searching: false,
             search_input,
             collapsed_folders: BTreeSet::new(),
@@ -244,18 +246,26 @@ impl FileTree {
     pub(super) fn replace_listing(&mut self, files: Vec<ProjectFile>, folders: Vec<String>) {
         self.files = files;
         self.folders = folders;
+        self.listing_revision += 1;
+        if self.focused_folder.as_ref().is_some_and(|folder| !self.folders.contains(folder)) {
+            self.focused_folder = None;
+        }
+    }
+
+    pub(super) fn take_listing(&mut self) -> (Vec<ProjectFile>, Vec<String>) {
+        self.listing_revision += 1;
+        (std::mem::take(&mut self.files), std::mem::take(&mut self.folders))
     }
 
     pub(super) fn reload_files(&mut self, root: &Path) -> io::Result<()> {
         self.files = files::list_files(root)?;
+        self.listing_revision += 1;
         Ok(())
     }
 
     pub(super) fn reload_watched_listing(&mut self, root: &Path) -> io::Result<()> {
-        (self.files, self.folders) = files::list_project(root)?;
-        if self.focused_folder.as_ref().is_some_and(|folder| !self.folders.contains(folder)) {
-            self.focused_folder = None;
-        }
+        let (files, folders) = files::list_project(root)?;
+        self.replace_listing(files, folders);
         Ok(())
     }
 

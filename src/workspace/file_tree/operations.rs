@@ -325,7 +325,7 @@ impl Workspace {
         self.tree.focused_folder = Some(renamed.clone());
         self.expand_ancestors(&renamed);
         // Folder-local .folio stores move with the directory.
-        (self.tree.files, self.tree.folders) = files::list_project(&root)?;
+        self.tree.reload_watched_listing(&root)?;
         let relocated = [(dragged.0.clone(), renamed.clone())];
         self.relocate_document_references(&relocated, true, window, cx);
         self.projects.save()?;
@@ -542,7 +542,7 @@ impl Workspace {
         self.trash.dismiss();
         let root = self.projects.directory().unwrap().root_path();
         let file = files::create_markdown_in(&root, None)?;
-        self.tree.files = files::list_files(&root)?;
+        self.tree.reload_files(&root)?;
         self.mark_graph_dirty(cx);
         self.expand_ancestors(&file.path);
         self.open_reading_pane_with_width(&file, initial_width, window, cx);
@@ -605,7 +605,7 @@ impl Workspace {
                 crate::i18n::workspace::untitled_ext(ext, n)
             })?,
         };
-        self.tree.files = files::list_files(&root)?;
+        self.tree.reload_files(&root)?;
         self.expand_ancestors(&file.path);
         self.mark_graph_dirty(cx);
         self.open_file(&file, window, cx)
@@ -713,7 +713,7 @@ impl Workspace {
             NameAction::CreateFolder => {
                 let root = self.projects.directory().expect("folder creation has a directory").root_path();
                 files::create_folder(&root, &name)?;
-                (self.tree.files, self.tree.folders) = files::list_project(&root)?;
+                self.tree.reload_watched_listing(&root)?;
                 let created = name
                     .trim()
                     .trim_matches(['/', '\\'])
@@ -728,7 +728,7 @@ impl Workspace {
                 let renamed = files::rename_folder(&root, &folder_path, &name)?;
                 if renamed != folder_path {
                     self.relocate_folder_state(&folder_path, &renamed, window, cx);
-                    (self.tree.files, self.tree.folders) = files::list_project(&root)?;
+                    self.tree.reload_watched_listing(&root)?;
                     let relocated = [(folder_path, renamed)];
                     self.relocate_document_references(&relocated, true, window, cx);
                     self.projects.save()?;

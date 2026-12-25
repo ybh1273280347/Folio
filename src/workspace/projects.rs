@@ -125,24 +125,21 @@ pub(super) struct Projects {
     switch_task: Option<Task<()>>,
     pub(super) link_task: Option<Task<()>>,
     awaiting_drafts: Option<PreparedProject>,
+    recent_listings: Vec<ProjectListing>,
 }
 
-struct PreparedProject {
-    project: Project,
-    watcher: DocumentWatch,
+type MarkdownStamps = BTreeMap<String, Option<(i64, i64)>>;
+
+struct ProjectListing {
+    id: String,
+    root: PathBuf,
     files: Vec<ProjectFile>,
     folders: Vec<String>,
-    stamps: BTreeMap<String, Option<(i64, i64)>>,
 }
 
-impl PreparedProject {
-    fn load(project: Project) -> io::Result<Self> {
+impl ProjectListing {
+    fn scan(project: &Project) -> io::Result<(Self, MarkdownStamps)> {
         let root = project.root_path();
-        if project.id == "__folio_default" {
-            std::fs::create_dir_all(&root)?;
-        }
-        // Start watching before enumeration so changes during indexing are queued.
-        let watcher = DocumentWatch::new(Some(&root))?;
         let mut stamps = BTreeMap::new();
         let (files, folders) = files::list_project_with(&root, |file, entry| {
             if file.kind == FileKind::Markdown {
@@ -150,11 +147,46 @@ impl PreparedProject {
                 stamps.insert(file.path.clone(), entry.metadata().ok().map(links::metadata_stamp));
             }
         })?;
-        Ok(Self { project, watcher, files, folders, stamps })
+        Ok((Self { id: project.id.clone(), root, files, folders }, stamps))
+    }
+}
+
+struct PreparedProject {
+    project: Project,
+    watcher: DocumentWatch,
+    listing: ProjectListing,
+    stamps: Option<MarkdownStamps>,
+}
+
+impl PreparedProject {
+    fn load(project: Project, cached: Option<(ProjectListing, Vec<String>)>) -> io::Result<Self> {
+        let root = project.root_path();
+        if project.id == "__folio_default" {
+            std::fs::create_dir_all(&root)?;
+        }
+        // Start watching before enumeration so changes during indexing are queued.
+        let watcher = DocumentWatch::new(Some(&root))?;
+        if let Some((listing, paths)) = cached
+            && !paths.is_empty()
+            && paths.iter().all(|path| files::project_path(&root, path).is_ok_and(|p| p.is_file()))
+        {
+            return Ok(Self { project, watcher, listing, stamps: None });
+        }
+        let (listing, stamps) = ProjectListing::scan(&project)?;
+        Ok(Self { project, watcher, listing, stamps: Some(stamps) })
     }
 }
 
 impl Projects {
+    fn take_cached_listing(&mut self, project: &Project) -> Option<(ProjectListing, Vec<String>)> {
+        let session = self.workspace_sessions.get(&project.id)?;
+        let root = project.root_path();
+        let index = self.recent_listings.iter()
+            .position(|entry| entry.id == project.id && entry.root == root)?;
+        let paths = session.tabs.iter().chain(&session.reading_panes).cloned().collect();
+        Some((self.recent_listings.remove(index), paths))
+    }
+
     fn project_by_id(&self, id: &str) -> Option<&Project> {
         if id == "__folio_default" {
             Some(&self.default_workspace)
@@ -198,6 +230,7 @@ impl Projects {
         (Self {
             default_workspace, saved_projects: config.projects.clone(), config, workspace_sessions,
             active_session: None, switch_task: None, link_task: None, awaiting_drafts: None,
+            recent_listings: Vec::new(),
         }, initial_location)
     }
 
@@ -384,6 +417,19 @@ impl Workspace {
         Ok(())
     }
 
+    fn cache_departing_listing(&mut self) {
+        let Some(project) = self.projects.directory() else { return };
+        if self.projects.active_session.as_deref() != Some(&project.id) {
+            return;
+        }
+        let (files, folders) = self.tree.take_listing();
+        let entry = ProjectListing { id: project.id.clone(), root: project.root_path(), files, folders };
+        let recent = &mut self.projects.recent_listings;
+        recent.retain(|old| old.id != entry.id);
+        recent.insert(0, entry);
+        recent.truncate(3);
+    }
+
     pub(super) fn select_loose_files(
         &mut self,
         window: &mut Window,
@@ -395,6 +441,7 @@ impl Workspace {
         self.projects.switch_task = None;
         self.remember_session()?;
         let watcher = DocumentWatch::new(None)?;
+        self.cache_departing_listing();
         self.projects.link_task = None;
         self.trash.dismiss();
         self.tags.reset();
@@ -451,14 +498,14 @@ impl Workspace {
         }
         self.projects.switch_task = None;
         let project = self.projects.project_by_id(id).expect("selected project exists").clone();
-        self.activate_project(PreparedProject::load(project)?, window, cx)
+        self.activate_project(PreparedProject::load(project, None)?, window, cx)
     }
 
     fn activate_project(
         &mut self, prepared: PreparedProject, window: &mut Window, cx: &mut Context<Self>,
     ) -> io::Result<()> {
         self.remember_session()?;
-        let PreparedProject { project, watcher, files, folders, stamps } = prepared;
+        let PreparedProject { project, watcher, listing, stamps } = prepared;
         let id = project.id.as_str();
         let default_space = id == "__folio_default";
         let previous_pdf = storage::data_directory()?
@@ -466,6 +513,8 @@ impl Workspace {
             .join(&project.id)
             .join("preview.pdf");
 
+        self.cache_departing_listing();
+        self.projects.recent_listings.retain(|entry| entry.id != id);
         self.trash.dismiss();
         self.tags.reset();
         self.tool_requests.clear_tag_proposals();
@@ -479,7 +528,7 @@ impl Workspace {
             self.projects.touch_recent_project(id);
         }
         self.documents.replace_watch(watcher);
-        self.tree.replace_listing(files, folders);
+        self.tree.replace_listing(listing.files, listing.folders);
         self.projects.link_task = None;
         self.refresh_tags(cx);
         self.notice = None;
@@ -518,12 +567,60 @@ impl Workspace {
         }
         self.documents.restore_active_tab(&session.active);
         self.refresh_active_markdown_backlinks(cx);
-        let root = project.root_path();
-        let index = cx.background_spawn(async move {
-            links::sync_project_markdown_stamps(&storage::project_metadata_path(&root), &root, &stamps)
-        });
+        self.start_project_index(project, stamps, cx);
+        self.projects.save()?;
+        self.remember_session()?;
+        self.refresh_active_canvas_backlinks();
+        self.reset_rag_sync_on_project_switch(cx);
+        self.reset_graph_after_project_switch(cx);
+        self.reset_database_after_project_switch(cx);
+        cx.notify();
+        Ok(())
+    }
+
+    fn start_project_index(&mut self, project: Project, stamps: Option<MarkdownStamps>, cx: &mut Context<Self>) {
+        let revision = self.tree.listing_revision;
         self.projects.link_task = Some(cx.spawn(async move |this, cx| {
-            let result = index.await;
+            let root = project.root_path();
+            let stamps = if let Some(stamps) = stamps {
+                stamps
+            } else {
+                let (project, result) = cx.background_executor().spawn(async move {
+                    let result = ProjectListing::scan(&project);
+                    (project, result)
+                }).await;
+                let Ok(Some(stamps)) = this.update(cx, |app, cx| {
+                    // Local operations and watcher refreshes own newer listings.
+                    if app.tree.listing_revision != revision {
+                        app.start_project_index(project, None, cx);
+                        return None;
+                    }
+                    let (listing, stamps) = match result {
+                        Ok(scan) => scan,
+                        Err(error) => {
+                            app.projects.link_task = None;
+                            app.report(error, cx);
+                            return None;
+                        }
+                    };
+                    if app.tree.files() != listing.files || app.tree.folders() != listing.folders {
+                        let previous = app.tree.files().iter().map(|f| f.path.clone()).collect();
+                        app.tree.replace_listing(listing.files, listing.folders);
+                        app.refresh_tags(cx);
+                        app.refresh_active_markdown_backlinks(cx);
+                        app.mark_graph_dirty(cx);
+                        app.mark_database_dirty(cx);
+                        app.reconcile_rag_on_tree_change(&previous);
+                        app.schedule_rag_sync();
+                        cx.notify();
+                    }
+                    Some(stamps)
+                }) else { return };
+                stamps
+            };
+            let result = cx.background_executor().spawn(async move {
+                links::sync_project_markdown_stamps(&storage::project_metadata_path(&root), &root, &stamps)
+            }).await;
             let _ = this.update(cx, |app, cx| {
                 app.projects.link_task = None;
                 match result {
@@ -536,14 +633,6 @@ impl Workspace {
                 cx.notify();
             });
         }));
-        self.projects.save()?;
-        self.remember_session()?;
-        self.refresh_active_canvas_backlinks();
-        self.reset_rag_sync_on_project_switch(cx);
-        self.reset_graph_after_project_switch(cx);
-        self.reset_database_after_project_switch(cx);
-        cx.notify();
-        Ok(())
     }
     pub(super) fn switch_project(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
         // Dropping the previous GPUI task cancels its foreground continuation.
@@ -552,7 +641,8 @@ impl Workspace {
             return;
         }
         let project = self.projects.project_by_id(id).expect("selected project exists").clone();
-        let load = cx.background_spawn(async move { PreparedProject::load(project) });
+        let cached = self.projects.take_cached_listing(&project);
+        let load = cx.background_spawn(async move { PreparedProject::load(project, cached) });
         self.projects.switch_task = Some(cx.spawn_in(window, async move |this, cx| {
             let result = load.await;
             let _ = this.update_in(cx, |app, window, cx| {
@@ -792,6 +882,7 @@ impl Workspace {
         self.projects.config.projects.retain(|project| project.id != id);
         self.projects.config.recent_project_ids.retain(|recent_id| recent_id != id);
         self.projects.workspace_sessions.remove(id);
+        self.projects.recent_listings.retain(|entry| entry.id != id);
         if let Err(error) = storage::save_workspace_session(id, None) {
             self.report(error, cx);
         }
@@ -1534,6 +1625,30 @@ mod tests {
     use std::collections::BTreeMap;
 
     #[test]
+    fn cached_listing_reopens_before_scan_and_rechecks_renamed_files() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+        let mut project = sample_project("notes");
+        project.folder = root.to_string_lossy().into_owned();
+        std::fs::write(root.join("active.md"), "active").unwrap();
+        std::fs::write(root.join("old.md"), "old").unwrap();
+        let (listing, _) = super::ProjectListing::scan(&project).unwrap();
+        std::fs::rename(root.join("old.md"), root.join("new.md")).unwrap();
+        let cached = super::PreparedProject::load(
+            project.clone(), Some((listing, vec!["active.md".into()])),
+        ).unwrap();
+        assert_eq!(cached.listing.files[1].path, "old.md");
+        let (fresh, _) = super::ProjectListing::scan(&project).unwrap();
+        assert_eq!(fresh.files[1].path, "new.md");
+        std::fs::remove_file(root.join("active.md")).unwrap();
+        let reopened = super::PreparedProject::load(
+            project, Some((fresh, vec!["active.md".into()])),
+        ).unwrap();
+        assert_eq!(reopened.listing.files.len(), 1);
+        assert_eq!(reopened.listing.files[0].path, "new.md");
+    }
+
+    #[test]
     #[ignore = "manual space switch I/O benchmark"]
     fn space_switch_io_bench() {
         use std::time::Instant;
@@ -1550,12 +1665,18 @@ mod tests {
             let mut project = sample_project("bench");
             project.folder = root.to_string_lossy().into_owned();
             let start = Instant::now();
-            let prepared = super::PreparedProject::load(project).unwrap();
+            let prepared = super::PreparedProject::load(project, None).unwrap();
             let listed = start.elapsed();
             super::links::sync_project_markdown_stamps(
-                &crate::storage::project_metadata_path(root), root, &prepared.stamps,
+                &crate::storage::project_metadata_path(root), root, prepared.stamps.as_ref().unwrap(),
             ).unwrap();
             eprintln!("listing={listed:?} total={:?}", start.elapsed());
+            let cached = Some((prepared.listing, vec!["0/0.md".into()]));
+            drop(prepared.watcher);
+            let start = Instant::now();
+            let reopened = super::PreparedProject::load(prepared.project, cached).unwrap();
+            eprintln!("cached={:?}", start.elapsed());
+            assert!(reopened.stamps.is_none());
         };
         measure();
         measure();
@@ -1588,6 +1709,7 @@ mod tests {
             switch_task: None,
             link_task: None,
             awaiting_drafts: None,
+            recent_listings: Vec::new(),
         }
     }
 
