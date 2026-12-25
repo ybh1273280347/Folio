@@ -1066,5 +1066,31 @@ fn list_item_drag_ripples_siblings_and_settles_on_drop(cx: &mut TestAppContext) 
     assert_eq!(settle.blocks, vec![items[2]]);
     assert!(settle.moved);
     draw(cx);
+    let settling_origin = editor.read_with(cx, |e, _| {
+        e.handle_targets()
+            .into_iter()
+            .find(|t| t.block == items[2])
+            .expect("moved item target while settling")
+            .bounds
+            .origin
+    });
+    editor.update(cx, |e, cx| {
+        e.block_drop_settle = None;
+        cx.notify();
+    });
+    draw(cx);
+    let settled_origin = editor.read_with(cx, |e, _| {
+        e.handle_targets()
+            .into_iter()
+            .find(|t| t.block == items[2])
+            .expect("moved item target after settle")
+            .bounds
+            .origin
+    });
+    assert!(
+        (settling_origin.x - settled_origin.x).abs() > px(1.)
+            || (settling_origin.y - settled_origin.y).abs() > px(1.),
+        "expected DragSettleShift to offset short-list item during settle: settling={settling_origin:?}, settled={settled_origin:?}"
+    );
     assert_eq!(source(&editor, cx), "1. gamma\n2. alpha\n3. beta");
 }
