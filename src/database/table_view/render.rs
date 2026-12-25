@@ -232,7 +232,23 @@ impl DatabasePane {
             b: col_line.b + (divider.b - col_line.b) * seam_progress,
             a: col_line.a + (divider.a - col_line.a) * seam_progress,
         };
-        let seam_alpha = seam_progress * if dark { 0.24 } else { 0.055 };
+        let fade_alpha = seam_progress * 0.94;
+        let paper_fade_strip = |surface: Rgba, left_x: f32| -> Option<Div> {
+            (fade_alpha > 0.005).then(|| {
+                let base: gpui::Hsla = surface.into();
+                div()
+                    .absolute()
+                    .top_0()
+                    .bottom_0()
+                    .left(px(left_x))
+                    .w(px(20.))
+                    .bg(linear_gradient(
+                        90.,
+                        linear_color_stop(base.alpha(fade_alpha), 0.),
+                        linear_color_stop(base.alpha(0.), 1.),
+                    ))
+            })
+        };
 
         let render_header_cell = |col: &ColumnConfig,
                                   idx: usize,
@@ -622,50 +638,61 @@ impl DatabasePane {
                 )
             })
             .child(
-                div().flex_1().min_w_0().h_full().overflow_hidden().child(
-                    div()
-                        .h_full()
-                        .flex()
-                        .items_center()
-                        .ml(px(-hx))
-                        .children(scroll_cols.iter().enumerate().map(|(i, col)| {
-                            let w = if !freeze_first && i == 0 {
-                                col.width.max(140.0)
-                            } else {
-                                col.width.max(MIN_COL_W)
-                            };
-                            render_header_cell(col, i + scroll_start, w, false, cx)
-                        }))
-                        .child(
-                            div()
-                                .id("db-th-add-prop")
-                                .relative()
-                                .w(px(ADD_PROP_W))
-                                .h_full()
-                                .flex_shrink_0()
-                                .px(SPACING.inset)
-                                .flex()
-                                .items_center()
-                                .gap(SPACING.inline_tight)
-                                .cursor_pointer()
-                                .text_size(px(db_type.header))
-                                .text_color(muted)
-                                .hover(move |s| s.bg(row_hover_bg).text_color(text_color))
-                                .child(self.anchor_marker("db-th-add-prop"))
-                                .on_click(cx.listener(|this, _, window, cx| {
-                                    cx.stop_propagation();
-                                    this.open_add_property_overlay(
-                                        "db-th-add-prop",
-                                        true,
-                                        None,
-                                        window,
-                                        cx,
-                                    );
-                                }))
-                                .child(crate::ui::icon(IconName::Plus).size(px(12.)).text_color(muted))
-                                .child(i18n_db::BTN_ADD_PROPERTY.get()),
-                        ),
-                ),
+                div()
+                    .relative()
+                    .flex_1()
+                    .min_w_0()
+                    .h_full()
+                    .overflow_hidden()
+                    .child(
+                        div()
+                            .h_full()
+                            .flex()
+                            .items_center()
+                            .ml(px(-hx))
+                            .children(scroll_cols.iter().enumerate().map(|(i, col)| {
+                                let w = if !freeze_first && i == 0 {
+                                    col.width.max(140.0)
+                                } else {
+                                    col.width.max(MIN_COL_W)
+                                };
+                                render_header_cell(col, i + scroll_start, w, false, cx)
+                            }))
+                            .child(
+                                div()
+                                    .id("db-th-add-prop")
+                                    .relative()
+                                    .w(px(ADD_PROP_W))
+                                    .h_full()
+                                    .flex_shrink_0()
+                                    .px(SPACING.inset)
+                                    .flex()
+                                    .items_center()
+                                    .gap(SPACING.inline_tight)
+                                    .cursor_pointer()
+                                    .text_size(px(db_type.header))
+                                    .text_color(muted)
+                                    .hover(move |s| s.bg(row_hover_bg).text_color(text_color))
+                                    .child(self.anchor_marker("db-th-add-prop"))
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        cx.stop_propagation();
+                                        this.open_add_property_overlay(
+                                            "db-th-add-prop",
+                                            true,
+                                            None,
+                                            window,
+                                            cx,
+                                        );
+                                    }))
+                                    .child(
+                                        crate::ui::icon(IconName::Plus)
+                                            .size(px(12.))
+                                            .text_color(muted),
+                                    )
+                                    .child(i18n_db::BTN_ADD_PROPERTY.get()),
+                            ),
+                    )
+                    .children(paper_fade_strip(header_bg, 0.0)),
             );
 
         // Table Body (virtualized)
@@ -1234,36 +1261,29 @@ impl DatabasePane {
                 )
             })
             .child(
-                div().flex_1().min_w_0().h_full().overflow_hidden().child(
-                    div()
-                        .h_full()
-                        .flex()
-                        .items_center()
-                        .ml(px(-hx))
-                        .children(scroll_cols.iter().enumerate().map(|(i, col)| {
-                            let w = if !freeze_first && i == 0 {
-                                col.width.max(140.0)
-                            } else {
-                                col.width.max(MIN_COL_W)
-                            };
-                            render_stat_cell(col, i + scroll_start, w, false, cx)
-                        })),
-                ),
+                div()
+                    .relative()
+                    .flex_1()
+                    .min_w_0()
+                    .h_full()
+                    .overflow_hidden()
+                    .child(
+                        div()
+                            .h_full()
+                            .flex()
+                            .items_center()
+                            .ml(px(-hx))
+                            .children(scroll_cols.iter().enumerate().map(|(i, col)| {
+                                let w = if !freeze_first && i == 0 {
+                                    col.width.max(140.0)
+                                } else {
+                                    col.width.max(MIN_COL_W)
+                                };
+                                render_stat_cell(col, i + scroll_start, w, false, cx)
+                            })),
+                    )
+                    .children(paper_fade_strip(header_bg, 0.0)),
             );
-
-        let frozen_seam_overlay = (seam_alpha > 0.002).then(|| {
-            div()
-                .absolute()
-                .top_0()
-                .bottom_0()
-                .left(px(frozen_w))
-                .w(px(12.))
-                .bg(linear_gradient(
-                    90.,
-                    linear_color_stop(hsla(0., 0., 0., seam_alpha), 0.),
-                    linear_color_stop(hsla(0., 0., 0., 0.), 1.),
-                ))
-        });
 
         let dragging_any = self.col_resize.is_some() || self.col_drag.is_some();
         let viewport_cell = self.viewport_size.clone();
@@ -1479,6 +1499,7 @@ impl DatabasePane {
                             .restrict_scroll_to_axis()
                             .child(body_list),
                     )
+                    .children(paper_fade_strip(bg, frozen_w))
                     .child(scrollbar_vertical(&self.table_scroll))
                     .child(
                         div()
@@ -1496,7 +1517,6 @@ impl DatabasePane {
                     ),
             )
             .child(footer_row)
-            .children(frozen_seam_overlay)
             .children(col_drag_preview)
             .children(col_drop_indicator_overlay)
             .when(dragging_any, |root| {
