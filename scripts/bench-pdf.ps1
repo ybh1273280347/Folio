@@ -10,8 +10,6 @@ Set-Location "$PSScriptRoot/.."
 $root = (Get-Location).Path
 $dir = "target/pdf-bench/$Stage"
 $out = "$root/$dir"
-[Diagnostics.Process]::GetCurrentProcess().PriorityClass = 'BelowNormal'
-$env:CARGO_BUILD_JOBS = '2'
 New-Item -ItemType Directory $out | Out-Null
 # Keep dependency paths stable across stages. Archive only private sources.
 $sourceDir = 'target/pdf-bench/baseline/source'
