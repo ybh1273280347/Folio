@@ -99,3 +99,10 @@ flowchart LR
   - 修复编译预览（含空态）与编译日志面板内容矩形溢出外层 `canvas_card` 圆角的历史视觉问题；
   - 明确 **Phase 2 增强内容全部暂缓不做**（当前尚未发现明确痛点，不增加复杂度），并新增专人验收标准文档 [docs/FOLIO_LATEX_ACCEPTANCE_SPEC.md](FOLIO_LATEX_ACCEPTANCE_SPEC.md)。
   - 已构建最新 `fast-release` 验收包 `runtime/folio-latex-phase1b-r3-acceptance/`（附带可编译且支持缩略图预览的 `figures/arch.png` 样例与 `ACCEPTANCE.md`）。
+
+- **Phase 1A / 1B 核心库审查**（`fix/latex-core-audit`，`b1262f5b`）
+  - 统一多文件路径解析和 BibTeX 条目识别，读取主 aux 引用的子 aux。查找引用和 F2 共用扫描规则，重命名按同一份文件内容计算范围并生成结果，读失败或目标定义冲突时拒绝整批计划。
+  - 修复长环境重复补全、公式源码范围和宏展开问题。SyncTeX 多行查询复用映射和页内校正，超过 41 行的 TeX 选区可直接扫描映射，仍以首个匹配页为准。
+  - 25 项定向测试通过。本机 TeX Live 2024 和 TexLab 实测覆盖多文件编译、章节编号与页码、双向定位、跨 52 行选区、子文件错误行和语言服务补全。
+  - 与 `59a5ae6d` 对比，Release 下 1 万条文献、每组 51 次，空查询、key 前缀、作者匹配的中位耗时分别从 11.40 / 11.54 / 13.03 ms 降至 0.44 / 0.45 / 1.81 ms。三组前 60 项完全一致。仅测内核调用。
+  - 后续验收需单独检查桌面交互。N4 的写回由 `src/workspace/latex.rs` 逐文件执行，中途失败时尚无跨文件回滚，本次核心库验证不覆盖这一承诺。
