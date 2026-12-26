@@ -2626,6 +2626,7 @@ dependencies = [
  "krilla-svg",
  "latex-rust",
  "log",
+ "lsp-types",
  "markdown",
  "merman",
  "notify 8.2.2",
@@ -2660,6 +2661,8 @@ dependencies = [
  "flate2",
  "regex",
  "serde",
+ "serde_json",
+ "url",
 ]
 
 [[package]]

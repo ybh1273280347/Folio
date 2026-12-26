@@ -23,6 +23,7 @@ raw-window-handle = "0.6"
 wry = "0.57.3"
 folio-canvas = { path = "crates/folio-canvas" }
 folio-latex-core = { path = "crates/folio-latex-core" }
+lsp-types = "0.97.0"
 folio-markdown-editor = { path = "crates/folio-markdown-editor", default-features = false }
 gpui_xterm = { git = "https://github.com/ybh1273280347/gpui_xterm.git", rev = "72e33d1" }
 portable-pty = "0.9"

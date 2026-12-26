@@ -1,0 +1,774 @@
+//! Pure-Rust LaTeX editing intelligence: code folding, math-at-cursor extraction,
+//! project macro expansion for native math preview, environment helpers, and
+//! smart Enter / format toggling.
+
+use crate::index::MacroDef;
+use crate::root::strip_tex_comment;
+use regex::Regex;
+use std::ops::Range;
+use std::sync::LazyLock;
+
+/// A 0-based inclusive line fold range `(start_line, end_line)`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct TexFoldRange {
+    pub start_line: usize,
+    pub end_line: usize,
+}
+
+/// Math expression found around the cursor for live preview.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MathAtCursor {
+    pub latex: String,
+    pub display: bool,
+    pub range: Range<usize>,
+}
+
+/// Matching `\begin{name}...\end{name}` environment enclosing a cursor position.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct EnclosingEnvironment {
+    pub name: String,
+    /// Byte range of `name` inside `\begin{name}`.
+    pub begin_name_range: Range<usize>,
+    /// Byte range of `name` inside `\end{name}`.
+    pub end_name_range: Range<usize>,
+    /// Full byte range from `\begin{...}` to end of `\end{...}`.
+    pub full_range: Range<usize>,
+}
+
+/// Edit returned by smart Enter continuation.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SmartEdit {
+    pub replace_range: Range<usize>,
+    pub replacement: String,
+    /// Relative byte offset inside `replacement` where the caret should land.
+    pub cursor_offset_in_replacement: usize,
+}
+
+static BEGIN_RE: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"\\begin\{([A-Za-z0-9*]+)\}").unwrap());
+static END_RE: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"\\end\{([A-Za-z0-9*]+)\}").unwrap());
+static SECTION_RE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"^\s*\\(part|chapter|section|subsection|subsubsection|paragraph)\*?[\[\{]").unwrap()
+});
+
+/// Compute fold ranges for a LaTeX source document:
+/// - Preamble (`\documentclass` to line before `\begin{document}`)
+/// - Matching `\begin{...}...\end{...}` environments (excluding `document`)
+/// - Section hierarchy (`\part`..`\paragraph`)
+/// - Contiguous comment blocks (`>= 3` comment lines)
+pub fn folding_ranges(text: &str) -> Vec<TexFoldRange> {
+    let lines: Vec<&str> = text.lines().collect();
+    let mut folds = Vec::new();
+
+    // 1. Preamble
+    let docclass_line = lines
+        .iter()
+        .position(|l| strip_tex_comment(l).contains("\\documentclass"));
+    let begin_doc_line = lines
+        .iter()
+        .position(|l| strip_tex_comment(l).contains("\\begin{document}"));
+    if let (Some(start), Some(end_doc)) = (docclass_line, begin_doc_line) {
+        if end_doc > start + 2 {
+            folds.push(TexFoldRange {
+                start_line: start,
+                end_line: end_doc - 1,
+            });
+        }
+    }
+
+    // 2. Environments, sections, and comment blocks
+    let mut env_stack: Vec<(String, usize)> = Vec::new();
+    let mut sec_stack: Vec<(u8, usize)> = Vec::new();
+    let mut comment_start: Option<usize> = None;
+
+    let flush_comment = |start: &mut Option<usize>, end_excl: usize, out: &mut Vec<TexFoldRange>| {
+        if let Some(s) = start.take() {
+            if end_excl >= s + 3 {
+                out.push(TexFoldRange {
+                    start_line: s,
+                    end_line: end_excl - 1,
+                });
+            }
+        }
+    };
+
+    for (line_idx, raw) in lines.iter().enumerate() {
+        let trimmed = raw.trim();
+        if trimmed.starts_with('%') {
+            if comment_start.is_none() {
+                comment_start = Some(line_idx);
+            }
+            continue;
+        } else {
+            flush_comment(&mut comment_start, line_idx, &mut folds);
+        }
+
+        let code = strip_tex_comment(raw);
+        if code.trim().is_empty() {
+            continue;
+        }
+
+        if code.contains("\\end{document}") {
+            while let Some((_, start)) = sec_stack.pop() {
+                if line_idx > start + 1 {
+                    folds.push(TexFoldRange {
+                        start_line: start,
+                        end_line: line_idx - 1,
+                    });
+                }
+            }
+        }
+
+        if let Some(cap) = SECTION_RE.captures(code) {
+            let level = match &cap[1] {
+                "part" => 0,
+                "chapter" => 1,
+                "section" => 2,
+                "subsection" => 3,
+                "subsubsection" => 4,
+                _ => 5,
+            };
+            while let Some(&(top_level, start)) = sec_stack.last() {
+                if top_level >= level {
+                    sec_stack.pop();
+                    if line_idx > start + 1 {
+                        let mut end = line_idx - 1;
+                        while end > start && lines[end].trim().is_empty() {
+                            end -= 1;
+                        }
+                        if end > start {
+                            folds.push(TexFoldRange {
+                                start_line: start,
+                                end_line: end,
+                            });
+                        }
+                    }
+                } else {
+                    break;
+                }
+            }
+            sec_stack.push((level, line_idx));
+        }
+
+        for cap in BEGIN_RE.captures_iter(code) {
+            let name = cap[1].to_string();
+            if name != "document" {
+                env_stack.push((name, line_idx));
+            }
+        }
+        for cap in END_RE.captures_iter(code) {
+            let closing = &cap[1];
+            if let Some(pos) = env_stack.iter().rposition(|(n, _)| n == closing) {
+                let (_, start) = env_stack.remove(pos);
+                if line_idx > start {
+                    folds.push(TexFoldRange {
+                        start_line: start,
+                        end_line: line_idx,
+                    });
+                }
+            }
+        }
+    }
+
+    flush_comment(&mut comment_start, lines.len(), &mut folds);
+    let last_nonempty = lines
+        .iter()
+        .rposition(|l| !l.trim().is_empty())
+        .unwrap_or(0);
+    while let Some((_, start)) = sec_stack.pop() {
+        if last_nonempty > start {
+            folds.push(TexFoldRange {
+                start_line: start,
+                end_line: last_nonempty,
+            });
+        }
+    }
+
+    folds.sort_by_key(|f| (f.start_line, std::cmp::Reverse(f.end_line)));
+    folds.dedup();
+    folds
+}
+
+/// Detect the math expression enclosing `cursor` (byte offset).
+/// Supports `$...$`, `$$...$$`, `\(...\)`, `\[...\]`, and standard display math environments.
+pub fn math_at_cursor(text: &str, cursor: usize) -> Option<MathAtCursor> {
+    let cursor = cursor.min(text.len());
+    // Search within a +/- 8 KB window around the cursor so typing in huge files stays O(1).
+    let win_start = text.floor_char_boundary(cursor.saturating_sub(8 * 1024));
+    let win_end = text.ceil_char_boundary((cursor + 8 * 1024).min(text.len()));
+    let slice = &text[win_start..win_end];
+    let local_cursor = cursor - win_start;
+
+    // 1. Check display math environments first (`equation`, `align`, `gather`, `multline`, etc.)
+    if let Some(env_math) = math_env_at(slice, local_cursor) {
+        return Some(MathAtCursor {
+            latex: env_math.latex,
+            display: true,
+            range: (env_math.range.start + win_start)..(env_math.range.end + win_start),
+        });
+    }
+
+    // 2. Scan inline & display delimiters (`$$`, `$`, `\[...\]`, `\(...\)`) skipping comments & escapes.
+    let bytes = slice.as_bytes();
+    let mut i = 0usize;
+    let mut in_comment = false;
+
+    while i < bytes.len() {
+        if in_comment {
+            if bytes[i] == b'\n' {
+                in_comment = false;
+            }
+            i += 1;
+            continue;
+        }
+        if bytes[i] == b'\\' {
+            if i + 1 < bytes.len() && (bytes[i + 1] == b'[' || bytes[i + 1] == b'(') {
+                let display = bytes[i + 1] == b'[';
+                let close = if display { b"\\]" } else { b"\\)" };
+                let content_start = i + 2;
+                if let Some(rel_end) = find_unescaped_bytes(&slice[content_start..], close) {
+                    let content_end = content_start + rel_end;
+                    let full_end = content_end + 2;
+                    if local_cursor >= i && local_cursor <= full_end {
+                        let inner = slice[content_start..content_end].trim();
+                        if !inner.is_empty() {
+                            return Some(MathAtCursor {
+                                latex: inner.to_string(),
+                                display,
+                                range: (i + win_start)..(full_end + win_start),
+                            });
+                        }
+                    }
+                    i = full_end;
+                    continue;
+                }
+            }
+            i += 2;
+            continue;
+        }
+        if bytes[i] == b'%' {
+            in_comment = true;
+            i += 1;
+            continue;
+        }
+        if bytes[i] == b'$' {
+            let display = i + 1 < bytes.len() && bytes[i + 1] == b'$';
+            let delim_len = if display { 2 } else { 1 };
+            let content_start = i + delim_len;
+            let close = if display { b"$$".as_slice() } else { b"$".as_slice() };
+            if let Some(rel_end) = find_closing_dollar(&slice[content_start..], display) {
+                let content_end = content_start + rel_end;
+                let full_end = content_end + close.len();
+                if local_cursor >= i && local_cursor <= full_end {
+                    let inner = slice[content_start..content_end].trim();
+                    if !inner.is_empty() {
+                        return Some(MathAtCursor {
+                            latex: inner.to_string(),
+                            display,
+                            range: (i + win_start)..(full_end + win_start),
+                        });
+                    }
+                }
+                i = full_end;
+                continue;
+            }
+        }
+        i += 1;
+    }
+
+    None
+}
+
+fn math_env_at(slice: &str, cursor: usize) -> Option<MathAtCursor> {
+    const MATH_ENVS: &[&str] = &[
+        "equation",
+        "equation*",
+        "align",
+        "align*",
+        "gather",
+        "gather*",
+        "multline",
+        "multline*",
+        "eqnarray",
+        "eqnarray*",
+        "flalign",
+        "flalign*",
+    ];
+
+    let mut best: Option<MathAtCursor> = None;
+    for m in BEGIN_RE.captures_iter(slice) {
+        let env = &m[1];
+        if !MATH_ENVS.contains(&env) {
+            continue;
+        }
+        let whole = m.get(0).unwrap();
+        if whole.start() > cursor {
+            break;
+        }
+        let end_pat = format!("\\end{{{env}}}");
+        let after_begin = whole.end();
+        let Some(rel_end) = slice[after_begin..].find(&end_pat) else {
+            continue;
+        };
+        let full_end = after_begin + rel_end + end_pat.len();
+        if cursor >= whole.start() && cursor <= full_end {
+            // Strip `\label{...}` and `\tag{...}` lines if needed? Actually `latex-rust`
+            // supports `align`/`equation` natively! Keep the full environment or inner body.
+            let raw_block = &slice[whole.start()..full_end];
+            let cleaned = strip_math_comments_and_labels(raw_block);
+            best = Some(MathAtCursor {
+                latex: cleaned,
+                display: true,
+                range: whole.start()..full_end,
+            });
+        }
+    }
+    best
+}
+
+fn strip_math_comments_and_labels(block: &str) -> String {
+    static LABEL_STRIP_RE: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"\\label\{[^}]*\}").unwrap());
+    let without_comments: Vec<&str> = block.lines().map(strip_tex_comment).collect();
+    let joined = without_comments.join("\n");
+    LABEL_STRIP_RE.replace_all(&joined, "").trim().to_string()
+}
+
+fn find_unescaped_bytes(haystack: &str, needle: &[u8]) -> Option<usize> {
+    let bytes = haystack.as_bytes();
+    let mut i = 0;
+    while i + needle.len() <= bytes.len() {
+        if bytes[i] == b'\\' && needle[0] != b'\\' {
+            i += 2;
+            continue;
+        }
+        if &bytes[i..i + needle.len()] == needle {
+            return Some(i);
+        }
+        i += 1;
+    }
+    None
+}
+
+fn find_closing_dollar(haystack: &str, double: bool) -> Option<usize> {
+    let bytes = haystack.as_bytes();
+    let mut i = 0;
+    let mut blank_lines = 0u8;
+    while i < bytes.len() {
+        if bytes[i] == b'\\' {
+            i += 2;
+            continue;
+        }
+        if bytes[i] == b'\n' {
+            blank_lines += 1;
+            if !double && blank_lines >= 2 {
+                return None;
+            }
+            i += 1;
+            continue;
+        }
+        if !bytes[i].is_ascii_whitespace() {
+            blank_lines = 0;
+        }
+        if bytes[i] == b'$' {
+            if double {
+                if i + 1 < bytes.len() && bytes[i + 1] == b'$' {
+                    return Some(i);
+                }
+            } else {
+                return Some(i);
+            }
+        }
+        i += 1;
+    }
+    None
+}
+
+/// Expand project `\newcommand` / `\DeclareMathOperator` macros inside a LaTeX math
+/// snippet so Folio's native `latex-rust` renderer displays custom paper notation.
+pub fn expand_macros(latex: &str, macros: &[MacroDef]) -> String {
+    if macros.is_empty() {
+        return latex.to_string();
+    }
+    let mut current = latex.to_string();
+    for _pass in 0..4 {
+        let mut changed = false;
+        for m in macros {
+            if !current.contains(&m.name) {
+                continue;
+            }
+            let next = expand_single_macro(&current, m);
+            if next != current {
+                current = next;
+                changed = true;
+            }
+        }
+        if !changed {
+            break;
+        }
+    }
+    current
+}
+
+fn expand_single_macro(input: &str, macro_def: &MacroDef) -> String {
+    let name = macro_def.name.as_str();
+    let bytes = input.as_bytes();
+    let name_bytes = name.as_bytes();
+    let mut out = String::with_capacity(input.len());
+    let mut i = 0usize;
+
+    while i < bytes.len() {
+        if bytes[i..].starts_with(name_bytes) {
+            let after = i + name_bytes.len();
+            // Ensure whole command name match (not prefix of `\methodname` when macro is `\method`).
+            let boundary_ok = after >= bytes.len()
+                || !(bytes[after].is_ascii_alphabetic() || bytes[after] == b'@');
+            if boundary_ok {
+                if macro_def.arg_count == 0 {
+                    out.push_str(&macro_def.body);
+                    // Preserve spacing if body ends with a letter and next char is a letter.
+                    if macro_def
+                        .body
+                        .as_bytes()
+                        .last()
+                        .is_some_and(|b| b.is_ascii_alphabetic())
+                        && after < bytes.len()
+                        && bytes[after].is_ascii_alphabetic()
+                    {
+                        out.push(' ');
+                    }
+                    i = after;
+                    continue;
+                } else if let Some((args, next_idx)) =
+                    parse_macro_args(input, after, macro_def.arg_count as usize)
+                {
+                    let mut expanded = macro_def.body.clone();
+                    for (idx, arg) in args.iter().enumerate() {
+                        expanded = expanded.replace(&format!("#{}", idx + 1), arg);
+                    }
+                    out.push_str(&expanded);
+                    i = next_idx;
+                    continue;
+                }
+            }
+        }
+        let ch = input[i..].chars().next().unwrap();
+        out.push(ch);
+        i += ch.len_utf8();
+    }
+    out
+}
+
+fn parse_macro_args(input: &str, start: usize, count: usize) -> Option<(Vec<String>, usize)> {
+    let bytes = input.as_bytes();
+    let mut pos = start;
+    let mut args = Vec::with_capacity(count);
+    for _ in 0..count {
+        while pos < bytes.len() && bytes[pos].is_ascii_whitespace() {
+            pos += 1;
+        }
+        if pos >= bytes.len() {
+            return None;
+        }
+        if bytes[pos] == b'{' {
+            let mut depth = 0usize;
+            let content_start = pos + 1;
+            let mut j = pos;
+            while j < bytes.len() {
+                if bytes[j] == b'\\' {
+                    j += 2;
+                    continue;
+                }
+                if bytes[j] == b'{' {
+                    depth += 1;
+                } else if bytes[j] == b'}' {
+                    depth -= 1;
+                    if depth == 0 {
+                        args.push(input[content_start..j].to_string());
+                        pos = j + 1;
+                        break;
+                    }
+                }
+                j += 1;
+            }
+            if depth != 0 {
+                return None;
+            }
+        } else {
+            let ch = input[pos..].chars().next()?;
+            args.push(ch.to_string());
+            pos += ch.len_utf8();
+        }
+    }
+    Some((args, pos))
+}
+
+/// Find the innermost `\begin{...}...\end{...}` environment enclosing `cursor`.
+pub fn enclosing_environment(text: &str, cursor: usize) -> Option<EnclosingEnvironment> {
+    let cursor = cursor.min(text.len());
+    let mut events: Vec<(usize, usize, bool, String, Range<usize>)> = Vec::new();
+    for cap in BEGIN_RE.captures_iter(text) {
+        let m = cap.get(0).unwrap();
+        let name = cap.get(1).unwrap();
+        events.push((m.start(), m.end(), true, name.as_str().to_string(), name.range()));
+    }
+    for cap in END_RE.captures_iter(text) {
+        let m = cap.get(0).unwrap();
+        let name = cap.get(1).unwrap();
+        events.push((m.start(), m.end(), false, name.as_str().to_string(), name.range()));
+    }
+    events.sort_by_key(|e| e.0);
+
+    let mut stack: Vec<(usize, String, Range<usize>)> = Vec::new();
+    let mut best: Option<EnclosingEnvironment> = None;
+
+    for (start, end, is_begin, name, name_range) in events {
+        if is_begin {
+            stack.push((start, name, name_range));
+        } else if let Some(pos) = stack.iter().rposition(|(_, n, _)| *n == name) {
+            let (b_start, b_name, b_name_range) = stack.remove(pos);
+            if cursor >= b_start && cursor <= end {
+                let candidate = EnclosingEnvironment {
+                    name: b_name,
+                    begin_name_range: b_name_range,
+                    end_name_range: name_range,
+                    full_range: b_start..end,
+                };
+                let is_tighter = best.as_ref().is_none_or(|b| {
+                    (candidate.full_range.end - candidate.full_range.start)
+                        < (b.full_range.end - b.full_range.start)
+                });
+                if is_tighter {
+                    best = Some(candidate);
+                }
+            }
+        }
+    }
+    best
+}
+
+/// Smart Enter edit when pressing Enter at `cursor` inside a `.tex` file:
+/// 1. Right after `\begin{env}` (with no matching `\end{env}` yet) -> auto-inserts `\end{env}`
+///    (and `\item ` for `itemize`/`enumerate`).
+/// 2. On an `\item ...` line -> continues with `\item `, or clears an empty `\item`.
+pub fn smart_enter_edit(text: &str, cursor: usize) -> Option<SmartEdit> {
+    let cursor = cursor.min(text.len());
+    let line_start = text[..cursor].rfind('\n').map_or(0, |idx| idx + 1);
+    let line_end = text[cursor..]
+        .find('\n')
+        .map_or(text.len(), |idx| cursor + idx);
+    let before = &text[line_start..cursor];
+    let after = &text[cursor..line_end];
+    if !after.trim().is_empty() {
+        return None;
+    }
+
+    let indent: String = before
+        .chars()
+        .take_while(|c| *c == ' ' || *c == '\t')
+        .collect();
+
+    // Case 1: line ends with `\begin{env}` (optionally followed by `[opts]` or `{args}`)
+    let trimmed = before.trim();
+    if let Some(cap) = BEGIN_RE.captures(trimmed) {
+        let env = &cap[1];
+        let after_begin_cmd = &trimmed[cap.get(0).unwrap().end()..];
+        let rest_is_opts = after_begin_cmd
+            .chars()
+            .all(|c| !c.is_alphanumeric() || matches!(c, 'a'..='z' | 'A'..='Z' | '0'..='9'))
+            && !after_begin_cmd.contains("\\end{");
+        if rest_is_opts && !has_unmatched_closing_env(&text[cursor..], env) {
+            let is_list = matches!(env, "itemize" | "enumerate" | "description");
+            let inner_prefix = if is_list {
+                format!("\n{indent}  \\item ")
+            } else {
+                format!("\n{indent}  ")
+            };
+            let cursor_in_rep = inner_prefix.len();
+            let replacement = format!("{inner_prefix}\n{indent}\\end{{{env}}}");
+            return Some(SmartEdit {
+                replace_range: cursor..cursor,
+                replacement,
+                cursor_offset_in_replacement: cursor_in_rep,
+            });
+        }
+    }
+
+    // Case 2: line starts with `\item`
+    if let Some(rest) = trimmed.strip_prefix("\\item") {
+        if rest.trim().is_empty() {
+            // Empty `\item` -> exit the list item cleanly.
+            return Some(SmartEdit {
+                replace_range: line_start..cursor,
+                replacement: indent.clone(),
+                cursor_offset_in_replacement: indent.len(),
+            });
+        }
+        if rest.starts_with(' ') || rest.starts_with('[') || rest.starts_with('\t') {
+            let replacement = format!("\n{indent}\\item ");
+            let len = replacement.len();
+            return Some(SmartEdit {
+                replace_range: cursor..cursor,
+                replacement,
+                cursor_offset_in_replacement: len,
+            });
+        }
+    }
+
+    None
+}
+
+fn has_unmatched_closing_env(after_text: &str, env: &str) -> bool {
+    let begin_pat = format!("\\begin{{{env}}}");
+    let end_pat = format!("\\end{{{env}}}");
+    let mut depth = 0isize;
+    for line in after_text.lines().take(200) {
+        let code = strip_tex_comment(line);
+        if code.contains(&begin_pat) {
+            depth += 1;
+        }
+        if code.contains(&end_pat) {
+            if depth == 0 {
+                return true;
+            }
+            depth -= 1;
+        }
+    }
+    false
+}
+
+/// Toggle wrapping a selection in `\textbf{...}`, `\emph{...}`, or `$...$`.
+pub fn toggle_inline_format(text: &str, selection: Range<usize>, command: &str) -> SmartEdit {
+    let start = selection.start.min(text.len());
+    let end = selection.end.min(text.len()).max(start);
+    let selected = &text[start..end];
+
+    if command == "$" {
+        // Unwrap if already `$...$`
+        if selected.starts_with('$') && selected.ends_with('$') && selected.len() >= 2 {
+            let inner = selected[1..selected.len() - 1].to_string();
+            let len = inner.len();
+            return SmartEdit {
+                replace_range: start..end,
+                replacement: inner,
+                cursor_offset_in_replacement: len,
+            };
+        }
+        if start > 0 && end < text.len() && &text[start - 1..start] == "$" && &text[end..end + 1] == "$" {
+            let inner = selected.to_string();
+            let len = inner.len();
+            return SmartEdit {
+                replace_range: (start - 1)..(end + 1),
+                replacement: inner,
+                cursor_offset_in_replacement: len,
+            };
+        }
+        let replacement = format!("${selected}$");
+        let caret = if selected.is_empty() { 1 } else { replacement.len() };
+        return SmartEdit {
+            replace_range: start..end,
+            replacement,
+            cursor_offset_in_replacement: caret,
+        };
+    }
+
+    let prefix = format!("\\{command}{{");
+    if selected.starts_with(&prefix) && selected.ends_with('}') {
+        let inner = selected[prefix.len()..selected.len() - 1].to_string();
+        let len = inner.len();
+        return SmartEdit {
+            replace_range: start..end,
+            replacement: inner,
+            cursor_offset_in_replacement: len,
+        };
+    }
+    if start >= prefix.len()
+        && end < text.len()
+        && &text[start - prefix.len()..start] == prefix
+        && &text[end..end + 1] == "}"
+    {
+        let inner = selected.to_string();
+        let len = inner.len();
+        return SmartEdit {
+            replace_range: (start - prefix.len())..(end + 1),
+            replacement: inner,
+            cursor_offset_in_replacement: len,
+        };
+    }
+
+    let replacement = format!("{prefix}{selected}}}");
+    let caret = if selected.is_empty() {
+        prefix.len()
+    } else {
+        replacement.len()
+    };
+    SmartEdit {
+        replace_range: start..end,
+        replacement,
+        cursor_offset_in_replacement: caret,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn extracts_inline_and_display_math_and_expands_macros() {
+        let src = "Let $\\R^d$ be a space and\n\\begin{equation}\\label{eq:1}\n\\norm{x}_2\n\\end{equation}\n";
+        let m1 = math_at_cursor(src, 7).unwrap();
+        assert!(!m1.display);
+        assert_eq!(m1.latex, "\\R^d");
+
+        let macros = vec![
+            MacroDef {
+                name: "\\R".into(),
+                arg_count: 0,
+                body: "\\mathbb{R}".into(),
+                path: "main.tex".into(),
+                line: 1,
+            },
+            MacroDef {
+                name: "\\norm".into(),
+                arg_count: 1,
+                body: "\\left\\|#1\\right\\|".into(),
+                path: "main.tex".into(),
+                line: 2,
+            },
+        ];
+        assert_eq!(expand_macros(&m1.latex, &macros), "\\mathbb{R}^d");
+
+        let eq_pos = src.find("\\norm").unwrap() + 2;
+        let m2 = math_at_cursor(src, eq_pos).unwrap();
+        assert!(m2.display);
+        assert!(!m2.latex.contains("\\label"));
+        assert!(expand_macros(&m2.latex, &macros).contains("\\left\\|x\\right\\|"));
+    }
+
+    #[test]
+    fn computes_folding_ranges_and_smart_enter() {
+        let src = "\\documentclass{article}\n\\usepackage{amsmath}\n\\usepackage{hyperref}\n\\begin{document}\n\\section{Intro}\nHello\n\\begin{itemize}\n  \\item First\n\\end{itemize}\n\\end{document}\n";
+        let folds = folding_ranges(src);
+        assert!(folds.contains(&TexFoldRange { start_line: 0, end_line: 2 }));
+        assert!(folds.contains(&TexFoldRange { start_line: 6, end_line: 8 }));
+
+        let open_env = "  \\begin{itemize}";
+        let edit = smart_enter_edit(open_env, open_env.len()).unwrap();
+        assert_eq!(edit.replacement, "\n    \\item \n  \\end{itemize}");
+
+        let item_line = "  \\item First item";
+        let edit = smart_enter_edit(item_line, item_line.len()).unwrap();
+        assert_eq!(edit.replacement, "\n  \\item ");
+    }
+
+    #[test]
+    fn toggles_format_commands() {
+        let s = "hello world";
+        let wrapped = toggle_inline_format(s, 0..5, "textbf");
+        assert_eq!(wrapped.replacement, "\\textbf{hello}");
+        let unwrapped = toggle_inline_format("\\textbf{hello} world", 8..13, "textbf");
+        assert_eq!(unwrapped.replace_range, 0..14);
+        assert_eq!(unwrapped.replacement, "hello");
+    }
+}

@@ -9,13 +9,17 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 pub mod build;
+pub mod completion;
 pub mod diagnostics;
+pub mod editing;
 pub mod index;
+pub mod navigation;
 pub mod root;
 pub mod stall;
 pub mod synctex;
 mod synctex_records;
 pub mod tex_env;
+pub mod texlab;
 
 #[derive(Clone, Copy, Debug, Default, Deserialize, Serialize, PartialEq, Eq, Hash)]
 #[serde(rename_all = "lowercase")]
