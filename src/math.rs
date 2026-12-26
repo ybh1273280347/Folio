@@ -794,6 +794,51 @@ mod tests {
     use markdown::mdast::Node;
 
     #[test]
+    #[ignore = "release benchmark for repeated formula requests"]
+    fn bench_formula_requests() {
+        use super::*;
+        use std::{hint::black_box, time::Instant};
+
+        let appearance = MathAppearance {
+            font: MathFont::default(),
+            fallback_font: FontId(1),
+            display_size: 24.,
+            ai_display_size: 20.,
+            inline_scale: 1.,
+        };
+        let (tx, rx) = mpsc::channel();
+        let mut cache = FormulaCache::default();
+        let inputs: Vec<_> = (0..128)
+            .map(|i| format!(r"\sum_{{k=1}}^{{{i}}}\frac{{x_k^2}}{{1+x_k}}"))
+            .collect();
+        let measure = |label: &str, cache: &mut FormulaCache| {
+            let mut times: Vec<_> = (0..301)
+                .map(|_| {
+                    let start = Instant::now();
+                    inputs.iter().enumerate().for_each(|(i, tex)| {
+                        black_box(cache.request(&tx, tex, i % 2 == 0, appearance));
+                    });
+                    start.elapsed()
+                })
+                .skip(1)
+                .collect();
+            times.sort_unstable();
+            eprintln!("{label} / 128 requests: p50 {:?}, p95 {:?}", times[149], times[284]);
+        };
+        measure("pending", &mut cache);
+        assert_eq!(rx.try_iter().count(), inputs.len());
+        // Exercise the completed lookup without a platform font system.
+        cache.pending.drain().for_each(|key| {
+            cache.assets.insert(key, CachedFormula {
+                last_used: 0,
+                formula: Formula::Failed("invalid TeX".into()),
+            });
+        });
+        measure("cached failure", &mut cache);
+        assert!(rx.try_recv().is_err());
+    }
+
+    #[test]
     fn display_math_placeholder_scales_with_rows_and_tall_ops() {
         let simple = estimate_display_math_height("a + b = c", 18.0);
         let frac = estimate_display_math_height("\\frac{a}{b} = \\sum_{i=1}^n x_i", 18.0);
