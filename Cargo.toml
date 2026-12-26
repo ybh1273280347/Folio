@@ -68,6 +68,14 @@ strip = true
 opt-level = 2
 codegen-units = 16
 
+[profile.fast-release]
+inherits = "release"
+
+[profile.fast-release.package.folio-gpui-prototype]
+opt-level = 1
+incremental = true
+codegen-units = 256
+
 [profile.test]
 debug = 0
 
