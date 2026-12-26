@@ -276,7 +276,7 @@ impl CanvasPane {
                 _ => {
                     let mut themed_el;
                     let paint_el = if self.effective_stroke_u32(el, is_dark) != el.style.stroke {
-                        themed_el = el.clone();
+                        themed_el = (**el).clone();
                         themed_el.style.stroke = self.effective_stroke_u32(el, is_dark);
                         &themed_el
                     } else {

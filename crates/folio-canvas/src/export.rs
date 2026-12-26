@@ -43,7 +43,7 @@ pub struct ExportOptions<'a> {
 /// Collect elements to export: selected elements (plus their bound labels) or the whole scene.
 pub fn collect_export_elements<'a>(scene: &'a Scene, selected: &[ElementId]) -> Vec<&'a Element> {
     if selected.is_empty() {
-        return scene.elements.iter().collect();
+        return scene.elements.iter().map(AsRef::as_ref).collect();
     }
     let mut keep: HashSet<ElementId> = selected.iter().copied().collect();
     for el in &scene.elements {
@@ -59,6 +59,7 @@ pub fn collect_export_elements<'a>(scene: &'a Scene, selected: &[ElementId]) -> 
         .elements
         .iter()
         .filter(|el| keep.contains(&el.id))
+        .map(AsRef::as_ref)
         .collect()
 }
 

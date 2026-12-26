@@ -1,13 +1,15 @@
 //! Snapshot-based undo/redo history for the canvas scene.
 
-use crate::scene::{Element, Scene};
+use crate::scene::Scene;
+use std::collections::HashMap;
+use std::sync::Arc;
 
 const HISTORY_LIMIT: usize = 100;
 
 #[derive(Default)]
 pub struct History {
-    undo_stack: Vec<Vec<Element>>,
-    redo_stack: Vec<Vec<Element>>,
+    undo_stack: Vec<Scene>,
+    redo_stack: Vec<Scene>,
 }
 
 impl History {
@@ -17,7 +19,7 @@ impl History {
 
     /// Record the current scene state BEFORE a mutation is applied.
     pub fn record(&mut self, scene: &Scene) {
-        self.undo_stack.push(scene.elements.clone());
+        self.undo_stack.push(scene.clone());
         if self.undo_stack.len() > HISTORY_LIMIT {
             self.undo_stack.remove(0);
         }
@@ -30,13 +32,20 @@ impl History {
     }
 
     pub fn relocate_paths(&mut self, moves: &[(String, String)], is_folder: bool) {
+        // One ID may have several historical versions. Remap each shared version only once.
+        let mut relocated = HashMap::new();
         for el in self
             .undo_stack
             .iter_mut()
             .chain(&mut self.redo_stack)
-            .flatten()
+            .flat_map(|scene| &mut scene.elements)
         {
-            el.relocate_paths(moves, is_folder);
+            let next = relocated
+                .entry(Arc::as_ptr(el))
+                .or_insert_with(|| el.relocated(moves, is_folder).map(Arc::new));
+            if let Some(next) = next {
+                *el = next.clone();
+            }
         }
     }
 
@@ -50,8 +59,7 @@ impl History {
 
     pub fn undo(&mut self, scene: &mut Scene) -> bool {
         if let Some(previous) = self.undo_stack.pop() {
-            self.redo_stack
-                .push(std::mem::replace(&mut scene.elements, previous));
+            self.redo_stack.push(std::mem::replace(scene, previous));
             true
         } else {
             false
@@ -60,8 +68,7 @@ impl History {
 
     pub fn redo(&mut self, scene: &mut Scene) -> bool {
         if let Some(next) = self.redo_stack.pop() {
-            self.undo_stack
-                .push(std::mem::replace(&mut scene.elements, next));
+            self.undo_stack.push(std::mem::replace(scene, next));
             true
         } else {
             false
@@ -72,7 +79,7 @@ impl History {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::scene::{ElementKind, ElementStyle, WBounds};
+    use crate::scene::{Element, ElementKind, ElementStyle, WBounds};
 
     fn rect() -> Element {
         Element::new(
@@ -91,9 +98,9 @@ mod tests {
         shape.link = Some(ElementLink::document(KnowledgeAnchor::MarkdownFile {
             path: "old/a.md".into(),
         }));
-        scene.add(shape);
+        let id = scene.add(shape);
         history.record(&scene);
-        scene.add(rect());
+        scene.translate_selection(&[id], 15.0, 0.0);
         history.record(&scene);
         scene.add(rect());
         assert!(history.undo(&mut scene));
@@ -103,9 +110,11 @@ mod tests {
         }));
         assert!(history.redo(&mut scene));
         assert_eq!(scene.elements[0].link, expected);
+        assert_eq!(scene.elements[0].bounds.x, 15.0);
         assert!(history.undo(&mut scene));
         assert!(history.undo(&mut scene));
         assert_eq!(scene.elements[0].link, expected);
+        assert_eq!(scene.elements[0].bounds.x, 0.0);
     }
 
     #[test]

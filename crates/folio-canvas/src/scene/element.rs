@@ -968,6 +968,26 @@ impl Element {
         }
     }
 
+    pub(super) fn detach_bindings(&mut self, detach: impl Fn(ElementId) -> bool) {
+        if let ElementKind::Line { start_binding, end_binding, .. }
+            | ElementKind::Arrow { start_binding, end_binding, .. } = &mut self.kind
+        {
+            for binding in [start_binding, end_binding] {
+                if binding.is_some_and(|b| detach(b.element_id)) {
+                    *binding = None;
+                }
+            }
+        }
+    }
+
+    pub(crate) fn relocated(&self, moves: &[(String, String)], is_folder: bool) -> Option<Self> {
+        if !self.is_note_card() && !matches!(self.link, Some(ElementLink::Document { .. })) {
+            return None;
+        }
+        let mut next = self.clone();
+        next.relocate_paths(moves, is_folder).then_some(next)
+    }
+
     /// Remaps target paths inside NoteCards and attached document links when files or folders move.
     pub fn relocate_paths(&mut self, moves: &[(String, String)], is_folder: bool) -> bool {
         let mut changed = false;

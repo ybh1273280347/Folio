@@ -3,6 +3,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::ops::Range;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use folio_canvas::ink::InkCollector;
@@ -696,9 +697,10 @@ impl CanvasPane {
                 let mut resized = HashMap::with_capacity(originals.len());
                 for el in &mut self.scene.elements {
                     if let Some(orig) = originals.get(&el.id) {
-                        el.clone_from(orig);
-                        el.rescale(sx, sy, pivot);
-                        resized.insert(el.id, el.bounds);
+                        let mut updated = orig.clone();
+                        updated.rescale(sx, sy, pivot);
+                        resized.insert(updated.id, updated.bounds);
+                        *el = Arc::new(updated);
                     }
                 }
                 // Re-center bound labels on resized containers.
@@ -706,7 +708,7 @@ impl CanvasPane {
                     if let Some(&cb) = label.container_id().and_then(|id| resized.get(&id))
                     {
                         let align = label.text_align();
-                        place_label(&mut label.bounds, cb, align);
+                        place_label(&mut Arc::make_mut(label).bounds, cb, align);
                     }
                 }
                 self.scene.sync_bindings(&resized);

@@ -7,6 +7,7 @@ pub use element::*;
 use crate::camera::Camera;
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
 
 pub const SCENE_TYPE: &str = "folio-canvas";
 pub const SCENE_VERSION: u32 = 2;
@@ -14,7 +15,8 @@ pub const SCENE_VERSION: u32 = 2;
 #[derive(Clone, Debug, Default)]
 pub struct Scene {
     /// z-order: later elements are painted on top.
-    pub elements: Vec<Element>,
+    /// History shares unchanged elements. Only acquire mutable access after matching a write.
+    pub elements: Vec<Arc<Element>>,
 }
 
 impl Scene {
@@ -24,21 +26,24 @@ impl Scene {
 
     pub fn add(&mut self, element: Element) -> ElementId {
         let id = element.id;
-        self.elements.push(element);
+        self.elements.push(Arc::new(element));
         id
     }
 
     pub fn remove(&mut self, id: ElementId) -> Option<Element> {
         let idx = self.elements.iter().position(|e| e.id == id)?;
-        Some(self.elements.remove(idx))
+        Some(Arc::unwrap_or_clone(self.elements.remove(idx)))
     }
 
     pub fn get(&self, id: ElementId) -> Option<&Element> {
-        self.elements.iter().find(|e| e.id == id)
+        self.elements.iter().find(|e| e.id == id).map(Arc::as_ref)
     }
 
     pub fn get_mut(&mut self, id: ElementId) -> Option<&mut Element> {
-        self.elements.iter_mut().find(|e| e.id == id)
+        self.elements
+            .iter_mut()
+            .find(|e| e.id == id)
+            .map(Arc::make_mut)
     }
 
     pub fn find_by_id_str(&self, id_str: &str) -> Option<ElementId> {
@@ -90,6 +95,7 @@ impl Scene {
                 self.elements
                     .iter()
                     .filter(|el| selected.contains(&el.id))
+                    .map(Arc::as_ref)
                     .collect()
             }
         }
@@ -115,7 +121,7 @@ impl Scene {
         let mut bounds = HashMap::with_capacity(ids.len());
         for el in &mut self.elements {
             if selected.contains(&el.container_id().unwrap_or(el.id)) {
-                el.translate(dx, dy);
+                Arc::make_mut(el).translate(dx, dy);
                 bounds.insert(el.id, el.bounds);
             }
         }
@@ -169,7 +175,7 @@ impl Scene {
             return;
         }
         for el in &mut self.elements {
-            let (start_b, end_b, count) = match &mut el.kind {
+            let (start_b, end_b, count) = match &el.kind {
                 ElementKind::Line {
                     points,
                     start_binding,
@@ -180,31 +186,25 @@ impl Scene {
                     start_binding,
                     end_binding,
                     ..
-                } => {
-                    if target_bounds.contains_key(&el.id) {
-                        for binding in [&mut *start_binding, &mut *end_binding] {
-                            if binding.is_some_and(|b| !target_bounds.contains_key(&b.element_id)) {
-                                *binding = None;
-                            }
-                        }
-                    }
-                    (*start_binding, *end_binding, points.len())
-                }
+                } => (*start_binding, *end_binding, points.len()),
                 _ => continue,
             };
             if count < 2 {
                 continue;
             }
+            if target_bounds.contains_key(&el.id) {
+                Arc::make_mut(el).detach_bindings(|id| !target_bounds.contains_key(&id));
+            }
             if let Some(sb) = start_b
                 && let Some(bounds) = target_bounds.get(&sb.element_id)
             {
-                el.set_absolute_point(0, bounds.anchor_point(sb.rel_x, sb.rel_y));
+                Arc::make_mut(el).set_absolute_point(0, bounds.anchor_point(sb.rel_x, sb.rel_y));
             }
             if let Some(eb) = end_b
                 && let Some(bounds) = target_bounds.get(&eb.element_id)
             {
                 let last = count - 1;
-                el.set_absolute_point(last, bounds.anchor_point(eb.rel_x, eb.rel_y));
+                Arc::make_mut(el).set_absolute_point(last, bounds.anchor_point(eb.rel_x, eb.rel_y));
             }
         }
     }
@@ -217,7 +217,7 @@ impl Scene {
                     .is_some_and(|id| deleted_ids.contains(&id))
         });
         for el in &mut self.elements {
-            match &mut el.kind {
+            match &el.kind {
                 ElementKind::Line {
                     start_binding,
                     end_binding,
@@ -228,11 +228,10 @@ impl Scene {
                     end_binding,
                     ..
                 } => {
-                    if start_binding.is_some_and(|b| deleted_ids.contains(&b.element_id)) {
-                        *start_binding = None;
-                    }
-                    if end_binding.is_some_and(|b| deleted_ids.contains(&b.element_id)) {
-                        *end_binding = None;
+                    if start_binding.is_some_and(|b| deleted_ids.contains(&b.element_id))
+                        || end_binding.is_some_and(|b| deleted_ids.contains(&b.element_id))
+                    {
+                        Arc::make_mut(el).detach_bindings(|id| deleted_ids.contains(&id));
                     }
                 }
                 _ => {}
@@ -244,7 +243,8 @@ impl Scene {
     pub fn relocate_paths(&mut self, moves: &[(String, String)], is_folder: bool) -> bool {
         let mut changed = false;
         for el in &mut self.elements {
-            if el.relocate_paths(moves, is_folder) {
+            if let Some(next) = el.relocated(moves, is_folder) {
+                *el = Arc::new(next);
                 changed = true;
             }
         }
@@ -336,7 +336,7 @@ pub struct SceneFile {
     #[serde(default)]
     pub camera: Camera,
     #[serde(default)]
-    pub elements: Vec<Element>,
+    pub elements: Vec<Arc<Element>>,
     #[serde(default)]
     pub show_grid: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -447,7 +447,8 @@ mod tests {
         assert!(parsed.show_grid);
 
         let mut copy = Scene::new();
-        let pasted = copy.paste(&parsed.elements, 24.0, 24.0);
+        let copied: Vec<_> = parsed.elements.iter().map(|el| (**el).clone()).collect();
+        let pasted = copy.paste(&copied, 24.0, 24.0);
         copy.translate_selection(&[pasted[0]], 10.0, 0.0);
         assert_eq!(
             copy.elements[1].absolute_points()[1],
@@ -461,7 +462,7 @@ mod tests {
                 ..
             }
         ));
-        copy.paste(&parsed.elements[1..], 24.0, 24.0);
+        copy.paste(&copied[1..], 24.0, 24.0);
         assert!(matches!(
             copy.elements[1].kind,
             ElementKind::Arrow {
@@ -471,6 +472,7 @@ mod tests {
         ));
         scene.translate_selection(&[arrow_id], 12.0, 0.0);
         scene.translate_selection(&[rect_id], 50.0, 0.0);
+        assert_eq!(file.to_json_pretty().unwrap(), json);
         assert_eq!(
             scene.get(arrow_id).unwrap().absolute_points()[1],
             WPoint::new(162.0, 170.0)
@@ -532,6 +534,7 @@ mod tests {
             WBounds::default(),
             ElementStyle::default(),
         );
+        let rect = Arc::new(rect);
         file.elements = vec![rect.clone(), rect];
         assert!(SceneFile::parse(&file.to_json_pretty().unwrap()).is_err());
     }
