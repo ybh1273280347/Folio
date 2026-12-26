@@ -92,7 +92,6 @@ impl Render for DatabasePane {
         {
             let suggested_name = scope_label.clone();
             let folder = default_folder.clone();
-            let json = self.document.to_json().unwrap_or_default();
             Some(
                 div()
                     .id("save-instant-base")
@@ -111,11 +110,11 @@ impl Render for DatabasePane {
                     .text_color(text_color)
                     .hover(move |s| s.bg(hover_bg))
                     .active(move |s| s.bg(gpui_kit::rgb(palette.pressed)))
-                    .on_click(cx.listener(move |_, _, _, cx| {
+                    .on_click(cx.listener(move |this, _, _, cx| {
                         cx.emit(DatabaseEvent::SaveInstantAsBase {
                             suggested_name: suggested_name.clone(),
                             folder: folder.clone(),
-                            json: json.clone(),
+                            json: this.document.to_json(),
                         });
                     }))
                     .child(

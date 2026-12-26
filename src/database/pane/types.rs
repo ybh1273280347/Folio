@@ -68,7 +68,7 @@ pub enum DatabaseEvent {
     SaveInstantAsBase {
         suggested_name: String,
         folder: Option<String>,
-        json: String,
+        json: Result<String, String>,
     },
     InstantDocumentChanged {
         scope_key: String,

@@ -51,6 +51,61 @@ use gpui_kit::component::input::{
 use notify::{RecommendedWatcher, RecursiveMode, Watcher};
 use std::sync::mpsc;
 
+pub(super) fn create_canvas_in(
+    root: &Path,
+    folder: Option<&str>,
+    make_name: impl Fn(Option<usize>) -> String,
+) -> io::Result<ProjectFile> {
+    files::create_initialized_in(root, folder, make_name, &folio_canvas::SceneFile::empty_json())
+}
+
+pub(super) fn create_base_in(
+    root: &Path,
+    folder: Option<&str>,
+    make_name: impl Fn(Option<usize>) -> String,
+) -> io::Result<ProjectFile> {
+    let json = crate::database::model::BaseDocument::default_for_folder(folder)
+        .to_json()
+        .map_err(io::Error::other)?;
+    files::create_initialized_in(root, folder, make_name, &json)
+}
+
+#[cfg(test)]
+mod creation_tests {
+    use super::{create_base_in, create_canvas_in};
+    use crate::database::model::BaseDocument;
+    use crate::i18n::workspace::{untitled_base, untitled_canvas};
+    use folio_canvas::SceneFile;
+    use std::fs;
+
+    #[test]
+    fn named_and_untitled_canvases_reopen_in_the_native_format() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        fs::create_dir(root.join("notes")).unwrap();
+        let named = create_canvas_in(root, Some("notes"), |_| "board.canvas".into()).unwrap();
+        let untitled = create_canvas_in(root, None, untitled_canvas).unwrap();
+        let json = fs::read_to_string(root.join("notes/board.canvas")).unwrap();
+        assert_eq!(named.path, "notes/board.canvas");
+        assert_eq!(json, fs::read_to_string(root.join(untitled.path)).unwrap());
+        assert!(!json.trim().is_empty() && json.trim() != "{}");
+        assert!(SceneFile::parse(&json).unwrap().elements.is_empty());
+    }
+
+    #[test]
+    fn databases_reopen_with_their_creation_folder() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        fs::create_dir(root.join("notes")).unwrap();
+        let top = create_base_in(root, None, untitled_base).unwrap();
+        create_base_in(root, Some("notes"), |_| "index.base".into()).unwrap();
+        let top = fs::read_to_string(root.join(top.path)).unwrap();
+        let nested = fs::read_to_string(root.join("notes/index.base")).unwrap();
+        assert_eq!(BaseDocument::from_json(&top).unwrap().source.folder, None);
+        assert_eq!(BaseDocument::from_json(&nested).unwrap().source.folder.as_deref(), Some("notes"));
+    }
+}
+
 #[derive(Debug)]
 pub(super) enum BaseSourceError {
     Deleted,

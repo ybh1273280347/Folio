@@ -1,7 +1,7 @@
 use std::{
     collections::BTreeSet,
     fs::{self, File},
-    io::{self, Read},
+    io::{self, Read, Write},
     path::{Component, Path, PathBuf},
 };
 
@@ -463,6 +463,13 @@ pub fn save_document_at(
 }
 
 pub fn create_file(root: &Path, relative: &str) -> io::Result<File> {
+    File::options()
+        .write(true)
+        .create_new(true)
+        .open(creation_path(root, relative)?)
+}
+
+fn creation_path(root: &Path, relative: &str) -> io::Result<PathBuf> {
     let path = Path::new(relative);
     let name = path
         .file_name()
@@ -487,10 +494,7 @@ pub fn create_file(root: &Path, relative: &str) -> io::Result<File> {
             || Ok(dunce::canonicalize(root)?),
             |parent| project_path(root, &parent.to_string_lossy()),
         )?;
-    File::options()
-        .write(true)
-        .create_new(true)
-        .open(parent.join(name))
+    Ok(parent.join(name))
 }
 
 /// Captured on the creation handle, before another file can take its place.
@@ -530,29 +534,39 @@ pub fn create_untitled_in(
     create_untitled_open(root, folder, make_name).map(|(file, _)| file)
 }
 
+fn untitled_paths(
+    folder: Option<&str>,
+    make_name: impl Fn(Option<usize>) -> String,
+) -> impl FnMut() -> String {
+    let prefix = folder
+        .map(|folder| folder.trim().trim_matches(['/', '\\']))
+        .filter(|folder| !folder.is_empty());
+    let mut number = 0;
+    move || {
+        number += 1;
+        let name = make_name((number > 1).then_some(number));
+        match prefix {
+            Some(folder) => format!("{folder}/{name}"),
+            None => name,
+        }
+    }
+}
+
+fn created_file(path: String) -> ProjectFile {
+    ProjectFile { kind: FileKind::for_open_path(Path::new(&path)), path }
+}
+
 pub(crate) fn create_untitled_open(
     root: &Path,
     folder: Option<&str>,
     make_name: impl Fn(Option<usize>) -> String,
 ) -> io::Result<(ProjectFile, File)> {
-    let prefix = folder
-        .map(|folder| folder.trim().trim_matches(['/', '\\']))
-        .filter(|folder| !folder.is_empty());
-    let mut number = 1;
+    let mut next_path = untitled_paths(folder, make_name);
     loop {
-        let name = make_name((number > 1).then_some(number));
-        let relative = match prefix {
-            Some(folder) => format!("{folder}/{name}"),
-            None => name,
-        };
-        match create_file(root, &relative) {
-            Ok(handle) => {
-                return Ok((ProjectFile {
-                    kind: FileKind::for_open_path(Path::new(&relative)),
-                    path: relative,
-                }, handle));
-            }
-            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => number += 1,
+        let path = next_path();
+        match create_file(root, &path) {
+            Ok(handle) => return Ok((created_file(path), handle)),
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => continue,
             Err(error) => return Err(error),
         }
     }
@@ -566,22 +580,28 @@ pub fn create_drawio_in(root: &Path, folder: Option<&str>) -> io::Result<Project
     create_untitled_in(root, folder, crate::i18n::workspace::untitled_drawio)
 }
 
-pub fn create_canvas_in(root: &Path, folder: Option<&str>) -> io::Result<ProjectFile> {
-    let created = create_untitled_in(root, folder, crate::i18n::workspace::untitled_canvas)?;
-    if let Ok(path) = project_path(root, &created.path) {
-        let _ = fs::write(path, folio_canvas::SceneFile::empty_json());
+pub(crate) fn create_initialized_in(
+    root: &Path,
+    folder: Option<&str>,
+    make_name: impl Fn(Option<usize>) -> String,
+    content: &str,
+) -> io::Result<ProjectFile> {
+    let mut next_path = untitled_paths(folder, make_name);
+    let mut path = next_path();
+    let mut target = creation_path(root, &path)?;
+    let mut staged = tempfile::NamedTempFile::new_in(target.parent().unwrap())?;
+    staged.write_all(content.as_bytes())?;
+    loop {
+        match staged.persist_noclobber(&target) {
+            Ok(_) => return Ok(created_file(path)),
+            Err(error) if error.error.kind() == io::ErrorKind::AlreadyExists => {
+                staged = error.file;
+                path = next_path();
+                target = creation_path(root, &path)?;
+            }
+            Err(error) => return Err(error.error),
+        }
     }
-    Ok(created)
-}
-
-pub fn create_base_in(root: &Path, folder: Option<&str>) -> io::Result<ProjectFile> {
-    let created = create_untitled_in(root, folder, crate::i18n::workspace::untitled_base)?;
-    if let Ok(path) = project_path(root, &created.path)
-        && let Ok(json) = crate::database::model::BaseDocument::default_for_folder(folder).to_json()
-    {
-        let _ = fs::write(path, json);
-    }
-    Ok(created)
 }
 
 pub fn create_unique_base_in(
@@ -601,14 +621,10 @@ pub fn create_unique_base_in(
     } else {
         clean_stem
     };
-    let created = create_untitled_in(root, folder, |n| match n {
+    create_initialized_in(root, folder, |n| match n {
         None => format!("{base_stem}.base"),
         Some(num) => format!("{base_stem} {num}.base"),
-    })?;
-    if let Ok(path) = project_path(root, &created.path) {
-        fs::write(path, json)?;
-    }
-    Ok(created)
+    }, json)
 }
 
 pub fn create_named_canvas_in(
@@ -1037,6 +1053,25 @@ mod tests {
     use tempfile::tempdir;
 
     use super::*;
+
+    #[test]
+    fn failed_publication_leaves_no_placeholder_or_staging_file() {
+        let dir = tempdir().unwrap();
+        let stem = "x".repeat(300);
+        assert!(create_unique_base_in(dir.path(), None, &stem, "view").is_err());
+        assert!(fs::read_dir(dir.path()).unwrap().next().is_none());
+    }
+
+    #[test]
+    fn saved_view_keeps_its_contents_and_skips_existing_names() {
+        let dir = tempdir().unwrap();
+        fs::write(dir.path().join("a_b.base"), "old").unwrap();
+        let json = r#"{"views":[{"id":"custom","name":"Custom","sorts":[{"column":"$title"}]}]}"#;
+        let file = create_unique_base_in(dir.path(), None, "a/b.base", json).unwrap();
+        assert_eq!(file.path, "a_b 2.base");
+        assert_eq!(fs::read_to_string(dir.path().join(file.path)).unwrap(), json);
+        assert_eq!(fs::read_to_string(dir.path().join("a_b.base")).unwrap(), "old");
+    }
 
     #[test]
     fn quick_notes_number_without_overwriting_existing_content() {
