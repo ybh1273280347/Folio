@@ -12,6 +12,8 @@
 
 - 按架构文档中的开发路径确认正常入口和主要调用方。保留现有文件格式、错误语义和可见行为，需求明确变更的部分除外。
 - 运行与改动范围对应的编译检查或行为验证。实际未验证的运行路径在交付时说明。
+- Windows 日常功能和端到端验收默认用快速构建。执行 `pwsh -NoProfile -File .\scripts\fast-release.ps1`，从 `target\fast-release\` 取 `folio-gpui-prototype.exe` 和同目录的 `WebView2Loader.dll` 制作验收包。直接运行 `cargo build --profile fast-release` 会漏掉脚本传给主程序的 ThinLTO 和 LLD 参数。
+- 正式发布、验证发行包、测量正式版性能或用户明确要求 Release 时，使用 `cargo build --release`，打包沿用 `scripts/package.ps1`。不要用快速构建产物替换正式版。
 - 需要端到端验证的改动，先构建可运行的测试版，随包提供预设的验收文本，写明启动方式、操作步骤和预期结果。验收需要输入材料时，一并准备可直接使用的样例。
 
 ## 分支与合并

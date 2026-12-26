@@ -223,7 +223,13 @@
 8. **draw.io 资源**：直接使用仓库内置的 `resources/drawio/`。升级流程见 [架构与开发指南](ARCHITECTURE.md#修改渲染或导出)。
 
 ```powershell
-# 编译并以发布模式运行（产物 target\release\folio-gpui-prototype.exe）
+# Windows GNU 日常开发和端到端验收默认使用快速构建（首次需编译依赖）
+pwsh -NoProfile -File .\scripts\fast-release.ps1 -Run
+
+# 准备独立验收包时只构建，不启动
+pwsh -NoProfile -File .\scripts\fast-release.ps1
+
+# 验证正式版行为或性能时以 Release 运行（产物 target\release\folio-gpui-prototype.exe）
 cargo run --release
 
 # 一键：编译 + 打包 + 建桌面快捷方式 + 注册文件关联 + 启动
@@ -239,6 +245,10 @@ pwsh -NoProfile -File .\scripts\package.ps1
 # 启动稳定目录中的 Folio（参数透传，如 --open <path>）
 .\启动 Folio.cmd
 ```
+
+**端到端验收**默认使用 `target\fast-release\folio-gpui-prototype.exe`。准备独立验收包时，一并复制同目录的 `WebView2Loader.dll`，并按验收场景附上所需资源和样例。快速构建脚本仅为主程序关闭 ThinLTO 并使用 Rust 自带的 LLD，直接运行 `cargo run --profile fast-release` 不包含这两项优化。
+
+**正式发布和发行包验收**沿用下方的打包流程。快速构建使用独立缓存，正式 Release 的配置与编译耗时基线保持不变。参见[编译耗时与复测方法](docs/fast-release.md)。
 
 `scripts/package.ps1` 会把可执行文件、`WebView2Loader.dll`、图标、字体与许可证打包到带时间戳的 `dist\releases\Folio-<时间>\`，同时更新稳定目录 `dist\Folio\`，并在桌面创建“Folio GPUI”快捷方式。它还会把 `pi-host/`（含 `node_modules`、`.venv` 与内置技能）和 `drawio/` 离线资源复制到发布与稳定目录，因此打包前必须先跑 `setup-ai.ps1` 并确保 `resources/drawio/` 存在（缺失则拒绝打包）；`-KeepRunning` 可在 Folio 仍运行时跳过关闭检查。文件关联只注册当前用户，可用 `scripts/register-file-associations.ps1 -Unregister` 撤销。
 
