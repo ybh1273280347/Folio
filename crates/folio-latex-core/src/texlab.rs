@@ -41,9 +41,7 @@ impl TexlabPool {
     }
 
     pub fn shutdown(&mut self) {
-        if let Some(mut session) = self.session.take() {
-            session.shutdown();
-        }
+        self.session = None;
     }
 
     /// Sync document text and return the latest published diagnostics for `rel_path` (if any).
@@ -202,12 +200,6 @@ impl TexlabPool {
     }
 }
 
-impl Drop for TexlabPool {
-    fn drop(&mut self) {
-        self.shutdown();
-    }
-}
-
 struct Session {
     root: PathBuf,
     child: Child,
@@ -250,7 +242,7 @@ impl Session {
                     }
                     continue;
                 }
-                if msg.get("id").is_some() {
+                if msg.get("id").is_some() && msg.get("method").is_none() {
                     let _ = tx.send(msg);
                 }
             }
@@ -285,33 +277,34 @@ impl Session {
         let uri = path_to_uri(&canon);
         if self.open_uri != uri {
             if !self.open_uri.is_empty() {
-                let _ = self.notify(
+                self.notify(
                     "textDocument/didClose",
                     json!({ "textDocument": { "uri": self.open_uri } }),
-                );
+                )?;
+                self.open_uri.clear();
             }
-            self.open_uri = uri.clone();
-            self.version = 1;
             self.notify(
                 "textDocument/didOpen",
                 json!({
                     "textDocument": {
                         "uri": uri,
                         "languageId": "latex",
-                        "version": self.version,
+                        "version": 1,
                         "text": text
                     }
                 }),
             )?;
+            self.open_uri = uri.clone();
+            self.version = 1;
         } else {
-            self.version += 1;
             self.notify(
                 "textDocument/didChange",
                 json!({
-                    "textDocument": { "uri": uri, "version": self.version },
+                    "textDocument": { "uri": uri, "version": self.version + 1 },
                     "contentChanges": [{ "text": text }]
                 }),
             )?;
+            self.version += 1;
         }
         Ok(uri)
     }
@@ -343,8 +336,14 @@ impl Session {
             let msg = self
                 .responses
                 .recv_timeout(remaining)
-                .map_err(|_| format!("TexLab timed out on {method}"))?;
+                .map_err(|err| match err {
+                    mpsc::RecvTimeoutError::Timeout => format!("TexLab timed out on {method}"),
+                    mpsc::RecvTimeoutError::Disconnected => format!("TexLab disconnected during {method}"),
+                })?;
             if msg.get("id").and_then(Value::as_u64) == Some(id) {
+                if let Some(error) = msg.get("error") {
+                    return Err(format!("TexLab {method}: {error}"));
+                }
                 return Ok(msg.get("result").cloned());
             }
         }
@@ -369,7 +368,10 @@ impl Session {
             .map_err(|e| format!("Failed writing to TexLab: {e}"))
     }
 
-    fn shutdown(&mut self) {
+}
+
+impl Drop for Session {
+    fn drop(&mut self) {
         let _ = self.notify("exit", json!(null));
         let _ = self.child.kill();
         let _ = self.child.wait();

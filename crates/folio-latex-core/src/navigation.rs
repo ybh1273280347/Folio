@@ -2,9 +2,10 @@
 //! Hover cards, Find All References (Shift+F12), and Cross-File Safe Rename (F2).
 
 use crate::UiLang;
-use crate::index::{LabelKind, ProjectIndex};
+use crate::index::{LabelKind, ProjectIndex, bib_header, resolve_included_tex};
 use crate::root::strip_tex_comment;
 use regex::Regex;
+use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::fs;
 use std::ops::Range;
@@ -80,8 +81,6 @@ static GRAPHICS_CMD_RE: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"\\includegraphics(?:\[[^\]]*\])?\{([^}]*)\}").unwrap());
 static MACRO_RE: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"\\[A-Za-z@]+").unwrap());
-static BIB_ENTRY_RE: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"(?i)^\s*@[a-z]+\s*\{\s*([^,\s]+)\s*,").unwrap());
 
 /// Identify the LaTeX semantic symbol at `offset` (byte offset in `text`).
 pub fn symbol_at_offset(text: &str, offset: usize) -> Option<SymbolAtCursor> {
@@ -213,7 +212,7 @@ pub fn resolve_definition(
             })
         }
         SymbolAtCursor::InputFile { target, range } => {
-            let resolved = resolve_tex_target(project_root, current_rel, &target)?;
+            let resolved = resolve_included_tex(project_root, current_rel, &target)?;
             Some(DefinitionTarget {
                 path: resolved,
                 line: 1,
@@ -365,34 +364,22 @@ pub fn find_references(
     project_files: &[String],
     open_buffers: &BTreeMap<String, String>,
 ) -> Option<ReferenceSearchResult> {
-    let (kind, symbol) = match symbol_at_offset(text, offset)? {
-        SymbolAtCursor::LabelDef { label, .. } | SymbolAtCursor::LabelRef { label, .. } => {
-            (RenameableKind::Label, label)
-        }
-        SymbolAtCursor::Citation { key, .. } => (RenameableKind::CitationKey, key),
-        _ => return None,
-    };
-
+    let (kind, symbol) = rename_target(text, offset)?;
     let mut occurrences = Vec::new();
-    for rel in project_files {
-        let lower = rel.to_ascii_lowercase();
-        let is_tex = lower.ends_with(".tex") || lower.ends_with(".ltx");
-        let is_bib = lower.ends_with(".bib");
-        if kind == RenameableKind::Label && !is_tex {
-            continue;
+    for (rel, is_bib, content) in reference_files(project_root, kind, project_files, open_buffers) {
+        if let Ok(content) = content {
+            scan_occurrences_in_file(&content, kind, is_bib, |key, byte_range, line, preview, is_definition| {
+                if key == symbol {
+                    occurrences.push(SymbolOccurrence {
+                        path: rel.to_string(),
+                        line,
+                        byte_range,
+                        preview: preview.trim().to_string(),
+                        is_definition,
+                    });
+                }
+            });
         }
-        if kind == RenameableKind::CitationKey && !is_tex && !is_bib {
-            continue;
-        }
-        let content = if let Some(buf) = open_buffers.get(rel) {
-            buf.clone()
-        } else if let Ok(disk) = fs::read_to_string(project_root.join(rel)) {
-            disk
-        } else {
-            continue;
-        };
-
-        scan_occurrences_in_file(rel, &content, kind, &symbol, is_bib, &mut occurrences);
     }
 
     occurrences.sort_by(|a, b| {
@@ -402,10 +389,38 @@ pub fn find_references(
             .then(a.line.cmp(&b.line))
     });
 
-    Some(ReferenceSearchResult {
-        kind,
-        symbol,
-        occurrences,
+    Some(ReferenceSearchResult { kind, symbol, occurrences })
+}
+
+fn rename_target(text: &str, offset: usize) -> Option<(RenameableKind, String)> {
+    Some(match symbol_at_offset(text, offset)? {
+        SymbolAtCursor::LabelDef { label, .. } | SymbolAtCursor::LabelRef { label, .. } => {
+            (RenameableKind::Label, label)
+        }
+        SymbolAtCursor::Citation { key, .. } => (RenameableKind::CitationKey, key),
+        _ => return None,
+    })
+}
+
+fn reference_files<'a>(
+    project_root: &'a Path,
+    kind: RenameableKind,
+    project_files: &'a [String],
+    open_buffers: &'a BTreeMap<String, String>,
+) -> impl Iterator<Item = (&'a str, bool, std::io::Result<Cow<'a, str>>)> {
+    project_files.iter().filter_map(move |rel| {
+        let lower = rel.to_ascii_lowercase();
+        let is_tex = lower.ends_with(".tex") || lower.ends_with(".ltx");
+        let is_bib = lower.ends_with(".bib");
+        if !is_tex && !(kind == RenameableKind::CitationKey && is_bib) {
+            return None;
+        }
+        let content = if let Some(buf) = open_buffers.get(rel) {
+            Ok(Cow::Borrowed(buf.as_str()))
+        } else {
+            fs::read_to_string(project_root.join(rel)).map(Cow::Owned)
+        };
+        Some((rel.as_str(), is_bib, content))
     })
 }
 
@@ -426,113 +441,90 @@ pub fn plan_rename(
     {
         return Err("New name must be non-empty and contain no spaces, commas, or braces.".into());
     }
-    let search = find_references(project_root, text, offset, project_files, open_buffers)
+    let (kind, symbol) = rename_target(text, offset)
         .ok_or_else(|| "Place the cursor on a \\label, \\ref, or \\cite key to rename.".to_string())?;
-    if search.symbol == new_name {
+    if symbol == new_name {
         return Ok(Vec::new());
     }
 
-    let mut by_file: BTreeMap<String, Vec<Range<usize>>> = BTreeMap::new();
-    for occ in search.occurrences {
-        by_file.entry(occ.path).or_default().push(occ.byte_range);
-    }
-
     let mut plans = Vec::new();
-    for (rel, mut ranges) in by_file {
-        let original = if let Some(buf) = open_buffers.get(&rel) {
-            buf.clone()
-        } else {
-            fs::read_to_string(project_root.join(&rel))
-                .map_err(|e| format!("Failed to read {rel}: {e}"))?
-        };
-        // Apply from back to front so earlier byte offsets remain valid.
-        ranges.sort_by(|a, b| b.start.cmp(&a.start));
-        ranges.dedup();
-        let count = ranges.len();
-        let mut updated = original;
-        for range in ranges {
-            if range.end <= updated.len() && updated.is_char_boundary(range.start) && updated.is_char_boundary(range.end) {
-                updated.replace_range(range, new_name);
+    let mut matches = Vec::new();
+    for (rel, is_bib, content) in reference_files(project_root, kind, project_files, open_buffers) {
+        let original = content.map_err(|e| format!("Failed to read {rel}: {e}"))?;
+        let mut conflict = false;
+        scan_occurrences_in_file(&original, kind, is_bib, |key, range, _, _, definition| {
+            if key == symbol {
+                matches.push(range);
+            } else if definition && key == new_name {
+                conflict = true;
             }
+        });
+        if conflict {
+            return Err(format!("'{new_name}' is already defined in {rel}."));
         }
+        if matches.is_empty() {
+            continue;
+        }
+        matches.sort_unstable_by_key(|range| range.start);
+        let count = matches.len();
+        let mut updated = String::with_capacity(original.len());
+        let mut start = 0;
+        for range in matches.drain(..) {
+            updated.push_str(&original[start..range.start]);
+            updated.push_str(new_name);
+            start = range.end;
+        }
+        updated.push_str(&original[start..]);
         plans.push(FileRenamePlan {
-            path: rel,
+            path: rel.to_owned(),
             updated_content: updated,
             replacements: count,
         });
     }
+    plans.sort_by(|a, b| a.path.cmp(&b.path));
     Ok(plans)
 }
 
 fn scan_occurrences_in_file(
-    rel: &str,
     content: &str,
     kind: RenameableKind,
-    symbol: &str,
     is_bib: bool,
-    out: &mut Vec<SymbolOccurrence>,
+    mut visit: impl FnMut(&str, Range<usize>, u32, &str, bool),
 ) {
     let mut line_offset = 0usize;
     for (idx, raw_line) in content.split_inclusive('\n').enumerate() {
         let line_no = idx as u32 + 1;
         let line_trimmed = raw_line.trim_end_matches(&['\r', '\n'][..]);
+        let mut emit = |part: &str, base: usize, definition| {
+            let key = part.trim();
+            if !key.is_empty() {
+                let start = line_offset + base + (part.len() - part.trim_start().len());
+                visit(key, start..start + key.len(), line_no, line_trimmed, definition);
+            }
+        };
         if is_bib {
-            if let Some(cap) = BIB_ENTRY_RE.captures(line_trimmed) {
-                let m = cap.get(1).unwrap();
-                if m.as_str().trim() == symbol {
-                    out.push(SymbolOccurrence {
-                        path: rel.to_string(),
-                        line: line_no,
-                        byte_range: (line_offset + m.start())..(line_offset + m.end()),
-                        preview: line_trimmed.trim().to_string(),
-                        is_definition: true,
-                    });
-                }
+            if let Some(cap) = bib_header(line_trimmed) {
+                let key = cap.get(2).unwrap();
+                emit(key.as_str(), key.start(), true);
             }
         } else {
             let code = strip_tex_comment(line_trimmed);
-            match kind {
+            let references = match kind {
                 RenameableKind::Label => {
                     for cap in LABEL_CMD_RE.captures_iter(code) {
                         let inner = cap.get(1).unwrap();
-                        if inner.as_str().trim() == symbol {
-                            let lead = inner.as_str().len() - inner.as_str().trim_start().len();
-                            let s = line_offset + inner.start() + lead;
-                            out.push(SymbolOccurrence {
-                                path: rel.to_string(),
-                                line: line_no,
-                                byte_range: s..(s + symbol.len()),
-                                preview: line_trimmed.trim().to_string(),
-                                is_definition: true,
-                            });
-                        }
+                        emit(inner.as_str(), inner.start(), true);
                     }
-                    for cap in REF_CMD_RE.captures_iter(code) {
-                        let inner = cap.get(1).unwrap();
-                        collect_csv_matches(
-                            inner.as_str(),
-                            line_offset + inner.start(),
-                            symbol,
-                            rel,
-                            line_no,
-                            line_trimmed,
-                            out,
-                        );
-                    }
+                    &REF_CMD_RE
                 }
-                RenameableKind::CitationKey => {
-                    for cap in CITE_CMD_RE.captures_iter(code) {
-                        let inner = cap.get(1).unwrap();
-                        collect_csv_matches(
-                            inner.as_str(),
-                            line_offset + inner.start(),
-                            symbol,
-                            rel,
-                            line_no,
-                            line_trimmed,
-                            out,
-                        );
-                    }
+                RenameableKind::CitationKey => &CITE_CMD_RE,
+            };
+            for cap in references.captures_iter(code) {
+                let inner = cap.get(1).unwrap();
+                let mut cursor = inner.start();
+                for part in inner.as_str().split(',') {
+                    emit(part, cursor, false);
+                    cursor += part.len() + 1;
                 }
             }
         }
@@ -540,62 +532,13 @@ fn scan_occurrences_in_file(
     }
 }
 
-fn collect_csv_matches(
-    inner: &str,
-    base: usize,
-    symbol: &str,
-    rel: &str,
-    line_no: u32,
-    line_trimmed: &str,
-    out: &mut Vec<SymbolOccurrence>,
-) {
-    let mut cursor = 0usize;
-    for part in inner.split(',') {
-        let trimmed = part.trim();
-        if trimmed == symbol {
-            let lead = part.len() - part.trim_start().len();
-            let s = base + cursor + lead;
-            out.push(SymbolOccurrence {
-                path: rel.to_string(),
-                line: line_no,
-                byte_range: s..(s + symbol.len()),
-                preview: line_trimmed.trim().to_string(),
-                is_definition: false,
-            });
-        }
-        cursor += part.len() + 1;
-    }
-}
-
-fn resolve_tex_target(project_root: &Path, current_rel: &str, target: &str) -> Option<String> {
-    let mut candidates = vec![target.to_string()];
-    if !target.to_ascii_lowercase().ends_with(".tex") {
-        candidates.push(format!("{target}.tex"));
-    }
-    if let Some(parent) = Path::new(current_rel).parent() {
-        let p = parent.to_string_lossy().replace('\\', "/");
-        if !p.is_empty() {
-            candidates.push(format!("{p}/{target}"));
-            if !target.to_ascii_lowercase().ends_with(".tex") {
-                candidates.push(format!("{p}/{target}.tex"));
-            }
-        }
-    }
-    candidates
-        .into_iter()
-        .map(|c| c.trim_start_matches("./").to_string())
-        .find(|c| !c.contains("..") && project_root.join(c).is_file())
-}
-
 pub fn resolve_graphics_target(
     project_root: &Path,
     target: &str,
     graphics_paths: &[String],
 ) -> Option<String> {
-    let exts = ["", ".pdf", ".png", ".jpg", ".jpeg", ".svg", ".eps"];
-    let mut roots = vec![String::new()];
-    roots.extend(graphics_paths.iter().cloned());
-    for root in roots {
+    let exts = ["", ".pdf", ".png", ".jpg", ".jpeg", ".svg", ".eps", ".webp"];
+    for root in std::iter::once("").chain(graphics_paths.iter().map(String::as_str)) {
         let prefix = root.trim_end_matches('/');
         for ext in exts {
             let candidate = if prefix.is_empty() {
@@ -603,9 +546,9 @@ pub fn resolve_graphics_target(
             } else {
                 format!("{prefix}/{target}{ext}")
             };
-            let norm = candidate.trim_start_matches("./").to_string();
-            if !norm.contains("..") && project_root.join(&norm).is_file() {
-                return Some(norm);
+            let norm = crate::root::normalize_path(Path::new(&candidate));
+            if !norm.as_os_str().is_empty() && project_root.join(&norm).is_file() {
+                return Some(norm.to_string_lossy().replace('\\', "/"));
             }
         }
     }
@@ -615,6 +558,24 @@ pub fn resolve_graphics_target(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn rename_uses_unsaved_keys_and_rejects_conflicts_or_unreadable_sources() {
+        let tmp = tempfile::tempdir().unwrap();
+        let text = "中\\cite{a, old} % \\cite{old}\r\n";
+        let files: [String; 2] = ["main.tex".into(), "refs.bib".into()];
+        let mut buffers = BTreeMap::from([
+            (files[0].clone(), text.to_string()),
+            (files[1].clone(), "@book(old, title={old})\n@article{taken,}".into()),
+        ]);
+        let pos = text.find("old").unwrap();
+        let plans = plan_rename(tmp.path(), text, pos, "new", &files, &buffers).unwrap();
+        assert_eq!(plans[0].updated_content, "中\\cite{a, new} % \\cite{old}\r\n");
+        assert_eq!(plans[1].updated_content, "@book(new, title={old})\n@article{taken,}");
+        assert!(plan_rename(tmp.path(), text, pos, "taken", &files, &buffers).is_err());
+        buffers.remove("refs.bib");
+        assert!(plan_rename(tmp.path(), text, pos, "new", &files, &buffers).is_err());
+    }
 
     #[test]
     fn finds_and_renames_label_across_multiple_files() {

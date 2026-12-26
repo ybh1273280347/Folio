@@ -241,10 +241,10 @@ pub fn math_at_cursor(text: &str, cursor: usize) -> Option<MathAtCursor> {
                     let full_end = content_end + 2;
                     if local_cursor >= i && local_cursor <= full_end {
                         let raw_inner = &slice[content_start..content_end];
-                        let inner = raw_inner.trim();
+                        let inner = strip_math_comments_and_labels(raw_inner);
                         if !inner.is_empty() {
                             return Some(MathAtCursor {
-                                latex: inner.to_string(),
+                                latex: inner,
                                 raw_content: raw_inner.to_string(),
                                 display,
                                 range: (i + win_start)..(full_end + win_start),
@@ -269,16 +269,15 @@ pub fn math_at_cursor(text: &str, cursor: usize) -> Option<MathAtCursor> {
             let display = i + 1 < bytes.len() && bytes[i + 1] == b'$';
             let delim_len = if display { 2 } else { 1 };
             let content_start = i + delim_len;
-            let close = if display { b"$$".as_slice() } else { b"$".as_slice() };
             if let Some(rel_end) = find_closing_dollar(&slice[content_start..], display) {
                 let content_end = content_start + rel_end;
-                let full_end = content_end + close.len();
+                let full_end = content_end + delim_len;
                 if local_cursor >= i && local_cursor <= full_end {
                     let raw_inner = &slice[content_start..content_end];
-                    let inner = raw_inner.trim();
+                    let inner = strip_math_comments_and_labels(raw_inner);
                     if !inner.is_empty() {
                         return Some(MathAtCursor {
-                            latex: inner.to_string(),
+                            latex: inner,
                             raw_content: raw_inner.to_string(),
                             display,
                             range: (i + win_start)..(full_end + win_start),
@@ -322,9 +321,14 @@ fn math_env_at(slice: &str, cursor: usize) -> Option<MathAtCursor> {
         if whole.start() > cursor {
             break;
         }
+        let before = &slice[..whole.start()];
+        let line = before.rsplit('\n').next().unwrap();
+        if strip_tex_comment(line).len() != line.len() {
+            continue;
+        }
         let end_pat = format!("\\end{{{env}}}");
         let after_begin = whole.end();
-        let Some(rel_end) = slice[after_begin..].find(&end_pat) else {
+        let Some(rel_end) = find_unescaped_bytes(&slice[after_begin..], end_pat.as_bytes()) else {
             continue;
         };
         let full_end = after_begin + rel_end + end_pat.len();
@@ -335,7 +339,7 @@ fn math_env_at(slice: &str, cursor: usize) -> Option<MathAtCursor> {
             let cleaned = strip_math_comments_and_labels(raw_block);
             best = Some(MathAtCursor {
                 latex: cleaned,
-                raw_content: slice[content_start..content_end].trim().to_string(),
+                raw_content: slice[content_start..content_end].to_string(),
                 display: true,
                 range: whole.start()..full_end,
                 content_range: content_start..content_end,
@@ -357,14 +361,14 @@ fn find_unescaped_bytes(haystack: &str, needle: &[u8]) -> Option<usize> {
     let bytes = haystack.as_bytes();
     let mut i = 0;
     while i + needle.len() <= bytes.len() {
-        if bytes[i] == b'\\' && needle[0] != b'\\' {
-            i += 2;
-            continue;
-        }
         if &bytes[i..i + needle.len()] == needle {
             return Some(i);
         }
-        i += 1;
+        i += match bytes[i] {
+            b'\\' => 2,
+            b'%' => haystack[i..].find('\n')?,
+            _ => 1,
+        };
     }
     None
 }
@@ -372,22 +376,27 @@ fn find_unescaped_bytes(haystack: &str, needle: &[u8]) -> Option<usize> {
 fn find_closing_dollar(haystack: &str, double: bool) -> Option<usize> {
     let bytes = haystack.as_bytes();
     let mut i = 0;
-    let mut blank_lines = 0u8;
+    let mut previous_newline = false;
     while i < bytes.len() {
+        if bytes[i] == b'%' {
+            i += haystack[i..].find('\n')? + 1;
+            continue;
+        }
         if bytes[i] == b'\\' {
+            previous_newline = false;
             i += 2;
             continue;
         }
         if bytes[i] == b'\n' {
-            blank_lines += 1;
-            if !double && blank_lines >= 2 {
+            if !double && previous_newline {
                 return None;
             }
+            previous_newline = true;
             i += 1;
             continue;
         }
         if !bytes[i].is_ascii_whitespace() {
-            blank_lines = 0;
+            previous_newline = false;
         }
         if bytes[i] == b'$' {
             if double {
@@ -416,7 +425,9 @@ pub fn expand_macros(latex: &str, macros: &[MacroDef]) -> String {
             if !current.contains(&m.name) {
                 continue;
             }
-            let next = expand_single_macro(&current, m);
+            let Some(next) = expand_single_macro(&current, m) else {
+                return latex.to_string();
+            };
             if next != current {
                 current = next;
                 changed = true;
@@ -429,43 +440,58 @@ pub fn expand_macros(latex: &str, macros: &[MacroDef]) -> String {
     current
 }
 
-fn expand_single_macro(input: &str, macro_def: &MacroDef) -> String {
+fn expand_single_macro(input: &str, macro_def: &MacroDef) -> Option<String> {
+    // Four passes alone cannot bound growth from recursive or mutually expanding definitions.
+    const MAX_PREVIEW_BYTES: usize = 1024 * 1024;
+    static PARAM: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"#([1-9])").unwrap());
     let name = macro_def.name.as_str();
     let bytes = input.as_bytes();
     let name_bytes = name.as_bytes();
-    let mut out = String::with_capacity(input.len());
+    let mut out = String::with_capacity(input.len().min(MAX_PREVIEW_BYTES));
     let mut i = 0usize;
 
     while i < bytes.len() {
-        if bytes[i..].starts_with(name_bytes) {
+        if out.len() >= MAX_PREVIEW_BYTES {
+            return None;
+        }
+        if bytes[i..].starts_with(b"\\\\") {
+            out.push_str("\\\\");
+            i += 2;
+            continue;
+        }
+        if !name_bytes.is_empty() && bytes[i..].starts_with(name_bytes) {
             let after = i + name_bytes.len();
             // Ensure whole command name match (not prefix of `\methodname` when macro is `\method`).
             let boundary_ok = after >= bytes.len()
                 || !(bytes[after].is_ascii_alphabetic() || bytes[after] == b'@');
             if boundary_ok {
                 if macro_def.arg_count == 0 {
-                    out.push_str(&macro_def.body);
-                    // Preserve spacing if body ends with a letter and next char is a letter.
-                    if macro_def
-                        .body
-                        .as_bytes()
-                        .last()
-                        .is_some_and(|b| b.is_ascii_alphabetic())
-                        && after < bytes.len()
-                        && bytes[after].is_ascii_alphabetic()
-                    {
-                        out.push(' ');
+                    if macro_def.body.len() > MAX_PREVIEW_BYTES - out.len() {
+                        return None;
                     }
+                    out.push_str(&macro_def.body);
                     i = after;
                     continue;
                 } else if let Some((args, next_idx)) =
                     parse_macro_args(input, after, macro_def.arg_count as usize)
                 {
-                    let mut expanded = macro_def.body.clone();
-                    for (idx, arg) in args.iter().enumerate() {
-                        expanded = expanded.replace(&format!("#{}", idx + 1), arg);
+                    let body = &macro_def.body;
+                    let mut start = 0;
+                    for param in PARAM.find_iter(body) {
+                        let slot = (body.as_bytes()[param.start() + 1] - b'1') as usize;
+                        let arg = args.get(slot).copied().unwrap_or(param.as_str());
+                        let literal = &body[start..param.start()];
+                        if literal.len() + arg.len() > MAX_PREVIEW_BYTES - out.len() {
+                            return None;
+                        }
+                        out.push_str(literal);
+                        out.push_str(arg);
+                        start = param.end();
                     }
-                    out.push_str(&expanded);
+                    if body.len() - start > MAX_PREVIEW_BYTES - out.len() {
+                        return None;
+                    }
+                    out.push_str(&body[start..]);
                     i = next_idx;
                     continue;
                 }
@@ -475,10 +501,10 @@ fn expand_single_macro(input: &str, macro_def: &MacroDef) -> String {
         out.push(ch);
         i += ch.len_utf8();
     }
-    out
+    Some(out)
 }
 
-fn parse_macro_args(input: &str, start: usize, count: usize) -> Option<(Vec<String>, usize)> {
+fn parse_macro_args(input: &str, start: usize, count: usize) -> Option<(Vec<&str>, usize)> {
     let bytes = input.as_bytes();
     let mut pos = start;
     let mut args = Vec::with_capacity(count);
@@ -490,33 +516,21 @@ fn parse_macro_args(input: &str, start: usize, count: usize) -> Option<(Vec<Stri
             return None;
         }
         if bytes[pos] == b'{' {
-            let mut depth = 0usize;
-            let content_start = pos + 1;
-            let mut j = pos;
-            while j < bytes.len() {
-                if bytes[j] == b'\\' {
-                    j += 2;
-                    continue;
-                }
-                if bytes[j] == b'{' {
-                    depth += 1;
-                } else if bytes[j] == b'}' {
-                    depth -= 1;
-                    if depth == 0 {
-                        args.push(input[content_start..j].to_string());
-                        pos = j + 1;
-                        break;
-                    }
-                }
-                j += 1;
-            }
-            if depth != 0 {
-                return None;
-            }
+            let end = pos + crate::index::group_end(&input[pos..])?;
+            args.push(&input[pos + 1..end - 1]);
+            pos = end;
         } else {
-            let ch = input[pos..].chars().next()?;
-            args.push(ch.to_string());
-            pos += ch.len_utf8();
+            let token = pos;
+            if bytes[pos] == b'\\' {
+                pos += 1;
+                while pos < bytes.len() && (bytes[pos].is_ascii_alphabetic() || bytes[pos] == b'@') {
+                    pos += 1;
+                }
+            }
+            if pos == token || pos == token + 1 {
+                pos += input[pos..].chars().next()?.len_utf8();
+            }
+            args.push(&input[token..pos]);
         }
     }
     Some((args, pos))
@@ -588,14 +602,21 @@ pub fn smart_enter_edit(text: &str, cursor: usize) -> Option<SmartEdit> {
         .collect();
 
     // Case 1: line ends with `\begin{env}` (optionally followed by `[opts]` or `{args}`)
-    let trimmed = before.trim();
-    if let Some(cap) = BEGIN_RE.captures(trimmed) {
+    let trimmed = strip_tex_comment(before).trim();
+    if let Some(cap) = BEGIN_RE.captures_iter(trimmed).last() {
         let env = &cap[1];
         let after_begin_cmd = &trimmed[cap.get(0).unwrap().end()..];
-        let rest_is_opts = after_begin_cmd
-            .chars()
-            .all(|c| !c.is_alphanumeric() || matches!(c, 'a'..='z' | 'A'..='Z' | '0'..='9'))
-            && !after_begin_cmd.contains("\\end{");
+        let mut tail = after_begin_cmd.trim_start();
+        while !tail.is_empty() {
+            let end = match tail.as_bytes()[0] {
+                b'{' => crate::index::group_end(tail),
+                b'[' => tail.find(']').map(|i| i + 1),
+                _ => None,
+            };
+            let Some(end) = end else { break };
+            tail = tail[end..].trim_start();
+        }
+        let rest_is_opts = tail.is_empty();
         if rest_is_opts && !has_unmatched_closing_env(&text[cursor..], env) {
             let is_list = matches!(env, "itemize" | "enumerate" | "description");
             let inner_prefix = if is_list {
@@ -614,7 +635,7 @@ pub fn smart_enter_edit(text: &str, cursor: usize) -> Option<SmartEdit> {
     }
 
     // Case 2: line starts with `\item`
-    if let Some(rest) = trimmed.strip_prefix("\\item") {
+    if let Some(rest) = before.trim().strip_prefix("\\item") {
         if rest.trim().is_empty() {
             // Empty `\item` -> exit the list item cleanly.
             return Some(SmartEdit {
@@ -660,16 +681,17 @@ fn has_unmatched_closing_env(after_text: &str, env: &str) -> bool {
     let begin_pat = format!("\\begin{{{env}}}");
     let end_pat = format!("\\end{{{env}}}");
     let mut depth = 0isize;
-    for line in after_text.lines().take(200) {
+    for line in after_text.lines() {
         let code = strip_tex_comment(line);
-        if code.contains(&begin_pat) {
-            depth += 1;
-        }
-        if code.contains(&end_pat) {
-            if depth == 0 {
-                return true;
+        for (i, _) in code.match_indices('\\') {
+            if code[i..].starts_with(&begin_pat) {
+                depth += 1;
+            } else if code[i..].starts_with(&end_pat) {
+                if depth == 0 {
+                    return true;
+                }
+                depth -= 1;
             }
-            depth -= 1;
         }
     }
     false
@@ -764,6 +786,27 @@ mod tests {
     use super::*;
 
     #[test]
+    fn math_edit_preserves_source_and_ignores_commented_delimiters() {
+        let src = "% \\begin{align}\n\\begin{equation}\n  x % \\end{equation}\n + y\n\\end{equation}";
+        let math = math_at_cursor(src, src.find('x').unwrap()).unwrap();
+        assert_eq!(math.raw_content, "\n  x % \\end{equation}\n + y\n");
+        assert_eq!(math.raw_content, &src[math.content_range]);
+        let display = "$$a % $$\n + b$$";
+        let math = math_at_cursor(display, display.find('b').unwrap()).unwrap();
+        assert_eq!(math.range, 0..display.len());
+        assert_eq!(math.latex, "a \n + b");
+    }
+
+    #[test]
+    fn enter_respects_distant_and_same_line_closures_and_ignores_comments() {
+        let begin = r"\begin{align}";
+        let src = format!("{begin}\n{}\\end{{align}}\\begin{{align}}", "x\n".repeat(205));
+        assert_eq!(smart_enter_edit(&src, begin.len()), None);
+        let comment = "% \\begin{align}";
+        assert_eq!(smart_enter_edit(comment, comment.len()), None);
+    }
+
+    #[test]
     fn extracts_inline_and_display_math_and_expands_macros() {
         let src = "Let $\\R^d$ be a space and\n\\begin{equation}\\label{eq:1}\n\\norm{x}_2\n\\end{equation}\n";
         let m1 = math_at_cursor(src, 7).unwrap();
@@ -787,6 +830,7 @@ mod tests {
             },
         ];
         assert_eq!(expand_macros(&m1.latex, &macros), "\\mathbb{R}^d");
+        assert_eq!(expand_macros(r"\norm\alpha", &macros), r"\left\|\alpha\right\|");
 
         let eq_pos = src.find("\\norm").unwrap() + 2;
         let m2 = math_at_cursor(src, eq_pos).unwrap();

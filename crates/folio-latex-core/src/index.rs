@@ -3,12 +3,12 @@
 //! Scans `.tex` files in `\input`/`\include`/`\subfile` reading order, `.bib`
 //! files, and `.aux` compiled label tables without requiring an external LSP.
 
-use crate::root::strip_tex_comment;
+use crate::root::{normalize_path, strip_tex_comment};
 use regex::Regex;
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::LazyLock;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -93,11 +93,8 @@ static GRAPHICSPATH_RE: LazyLock<Regex> =
 static INPUT_RE: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"\\(?:input|include|subfile)\{([^}]+)\}").unwrap());
 static NEWCMD_RE: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"\\(?:re|provide)?newcommand\*?\{\\([A-Za-z@]+)\}(?:\[(\d+)\])?(?:\[[^\]]*\])?\{(.+)\}")
+    Regex::new(r"\\(newcommand|renewcommand|providecommand|DeclareMathOperator)(\*?)\s*(?:\{(\\[A-Za-z@]+)\}|(\\[A-Za-z@]+))\s*(?:\[(\d+)\])?(?:\[[^\]]*\])?\s*\{")
         .unwrap()
-});
-static MATHOP_RE: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"\\DeclareMathOperator\*?\{\\([A-Za-z@]+)\}\{([^}]+)\}").unwrap()
 });
 static BEGIN_ENV_RE: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"\\begin\{([A-Za-z0-9*]+)\}").unwrap());
@@ -115,9 +112,10 @@ pub fn scan_project(
 ) -> ProjectIndex {
     let mut index = ProjectIndex::default();
     let mut visited = HashSet::new();
+    let mut macro_slots = HashMap::new();
 
     if let Some(main) = main_file.filter(|m| !m.is_empty()) {
-        scan_tex_recursive(project_root, main, &mut visited, &mut index);
+        scan_tex_recursive(project_root, main, &mut visited, &mut macro_slots, &mut index, 0);
     }
 
     // Also pick up any `.tex` or `.bib` files in the project not yet visited.
@@ -129,7 +127,7 @@ pub fn scan_project(
 
     for tex in extra_tex {
         if !visited.contains(&tex) {
-            scan_tex_recursive(project_root, &tex, &mut visited, &mut index);
+            scan_tex_recursive(project_root, &tex, &mut visited, &mut macro_slots, &mut index, 0);
         }
     }
     for bib in bib_files {
@@ -180,26 +178,44 @@ fn load_compiled_labels(
     if let Some(main) = main_file {
         candidates.push(project_root.join(main).with_extension("aux"));
     }
-    for candidate in candidates {
-        if let Ok(content) = fs::read_to_string(&candidate) {
-            return Some(parse_aux_labels(&content));
+    // \include writes labels to separate .aux files named by \@input in the root aux.
+    static AUX_INPUT: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"(?m)^[ \t]*\\@input\{([^}]+\.aux)\}").unwrap());
+    let (main, content) = candidates.into_iter().find_map(|path| {
+        fs::read_to_string(&path).ok().map(|content| (path, content))
+    })?;
+    let base = main.parent()?.canonicalize().ok()?;
+    let mut seen = HashSet::from([main.canonicalize().ok()?]);
+    let mut pending = vec![content];
+    let mut labels = HashMap::new();
+    while let Some(aux) = pending.pop() {
+        labels.extend(parse_aux_labels(&aux));
+        for cap in AUX_INPUT.captures_iter(&aux) {
+            let rel = normalize_path(Path::new(&cap[1]));
+            let Ok(path) = base.join(rel).canonicalize() else { continue };
+            if path.starts_with(&base) && seen.insert(path.clone())
+                && let Ok(child) = fs::read_to_string(path)
+            {
+                pending.push(child);
+            }
         }
     }
-    None
+    Some(labels)
 }
 
 fn scan_tex_recursive(
     project_root: &Path,
     rel_path: &str,
     visited: &mut HashSet<String>,
+    macro_slots: &mut HashMap<String, usize>,
     index: &mut ProjectIndex,
+    depth: usize,
 ) {
-    let norm = rel_path
-        .trim()
-        .replace('\\', "/")
-        .trim_start_matches("./")
-        .to_string();
-    if visited.len() >= 500 || !visited.insert(norm.clone()) {
+    let norm = normalize_path(Path::new(&rel_path.trim().replace('\\', "/")))
+        .to_string_lossy()
+        .replace('\\', "/");
+    // Bound the call stack only. Deeper files are still indexed by the project walk.
+    if depth >= 64 || !visited.insert(norm.clone()) {
         return;
     }
     let full = project_root.join(&norm);
@@ -283,24 +299,32 @@ fn scan_tex_recursive(
             });
         }
 
-        if let Some(cap) = NEWCMD_RE.captures(line) {
-            let name = format!("\\{}", &cap[1]);
-            let arg_count = cap.get(2).and_then(|m| m.as_str().parse().ok()).unwrap_or(0);
-            index.macros.push(MacroDef {
-                name,
-                arg_count,
-                body: cap[3].trim().to_string(),
+        let mut remaining = line;
+        while let Some(cap) = NEWCMD_RE.captures(remaining) {
+            let group = &remaining[cap.get(0).unwrap().end() - 1..];
+            let Some(end) = group_end(group) else { break };
+            remaining = &group[end..];
+            let name = cap.get(3).or_else(|| cap.get(4)).unwrap().as_str();
+            let body = group[1..end - 1].trim();
+            let definition = MacroDef {
+                name: name.to_string(),
+                arg_count: cap.get(5).and_then(|m| m.as_str().parse().ok()).unwrap_or(0),
+                body: if &cap[1] == "DeclareMathOperator" {
+                    format!("\\operatorname{}{{{body}}}", &cap[2])
+                } else {
+                    body.to_string()
+                },
                 path: norm.clone(),
                 line: line_no,
-            });
-        } else if let Some(cap) = MATHOP_RE.captures(line) {
-            index.macros.push(MacroDef {
-                name: format!("\\{}", &cap[1]),
-                arg_count: 0,
-                body: format!("\\operatorname{{{}}}", cap[2].trim()),
-                path: norm.clone(),
-                line: line_no,
-            });
+            };
+            if let Some(&slot) = macro_slots.get(name) {
+                if &cap[1] == "renewcommand" {
+                    index.macros[slot] = definition;
+                }
+            } else {
+                macro_slots.insert(name.to_owned(), index.macros.len());
+                index.macros.push(definition);
+            }
         }
 
         for cap in END_ENV_RE.captures_iter(line) {
@@ -314,7 +338,7 @@ fn scan_tex_recursive(
         for cap in INPUT_RE.captures_iter(line) {
             let target = cap[1].trim().replace('\\', "/");
             if let Some(resolved) = resolve_included_tex(project_root, &norm, &target) {
-                scan_tex_recursive(project_root, &resolved, visited, index);
+                scan_tex_recursive(project_root, &resolved, visited, macro_slots, index, depth + 1);
             }
         }
     }
@@ -366,30 +390,22 @@ fn classify_label(
     }
 }
 
-fn resolve_included_tex(project_root: &Path, current_rel: &str, target: &str) -> Option<String> {
-    let mut candidates = Vec::new();
-    let direct = PathBuf::from(target);
-    candidates.push(direct.clone());
-    if direct.extension().is_none() {
-        candidates.push(direct.with_extension("tex"));
-    }
-    if let Some(parent) = Path::new(current_rel).parent() {
-        if !parent.as_os_str().is_empty() {
-            let rel = parent.join(target);
-            candidates.push(rel.clone());
-            if rel.extension().is_none() {
-                candidates.push(rel.with_extension("tex"));
-            }
+pub(crate) fn resolve_included_tex(project_root: &Path, current_rel: &str, target: &str) -> Option<String> {
+    let parent = Path::new(current_rel).parent().filter(|p| !p.as_os_str().is_empty());
+    for base in std::iter::once(Path::new("")).chain(parent) {
+        let candidate = normalize_path(&base.join(target));
+        if candidate.as_os_str().is_empty() {
+            continue;
         }
-    }
-    for candidate in candidates {
-        let norm = candidate
-            .to_string_lossy()
-            .replace('\\', "/")
-            .trim_start_matches("./")
-            .to_string();
-        if !norm.contains("..") && project_root.join(&norm).is_file() {
-            return Some(norm);
+        let rel = candidate.to_string_lossy().replace('\\', "/");
+        if project_root.join(&candidate).is_file() {
+            return Some(rel);
+        }
+        if !rel.to_ascii_lowercase().ends_with(".tex") {
+            let tex = format!("{rel}.tex");
+            if project_root.join(&tex).is_file() {
+                return Some(tex);
+            }
         }
     }
     None
@@ -407,7 +423,8 @@ fn collect_project_files(
     for entry in entries.flatten() {
         let path = entry.path();
         let name = entry.file_name().to_string_lossy().into_owned();
-        if path.is_dir() {
+        let Ok(file_type) = entry.file_type() else { continue };
+        if file_type.is_dir() {
             if matches!(
                 name.as_str(),
                 ".git" | ".folio" | "node_modules" | "target" | ".venv" | "build" | "dist"
@@ -430,46 +447,56 @@ fn collect_project_files(
     }
 }
 
+pub(crate) fn bib_header(line: &str) -> Option<regex::Captures<'_>> {
+    static HEADER_RE: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"(?i)^\s*@([a-z]+)\s*[\{(]\s*([^,\s]+)\s*,").unwrap());
+    let cap = HEADER_RE.captures(line)?;
+    (!matches!(cap[1].to_ascii_lowercase().as_str(), "comment" | "preamble" | "string"))
+        .then_some(cap)
+}
+
 /// Lightweight BibTeX parser extracting entry metadata and 1-based start line.
 pub fn parse_bib_entries(rel_path: &str, text: &str) -> Vec<CitationEntry> {
-    static HEADER_RE: LazyLock<Regex> =
-        LazyLock::new(|| Regex::new(r"(?i)^\s*@([a-z]+)\s*\{\s*([^,\s]+)\s*,").unwrap());
     static FIELD_RE: LazyLock<Regex> =
-        LazyLock::new(|| Regex::new(r"(?i)^\s*([a-z0-9_-]+)\s*=\s*(.+?)\s*,?\s*$").unwrap());
+        LazyLock::new(|| Regex::new(r"(?i)^([a-z0-9_-]+)\s*=\s*").unwrap());
 
     let mut entries = Vec::new();
-    let mut current: Option<CitationEntry> = None;
-
-    for (idx, line) in text.lines().enumerate() {
-        let line_no = idx as u32 + 1;
-        if let Some(cap) = HEADER_RE.captures(line) {
-            let entry_type = cap[1].to_ascii_lowercase();
-            if matches!(entry_type.as_str(), "comment" | "preamble" | "string") {
+    let mut offset = 0;
+    for (idx, line) in text.split_inclusive('\n').enumerate() {
+        let start = offset;
+        offset += line.len();
+        let Some(cap) = bib_header(line) else { continue };
+        let mut entry = CitationEntry {
+            key: cap[2].to_string(),
+            entry_type: cap[1].to_ascii_lowercase(),
+            title: String::new(),
+            authors: String::new(),
+            year: String::new(),
+            venue: String::new(),
+            doi: None,
+            arxiv_id: None,
+            path: rel_path.to_string(),
+            line: idx as u32 + 1,
+        };
+        let mut rest = &text[start + cap.get(0).unwrap().end()..];
+        loop {
+            rest = rest.trim_start_matches(|c: char| c.is_whitespace() || c == ',');
+            if rest.starts_with('%') {
+                rest = rest.split_once('\n').map_or("", |(_, tail)| tail);
                 continue;
             }
-            if let Some(prev) = current.take() {
-                entries.push(prev);
-            }
-            current = Some(CitationEntry {
-                key: cap[2].trim().to_string(),
-                entry_type,
-                title: String::new(),
-                authors: String::new(),
-                year: String::new(),
-                venue: String::new(),
-                doi: None,
-                arxiv_id: None,
-                path: rel_path.to_string(),
-                line: line_no,
-            });
-            continue;
-        }
-        let Some(entry) = current.as_mut() else {
-            continue;
-        };
-        if let Some(cap) = FIELD_RE.captures(line) {
+            let Some(cap) = FIELD_RE.captures(rest) else { break };
             let field = cap[1].to_ascii_lowercase();
-            let value = clean_bib_value(&cap[2]);
+            rest = &rest[cap.get(0).unwrap().end()..];
+            let end = match rest.as_bytes().first() {
+                Some(b'{' | b'"') => {
+                    let Some(end) = group_end(rest) else { break };
+                    end
+                }
+                _ => rest.find([',', '}', ')', '\n']).unwrap_or(rest.len()),
+            };
+            let value = clean_bib_value(&rest[..end]);
+            rest = &rest[end..];
             match field.as_str() {
                 "title" => entry.title = value,
                 "author" => entry.authors = value,
@@ -484,16 +511,36 @@ pub fn parse_bib_entries(rel_path: &str, text: &str) -> Vec<CitationEntry> {
                 _ => {}
             }
         }
-    }
-    if let Some(last) = current {
-        entries.push(last);
+        entries.push(entry);
     }
     entries
 }
 
+// Byte just after a braced or quoted value, including nested TeX groups.
+pub(crate) fn group_end(raw: &str) -> Option<usize> {
+    let quoted = raw.starts_with('"');
+    let mut depth = usize::from(!quoted);
+    let mut bytes = raw.bytes().enumerate().skip(1);
+    while let Some((i, b)) = bytes.next() {
+        match b {
+            b'\\' => { bytes.next(); }
+            b'{' => depth += 1,
+            b'}' => {
+                depth = depth.checked_sub(1)?;
+                if !quoted && depth == 0 {
+                    return Some(i + 1);
+                }
+            }
+            b'"' if quoted && depth == 0 => return Some(i + 1),
+            _ => {}
+        }
+    }
+    None
+}
+
 fn clean_bib_value(raw: &str) -> String {
     let mut s = raw.trim().trim_end_matches(',').trim();
-    while (s.starts_with('{') && s.ends_with('}')) || (s.starts_with('"') && s.ends_with('"')) {
+    while s.starts_with(['{', '"']) && group_end(s) == Some(s.len()) {
         s = &s[1..s.len() - 1];
     }
     s.trim().to_string()
@@ -502,6 +549,39 @@ fn clean_bib_value(raw: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn reads_compact_and_multiline_bib_fields_without_crossing_entries() {
+        let text = "@book(a, title={A {B}, C}, author=\"Li, Wu\", year=2026)\n\
+                    @comment{ignored, title={Wrong}}\n\
+                    @article{b,\n title={First\nsecond}, journal=\"J\"}\n\
+                    @article{partial, title=\"";
+        let entries = parse_bib_entries("refs.bib", text);
+        assert_eq!(entries.len(), 3);
+        assert_eq!(entries[0].title, "A {B}, C");
+        assert_eq!(entries[0].authors, "Li, Wu");
+        assert_eq!(entries[0].year, "2026");
+        assert_eq!(entries[1].line, 3);
+        assert_eq!(entries[1].title, "First\nsecond");
+        assert_eq!(entries[1].venue, "J");
+        assert_eq!(entries[2].title, "");
+    }
+
+    #[test]
+    fn resolves_relative_includes_and_effective_macro_definitions_in_reading_order() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        fs::create_dir(root.join("sub")).unwrap();
+        fs::write(root.join("sub/main.tex"), "\\newcommand{\\f}{old}\n\\input{../defs.v2}").unwrap();
+        fs::write(root.join("defs.v2.tex"),
+            r"\renewcommand{\f}[1]{\mathbf{#1}}\DeclareMathOperator{\op}{op}").unwrap();
+        let idx = scan_project(root, Some("sub/main.tex"), None);
+        assert_eq!(idx.included_files, ["sub/main.tex", "defs.v2.tex"]);
+        assert_eq!(idx.macros.len(), 2);
+        assert_eq!(idx.macros[0].path, "defs.v2.tex");
+        assert_eq!(crate::editing::expand_macros(r"\f{x}\op", &idx.macros),
+            r"\mathbf{x}\operatorname{op}");
+    }
 
     #[test]
     fn scans_multi_file_cs_paper_labels_macros_bib_and_aux() {
@@ -548,7 +628,12 @@ mod tests {
         fs::create_dir_all(&work).unwrap();
         fs::write(
             work.join("main.aux"),
-            "\\newlabel{sec:intro}{{1}{1}}\n\\newlabel{fig:arch}{{1}{2}}\n",
+            "\\newlabel{sec:intro}{{1}{1}}\n\\@input{chapter.aux}\n",
+        )
+        .unwrap();
+        fs::write(
+            work.join("chapter.aux"),
+            "\\newlabel{fig:arch}{{1}{2}}\n\\@input{main.aux}\n",
         )
         .unwrap();
 

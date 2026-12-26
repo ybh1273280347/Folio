@@ -54,7 +54,7 @@ pub fn parse_magic_directives(source: &str) -> MagicDirectives {
 
 /// Returns true if `source` contains a non-commented `\documentclass`.
 pub fn has_documentclass(source: &str) -> bool {
-    for line in source.lines().take(200) {
+    for line in source.lines() {
         let code = strip_tex_comment(line);
         if code.contains("\\documentclass") {
             return true;
@@ -149,7 +149,7 @@ fn resolve_relative_tex(project_root: &Path, from_rel: &str, target: &str) -> Op
     None
 }
 
-fn normalize_path(path: &Path) -> PathBuf {
+pub(crate) fn normalize_path(path: &Path) -> PathBuf {
     let mut out = PathBuf::new();
     for comp in path.components() {
         match comp {

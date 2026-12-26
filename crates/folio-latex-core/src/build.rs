@@ -236,7 +236,9 @@ pub fn compile(
     }
 
     let source_dir = source.parent().unwrap_or(&request.project_root);
-    let synctex_map = find_synctex_map(&request.work_dir, source_dir, &stem);
+    let synctex_map = request.synctex
+        .then(|| find_synctex_map(&request.work_dir, source_dir, &stem))
+        .flatten();
 
     Ok(BuildOutcome {
         status: BuildStatus::Success,

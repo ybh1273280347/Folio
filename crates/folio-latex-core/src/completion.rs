@@ -151,6 +151,9 @@ pub fn complete_at_localized(
     let cursor = cursor.min(text.len());
     let line_start = text[..cursor].rfind('\n').map_or(0, |idx| idx + 1);
     let prefix_line = &text[line_start..cursor];
+    if crate::root::strip_tex_comment(prefix_line).len() != prefix_line.len() {
+        return Vec::new();
+    }
 
     // 1. Citation keys: `\cite{...}`, `\citep{a, b}`
     if let Some(cap) = CITE_CTX_RE.captures(prefix_line) {
@@ -199,6 +202,27 @@ pub fn complete_at_localized(
     Vec::new()
 }
 
+// Keep source order for duplicate keys. Build documentation only for visible hits.
+fn ranked_hits<'a, T>(
+    entries: &'a [T],
+    query: &str,
+    key: impl Fn(&T) -> &str,
+    metadata_matches: impl Fn(&T) -> bool,
+) -> impl Iterator<Item = (u8, &'a T)> {
+    let mut hits: Vec<_> = entries.iter().enumerate().filter_map(|(i, entry)| {
+        let name = key(entry);
+        let prefix = name.get(..query.len()).is_some_and(|s| s.eq_ignore_ascii_case(query));
+        (prefix || name.to_ascii_lowercase().contains(query) || metadata_matches(entry))
+            .then_some((u8::from(!prefix), name, i))
+    }).collect();
+    if hits.len() > 60 {
+        hits.select_nth_unstable(60);
+        hits.truncate(60);
+    }
+    hits.sort_unstable();
+    hits.into_iter().map(move |(rank, _, i)| (rank, &entries[i]))
+}
+
 fn complete_citations(
     index: &ProjectIndex,
     query: &str,
@@ -206,17 +230,10 @@ fn complete_citations(
     lang: UiLang,
 ) -> Vec<TexCompletionItem> {
     let q = query.to_ascii_lowercase();
-    let mut items: Vec<TexCompletionItem> = index
-        .citations
-        .iter()
-        .filter(|c| {
-            q.is_empty()
-                || c.key.to_ascii_lowercase().contains(&q)
-                || c.title.to_ascii_lowercase().contains(&q)
-                || c.authors.to_ascii_lowercase().contains(&q)
-        })
-        .map(|c| {
-            let prefix_hit = c.key.to_ascii_lowercase().starts_with(&q);
+    ranked_hits(&index.citations, &q, |c| &c.key, |c| {
+        c.title.to_ascii_lowercase().contains(&q) || c.authors.to_ascii_lowercase().contains(&q)
+    })
+        .map(|(sort_rank, c)| {
             let mut detail_parts = Vec::new();
             if !c.year.is_empty() {
                 detail_parts.push(c.year.clone());
@@ -249,13 +266,10 @@ fn complete_citations(
                 documentation: Some(doc),
                 kind: CompletionKind::Citation,
                 replace_range: range.clone(),
-                sort_rank: if prefix_hit { 0 } else { 1 },
+                sort_rank,
             }
         })
-        .collect();
-    items.sort_by(|a, b| a.sort_rank.cmp(&b.sort_rank).then(a.label.cmp(&b.label)));
-    items.truncate(60);
-    items
+        .collect()
 }
 
 fn complete_labels(
@@ -265,16 +279,8 @@ fn complete_labels(
     lang: UiLang,
 ) -> Vec<TexCompletionItem> {
     let q = query.to_ascii_lowercase();
-    let mut items: Vec<TexCompletionItem> = index
-        .labels
-        .iter()
-        .filter(|l| {
-            q.is_empty()
-                || l.label.to_ascii_lowercase().contains(&q)
-                || l.title.to_ascii_lowercase().contains(&q)
-        })
-        .map(|l| {
-            let prefix_hit = l.label.to_ascii_lowercase().starts_with(&q);
+    ranked_hits(&index.labels, &q, |l| &l.label, |l| l.title.to_ascii_lowercase().contains(&q))
+        .map(|(sort_rank, l)| {
             let kind_tag = match l.kind {
                 LabelKind::Figure => lang.pick("图", "Fig"),
                 LabelKind::Table => lang.pick("表", "Tab"),
@@ -306,13 +312,10 @@ fn complete_labels(
                 documentation: Some(doc),
                 kind: CompletionKind::Reference,
                 replace_range: range.clone(),
-                sort_rank: if prefix_hit { 0 } else { 1 },
+                sort_rank,
             }
         })
-        .collect();
-    items.sort_by(|a, b| a.sort_rank.cmp(&b.sort_rank).then(a.label.cmp(&b.label)));
-    items.truncate(60);
-    items
+        .collect()
 }
 
 fn complete_tex_files(
@@ -328,7 +331,7 @@ fn complete_tex_files(
         .filter(|p| p.to_ascii_lowercase().ends_with(".tex"))
         .filter(|p| q.is_empty() || p.to_ascii_lowercase().contains(&q))
         .map(|p| {
-            let stem_path = p.strip_suffix(".tex").unwrap_or(p).to_string();
+            let stem_path = p[..p.len() - ".tex".len()].to_string();
             TexCompletionItem {
                 label: p.clone(),
                 insert_text: stem_path,
@@ -365,7 +368,7 @@ fn complete_graphics_files(
         };
         if !matches!(
             ext.to_ascii_lowercase().as_str(),
-            "pdf" | "png" | "jpg" | "jpeg" | "eps" | "svg"
+            "pdf" | "png" | "jpg" | "jpeg" | "eps" | "svg" | "webp"
         ) {
             continue;
         }
@@ -374,8 +377,8 @@ fn complete_graphics_files(
             .graphics_paths
             .iter()
             .find_map(|gp| {
-                let prefix = gp.trim_end_matches('/');
-                path.strip_prefix(&format!("{prefix}/"))
+                let prefix = gp.trim_start_matches("./").trim_end_matches('/');
+                path.strip_prefix(prefix)?.strip_prefix('/')
             })
             .unwrap_or(path)
             .to_string();
@@ -504,6 +507,22 @@ fn complete_commands(
 mod tests {
     use super::*;
     use crate::index::{CitationEntry, LabelEntry, MacroDef};
+
+    #[test]
+    fn ranks_prefix_above_metadata_before_limiting_multi_cite_results() {
+        let mut bib = (0..65).map(|i| format!("@book{{a{i:02},title={{Target}}}}\n")).collect::<String>();
+        bib.push_str("@book{target, title={Book}}");
+        let idx = ProjectIndex {
+            citations: crate::index::parse_bib_entries("refs.bib", &bib),
+            ..Default::default()
+        };
+        let src = "文\\cite{prev, Tar";
+        let hits = complete_at(src, src.len(), &idx, &[]);
+        assert_eq!(hits.len(), 60);
+        assert_eq!(hits[0].label, "target");
+        assert_eq!(hits[59].label, "a58");
+        assert_eq!(&src[hits[0].replace_range.clone()], "Tar");
+    }
 
     #[test]
     fn completes_citations_refs_macros_and_graphics() {

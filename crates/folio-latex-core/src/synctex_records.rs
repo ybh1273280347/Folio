@@ -287,16 +287,17 @@ pub fn forward_at(
     best.map(|(_, _, target)| target)
 }
 
-/// Pure-Rust forward search returning all PDF rectangles on the matched page for `target_line`.
+/// Return the first matched page's boxes, preferring lines inside the selection.
 pub(crate) fn forward_all_at(
     synctex: &str,
-    target_line: u32,
+    lines: std::ops::RangeInclusive<u32>,
     mut matches_file: impl FnMut(&str) -> bool,
 ) -> Vec<PdfSyncTarget> {
     let mut matching_tags = HashMap::new();
     let mut scale = Scale::default();
     let mut page = None;
-    let mut hits: Vec<(u32, PdfSyncTarget)> = Vec::new();
+    let mut hits: Vec<PdfSyncTarget> = Vec::new();
+    let mut min_diff = u32::MAX;
 
     for record in synctex.lines() {
         if let Some((tag, path)) = record
@@ -336,7 +337,14 @@ pub(crate) fn forward_all_at(
         if node.line == 0 || !matching_tags.contains_key(&node.tag) {
             continue;
         }
-        let line_diff = node.line.abs_diff(target_line);
+        let line_diff = node.line.abs_diff(node.line.clamp(*lines.start(), *lines.end()));
+        if line_diff < min_diff {
+            min_diff = line_diff;
+            hits.clear();
+        }
+        if line_diff > min_diff || hits.first().is_some_and(|hit| hit.page != current_page) {
+            continue;
+        }
         let size = node
             .size()
             .unwrap_or((24.0 * SP_PER_BP, 12.0 * SP_PER_BP, 0.0));
@@ -349,21 +357,10 @@ pub(crate) fn forward_all_at(
             target.y = (target.y - 12.0).max(0.0);
         }
         target.y = target.y.max(0.0);
-        hits.push((line_diff, target));
+        hits.push(target);
     }
 
-    let Some(min_diff) = hits.iter().map(|(d, _)| *d).min() else {
-        return Vec::new();
-    };
-    let mut best: Vec<PdfSyncTarget> = hits
-        .into_iter()
-        .filter(|(d, _)| *d == min_diff)
-        .map(|(_, t)| t)
-        .collect();
-    if let Some(first_page) = best.first().map(|t| t.page) {
-        best.retain(|t| t.page == first_page);
-    }
-    best
+    hits
 }
 
 /// Resolve the compiled PDF page for each heading in a single pass over SyncTeX data.
