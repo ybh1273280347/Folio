@@ -2178,6 +2178,56 @@ impl Workspace {
         let ask_shortcut: SharedString =
             AppSettings::format_key_badge(&self.settings.key_for("ask_ai")).into();
         let workspace = cx.entity().downgrade();
+        let question_badges: Vec<AnyElement> = {
+            let questions = self.active_questions(cx);
+            if questions.is_empty() {
+                Vec::new()
+            } else {
+                let ed = editor.read(cx);
+                let input_bounds = ed.input_bounds();
+                let doc_text = document.buffer.text();
+                questions
+                    .iter()
+                    .enumerate()
+                    .filter_map(|(index, q)| {
+                        let crate::ai::QuestionSource::Source {
+                            path, occurrence, ..
+                        } = &q.source
+                        else {
+                            return None;
+                        };
+                        if path != &document.path {
+                            return None;
+                        }
+                        let range = crate::ai::find_source_question_range(
+                            doc_text,
+                            &q.text,
+                            *occurrence,
+                        )?;
+                        let end_bounds = ed.range_to_bounds(&(range.end..range.end))?;
+                        if end_bounds.origin.y >= input_bounds.bottom()
+                            || end_bounds.bottom() <= input_bounds.top()
+                        {
+                            return None;
+                        }
+                        let max_x = (input_bounds.size.width - px(22.)).max(px(0.));
+                        let pos = point(
+                            (end_bounds.origin.x - input_bounds.origin.x).clamp(px(0.), max_x),
+                            (end_bounds.origin.y - input_bounds.origin.y - px(18.)).max(px(0.)),
+                        );
+                        let clicked = q.clone();
+                        Some(
+                            folio_ui::question_badge(index + 1, pos)
+                                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                                .on_click(cx.listener(move |app, _, window, cx| {
+                                    app.ask_question(clicked.clone(), window.mouse_position(), window, cx);
+                                }))
+                                .into_any_element(),
+                        )
+                    })
+                    .collect()
+            }
+        };
         div()
             .id(id)
             .relative()
@@ -2211,6 +2261,8 @@ impl Workspace {
             )))
             .child(
                 div()
+                    .relative()
+                    .overflow_hidden()
                     .size_full()
                     .min_w_0()
                     .child(
@@ -2220,7 +2272,8 @@ impl Workspace {
                             .size_full()
                             .text_size(px(self.settings.editor_font_size as f32))
                             .font_family(crate::model::monospace_family(&self.settings.editor_font).to_owned()),
-                    ),
+                    )
+                    .children(question_badges),
             )
             .when(document.buffer.char_count() > 0, |area| {
                 area.child(crate::ui::char_count_badge(document.buffer.char_count(), None))
@@ -2239,15 +2292,21 @@ impl Workspace {
                     &menu_editor,
                     Some(ask_shortcut.clone()),
                     move |window, cx| {
-                        let selected = ask_editor.read(cx).selected_text().to_string();
                         let _ = workspace.update(cx, |app, cx| {
-                            app.open_ai_with_selection(
-                                ask_source.clone(),
-                                Some(ask_path.clone()),
-                                selected,
+                            if !app.ask_ai_from_source_editor(
+                                &ask_editor,
+                                ask_path.clone(),
                                 window,
                                 cx,
-                            );
+                            ) {
+                                app.open_ai_with_selection(
+                                    ask_source.clone(),
+                                    Some(ask_path.clone()),
+                                    String::new(),
+                                    window,
+                                    cx,
+                                );
+                            }
                         });
                     },
                     cx,

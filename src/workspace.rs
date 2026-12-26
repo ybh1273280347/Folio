@@ -222,17 +222,42 @@ impl Workspace {
             }
             AiPaneEvent::LocateQuestion(question) => {
                 use crate::{ai::QuestionSource, canvas::KnowledgeAnchor};
-                let (path, anchor) = match &question.source {
-                    QuestionSource::Markdown { path, occurrence } => (path, KnowledgeAnchor::MarkdownQuote {
-                        path: path.to_string_lossy().into_owned(), occurrence: *occurrence,
-                        quote: question.text.clone(), heading_path: vec![], line_hint: None,
-                    }),
-                    QuestionSource::Pdf { path, page } => (path, KnowledgeAnchor::PdfPage {
-                        path: path.to_string_lossy().into_owned(), page: *page, quote: Some(question.text.clone()),
-                    }),
+                match &question.source {
+                    QuestionSource::Markdown { path, occurrence } => {
+                        let anchor = KnowledgeAnchor::MarkdownQuote {
+                            path: path.to_string_lossy().into_owned(),
+                            occurrence: *occurrence,
+                            quote: question.text.clone(),
+                            heading_path: vec![],
+                            line_hint: None,
+                        };
+                        app.jump_from_canvas_anchor(path, Some(&anchor), None, None, window, cx);
+                    }
+                    QuestionSource::Pdf { path, page } => {
+                        let anchor = KnowledgeAnchor::PdfPage {
+                            path: path.to_string_lossy().into_owned(),
+                            page: *page,
+                            quote: Some(question.text.clone()),
+                        };
+                        app.jump_from_canvas_anchor(path, Some(&anchor), None, None, window, cx);
+                    }
+                    QuestionSource::Source {
+                        path,
+                        occurrence,
+                        start_line,
+                        ..
+                    } => {
+                        app.locate_source_question(
+                            path,
+                            &question.text,
+                            *occurrence,
+                            *start_line,
+                            window,
+                            cx,
+                        );
+                    }
                     QuestionSource::Answer { .. } => unreachable!("answer navigation stays in the chat"),
-                };
-                app.jump_from_canvas_anchor(path, Some(&anchor), None, None, window, cx);
+                }
             }
             AiPaneEvent::WorkspaceTool(request) => app.dispatch_workspace_tool(request, window, cx),
             AiPaneEvent::UndoTags(items) => app.undo_tag_confirmations(items, cx),

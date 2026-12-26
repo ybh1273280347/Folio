@@ -200,7 +200,9 @@ impl Clone for FormulaEditorSession {
 struct SourceEditorState {
     editor: Entity<EditorState>,
     heading_highlight: RangeDecorationCollection,
+    question_highlight: RangeDecorationCollection,
     _subscription: Subscription,
+    _question_observe: Subscription,
     _bracket_highlight: [Subscription; 2],
 }
 
@@ -422,7 +424,46 @@ impl MarkdownPane {
     pub(crate) fn set_questions(&mut self, questions: Rc<Vec<crate::ai::Question>>, cx: &mut Context<Self>) {
         self.questions = questions;
         self.question_ranges = None;
+        self.sync_source_question_highlights(cx);
         cx.notify();
+    }
+
+    pub(super) fn source_question_ranges(&self) -> Vec<(usize, Range<usize>)> {
+        let text = self.text.as_str();
+        self.questions
+            .iter()
+            .enumerate()
+            .filter_map(|(index, q)| {
+                let occurrence = match &q.source {
+                    crate::ai::QuestionSource::Source { path, occurrence, .. }
+                    | crate::ai::QuestionSource::Markdown { path, occurrence }
+                        if path == &self.path =>
+                    {
+                        *occurrence
+                    }
+                    _ => return None,
+                };
+                let range = crate::ai::find_source_question_range(text, &q.text, occurrence)?;
+                Some((index, range))
+            })
+            .collect()
+    }
+
+    fn sync_source_question_highlights(&self, cx: &mut App) {
+        let Some(source) = &self.source_state else {
+            return;
+        };
+        let color = crate::ai::question_highlight_color();
+        let decorations = self
+            .source_question_ranges()
+            .into_iter()
+            .map(|(_, range)| {
+                RangeDecoration::new(range)
+                    .with_style(RangeDecorationStyle::Fill)
+                    .with_color(color)
+            })
+            .collect();
+        source.question_highlight.set(decorations, cx);
     }
 
     /// Release transient projection and autocomplete caches when a tab is hidden.
@@ -1547,17 +1588,86 @@ impl MarkdownPane {
         self.text.as_str().to_owned()
     }
 
-    pub fn selected_text_for_ai(&self, cx: &App) -> String {
+    pub(crate) fn ask_ai_question_from_selection(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
         if self.source {
-            self.source_state
-                .as_ref()
-                .map(|s| s.editor.read(cx).selected_text().to_string())
-                .unwrap_or_default()
+            let Some(source_editor) = self.source_state.as_ref().map(|s| s.editor.clone()) else {
+                return false;
+            };
+            let (text, range, anchor) = {
+                let editor = source_editor.read(cx);
+                let range = editor.selected_range();
+                let anchor = editor
+                    .range_to_bounds(&(range.start..range.start))
+                    .or_else(|| editor.range_to_bounds(&(range.end..range.end)))
+                    .map(|b| b.origin)
+                    .unwrap_or_else(|| window.mouse_position());
+                (editor.value().to_string(), range, anchor)
+            };
+            let Some(question) =
+                crate::ai::source_question_from_selection(&text, range.clone(), self.path.clone())
+            else {
+                return false;
+            };
+            source_editor.update(cx, |editor, cx| {
+                let end = editor.text().offset_to_position(range.end);
+                editor.set_cursor_position(end, window, cx);
+            });
+            cx.emit(MarkdownEvent::Question(question, anchor));
+            cx.notify();
+            return true;
+        }
+        let editor = self.visual_editor.read(cx);
+        let Some((text, occurrence)) = editor
+            .selected_quote_and_occurrence()
+            .or_else(|| editor.selected_plain_text().map(|s| (s, 0)))
+            .filter(|(text, _)| !text.trim().is_empty())
+        else {
+            return false;
+        };
+        let anchor = editor
+            .selection_window_bounds()
+            .map(|b| b.origin)
+            .unwrap_or_else(|| window.mouse_position());
+        let question = crate::ai::Question::new(
+            text,
+            crate::ai::QuestionSource::Markdown {
+                path: self.path.clone(),
+                occurrence,
+            },
+        );
+        if let BlockSelection::Text { head, .. } = *editor.model().selection() {
+            self.visual_editor.update(cx, |editor, cx| {
+                let _ = editor.set_selection(BlockSelection::caret(head), cx);
+            });
+        }
+        self.toolbar_ready = false;
+        cx.emit(MarkdownEvent::Question(question, anchor));
+        cx.notify();
+        true
+    }
+
+    pub(crate) fn locate_source_question(
+        &mut self,
+        text: &str,
+        occurrence: usize,
+        start_line: Option<usize>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.source {
+            if let Some(range) =
+                crate::ai::find_source_question_range(self.text.as_str(), text, occurrence)
+            {
+                self.reveal_source_hit(range, window, cx);
+                return;
+            }
+            self.jump_to_search_hit(start_line, None, Some(text), window, cx);
         } else {
-            self.visual_editor
-                .read(cx)
-                .selected_plain_text()
-                .unwrap_or_default()
+            self.jump_to_canvas_quote(text, occurrence, None, start_line, window, cx);
         }
     }
 
@@ -1858,7 +1968,15 @@ impl MarkdownPane {
         let heading_highlight = editor.update(cx, |editor, cx| {
             editor.create_range_decorations_collection(Vec::new(), cx)
         });
+        let question_highlight = editor.update(cx, |editor, cx| {
+            editor.create_range_decorations_collection(Vec::new(), cx)
+        });
         let bracket_highlight = crate::ui::attach_editor_bracket_highlight(&editor, window, cx);
+        let question_observe = cx.observe(&editor, |pane: &mut Self, _, cx| {
+            if pane.source && !pane.questions.is_empty() {
+                cx.notify();
+            }
+        });
         let subscription = cx.subscribe_in(
             &editor,
             window,
@@ -1873,6 +1991,9 @@ impl MarkdownPane {
                     pane.visual_needs_sync = true;
                     pane.annotation_order.get_mut().take();
                     pane.parse_outline();
+                    if !pane.questions.is_empty() {
+                        pane.sync_source_question_highlights(cx);
+                    }
                     cx.emit(MarkdownEvent::Change(next_text));
                     cx.notify();
                 } else if matches!(event, InputEvent::Focus) {
@@ -1883,10 +2004,13 @@ impl MarkdownPane {
         self.source_state = Some(SourceEditorState {
             editor: editor.clone(),
             heading_highlight,
+            question_highlight,
             _subscription: subscription,
+            _question_observe: question_observe,
             _bracket_highlight: bracket_highlight,
         });
         self.source_needs_sync = true;
+        self.sync_source_question_highlights(cx);
         editor
     }
 
@@ -1906,6 +2030,7 @@ impl MarkdownPane {
             }
         });
         self.source_needs_sync = false;
+        self.sync_source_question_highlights(cx);
         cx.notify();
     }
 

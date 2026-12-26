@@ -1203,7 +1203,10 @@ impl ChatPane {
         }
         let mut sent_questions = self.questions.as_ref().clone();
         for question in &mut sent_questions {
-            if let QuestionSource::Markdown { path, .. } | QuestionSource::Pdf { path, .. } = &mut question.source {
+            if let QuestionSource::Markdown { path, .. }
+                | QuestionSource::Pdf { path, .. }
+                | QuestionSource::Source { path, .. } = &mut question.source
+            {
                 *path = path_for_prompt(&self.session.borrow().cwd, path).into();
             }
             question.rects.clear();

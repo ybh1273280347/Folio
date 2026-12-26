@@ -177,6 +177,8 @@ impl PaneKey {
 struct ReadingEditorSubs {
     _input: Subscription,
     _brackets: [Subscription; 2],
+    question_highlight: RangeDecorationCollection,
+    _question_observe: Subscription,
 }
 
 struct OpenDocument {
@@ -184,9 +186,11 @@ struct OpenDocument {
     buffer: DocumentBuffer,
     editor: Entity<EditorState>,
     line_highlight: RangeDecorationCollection,
+    question_highlight: RangeDecorationCollection,
     line_highlight_timer: Task<()>,
     last_edit: Instant,
     subscription: Subscription,
+    _question_observe: Subscription,
     _bracket_highlight: [Subscription; 2],
 }
 

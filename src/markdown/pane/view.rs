@@ -76,28 +76,64 @@ impl Render for MarkdownPane {
                 .on_paste(move |item, window, cx| {
                     pane.update(cx, |pane, cx| pane.handle_source_paste(item, window, cx))
                 });
+            let source_question_badges: Vec<AnyElement> = if !loading && !self.questions.is_empty() {
+                let ed = source_editor.read(cx);
+                let input_bounds = ed.input_bounds();
+                self.source_question_ranges()
+                    .into_iter()
+                    .filter_map(|(index, range)| {
+                        let end_bounds = ed.range_to_bounds(&(range.end..range.end))?;
+                        if end_bounds.origin.y >= input_bounds.bottom()
+                            || end_bounds.bottom() <= input_bounds.top()
+                        {
+                            return None;
+                        }
+                        let max_x = (input_bounds.size.width - px(22.)).max(px(0.));
+                        let pos = point(
+                            (end_bounds.origin.x - input_bounds.origin.x).clamp(px(0.), max_x),
+                            (end_bounds.origin.y - input_bounds.origin.y - px(18.)).max(px(0.)),
+                        );
+                        Some(
+                            folio_ui::question_badge(index + 1, pos)
+                                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                                .on_click(cx.listener(move |pane, _, window, cx| {
+                                    if let Some(question) = pane.questions.get(index) {
+                                        cx.emit(MarkdownEvent::Question(
+                                            question.clone(),
+                                            window.mouse_position(),
+                                        ));
+                                    }
+                                }))
+                                .into_any_element(),
+                        )
+                    })
+                    .collect()
+            } else {
+                Vec::new()
+            };
             content = content.child(
                 div().id("md-source-editor-surface").relative().flex_1().min_w_0().min_h_0().p(SPACING.inset_compact).flex().justify_center()
                     // Mount the empty editor during preparation so it can measure the
                     // actual text area without shaping the entire source in prepaint.
-                    .child(div().size_full().min_w_0()
+                    .child(div().relative().overflow_hidden().size_full().min_w_0()
                         .when(loading, |editor| editor.invisible())
-                        .child(editor))
+                        .child(editor)
+                        .children(source_question_badges))
                     .when(loading, |source| {
                         source.child(div().absolute().inset_2().text_sm().text_color(rgb(0x787774))
                             .child(crate::i18n::markdown::LOADING_MORE_CONTENT.get()))
                     })
                     .folio_context_menu(move |menu, _, cx| {
-                        let ask_editor = menu_editor.clone();
                         let ask_pane = menu_pane.clone();
                         crate::ui::populate_editor_context_menu(
                             menu,
                             &menu_editor,
                             Some(ask_shortcut.clone()),
-                            move |_, cx| {
-                                let selected = ask_editor.read(cx).selected_text().to_string();
-                                let _ = ask_pane.update(cx, |_, cx| {
-                                    cx.emit(MarkdownEvent::AskAi(selected));
+                            move |window, cx| {
+                                let _ = ask_pane.update(cx, |pane, cx| {
+                                    if !pane.ask_ai_question_from_selection(window, cx) {
+                                        cx.emit(MarkdownEvent::AskAi(String::new()));
+                                    }
                                 });
                             },
                             cx,

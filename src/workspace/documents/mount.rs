@@ -27,20 +27,82 @@ impl Workspace {
         }
     }
 
-    pub(in crate::workspace) fn sync_questions(&self, cx: &mut Context<Self>) {
+    pub(super) fn active_questions(&self, cx: &App) -> Rc<Vec<crate::ai::Question>> {
         let mut questions = self.ai.read(cx).questions(cx).unwrap_or_default();
         if let Some(popover) = &self.question && !popover.editing {
             Rc::make_mut(&mut questions).push(popover.question.clone());
         }
+        questions
+    }
+
+    fn has_any_source_questions(&self, cx: &App) -> bool {
+        self.active_questions(cx)
+            .iter()
+            .any(|q| matches!(q.source, crate::ai::QuestionSource::Source { .. }))
+    }
+
+    fn sync_editor_question_highlights(
+        path: &Path,
+        text: &str,
+        collection: &RangeDecorationCollection,
+        questions: &[crate::ai::Question],
+        cx: &mut App,
+    ) {
+        let color = crate::ai::question_highlight_color();
+        let decorations = questions
+            .iter()
+            .filter_map(|q| {
+                let crate::ai::QuestionSource::Source {
+                    path: q_path,
+                    occurrence,
+                    ..
+                } = &q.source
+                else {
+                    return None;
+                };
+                if q_path != path {
+                    return None;
+                }
+                let range = crate::ai::find_source_question_range(text, &q.text, *occurrence)?;
+                Some(
+                    RangeDecoration::new(range)
+                        .with_style(RangeDecorationStyle::Fill)
+                        .with_color(color),
+                )
+            })
+            .collect();
+        collection.set(decorations, cx);
+    }
+
+    pub(in crate::workspace) fn sync_questions(&self, cx: &mut Context<Self>) {
+        let questions = self.active_questions(cx);
         for pane in self.documents.markdown_panes.values() {
             pane.update(cx, |pane, cx| pane.set_questions(questions.clone(), cx));
         }
         for pane in self.documents.pdf_panes.values() {
             pane.update(cx, |pane, cx| pane.set_questions(questions.clone(), cx));
         }
+        for (key, doc) in &self.documents.open {
+            Self::sync_editor_question_highlights(
+                &doc.path,
+                doc.buffer.text(),
+                &doc.question_highlight,
+                &questions,
+                cx,
+            );
+            if let Some((_, subs)) = self.documents.reading_editors.get(key) {
+                Self::sync_editor_question_highlights(
+                    &doc.path,
+                    doc.buffer.text(),
+                    &subs.question_highlight,
+                    &questions,
+                    cx,
+                );
+            }
+        }
     }
 
-    fn ask_question(
+    pub(super) fn ask_question(
         &mut self,
         question: crate::ai::Question,
         anchor: Point<Pixels>,
@@ -284,28 +346,63 @@ impl Workspace {
             .unwrap_or_else(|| PathBuf::from(key))
     }
 
+    pub(super) fn ask_ai_from_source_editor(
+        &mut self,
+        editor: &Entity<EditorState>,
+        path: PathBuf,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let (text, range, anchor) = {
+            let ed = editor.read(cx);
+            let range = ed.selected_range();
+            let anchor = ed
+                .range_to_bounds(&(range.start..range.start))
+                .or_else(|| ed.range_to_bounds(&(range.end..range.end)))
+                .map(|b| b.origin)
+                .unwrap_or_else(|| window.mouse_position());
+            (ed.value().to_string(), range, anchor)
+        };
+        let Some(question) = crate::ai::source_question_from_selection(&text, range.clone(), path)
+        else {
+            return false;
+        };
+        editor.update(cx, |ed, cx| {
+            let end = ed.text().offset_to_position(range.end);
+            ed.set_cursor_position(end, window, cx);
+        });
+        self.ask_question(question, anchor, window, cx);
+        true
+    }
+
     pub(in crate::workspace) fn ask_ai_active(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let (path, role) = self.documents.focused_reading_document()
-            .map(|path| (path, PaneRole::Reading))
-            .unwrap_or((&self.documents.active, PaneRole::Tab));
+            .map(|path| (path.to_owned(), PaneRole::Reading))
+            .unwrap_or_else(|| (self.documents.active.clone(), PaneRole::Tab));
         if path.is_empty() {
             return;
         }
-        let full = self.document_path(path);
+        let full = self.document_path(&path);
+        if let Some(md_pane) = self.documents.markdown_panes.get(&PaneKey::new(&path, role)).cloned() {
+            if md_pane.update(cx, |pane, cx| pane.ask_ai_question_from_selection(window, cx)) {
+                return;
+            }
+        } else {
+            let editor = match role {
+                PaneRole::Tab => self.documents.open.get(&path).map(|document| document.editor.clone()),
+                PaneRole::Reading => self.documents.reading_editors.get(&path).map(|(editor, _)| editor.clone()),
+            };
+            if let Some(editor) = editor
+                && self.ask_ai_from_source_editor(&editor, full.clone(), window, cx)
+            {
+                return;
+            }
+        }
         let source = full
             .file_name()
             .map(|n| n.to_string_lossy().into_owned())
             .unwrap_or_else(|| crate::i18n::workspace::SOURCE_LABEL.get().to_owned());
-        let text = if let Some(md_pane) = self.documents.markdown_panes.get(&PaneKey::new(path, role)) {
-            md_pane.read(cx).selected_text_for_ai(cx)
-        } else {
-            let editor = match role {
-                PaneRole::Tab => self.documents.open.get(path).map(|document| &document.editor),
-                PaneRole::Reading => self.documents.reading_editors.get(path).map(|(editor, _)| editor),
-            };
-            editor.map(|editor| editor.read(cx).selected_text().to_string()).unwrap_or_default()
-        };
-        self.open_ai_with_selection(source, Some(full), text, window, cx);
+        self.open_ai_with_selection(source, Some(full), String::new(), window, cx);
     }
 
     pub(super) fn release_document_pane(&mut self, key: &PaneKey, window: &mut Window, cx: &mut Context<Self>) {
@@ -546,6 +643,9 @@ impl Workspace {
                     if let Some(peer) = peer {
                         peer.update(cx, |editor, cx| editor.set_value(document.buffer.text(), window, cx));
                     }
+                    if app.has_any_source_questions(cx) {
+                        app.sync_questions(cx);
+                    }
                     cx.notify();
                 }
                 _ => {}
@@ -705,6 +805,86 @@ impl Workspace {
                 });
             });
         }
+    }
+
+    pub(in crate::workspace) fn locate_source_question(
+        &mut self,
+        path: &Path,
+        text: &str,
+        occurrence: usize,
+        start_line: Option<usize>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Ok(resolved) = dunce::canonicalize(path) else {
+            self.report(crate::i18n::workspace::err_file_not_found(path), cx);
+            return;
+        };
+        let key_path = if let Some(canonical_root) = self.canonical_project_root()
+            && let Ok(relative) = resolved.strip_prefix(&canonical_root)
+        {
+            relative.to_string_lossy().replace('\\', "/")
+        } else {
+            resolved.to_string_lossy().into_owned()
+        };
+        let file = ProjectFile {
+            kind: FileKind::for_open_path(&resolved),
+            path: key_path.clone(),
+        };
+        if let Err(error) = self.open_file(&file, window, cx) {
+            self.report(error, cx);
+            return;
+        }
+        if let Some(md) = self.documents.markdown_panes.get(&PaneKey::tab(&key_path)).cloned() {
+            md.update(cx, |pane, cx| {
+                pane.locate_source_question(text, occurrence, start_line, window, cx);
+            });
+            cx.notify();
+            return;
+        }
+        let matched = self
+            .documents
+            .open
+            .get(&key_path)
+            .and_then(|doc| crate::ai::find_source_question_range(doc.buffer.text(), text, occurrence));
+        if let Some(range) = matched {
+            if let Some(document) = self.documents.open.get_mut(&key_path) {
+                document.editor.update(cx, |editor, cx| {
+                    let point = editor.text().offset_to_point(range.start);
+                    editor.set_cursor_position(editor.text().offset_to_position(range.start), window, cx);
+                    if let Some(line_height) = editor.line_height() {
+                        let row = editor
+                            .display_map()
+                            .buffer_pos_to_display_pos(BufferPoint::new(point.row, point.column))
+                            .row;
+                        let mut offset = editor.scroll_offset();
+                        offset.y = editor.input_bounds().size.height * 0.25 - line_height * row;
+                        editor.set_scroll_offset(offset, cx);
+                    }
+                    editor.focus(window, cx);
+                });
+                document.line_highlight.set(
+                    vec![RangeDecoration::new(range)
+                        .with_style(RangeDecorationStyle::Fill)
+                        .with_color(gpui_kit::base::Theme::global(cx).tokens.colors.selection)],
+                    cx,
+                );
+                let key = key_path.clone();
+                document.line_highlight_timer = cx.spawn(async move |this, cx| {
+                    cx.background_executor()
+                        .timer(Duration::from_millis(1400))
+                        .await;
+                    let _ = this.update(cx, |app, cx| {
+                        if let Some(doc) = app.documents.open.get(&key) {
+                            doc.line_highlight.clear(cx);
+                        }
+                    });
+                });
+            }
+        } else {
+            self.jump_to_document_line(&key_path, start_line.unwrap_or(1), window, cx);
+        }
+        cx.notify();
     }
 
     /// Open a project-relative (or standalone) source file and jump to `line_1based` with flash highlight.
@@ -942,9 +1122,25 @@ impl Workspace {
             let line_highlight = editor.update(cx, |editor, cx| {
                 editor.create_range_decorations_collection(Vec::new(), cx)
             });
+            let question_highlight = editor.update(cx, |editor, cx| {
+                editor.create_range_decorations_collection(Vec::new(), cx)
+            });
             self.attach_latex_editor(path, &editor, cx);
             let bracket_highlight = crate::ui::attach_editor_bracket_highlight(&editor, window, cx);
+            let question_observe = cx.observe(&editor, |app, _, cx| {
+                if app.has_any_source_questions(cx) {
+                    cx.notify();
+                }
+            });
             let subscription = self.subscribe_editor(path.clone(), PaneRole::Tab, &editor, window, cx);
+            let questions = self.active_questions(cx);
+            Self::sync_editor_question_highlights(
+                &full,
+                &disk.text,
+                &question_highlight,
+                &questions,
+                cx,
+            );
             self.documents.open.insert(
                 path.clone(),
                 OpenDocument {
@@ -952,9 +1148,11 @@ impl Workspace {
                     buffer: DocumentBuffer::from_disk(disk),
                     editor,
                     line_highlight,
+                    question_highlight,
                     line_highlight_timer: Task::ready(()),
                     last_edit: Instant::now(),
                     subscription,
+                    _question_observe: question_observe,
                     _bracket_highlight: bracket_highlight,
                 },
             );
@@ -975,10 +1173,27 @@ impl Workspace {
             && !self.documents.reading_editors.contains_key(path)
         {
             let text = self.documents.open[path].buffer.text().to_owned();
-            let editor = cx.new(|cx| new_editor(window, cx).default_value(text));
+            let doc_path = self.documents.open[path].path.clone();
+            let editor = cx.new(|cx| new_editor(window, cx).default_value(text.clone()));
+            let question_highlight = editor.update(cx, |editor, cx| {
+                editor.create_range_decorations_collection(Vec::new(), cx)
+            });
             self.attach_latex_editor(path, &editor, cx);
             let brackets = crate::ui::attach_editor_bracket_highlight(&editor, window, cx);
+            let question_observe = cx.observe(&editor, |app, _, cx| {
+                if app.has_any_source_questions(cx) {
+                    cx.notify();
+                }
+            });
             let subscription = self.subscribe_editor(path.clone(), PaneRole::Reading, &editor, window, cx);
+            let questions = self.active_questions(cx);
+            Self::sync_editor_question_highlights(
+                &doc_path,
+                &text,
+                &question_highlight,
+                &questions,
+                cx,
+            );
             self.documents.reading_editors.insert(
                 path.clone(),
                 (
@@ -986,6 +1201,8 @@ impl Workspace {
                     ReadingEditorSubs {
                         _input: subscription,
                         _brackets: brackets,
+                        question_highlight,
+                        _question_observe: question_observe,
                     },
                 ),
             );
