@@ -43,9 +43,9 @@ flowchart LR
 | 1A.2 | `crates/folio-latex-core` 基础骨架：编译引擎、根文档探测、`-shell-escape` 按项目可控、隐藏 aux 目录、卡死检测、进程树清理、TeX 工具探测 | 已完成 | `989a24bc` |
 | 1A.3 | `crates/folio-latex-core` 结构化日志诊断引擎：解析 TeX / BibTeX / Biber 日志，人话解释、引擎错配（`xeCJK`/`fontspec`）自动纠偏、CJK 丢字与缺包提示、一键复制诊断上下文文本 | 已完成 | `989a24bc`（11 项单测通过） |
 | 1A.4 | `crates/folio-latex-core` 双向 SyncTeX（含 `.bbl -> .bib`、`minted` 源码重定向、段落空行落点修正）与纯 Rust 项目语义索引（`\label` / `.bib` / `\input` / `\graphicspath` / 自定义宏 / `.aux` 编译编号与页码） | 已完成 | `989a24bc`（11 项单测通过） |
-| 1A.5 | Folio 编译面板与模型接入：`Project` 增加按项目 `shell_escape` / 按主文件记忆引擎；构建日志区升级为「诊断卡片 + 原始日志」双视图（点击跳源码行、一键复制诊断上下文、引擎错配一键切换重试） | 已完成 | 本次提交（`cargo check` / `architecture_boundaries` / `build::` 单测全过） |
-| 1A.6 | `folio-pdf-viewer` + `PdfPane` + `Workspace` 双向 SyncTeX 闭环与原地热更新 PDF（保留滚动与缩放）：源码 `Ctrl+Shift+J` / 预览栏 `SyncTeX` 按钮正向跳 PDF 高亮；PDF 双击反向跳源码并闪烁高亮行 | 已完成 | 本次提交 |
-| 1A.7 | Phase 1A 回归验证 + 快速构建测试版 + 准备 CS 样例工程与验收说明 | 进行中 | `runtime/folio-latex-phase1a-acceptance/` |
+| 1A.5 | Folio 编译面板与模型接入：`Project` 增加按项目 `shell_escape` / 按主文件记忆引擎；构建日志区升级为「诊断卡片 + 原始日志」双视图（点击跳源码行、一键复制诊断上下文、引擎错配一键切换重试） | 已完成 | `06e9698f`（`cargo check` / `architecture_boundaries` / `build::` / 真机 TeX Live 冒烟全过） |
+| 1A.6 | `folio-pdf-viewer` + `PdfPane` + `Workspace` 双向 SyncTeX 闭环与原地热更新 PDF（保留滚动与缩放）：源码 `Ctrl+Shift+J` / 预览栏 `SyncTeX` 按钮正向跳 PDF 高亮；PDF 双击反向跳源码并闪烁高亮行 | 已完成 | `06e9698f` |
+| 1A.7 | Phase 1A 回归验证 + 快速构建测试版 + 准备 CS 样例工程与验收说明 | 已完成 | 验收包：`runtime/folio-latex-phase1a-acceptance/`（待用户体验确认） |
 
 ### Phase 1B：专业 LaTeX 源码编辑体验 + TexLab LSP + 原生公式预览
 
@@ -74,4 +74,8 @@ flowchart LR
 
 ## 会话交接日志
 
-- **2026-12-26**：确认方案 A 与 CS 专业导向裁剪清单，切出分支 `feat/folio-latex`，启动 Phase 1A。
+- **2026-12-26（Phase 1A 闭环完成）**：
+  - 确认方案 A 与 CS 专业导向裁剪清单，切出分支 `feat/folio-latex`。
+  - 提交 `989a24bc`：`crates/folio-latex-core` 无头内核（Apache-2.0，编译引擎、根文档探测、卡死看门狗、结构化 TeX/BibTeX/Biber 诊断与剪贴板上下文、双向 SyncTeX、纯 Rust 项目语义索引）+ 11 项单元测试全部通过。
+  - 提交 `06e9698f`：接入 Folio 编译管线、按项目 `shell_escape` 与按文档引擎记忆、Folio 风格「诊断卡片 + 原始日志」面板、`folio-pdf-viewer` 双向 SyncTeX 与原地热更新 PDF（保留滚动与缩放）。已通过 `cargo check`、`architecture_boundaries`、`build::` 单测及本机 TeX Live 2024 真机编译冒烟测试。
+  - 已构建 `fast-release` 验收包 `runtime/folio-latex-phase1a-acceptance/`（附 CS 多文件论文样例 `sample-cs-paper/` 与 `ACCEPTANCE.txt`），待用户体验反馈后进入 **Phase 1B**（TexLab LSP + 项目级补全/跳转/重命名 + 左侧穿透 `\input` 大纲 + 基于 `latex-rust` 的原生公式预览）。
